@@ -1,27 +1,3 @@
-/**
- * The indexes the hot read paths depend on, built against a real PostgreSQL.
- *
- * ## What was wrong
- *
- * ~60 tables were declared and 17 had any index. The worst gap was `transactions` — the
- * largest table, on the two hottest customer reads — which had nothing beyond its primary
- * key and a unique on `wallet_transaction_reference`. So every read of a customer's ledger
- * was a sequential scan plus an in-memory sort, and the web client polled it every 8
- * seconds.
- *
- * A `.references()` foreign key does NOT create an index in PostgreSQL. That is the trap
- * behind most of the rest: `notifications.user_id`, `bank_transfers.user_id`,
- * `virtual_cards.user_id` and `active_sessions.user_id` all look indexed in the schema and
- * were not.
- *
- * ## Why these run against a database
- *
- * The migration's difficulty is not the SQL, it is `CREATE INDEX CONCURRENTLY`'s failure
- * behaviour: it cannot run inside a transaction, and a failed build leaves an INVALID index
- * that the planner ignores while writes still maintain it — and which `IF NOT EXISTS` then
- * sees as "already there", so a retry silently does nothing and the table stays unindexed
- * for ever. That is a property of the engine, so it is tested on the engine (PGlite).
- */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 
@@ -32,13 +8,11 @@ const { ensurePerformanceIndexes, PERFORMANCE_INDEXES } = await import(
 );
 
 const client = new PGlite();
-/** Adapter to the module's minimal queryable surface. */
 const q = {
   query: (sql: string, params?: unknown[]) =>
     client.query(sql, params as any[]) as Promise<{ rows: any[] }>,
 };
 
-/** Just enough of each table for an index to be creatable. */
 const DDL = `
   CREATE TABLE transactions (
     id serial PRIMARY KEY,
@@ -111,12 +85,6 @@ describe("the migration builds every declared index", () => {
   });
 
   it("covers both legs of the OR that reads a customer's ledger", async () => {
-    /*
-     * `walletStatementScope` is `from_wallet_id = $1 OR to_wallet_id = $1`. No single index
-     * can serve both sides of an OR — PostgreSQL combines two with a BitmapOr — so a
-     * composite on `(from, to, created_at)` would serve only the leading column and leave
-     * every incoming transaction unindexed. Both must exist.
-     */
     await ensurePerformanceIndexes(q);
     const names = await indexNames();
     expect(names).toContain("transactions_from_wallet_created_idx");
@@ -124,8 +92,6 @@ describe("the migration builds every declared index", () => {
   });
 
   it("includes created_at in the ledger indexes so the sort is satisfied by the scan", async () => {
-    // Without it the planner still sorts every matched row, which for a long history is
-    // most of the cost — the index would remove the scan and leave the sort.
     await ensurePerformanceIndexes(q);
     const r = await client.query<{ indexdef: string }>(
       `SELECT indexdef FROM pg_indexes WHERE indexname = 'transactions_from_wallet_created_idx'`,
@@ -144,18 +110,6 @@ describe("the migration builds every declared index", () => {
 
 describe("an interrupted previous run is recovered, not inherited", () => {
   it("drops an INVALID index and rebuilds it", async () => {
-    /*
-     * The failure mode that makes this migration worth testing. A `CREATE INDEX
-     * CONCURRENTLY` that fails leaves the index present but INVALID: the planner will not
-     * use it, yet every write still maintains it. And because it EXISTS, an `IF NOT EXISTS`
-     * retry sees it and does nothing — so without the explicit drop the table stays
-     * unindexed permanently, and slightly slower than having no index at all, with no error
-     * anywhere.
-     *
-     * PGlite cannot easily produce a genuinely invalid index, so invalidity is simulated by
-     * flipping `pg_index.indisvalid` directly — which is exactly the state the catalog would
-     * be left in.
-     */
     await ensurePerformanceIndexes(q);
     await client.exec(`
       UPDATE pg_index SET indisvalid = false
@@ -167,7 +121,6 @@ describe("an interrupted previous run is recovered, not inherited", () => {
     expect(r.droppedInvalid).toContain("transactions_from_wallet_created_idx");
     expect(r.created).toContain("transactions_from_wallet_created_idx");
 
-    // And it is valid again.
     const check = await client.query<{ indisvalid: boolean }>(
       `SELECT i.indisvalid FROM pg_index i
         WHERE i.indexrelid = 'transactions_from_wallet_created_idx'::regclass`,
@@ -179,12 +132,6 @@ describe("an interrupted previous run is recovered, not inherited", () => {
 
 describe("it degrades safely", () => {
   it("skips an index whose table does not exist rather than failing the boot", async () => {
-    /*
-     * A partially-migrated database is normal — this runs at boot alongside a dozen other
-     * migrations, and the order is not guaranteed to have created every table yet. A
-     * missing table must be a skip, not an error, or the log fills with failures that
-     * resolve themselves on the next deploy.
-     */
     await client.exec(`DROP TABLE IF EXISTS platform_revenue;`);
     try {
       const r = await ensurePerformanceIndexes(q);
@@ -198,7 +145,6 @@ describe("it degrades safely", () => {
   });
 
   it("names every index it declares, so a failure is actionable", () => {
-    // A failure report saying "an index failed" is useless at 2am.
     for (const idx of PERFORMANCE_INDEXES) {
       expect(idx.name.length).toBeGreaterThan(5);
       expect(idx.table.length).toBeGreaterThan(2);
@@ -208,10 +154,6 @@ describe("it degrades safely", () => {
   });
 
   it("uses CONCURRENTLY, so building an index cannot lock a live table", async () => {
-    /*
-     * A plain CREATE INDEX takes ACCESS EXCLUSIVE, blocking every read AND write for the
-     * duration of the build. On `transactions` that is an outage of the entire product.
-     */
     const fs = await import("fs");
     const path = await import("path");
     const src = fs.readFileSync(

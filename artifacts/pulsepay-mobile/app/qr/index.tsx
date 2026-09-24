@@ -41,14 +41,6 @@ interface QrMerchantResponse {
   codes: QrCodeSummary[];
 }
 
-/**
- * "Get paid" — the merchant's own QR code.
- *
- * The code itself is rendered on the device from the EMVCo payload the server
- * stores. 9PSB return that payload as a string and never an image, and they have
- * no endpoint to fetch a code back once created, so the string we hold IS the
- * code — if it is not rendered here it cannot be shown at all.
- */
 export default function QrHomeScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -93,18 +85,10 @@ export default function QrHomeScreen() {
   const shareCode = async () => {
     if (!primary) return;
     try {
-      /*
-       * Shares the payload string, not a picture. A screenshot is what most
-       * people actually want, but the string is the thing that always works: it
-       * survives being pasted into a message, and any scanner can read it once
-       * rendered. `react-native-view-shot` is already a dependency if an image
-       * export is wanted later — the receipt uses it.
-       */
       await Share.share({
         message: `Pay ${data?.merchant?.name ?? 'me'} on PulsePay:\n${primary.codeUrl}`,
       });
     } catch {
-      /* the user dismissed the sheet */
     }
   };
 
@@ -163,10 +147,6 @@ export default function QrHomeScreen() {
               <Button
                 title="Verify my business"
                 size="sm"
-                // Straight to the business flow. This used to point at /account,
-                // which was correct only once the Business row existed there —
-                // sending the customer to a hub to find the thing they just asked
-                // for is a step nobody needs.
                 onPress={() => router.push('/business')}
               />
             ) : blocker.action === 'support' ? (
@@ -210,13 +190,7 @@ export default function QrHomeScreen() {
                   Scan to pay
                 </Text>
 
-                {/*
-                  The quiet zone and the light plate are not decoration. A scanner
-                  needs a light module colour and a margin to lock on, and the app's
-                  surfaces are all warm-tinted — putting the code straight onto
-                  `card` would lower contrast for the camera on the one element whose
-                  entire job is to be machine-readable.
-                */}
+                {}
                 <View style={styles.qrPlate}>
                   <QRCode
                     value={primary.codeUrl}

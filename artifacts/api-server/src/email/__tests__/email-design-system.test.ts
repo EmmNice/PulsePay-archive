@@ -1,27 +1,3 @@
-/**
- * One design system, asserted against every rendered email — and written to disk to be looked at.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## Why this renders instead of grepping source
- *
- * The existing guards in this directory read `email.ts` as TEXT, and that shape of test is why two
- * whole classes of defect survived in a heavily-tested layer:
- *
- *   • **Nothing was responsive.** `<table width="540">` with zero media queries anywhere. No source
- *     grep was looking for a media query, because nobody thinks to assert the absence of an absence.
- *   • **No email had a usable plain-text part.** `OutboundEmail.text` was never set by any caller, so
- *     on SES the text half of every receipt was `stripHtml()` of a `<table>` — which has no case for
- *     `</td>` and produced "RecipientFATAI GANIURecipient bankGuaranty Trust Bank".
- *
- * Both are properties of OUTPUT. So this suite calls the real template functions with realistic data,
- * asserts on the HTML they actually produce, and runs the real plain-text renderer over it.
- *
- * ## It also writes the previews
- *
- * Every case is written to `.email-previews/` with its derived text part, plus an index that frames
- * each message at 390px and 700px. That is a deliberate side effect: "does it work on mobile" is
- * answered by opening it, and the plain-text half is the one nobody ever sees. Build artefact, not a
- * fixture — nothing asserts against a stored copy, so there are no snapshots to bless.
- */
 import { describe, it, expect, beforeAll } from "vitest";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -35,14 +11,6 @@ const { EMAIL_BRAND, FONT, LAYOUT, SURFACE, TEXT, TONE } = await import("../them
 
 const OUT = join(import.meta.dirname, "..", "..", "..", ".email-previews");
 
-/**
- * One representative case per customer-facing category, with realistic data.
- *
- * Realistic on purpose: a template filled with "test" hides every spacing and wrapping fault. The
- * bank-transfer case is the exact transfer from the receipt a customer reported — ₦100 with a ₦50
- * fee to FATAI GANIU — so the account-number-as-bank-name defect would be visible here if it
- * returned.
- */
 const CASES: Array<{ group: string; name: string; html: string }> = [
   { group: "Onboarding", name: "welcome", html: email.welcomeEmailHtml("Adaeze") },
   { group: "Onboarding", name: "email-verification-otp", html: email.otpEmailHtml("Adaeze", "418293") },
@@ -149,7 +117,6 @@ const CASES: Array<{ group: string; name: string; html: string }> = [
   },
 ];
 
-/** Written for a human to open; nothing is asserted against a stored copy. */
 beforeAll(() => {
   mkdirSync(OUT, { recursive: true });
   for (const c of CASES) {
@@ -193,20 +160,10 @@ beforeAll(() => {
   );
 });
 
-// ════════════════════════════════════════════════════════════════════════════
-// 1. THE SHELL IS RESPONSIVE — the defect that affected every email
-// ════════════════════════════════════════════════════════════════════════════
-
 describe("every email is responsive", () => {
   it.each(CASES.map((c) => [c.name, c.html] as const))(
     "%s: fluid card with a max-width, not a fixed width",
     (_name, html) => {
-      /*
-       * The specific thing that was wrong. `<table width="540">` does not reflow: a 540px card in a
-       * 360px viewport is either scaled down — 14px body copy rendering near 9px — or scrolled
-       * sideways. Asserting the ABSENCE of the fixed width matters as much as the presence of the
-       * max-width, because both forms can coexist and the fixed one wins.
-       */
       expect(html).not.toMatch(/<table[^>]*width="5[0-9]{2}"/);
       expect(html).toContain(`max-width:${LAYOUT.CONTENT_MAX}`);
       expect(html).toMatch(/<table[^>]*class="pp-card"[^>]*width="100%"/);
@@ -215,17 +172,12 @@ describe("every email is responsive", () => {
 
   it.each(CASES.map((c) => [c.name, c.html] as const))("%s: carries the media query", (_name, html) => {
     expect(html).toContain("@media only screen and (max-width:620px)");
-    // The gutters really do narrow, which is what stops 40px of padding eating a phone's width.
     expect(html).toContain(`padding-left:${LAYOUT.GUTTER_SM} !important`);
   });
 
   it.each(CASES.map((c) => [c.name, c.html] as const))(
     "%s: gives Outlook a fixed table, since it has no max-width",
     (_name, html) => {
-      /*
-       * Without this Outlook lets a `width="100%"` card span a maximised window — 1400px of 14px
-       * text on a single line. Every other client sees an HTML comment.
-       */
       expect(html).toContain("<!--[if mso | IE]>");
       expect(html).toContain("<![endif]-->");
     },
@@ -234,32 +186,17 @@ describe("every email is responsive", () => {
   it.each(CASES.map((c) => [c.name, c.html] as const))(
     "%s: renders correctly with the stylesheet removed",
     (_name, html) => {
-      /*
-       * The contract that keeps the `<style>` block honest. Gmail strips it in some contexts and
-       * Outlook ignores media queries entirely, so nothing load-bearing may live there — the block is
-       * strictly corrective. Stripping it must leave a branded, laid-out message.
-       */
       const withoutStyles = html.replace(/<style[\s\S]*?<\/style>/gi, "");
       expect(withoutStyles).toContain("PulsePay");
       expect(withoutStyles).toContain(`max-width:${LAYOUT.CONTENT_MAX}`);
       expect(withoutStyles).toContain(`bgcolor="${EMAIL_BRAND.coral}"`);
-      // The gutters survive because they are inline; only their override was in the stylesheet.
       expect(withoutStyles).toContain(`padding:26px ${LAYOUT.GUTTER} 22px`);
     },
   );
 });
 
-// ════════════════════════════════════════════════════════════════════════════
-// 2. ONE VISUAL SYSTEM — the drift the audit found
-// ════════════════════════════════════════════════════════════════════════════
-
 describe("one visual system across every email", () => {
   it.each(CASES.map((c) => [c.name, c.html] as const))("%s: one font stack", (_name, html) => {
-    /*
-     * Three stacks were in use: the Inter stack, an `-apple-system` stack in the two templates that
-     * bypassed the shell plus `support/notify.ts`, and a bare `sans-serif` in the security alert.
-     * A different typeface is the most visible way two emails stop looking like one product.
-     */
     const stacks = [...html.matchAll(/font-family:([^;"]+)/g)].map((m) => m[1]!.trim());
     expect(stacks.length).toBeGreaterThan(0);
     for (const stack of stacks) {
@@ -271,31 +208,15 @@ describe("one visual system across every email", () => {
   it.each(CASES.map((c) => [c.name, c.html] as const))(
     "%s: every colour comes from the token set",
     (_name, html) => {
-      /*
-       * The anti-drift assertion, and the one that would have prevented most of what the audit found.
-       * The palette was centralised; nothing checked that templates USED it. What accumulated:
-       *
-       *   • two near-blacks for one headline — `#111827` in 46 places, `#151A21` in the receipts
-       *   • THREE ambers for one caution panel — `#fef9ec`, `#fffbeb`, `#fef3c7`
-       *   • two hairlines for one table rule — `#f3f4f6` and the brand's `#E7CAC5`
-       *   • separate green, red, blue and slate palettes per template, 11 in all
-       *
-       * Every one of those is individually defensible and collectively the reason eleven emails looked
-       * like eleven products. Enumerating the ALLOWED set is the only form of this test that works: a
-       * blocklist of retired hexes — which `brand-consistency.test.ts` already is — cannot catch a
-       * brand-new near-miss.
-       */
       const allowed = new Set(
         [
           ...Object.values(EMAIL_BRAND),
           ...Object.values(SURFACE),
           ...Object.values(TEXT),
           ...Object.values(TONE).flatMap((t) => [t.fg, t.bg, t.line]),
-          // Greys used only for supporting copy, already consistent across the layer.
           "#6b7280",
           "#9ca3af",
           "#374151",
-          // The canvas and card, in the lower-case forms the shell emits.
           "#ffffff",
         ].map((c) => c.toLowerCase()),
       );
@@ -310,15 +231,11 @@ describe("one visual system across every email", () => {
   );
 
   it.each(CASES.map((c) => [c.name, c.html] as const))("%s: no flexbox", (_name, html) => {
-    // Nine templates used `display:inline-flex` with `gap`. Outlook implements neither, so the pill
-    // lost its spacing and sat flush against its neighbour.
     expect(html).not.toContain("inline-flex");
     expect(html).not.toMatch(/display:\s*flex/);
   });
 
   it.each(CASES.map((c) => [c.name, c.html] as const))("%s: no gradient", (_name, html) => {
-    // Outlook renders through Word, which does not support gradients at all — the slab resolves to
-    // nothing and white text on it disappears. The device-verification OTP had exactly this.
     expect(html).not.toContain("linear-gradient");
   });
 
@@ -329,8 +246,6 @@ describe("one visual system across every email", () => {
   });
 
   it.each(CASES.map((c) => [c.name, c.html] as const))("%s: loads no remote asset", (_name, html) => {
-    // Gmail and Outlook block remote images for a first-time sender, so anything essential in an
-    // image is exactly what a new customer does not see.
     expect(html).not.toMatch(/<img[^>]*src="https?:/);
     expect(html).not.toMatch(/src="data:/);
     expect(html).not.toContain("@font-face");
@@ -339,11 +254,6 @@ describe("one visual system across every email", () => {
   it.each(CASES.map((c) => [c.name, c.html] as const))(
     "%s: every filled brand surface carries bgcolor",
     (_name, html) => {
-      /*
-       * Outlook drops `background` from a cell's style attribute. Three hand-written buttons had no
-       * `bgcolor` at all and were therefore white-on-white there — invisible, on the one element the
-       * message exists to have pressed.
-       */
       const fills = [...html.matchAll(/style="[^"]*background:#D86552[^"]*"/g)].length;
       const attrs = [...html.matchAll(/bgcolor="#D86552"/g)].length;
       expect(attrs).toBe(fills);
@@ -353,17 +263,12 @@ describe("one visual system across every email", () => {
   it.each(CASES.map((c) => [c.name, c.html] as const))(
     "%s: exposes no undefined or null to the customer",
     (_name, html) => {
-      // Optional data missing must render as an omitted row, never as the word "undefined".
       expect(html).not.toMatch(/>\s*(undefined|null|NaN)\s*</);
       expect(html).not.toContain("₦NaN");
       expect(html).not.toContain("[object Object]");
     },
   );
 });
-
-// ════════════════════════════════════════════════════════════════════════════
-// 3. THE PLAIN-TEXT PART — which no email had
-// ════════════════════════════════════════════════════════════════════════════
 
 describe("every email has a readable plain-text alternative", () => {
   it.each(CASES.map((c) => [c.name, c.html] as const))("%s: produces text with no markup", (_name, html) => {
@@ -378,11 +283,6 @@ describe("every email has a readable plain-text alternative", () => {
   it.each(CASES.map((c) => [c.name, c.html] as const))(
     "%s: does not repeat the hidden preheader as body text",
     (_name, html) => {
-      /*
-       * The preheader is a real `<div>` holding the inbox preview line plus sixty zero-width fillers.
-       * Left in, every plain-text email opened with a duplicate of its own subject followed by a wall
-       * of spaces.
-       */
       const text = htmlToPlainText(html);
       expect(text).not.toMatch(/\u200c/);
       expect(text).not.toMatch(/ {5}/);
@@ -390,27 +290,16 @@ describe("every email has a readable plain-text alternative", () => {
   );
 
   it("keeps label and value together, which the SES fallback did not", () => {
-    /*
-     * The concrete regression. `SesProvider.stripHtml` has break points for `<br>`, `</p>`, `</div>`,
-     * `</tr>` and `</h1-6>` and NO case for `</td>` — so a receipt's table collapsed into
-     * "RecipientFATAI GANIURecipient bankGuaranty Trust Bank". Every PulsePay receipt is such a table.
-     */
     const receipt = CASES.find((c) => c.name === "bank-transfer-sent")!.html;
     const text = htmlToPlainText(receipt);
     expect(text).toContain("Recipient: FATAI GANIU");
     expect(text).toContain("Recipient bank: Guaranty Trust Bank");
     expect(text).not.toContain("FATAI GANIURecipient");
-    // The amount survives as a readable figure.
     expect(text).toMatch(/₦100\.00/);
-    // And the masking holds in the text half too.
     expect(text).not.toContain("1100011303");
   });
 
   it("carries the reset URL, because the text part must still work", () => {
-    /*
-     * A password-reset email exists only to deliver a link. A text alternative that renders the label
-     * and drops the URL is a reset the customer cannot complete.
-     */
     const text = htmlToPlainText(CASES.find((c) => c.name === "password-reset")!.html);
     expect(text).toContain("https://pulsepay.com.ng/reset?token=abc123");
   });
@@ -421,22 +310,12 @@ describe("every email has a readable plain-text alternative", () => {
   });
 
   it("is derived automatically on the send path, not per template", async () => {
-    /*
-     * `OutboundEmail.text` existed for as long as the port did and no caller ever set it. Wired at the
-     * single choke point in `sendEmail` so no send path can miss it — and so the text can never
-     * disagree with the HTML, which for a financial email would mean quoting two different amounts in
-     * one message.
-     */
     const { readFileSync } = await import("node:fs");
     const send = readFileSync(join(import.meta.dirname, "..", "send.ts"), "utf8");
     expect(send).toContain("htmlToPlainText");
     expect(send).toMatch(/if \(message\.text === undefined\)/);
   });
 });
-
-// ════════════════════════════════════════════════════════════════════════════
-// 4. SENSITIVE DATA STAYS MASKED
-// ════════════════════════════════════════════════════════════════════════════
 
 describe("nothing sensitive is exposed", () => {
   it("masks the recipient account number on a transfer receipt", () => {
@@ -449,36 +328,22 @@ describe("nothing sensitive is exposed", () => {
     for (const name of ["card-created", "card-funded", "card-spend", "card-frozen"]) {
       const html = CASES.find((c) => c.name === name)!.html;
       expect(html).toContain("4123");
-      // No 16-digit run anywhere.
       expect(html).not.toMatch(/\b\d{13,19}\b/);
     }
   });
 
   it("never prints a wallet balance, on any template", () => {
-    /*
-     * A receipt is made to be forwarded. Emailing one to prove a ₦100 transfer was also telling the
-     * reader what the sender had left. `receiptDetails` still ACCEPTS `balance` so no caller breaks,
-     * and deliberately does not render it — this asserts the deliberate part.
-     */
     const receipt = CASES.find((c) => c.name === "bank-transfer-sent")!.html;
     expect(receipt).not.toContain("12,480.50");
     expect(htmlToPlainText(receipt)).not.toContain("12,480.50");
   });
 
   it("escapes a customer name rather than rendering it as markup", () => {
-    /*
-     * `firstName` was interpolated RAW into about 25 templates. A name containing `<` corrupted the
-     * message from that point on, and it is an injection path into whatever renders a sent email.
-     */
     const html = email.welcomeEmailHtml('<img src=x onerror="alert(1)">');
     expect(html).not.toContain('onerror="alert(1)"');
     expect(html).toContain("&lt;img");
   });
 });
-
-// ════════════════════════════════════════════════════════════════════════════
-// 5. THE PREVIEWS EXIST, SO THE VISUAL CHECK IS REAL
-// ════════════════════════════════════════════════════════════════════════════
 
 describe("the previews are written", () => {
   it("covers a meaningful spread of categories", () => {

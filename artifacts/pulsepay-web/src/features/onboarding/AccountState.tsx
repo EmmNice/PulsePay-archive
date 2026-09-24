@@ -6,23 +6,6 @@ import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { copyText } from "@/lib/clipboard";
 
-/**
- * The customer's financial-account state, on the dashboard.
- *
- * ## What this replaces
- *
- * `{virtualAccount ? <chip/> : <div className="mb-5" />}` — an empty spacer. With
- * no account the customer was told nothing: no explanation, no call to action, no
- * retry. Worse, the dashboard's query did `if (!r.ok) return null`, throwing away a
- * 404 body that already contained `code: "PROVISIONING_FAILED"` and the actual
- * provider reason. And the KYC banner above it hides once `kycTier >= 1`, so a
- * customer whose provisioning had failed saw no account number, no error, and no
- * banner — three separate silences at once.
- *
- * Every state now says what it is and what to do about it. The four states come
- * from `/api/onboarding/status`'s single `nextAction`, resolved server-side, so the
- * client cannot disagree with the server about what is needed.
- */
 export function AccountState({ compact = false }: { compact?: boolean }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -39,7 +22,6 @@ export function AccountState({ compact = false }: { compact?: boolean }) {
     queryKey: ["/api/virtual-account"],
     queryFn: async () => {
       const r = await apiRequest("GET", "/api/virtual-account");
-      // Deliberately do not swallow the body: the 404 carries the reason.
       return r.json().catch(() => null);
     },
     retry: false,
@@ -47,14 +29,6 @@ export function AccountState({ compact = false }: { compact?: boolean }) {
     staleTime: 10 * 60_000,
   });
 
-  /**
-   * Generate the 9PSB account.
-   *
-   * Posts to the endpoint that already existed, `/api/virtual-account/create`,
-   * rather than adding another provisioning path — the comments on that route
-   * record that every call site which re-implemented the request broke, because
-   * each one omitted a field the provider requires.
-   */
   const generate = useMutation({
     mutationFn: () => apiRequest("POST", "/api/virtual-account/create", {}).then((r) => r.json()),
     onSuccess: () => {
@@ -64,14 +38,6 @@ export function AccountState({ compact = false }: { compact?: boolean }) {
     },
     onError: (e: any) => {
       const code = e?.body?.code ?? e?.code;
-      /*
-       * Route on the code, do not just echo the message.
-       *
-       * The client previously showed the server's sentence in a toast and left the
-       * customer on the same screen with nothing to press — for every one of
-       * KYC_TIER_REQUIRED, ONBOARDING_INCOMPLETE, BVN_MISSING, GENDER_REQUIRED and
-       * PROVIDER_UNAVAILABLE, which need five different actions.
-       */
       if (code === "KYC_TIER_REQUIRED" || code === "BVN_MISSING") {
         toast({ title: "Verify your identity first", description: "We need your BVN to open your account." });
         navigate("/kyc");
@@ -104,29 +70,12 @@ export function AccountState({ compact = false }: { compact?: boolean }) {
 
   const next = status.account?.nextAction as string;
   const accountNumber = account?.accountNumber;
-  /*
-   * The real bank name when the provider gives one — that IS the customer's bank,
-   * it appears on their statement and on anything they use to receive money, so it
-   * has to be shown. Only the fallback is generic: naming our provider on a record
-   * that has not come back yet tells the customer nothing and puts a third party's
-   * brand in front of them.
-   */
   const bankName = account?.bankName || "PulsePay";
 
-  // ── Account exists: show it ────────────────────────────────────────────────
   if (status.account?.provisioned && accountNumber) {
     return (
       <button
         onClick={() => {
-          /*
-           * The tick used to appear whether or not anything was copied: `navigator.clipboard`
-           * is undefined outside a secure context, the optional chain quietly evaluated to
-           * undefined, and `setCopied(true)` ran regardless. So the UI confirmed a copy that
-           * had not happened and the customer pasted whatever was there before.
-           *
-           * `copyText` also adds a fallback path for those browsers, so on most of them the
-           * copy now genuinely succeeds rather than merely claiming to.
-           */
           copyText(accountNumber)
             .then(() => {
               setCopied(true);
@@ -148,7 +97,6 @@ export function AccountState({ compact = false }: { compact?: boolean }) {
 
   const shell = "mb-5 w-full rounded-xl border px-3.5 py-3 text-left transition-colors";
 
-  // ── Onboarding unfinished ──────────────────────────────────────────────────
   if (next === "COMPLETE_ONBOARDING") {
     return (
       <Link href="/onboarding">
@@ -165,7 +113,6 @@ export function AccountState({ compact = false }: { compact?: boolean }) {
     );
   }
 
-  // ── Needs identity verification ────────────────────────────────────────────
   if (next === "VERIFY_IDENTITY") {
     return (
       <Link href="/kyc">
@@ -182,7 +129,6 @@ export function AccountState({ compact = false }: { compact?: boolean }) {
     );
   }
 
-  // ── Provisioning failed: say why, and offer a retry ────────────────────────
   if (next === "RETRY_PROVISIONING") {
     return (
       <div className={`${shell} border-destructive/30 bg-destructive-surface`} data-testid="account-provisioning-failed">
@@ -190,10 +136,7 @@ export function AccountState({ compact = false }: { compact?: boolean }) {
           <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
           <span className="text-caption font-bold text-destructive">Your account could not be created</span>
         </div>
-        {/*
-          The actual provider reason. The API has always returned this; the
-          dashboard discarded it and showed an empty space instead.
-        */}
+        {}
         <p className="mt-0.5 break-words text-micro text-destructive/80">
           {status.account.provisioningError}
         </p>
@@ -212,7 +155,6 @@ export function AccountState({ compact = false }: { compact?: boolean }) {
     );
   }
 
-  // ── Ready to generate ──────────────────────────────────────────────────────
   return (
     <div className={`${shell} border-primary/30 bg-primary-surface`} data-testid="account-generate">
       <div className="flex items-center gap-2">

@@ -1,11 +1,3 @@
-/**
- * The date picker's arithmetic.
- *
- * Worth testing directly because the app has no native date picker: this grid IS the
- * picker, and the ways a hand-built calendar goes wrong — the leading gap, a month
- * that starts on a Sunday, February in a leap year, December rolling the year — are
- * all off-by-one bugs that look fine until a customer taps the wrong day.
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -23,11 +15,8 @@ import {
 
 describe('the weekday a date falls on', () => {
   it('is Monday-indexed', () => {
-    // 1 August 2026 is a Saturday: column 5 in a Monday-first week.
     expect(weekdayIndex(2026, 8, 1)).toBe(5);
-    // 3 August 2026 is a Monday.
     expect(weekdayIndex(2026, 8, 3)).toBe(0);
-    // 2 August 2026 is a Sunday — the last column, not the first.
     expect(weekdayIndex(2026, 8, 2)).toBe(6);
   });
 
@@ -45,7 +34,6 @@ describe('the month grid', () => {
   });
 
   it('starts cleanly when the 1st is a Monday', () => {
-    // 1 June 2026 is a Monday: no leading gap at all.
     const rows = monthMatrix(2026, 6);
     expect(rows[0]![0]).toBe(1);
     expect(rows[0]).not.toContain(null);
@@ -61,7 +49,7 @@ describe('the month grid', () => {
     const cases: [number, number, number][] = [
       [2026, 1, 31],
       [2026, 2, 28],
-      [2028, 2, 29], // leap year
+      [2028, 2, 29],
       [2026, 4, 30],
       [2026, 12, 31],
     ];
@@ -109,7 +97,6 @@ describe('moving between months', () => {
 describe('comparing days', () => {
   it('orders by calendar date, not by field', () => {
     expect(compareYmd({ year: 2026, month: 3, day: 15 }, { year: 2026, month: 8, day: 2 })).toBeLessThan(0);
-    // The trap: day 15 > day 2, but March is before August.
     expect(compareYmd({ year: 2026, month: 8, day: 2 }, { year: 2026, month: 3, day: 15 })).toBeGreaterThan(0);
     expect(compareYmd({ year: 2026, month: 8, day: 2 }, { year: 2026, month: 8, day: 2 })).toBe(0);
   });
@@ -161,8 +148,6 @@ describe('the picker arrows', () => {
   });
 
   it('can still reach the maximum month from the month after it', () => {
-    // The arrow that mattered: forward is dead in August, but a customer who somehow
-    // lands in September must be able to come back.
     expect(canGoBack({ year: 2026, month: 9 }, { year: 2026, month: 3, day: 1 })).toBe(true);
   });
 });

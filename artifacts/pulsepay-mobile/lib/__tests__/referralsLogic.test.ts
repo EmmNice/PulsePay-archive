@@ -1,21 +1,3 @@
-/**
- * Referral presentation logic.
- *
- * ## The defects these pin
- *
- * 1. THE SCREEN PROMISED THE WRONG REWARD. Copy said "earn free transfers" and
- *    "You earn 3 free transfers" — three tokens to the referrer only. The reward
- *    is ₦500 cash to BOTH sides. Nothing here may reintroduce token wording.
- * 2. IT SAID REWARDS ARE CREDITED "AUTOMATICALLY". Payout is a two-step process:
- *    a referral is `earned` when the friend qualifies and `paid` when it is
- *    released. A customer sitting in `earned` was being told, in effect, that
- *    nothing had happened. `reviewNotice` is the fix and must never read like a
- *    failure.
- * 3. THE AMOUNT WAS HARDCODED IN THE COPY. It now comes from the server so an
- *    operator can change `referral_cash_reward_ngn` without shipping an app, and
- *    the fallback only applies when the API omits it.
- */
-
 import { describe, it, expect } from 'vitest';
 import {
   FALLBACK_FUNDING_THRESHOLD_NGN,
@@ -73,8 +55,6 @@ describe('referralDisplay', () => {
     const d = referralDisplay({ referralCode: 'PPAAAAAA' });
     expect(d.rewardPerSideNgn).toBe(FALLBACK_REWARD_NGN);
     expect(d.fundingThresholdNgn).toBe(FALLBACK_FUNDING_THRESHOLD_NGN);
-    // A server-supplied amount always wins — this is what makes the reward
-    // operator-configurable without an app release.
     expect(referralDisplay({ rewardPerSideNgn: 750 }).rewardPerSideNgn).toBe(750);
   });
 
@@ -161,7 +141,6 @@ describe('reviewNotice', () => {
     expect(notice).toMatch(/₦500/);
     expect(notice).toMatch(/awaiting review/i);
     expect(notice).toMatch(/not declined/i);
-    // The words a customer would read as "it did not work".
     expect(notice).not.toMatch(/failed|unsuccessful|error/i);
   });
 
@@ -196,7 +175,6 @@ describe('referralShareLink', () => {
   });
 
   it('derives a /signup link when the server omits one', () => {
-    // /register was the old, 404-ing path — the sign-up route is /signup.
     const link = referralShareLink({}, 'PPABC123');
     expect(link).toBe('https://pulsepay.com.ng/signup?ref=PPABC123');
     expect(link).not.toContain('/register');

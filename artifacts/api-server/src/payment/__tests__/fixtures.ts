@@ -1,8 +1,3 @@
-/**
- * Test fixtures — canonical DTO values used across the test suite.
- * Import from here to ensure consistency and avoid magic literals.
- */
-
 import type {
   VirtualAccountDTO,
   BvnVerificationDTO,
@@ -21,10 +16,6 @@ import type {
   HealthCheckDTO,
 } from "../types/dtos.js";
 
-// ── Virtual Accounts ──────────────────────────────────────────────────────────
-
-// 9PSB provisions exactly ONE wallet account per reference, so the fixture is a
-// single flat account rather than the Monnify-era multi-bank list.
 export const fixture_virtualAccount: VirtualAccountDTO = {
   accountReference: "PP-USER-abc123",
   accountNumber: "1100033670",
@@ -39,8 +30,6 @@ export const fixture_virtualAccount: VirtualAccountDTO = {
     { bankCode: "120001", bankName: "9PSB", accountNumber: "1100033670", accountName: "PP / Jane Doe" },
   ],
 };
-
-// ── BVN ───────────────────────────────────────────────────────────────────────
 
 export const fixture_bvnVerification: BvnVerificationDTO = {
   bvn: "****1234",
@@ -63,8 +52,6 @@ export const fixture_bvnNoMatch: BvnVerificationDTO = {
   isMatch: false,
 };
 
-// ── NIN ───────────────────────────────────────────────────────────────────────
-
 export const fixture_ninVerified: NinVerificationDTO = {
   verified: true,
   message: "NIN verified successfully",
@@ -74,8 +61,6 @@ export const fixture_ninFailed: NinVerificationDTO = {
   verified: false,
   message: "NIN verification failed",
 };
-
-// ── Banks ─────────────────────────────────────────────────────────────────────
 
 export const fixture_banks: BankDTO[] = [
   { name: "Guaranty Trust Bank", code: "058" },
@@ -88,8 +73,6 @@ export const fixture_bankAccount: BankAccountDTO = {
   accountName: "JOHN A DOE",
   bankCode: "058",
 };
-
-// ── Disbursements ─────────────────────────────────────────────────────────────
 
 export const fixture_disbursement: DisbursementDTO = {
   reference: "PP-WD-1700000000-abcd1234",
@@ -109,9 +92,6 @@ export const fixture_disbursementPending: DisbursementDTO = {
   status: "PENDING",
 };
 
-// ── Transaction Status ────────────────────────────────────────────────────────
-
-// Shaped like a 9PSB wallet_requery (TSQ) result — responseCode "00" => SUCCESS.
 export const fixture_transactionStatus: TransactionStatusDTO = {
   transactionReference: "PP-XFER-1001",
   paymentReference: "A220301204023",
@@ -122,8 +102,6 @@ export const fixture_transactionStatus: TransactionStatusDTO = {
   paidAt: "2024-01-15T10:30:00.000Z",
   meta: { responseCode: "00" },
 };
-
-// ── Card Payments ─────────────────────────────────────────────────────────────
 
 export const fixture_cardPaymentInit: CardPaymentInitDTO = {
   reference: "PP-CARD-1700000000-abc12345-abcd1234",
@@ -147,8 +125,6 @@ export const fixture_cardPaymentVerify: CardPaymentVerifyDTO = {
   email: "jane@example.com",
   channel: "card",
 };
-
-// ── Virtual Cards ─────────────────────────────────────────────────────────────
 
 export const fixture_usdVirtualCard: VirtualCardDTO = {
   cardId: "the issuer-card-uuid-001",
@@ -190,8 +166,6 @@ export const fixture_activeCard: CardStatusDTO = {
   status: "active",
 };
 
-// ── Customer ──────────────────────────────────────────────────────────────────
-
 export const fixture_customer: CustomerDTO = {
   customerId: "the issuer-customer-001",
   firstName: "Jane",
@@ -204,8 +178,6 @@ export const fixture_pendingCustomer: CustomerDTO = {
   ...fixture_customer,
   status: "PENDING",
 };
-
-// ── Merchant Tokens ───────────────────────────────────────────────────────────
 
 export const fixture_merchantTokens: MerchantTokenDTO[] = [
   {
@@ -221,10 +193,6 @@ export const fixture_merchantTokens: MerchantTokenDTO[] = [
   },
 ];
 
-// ── Webhooks ──────────────────────────────────────────────────────────────────
-
-// Real Flutterwave `charge.completed` payload shape.
-// Source: https://developer.flutterwave.com/v3.0/docs/webhooks
 export const fixture_flutterwaveWebhookPayload = {
   event: "charge.completed",
   data: {
@@ -268,8 +236,6 @@ export const fixture_flutterwaveWebhookEvent: WebhookEventDTO = {
   },
   rawPayload: fixture_flutterwaveWebhookPayload,
 };
-
-// ── Health ────────────────────────────────────────────────────────────────────
 
 export const fixture_healthHealthy: HealthCheckDTO = {
   provider: "psb",

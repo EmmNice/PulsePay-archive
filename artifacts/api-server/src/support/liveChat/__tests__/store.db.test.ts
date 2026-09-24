@@ -1,11 +1,3 @@
-/**
- * The guarantees a live conversation rests on, against a real Postgres.
- *
- * Ordering, dedup and "closed is terminal" are all enforced in SQL — a row-locked allocator, two
- * partial unique indexes and a conditional UPDATE. A mock would assert the shape of a query object
- * instead of what Postgres actually does with it, which for a concurrency guarantee is no test at
- * all. PGlite is Postgres compiled to WASM in-process, the same harness the bill tests use.
- */
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 
@@ -13,13 +5,6 @@ process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
 const pg = new PGlite();
 
-/**
- * A `pg.Pool` shim over PGlite.
- *
- * `connect()` hands back the same underlying connection, which is what makes BEGIN/COMMIT in
- * `appendMessage` behave: PGlite is single-connection, so a transaction opened on it is the
- * transaction every subsequent statement runs inside.
- */
 const poolShim = {
   query: (text: string, params?: unknown[]) => pg.query(text, params as any[]),
   connect: async () => ({
@@ -47,7 +32,6 @@ beforeEach(async () => {
   await pg.query(`DELETE FROM support_agent_presence`);
 });
 
-/** An agent who polled the queue `secondsAgo` ago. Presence is a heartbeat, nothing more. */
 async function present(staffId: string, secondsAgo = 0) {
   await pg.query(
     `INSERT INTO support_agent_presence (staff_id, staff_name, last_seen_at)
@@ -97,11 +81,6 @@ describe("ordering", () => {
   });
 
   it("does not reuse a position when writers interleave", async () => {
-    /*
-     * The allocator takes a row lock, so concurrent appends to one conversation are serialised. What
-     * matters is not which order they land in but that no two share a `seq` — the unique index would
-     * otherwise be the thing that noticed, by failing somebody's message.
-     */
     const s = await session();
     await Promise.all(
       ["a", "b", "c", "d", "e"].map((text) =>
@@ -124,7 +103,6 @@ describe("ordering", () => {
 
     const missed = await store.messagesSince(s.id, 2);
     expect(missed.map((m) => m.text)).toEqual(["three", "four"]);
-    // And a client that is up to date is sent nothing rather than the tail again.
     expect(await store.messagesSince(s.id, 4)).toEqual([]);
   });
 });
@@ -157,7 +135,6 @@ describe("dedup", () => {
     await store.appendMessage({ sessionId: s.id, author: "customer", text: "one", clientToken: "t1" });
     await store.appendMessage({ sessionId: s.id, author: "customer", text: "two", clientToken: "t2" });
 
-    // A gap here would make a resuming client wait forever for a message that does not exist.
     expect((await store.messagesSince(s.id, 0)).map((m) => m.seq)).toEqual([1, 2]);
   });
 
@@ -176,7 +153,6 @@ describe("dedup", () => {
   });
 
   it("does not dedup messages that carry no token", async () => {
-    // The assistant's and the system's lines have none, and two identical ones are legitimate.
     const s = await session();
     await store.appendMessage({ sessionId: s.id, author: "assistant", text: "Anything else?" });
     await store.appendMessage({ sessionId: s.id, author: "assistant", text: "Anything else?" });
@@ -197,11 +173,6 @@ describe("the status ladder", () => {
     const first = await store.requestAgent(s.id);
     const second = await store.requestAgent(s.id);
     expect(second?.status).toBe("WAITING_AGENT");
-    /*
-     * The clock does not restart, or a customer could keep pushing themselves up the queue by asking
-     * again. Compared by VALUE: pg hands back a fresh Date object per row, so identity would fail on
-     * two timestamps that are the same instant.
-     */
     expect(new Date(second!.waitingSince!).getTime()).toBe(
       new Date(first!.waitingSince!).getTime(),
     );
@@ -231,9 +202,7 @@ describe("the status ladder", () => {
     expect(closed?.status).toBe("CLOSED");
     expect(closed?.closedAt).toBeTruthy();
 
-    // A second close must not rewrite who closed it or when.
     expect(await store.closeSession(s.id, "staff-2")).toBeNull();
-    // And there is no path back: requesting an agent on a closed chat changes nothing.
     const after = await store.requestAgent(s.id);
     expect(after?.status).toBe("CLOSED");
   });
@@ -257,7 +226,6 @@ describe("what the customer is shown", () => {
     expect(fromAgent.authorName).toBe("PulsePay Support");
     expect(JSON.stringify(messages)).not.toContain("Ada Obi");
 
-    // …while the audit trail keeps who actually typed it.
     const raw = await pg.query<{ author_name: string; author_staff_id: string }>(
       `SELECT author_name, author_staff_id FROM support_chat_messages WHERE author = 'agent'`,
     );
@@ -272,7 +240,6 @@ describe("what the customer is shown", () => {
 
     const [reloaded] = await store.sessionsFor("user-1");
     expect(reloaded!.title).toBe("My transfer failed");
-    // The preview moves with the conversation; the title does not, or the list is unreadable.
     expect(reloaded!.preview).toBe("and I was debited");
   });
 
@@ -314,14 +281,8 @@ describe("the agent queue", () => {
   });
 });
 
-
 describe("a waiting customer is handed to somebody without anyone pressing anything", () => {
   it("assigns to a present agent", async () => {
-    /*
-     * The reported complaint: the assistant says it is transferring the customer, and then nothing
-     * happens until a person notices the queue and presses Claim. The customer is left holding a
-     * promise.
-     */
     const s = await session();
     await store.requestAgent(s.id);
     await present("staff-1");
@@ -332,11 +293,6 @@ describe("a waiting customer is handed to somebody without anyone pressing anyth
   });
 
   it("leaves it in the queue when nobody is there", async () => {
-    /*
-     * Null is the correct outcome, not a failure. A conversation sitting in a visible queue is
-     * better off than one parked on somebody who is not at their desk — the queue is what draws
-     * attention to it.
-     */
     const s = await session();
     await store.requestAgent(s.id);
     expect(await store.autoAssign(s.id)).toBeNull();
@@ -344,7 +300,6 @@ describe("a waiting customer is handed to somebody without anyone pressing anyth
   });
 
   it("ignores an agent whose console stopped polling", async () => {
-    // "Has a login" is not the same question as "is here now".
     const s = await session();
     await store.requestAgent(s.id);
     await present("stale", store.AGENT_PRESENT_WINDOW_SECONDS + 30);
@@ -352,10 +307,6 @@ describe("a waiting customer is handed to somebody without anyone pressing anyth
   });
 
   it("spreads work rather than always picking the same person", async () => {
-    /*
-     * Ordering by `staff_id` alone is stable, which is exactly the wrong kind of stable for
-     * distributing work: every new customer would go to whoever sorts first.
-     */
     await present("staff-a");
     await present("staff-b");
 
@@ -369,15 +320,10 @@ describe("a waiting customer is handed to somebody without anyone pressing anyth
 
     expect(one?.agentStaffId).toBeTruthy();
     expect(two?.agentStaffId).toBeTruthy();
-    // The second goes to whoever is not already carrying one.
     expect(two?.agentStaffId).not.toBe(one?.agentStaffId);
   });
 
   it("cannot double-assign a conversation somebody already claimed", async () => {
-    /*
-     * Auto-assign goes through `claimSession`, so it inherits the conditional UPDATE. It is the same
-     * path with the button pressed for you, not a second weaker route into the same state.
-     */
     const s = await session();
     await store.requestAgent(s.id);
     await present("staff-1");
@@ -389,11 +335,6 @@ describe("a waiting customer is handed to somebody without anyone pressing anyth
 
 describe("an assigned conversation nobody attends goes back in the queue", () => {
   it("releases it when the agent has said nothing and has gone away", async () => {
-    /*
-     * The safety net auto-assignment REQUIRES. Assigning by itself can make things worse: a customer
-     * handed to somebody with the console open and nobody in the chair is worse off than one in a
-     * visible queue, because nothing is drawing attention to them any more.
-     */
     const s = await session();
     await store.requestAgent(s.id);
     await present("ghost");
@@ -407,10 +348,6 @@ describe("an assigned conversation nobody attends goes back in the queue", () =>
   });
 
   it("leaves a conversation the agent has actually replied in", async () => {
-    /*
-     * An agent who has spoken owns it, however long they then take to type. That is a conversation in
-     * progress, not an abandoned one, and yanking it away mid-thought would be worse than the bug.
-     */
     const s = await session();
     await store.requestAgent(s.id);
     await present("busy");
@@ -433,7 +370,6 @@ describe("an assigned conversation nobody attends goes back in the queue", () =>
   });
 
   it("never touches a closed conversation", async () => {
-    // Closed is terminal. Reopening one by housekeeping would be the worst possible way to break it.
     const s = await session();
     await store.requestAgent(s.id);
     await present("gone");

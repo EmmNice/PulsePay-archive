@@ -10,17 +10,6 @@ import { Button } from '@/components/Button';
 import { BUSINESS_TYPES, directorName, validateDraft } from '@/lib/business';
 import { useBusinessDraft } from './_layout';
 
-/**
- * Step 3 — review and submit.
- *
- * Validates the whole draft again before sending. Not belt-and-braces: the
- * per-step checks cannot see across steps, and the one rule that only exists
- * between entries — two directors sharing a BVN — can only be caught here.
- *
- * Server errors are surfaced VERBATIM rather than replaced with local copy. The
- * server is the authority, it names the field and the director, and paraphrasing
- * it would mean a customer reading a guess about why their application bounced.
- */
 export default function BusinessReviewScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -57,11 +46,6 @@ export default function BusinessReviewScreen() {
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['business-verification'] });
-      /*
-       * Clear the draft the moment it has been accepted. It holds several people's
-       * BVNs in memory, and there is no reason to keep them for a submission that
-       * has already landed.
-       */
       reset();
       router.replace('/business/success');
     },
@@ -69,8 +53,6 @@ export default function BusinessReviewScreen() {
       const message = e instanceof ApiError ? e.message : 'Something went wrong. Please try again.';
       setError(message);
       if (e instanceof ApiError && e.status === 409) {
-        // Already has an open application, or is already a business. Both mean
-        // there is nothing to submit and the hub is where the answer is.
         Alert.alert('Nothing to submit', message, [
           { text: 'OK', onPress: () => router.replace('/business') },
         ]);
@@ -137,8 +119,7 @@ export default function BusinessReviewScreen() {
                 <Text style={[styles.rowTitle, { color: colors.foreground }]}>{directorName(d)}</Text>
                 <Text style={[styles.rowSub, { color: colors.mutedForeground }]}>
                   {d.role ? `${d.role} · ` : ''}
-                  {/* Masked even here, on the customer's own device — there is no
-                      reason to reprint an identity number they already typed. */}
+                  {}
                   BVN •••••••{d.bankVerificationNumber.replace(/\D/g, '').slice(-4)} · {d.email}
                 </Text>
               </View>

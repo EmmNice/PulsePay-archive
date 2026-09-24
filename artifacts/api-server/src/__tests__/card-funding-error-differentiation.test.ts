@@ -1,33 +1,6 @@
-/**
- * Card Funding Error Differentiation
- *
- * The catch block in POST /api/wallet/fund-card/initialize differentiates the CAUSE for support
- * (via a stable `code`) while showing the customer copy that is always neutral, retryable, and
- * free of any provider name or raw upstream string:
- *   (a) not configured        -> 503 PROVIDER_NOT_CONFIGURED
- *   (b) provider rejected 4xx  -> 503 PROVIDER_REJECTED
- *   (c) network error          -> 503 PROVIDER_NETWORK_ERROR
- *   (d) unknown                -> 503 CARD_FUNDING_UNAVAILABLE
- *
- * ## Why this file changed
- *
- * It previously asserted branch (b) returned **502** with the message
- * `Flutterwave rejected the request: <raw upstream string>`. A customer reported seeing exactly
- * that — "REQUEST FAILED 502" — and it was wrong on three counts: a 502 reads as "the app is
- * broken", the raw upstream string means nothing to a customer, and naming the fulfilment provider
- * in customer copy breaks the vendor-name rule. Every branch is now a calm 503 with vendor-free
- * copy; the cause lives in the log and the `code`. The two guard tests at the end pin that no branch
- * can regress to a 502 and no customer message can name the provider.
- *
- * These tests validate the FlutterwaveError classification logic and the
- * FlutterwaveAdapter publicKey propagation independently of the HTTP layer.
- */
-
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { FlutterwaveError } from "../flutterwave.js";
 import { classifyProviderError } from "../payment/types/errors.js";
-
-// ── FlutterwaveError classification (what the route catch block inspects) ─────
 
 describe("FlutterwaveError error differentiation", () => {
   it("identifies a not-configured error (httpStatus 503, message contains 'not configured')", () => {
@@ -64,18 +37,11 @@ describe("FlutterwaveError error differentiation", () => {
   it("classifyProviderError preserves FlutterwaveError as originalError", () => {
     const flwErr = new FlutterwaveError("Some provider error", 400, { detail: "bad request" });
     const classified = classifyProviderError("flutterwave", flwErr, "initializeCardPayment");
-    // The classified error should store the original FlutterwaveError
     expect(classified.originalError).toBe(flwErr);
   });
 });
 
-// ── Route-level error mapping logic (unit test of the classification) ─────────
-
 describe("route catch block error mapping logic", () => {
-  /**
-   * This mirrors the exact logic in the route handler catch block.
-   * Given an error, returns the response that would be sent.
-   */
   function classifyForResponse(e: any): { status: number; body: { message: string; code?: string } } {
     const flwErr =
       e instanceof FlutterwaveError
@@ -119,7 +85,6 @@ describe("route catch block error mapping logic", () => {
     const result = classifyForResponse(err);
     expect(result.status).toBe(503);
     expect(result.body.code).toBe("PROVIDER_REJECTED");
-    // The raw upstream string must not reach the customer.
     expect(result.body.message).not.toContain("Invalid amount");
     expect(result.body.message).not.toMatch(/rejected the request/i);
   });
@@ -154,11 +119,6 @@ describe("route catch block error mapping logic", () => {
     expect(result.status).toBe(503);
   });
 
-  /*
-   * The two properties the customer report was about, asserted over EVERY branch rather than
-   * example-by-example: nothing here may return a 502, and no customer-facing message may name the
-   * provider or leak a raw upstream string.
-   */
   it("never returns a 502 from any card-funding-init error branch", () => {
     const cases = [
       new FlutterwaveError("Flutterwave is not configured", 503),
@@ -188,19 +148,14 @@ describe("route catch block error mapping logic", () => {
   });
 });
 
-// ── FlutterwaveAdapter publicKey propagation ─────────────────────────────────
-
 describe("FlutterwaveAdapter includes publicKey in CardPaymentInitDTO", () => {
   it("test mode response includes publicKey from env when set", async () => {
-    // Set the env var for this test
     const original = process.env.FLW_PUBLIC_KEY;
     process.env.FLW_PUBLIC_KEY = "FLWPUBK_TEST-abc123";
-    // Unset FLW_SECRET_KEY to force test mode
     const origSecret = process.env.FLW_SECRET_KEY;
     delete process.env.FLW_SECRET_KEY;
 
     try {
-      // Dynamic import to pick up env changes (paymentConfig uses lazy getters)
       const { FlutterwaveAdapter } = await import("../payment/adapters/FlutterwaveAdapter.js");
       const adapter = new FlutterwaveAdapter();
       const result = await adapter.initializeCardPayment({

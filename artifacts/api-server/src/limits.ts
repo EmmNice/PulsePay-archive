@@ -1,34 +1,9 @@
-/**
- * Transaction Limits — SINGLE SOURCE OF TRUTH
- * ============================================
- *
- * Every tier limit in PulsePay is defined here and nowhere else. Before this
- * module the same numbers were duplicated in four places that had already
- * drifted apart:
- *
- *   - kyc.ts KYC_TIERS                     (daily + balance, Tier 2 daily wrong)
- *   - handleInboundWebhook.ts KYC_BALANCE_CAPS
- *   - routes.ts ADMIN_BALANCE_CAPS         (plus a stray `?? 50_000` default)
- *   - routes.ts TIER_DAILY_LIMITS / TIER_BALANCE_LIMITS  (dead, never read)
- *
- * A limit that is written down in four places is not a limit, it is four
- * different limits. All four now derive from `TIER_LIMITS` below.
- *
- * Three distinct caps per tier:
- *   perTransaction — largest single debit allowed
- *   daily          — total debits allowed in a rolling 24-hour window
- *   balanceCap     — largest balance the wallet may ever hold
- *
- * `perTransaction` did not exist anywhere in the codebase before this module.
- */
-
 import { sql, and, eq, gte, inArray, ne, notInArray } from "drizzle-orm";
 import { cardSettings, transactions, users, wallets } from "@workspace/db";
 import { db } from "./db";
 import { evaluateTransferHold } from "./transferHold";
 import { PND_CUSTOMER_MESSAGE } from "./pnd";
 
-/** Marker for "no ceiling". Comparisons work naturally; never rendered raw to users. */
 export const UNLIMITED = Number.POSITIVE_INFINITY;
 
 export type KycTier = 0 | 1 | 2 | 3;
@@ -40,60 +15,13 @@ export interface TierLimits {
   readonly balanceCap: number;
 }
 
-/**
- * Authoritative tier limits.
- *
- * "Maximum single/allowed spend limit" in the product spec is enforced as BOTH
- * a per-transaction and a rolling-24h ceiling at the same value. That is the
- * strictest reading consistent with the wording: a Tier 1 customer can neither
- * push a single debit above ₦50,000 nor exceed ₦50,000 across a day. Enforcing
- * only the daily total (the previous behaviour) satisfies "allowed spend" but
- * silently ignores "single".
- */
 export const TIER_LIMITS: Readonly<Record<KycTier, TierLimits>> = {
   0: { label: "Basic",       perTransaction: 3_000,     daily: 3_000,     balanceCap: 20_000 },
   1: { label: "Standard",    perTransaction: 50_000,    daily: 50_000,    balanceCap: 300_000 },
-  /*
-   * Tier 2 daily raised from ₦100,000 to ₦200,000.
-   *
-   * ₦100,000 was too strict, and the mistake was a conflation of two different
-   * regulated numbers. CBN's revised mobile-money limits put KYC level 2 at a
-   * ₦200,000 daily CUMULATIVE transaction limit against a ₦500,000 cumulative
-   * balance — which is the pairing our ₦500,000 balanceCap already came from. The
-   * ₦100,000 figure is the maximum SINGLE deposit for a tier 2 account, i.e. a
-   * per-transaction cap, and it is kept as exactly that.
-   *
-   * So the two caps are deliberately no longer equal at this tier: ₦100,000 in one
-   * go, ₦200,000 across a rolling day. Every other tier keeps a single value for
-   * both because no separate single-transaction figure is published for them.
-   *
-   * The effect of the old value on real customers: a Tier 2 user who had sent
-   * ₦100,000 was refused for the rest of the day at half the allowance they were
-   * entitled to, and told to "complete Tier 3 verification" to fix a limit that was
-   * already theirs.
-   */
   2: { label: "Pro",         perTransaction: 100_000,   daily: 200_000,   balanceCap: 500_000 },
-  /*
-   * Tier 3 is "Premium", and its daily allowance is ₦2,000,000 — NOT the ₦5,000,000 regulatory
-   * ceiling below it. The ceiling is the most an operator may configure; this is what is actually
-   * enforced. ₦5,000,000 is reached only through the Ultimate grant, which is a reviewed decision
-   * per customer rather than a tier everybody verifies into.
-   */
   3: { label: "Premium",     perTransaction: 2_000_000, daily: 2_000_000, balanceCap: 5_000_000 },
 } as const;
 
-/**
- * The highest value an operator may configure per tier.
- *
- * Regulatory ceilings, not defaults. They exist because the settings introduced
- * below could otherwise widen a limit past what PulsePay is licensed to allow, and
- * a misconfigured limit is not a UX problem — it is unlicensed money movement,
- * discovered by an examiner rather than by us.
- *
- * Tier 3's daily ceiling is the ₦5,000,000 cumulative figure, which is ABOVE our
- * ₦2,000,000 default. That is deliberate: raising it becomes a compliance decision
- * that needs no deploy, and lowering any limit is always available.
- */
 export const REGULATORY_TIER_CEILINGS: Readonly<
   Record<KycTier, { perTransaction: number; daily: number }>
 > = {
@@ -103,18 +31,6 @@ export const REGULATORY_TIER_CEILINGS: Readonly<
   3: { perTransaction: 5_000_000, daily: 5_000_000 },
 } as const;
 
-/**
- * Settings keys an operator may set, one per tier per cap.
- *
- * Stored in `card_settings`, which is the de-facto application settings table
- * despite its name — `fx_base_rate` and every card fee already live there, so a
- * second key/value table would mean two places to look for "what is configured".
- *
- * Only `perTransaction` and `daily` are configurable. `balanceCap` deliberately is
- * NOT: it is enforced on the inbound credit path through the synchronous
- * `balanceCapFor`, and exposing a knob that silently does nothing on that path is
- * worse than exposing no knob at all.
- */
 export function tierLimitSettingKey(tier: KycTier, cap: "per_txn" | "daily"): string {
   return `tier_${tier}_${cap}_limit_ngn`;
 }
@@ -123,14 +39,6 @@ export const TIER_LIMIT_SETTING_KEYS: readonly string[] = ([0, 1, 2, 3] as KycTi
   (tier) => [tierLimitSettingKey(tier, "per_txn"), tierLimitSettingKey(tier, "daily")],
 );
 
-/**
- * Validate one operator-supplied limit.
- *
- * Returns the accepted number, or an explanation of the refusal. Refuses anything
- * above the regulatory ceiling and anything non-positive — a zero would read as
- * "unlimited" to a careless reader of the comparison while actually freezing every
- * payment on that tier.
- */
 export function validateTierLimit(
   tier: KycTier,
   cap: "perTransaction" | "daily",
@@ -151,20 +59,10 @@ export function validateTierLimit(
   return { ok: true, value: Math.floor(value) };
 }
 
-/** True when this settings key configures a tier limit. */
 export function isTierLimitSettingKey(key: string): boolean {
   return TIER_LIMIT_SETTING_KEYS.includes(key);
 }
 
-/**
- * Validate a tier-limit setting by key, in the shape the admin settings route uses.
- *
- * Mirrors `cardFx.validateFxSetting` deliberately: these keys go through the existing
- * `PATCH /api/admin/card-settings/:key`, which is already super-admin gated, already
- * writes an audit entry naming the old and new value, and already refuses unknown
- * keys. A second endpoint for "the other kind of money setting" would duplicate all
- * three and inevitably drift from them.
- */
 export function validateTierLimitSetting(
   key: string,
   value: unknown,
@@ -186,35 +84,9 @@ export function validateTierLimitSetting(
   };
 }
 
-/**
- * The limits actually in force, defaults overlaid with operator settings.
- *
- * Read fresh on every call, matching `getFxConfig` and `cardFailurePolicy`: a
- * cached limit is a limit that keeps applying after compliance has changed it,
- * which during an incident is exactly the wrong behaviour.
- *
- * Never throws. A settings table that cannot be read falls back to the defaults
- * rather than to "no limit" — the whole module fails closed, and a limit check that
- * cannot consult its configuration must not become permissive.
- */
 export async function effectiveTierLimits(
   exec: Executor,
   opts?: {
-    /**
-     * Set when `exec` is a transaction that must survive this read failing.
-     *
-     * In Postgres, ONE failed statement aborts the entire transaction — every
-     * subsequent statement returns "current transaction is aborted". So a plain
-     * try/catch around a read inside the debit transaction does not achieve what it
-     * looks like it achieves: the catch runs, the defaults are chosen, and then the
-     * debit fails anyway on a poisoned transaction. The fallback would be dead code
-     * that reads as a safety net.
-     *
-     * A savepoint is the only way to make the read genuinely recoverable in-place.
-     * This was caught by tests whose schema had no `card_settings` table: nine of
-     * them failed with "Failed query: UPDATE wallets" — the UPDATE, not the SELECT,
-     * which is precisely the poisoning.
-     */
     inTransaction?: boolean;
   },
 ): Promise<Readonly<Record<KycTier, TierLimits>>> {
@@ -230,8 +102,6 @@ export async function effectiveTierLimits(
     try {
       await (exec as any).execute(sql.raw(`SAVEPOINT ${SAVEPOINT}`));
     } catch {
-      // No savepoint means no protected read. Use the defaults rather than risk
-      // aborting a transaction that is about to move money.
       return merged;
     }
   }
@@ -252,9 +122,6 @@ export async function effectiveTierLimits(
       const tier = Number(match[1]) as KycTier;
       const cap = match[2] === "daily" ? ("daily" as const) : ("perTransaction" as const);
       const parsed = Number.parseFloat(row.value);
-      // Re-validated on READ, not only on write. A value that reached the table by
-      // another route — a hand-run UPDATE, a restored dump, a migration — must not be
-      // able to widen a limit past the ceiling just because it skipped the API.
       const checked = validateTierLimit(tier, cap, parsed);
       if (checked.ok) merged[tier] = { ...merged[tier], [cap]: checked.value };
       else {
@@ -269,12 +136,6 @@ export async function effectiveTierLimits(
         `${err instanceof Error ? err.message : String(err)}`,
     );
     if (opts?.inTransaction) {
-      /*
-       * Unpoison the transaction so the caller's debit can still proceed under the
-       * default limits. Defaults are the SAFE direction here: every one of them is at
-       * or below its regulatory ceiling, so falling back can only ever be as strict or
-       * stricter than what an operator configured.
-       */
       await (exec as any)
         .execute(sql.raw(`ROLLBACK TO SAVEPOINT ${SAVEPOINT}`))
         .catch(() => {});
@@ -284,28 +145,8 @@ export async function effectiveTierLimits(
   return merged;
 }
 
-// ── Account type ────────────────────────────────────────────────────────────
-
 export type AccountType = "INDIVIDUAL" | "BUSINESS";
 
-/**
- * A VERIFIED business account has no PulsePay-imposed ceiling on what it may
- * hold or move.
- *
- * "Unlimited" here means exactly one thing: these three numbers do not constrain
- * the account. It does NOT mean unchecked. A business payment still passes
- * through, in order:
- *
- *   - the fraud engine (`fraud/engine.ts`), which never consults tier or account
- *     type, so a business moving ₦50m is scored the same way as anyone else —
- *     within its limits and still capable of structuring
- *   - `enforceComplianceLimits`, which refuses a BLOCKED account
- *   - the balance check in the debit itself, which is arithmetic, not policy
- *   - the provider's own ceilings, which are not ours to raise
- *   - every admin control: suspension, restriction, service toggles
- *
- * Only the tier ceiling is lifted. Nothing else is.
- */
 export const BUSINESS_LIMITS: TierLimits = {
   label: "Business Account",
   perTransaction: UNLIMITED,
@@ -317,27 +158,10 @@ export function normalizeAccountType(raw: string | null | undefined): AccountTyp
   return String(raw ?? "").toUpperCase() === "BUSINESS" ? "BUSINESS" : "INDIVIDUAL";
 }
 
-/**
- * The limits that actually apply to an account.
- *
- * A business account is unlimited only once it is VERIFIED. An unverified
- * applicant is still an individual on individual limits — otherwise merely
- * *claiming* to be a business would lift every ceiling, which is precisely the
- * self-service escalation the brief rules out.
- */
 export function limitsFor(input: {
   tier: number | null | undefined;
   accountType?: string | null;
-  /**
-   * The configured table from `effectiveTierLimits`. Omitted falls back to the
-   * compiled defaults, which keeps every existing synchronous caller — and the pure
-   * unit tests — working unchanged.
-   */
   configured?: Readonly<Record<KycTier, TierLimits>>;
-  /**
-   * An approved Premium VIP grant for THIS customer. Omitted or null means none, which
-   * is every account that has not been through the upgrade review.
-   */
   premiumVip?: PremiumVipGrant | null;
 }): TierLimits {
   if (normalizeAccountType(input.accountType) === "BUSINESS") return BUSINESS_LIMITS;
@@ -347,39 +171,12 @@ export function limitsFor(input: {
   return applyPremiumVip(base, tier, input.premiumVip);
 }
 
-/**
- * A per-user ceiling granted by an administrator after review.
- *
- * Naira, not kobo, to match `TierLimits` — this value is compared against `amount` in
- * `evaluateSpend`, which is naira throughout.
- */
 export interface PremiumVipGrant {
   dailyNgn?: number | null;
   perTxnNgn?: number | null;
   balanceUncapped?: boolean | null;
 }
 
-/**
- * Layer an approved grant over the tier's limits.
- *
- * ## Three rules, each of which exists to stop a specific way this could go wrong
- *
- * **Tier 3 only.** A grant is issued off the back of Tier 3 identity and address
- * verification, so it must not survive the customer's tier being *reduced* — if compliance
- * demotes an account, the elevated ceiling has to go with it. Gating on the tier at read
- * time rather than trusting the stored grant means a demotion is effective immediately and
- * needs no second write to clean up.
- *
- * **Clamped to the regulatory ceiling.** `REGULATORY_TIER_CEILINGS[3]` is the licensed
- * envelope, and a stored grant is data — which means a bad admin input, a bad migration or
- * a corrupted row could otherwise put an unlicensed ceiling onto the money path. Clamping
- * on READ makes the licence the binding constraint no matter what is in the column.
- *
- * **Only ever raises.** `Math.max` against the tier's own limit, so a grant can never be
- * used to quietly restrict somebody below their tier — restriction has its own machinery
- * (`pnd_restricted_at`, `is_manually_locked`, holds) which is visible, auditable and
- * reversible. A limit that silently shrank via this path would be invisible to all of it.
- */
 export function applyPremiumVip(
   base: TierLimits,
   tier: KycTier,
@@ -398,8 +195,6 @@ export function applyPremiumVip(
   const perTransaction = raise(grant.perTxnNgn, base.perTransaction, ceiling.perTransaction);
   const balanceCap = grant.balanceUncapped ? UNLIMITED : base.balanceCap;
 
-  // Unchanged in every respect means the same object, so `limitsFor` keeps returning the
-  // shared frozen table for the overwhelming majority of accounts.
   if (daily === base.daily && perTransaction === base.perTransaction && balanceCap === base.balanceCap) {
     return base;
   }
@@ -407,52 +202,18 @@ export function applyPremiumVip(
   return { label: ACCOUNT_UPGRADE_LABEL, perTransaction, daily, balanceCap };
 }
 
-/**
- * What a granted account is called.
- *
- * Tier 2 is "Pro" and Tier 3 is "Premium", so this is deliberately neither: the grant is not a
- * tier and must not read like one in a receipt or a limit error. It is an entitlement layered on
- * top of Tier 3.
- */
 export const ACCOUNT_UPGRADE_LABEL = "Ultimate";
 
-/**
- * @deprecated Use {@link ACCOUNT_UPGRADE_LABEL}. Kept as an alias only so an import that has not
- * been updated fails loudly at review rather than silently printing the old name to a customer.
- */
 export const PREMIUM_VIP_LABEL = ACCOUNT_UPGRADE_LABEL;
 
-/**
- * The minimum tier that may hold a Premium VIP grant.
- *
- * Lives here, with the limits, rather than in `limitUpgrade.ts` — that module opens a database
- * connection at import, and a constant describing policy should be readable without one. It is
- * also the value `applyPremiumVip` gates on, so keeping the two together is what stops the gate
- * and the workflow disagreeing about who qualifies.
- *
- * The brief phrases this as `user.kyc_level === 'TIER_3'`; there is no such field — the tier is
- * `users.kyc_tier`, an integer 0–3 — so this is the same rule against the column that exists.
- * `>=` rather than `===` so introducing a tier 4 does not lock out the customers most likely to
- * want the upgrade.
- */
 export const MIN_TIER_FOR_UPGRADE = 3;
 
-/**
- * What approval grants.
- *
- * ₦5,000,000 is not an arbitrary figure: it is exactly `REGULATORY_TIER_CEILINGS[3]`, the licensed
- * maximum for a fully verified individual. Approval therefore lifts a customer to the top of the
- * envelope PulsePay is permitted to operate in, and `applyPremiumVip` clamps against the same
- * constant on read — so the grant and the clamp cannot drift apart, and no stored value can put
- * an unlicensed ceiling on the money path.
- */
 export const PREMIUM_VIP_GRANT = {
   dailyNgn: REGULATORY_TIER_CEILINGS[3].daily,
   perTxnNgn: REGULATORY_TIER_CEILINGS[3].perTransaction,
   balanceUncapped: true,
 } as const;
 
-/** Reads a `numeric` column into the naira number `limitsFor` expects. Null-safe. */
 export function premiumVipGrantFrom(row: {
   premiumVipDailyNgn?: string | number | null;
   premiumVipPerTxnNgn?: string | number | null;
@@ -469,26 +230,6 @@ export function premiumVipGrantFrom(row: {
   return { dailyNgn: daily, perTxnNgn: perTxn, balanceUncapped: uncapped };
 }
 
-/**
- * The `effectiveLimits` block every user-serialising endpoint returns.
- *
- * ## Why this is a function and not three inline copies
- *
- * This is how "Ultimate" reaches the customer: `limitsFor` with the grant returns
- * `label: "Ultimate"` and the ₦5,000,000 figures, and the ordinary tier row for everyone else. The
- * clients prefer this over their local `TIER_DISPLAY`/`TIER_LABELS` table precisely because a
- * hardcoded table cannot know about a per-customer grant.
- *
- * It was built inline on `GET /api/auth/user` only — and the mobile app hydrates its user from
- * `GET /api/auth/me` and from the login response, neither of which had it. So on mobile
- * `effectiveLimits` was ALWAYS undefined, every screen silently fell back to the tier table, and a
- * customer holding the Ultimate grant read "Tier 3 · Premium" on their account screen while the
- * limit-upgrade screen (which asks a different endpoint) correctly said "Your account is Ultimate".
- * Deriving it in one place is what stops the three endpoints disagreeing again.
- *
- * `balanceCap` is serialised as `null` when uncapped: JSON turns Infinity into null anyway, and null
- * is what the clients already read as "No limit".
- */
 export function effectiveLimitsPayload(row: {
   kycTier?: number | null;
   accountType?: string | null;
@@ -509,20 +250,9 @@ export function effectiveLimitsPayload(row: {
   };
 }
 
-/**
- * CBN device-change rule: for 24 hours after switching devices a flat
- * ₦20,000 ceiling applies, overriding the tier limits when it is stricter.
- *
- * Re-exported from `@workspace/nigeria` rather than declared here. It stays exported from
- * this module because `limits.ts` is where the rule is ENFORCED and every existing importer
- * reads it from here — but the number itself now has one definition shared with both
- * clients, which were each rendering their own hand-typed `₦20,000` at the customer.
- * See `lib/nigeria/src/regulation.ts`.
- */
 export { CBN_REACTIVATION_DAILY_LIMIT } from "@workspace/nigeria";
 import { CBN_REACTIVATION_DAILY_LIMIT } from "@workspace/nigeria";
 
-/** Clamp any stored tier value into the valid range. Defends against bad/legacy data. */
 export function normalizeTier(raw: number | null | undefined): KycTier {
   const n = Math.floor(Number(raw ?? 0));
   if (!Number.isFinite(n) || n < 0) return 0;
@@ -534,45 +264,20 @@ export function getTierLimits(raw: number | null | undefined): TierLimits {
   return TIER_LIMITS[normalizeTier(raw)];
 }
 
-/** Naira formatting that renders UNLIMITED as words rather than "∞". */
 export function formatLimit(value: number): string {
   if (!Number.isFinite(value)) return "No limit";
   return `₦${value.toLocaleString("en-NG")}`;
 }
 
-/**
- * Balance cap for a tier, used by every credit path.
- * Returns `undefined` when uncapped so it can be passed straight to
- * `creditWallet`'s optional `capLimit`.
- */
 export function balanceCapFor(
   raw: number | null | undefined,
   accountType?: string | null,
   premiumVip?: PremiumVipGrant | null,
 ): number | undefined {
   const cap = limitsFor({ tier: raw, accountType, premiumVip }).balanceCap;
-  /*
-   * `undefined` is how every caller spells "no ceiling" — `creditWallet({capLimit})` skips
-   * the check when it is absent. So an uncapped Premium VIP grant returns undefined here
-   * for exactly the same reason a BUSINESS account does, and no credit path needed changing.
-   */
   return Number.isFinite(cap) ? cap : undefined;
 }
 
-// ── Daily spend measurement ──────────────────────────────────────────────────
-
-/**
- * Debits that PulsePay levies, rather than spending the customer chose to do.
- *
- * A daily transaction limit is a promise about how much the customer may move.
- * Charging our own fees against that allowance quietly shrinks it: a customer
- * who broke a vault would find their remaining daily headroom reduced by our
- * penalty, and a card maintenance fee could contribute to a "daily limit
- * reached" error on a transfer the customer had every right to make.
- *
- * These rows still appear on the statement and still move the balance. They
- * simply do not consume the customer's allowance.
- */
 export const PLATFORM_FEE_TYPES = [
   "vault_break_penalty",
   "card_maintenance_fee",
@@ -583,38 +288,8 @@ export const PLATFORM_FEE_TYPES = [
   "kyc_lookup_fee",
 ] as const;
 
-/**
- * Movements between two balances the same customer already owns.
- *
- * A daily transaction limit is a promise about how much money the customer may
- * MOVE — out, to somebody else. Putting naira into their own vault does not move
- * it anywhere: it is still theirs, still on PulsePay, and comes straight back out
- * when they withdraw.
- *
- * `vault_deposit` was counted as spend and never checked against the limit, which
- * is the worst of both: saving quietly shrank the headroom available for real
- * payments, while the deposit itself could be any size. Excluding it settles the
- * inconsistency in the direction that is actually correct, and can only widen a
- * customer's allowance — it cannot cause a refusal that did not happen before.
- *
- * `card_funding` is deliberately NOT here. Money on a card is spendable at any
- * merchant in the world without passing through PulsePay again, so it leaves our
- * view and must count.
- */
 export const INTERNAL_MOVEMENT_TYPES = ["vault_deposit"] as const;
 
-/**
- * Rows that count against a wallet's daily SPEND.
- *
- * An internal PulsePay→PulsePay transfer is written as a double entry where
- * BOTH legs carry `fromWalletId = sender`. Summing on `fromWalletId` alone
- * therefore counted every P2P transfer twice against the sender and never once
- * against the recipient. Excluding the `transfer_in` leg fixes both halves.
- *
- * Expressed via `type` rather than `direction` so it is also correct for rows
- * written before `direction` was populated — no backfill required. This mirrors
- * `DatabaseStorage.walletStatementScope`, which established the convention.
- */
 export function dailySpendScope(walletId: number, since: Date) {
   return and(
     eq(transactions.fromWalletId, walletId),
@@ -631,7 +306,6 @@ export function rolling24hStart(now: Date = new Date()): Date {
 
 type Executor = Pick<typeof db, "select">;
 
-/** Total spent by a wallet in the rolling 24-hour window. */
 export async function sumDailySpend(
   exec: Executor,
   walletId: number,
@@ -645,168 +319,60 @@ export async function sumDailySpend(
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-// ── Decision ────────────────────────────────────────────────────────────────
-
 export interface SpendRejection {
   code:
     | "KYC_PER_TRANSACTION_LIMIT_EXCEEDED"
     | "KYC_DAILY_LIMIT_EXCEEDED"
     | "CBN_REACTIVATION_LIMIT"
-    /** Outgoing money is restricted after repeated wrong PIN entries. */
     | "TRANSFERS_RESTRICTED"
-    /** A cool-off hold is in force after a sensitive credential change. */
     | "TRANSFER_HOLD_ACTIVE"
-    /** Too many payments in the last hour. */
     | "VELOCITY_HOURLY_COUNT_EXCEEDED"
-    /** Too much money in the last hour. */
     | "VELOCITY_HOURLY_AMOUNT_EXCEEDED"
-    /** Too many payments in the rolling day. */
     | "VELOCITY_DAILY_COUNT_EXCEEDED"
-    /**
-     * Post No Debit: an administrative restriction on paying OUT, with no expiry.
-     *
-     * Distinct from TRANSFERS_RESTRICTED even though both are indefinite and both stop
-     * outbound money. TRANSFERS_RESTRICTED is a security lock the customer caused and can
-     * usually clear; PND is a compliance restriction the customer cannot lift and must not
-     * be told how to work around. Collapsing them would put "contact support to reset your
-     * PIN" in front of somebody under investigation.
-     */
     | "ACCOUNT_PND";
   message: string;
   limit: number;
   remaining?: number;
-  /** When the restriction lifts, for the codes that expire. */
   retryAt?: Date;
 }
 
 export interface SpendContext {
   tier: KycTier;
-  /** Absent or INDIVIDUAL means tier limits apply. */
   accountType?: string | null;
-  /**
-   * An approved Premium VIP grant, if this customer has one.
-   *
-   * Part of the pure context rather than resolved inside `evaluateSpend`, so that the
-   * pre-flight middleware and the binding in-transaction check cannot disagree about
-   * whether the grant applies — the same reason `configured` is passed in rather than
-   * fetched here. Supplying it from only one of the two callers is the failure that
-   * matters: the middleware would allow a ₦5m transfer and `assertSpendWithinLimits`
-   * would then reject it under the lock, so the customer is told they are approved and
-   * every payment still fails.
-   */
   premiumVip?: PremiumVipGrant | null;
   amount: number;
-  /** Total already spent in the rolling 24h window. */
   spent: number;
-  /** users.reactivationLimitUntil, if set. */
   reactivationLimitUntil?: Date | null;
-  /**
-   * users.accountLockedUntil — the money-out restriction set by four wrong PINs.
-   *
-   * Surfaced to callers as `transfersRestrictedUntil`, which is what it means: it
-   * has never blocked sign-in, only debits. See the note on
-   * `SpendRejection.TRANSFERS_RESTRICTED`.
-   */
   transfersRestrictedUntil?: Date | null;
-  /** Set by an administrator; has no expiry. */
   isManuallyLocked?: boolean | null;
-  /** users.transferHoldUntil / transferHoldReason — the credential-change cool-off. */
   transferHoldUntil?: Date | null;
   transferHoldReason?: string | null;
-  /**
-   * users.pndRestrictedAt — Post No Debit. Non-null means outbound money is stopped.
-   *
-   * Checked HERE, in the pure decision, rather than in a middleware of its own. A
-   * middleware runs only in pre-flight and can be outrun by a request that was already
-   * past it when the restriction was applied — which is exactly the weakness
-   * `isSuspended` and `riskRating` still have. This is the only check that is re-read
-   * under the advisory lock inside the debit transaction, so a PND applied while a
-   * transfer is in flight still stops it.
-   */
   pndRestrictedAt?: Date | null;
-  /** Payments made in the last hour, and their total. Omit to skip velocity checks. */
   hourly?: { count: number; amount: number };
-  /** Payments made in the rolling 24h window. Omit to skip the daily count cap. */
   dailyCount?: number;
-  /**
-   * Operator-configured limits from `effectiveTierLimits`.
-   *
-   * Passed in rather than read here so this function stays pure — which is what lets
-   * the identical decision run in the pre-flight middleware and again inside the
-   * debit transaction with no possibility of the two disagreeing. Omitting it uses
-   * the compiled defaults.
-   */
   configured?: Readonly<Record<KycTier, TierLimits>>;
   now?: Date;
 }
 
-// ── Velocity ─────────────────────────────────────────────────────────────────
-
-/**
- * Frequency and short-window volume caps, per tier.
- *
- * The tier ceilings above answer "how much" over a day. They say nothing about
- * "how fast", and the two are different controls: a Tier 3 customer draining
- * ₦2,000,000 in forty transfers over four minutes is within every existing limit
- * and is the signature of a compromised session, not a customer paying bills.
- *
- * Deliberately generous relative to real behaviour. The purpose is to bound the
- * damage from an automated drain, not to police a busy afternoon — a cap a real
- * customer meets is a cap that generates support tickets and pressure to raise it.
- */
 export interface VelocityLimits {
-  /** Payments allowed in any rolling hour. */
   hourlyCount: number;
-  /** Naira allowed out in any rolling hour. */
   hourlyAmount: number;
-  /** Payments allowed in any rolling 24 hours. */
   dailyCount: number;
 }
 
 export const TIER_VELOCITY: Record<KycTier, VelocityLimits> = {
-  // Tier 0 can move ₦3,000 a day in total, so the count is what matters here.
   0: { hourlyCount: 5, hourlyAmount: 3_000, dailyCount: 10 },
   1: { hourlyCount: 10, hourlyAmount: 50_000, dailyCount: 30 },
   2: { hourlyCount: 15, hourlyAmount: 100_000, dailyCount: 50 },
   3: { hourlyCount: 25, hourlyAmount: 1_000_000, dailyCount: 100 },
 };
 
-/**
- * Business velocity.
- *
- * A verified business has no AMOUNT ceiling — that is the point of the account
- * type — but it does get frequency caps, because "unlimited" was always about
- * transaction size, and an unbounded rate is a compromised integration draining a
- * corporate wallet. Set well above any plausible manual use.
- */
 export const BUSINESS_VELOCITY: VelocityLimits = {
   hourlyCount: 200,
   hourlyAmount: UNLIMITED,
   dailyCount: 1_000,
 };
 
-/**
- * Velocity for a Premium VIP grant.
- *
- * ## Why the grant has to move this too
- *
- * Raising only the tier ceiling produced a customer who was approved for ₦5,000,000 a day and
- * could not move it. `TIER_VELOCITY[3].hourlyAmount` is ₦1,000,000, so a single ₦3,000,000
- * transfer was refused with `VELOCITY_HOURLY_AMOUNT_EXCEEDED` — the daily limit said yes and the
- * hourly rate said no. The customer would have been told their upgrade was live, seen the new
- * figure in the app, and had every large payment declined for a reason that mentioned a limit
- * they were never shown.
- *
- * So the hourly AMOUNT rises with the grant, to the daily ceiling: a VIP may move their whole
- * day's allowance in one hour, which is the point of granting it.
- *
- * ## What deliberately does NOT rise
- *
- * The COUNTS. `hourlyCount` and `dailyCount` bound an automated drain, and that risk has nothing
- * to do with how much a customer is trusted to move — a compromised session emptying a VIP wallet
- * in forty rapid transfers is exactly the case these exist for, and a high ceiling makes it worse
- * rather than better. Tier 3's counts are already generous relative to manual use.
- */
 export function premiumVipVelocity(base: VelocityLimits, grant: PremiumVipGrant | null | undefined): VelocityLimits {
   if (!grant) return base;
   const daily = Number(grant.dailyNgn);
@@ -823,19 +389,16 @@ export function velocityFor(input: {
   premiumVip?: PremiumVipGrant | null;
 }): VelocityLimits {
   if (normalizeAccountType(input.accountType) === "BUSINESS") return BUSINESS_VELOCITY;
-  // Tier 3 only, mirroring `applyPremiumVip` — a grant must not survive a demotion here either.
   if (input.tier === 3 && input.premiumVip) {
     return premiumVipVelocity(TIER_VELOCITY[3], input.premiumVip);
   }
   return TIER_VELOCITY[input.tier];
 }
 
-/** Start of the rolling one-hour velocity window. */
 export function rolling1hStart(now: Date = new Date()): Date {
   return new Date(now.getTime() - 60 * 60 * 1000);
 }
 
-/** Count and total of a wallet's payments in a window, using the same scope as spend. */
 export async function measureVelocity(
   exec: Executor,
   walletId: number,
@@ -856,13 +419,6 @@ export async function measureVelocity(
   };
 }
 
-/**
- * Pure limit decision. No I/O, so the same logic can run in the pre-flight
- * middleware AND again inside the debit transaction without any risk of the
- * two disagreeing.
- *
- * Returns `null` when the spend is allowed.
- */
 export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
   const now = ctx.now ?? new Date();
   const limits = limitsFor({
@@ -873,31 +429,6 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
   });
   const isBusiness = normalizeAccountType(ctx.accountType) === "BUSINESS";
 
-  /*
-   * Restrictions are evaluated BEFORE the amount ceilings, and in this order,
-   * because they are categorical rather than quantitative: while one is in force
-   * the answer is no regardless of the amount, and telling a restricted customer
-   * their daily limit would be answering a question they did not ask.
-   *
-   * All four live here rather than in their own middleware for one reason: this
-   * function is the only limit logic that runs BOTH in pre-flight middleware and
-   * again inside the debit transaction. A restriction checked anywhere else can be
-   * outrun by a request that was already past the check when it was applied, and
-   * can be forgotten by the next money route somebody adds.
-   */
-
-  /*
-   * ── 0. Post No Debit ───────────────────────────────────────────────────────
-   *
-   * First, ahead of every other restriction, because it is the only one imposed by an
-   * investigation rather than by the customer's own behaviour. If a PND'd account also
-   * has a PIN lock, the honest answer is the PND: telling them to wait 24 hours for a
-   * PIN lock to expire would be a promise that their payment will then go through, and
-   * it will not.
-   *
-   * `limit: 0` and no `retryAt`. PND has no expiry — it ends when a human lifts it — and
-   * inventing a retry time would have the customer come back to the same refusal.
-   */
   if (ctx.pndRestrictedAt) {
     return {
       code: "ACCOUNT_PND",
@@ -906,7 +437,6 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
     };
   }
 
-  // ── 1. PIN restriction (four wrong PINs → 24 hours) ─────────────────────────
   if (ctx.isManuallyLocked) {
     return {
       code: "TRANSFERS_RESTRICTED",
@@ -926,7 +456,6 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
     };
   }
 
-  // ── 2. Cool-off hold after a sensitive credential change ────────────────────
   const hold = evaluateTransferHold(
     { transferHoldUntil: ctx.transferHoldUntil ?? null, transferHoldReason: ctx.transferHoldReason ?? null },
     now,
@@ -940,11 +469,9 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
     };
   }
 
-  // ── 3. Velocity ─────────────────────────────────────────────────────────────
   const velocity = velocityFor({
     tier: ctx.tier,
     accountType: ctx.accountType,
-    // Without this a granted VIP passes the daily ceiling and is then refused by the hourly rate.
     premiumVip: ctx.premiumVip,
   });
   if (ctx.hourly) {
@@ -987,7 +514,6 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
   const inReactivationWindow =
     !!ctx.reactivationLimitUntil && ctx.reactivationLimitUntil > now;
 
-  // The CBN device-change ceiling overrides the tier only where it is stricter.
   const perTransaction = inReactivationWindow
     ? Math.min(limits.perTransaction, CBN_REACTIVATION_DAILY_LIMIT)
     : limits.perTransaction;
@@ -1010,8 +536,6 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
       limit: perTransaction,
       message:
         `The most you can send in a single transaction is ${formatLimit(perTransaction)}. ` +
-        // A business account has no tier to upgrade to, so pointing one at KYC
-        // would send it somewhere that cannot help.
         (isBusiness
           ? `Please split this into smaller transactions.`
           : ctx.tier < 3
@@ -1040,12 +564,6 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
   return null;
 }
 
-// ── Race-safe enforcement ───────────────────────────────────────────────────
-
-/**
- * Thrown by `assertSpendWithinLimits` when a debit would breach a limit.
- * Carries the HTTP-shaped rejection so route handlers can surface it verbatim.
- */
 export class LimitExceededError extends Error {
   readonly rejection: SpendRejection;
   constructor(rejection: SpendRejection) {
@@ -1055,32 +573,10 @@ export class LimitExceededError extends Error {
   }
 }
 
-/**
- * Serialize all spend decisions for one user for the remainder of the
- * transaction.
- *
- * Every limit check in this codebase used to be a pre-flight read in
- * middleware, committed long before the debit ran. N concurrent requests each
- * read the same "spent so far" value, each concluded there was room, and all N
- * went through — a Tier 1 user could move arbitrarily more than ₦50,000 by
- * firing parallel requests. Holding a per-user advisory lock for the duration
- * of the debit transaction makes the check-then-debit sequence atomic.
- *
- * Namespaced with a `spend:` prefix so it cannot collide with the identity
- * session lock, which keys on the bare userId.
- */
 export async function lockUserSpend(tx: any, userId: string): Promise<void> {
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`spend:${userId}`}))`);
 }
 
-/**
- * Authoritative limit check. MUST be called inside the same transaction that
- * performs the debit, after `lockUserSpend`.
- *
- * Throws `LimitExceededError` if the debit is not permitted. Any other failure
- * propagates and rolls the transaction back — the check fails CLOSED, because a
- * limit that cannot be verified must never let money move.
- */
 export async function assertSpendWithinLimits(
   tx: any,
   opts: { userId: string; walletId: number; amount: number; now?: Date },
@@ -1092,30 +588,11 @@ export async function assertSpendWithinLimits(
       kycTier: users.kycTier,
       accountType: users.accountType,
       reactivationLimitUntil: users.reactivationLimitUntil,
-      // Every restriction is re-read HERE, inside the transaction that moves the
-      // money. A hold or a PIN restriction applied while a payment was in flight
-      // must still stop it, and only a read under the advisory lock can guarantee
-      // that.
       accountLockedUntil: users.accountLockedUntil,
       isManuallyLocked: users.isManuallyLocked,
       transferHoldUntil: users.transferHoldUntil,
       transferHoldReason: users.transferHoldReason,
-      // Post No Debit, re-read inside the transaction like every other restriction, so a
-      // PND applied while a payment is in flight still stops it.
       pndRestrictedAt: users.pndRestrictedAt,
-      /*
-       * The Premium VIP grant, read HERE as well as in the middleware.
-       *
-       * This is the half that actually matters. `enforceKycLimits` is documented as a
-       * non-binding pre-flight; THIS is the check that decides. Selecting the grant in
-       * the middleware alone would let a VIP see their ₦5m ceiling, pass pre-flight, and
-       * then be rejected under the advisory lock by a check still reading the ₦2m tier
-       * default — so an approved customer would be told the upgrade worked and find that
-       * every large payment fails.
-       *
-       * Re-reading it in the transaction also means a REVOKED grant binds on the very
-       * next payment, the same property every restriction above relies on.
-       */
       premiumVipDailyNgn: users.premiumVipDailyNgn,
       premiumVipPerTxnNgn: users.premiumVipPerTxnNgn,
       premiumVipBalanceUncapped: users.premiumVipBalanceUncapped,
@@ -1126,20 +603,10 @@ export async function assertSpendWithinLimits(
   const spent = await sumDailySpend(tx, opts.walletId, opts.now);
   const hourly = await measureVelocity(tx, opts.walletId, rolling1hStart(opts.now));
   const daily = await measureVelocity(tx, opts.walletId, rolling24hStart(opts.now));
-  /*
-   * Read inside the transaction, like the tier and the account type.
-   *
-   * A limit lowered by compliance mid-incident must bind on the very next payment.
-   * Reading it in the middleware only would let a request that was already past
-   * pre-flight settle against the old, wider limit — which is the same class of race
-   * the in-transaction check exists to close.
-   */
   const configured = await effectiveTierLimits(tx, { inTransaction: true });
 
   const rejection = evaluateSpend({
     tier: normalizeTier(userRow?.kycTier),
-    // Read inside the transaction, like the tier: a business downgrade must take
-    // effect on the very next payment, not whenever a cache happens to expire.
     accountType: userRow?.accountType ?? null,
     amount: opts.amount,
     spent,
@@ -1149,7 +616,6 @@ export async function assertSpendWithinLimits(
     transferHoldUntil: userRow?.transferHoldUntil ?? null,
     transferHoldReason: userRow?.transferHoldReason ?? null,
     pndRestrictedAt: userRow?.pndRestrictedAt ?? null,
-    // The grant read above, applied by the same pure function the middleware uses.
     premiumVip: userRow ? premiumVipGrantFrom(userRow) : null,
     hourly,
     dailyCount: daily.count,
@@ -1160,10 +626,6 @@ export async function assertSpendWithinLimits(
   if (rejection) throw new LimitExceededError(rejection);
 }
 
-/**
- * Resolve the balance cap that applies to a wallet's owner, for passing to
- * `creditWallet({ capLimit })`. Returns `undefined` when uncapped.
- */
 export async function balanceCapForWallet(
   exec: Executor,
   walletId: number,
@@ -1172,9 +634,6 @@ export async function balanceCapForWallet(
     .select({
       kycTier: users.kycTier,
       accountType: users.accountType,
-      // The grant, so an approved Premium VIP is genuinely uncapped on the credit path and
-      // not merely told they are. Selected here rather than resolved by the caller because
-      // every credit path already funnels through this one function.
       premiumVipDailyNgn: users.premiumVipDailyNgn,
       premiumVipPerTxnNgn: users.premiumVipPerTxnNgn,
       premiumVipBalanceUncapped: users.premiumVipBalanceUncapped,

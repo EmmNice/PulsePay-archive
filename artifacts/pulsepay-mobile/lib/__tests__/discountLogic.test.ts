@@ -1,15 +1,3 @@
-/**
- * The displayed discount must match the charged one.
- *
- * The server quotes and applies the real discount; this module only decides what the
- * checkout sheet SAYS. That split protects the price — a tampered client cannot change
- * what it is charged — but it creates the one failure mode worth testing hard: the
- * screen promising a saving the server does not give, which is worse than showing no
- * discount at all.
- *
- * So these mirror `api-server/src/__tests__/billerDiscounts.test.ts` case for case,
- * including the clamps. If the two ever diverge, one of the two suites fails.
- */
 import { describe, expect, it } from 'vitest';
 import { discountBadge, quoteDiscount, type DiscountRules } from '../discountLogic';
 
@@ -116,7 +104,6 @@ describe('the clamps, mirrored from the server', () => {
   });
 
   it('charges face value with no rules configured', () => {
-    // What an unconfigured deployment must show.
     const q = quoteDiscount({ kind: 'airtime', faceValue: 1000, biller: 'MTN' });
     expect(q.discount).toBe(0);
     expect(q.payable).toBe(1000);

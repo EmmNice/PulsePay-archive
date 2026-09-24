@@ -1,16 +1,3 @@
-/**
- * A conversation's title has to distinguish it from the others.
- *
- * The brief for conversation history was explicit that a thread should be called
- * something like "Monthly spending review" rather than "Chat 1". Titles are taken from
- * the customer's own first message, which satisfied that — until Fin stopped answering a
- * greeting with a balance.
- *
- * Once "Hello" became a normal way to open a thread, the history list filled with
- * conversations titled "Hello", which distinguishes nothing and fails the brief exactly
- * as badly as "Chat 1" did. So a message with no topic in it is skipped, leaving the
- * title unset for the next message to claim.
- */
 import { describe, it, expect, vi } from "vitest";
 
 vi.mock("../../db.js", () => ({ db: { execute: async () => ({ rows: [] }) }, pool: {} }));
@@ -70,10 +57,6 @@ describe("a real question names the thread", () => {
   });
 
   it("accepts a question that merely OPENS with a greeting", () => {
-    /*
-     * The whole point of anchoring the pattern at both ends. Customers routinely write
-     * "hi, why was I charged a fee?" and that is an excellent title.
-     */
     for (const m of [
       "hello, why was I charged a fee?",
       "Hi — what is my balance?",
@@ -92,7 +75,6 @@ describe("a real question names the thread", () => {
   });
 
   it("does not reject a word that merely CONTAINS a greeting", () => {
-    // "Hiya" is a greeting; "hidden" and "yesterday" are not.
     for (const m of ["hidden charges on my card", "yesterday's transfer failed", "no-fee transfers?"]) {
       expect(isTitleWorthy(m), m).toBe(true);
     }

@@ -3,24 +3,12 @@ import { StorageError } from "../types/IStorageProvider.js";
 import { storageConfig } from "../config/StorageConfig.js";
 import { recordProviderFailure } from "../../providerDiag.js";
 
-
-/**
- * S3 (and S3-compatible) document storage.
- *
- * The client is built lazily and cached, NOT at module load. `verify-bundle.mjs`
- * boots the built bundle with no S3 variables set and fails the build on any
- * throw during startup, so a top-level `new S3Client({...})` that validated its
- * region would break every deploy. The same laziness is what lets tests set
- * process.env per case.
- */
-
 type S3ClientLike = {
   send(command: unknown): Promise<any>;
   destroy?: () => void;
 };
 
 let cachedClient: S3ClientLike | null = null;
-/** The config the cached client was built from, so a change rebuilds it. */
 let cachedSignature = "";
 
 interface S3Module {
@@ -33,14 +21,6 @@ interface S3Module {
 
 let cachedModule: S3Module | null = null;
 
-/**
- * Import the SDK on first use.
- *
- * `@aws-sdk/*` is in build.mjs's `external` list, so this resolves from
- * node_modules at runtime rather than being inlined. A missing install therefore
- * surfaces here as a clear message rather than as an ERR_MODULE_NOT_FOUND during
- * boot.
- */
 async function loadS3(): Promise<S3Module> {
   if (cachedModule) return cachedModule;
   try {
@@ -73,13 +53,6 @@ async function client(): Promise<S3ClientLike> {
     config.endpoint = s3.endpoint;
     config.forcePathStyle = s3.forcePathStyle;
   }
-  /*
-   * Only pass credentials when they were found explicitly.
-   *
-   * Passing `credentials: undefined` is not the same as omitting the key for
-   * some SDK versions, and omitting it is what activates the default chain —
-   * which is the path an instance role needs.
-   */
   if (s3.accessKeyId && s3.secretAccessKey) {
     config.credentials = {
       accessKeyId: s3.accessKeyId,
@@ -94,22 +67,12 @@ async function client(): Promise<S3ClientLike> {
   return cachedClient;
 }
 
-/** Test seam — the client is cached per-process. */
 export function resetS3Client(): void {
   cachedClient?.destroy?.();
   cachedClient = null;
   cachedSignature = "";
 }
 
-/**
- * Map an SDK rejection onto something an operator can act on.
- *
- * The three cases that actually happen on a fresh deployment are a wrong key
- * (AccessDenied / InvalidAccessKeyId), a bucket that does not exist or is in
- * another region (NoSuchBucket / PermanentRedirect), and a missing credential
- * chain. Collapsing them all into "upload failed" is what makes this class of
- * problem take a day to diagnose.
- */
 function classify(err: unknown, operation: "putObject" | "getObject" | "headObject" | "deleteObject"): StorageError {
   const anyErr = err as any;
   const name: string = anyErr?.name ?? anyErr?.Code ?? anyErr?.code ?? "";
@@ -131,16 +94,6 @@ function classify(err: unknown, operation: "putObject" | "getObject" | "headObje
       err,
     );
   }
-  /*
-   * Three different causes, three different fixes.
-   *
-   * The first version of this mapped AccessDenied, InvalidAccessKeyId,
-   * SignatureDoesNotMatch and any 403 onto one sentence about IAM policy. That
-   * sent a real diagnosis in the wrong direction: the live failure was
-   * SignatureDoesNotMatch caused by a key id and secret coming from two different
-   * naming schemes, and the message told the operator to go and edit an IAM policy
-   * that was fine. Name the provider's own code and say what it actually means.
-   */
   const scheme = storageConfig.s3.credentialScheme ?? "(none)";
   if (name === "SignatureDoesNotMatch") {
     return new StorageError(
@@ -188,11 +141,9 @@ function classify(err: unknown, operation: "putObject" | "getObject" | "headObje
   );
 }
 
-/** Collect a Node/web stream body into a Buffer. */
 async function toBuffer(body: unknown): Promise<Buffer> {
   const anyBody = body as any;
   if (!anyBody) return Buffer.alloc(0);
-  // The SDK v3 attaches this helper to the response body in Node.
   if (typeof anyBody.transformToByteArray === "function") {
     return Buffer.from(await anyBody.transformToByteArray());
   }
@@ -256,8 +207,6 @@ export class S3Adapter implements IStorageProvider {
     } catch (err) {
       const anyErr = err as any;
       const name = anyErr?.name ?? anyErr?.Code;
-      // A missing object is an expected outcome, not a provider failure, so it
-      // must not fill the diagnostics ring with noise.
       if (name === "NoSuchKey" || name === "NotFound" || anyErr?.$metadata?.httpStatusCode === 404) {
         return null;
       }

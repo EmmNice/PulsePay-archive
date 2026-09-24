@@ -8,22 +8,9 @@ import type { Vault } from '@/lib/types';
 interface VaultItemProps {
   vault: Vault;
   onPress?: () => void;
-  /** A one-line note under the figures — the "arriving in ~24 minutes" strip. */
   footnote?: string;
 }
 
-/**
- * The status word, and the colour it is worth.
- *
- * `vault.status` is derived by `vaultStatus()` and WAS NEVER READ HERE. So a withdrawn vault and
- * a fully funded one rendered identically — "₦0.00 of ₦50,000.00 — 0%" with a coral progress bar,
- * indistinguishable from a vault the customer had just created and not yet funded. Withdrawal is
- * now a thirty-minute hold, which makes that worse rather than better: the row would read as
- * empty with no indication that the money is on its way out.
- *
- * Semantic, not brand: `success` for a matured vault, muted for a closed one. `warning` for a
- * withdrawal in flight, which is the only state that asks the customer to do something.
- */
 function statusBadge(status: string | undefined, colors: ReturnType<typeof useColors>) {
   switch (status) {
     case 'withdrawing':

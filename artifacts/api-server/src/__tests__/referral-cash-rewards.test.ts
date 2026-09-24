@@ -1,43 +1,3 @@
-/**
- * Referral cash rewards — the reward engine, end to end, against a real Postgres.
- *
- * ## The defects these pin
- *
- * 1. THE BUDGET COUNTER ADVANCED TWICE PER REFERRAL. `checkAndProcessMilestone`
- *    ran two different budget implementations back to back: a convoluted
- *    `UPDATE bank_controls ... RETURNING (LEAST(...))` whose result was assigned
- *    to `budgetResult` and never read, and then — introduced by a comment saying
- *    "the above SQL is overly complex, use a cleaner two-step" — a locked read,
- *    application maths and a second increment. Both executed, so one referral
- *    burned two referrals' worth of budget and the cap silently stopped paying at
- *    half the configured spend. `advances the spend counter exactly once` is the
- *    behavioural guard; the source assertions below stop the deleted statement
- *    being "restored" as the merge artefact it looks like.
- *
- * 2. THE FIRST STATEMENT WROTE A COLUMN THAT DOES NOT EXIST. It set
- *    `"updatedAt" = NOW()` — a quoted, therefore case-sensitive, identifier. The
- *    physical column is `updated_at`. Postgres raised an error, the outer
- *    try/catch swallowed it ("milestone failure must never break the primary
- *    flow"), and the whole transaction rolled back — so in practice NO referral
- *    was ever completing at all. `a milestone actually completes` would have
- *    failed against the old code for this reason alone.
- *
- * 3. THE REWARD WAS THE WRONG THING. Three free-transfer tokens to the referrer
- *    only. It is now ₦500 cash to BOTH parties, and the token balance must be
- *    left alone by this path.
- *
- * 4. MONEY MOVED WITH NO OPERATOR IN THE LOOP. Hitting the milestone credited
- *    immediately. It now moves to `earned` and credits nothing until an operator
- *    approves, or until `referral_auto_payout` is explicitly switched on.
- *
- * ## Why a real database
- *
- * Every guarantee that matters here is a database guarantee: `SELECT ... FOR
- * UPDATE` idempotency, one transaction spanning two wallet credits, a UNIQUE
- * index stopping a second referral, all-or-nothing budget arithmetic. A mocked
- * `db` would assert the code's intentions rather than Postgres's behaviour.
- */
-
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -65,14 +25,6 @@ type DbTransaction = import("../storage").DbTransaction;
 const SRC = join(__dirname, "..");
 const referralSource = readFileSync(join(SRC, "referral.ts"), "utf8");
 
-/**
- * referral.ts with comments removed.
- *
- * The "this must no longer exist" assertions have to run against CODE. The file
- * documents at length what was deleted and why — naming `budgetResult`, quoting
- * `"updatedAt"` — so matching the raw source would fail on the very explanation
- * that stops the deletion being reverted.
- */
 const referralCode = referralSource
   .replace(/\/\*[\s\S]*?\*\//g, "")
   .replace(/^\s*\/\/.*$/gm, "");
@@ -162,18 +114,8 @@ afterAll(async () => {
   await client.close();
 });
 
-// ── Fixtures ─────────────────────────────────────────────────────────────────
-
 let seq = 0;
 
-/**
- * A fixture customer.
- *
- * `bvn` defaults to TRUE — i.e. an ordinary verified customer — because both sides of a
- * referral must now be verified before either is credited, and the referrer in most of
- * these tests is incidental scaffolding rather than the thing under test. Every test
- * that cares about an unverified party says so explicitly with `bvn: false`.
- */
 async function makeUser(
   opts: { code?: string; bvn?: boolean; wallet?: boolean; balance?: string; suspended?: boolean } = {},
 ) {
@@ -195,7 +137,6 @@ async function makeUser(
   return { id, code, walletId };
 }
 
-/** Give a user a completed qualifying funding credit. */
 async function fund(walletId: number, amount: string, type = "funding") {
   await client.query(
     `INSERT INTO transactions (to_wallet_id, amount, type, direction, status)
@@ -217,7 +158,6 @@ async function getControlValue(key: string): Promise<string | null> {
   return r.rows[0]?.value ?? null;
 }
 
-/** The control as a NUMBER — the naira value is what matters, not its text form. */
 async function getControlNgn(key: string): Promise<number> {
   const raw = await getControlValue(key);
   return raw === null ? Number.NaN : Number(raw);
@@ -233,7 +173,6 @@ async function balanceOf(walletId: number): Promise<string> {
   return r.rows[0].balance;
 }
 
-/** A referrer + a fully-qualified referee, with the relationship logged. */
 async function makeQualifiedPair(rewardNgn = 500) {
   await setControl("referral_cash_reward_ngn", String(rewardNgn));
   const referrer = await makeUser();
@@ -248,8 +187,6 @@ async function makeQualifiedPair(rewardNgn = 500) {
 
 beforeEach(async () => {
   await client.exec(`DELETE FROM referrals; DELETE FROM transactions; DELETE FROM wallets; DELETE FROM users; DELETE FROM bank_controls;`);
-  // Defaults matching controls.ts, set explicitly so each test starts from a
-  // known promotional budget rather than inheriting the previous test's spend.
   await setControl("referral_cash_reward_ngn", "500");
   await setControl("referral_cash_budget_cap_ngn", "1000000");
   await setControl("referral_cash_paid_ngn", "0");
@@ -257,23 +194,16 @@ beforeEach(async () => {
   await setControl("referral_funding_threshold_ngn", "1000");
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// TASK A — the double-increment bug
-// ─────────────────────────────────────────────────────────────────────────────
-
 describe("Task A — the budget counter must advance exactly once per referral", () => {
   it("advances the spend counter by exactly the total paid, once", async () => {
     const { referee, referralId } = await makeQualifiedPair(500);
     await referral.checkAndProcessMilestone(referee.id);
 
-    // Earning must not touch the money counter at all.
     expect(await getControlNgn("referral_cash_paid_ngn")).toBe(0);
 
     const result = await referral.payReferral(referralId, { approvedBy: "admin-1" });
     expect(result.ok).toBe(true);
 
-    // ₦500 + ₦500 = ₦1,000. The old code would have recorded ₦2,000 because two
-    // increments ran for a single award.
     expect(await getControlNgn("referral_cash_paid_ngn")).toBe(1000);
   });
 
@@ -295,25 +225,19 @@ describe("Task A — the budget counter must advance exactly once per referral",
     const after = await client.query<{ updated_at: Date }>(
       `SELECT updated_at FROM bank_controls WHERE key = 'referral_cash_paid_ngn'`,
     );
-    // If the identifier were still quoted camelCase this would have thrown.
     expect(after.rows[0].updated_at).not.toBeNull();
     expect(new Date(after.rows[0].updated_at).getTime())
       .toBeGreaterThanOrEqual(new Date(before.rows[0].updated_at).getTime());
   });
 
   it("the deleted convoluted UPDATE ... RETURNING statement has not been restored", () => {
-    // The signature of the removed statement: a RETURNING with nested LEAST /
-    // GREATEST over the same subtraction, and the dead binding it fed.
     expect(referralCode).not.toMatch(/budgetResult/);
     expect(referralCode).not.toMatch(/AS\s+tokens_awarded/);
     expect(referralCode).not.toMatch(/GREATEST\s*\(/);
     expect(referralCode).not.toMatch(/RETURNING\s*\n?\s*\(?\s*LEAST/);
-    // No quoted camelCase identifier anywhere in this file's SQL.
     expect(referralCode).not.toContain('"updatedAt"');
-    // The token award is gone from this path entirely.
     expect(referralCode).not.toMatch(/freeTransferTokens/);
     expect(referralCode).not.toMatch(/TOKEN_REWARD/);
-    // And there is exactly ONE place that writes the spend counter.
     const spendWrites = referralCode.match(/UPDATE bank_controls SET value/g) ?? [];
     expect(spendWrites).toHaveLength(1);
   });
@@ -323,10 +247,6 @@ describe("Task A — the budget counter must advance exactly once per referral",
     expect(referralSource).toMatch(/TWICE|twice/);
   });
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
-// TASK B — ₦500 cash to BOTH parties, no tokens
-// ─────────────────────────────────────────────────────────────────────────────
 
 describe("Task B — ₦500 cash to both parties", () => {
   it("credits both wallets with the configured amount", async () => {
@@ -362,15 +282,12 @@ describe("Task B — ₦500 cash to both parties", () => {
       expect(row.direction).toBe("CREDIT");
       expect(row.status).toBe("completed");
       expect(row.note).toBeTruthy();
-      // The running-balance snapshot creditWallet guarantees.
       expect(row.available_balance_before).toBe("0.00");
       expect(row.available_balance_after).toBe("500.00");
     }
   });
 
   it("does not use a ledger type that would itself satisfy the funding requirement", async () => {
-    // If a referral bonus counted as qualifying funding, free money would
-    // bootstrap more free money.
     expect(["funding", "topup", "credit"]).not.toContain(referral.REFERRAL_LEDGER_TYPE);
   });
 
@@ -386,7 +303,6 @@ describe("Task B — ₦500 cash to both parties", () => {
     );
     expect(r.rows[0].free_transfer_tokens).toBe(7);
     expect((await getReferralRow(referralId)).tokens_awarded).toBe(0);
-    // And the old token counter key is never written by this path.
     expect(await getControlValue("referral_tokens_awarded")).toBeNull();
   });
 
@@ -399,19 +315,16 @@ describe("Task B — ₦500 cash to both parties", () => {
   });
 
   it("counts the NAIRA budget on new keys, never reinterpreting the token counter", async () => {
-    // A pre-existing token count must not be read as naira already spent.
     await setControl("referral_tokens_awarded", "300");
     await setControl("referral_reward_budget_cap", "10000");
     const { referee, referralId } = await makeQualifiedPair();
     await referral.checkAndProcessMilestone(referee.id);
     await referral.payReferral(referralId, { approvedBy: "admin-1" });
     expect(await getControlNgn("referral_cash_paid_ngn")).toBe(1000);
-    // The legacy keys are left exactly as they were.
     expect(await getControlValue("referral_tokens_awarded")).toBe("300");
   });
 
   it("keeps a cap, and refuses all-or-nothing rather than paying one side", async () => {
-    // Room for ₦600 — not enough for two ₦500 sides.
     await setControl("referral_cash_budget_cap_ngn", "600");
     const { referrer, referee, referralId } = await makeQualifiedPair(500);
     await referral.checkAndProcessMilestone(referee.id);
@@ -421,7 +334,6 @@ describe("Task B — ₦500 cash to both parties", () => {
     if (!result.ok) expect(result.reason).toBe("BUDGET_EXHAUSTED");
     expect(await balanceOf(referrer.walletId!)).toBe("0.00");
     expect(await balanceOf(referee.walletId!)).toBe("0.00");
-    // It stays earned so the operator can pay it after raising the cap.
     expect((await getReferralRow(referralId)).status).toBe("earned");
 
     await setControl("referral_cash_budget_cap_ngn", "1000");
@@ -430,10 +342,6 @@ describe("Task B — ₦500 cash to both parties", () => {
     expect(await balanceOf(referrer.walletId!)).toBe("500.00");
   });
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Milestone conditions
-// ─────────────────────────────────────────────────────────────────────────────
 
 describe("milestone conditions — the anti-abuse bar", () => {
   it("does not earn without BVN verification", async () => {
@@ -456,7 +364,6 @@ describe("milestone conditions — the anti-abuse bar", () => {
     let r = await client.query<any>(`SELECT status FROM referrals WHERE referee_id = $1`, [referee.id]);
     expect(r.rows[0].status).toBe("pending");
 
-    // Below the threshold is still not enough.
     await fund(referee.walletId!, "999.99");
     await referral.checkAndProcessMilestone(referee.id);
     r = await client.query<any>(`SELECT status FROM referrals WHERE referee_id = $1`, [referee.id]);
@@ -494,10 +401,6 @@ describe("milestone conditions — the anti-abuse bar", () => {
     expect(r.rows[0].status).toBe("earned");
   });
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
-// TASK C — the two-step payout
-// ─────────────────────────────────────────────────────────────────────────────
 
 describe("Task C — two-step payout", () => {
   it("hitting the milestone moves to earned and credits NOTHING", async () => {
@@ -617,7 +520,6 @@ describe("Task C — two-step payout", () => {
     const result = await referral.payReferral(r.rows[0].id, { approvedBy: "admin-1" });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.reason).toBe("WALLET_MISSING");
-    // The referee, who does have a wallet, must not have been paid alone.
     expect(await balanceOf(referee.walletId!)).toBe("0.00");
     expect(await getControlNgn("referral_cash_paid_ngn")).toBe(0);
   });
@@ -687,7 +589,6 @@ describe("legacy `completed` rows", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.reason).toBe("LEGACY_SETTLED");
     expect(await balanceOf(referrer.walletId!)).toBe("0.00");
-    // Their token award is left exactly as it was.
     expect((await getReferralRow(referralId)).tokens_awarded).toBe(3);
   });
 
@@ -706,22 +607,11 @@ describe("legacy `completed` rows", () => {
   });
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// TASK E — tamper-proofing
-// ─────────────────────────────────────────────────────────────────────────────
-
 describe("Task E — tamper-proofing", () => {
   it("1. a user cannot change their own referralCode through any customer route", () => {
     const routes = readFileSync(join(SRC, "routes", "routes.ts"), "utf8");
     const onboarding = readFileSync(join(SRC, "onboarding.ts"), "utf8");
 
-    /*
-     * The profile route builds an explicit `updateData` allowlist (firstName,
-     * middleName, lastName, phone and the derived verification flags) rather than
-     * spreading req.body, so `referralCode` has no path in. This asserts the
-     * allowlist shape survives, because switching it to a spread is exactly how
-     * mass assignment gets reintroduced.
-     */
     const profileRoute = routes.slice(
       routes.indexOf('app.patch("/api/auth/profile"'),
       routes.indexOf('app.post("/api/auth/profile/avatar"'),
@@ -731,13 +621,6 @@ describe("Task E — tamper-proofing", () => {
     expect(profileRoute).toMatch(/const updateData: Record<string, any> = \{\}/);
     expect(profileRoute).not.toMatch(/\.set\(\{\s*\.\.\.req\.body/);
 
-    /*
-     * No `db.update(users).set({...})` anywhere may carry referralCode.
-     *
-     * Scanning the whole file for the identifier would false-positive on the
-     * legitimate SELECT projections and response fields, so this looks only at
-     * what each update actually SETS — which is the thing that could tamper.
-     */
     for (const [name, source] of [["routes.ts", routes], ["onboarding.ts", onboarding]] as const) {
       const updates = [...source.matchAll(/update\(users\)/g)];
       expect(updates.length, `${name} should contain user updates to check`).toBeGreaterThan(0);
@@ -749,27 +632,7 @@ describe("Task E — tamper-proofing", () => {
       }
     }
     const localAuth = readFileSync(join(SRC, "localAuth.ts"), "utf8");
-    /*
-     * Signup's code is minted SERVER-SIDE, never taken from the request.
-     *
-     * This used to pin the exact line `const referralCode = await
-     * generateUniqueReferralCode()`. Signup now inserts the user without a code
-     * and calls `ensureReferralCode(userId)` immediately afterwards, because
-     * `referral_code` gained a unique index and generating the code inline meant a
-     * collision raised a unique violation on the user INSERT — failing a valid
-     * registration over a promotional code clash.
-     *
-     * The property under test is unchanged and is what is asserted: the value
-     * comes from a server-side generator, and the signup insert does not set
-     * `referralCode` from anything the caller supplied.
-     */
     expect(localAuth).toMatch(/await ensureReferralCode\(userId\)/);
-    /*
-     * The request's `referralCode` is destructured under a DIFFERENT name and may
-     * only ever reach `referredBy` — the code they were referred BY, which is
-     * legitimately caller-supplied. It must never be assigned to the new account's
-     * own `referralCode`.
-     */
     expect(localAuth).toMatch(/referralCode: incomingReferralCode,/);
     expect(localAuth).toMatch(/const referredBy = incomingReferralCode\?\.trim\(\)\.toUpperCase\(\) \|\| null;/);
     expect(localAuth).not.toMatch(/referralCode: incomingReferralCode\b(?!,)/);
@@ -779,8 +642,6 @@ describe("Task E — tamper-proofing", () => {
       localAuth.indexOf("await ensureReferralCode(userId);"),
     );
     expect(signupInsert.length).toBeGreaterThan(100);
-    // referredBy IS from the request — that is the code they were referred BY,
-    // which is legitimately caller-supplied. Their OWN code must not be.
     expect(signupInsert).not.toMatch(/\breferralCode\b/);
   });
 
@@ -804,8 +665,6 @@ describe("Task E — tamper-proofing", () => {
     const referee = await makeUser({ bvn: true });
 
     await referral.registerReferral(referee.id, first.code);
-    // A second attempt with a DIFFERENT referrer must not create a second row,
-    // and must not repoint the existing one.
     await referral.registerReferral(referee.id, second.code);
 
     const rows = await client.query<any>(`SELECT referrer_id FROM referrals WHERE referee_id = $1`, [referee.id]);
@@ -824,15 +683,11 @@ describe("Task E — tamper-proofing", () => {
   });
 
   it("4. the reward amount comes from the server and cannot be supplied by a caller", async () => {
-    // payReferral's only inputs are the referral id and the actor. There is no
-    // amount parameter to inflate, and the figure is read off the referral row
-    // which was frozen from the control at earn time.
     expect(referral.payReferral.length).toBe(2);
     expect(referralSource).toMatch(/opts: \{ approvedBy: string \}/);
 
     const { referrer, referee, referralId } = await makeQualifiedPair(500);
     await referral.checkAndProcessMilestone(referee.id);
-    // Even if the control is tampered with after earning, the frozen amount wins.
     await setControl("referral_cash_reward_ngn", "1000000");
     await referral.payReferral(referralId, { approvedBy: "admin-1" });
     expect(await balanceOf(referrer.walletId!)).toBe("500.00");
@@ -862,11 +717,9 @@ describe("Task E — tamper-proofing", () => {
       const idx = routes.indexOf(path);
       expect(idx, `${path} must be registered`).toBeGreaterThan(-1);
       const decl = routes.slice(idx, idx + 200);
-      // The same guard stack as the admin balance-adjust money route.
       expect(decl, `${path} must require an admin`).toMatch(/isAdminMiddleware/);
       expect(decl, `${path} must require a finance admin`).toMatch(/isFinanceAdminMiddleware/);
     }
-    // The read-only routes are admin-guarded too.
     for (const path of ['"/api/admin/referrals/summary"', '"/api/admin/referrals/search"', '"/api/admin/referrals"']) {
       const idx = routes.indexOf(path);
       expect(idx, `${path} must be registered`).toBeGreaterThan(-1);
@@ -882,10 +735,6 @@ describe("Task E — tamper-proofing", () => {
     expect(rows.rows).toHaveLength(0);
   });
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Reporting
-// ─────────────────────────────────────────────────────────────────────────────
 
 describe("reporting", () => {
   it("summarises earned, paid, outstanding and remaining budget", async () => {
@@ -926,7 +775,6 @@ describe("reporting", () => {
     await referral.checkAndProcessMilestone(a.referee.id);
     await referral.payReferral(a.referralId, { approvedBy: "admin-1" });
 
-    // A second referee for the SAME referrer, left awaiting review.
     const secondReferee = await makeUser({ bvn: true });
     await referral.registerReferral(secondReferee.id, a.referrer.code);
     await fund(secondReferee.walletId!, "1000.00");
@@ -934,7 +782,7 @@ describe("reporting", () => {
 
     const stats = await referral.getUserReferralStats(a.referrer.id);
     expect(stats.paid).toBe(1);
-    expect(stats.paidNgn).toBe(500);      // the referrer's own side only
+    expect(stats.paidNgn).toBe(500);
     expect(stats.earned).toBe(1);
     expect(stats.earnedNgn).toBe(500);
   });
@@ -969,18 +817,11 @@ describe("reporting", () => {
     expect(await referral.listReferrals({ status: "paid" })).toHaveLength(1);
     expect(await referral.listReferrals({ status: "rejected" })).toHaveLength(0);
     expect(await referral.listReferrals({})).toHaveLength(2);
-    // An unrecognised status must not silently become "no filter".
     expect(await referral.listReferrals({ status: "nonsense" })).toHaveLength(2);
   });
 });
 
 describe("schema", () => {
-  /*
-   * The PGlite fixture above is hand-written DDL, so it can drift from the real
-   * Drizzle schema — and a column that exists here but not in production (or the
-   * reverse) would make this whole suite pass while the deployed payout fails on
-   * an undefined column. This asserts the two agree on the referrals table.
-   */
   it("the test fixture declares exactly the referrals columns the schema does", async () => {
     const schemaSource = readFileSync(
       join(SRC, "..", "..", "..", "lib", "db", "src", "schema", "schema.ts"),
@@ -990,7 +831,6 @@ describe("schema", () => {
       schemaSource.indexOf('export const referrals = pgTable('),
       schemaSource.indexOf("export type Referral ="),
     );
-    // Physical column names, e.g. text("referrer_id") → referrer_id.
     const declared = [...table.matchAll(/\b(?:serial|text|integer|timestamp|numeric|boolean|varchar)\("([a-z_]+)"/g)]
       .map((m) => m[1]);
     expect(declared.length).toBeGreaterThan(15);
@@ -1015,7 +855,6 @@ describe("schema", () => {
     ]) {
       expect(schemaSource, `schema must declare ${column}`).toContain(`"${column}"`);
     }
-    // The legacy columns are retained, not dropped.
     expect(schemaSource).toContain('"tokens_awarded"');
     expect(schemaSource).toContain('"completed_at"');
   });
@@ -1038,17 +877,9 @@ describe("storage.creditWallet transaction participation", () => {
     const user = await makeUser();
     await expect(
       testDb.transaction(async (tx) => {
-        /*
-         * `DbTransaction` is deliberately bound to the production node-postgres
-         * driver so the money path keeps full schema typing on `tx.update(wallets)`.
-         * This suite runs the same code on PGlite, whose transaction handle is
-         * structurally equivalent but not assignable, so the cast lives here
-         * rather than being paid for by widening the production type to `any`.
-         */
         await storage.creditWallet(user.walletId!, 250, "Test credit", "credit", {
           tx: tx as unknown as DbTransaction,
         });
-        // The balance is visible inside the transaction...
         const mid = await tx
           .select({ balance: schema.wallets.balance })
           .from(schema.wallets)
@@ -1058,8 +889,6 @@ describe("storage.creditWallet transaction participation", () => {
       }),
     ).rejects.toThrow("rollback");
 
-    // ...and gone after the rollback. This is what makes a two-sided payout
-    // all-or-nothing rather than two independent commits.
     expect(await balanceOf(user.walletId!)).toBe("0.00");
     const txs = await client.query(`SELECT id FROM transactions WHERE to_wallet_id = $1`, [user.walletId]);
     expect(txs.rows).toHaveLength(0);
@@ -1073,21 +902,8 @@ describe("storage.creditWallet transaction participation", () => {
   });
 });
 
-
-/**
- * The programme's master switch.
- *
- * The operator asked for a single control that stops the promotion and starts it again.
- * "Stops" has to mean both halves — nothing new accrues, and nothing already accrued can
- * be paid — because a switch that only stopped one of them would either keep promising
- * rewards it will not pay, or keep paying for a promotion that is supposedly closed.
- *
- * It is checked at two choke points, and these tests cover both, plus every route into
- * the paying one: a single approval, the batch route, and auto-payout.
- */
 describe("the referral programme can be switched off and on", () => {
   it("is ON by default, so introducing the switch did not pause a live promotion", async () => {
-    // Nothing seeded: the control row is absent and the default has to be ON.
     expect(await getControlValue("referral_enabled")).toBeNull();
     expect(await referral.isReferralProgrammeEnabled()).toBe(true);
   });
@@ -1102,13 +918,10 @@ describe("the referral programme can be switched off and on", () => {
     await referral.checkAndProcessMilestone(referee.id);
 
     const row = await client.query<any>(`SELECT status FROM referrals WHERE referee_id = $1`, [referee.id]);
-    // Still pending — NOT rejected. A pause must not destroy a reward somebody has
-    // legitimately qualified for; it just does not settle it yet.
     expect(row.rows[0].status).toBe("pending");
   });
 
   it("still records the relationship while off, so nothing is lost", async () => {
-    // The code was shared before the pause; who referred whom is history worth keeping.
     await setControl("referral_enabled", "false");
     const referrer = await makeUser();
     const referee = await makeUser({ bvn: true });
@@ -1148,7 +961,6 @@ describe("the referral programme can be switched off and on", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.reason).toBe("PROGRAMME_DISABLED");
-      // The message has to tell the operator what to do about it.
       expect(result.message).toContain("switched off");
     }
     expect(await balanceOf(referrer.walletId!)).toBe(before.referrer);
@@ -1196,7 +1008,6 @@ describe("the referral programme can be switched off and on", () => {
   });
 
   it("treats the switch as a boolean the admin control route can set", async () => {
-    // The value arrives as text from PATCH /api/admin/controls/:key.
     for (const [raw, expected] of [["true", true], ["1", true], ["false", false], ["0", false]] as const) {
       await setControl("referral_enabled", raw);
       expect(await referral.isReferralProgrammeEnabled(), raw).toBe(expected);
@@ -1204,14 +1015,6 @@ describe("the referral programme can be switched off and on", () => {
   });
 });
 
-/**
- * Both sides must qualify before either is credited.
- *
- * Only the referee used to be checked. Since both sides are paid, that let an
- * unverified account collect ₦500 for every friend it recruited without ever completing
- * identity verification itself — and the referrer side needs no funding, so it was the
- * cheap half of a referral farm.
- */
 describe("both parties must qualify", () => {
   it("credits nobody while the REFERRER is unverified", async () => {
     const referrer = await makeUser({ bvn: false });
@@ -1266,12 +1069,6 @@ describe("both parties must qualify", () => {
   });
 
   it("settles from the REFERRER's side when they are the one who verifies last", async () => {
-    /*
-     * The reason `recheckReferralsForReferrer` exists. Every other trigger fires on the
-     * referee's activity — their BVN, their funding — so a referral waiting only on the
-     * referrer's verification would never be looked at again and would sit pending
-     * forever.
-     */
     const referrer = await makeUser({ bvn: false });
     const referee = await makeUser({ bvn: true });
     await referral.registerReferral(referee.id, referrer.code);
@@ -1280,7 +1077,6 @@ describe("both parties must qualify", () => {
     expect((await client.query<any>(`SELECT status FROM referrals WHERE referee_id = $1`, [referee.id])).rows[0].status)
       .toBe("pending");
 
-    // The referrer verifies. Nothing about the referee changes.
     await client.query(`UPDATE users SET bvn_verified = true WHERE id = $1`, [referrer.id]);
     await referral.recheckReferralsForReferrer(referrer.id);
 

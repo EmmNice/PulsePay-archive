@@ -13,20 +13,6 @@ import {
 import { Button } from "@/components/ui/button";
 
 import { copyText } from "@/lib/clipboard";
-/*
- * No `maskAccount` here any more, deliberately.
- *
- * The destination account used to print as `•••• 1234`, reasoned as "a receipt is made to be
- * shared, so the full number should not travel with it". That gets the audience backwards: the
- * person a transfer receipt is shared WITH is the beneficiary, and this document's whole job is to
- * prove the money reached THEIR account. A masked number cannot prove it, and they already know
- * their own number anyway.
- *
- * The meter and smartcard numbers were never masked for the same reason — a number the customer
- * checks against the real world has to be complete — and the phone number on an airtime receipt was
- * already unmasked here while mobile masked it, so the two platforms printed the same document
- * differently. They now agree.
- */
 import { PulsePayMark } from "@/components/brand/PulsePayMark";
 import { printReceipt } from "@/features/receipts/receiptDocument";
 export interface UnifiedReceiptProps {
@@ -40,19 +26,15 @@ export interface UnifiedReceiptProps {
   recipientAccount?: string;
   recipientBank?: string;
   narration?: string;
-  // Electricity-specific
   electricityToken?: string;
   meterNumber?: string;
   disco?: string;
-  // Airtime/Data specific
   network?: string;
   phoneNumber?: string;
   dataPlan?: string;
-  // Cable specific
   provider?: string;
   smartcardNumber?: string;
   plan?: string;
-  // Actions
   onDone: () => void;
   onSendAgain?: () => void;
 }
@@ -103,9 +85,6 @@ export function UnifiedReceipt({
       text: "text-success",
       label: "Successful",
       ringColor: "bg-success",
-      // Foreground for content sitting ON the solid status colour. In dark
-      // mode these colours are light, so white content on them is unreadable
-      // — always pair a solid status fill with its own foreground token.
       onSolid: "text-success-foreground",
       onSolidSurface: "bg-success-foreground/25",
       onSolidChip: "bg-success-foreground/15",
@@ -135,7 +114,6 @@ export function UnifiedReceipt({
   const config = statusConfig[status];
   const StatusIcon = config.icon;
 
-  // Build receipt text for share/download
   const receiptLines = [
     "\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501",
     "        PulsePay Receipt",
@@ -170,11 +148,6 @@ export function UnifiedReceipt({
         return;
       } catch {}
     }
-    /*
-     * The bare `await` here reported success unconditionally: if the copy rejected, the
-     * toast never ran and the rejection went unhandled, so the customer pressed Share and
-     * got no response of any kind. Told either way now.
-     */
     try {
       await copyText(receiptLines);
       toast({ title: "Receipt copied to clipboard" });
@@ -187,19 +160,6 @@ export function UnifiedReceipt({
     }
   };
 
-  /**
-   * A real document, not a text file.
-   *
-   * This used to write `PulsePay-<ref>.txt` — plain text with box-drawing characters for a
-   * border. Nobody disputing a payment or filing an expense is asked for a `.txt`, and it
-   * looks broken in any viewer that is not monospaced. The mobile app had the same defect and
-   * that is what the customer actually reported.
-   *
-   * Printing rather than a PDF library: every browser already turns HTML into a proper PDF,
-   * the dialog is the one users recognise ("Save as PDF"), and it also lets them genuinely
-   * print — which a bank receipt is sometimes for. A library would add a quarter of a
-   * megabyte to reimplement something already on the device.
-   */
   const handleDownload = () => {
     const started = printReceipt({
       title: TYPE_LABELS[type] ?? type,
@@ -231,11 +191,6 @@ export function UnifiedReceipt({
     });
 
     if (!started) {
-      /*
-       * Told, not silent. A Download button that does nothing is exactly the complaint being
-       * fixed here, and print can legitimately fail — a sandboxed iframe, a blocked dialog, a
-       * browser without a print engine.
-       */
       toast({
         title: "Could not open the receipt",
         description: "Your browser blocked the print dialog. Try again, or use Share to copy the details.",
@@ -249,7 +204,6 @@ export function UnifiedReceipt({
       await copyText(reference);
       toast({ title: "Reference copied" });
     } catch {
-      // The reference is short and already on screen, so showing it is a real fallback.
       toast({ title: "Could not copy", description: reference, variant: "destructive" });
     }
   };
@@ -260,11 +214,6 @@ export function UnifiedReceipt({
         await copyText(electricityToken);
         toast({ title: "Token copied to clipboard" });
       } catch {
-        /*
-         * A meter token is the whole point of an electricity purchase — it is what the
-         * customer types into the meter. Failing silently here would look like the token
-         * was never issued, so it is shown in full instead.
-         */
         toast({
           title: "Could not copy the token",
           description: electricityToken,
@@ -274,7 +223,6 @@ export function UnifiedReceipt({
     }
   };
 
-  // Build detail rows based on type
   const detailRows: { label: string; value: string }[] = [];
 
   if (recipientName) detailRows.push({ label: "Recipient", value: recipientName });
@@ -292,7 +240,7 @@ export function UnifiedReceipt({
 
   return (
     <div className="max-w-md mx-auto flex flex-col items-center gap-5 pb-10">
-      {/* Status Hero */}
+      {}
       <div className="flex flex-col items-center gap-3 pt-6">
         <div className="relative">
           <div className={`w-20 h-20 rounded-full ${config.ringColor} flex items-center justify-center shadow-xl`}>
@@ -316,7 +264,7 @@ export function UnifiedReceipt({
         </div>
       </div>
 
-      {/* Electricity Token Display */}
+      {}
       {electricityToken && status === "success" && (
         <div className="w-full rounded-2xl border-2 border-success/30 bg-success-surface p-5">
           <div className="flex items-center gap-2 mb-3">
@@ -340,31 +288,12 @@ export function UnifiedReceipt({
         </div>
       )}
 
-      {/* Receipt Card */}
+      {}
       <div
         className="relative w-full overflow-hidden rounded-3xl shadow-lg border border-border/40"
         style={{ background: "linear-gradient(135deg, hsl(var(--card)) 0%, hsl(var(--muted)/0.3) 100%)" }}
       >
-        {/*
-          ── THE WATERMARK ───────────────────────────────────────────────────────────
-          
-          Requested on all transaction receipts. This card had none — the mark went onto the two
-          mobile receipt surfaces and the web ones were missed, so the same payment produced a
-          watermarked document on a phone and an unmarked one on a laptop.
-          
-          `text-foreground` with a low opacity rather than `text-primary`: the card's own background
-          is a coral-tinted gradient, and coral on coral at 5% is invisible. Ink picks up the theme
-          so the mark survives light and dark.
-          
-          `inset-0` + `grid place-items-center` centres it on the card whatever the card's height,
-          and `pointer-events-none` keeps it from swallowing a click on the copy-reference button
-          below. It is the first child, so it paints under everything; the sections that follow are
-          all `relative` already or sit in normal flow above an absolutely positioned sibling.
-          
-          `aria-hidden` because `PulsePayMark` without a `title` is already decorative — stated
-          twice deliberately, since this is the one usage where announcing "PulsePay" between the
-          amount and the reference would be actively confusing.
-        */}
+        {}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 z-0 grid place-items-center opacity-[0.10] text-foreground"
@@ -372,15 +301,8 @@ export function UnifiedReceipt({
           <PulsePayMark size={200} variant="mono" className="-rotate-[24deg]" />
         </div>
 
-        {/*
-          Every section below carries `relative z-10`, and that is not cosmetic.
-
-          A positioned element paints ABOVE its static siblings regardless of source order, so
-          without this the watermark — which is `absolute` — would sit on top of the amount and the
-          reference rather than behind them. At 5% opacity it would have looked "fine" in a
-          screenshot while actually tinting the figures on a document used as proof of payment.
-        */}
-        {/* Card top band */}
+        {}
+        {}
         <div className={`relative z-10 px-5 py-3 flex items-center justify-between ${
           status === "success" ? "bg-primary" : status === "pending" ? "bg-pending" : "bg-destructive"
         } ${status === "success" ? "text-primary-foreground" : config.onSolid}`}>
@@ -395,14 +317,14 @@ export function UnifiedReceipt({
           </span>
         </div>
 
-        {/* Dashed divider */}
+        {}
         <div className="relative z-10">
           <div className="absolute left-0 top-0 w-4 h-4 rounded-full bg-background -translate-y-1/2 -translate-x-1/2" />
           <div className="absolute right-0 top-0 w-4 h-4 rounded-full bg-background -translate-y-1/2 translate-x-1/2" />
           <div className="mx-4 border-t-2 border-dashed border-border/60" />
         </div>
 
-        {/* Transaction Details */}
+        {}
         <div className="relative z-10 px-5 py-4 space-y-3">
           {detailRows.map(({ label, value }) => (
             <div key={label} className="flex items-start justify-between gap-4">
@@ -438,14 +360,14 @@ export function UnifiedReceipt({
           </div>
         </div>
 
-        {/* Dashed divider bottom */}
+        {}
         <div className="relative z-10">
           <div className="absolute left-0 top-0 w-4 h-4 rounded-full bg-background -translate-y-1/2 -translate-x-1/2" />
           <div className="absolute right-0 top-0 w-4 h-4 rounded-full bg-background -translate-y-1/2 translate-x-1/2" />
           <div className="mx-4 border-t-2 border-dashed border-border/60" />
         </div>
 
-        {/* Reference row */}
+        {}
         <div className="relative z-10 px-5 py-3 flex items-center justify-between gap-3">
           <div className="flex-1 min-w-0">
             <p className="text-micro text-muted-foreground uppercase tracking-wider mb-0.5">Reference ID</p>
@@ -459,7 +381,7 @@ export function UnifiedReceipt({
           </button>
         </div>
 
-        {/* Footer */}
+        {}
         <div className="relative z-10 bg-muted/30 px-5 py-2.5 border-t border-border/30 text-center">
           <p className="text-micro text-muted-foreground">
             Powered by <span className="font-bold text-primary">PulsePay</span> - Secure Digital Wallet
@@ -467,7 +389,7 @@ export function UnifiedReceipt({
         </div>
       </div>
 
-      {/* Pending/Failed messaging */}
+      {}
       {status === "pending" && (
         <div className="w-full rounded-2xl border border-pending/30 bg-pending-surface p-4 text-center">
           <p className="text-sm font-medium text-pending">
@@ -484,7 +406,7 @@ export function UnifiedReceipt({
         </div>
       )}
 
-      {/* Action Buttons */}
+      {}
       <div className="w-full space-y-3">
         <div className="grid grid-cols-2 gap-3">
           <Button

@@ -1,22 +1,3 @@
-/**
- * THE AUTO-REFUND, EXECUTED — against a real database.
- * ═════════════════════════════════════════════════════════════════════════════════════
- *
- * `fundingAutoRefund.test.ts` proves the DECISION (which verdicts may return money unattended).
- * It cannot prove the EXECUTION, and the two most dangerous mistakes live there:
- *
- *   · refunding on a verdict that was never auto-refundable — i.e. ignoring `decision.autoRefundable`
- *     and paying out on a `NOT_FOUND` absence; and
- *   · refunding TWICE, by crediting without first claiming the row.
- *
- * Both were confirmed invisible to the pure-decision tests: removing the reconciler's
- * `autoRefundable` gate, and removing the claim guard, each left those 8 assertions green. So they
- * are pinned here, where the wallet credit and the row transition can actually be observed.
- *
- * The wallet is a stub that COUNTS credits. That is deliberate: the question is not whether
- * `creditWallet` works — it has its own tests — but how many times this sweep calls it, and with
- * what.
- */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -34,7 +15,6 @@ vi.mock("../../db", () => ({
   pool: {},
 }));
 
-/** The issuer's ledger, controlled per test. */
 const getCardTransactions = vi.fn();
 vi.mock("../../card_provider_adapter", () => ({
   getCardTransactions: (...args: any[]) => getCardTransactions(...args),
@@ -50,7 +30,6 @@ vi.mock("../../securityTelemetry", () => ({
   logSecurityEvent: (...args: any[]) => logSecurityEvent(...args),
 }));
 
-/** Every wallet credit the sweep attempts, in order. The heart of this suite. */
 const credits: Array<{ walletId: number; amount: number; note: string; type: string }> = [];
 let creditShouldThrow = false;
 vi.mock("../../storage", () => ({
@@ -129,7 +108,6 @@ afterAll(async () => {
   await client.close();
 });
 
-/** A due, aged funding row. `providerTransactionId` present so a verdict can match on identity. */
 async function funding(over: { providerTransactionId?: string | null } = {}): Promise<number> {
   const created: any = await recordIndeterminateFunding({
     cardId: CARD,
@@ -147,7 +125,6 @@ async function funding(over: { providerTransactionId?: string | null } = {}): Pr
   });
   if (!created) throw new Error("row not recorded");
   const id: number = typeof created === "object" ? Number(created.id) : Number(created);
-  // Age it past the SLA/grace windows and make it due.
   await client.exec(`
     UPDATE card_funding_reconciliation
        SET created_at = now() - interval '120 minutes',
@@ -161,14 +138,9 @@ async function row(id: number): Promise<any> {
   return (r.rows as any[])[0];
 }
 
-// ═════════════════════════════════════════════════════════════════════════════
-// The money goes back, on the issuer's own FAILED verdict
-// ═════════════════════════════════════════════════════════════════════════════
-
 describe("an issuer-FAILED funding is refunded automatically", () => {
   it("credits the wallet ONCE and marks the row REFUNDED", async () => {
     const id = await funding();
-    // The issuer positively identifies the transaction and says it failed.
     getCardTransactions.mockResolvedValue([{ id: TXN, status: "FAILED", amount: 500, currency: "NGN" }]);
 
     const summary = await reconcileIndeterminateFundings();
@@ -185,42 +157,20 @@ describe("an issuer-FAILED funding is refunded automatically", () => {
     expect(r.resolution_note).toMatch(/credited back/i);
     expect(summary.autoRefunded).toBe(1);
 
-    // The customer is told, in naira.
     expect(notifyUser).toHaveBeenCalledTimes(1);
     expect(notifyUser.mock.calls[0]![0].body).toMatch(/credited back to your wallet/i);
-    // And there is a trail that the obligation was discharged.
     const types = logSecurityEvent.mock.calls.map((c: any[]) => c[0]);
     expect(types).toContain("card_funding_refund_required");
     expect(types).toContain("card_funding_auto_refunded");
   });
 
   it("is IDEMPOTENT — a second sweep credits nothing more", async () => {
-    /*
-     * ── A NOTE ON WHAT THIS DOES AND DOES NOT PROVE ────────────────────────────────────────
-     *
-     * Removing `executeAutoRefund`'s claim guard (the `status = 'REFUND_REQUIRED'` predicate on the
-     * REFUNDING update) leaves this suite GREEN. That was measured, not assumed, and it is worth
-     * recording rather than hiding behind a passing test.
-     *
-     * The reason is architectural: `SWEEPABLE_STATUSES` is `["PENDING", "NEEDS_REVIEW"]`, so once a
-     * row is flagged `REFUND_REQUIRED` the sweep never selects it again, and the transition into
-     * that status already happens under the attempt-counter CAS that claimed the row. Two workers
-     * therefore cannot both reach the refund executor for one row, which is why the claim guard is
-     * genuine defence-in-depth rather than the primary protection — and why a single-connection
-     * PGlite harness cannot make its absence bite.
-     *
-     * The guard stays because it is the thing that keeps the executor safe for a SECOND caller (an
-     * admin approve route invoking the same path is the obvious future one), and because it costs a
-     * predicate. What this test does prove is the property that matters operationally: a settled row
-     * that becomes due again credits nothing.
-     */
     const id = await funding();
     getCardTransactions.mockResolvedValue([{ id: TXN, status: "FAILED", amount: 500, currency: "NGN" }]);
 
     await reconcileIndeterminateFundings();
     expect(credits).toHaveLength(1);
 
-    // Make it due again and re-run: the row is already REFUNDED, so nothing may credit.
     await client.exec(`UPDATE card_funding_reconciliation SET next_attempt_at = now() - interval '1 minute' WHERE id = ${id}`);
     await reconcileIndeterminateFundings();
 
@@ -229,19 +179,10 @@ describe("an issuer-FAILED funding is refunded automatically", () => {
   });
 });
 
-// ═════════════════════════════════════════════════════════════════════════════
-// And nothing weaker is ever refunded unattended
-// ═════════════════════════════════════════════════════════════════════════════
-
 describe("weaker evidence still waits for a person", () => {
   it("does NOT refund a NOT_FOUND absence — flags it and leaves the money", async () => {
-    /*
-     * This is the case the reconciler's `decision.autoRefundable` gate exists for. The row is
-     * still flagged REFUND_REQUIRED and still alerts, but no wallet credit happens: absence can
-     * mean the lookup key was wrong rather than that the money stayed put.
-     */
     const id = await funding();
-    getCardTransactions.mockResolvedValue([]); // issuer has no record at all
+    getCardTransactions.mockResolvedValue([]);
 
     await reconcileIndeterminateFundings();
 
@@ -253,7 +194,6 @@ describe("weaker evidence still waits for a person", () => {
   });
 
   it("does NOT refund a FAILED matched only on amount and time", async () => {
-    // No provider transaction id on the row, so nothing can be matched on identity.
     const id = await funding({ providerTransactionId: null });
     getCardTransactions.mockResolvedValue([{ id: "some_other_txn", status: "FAILED", amount: 500, currency: "NGN" }]);
 
@@ -284,10 +224,6 @@ describe("weaker evidence still waits for a person", () => {
   });
 });
 
-// ═════════════════════════════════════════════════════════════════════════════
-// Failure and the kill switch
-// ═════════════════════════════════════════════════════════════════════════════
-
 describe("when the refund itself fails, the obligation survives", () => {
   it("releases the claim back to REFUND_REQUIRED and records the error", async () => {
     const id = await funding();
@@ -297,7 +233,6 @@ describe("when the refund itself fails, the obligation survives", () => {
     await reconcileIndeterminateFundings();
 
     const r = await row(id);
-    // Never stranded in REFUNDING — the next pass must be able to retry it.
     expect(r.status).toBe("REFUND_REQUIRED");
     expect(r.last_error).toMatch(/wallet is locked/i);
     expect(logSecurityEvent.mock.calls.map((c: any[]) => c[0])).toContain("card_funding_auto_refund_failed");
@@ -306,16 +241,9 @@ describe("when the refund itself fails, the obligation survives", () => {
 
 describe("when the money is already back and only the bookkeeping fails", () => {
   it("does NOT release to REFUND_REQUIRED — that would invite a second refund", async () => {
-    /*
-     * The nastiest ordering, and the one a naive catch gets wrong. `creditWallet` succeeds, the
-     * status update then fails. Releasing the claim would leave a row reading "this customer is
-     * owed money" for money that has just been paid — and the next person to work that queue pays
-     * it again. A stranded row is recoverable; a double refund invited by our own bookkeeping is not.
-     */
     const id = await funding();
     getCardTransactions.mockResolvedValue([{ id: TXN, status: "FAILED", amount: 500, currency: "NGN" }]);
 
-    // Break the FIRST post-credit update only, so the credit lands and the bookkeeping throws.
     const realUpdate = testDb.update.bind(testDb);
     let broken = false;
     const spy = vi.spyOn(testDb, "update").mockImplementation(((table: any) => {
@@ -337,15 +265,12 @@ describe("when the money is already back and only the bookkeeping fails", () => 
       spy.mockRestore();
     }
 
-    // The money moved exactly once.
     expect(credits).toHaveLength(1);
 
     const r = await row(id);
-    // Crucially NOT REFUND_REQUIRED — that is the state that causes a double payout.
     expect(r.status).not.toBe("REFUND_REQUIRED");
     expect(["REFUNDED", "REFUNDING"]).toContain(r.status);
 
-    // And the alert says plainly that the money is already back.
     const types = logSecurityEvent.mock.calls.map((c: any[]) => c[0]);
     expect(types).toContain("card_funding_auto_refund_bookkeeping_failed");
     const alert = logSecurityEvent.mock.calls.find(
@@ -367,7 +292,6 @@ describe("the kill switch", () => {
     expect(credits).toHaveLength(0);
     const r = await row(id);
     expect(r.status).toBe("REFUND_REQUIRED");
-    // The alert still fires, so the obligation is still visible to a person.
     expect(logSecurityEvent.mock.calls.map((c: any[]) => c[0])).toContain("card_funding_refund_required");
   });
 

@@ -10,17 +10,7 @@ import {
   validateIdNumber,
 } from '../kycLogic';
 
-/**
- * These cover the decisions where being wrong costs a customer their progress or
- * their money, rather than merely looking wrong.
- */
-
 describe('OTP failure classification', () => {
-  /*
-   * The important pair. 9PSB returns the same provider code for "wrong digits"
-   * and "this session is dead", so the two MUST be distinguished by the code the
-   * api-server derives, not by status or message.
-   */
   it('keeps the customer on the code screen for a wrong code', () => {
     const wrongCode = { status: 400, code: 'OTP_INVALID', data: { canRetry: true } };
     expect(isRetryableOtpError(wrongCode)).toBe(true);
@@ -38,10 +28,6 @@ describe('OTP failure classification', () => {
     expect(isRetryableOtpError({ status: 400, data: {} })).toBe(false);
   });
 
-  /*
-   * A 500 is neither. Treating it as expired would discard a live 15-minute
-   * session because our own server hiccuped.
-   */
   it('does not discard the session on an unrelated server error', () => {
     const serverFault = { status: 500 };
     expect(isRetryableOtpError(serverFault)).toBe(false);
@@ -60,7 +46,6 @@ describe('in-progress detection', () => {
     expect(isVerificationInProgress({ code: 'OTP_VERIFICATION_IN_PROGRESS' })).toBe(true);
   });
 
-  // Compatibility path for an older server build during a rolling deploy.
   it('recognises a coded-less 409 by its message', () => {
     expect(
       isVerificationInProgress({
@@ -120,11 +105,6 @@ describe('milestone states', () => {
     expect(tier1.address).toBe('locked');
   });
 
-  /*
-   * The tier number alone must be enough. GET /api/kyc/status self-heals drift
-   * between the booleans and the tier, so a tier 2 user with a stale ninVerified
-   * flag must still see step 2 as done rather than being asked to redo it.
-   */
   it('derives completion from the tier when the flags lag behind', () => {
     const drifted = milestoneStates({ kycTier: 2, bvnVerified: false, ninVerified: false });
     expect(drifted.bvn).toBe('verified');
@@ -142,7 +122,6 @@ describe('milestone states', () => {
     expect(rejected.address).toBe('rejected');
   });
 
-  // A rejection at tier 3 must not un-verify an already granted tier.
   it('keeps a granted tier 3 verified regardless of a stale status string', () => {
     const granted = milestoneStates({ kycTier: 3, kycStatus: 'REJECTED' });
     expect(granted.address).toBe('verified');

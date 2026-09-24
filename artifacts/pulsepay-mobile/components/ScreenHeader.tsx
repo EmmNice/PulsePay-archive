@@ -5,14 +5,6 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 
-/**
- * Back-navigable screen header.
- *
- * `router.back()` is guarded with `canGoBack()` because a deep link opens the
- * target screen as the first entry in the stack. Calling `back()` there does
- * nothing, so the header renders a button that appears broken; falling back to a
- * replace gives the customer a way out.
- */
 export function ScreenHeader({
   title,
   subtitle,

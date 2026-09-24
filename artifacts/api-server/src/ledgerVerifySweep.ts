@@ -1,45 +1,3 @@
-/**
- * The ledger verification sweep — verify the journal, record findings, alarm once.
- * ═════════════════════════════════════════════════════════════════════════════
- *
- * `ledgerVerify.ts` computes the six checks. This module is the operational half: turning a
- * failed check into a work item a person will actually see.
- *
- * ## Why this exists
- *
- * Verification ran exactly once, at boot, and a discrepancy produced a single `logger.error`.
- * That is the same shape as the failure the whole journal was built to end: the ₦5,000
- * continuity break sat open for five days because nothing turned it into a work item. A book of
- * record that is checked once per deploy is not being checked.
- *
- * ## What it will not do
- *
- * It writes no balance, moves no money, and resolves nothing — the same constraint the wallet
- * drift sweep documents, for the same reason. `verifyLedger` is read-only and this only records
- * what it returned. Remediation goes through the existing dual-controlled balance adjustment.
- *
- * ## One incident per kind, and one alert per incident
- *
- * Two separate problems, both solved by the partial unique index on the incident table:
- *
- *   1. **Repetition.** An unresolved discrepancy is re-found on every pass. An alert that
- *      repeats itself is one people learn to close unread, so the security event is raised only
- *      when the incident row is NEW; later passes refresh the observed figures and bump
- *      `check_count`.
- *
- *   2. **Replicas.** Every app instance runs every scheduled job — there is no leader election
- *      anywhere in this repository — so N instances find the same discrepancy simultaneously.
- *      `alertCoalescing` in securityTelemetry is per-process and cannot dedupe across them. The
- *      database index can: `onConflictDoNothing` means exactly one instance sees `isNew`.
- *
- * ## Why not `scheduleCronJob`
- *
- * `cron-utils.scheduleCronJob` caps every job at 60 seconds via `executeWithTimeout`, which does
- * not cancel the work — it resolves null and leaves it running unobserved. `verifyLedger` runs
- * six aggregates, two of them full scans of `ledger_entries`, so it grows with journal size and
- * will eventually exceed that. The wallet and card drift sweeps use a bare `setInterval` for
- * exactly this reason; this follows them.
- */
 import { and, eq, sql } from "drizzle-orm";
 
 import { ledgerVerificationIncident } from "@workspace/db";
@@ -48,32 +6,6 @@ import { db } from "./db";
 import { logSecurityEvent } from "./securityTelemetry";
 import { describeVerification, verifyLiveLedger, type LedgerVerification } from "./ledgerVerify";
 
-/**
- * The invariants this sweep can report, each its own incident and its own investigation.
- *
- * Severity follows the house rule — `critical` means value PulsePay does not have or money a
- * customer is provably owed with no automated path to resolve it; `high` means wrong and
- * material but with no live route to loss:
- *
- *   · TRIAL_BALANCE_CORRUPT — debits do not equal credits. The book is not a book. Nothing
- *     should be able to produce this, because every write goes through `ledger_post_pair`,
- *     which only ever writes balanced pairs — so if it ever fires, something wrote entries
- *     directly and the journal cannot be trusted at all.
- *   · ONE_LEGGED_TRANSFER — `liability:internal_clearing` is non-zero, meaning an internal
- *     transfer posted one leg and not the other: money left one customer and reached nobody.
- *   · NEGATIVE_CUSTOMER_BALANCE — a derived customer position is below zero. The spendable
- *     balance is protected independently by a CHECK constraint, so this is not a customer
- *     overdraft; it means the journal is missing history for that wallet.
- *   · WALLET_DISAGREEMENT — the journal and `wallets.balance` disagree for a wallet. This is
- *     the check that would have caught the ₦5,000 break on the day it happened.
- *   · CACHE_DRIFT — the balance cache disagrees with the entries that built it.
- *   · UNPOSTABLE_ROWS — rows the poster could not place, excluding those merely awaiting
- *     settlement. The journal is knowingly short by a nameable amount.
- *   · BALANCE_WITHOUT_JOURNAL — the Phase 2 stage 1 constraint caught a transaction that moved a
- *     customer balance without moving the journal with it. In REPORT mode that transaction
- *     COMMITTED, which is why this is critical rather than informational: it is the one finding here
- *     that names a specific write which should have been impossible.
- */
 export const LEDGER_INCIDENT_KINDS = [
   "TRIAL_BALANCE_CORRUPT",
   "ONE_LEGGED_TRANSFER",
@@ -90,10 +22,8 @@ export interface LedgerFinding {
   kind: LedgerIncidentKind;
   severity: "high" | "critical";
   affectedCount: number;
-  /** Signed kobo, or null where the finding is not an amount. */
   amountMinor: number | null;
   detail: string;
-  /** Account codes or wallet ids, capped. Never amounts. */
   relatedRefs: string;
 }
 
@@ -105,18 +35,10 @@ export interface LedgerSweepSummary {
   errors: number;
 }
 
-/** Join a list of refs for an investigator, capped so this never becomes a data dump. */
 function refs(values: Array<string | number>): string {
   return values.slice(0, 50).map(String).join(",");
 }
 
-/**
- * Turn a verification result into zero or more findings.
- *
- * Pure — no database, no alerting — so the mapping from "what the journal said" to "what a
- * person is told" is directly testable without a live ledger. This mirrors the split between
- * `wallet/balanceDrift.ts` (rules) and `wallet/driftSweep.ts` (I/O).
- */
 export function findingsFrom(v: LedgerVerification): LedgerFinding[] {
   const found: LedgerFinding[] = [];
 
@@ -209,10 +131,6 @@ export function findingsFrom(v: LedgerVerification): LedgerFinding[] {
     });
   }
 
-  /*
-   * `awaiting_settlement` is excluded deliberately: such a row has correctly not moved money
-   * yet and is re-posted when it settles. Everything else means the journal is short.
-   */
   const unresolved = v.skippedTransactions.filter((s) => s.reason !== "awaiting_settlement");
   if (unresolved.length > 0) {
     const rows = unresolved.reduce((a, s) => a + s.count, 0);
@@ -233,14 +151,6 @@ export function findingsFrom(v: LedgerVerification): LedgerFinding[] {
   return found;
 }
 
-/**
- * Record one finding. Returns whether this opened a NEW incident.
- *
- * Identical in shape to `recordDrift` in the wallet sweep: insert, and if the partial unique
- * index refused it because an OPEN incident already exists, refresh the observed figures and
- * count the observation. `status` and `first_detected_at` are left alone — only a human closes
- * one of these, and the age of a discrepancy is part of how serious it is.
- */
 async function recordFinding(
   finding: LedgerFinding,
   entryCount: number,
@@ -284,12 +194,6 @@ async function recordFinding(
   return { isNew: false };
 }
 
-/**
- * Verify the live journal and turn every failed invariant into a work item.
- *
- * Never throws: a detector that can take the process down is worse than no detector. Errors are
- * counted into the summary and logged.
- */
 export async function sweepLedgerVerification(): Promise<LedgerSweepSummary> {
   const summary: LedgerSweepSummary = {
     balanced: false,

@@ -1,19 +1,3 @@
-/**
- * Admin financial position tests.
- *
- * These assert the distinctions the previous figures collapsed:
- *
- *   • customer funds are a liability and are never added to platform income
- *   • an internal transfer is not money in, not money out, and is counted once
- *   • failed and refunded rows are not settled volume
- *   • gross fees are not net margin, and a loss-making fee stays visible
- *
- * The volume figures are the ones worth guarding hardest: the old totalVolume
- * summed debits and credits together across every status and counted both legs of
- * every internal transfer, so it moved with activity and looked plausible while
- * meaning nothing.
- */
-
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -110,12 +94,10 @@ describe("customer funds are a liability, kept separate from income", () => {
     expect(p.customerFunds.vaultSavings.value).toBe(1200);
     expect(p.customerFunds.cardBalances.value).toBe(800);
     expect(p.customerFunds.total.value).toBe(10000);
-    // The label has to say what this is, or it gets read as revenue.
     expect(p.customerFunds.total.note).toMatch(/liability/i);
   });
 
   it("excludes broken and completed vaults, whose money is back in the wallet", async () => {
-    // Counting these would report the same naira twice.
     await client.exec(`
       INSERT INTO vault_savings (user_id, wallet_id, name, saved_amount, is_broken)
         VALUES ('u1',1,'Broken',500.00,true);
@@ -133,15 +115,12 @@ describe("customer funds are a liability, kept separate from income", () => {
         ('c1','u1',400.00,'active'), ('c2','u1',900.00,'terminated'), ('c3','u2',100.00,'frozen');
     `);
     const p = await financialPosition();
-    // Frozen still counts — the money is still the customer's.
     expect(p.customerFunds.cardBalances.value).toBe(500);
   });
 
   it("never presents a total that spans funds and income", async () => {
     await client.exec(`INSERT INTO platform_revenue (type, amount, net_margin) VALUES ('transfer_margin', 50.00, 40.00)`);
     const p = await financialPosition();
-    // Customer money and company money are separate branches with no combined
-    // figure anywhere in the response.
     expect(p.customerFunds.total.value).toBe(8000);
     expect(p.platformIncome.netMargin.value).toBe(40);
     expect(Object.keys(p)).not.toContain("grandTotal");
@@ -150,8 +129,6 @@ describe("customer funds are a liability, kept separate from income", () => {
 
 describe("flow excludes internal transfers and unsettled rows", () => {
   it("counts an internal transfer once, and as neither money in nor out", async () => {
-    // The specific defect in the old totalVolume: two rows, both counted, and
-    // counted on both sides.
     await client.exec(`
       INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, type, direction, status)
       VALUES (1, 2, 1000.00, 'transfer_out', 'DEBIT', 'completed'),
@@ -188,7 +165,6 @@ describe("flow excludes internal transfers and unsettled rows", () => {
   });
 
   it("falls back to wallet sides when direction was never recorded", async () => {
-    // Older rows have NULL direction; dropping them would understate flow.
     await client.exec(`
       INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, type, status)
       VALUES (NULL, 1, 2000.00, 'funding', 'completed'),
@@ -215,8 +191,6 @@ describe("income separates gross, provider cost and margin", () => {
   });
 
   it("keeps a loss-making operation visible instead of flooring it at zero", async () => {
-    // A token transfer still costs us the provider fee. A negative margin is a real
-    // loss and must not be hidden inside a positive total.
     await client.exec(`
       INSERT INTO platform_revenue (type, amount, wholesale_cost, net_margin) VALUES
         ('transfer_margin', 0.00, 40.00, -40.00),
@@ -247,15 +221,6 @@ describe("income separates gross, provider cost and margin", () => {
   });
 
   describe("airtime face value is a pass-through, not a cost of revenue", () => {
-    /*
-     * The bug this pins, using production's own numbers.
-     *
-     * `wholesale_cost` means a per-transaction provider FEE for transfers, but the airtime
-     * FACE VALUE for top-ups — which the customer has already paid for. Summing the column
-     * reported ₦1,164.70 of "provider cost" against ₦181.36 of gross fees: a ₦983 loss on a
-     * platform that has never lost money. An operator shown those two numbers side by side
-     * would reasonably conclude the pricing was catastrophically wrong.
-     */
     beforeEach(async () => {
       await client.exec(`
         INSERT INTO platform_revenue (type, amount, wholesale_cost, net_margin) VALUES
@@ -275,17 +240,11 @@ describe("income separates gross, provider cost and margin", () => {
     it("REGRESSION: does not report a loss that never happened", async () => {
       const p = await financialPosition();
       expect(p.platformIncome.grossFees.value).toBeCloseTo(181.36, 2);
-      // Not 1164.70. Every one of these rows earned its whole fee.
       expect(p.platformIncome.providerCost.value).toBe(0);
       expect(p.platformIncome.netMargin.value).toBeCloseTo(181.36, 2);
     });
 
     it("holds the invariant grossFees - providerCost = netMargin", async () => {
-      /*
-       * The property the summed column could not promise, and the reason the cost is now
-       * derived from net margin instead. Asserted as an identity so any future revenue type
-       * that records cost inconsistently cannot silently break the arithmetic.
-       */
       const p = await financialPosition();
       expect(p.platformIncome.grossFees.value - p.platformIncome.providerCost.value).toBeCloseTo(
         p.platformIncome.netMargin.value,
@@ -294,8 +253,6 @@ describe("income separates gross, provider cost and margin", () => {
     });
 
     it("still reports the cash handed to providers, separately and labelled as pass-through", async () => {
-      // "What did we send to providers" is a real question. It is just not "what did our
-      // fees cost us", and conflating them was the bug.
       const p = await financialPosition();
       expect(p.platformIncome.providerSettlement.value).toBeCloseTo(1164.7, 2);
       expect(p.platformIncome.providerSettlement.note).toMatch(/pass-through/i);
@@ -303,8 +260,6 @@ describe("income separates gross, provider cost and margin", () => {
     });
 
     it("keeps a genuine per-transfer provider fee as a real cost", async () => {
-      // The fix must not make every cost vanish: a transfer whose provider fee really did
-      // eat into the fee we charged still shows up.
       await client.exec(`
         INSERT INTO platform_revenue (type, amount, wholesale_cost, net_margin)
         VALUES ('transfer_margin', 50.00, 20.00, 30.00);
@@ -364,7 +319,6 @@ describe("integrity surfaces money that needs attention", () => {
   });
 
   it("flags a break when a wallet was moved without a ledger row", async () => {
-    // Exactly what this check exists to catch.
     await client.exec(`
       INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, available_balance_after, type, direction, status)
       VALUES (NULL, 1, 5000.00, 5000.00, 'funding', 'CREDIT', 'completed');
@@ -374,7 +328,6 @@ describe("integrity surfaces money that needs attention", () => {
     const p = await financialPosition();
     expect(p.integrity.reconciliation.walletSumMatchesLedger).toBe(false);
     expect(p.integrity.reconciliation.difference.value).toBe(4999);
-    // The wording must not overclaim: a difference is a signal, not proof of loss.
     expect(p.integrity.reconciliation.explanation).toMatch(/not proof/i);
   });
 });
@@ -389,8 +342,6 @@ describe("every figure carries its source", () => {
       p.flow.internalTransferVolume, p.integrity.pending, p.integrity.failed,
     ];
     for (const a of amounts) {
-      // A number on a financial dashboard with no provenance cannot be challenged,
-      // which is how the figures this replaces stayed wrong.
       expect(a.source.length).toBeGreaterThan(5);
       expect(typeof a.value).toBe("number");
     }

@@ -1,27 +1,3 @@
-/**
- * The customer's side of a live support conversation.
- *
- * One thread that survives leaving the screen, and that a human can take over IN PLACE. The
- * assistant's turns, the customer's, and an agent's all live in the same conversation, in the same
- * order — a takeover is a change of author, not a move to another surface. It used to be one: an
- * agent's reply went to a case thread and an email, so a customer sitting in a live chat was told to
- * go and reply to an email to carry on talking.
- *
- * ## Why the socket only delivers
- *
- * Sending is an ordinary authenticated POST; the WebSocket exists to receive. That means a dropped
- * socket costs the customer nothing but immediacy — they can still send, and the reply still arrives
- * on the next successful read — and every message is still authorised, rate-limited and idempotent on
- * the way in. The previous live chat on this platform was removed for relaying messages over a socket
- * with nothing checked per message.
- *
- * ## Ordering, duplicates and recovery
- *
- * Every message carries a gapless per-conversation `seq`. Messages are merged BY seq rather than
- * appended, because the same one legitimately arrives twice — once from the POST's own response and
- * once from the socket — and a duplicate in a support thread reads as somebody repeating themselves.
- * A reconnect asks for `seq > what I hold`, so recovery never depends on a buffer surviving.
- */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
 
@@ -50,30 +26,18 @@ export interface LiveChatMessage {
   createdAt: string;
 }
 
-/** A token per send, so a retry after a dropped connection cannot post the message twice. */
 function newClientToken(): string {
   return `c-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 export interface UseLiveChat {
   session: LiveChatSession | null;
-  /**
-   * Every conversation this customer has had, newest activity first.
-   *
-   * Support chats are kept and re-readable rather than being a transient window. A closed chat is
-   * the record of what was agreed, and "what did they tell me last week" is the most common thing
-   * a person wants from support history — losing it on close would make the customer re-explain,
-   * which is the whole complaint about being handed around.
-   */
   sessions: LiveChatSession[];
   messages: LiveChatMessage[];
-  /** True while the socket is connected — surfaced so the screen can be honest about it. */
   live: boolean;
   loading: boolean;
   sending: boolean;
-  /** The assistant is answering and no person is involved yet. */
   withAssistant: boolean;
-  /** A person is handling it, or is about to. */
   withAgent: boolean;
   closed: boolean;
   send: (text: string) => Promise<{ handover: boolean; degraded: boolean } | null>;
@@ -81,7 +45,6 @@ export interface UseLiveChat {
   startNew: () => Promise<void>;
   reload: () => Promise<void>;
   refreshSessions: () => Promise<void>;
-  /** Re-open a past conversation, including a closed one. */
   openSession: (id: number) => Promise<void>;
 }
 
@@ -93,7 +56,6 @@ export function useLiveChat(): UseLiveChat {
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
 
-  /** Highest seq held. The resume cursor. */
   const lastSeq = useRef(0);
   const sessionId = useRef<number | null>(null);
 
@@ -108,7 +70,6 @@ export function useLiveChat(): UseLiveChat {
     });
   }, []);
 
-  /** Read one conversation from the start, replacing whatever is on screen. */
   const load = useCallback(
     async (id: number) => {
       sessionId.current = id;
@@ -125,7 +86,6 @@ export function useLiveChat(): UseLiveChat {
     [absorb],
   );
 
-  /** Open the current conversation, or start one. A closed chat is never resumed. */
   const open = useCallback(async () => {
     const { session: s } = await api.post<{ session: LiveChatSession }>(
       '/api/support/chat/sessions',
@@ -141,7 +101,6 @@ export function useLiveChat(): UseLiveChat {
       );
       setSessions(list ?? []);
     } catch {
-      /* The history list is an extra. Failing to load it must not disturb the live conversation. */
     }
   }, []);
 
@@ -171,16 +130,9 @@ export function useLiveChat(): UseLiveChat {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    // Not awaited: the history list must never delay the conversation appearing.
     void refreshSessions();
     open()
       .catch(() => {
-        /*
-         * A chat that cannot be opened is not a dead end: the screen keeps its composer and the
-         * first send tries again. Swallowed rather than surfaced because there is nothing the
-         * customer can do about it and an error before they have typed anything reads as the
-         * product being broken.
-         */
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -190,16 +142,6 @@ export function useLiveChat(): UseLiveChat {
     };
   }, [open, refreshSessions]);
 
-  /*
-   * ── THE SOCKET ────────────────────────────────────────────────────────────
-   *
-   * Reconnects with capped backoff, mints a FRESH ticket per attempt (they are single-use and last
-   * thirty seconds), and resumes from `seq`.
-   *
-   * Also reconnects when the app returns to the foreground. A phone backgrounds a socket within
-   * seconds and the OS gives no reliable close event, so without this a customer who glances at
-   * another app comes back to a chat that looks connected and receives nothing.
-   */
   useEffect(() => {
     const id = session?.id;
     if (!id || session?.status === 'CLOSED') {
@@ -233,7 +175,6 @@ export function useLiveChat(): UseLiveChat {
             try {
               socket?.send(JSON.stringify({ t: 'ping' }));
             } catch {
-              /* the close handler will deal with it */
             }
           }, 25_000);
         };
@@ -246,7 +187,6 @@ export function useLiveChat(): UseLiveChat {
               setSession((s) => (s ? { ...s, status: frame.status, agentName: frame.agentName } : s));
             }
           } catch {
-            /* a frame we cannot parse is not worth breaking the stream over */
           }
         };
 
@@ -268,10 +208,6 @@ export function useLiveChat(): UseLiveChat {
 
     const onAppState = (state: AppStateStatus) => {
       if (state !== 'active') return;
-      /*
-       * Read first, then reconnect. The read is what actually recovers the messages missed while
-       * backgrounded; the socket only covers what arrives from now on.
-       */
       void reload();
       if (socket?.readyState !== WebSocket.OPEN) {
         attempt = 0;
@@ -308,16 +244,8 @@ export function useLiveChat(): UseLiveChat {
           session: LiveChatSession;
         }>(`/api/support/chat/sessions/${id}/messages`, { text: body, clientToken: newClientToken() });
 
-        // The customer's own message, echoed straight in. The socket will deliver the same seq and
-        // `absorb` de-duplicates it.
         if (res.message) absorb([res.message]);
         if (res.session) setSession(res.session);
-        /*
-         * The assistant's reply is NOT appended from this response. It is stored server-side and
-         * arrives over the socket with its own seq, so appending it here as well would be the one
-         * duplicate `absorb` cannot catch — it has no seq of its own to merge on. A read covers the
-         * case where the socket is down.
-         */
         if (res.reply) await reload();
         return { handover: res.handover === true, degraded: res.degraded === true };
       } finally {
@@ -335,7 +263,6 @@ export function useLiveChat(): UseLiveChat {
       {},
     );
     setSession(s);
-    // The system line announcing it is a stored message, so it comes back with the thread.
     await reload();
   }, [reload]);
 
@@ -347,11 +274,6 @@ export function useLiveChat(): UseLiveChat {
     setLoading(true);
     try {
       await open();
-      /*
-       * The list is refreshed AFTER the new chat exists, so the one just closed appears in the
-       * history rather than vanishing. Closing is terminal — a customer cannot reopen a chat — so
-       * the closed thread only remains reachable if it is on this list.
-       */
       await refreshSessions();
     } finally {
       setLoading(false);

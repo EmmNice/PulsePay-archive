@@ -1,37 +1,3 @@
-/**
- * Refunds, against a real Postgres.
- *
- * ## Why this file exists
- *
- * The previous hardening pass added the database-enforced half of the refund guarantee:
- * `storage.refundTransaction` now stamps its credit row with `REFUND-<txId>`, which brings it
- * under the partial unique index `uniq_bill_refund_ref`
- * (`ON transactions (gateway_transaction_reference) WHERE ... LIKE 'REFUND-%'`). That change
- * was covered only by source assertions — a test that reads the source can confirm the string
- * is present but cannot confirm the INDEX actually refuses the second insert, which is the
- * only thing that matters.
- *
- * The guarantee under test IS a Postgres unique index, so it is tested against Postgres.
- * PGlite is real Postgres compiled to WASM running in-process — the same harness
- * `idempotency.test.ts` uses for the same reason.
- *
- * ## What "concurrent" means here, honestly
- *
- * PGlite is a single backend, so two overlapping `db.transaction()` calls are serialised by
- * the connection rather than contending for a row lock in separate sessions. These tests
- * therefore prove:
- *
- *   - the unique index exists and is genuinely UNIQUE and PARTIAL;
- *   - a repeated refund cannot produce a second credit row;
- *   - a repeated refund cannot move the balance twice;
- *   - the wallet balance and the ledger stay consistent afterwards;
- *   - `SELECT ... FOR UPDATE` is still issued on the original transaction.
- *
- * They do NOT prove multi-backend lock contention — no in-process Postgres can. That property
- * rests on the `FOR UPDATE` row lock, which is asserted to still be present here and is
- * exercised for real in production. Saying so explicitly matters more than a green tick that
- * implies something the harness cannot establish.
- */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -42,7 +8,6 @@ const schema = await import("@workspace/db");
 const client = new PGlite();
 const testDb = drizzle(client, { schema });
 
-// Only the handle is swapped; storage.ts itself is imported for real.
 vi.mock("../db", () => ({
   get db() {
     return testDb;
@@ -55,12 +20,6 @@ const { storage } = await import("../storage");
 const USER = "user-refund-1";
 
 beforeAll(async () => {
-  /*
-   * Minimal DDL for the two tables `refundTransaction` touches, plus the index the
-   * guarantee depends on. Written as literal SQL — mirroring migrate_provider_rename.ts —
-   * so a divergence between the migration and the model fails here rather than in
-   * production.
-   */
   await client.exec(`
     CREATE TABLE wallets (
       id       serial PRIMARY KEY,
@@ -156,7 +115,6 @@ afterAll(async () => {
   await client.close();
 });
 
-/** A wallet with a starting balance, and a completed debit on it to refund. */
 async function seedRefundable(opts: { balance: string; amount: string; type?: string }) {
   const w = await client.query<{ id: number }>(
     `INSERT INTO wallets (user_id, balance) VALUES ($1, $2) RETURNING id`,
@@ -186,12 +144,6 @@ const refundCreditsFor = async (txId: number): Promise<number> => {
 
 describe("the index the guarantee rests on", () => {
   it("exists, and is both UNIQUE and PARTIAL", async () => {
-    /*
-     * Without this the rest of the file proves nothing: a non-unique or non-partial index
-     * would let a second refund insert succeed, and every assertion below would still pass
-     * for the wrong reason. Partial matters too — a plain unique index on
-     * gateway_transaction_reference would collide across every non-refund reference.
-     */
     const res = await client.query<{ indexdef: string }>(
       `SELECT indexdef FROM pg_indexes WHERE tablename = 'transactions' AND indexname = 'uniq_bill_refund_ref'`,
     );
@@ -212,7 +164,6 @@ describe("a refund happens exactly once", () => {
     expect(result!.amount).toBe("200.00");
     expect(await balanceOf(walletId)).toBe("700.00");
     expect(await refundCreditsFor(txId)).toBe(1);
-    // The original is marked so it cannot be picked up again by the note heuristic either.
     const orig = await client.query<{ status: string; note: string }>(
       `SELECT status, note FROM transactions WHERE id = $1`,
       [txId],
@@ -234,13 +185,6 @@ describe("a refund happens exactly once", () => {
   });
 
   it("REFUSES overlapping refunds of the same transaction — one credit, one movement", async () => {
-    /*
-     * Fired together rather than awaited in turn. PGlite serialises them onto its single
-     * backend, so this is not multi-session lock contention (see the file docblock) — what it
-     * does establish is that the SECOND execution, whichever order it lands in, cannot
-     * produce a second credit or a second balance movement. That is the property a customer
-     * feels.
-     */
     const { walletId, txId } = await seedRefundable({ balance: "1000.00", amount: "250.00" });
 
     const results = await Promise.allSettled([
@@ -252,20 +196,12 @@ describe("a refund happens exactly once", () => {
     const credited = results.filter(
       (r) => r.status === "fulfilled" && r.value !== null,
     ).length;
-    // At most one call may report a refund. Any other outcome (null, or a rejection the
-    // caller surfaces) must not have moved money.
     expect(credited, "more than one call reported a successful refund").toBeLessThanOrEqual(1);
     expect(await refundCreditsFor(txId), "duplicate refund credit rows").toBe(1);
     expect(await balanceOf(walletId), "balance moved more than once").toBe("1250.00");
   });
 
   it("keeps the wallet balance equal to the ledger after repeated attempts", async () => {
-    /*
-     * The consistency invariant, checked independently of the code path: whatever happened,
-     * the stored balance must equal the opening balance plus every credit minus every debit
-     * recorded against the wallet. This is what catches a refund that credited the wallet but
-     * failed to write its ledger row, or vice versa.
-     */
     const { walletId, txId } = await seedRefundable({ balance: "800.00", amount: "300.00" });
 
     await storage.refundTransaction(txId);
@@ -285,13 +221,6 @@ describe("a refund happens exactly once", () => {
 
 describe("refunds never exceed what is refundable", () => {
   it("returns the original amount and never more, however many times it is called", async () => {
-    /*
-     * The "partial refunds must never collectively exceed the original" requirement, stated
-     * for the shape this path actually supports: `refundTransaction` refunds the FULL original
-     * amount and takes no partial figure, so the invariant to prove is that the total credited
-     * against one transaction can never exceed that original amount. The unique reference is
-     * what makes that true — it caps the number of refund credits per transaction at one.
-     */
     const { walletId, txId } = await seedRefundable({ balance: "0.00", amount: "150.00" });
 
     for (let i = 0; i < 5; i++) await storage.refundTransaction(txId).catch(() => null);
@@ -306,11 +235,6 @@ describe("refunds never exceed what is refundable", () => {
   });
 
   it("refuses to refund a bank transfer through this path at all", async () => {
-    /*
-     * A bank transfer's money is returned only through the transfer refund-approval flow
-     * (flagTransferForRefund → approveTransferRefund). Refunding its wallet-history row here
-     * would double-credit, so the path refuses outright rather than relying on the index.
-     */
     const { walletId, txId } = await seedRefundable({
       balance: "500.00",
       amount: "200.00",
@@ -336,14 +260,6 @@ describe("refunds never exceed what is refundable", () => {
 
 describe("the row lock is still there", () => {
   it("takes FOR UPDATE on the original transaction", async () => {
-    /*
-     * The database index and the row lock protect different things: the index caps the number
-     * of refund CREDITS, the lock serialises two callers before they get that far. The
-     * previous pass added the index explicitly as defence in depth, NOT as a replacement —
-     * so a future edit that drops the lock because "the index handles it" must fail.
-     *
-     * Asserted from the source because a single-backend harness cannot observe contention.
-     */
     const { readFileSync } = await import("node:fs");
     const { join } = await import("node:path");
     const src = readFileSync(join(__dirname, "..", "storage.ts"), "utf8");
@@ -355,24 +271,6 @@ describe("the row lock is still there", () => {
   });
 });
 
-
-// ════════════════════════════════════════════════════════════════════════════
-// BANK TRANSFER REFUNDS
-// ════════════════════════════════════════════════════════════════════════════
-/*
- * The transfer path reached the same guarantee later and by a different route, so it gets its own
- * section rather than being folded into the bill assertions above.
- *
- * What changed in this pass: the refund credit had NO `gateway_transaction_reference` at all, so
- * "no transfer is refunded twice" was enforced only by `approveTransferRefund` reading
- * `refund_status = 'REQUESTED'` under a row lock. That guard is correct and is still asserted
- * below — but it is a property of the code, and a refund is the one operation where that is not
- * enough, because the failure mode is paying a customer twice out of PulsePay's own float.
- *
- * The credit now carries `XFER-REFUND-<transferId>` under `uniq_transfer_refund_ref`.
- */
-
-/** A wallet plus a transfer already flagged for refund, i.e. awaiting an admin decision. */
 async function seedFlaggedTransfer(opts: {
   balance: string;
   amount: string;
@@ -395,12 +293,6 @@ async function seedFlaggedTransfer(opts: {
       walletId,
       opts.amount,
       opts.fee ?? "0.00",
-      /*
-       * `in`, not `??`. An explicit `refundStatus: null` means "never flagged for refund", which
-       * is a case under test — and `null ?? "REQUESTED"` silently turned it into a flagged
-       * transfer, so that test passed against a fixture it had not asked for. Caught by the
-       * assertion failing rather than by reading it, which is the useful direction.
-       */
       "refundStatus" in opts ? opts.refundStatus : "REQUESTED",
     ],
   );
@@ -415,7 +307,6 @@ const transferRefundCreditsFor = async (transferId: number): Promise<number> => 
   return Number(r.rows[0]!.n);
 };
 
-/** A wallet plus a transfer still stuck on 'pending' — the stranded case the reconciliation targets. */
 async function seedPendingBankTransfer(opts: { balance: string; amount: string; fee?: string }) {
   const w = await client.query<{ id: number }>(
     `INSERT INTO wallets (user_id, balance) VALUES ($1, $2) RETURNING id`,
@@ -432,14 +323,6 @@ async function seedPendingBankTransfer(opts: { balance: string; amount: string; 
   return { walletId, transferId: t.rows[0]!.id };
 }
 
-/*
- * ── "Already refunded elsewhere" is a RECORD-ONLY reconciliation ─────────────
- *
- * The requirement is that this closes a stuck pending transfer without moving any money, and
- * that it cannot be used twice or to overwrite a transfer that is not actually stuck. These run
- * against real Postgres (PGlite) because "no second credit" and "the balance did not move" are
- * properties of the data, not of the source.
- */
 describe("resolving a stuck pending transfer as 'already refunded elsewhere' moves no money", () => {
   it("marks it failed/REFUNDED, links NO credit, and leaves the balance untouched", async () => {
     const { walletId, transferId } = await seedPendingBankTransfer({ balance: "0.00", amount: "1000.00", fee: "50.00" });
@@ -458,13 +341,10 @@ describe("resolving a stuck pending transfer as 'already refunded elsewhere' mov
     const row = bt.rows[0]!;
     expect(row.status).toBe("failed");
     expect(row.refund_status).toBe("REFUNDED");
-    // The distinguishing marker of a reconciliation vs a real refund: NO credit row is linked,
-    // because none was created.
     expect(row.refund_transaction_id).toBeNull();
     expect(row.refund_actioned_by).toBe("admin-1");
     expect(row.refund_reason).toContain("already refunded elsewhere");
 
-    // The whole point: no money moved. Balance unchanged and not one refund credit exists.
     expect(await balanceOf(walletId)).toBe("0.00");
     expect(await transferRefundCreditsFor(transferId)).toBe(0);
   });
@@ -473,7 +353,6 @@ describe("resolving a stuck pending transfer as 'already refunded elsewhere' mov
     const { walletId, transferId } = await seedPendingBankTransfer({ balance: "0.00", amount: "1000.00" });
 
     expect(await storage.resolveTransferAsRefundedElsewhere(transferId, "admin-1", "already made whole")).toMatchObject({ resolved: true });
-    // Second attempt sees a row that is no longer 'pending' and refuses.
     expect(await storage.resolveTransferAsRefundedElsewhere(transferId, "admin-2", "again")).toEqual({ resolved: false, currentStatus: "failed" });
 
     expect(await balanceOf(walletId)).toBe("0.00");
@@ -501,7 +380,6 @@ describe("resolving a stuck pending transfer as 'already refunded elsewhere' mov
 
   it("settles the original debit's pending statement line to failed (bookkeeping, not a credit)", async () => {
     const { walletId, transferId } = await seedPendingBankTransfer({ balance: "0.00", amount: "750.00" });
-    // The lingering pending debit line for this transfer, keyed on its ledger reference.
     await client.query(
       `INSERT INTO transactions (from_wallet_id, amount, type, status, gateway_transaction_reference, direction)
          VALUES ($1, $2, 'bank_transfer', 'pending', $3, 'DEBIT')`,
@@ -515,7 +393,6 @@ describe("resolving a stuck pending transfer as 'already refunded elsewhere' mov
       [`PP-XFER-${transferId}`],
     );
     expect(line.rows[0]!.status).toBe("failed");
-    // Settling a statement line is bookkeeping — no credit, no balance change.
     expect(await balanceOf(walletId)).toBe("0.00");
     expect(await transferRefundCreditsFor(transferId)).toBe(0);
   });
@@ -534,11 +411,6 @@ describe("the transfer refund index", () => {
   });
 
   it("is disjoint from the bill refund index, so the two id spaces cannot collide", async () => {
-    /*
-     * `REFUND-5` keys a `transactions.id`; `XFER-REFUND-5` keys a `bank_transfers.id`. Sharing a
-     * namespace would make one refuse the other for the wrong reason. Proven by inserting both and
-     * observing that neither index objects.
-     */
     await client.exec(`
       INSERT INTO transactions (amount, type, status, gateway_transaction_reference)
         VALUES ('1.00', 'bill_refund', 'completed', 'REFUND-5');
@@ -564,7 +436,6 @@ describe("a transfer refund happens exactly once", () => {
     const result = await storage.approveTransferRefund(transferId, "admin-1");
 
     expect(result).toEqual({ refunded: 1050 });
-    // The fee is returned too: the customer paid it for a transfer that never happened.
     expect(await balanceOf(walletId)).toBe("1050.00");
     expect(await transferRefundCreditsFor(transferId)).toBe(1);
   });
@@ -582,7 +453,6 @@ describe("a transfer refund happens exactly once", () => {
     expect(row.refund_actioned_by).toBe("admin-1");
     expect(row.refund_transaction_id).toBeGreaterThan(0);
 
-    // original → refund
     const credit = await client.query<{ gateway_transaction_reference: string; type: string; direction: string }>(
       `SELECT gateway_transaction_reference, type, direction FROM transactions WHERE id = $1`,
       [row.refund_transaction_id],
@@ -591,7 +461,6 @@ describe("a transfer refund happens exactly once", () => {
     expect(credit.rows[0]!.type).toBe("reversal");
     expect(credit.rows[0]!.direction).toBe("CREDIT");
 
-    // refund → original, derivable from the reference alone with no join.
     expect(Number(credit.rows[0]!.gateway_transaction_reference.split("-").pop())).toBe(transferId);
   });
 
@@ -603,7 +472,6 @@ describe("a transfer refund happens exactly once", () => {
     });
 
     expect(await storage.approveTransferRefund(transferId, "admin-1")).toEqual({ refunded: 1050 });
-    // Second attempt: the status guard sees REFUNDED and declines before reaching the insert.
     expect(await storage.approveTransferRefund(transferId, "admin-2")).toBeNull();
 
     expect(await balanceOf(walletId)).toBe("1050.00");
@@ -633,17 +501,6 @@ describe("a transfer refund happens exactly once", () => {
 });
 
 describe("the database refuses a duplicate even when the status guard is bypassed", () => {
-  /*
-   * THE POINT OF THIS PASS.
-   *
-   * The status guard is application logic. These tests reset `refund_status` back to `REQUESTED`
-   * behind the code's back — simulating a bug, a hand-written UPDATE, or a future refactor that
-   * loses the guard — and prove the money still cannot move twice, because the index refuses the
-   * second credit and the whole transaction rolls back with it.
-   *
-   * Before this change these two tests would have produced a SECOND credit and a double-paid
-   * customer.
-   */
   it("does not double-credit when refund_status is forced back to REQUESTED", async () => {
     const { walletId, transferId } = await seedFlaggedTransfer({
       balance: "0.00",
@@ -653,26 +510,17 @@ describe("the database refuses a duplicate even when the status guard is bypasse
     await storage.approveTransferRefund(transferId, "admin-1");
     expect(await balanceOf(walletId)).toBe("1050.00");
 
-    // Re-arm the guard behind the application's back.
     await client.exec(
       `UPDATE bank_transfers SET refund_status = 'REQUESTED', refund_transaction_id = NULL WHERE id = ${transferId}`,
     );
 
-    // The DB refuses. `approveTransferRefund` reads that refusal as "already refunded".
     expect(await storage.approveTransferRefund(transferId, "admin-2")).toBeNull();
 
-    // Balance unchanged, and still exactly one credit.
     expect(await balanceOf(walletId)).toBe("1050.00");
     expect(await transferRefundCreditsFor(transferId)).toBe(1);
   });
 
   it("rolls back the whole transaction, leaving refund_status untouched by the failed attempt", async () => {
-    /*
-     * The refusal must not leave the transfer half-updated. The second attempt sets
-     * `refund_status = 'REFUNDED'` and credits the wallet BEFORE the insert fails, so if the
-     * rollback were incomplete the row would read REFUNDED with no second credit and a balance
-     * that had moved. Postgres rolls the statement group back atomically; this asserts it.
-     */
     const { walletId, transferId } = await seedFlaggedTransfer({
       balance: "0.00",
       amount: "1000.00",
@@ -688,7 +536,6 @@ describe("the database refuses a duplicate even when the status guard is bypasse
       `SELECT refund_status FROM bank_transfers WHERE id = $1`,
       [transferId],
     );
-    // Still REQUESTED — the forced value — because the failed attempt was rolled back entirely.
     expect(bt.rows[0]!.refund_status).toBe("REQUESTED");
     expect(await balanceOf(walletId)).toBe("1000.00");
   });
@@ -696,16 +543,6 @@ describe("the database refuses a duplicate even when the status guard is bypasse
 
 describe("the transfer refund's ledger row reconciles", () => {
   it("chains its balance snapshots exactly", async () => {
-    /*
-     * ₦1,000.10 + ₦0.20, where `1000.30 - 0.20` is `1000.0999999999999` in binary floating point.
-     *
-     * HONEST NOTE: `.toFixed(2)` rounds that back to `1000.10`, so this test passes with the old
-     * float arithmetic too — and at this column's ceiling (~1e8) double spacing is ~1.5e-8, far
-     * below the 0.005 that could shift a 2dp result. So the move to `runningBalance` is a
-     * consistency and validation improvement, NOT a fix for wrong production data. The property
-     * that the helper is actually used is asserted structurally below, because that is the real
-     * change; this test pins the values the chain must produce either way.
-     */
     const { walletId, transferId } = await seedFlaggedTransfer({
       balance: "1000.10",
       amount: "0.20",
@@ -725,7 +562,6 @@ describe("the transfer refund's ledger row reconciles", () => {
     expect(row.available_balance_before).toBe("1000.10");
     expect(row.available_balance_after).toBe("1000.30");
     expect(await balanceOf(walletId)).toBe("1000.30");
-    // before + amount === after, exactly.
     expect(Number(row.available_balance_before) + Number(row.amount)).toBeCloseTo(
       Number(row.available_balance_after),
       2,
@@ -733,10 +569,6 @@ describe("the transfer refund's ledger row reconciles", () => {
   });
 
   it("settles the original debit's statement line rather than deleting it", async () => {
-    /*
-     * §10 of the refund brief: the customer must see BOTH rows. The original debit stays and is
-     * marked failed; the refund is a separate credit.
-     */
     const { walletId, transferId } = await seedFlaggedTransfer({ balance: "0.00", amount: "500.00" });
     await client.query(
       `INSERT INTO transactions (from_wallet_id, amount, type, status, direction, gateway_transaction_reference)
@@ -749,33 +581,12 @@ describe("the transfer refund's ledger row reconciles", () => {
     const rows = await client.query<{ type: string; status: string; direction: string }>(
       `SELECT type, status, direction FROM transactions ORDER BY id`,
     );
-    // Both rows survive: the failed debit and the completed credit.
     expect(rows.rows).toHaveLength(2);
     expect(rows.rows[0]).toMatchObject({ type: "bank_transfer", status: "failed", direction: "DEBIT" });
     expect(rows.rows[1]).toMatchObject({ type: "reversal", status: "completed", direction: "CREDIT" });
   });
 });
 
-/**
- * The CODE of `approveTransferRefundInner` — comments stripped, bounded by the next method.
- *
- * Two mistakes this function exists to have already made, both caught by the assertions failing on
- * a correct file rather than by review:
- *
- * 1. **A fixed `slice(at, at + 4000)` window.** Adding a docblock pushed the code being asserted
- *    past the end of the window. A source assertion whose scope depends on how much prose sits
- *    above the code is not stable — and the temptation is then to widen the number until it passes,
- *    which is how a source test quietly stops checking anything. Bounded by the next method instead.
- *
- * 2. **Asserting against prose.** The docblock deliberately QUOTES the arithmetic that was removed
- *    (`balanceAfter - total`) in order to explain why, so `not.toMatch(/balanceAfter - total/)`
- *    matched the explanation and failed. `refund-guard.test.ts` records this exact trap one file
- *    away — "matching prose about a bug as though it were the bug is how a source-level test starts
- *    lying" — and it caught its own author too. Comments are stripped before anything is asserted.
- *
- * The `[^:]` guard on the line-comment pattern is what stops a `https://` in a comment being read as
- * the start of one.
- */
 async function approveTransferRefundInnerSource(): Promise<string> {
   const { readFileSync } = await import("node:fs");
   const { join } = await import("node:path");
@@ -792,36 +603,19 @@ async function approveTransferRefundInnerSource(): Promise<string> {
 
 describe("the transfer refund's row locks are still there", () => {
   it("takes FOR UPDATE on the transfer and on the wallet", async () => {
-    /*
-     * Same reasoning as the bill path: the index caps the number of credits, the locks serialise
-     * two callers before they get that far. A future edit that drops a lock because "the index
-     * handles it" must fail here.
-     */
     const { readFileSync } = await import("node:fs");
     const { join } = await import("node:path");
     const body = await approveTransferRefundInnerSource();
     expect(body).toMatch(/SELECT id FROM bank_transfers WHERE id = \$\{transferId\} FOR UPDATE/);
     expect(body).toMatch(/SELECT id FROM wallets WHERE id = \$\{transfer\.walletId\} FOR UPDATE/);
-    // And the status guard, which the index is defence in depth for — not a replacement.
     expect(body).toMatch(/refundStatus !== "REQUESTED"/);
   });
 
   it("builds its snapshots with the shared money helper, not hand-rolled arithmetic", async () => {
-    /*
-     * This is the honest assertion for the kobo change. A behavioural test cannot distinguish the
-     * two implementations for a `numeric(10,2)` balance — see the note on the snapshot test above —
-     * so the property under test is structural: this path uses the ONE audited helper rather than
-     * a fourth private copy of money arithmetic.
-     *
-     * That is not a lesser assertion than a value check. "Every path that moves money uses the same
-     * arithmetic" is precisely the invariant that stops the next hand-rolled copy from being the one
-     * that is wrong, and it is what `money.ts`'s own docblock asks for.
-     */
     const body = await approveTransferRefundInnerSource();
     expect(body, "the refund credit must use runningBalance(...)").toMatch(
       /\.\.\.runningBalance\(w\.balance, total\.toFixed\(2\), "CREDIT"\)/,
     );
-    // The hand-rolled version must be gone, in either of the spellings it appeared in.
     expect(body).not.toMatch(/availableBalanceBefore:\s*\(/);
     expect(body).not.toMatch(/balanceAfter - total/);
   });

@@ -1,53 +1,12 @@
-/**
- * The "Help you may need" FAQ on the Support Centre.
- *
- * ## What this is
- *
- * A small, curated FAQ: the questions support is asked most, each with a short,
- * honest answer shown in place. Tapping a question expands its answer — it does
- * NOT navigate away to a task screen (reported as unhelpful: the customer wanted
- * the answer, not to be dropped somewhere) and it does NOT open the assistant.
- * When an answer needs a person, it says to start a live chat, which is the button
- * pinned at the foot of the screen.
- *
- * ## Why it is written here and not fetched from the server
- *
- * These answers describe how THIS build of the app works — where the tier limits
- * live, that a failed transfer auto-refunds, that a forgotten PIN is reset in
- * Security. A server-driven FAQ could describe a flow this build does not have.
- * The list is deliberately short: split across three tabs, a handful each stays
- * scannable, and the topic grid above covers anything not here.
- *
- * ⚠ No "office address" answer anywhere. PulsePay has no branch to walk into, so
- * publishing an address invites a wasted journey; live chat is the way in.
- *
- * Pure and separate from the screen so the content and the tab grouping can be
- * tested without mounting anything.
- */
-
-/**
- * The tab a question sits under on the panel.
- *
- * Mirrors the reference's Hot issues / Transaction / Account tabs. A question can
- * belong to more than one — "How do I increase my limit?" is both a hot issue and
- * an account task — so this is a set rather than a single value.
- */
 export type QuickHelpGroup = 'hot' | 'transaction' | 'account';
 
 export interface QuickHelpItem {
   id: string;
-  /** Phrased as the customer would ask it. */
   question: string;
-  /** A short, honest answer, shown in place when the question is expanded. */
   answer: string;
-  /** Which panel tab(s) this appears under. Never empty. */
   groups: readonly QuickHelpGroup[];
 }
 
-/**
- * Ordered by how often support is asked, most first, and split across the panel
- * tabs by `groups`.
- */
 export const QUICK_HELP: readonly QuickHelpItem[] = [
   {
     id: 'increase-limit',
@@ -121,20 +80,12 @@ export const QUICK_HELP: readonly QuickHelpItem[] = [
   },
 ] as const;
 
-/**
- * The tabs on the "Help you may need" panel, in display order.
- *
- * Held here rather than in the screen so the grouping and its labels are one
- * source of truth with the questions, and so the "every tab has something under
- * it" property can be tested without mounting the panel.
- */
 export const QUICK_HELP_TABS: readonly { id: QuickHelpGroup; label: string }[] = [
   { id: 'hot', label: 'Hot issues' },
   { id: 'transaction', label: 'Transaction' },
   { id: 'account', label: 'Account' },
 ] as const;
 
-/** The FAQ questions under a given tab, in list order. */
 export function quickHelpFor(group: QuickHelpGroup): QuickHelpItem[] {
   return QUICK_HELP.filter((item) => item.groups.includes(group));
 }

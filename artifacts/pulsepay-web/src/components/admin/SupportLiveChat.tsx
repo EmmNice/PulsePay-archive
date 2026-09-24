@@ -1,21 +1,3 @@
-/**
- * The agent's side of a live support conversation.
- *
- * A customer asks for a person, their conversation appears here, an agent claims it and talks to them
- * IN THE SAME THREAD the customer is already looking at. No email, no case, no second surface —
- * which is what this replaces: an agent's reply used to be posted to a linked case and emailed, so a
- * customer in a live chat was told to go and reply to an email to continue talking.
- *
- * ## How it stays live
- *
- * A WebSocket delivers; every write is an ordinary authenticated POST. That split is deliberate and
- * matches the server — see `support/liveChat/wsServer.ts`. The socket can drop without anybody losing
- * the ability to send, and a reconnect replays from `seq` rather than from a buffer.
- *
- * The socket cannot carry the console's credentials: `new WebSocket()` cannot set headers, and this
- * console runs on a different origin from the API. So a short-lived single-use ticket is minted over
- * normal HTTP first and spent on the handshake.
- */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, MessageSquare, Send, CheckCircle2, Hand, Circle } from "lucide-react";
@@ -77,27 +59,11 @@ export function SupportLiveChat({ adminUserId }: { adminUserId: string }) {
   }>({
     queryKey: ["/api/admin/support/live"],
     queryFn: async () => (await apiRequest("GET", "/api/admin/support/live")).json(),
-    /*
-     * Faster while somebody is actually waiting.
-     *
-     * Twelve seconds was chosen for "a new customer appears in a list nobody watches to the second".
-     * But once a customer HAS asked for a person they are sitting looking at a chat, and the
-     * assistant has just told them somebody will join shortly — so the wait between that promise and
-     * an agent seeing it is the wait that matters. Five seconds while the queue is non-empty, twelve
-     * when it is idle, so an unattended console does not poll hard all day.
-     */
     refetchInterval: (q) =>
       ((q.state.data as any)?.counts?.WAITING_AGENT ?? 0) > 0 ? 5_000 : 12_000,
-    // Otherwise a console left open on another tab shows a stale queue when the agent returns.
     refetchOnWindowFocus: true,
   });
 
-  /*
-   * Keyed by the STATUS value, because `queueCounts` groups by `status` — so the key is
-   * `WAITING_AGENT`, not `waiting`. Worth stating: a friendlier-looking `counts.waiting` reads
-   * perfectly and is always undefined, which would leave the banner permanently hidden and the fast
-   * poll permanently off, with nothing failing to show that it never worked.
-   */
   const waitingCount = queue?.counts?.WAITING_AGENT ?? 0;
 
   const sessions = queue?.sessions ?? [];
@@ -112,15 +78,7 @@ export function SupportLiveChat({ adminUserId }: { adminUserId: string }) {
           </p>
         </div>
 
-        {/*
-          ── Somebody is waiting ──────────────────────────────────────────────
-          The assistant tells the customer a person will join shortly, so from that moment there is
-          somebody watching a chat and waiting. A status badge on a row three items down does not
-          carry that; this does, and it names the action.
-
-          Shown above the list rather than inside it so it is visible whichever conversation the
-          agent currently has open.
-        */}
+        {}
         {waitingCount > 0 && (
           <div
             className="flex items-center gap-2 border-b border-warning/30 bg-warning-surface px-4 py-2"
@@ -227,16 +185,8 @@ function Conversation({
   const [live, setLive] = useState(false);
   const bottom = useRef<HTMLDivElement | null>(null);
 
-  /** Highest seq held. The resume cursor — see the note on the socket below. */
   const lastSeq = useRef(0);
 
-  /**
-   * Merge by `seq`, never append blindly.
-   *
-   * The same message can arrive twice — once from the initial read and once from the socket, or twice
-   * across a reconnect — and a duplicate in a support thread reads as the customer repeating
-   * themselves. `seq` is unique per conversation, so it is the identity to merge on.
-   */
   const absorb = useCallback((incoming: LiveMessage[]) => {
     if (incoming.length === 0) return;
     setMessages((prev) => {
@@ -248,24 +198,6 @@ function Conversation({
     });
   }, []);
 
-  /*
-   * ── Why the callbacks are held in refs ────────────────────────────────────
-   *
-   * So that the effects below can depend on `sessionId` and NOTHING else.
-   *
-   * The socket effect used to list `absorb` and `onChanged` as dependencies. `onChanged` is created
-   * inline by the parent, so it is a new function on every parent render — and the parent re-renders
-   * every twelve seconds, because the queue beside it polls on that interval. The effect was
-   * therefore torn down and re-run every twelve seconds.
-   *
-   * That is worse than it sounds. Connecting is asynchronous: it mints a ticket over HTTP first, so
-   * the teardown frequently arrived BEFORE the socket had opened. Cleanup set `closing = true`, the
-   * pending connect returned early, and `onopen` never ran — so `live` never became true, the
-   * console sat on "Reconnecting…" permanently, and no message was ever delivered. The agent had to
-   * reload the page to see what the customer had said.
-   *
-   * A ref gives the effect the latest function without making its identity part of the deps.
-   */
   const absorbRef = useRef(absorb);
   absorbRef.current = absorb;
   const onChangedRef = useRef(onChanged);
@@ -273,13 +205,6 @@ function Conversation({
   const toastRef = useRef(toast);
   toastRef.current = toast;
 
-  /*
-   * Initial read.
-   *
-   * Keyed on `sessionId` alone. `toast` was in here, and it is not a stable reference in every
-   * version of the hook — a re-run resets `messages` and `lastSeq` to zero and re-reads the whole
-   * thread, which flickers the conversation an agent is mid-reply in.
-   */
   useEffect(() => {
     let cancelled = false;
     setMessages([]);
@@ -299,35 +224,6 @@ function Conversation({
     };
   }, [sessionId]);
 
-  /*
-   * ── Why the callbacks are held in refs ────────────────────────────────────
-   *
-   * The socket effect below must depend on `sessionId` and NOTHING else.
-   *
-   * It used to list `absorb` and `onChanged` as dependencies. `onChanged` is created inline by the
-   * parent, so it is a new function on every parent render — and the parent re-renders every twelve
-   * seconds because the queue beside it polls on that interval. So the effect was torn down and
-   * re-run every twelve seconds.
-   *
-   * That is worse than it sounds. Connecting is asynchronous: it mints a ticket over HTTP first, so
-   * a twelve-second teardown frequently arrived BEFORE the socket had opened. The cleanup set
-   * `closing = true`, the pending connect returned early, and `onopen` never ran — so `live` never
-   * became true, the console sat on "Reconnecting…" permanently, and no message was ever delivered.
-   * The agent had to reload the page to see anything the customer had said.
-   *
-   * Refs give the effect a stable handle on the latest function without making its identity part of
-   * the dependency list.
-   */
-  /*
-   * ── THE SOCKET ────────────────────────────────────────────────────────────
-   *
-   * Reconnects with backoff, and every attempt mints a FRESH ticket: they are single-use and last
-   * thirty seconds, so a stored one would be useless by the second attempt. `sinceSeq` means a
-   * reconnect asks for what it missed rather than the whole thread.
-   *
-   * `closing` distinguishes a socket we deliberately closed (leaving the conversation) from one that
-   * dropped, so navigating away does not schedule a reconnect to a thread nobody is looking at.
-   */
   useEffect(() => {
     let socket: WebSocket | null = null;
     let closing = false;
@@ -353,17 +249,10 @@ function Conversation({
         socket.onopen = () => {
           attempt = 0;
           setLive(true);
-          // An application-level ping as well: a browser cannot send a protocol ping itself.
           heartbeat = setInterval(() => socket?.send(JSON.stringify({ t: "ping" })), 25_000);
         };
 
         socket.onmessage = (event) => {
-          /*
-           * A frame we cannot parse must not kill the stream. `onmessage` throwing does not close
-           * the socket, so one malformed frame would silently drop that delivery and every
-           * subsequent one would still arrive — but the thrown error is invisible, which makes a
-           * missing message impossible to diagnose.
-           */
           let frame: any;
           try {
             frame = JSON.parse(String(event.data));
@@ -381,11 +270,6 @@ function Conversation({
           setLive(false);
           if (heartbeat) clearInterval(heartbeat);
           if (closing) return;
-          /*
-           * Backoff, capped. A server that is down must not be hammered by every open console, and a
-           * conversation still works over HTTP while this retries — the agent just does not see the
-           * customer type until it reconnects.
-           */
           const delay = Math.min(1_000 * 2 ** attempt++, 20_000);
           timer = setTimeout(connect, delay);
         };
@@ -403,25 +287,8 @@ function Conversation({
       if (heartbeat) clearInterval(heartbeat);
       socket?.close();
     };
-    // `sessionId` ONLY — see the note on the refs above. A callback identity in here reconnects the
-    // socket on every parent render, which is what made this permanently "Reconnecting…".
   }, [sessionId]);
 
-  /*
-   * ── The fallback that means the agent is never blind ──────────────────────
-   *
-   * Polls the conversation whenever the socket is NOT connected, and stops the moment it is.
-   *
-   * The socket is the fast path, not the only path. Without this, anything that prevents an upgrade
-   * — a proxy that does not pass one through, a missing SESSION_SECRET making the ticket endpoint
-   * fail closed, a corporate network — leaves the agent staring at a conversation that silently
-   * stops updating while the customer is typing into it. That is the exact failure that was
-   * reported, and a reconnect loop alone cannot fix it because the problem is that connecting does
-   * not work at all.
-   *
-   * Four seconds because a person is actively waiting on the other side, and `sinceSeq` keeps each
-   * poll to the messages that are new.
-   */
   useEffect(() => {
     if (live) return;
     let cancelled = false;
@@ -436,7 +303,6 @@ function Conversation({
         if (data.session) setSession(data.session);
         absorbRef.current(data.messages ?? []);
       } catch {
-        /* The next tick tries again; a failed poll is not worth a toast on a background refresh. */
       }
     };
     const id = setInterval(tick, 4_000);
@@ -468,10 +334,6 @@ function Conversation({
 
   const send = useMutation({
     mutationFn: async (text: string) => {
-      /*
-       * A token per send, so a retry after a dropped connection cannot post the message twice. The
-       * server returns the original row on a repeat rather than creating a second.
-       */
       const clientToken = crypto.randomUUID();
       return (
         await apiRequest("POST", `/api/admin/support/live/${sessionId}/messages`, {
@@ -482,7 +344,6 @@ function Conversation({
     },
     onSuccess: (d: any) => {
       setDraft("");
-      // Echoed in immediately. The socket will deliver the same seq and `absorb` de-duplicates it.
       if (d?.message) absorb([d.message]);
       onChanged();
     },
@@ -524,7 +385,7 @@ function Conversation({
           </p>
         </div>
         <div className="ml-auto flex items-center gap-2">
-          {/* Whether the customer's typing arrives instantly, stated rather than implied. */}
+          {}
           <span
             className={`flex items-center gap-1 text-caption ${live ? "text-success" : "text-muted-foreground"}`}
             data-testid="live-chat-connection"
@@ -575,7 +436,6 @@ function Conversation({
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
-              // Enter sends, Shift+Enter for a new line — what a chat box is expected to do.
               if (e.key === "Enter" && !e.shiftKey && draft.trim()) {
                 e.preventDefault();
                 send.mutate(draft.trim());
@@ -629,10 +489,7 @@ function Bubble({ message: m }: { message: LiveMessage }) {
           fromUs ? "bg-primary-fill text-primary-foreground" : "bg-muted text-foreground"
         }`}
       >
-        {/*
-          The assistant is labelled. An agent taking over needs to know which words were theirs and
-          which the model's, because the customer will hold us to both.
-        */}
+        {}
         <p className="mb-0.5 text-micro uppercase tracking-wide opacity-70">
           {m.author === "agent" ? "You" : m.author === "assistant" ? "Assistant" : "Customer"}
         </p>

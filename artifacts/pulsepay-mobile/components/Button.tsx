@@ -15,7 +15,6 @@ interface ButtonProps extends TouchableOpacityProps {
   size?: 'sm' | 'md' | 'lg';
   loading?: boolean;
   icon?: React.ReactNode;
-  /** Let this control grow/wrap for accessibility text instead of enforcing a fixed height. */
   adaptiveHeight?: boolean;
 }
 
@@ -32,16 +31,6 @@ export function Button({
 }: ButtonProps) {
   const colors = useColors();
 
-  /*
-   * `primaryFill`, not `primary`, for the solid button.
-   *
-   * The token file is explicit that white on `primary` (#D86552) is 3.56:1 and
-   * fails WCAG AA for normal text, and that `primaryFill` is the deeper step that
-   * exists specifically to sit behind white labels at 4.54:1. This component was
-   * using `primary` with a hard-coded '#FFFFFF' label, so the single most-tapped
-   * element in the app — every "Send", "Confirm", "Continue" — was below the
-   * contrast floor.
-   */
   const bgColor =
     variant === 'primary'
       ? colors.primaryFill

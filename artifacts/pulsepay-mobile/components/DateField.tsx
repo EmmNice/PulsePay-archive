@@ -15,18 +15,6 @@ import {
   shiftMonth,
 } from '@/lib/calendarLogic';
 
-/**
- * A date field that opens a calendar in a bottom sheet.
- *
- * Hand-built rather than `@react-native-community/datetimepicker`, which would add a
- * native module — and therefore a new prebuild and a new binary — to render a grid of
- * numbers. It also renders as a platform dialog that ignores the app's type and colour
- * tokens, and cannot be exercised in a test at all.
- *
- * All the arithmetic is in `lib/calendarLogic.ts`, under test. This file only lays it
- * out. Values in and out are `YYYY-MM-DD`, the same strings the API takes, so nothing
- * here has to know about timezones: a calendar date is a calendar date.
- */
 export function DateField({
   label,
   value,
@@ -37,7 +25,6 @@ export function DateField({
   testID,
 }: {
   label: string;
-  /** `YYYY-MM-DD`. */
   value: string;
   min?: string | null;
   max?: string | null;
@@ -57,12 +44,6 @@ export function DateField({
     selected ? { year: selected.year, month: selected.month } : { year: 2026, month: 1 },
   );
 
-  /*
-   * Open on the month being displayed, not on wherever the customer last browsed.
-   *
-   * Without this, changing the dates with a shortcut and then reopening the picker
-   * showed a month unrelated to the value in the field.
-   */
   useEffect(() => {
     if (open && selected) setCursor({ year: selected.year, month: selected.month });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -98,12 +79,7 @@ export function DateField({
         ]}
       >
         <Text style={[styles.fieldText, { color: selected ? colors.foreground : colors.mutedForeground }]} numberOfLines={1}>
-          {/*
-            Noon UTC so the label cannot slide a day.
-            The value is a calendar date with no time; parsing it at midnight UTC and
-            formatting it in Lagos is safe, but noon leaves no doubt in either
-            direction if this is ever reused for a westward zone.
-          */}
+          {}
           {selected ? shortDate(new Date(`${value}T12:00:00Z`)) : 'Select a date'}
         </Text>
         <Feather name="calendar" size={17} color={colors.mutedForeground} />
@@ -190,9 +166,6 @@ export function DateField({
                               : selectable
                                 ? colors.foreground
                                 : colors.mutedForeground,
-                            // Out-of-range days stay visible but obviously inert, so a
-                            // customer can see the day exists rather than assume they
-                            // are in the wrong month.
                             opacity: selectable ? 1 : 0.35,
                           },
                         ]}

@@ -41,13 +41,6 @@ import { onFinThreadReset } from '@/lib/finThreadReset';
 import type { Wallet } from '@/lib/types';
 import { FinMark } from '@/components/brand/FinMark';
 
-/**
- * How close to the bottom still counts as "at the bottom".
- *
- * The same 96px the web client uses (`AT_BOTTOM_THRESHOLD_PX` in pages/MoneyAI.tsx), so the
- * follow behaviour triggers at the same point on both. A couple of lines of slack means a reader
- * who is essentially at the end is not treated as having scrolled away.
- */
 const AT_BOTTOM_THRESHOLD_PX = 96;
 
 const CONVERSATION_KEY = ['ai', 'fin', 'conversation'] as const;
@@ -76,14 +69,6 @@ export default function MoneyAIScreen() {
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  /*
-   * Whether the reader is already at the bottom of the thread.
-   *
-   * Mobile followed every new message unconditionally, which is the behaviour the web client's
-   * own comment calls "the most irritating thing a chat can do": someone scrolled up re-reading
-   * an earlier answer gets thrown back down the moment a reply lands. Web has had the
-   * at-bottom check and a Jump to latest control; mobile had neither.
-   */
   const [atBottom, setAtBottom] = useState(true);
 
   const walletQ = useQuery({
@@ -107,41 +92,16 @@ export default function MoneyAIScreen() {
     retry: 1,
   });
 
-  // Hydrate once per mount, guarded so a reply that arrived mid-flight is kept.
   useEffect(() => {
     if (hydrated.current || !savedQ.data) return;
     hydrated.current = true;
     if (savedQ.data.turns?.length) setMessages(turnsToMessages(savedQ.data.turns));
   }, [savedQ.data]);
 
-  /**
-   * The thread was closed elsewhere — clear the screen.
-   *
-   * ## Why this subscription is what makes the fresh-chat fix visible
-   *
-   * The reported bug was "after the phone lock expires and I sign in again, Fin should open a new
-   * chat instead of the old one". The reset itself worked: the server thread was closed and the
-   * conversation query was invalidated. Nothing changed on screen.
-   *
-   * Because of the latch above. It is right to have — a reply landing mid-flight must not be
-   * overwritten by a refetch — but Fin is a TAB, so this component stays mounted for the life of
-   * the app. `hydrated.current` was still true and `messages` still held yesterday's turns, so the
-   * refetched empty thread hit the early return and the old conversation stayed exactly where it
-   * was. An invisible fix is indistinguishable from no fix, which is how this came back twice.
-   *
-   * So the latch has to be DROPPED as well as the messages: cleared, and re-armed to accept the
-   * next hydration. `AuthContext` announces the reset after the server has confirmed it — never
-   * before — so this cannot blank a thread that is still open.
-   */
   useEffect(() => {
     return onFinThreadReset(() => {
       setMessages([]);
       setInput('');
-      /*
-       * False, not true. `newChat` above sets it TRUE because it knows there is nothing to
-       * restore. Here the refetch is still in flight, so the latch is re-armed to let the (empty)
-       * result through — and to let a genuinely resumed thread through if the server had one.
-       */
       hydrated.current = false;
       setHistoryOpen(false);
     });
@@ -152,18 +112,9 @@ export default function MoneyAIScreen() {
   };
 
   useEffect(() => {
-    // Only follow the conversation when the customer is already at the bottom. When they are
-    // scrolled up, the Jump to latest pill appears instead and they choose.
     if (messages.length > 0 && atBottom) scrollToEnd();
   }, [messages.length, sending, atBottom]);
 
-  /**
-   * Track whether the thread is scrolled to the bottom.
-   *
-   * The same 96px threshold the web client uses, so "near enough the bottom" means the same
-   * thing on both — a couple of lines of slack, so a reader who is essentially at the end still
-   * gets the follow behaviour.
-   */
   const handleScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     const distance = contentSize.height - contentOffset.y - layoutMeasurement.height;
@@ -178,7 +129,6 @@ export default function MoneyAIScreen() {
     setMessages((prev) => [...prev, optimistic]);
     setSending(true);
     try {
-      // No history in the request: the server reads the thread from its own record.
       const data = await api.post<{ reply?: string; degraded?: boolean; actions?: FinAction[] }>(
         '/api/ai/money-chat',
         { message: body },
@@ -190,21 +140,12 @@ export default function MoneyAIScreen() {
           text: data.reply ?? 'I could not answer that just now. Please try again.',
           ts: Date.now(),
           degraded: Boolean(data.degraded),
-          /*
-           * Things the customer can confirm, straight from the server.
-           *
-           * The reply itself references these — the server prompt tells Fin "the app is showing
-           * the customer a button for each of these" and forbids it from claiming anything was
-           * saved. Dropping them, which is what happened until now, left Fin describing a budget
-           * the customer had no way to accept.
-           */
           actions: Array.isArray(data.actions) ? data.actions : undefined,
         },
       ]);
       qc.invalidateQueries({ queryKey: CONVERSATION_KEY });
       qc.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
     } catch {
-      // Mark the customer's own message undelivered rather than inventing a reply.
       setMessages((prev) =>
         prev.map((m) => (m === optimistic ? { ...m, sending: false, failed: true } : m)),
       );
@@ -213,19 +154,8 @@ export default function MoneyAIScreen() {
     }
   };
 
-  /**
-   * Perform a proposal the customer has just accepted.
-   *
-   * Posts back exactly what the server proposed — its endpoint, its method, its body. The client
-   * composes none of it, so the figure that gets stored is the figure that was on screen.
-   *
-   * Status lives on the message and is keyed by both indexes, so two proposals in one reply
-   * settle independently and a reply further up the thread is untouched.
-   */
   const confirmAction = async (messageIndex: number, actionIndex: number) => {
     const action = messages[messageIndex]?.actions?.[actionIndex];
-    // `done` is terminal: POST /api/fin/goals is not idempotent, so a second confirmation
-    // would create a second goal.
     if (!action || action.status === 'running' || action.status === 'done') return;
 
     const patch = (next: Partial<FinAction>) =>
@@ -250,11 +180,6 @@ export default function MoneyAIScreen() {
       const key = queryKeyForFinAction(action.endpoint);
       if (key) qc.invalidateQueries({ queryKey: [key] });
     } catch (e) {
-      /*
-       * Failed means nothing was written, which is why `Try again` is safe to offer. The
-       * server's own message is preferred — it knows whether the amount was rejected or the
-       * category was not budgetable. `ApiError` was imported and unused before this.
-       */
       patch({
         status: 'failed',
         error:
@@ -272,7 +197,7 @@ export default function MoneyAIScreen() {
     onSuccess: () => {
       setMessages([]);
       setInput('');
-      hydrated.current = true; // nothing to restore
+      hydrated.current = true;
       qc.invalidateQueries({ queryKey: CONVERSATION_KEY });
       qc.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
       setHistoryOpen(false);
@@ -295,18 +220,10 @@ export default function MoneyAIScreen() {
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
-      {/* Header */}
+      {}
       <View style={[styles.header, { paddingTop: headerTopPad, borderBottomColor: colors.border }]}>
         <View style={styles.headerRow}>
-          {/*
-            No back chevron. Fin was a modal pushed on top of another screen, so a way out
-            was essential; it is a tab now, and a back arrow on a tab either does nothing or
-            throws the customer onto whichever screen happens to be underneath. The tab bar
-            is the way out.
-
-            The mark replaces a generic `zap` glyph — Fin has its own logo now, and the
-            lightning bolt was the placeholder that stood in for one.
-          */}
+          {}
           <View style={[styles.finMark, { backgroundColor: `${colors.primary}18` }]}>
             <FinMark size={18} color={colors.primary} />
           </View>
@@ -324,7 +241,7 @@ export default function MoneyAIScreen() {
           </TouchableOpacity>
         </View>
 
-        {/* Summary strip */}
+        {}
         <View style={[styles.summary, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <SummaryCell label="Balance" value={formatNaira(balance)} colors={colors} />
           <View style={[styles.summaryDivider, { backgroundColor: colors.border }]} />
@@ -335,9 +252,6 @@ export default function MoneyAIScreen() {
           />
           <View style={[styles.summaryDivider, { backgroundColor: colors.border }]} />
           <SummaryCell
-            // "vs last mo." rather than the bare "Trend": the value compares this
-            // month's spending with last month's, and the old label + a lone "—" left
-            // customers asking what it even measured.
             label="vs last mo."
             value={trend.label}
             valueColor={trendColor(trend.tone, colors)}
@@ -351,13 +265,7 @@ export default function MoneyAIScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}
       >
-        {/*
-          The list wrapped, so the Jump to latest pill can float over its bottom edge.
-
-          `flex: 1` on the wrapper rather than the list, because an absolutely-positioned child
-          needs a positioned parent with a known height — pinning the pill to the FlatList itself
-          would put it inside the scrolling content and it would scroll away with the thread.
-        */}
+        {}
         <View style={styles.listWrap}>
         <FlatList
           ref={listRef}
@@ -366,8 +274,6 @@ export default function MoneyAIScreen() {
           contentContainerStyle={styles.list}
           keyboardShouldPersistTaps="handled"
           onScroll={handleScroll}
-          // 16 events/second is enough to drive a visibility toggle and far cheaper than the
-          // default of one per frame.
           scrollEventThrottle={64}
           renderItem={({ item, index }) => (
             <FinBubble
@@ -395,11 +301,7 @@ export default function MoneyAIScreen() {
                   unsure about.
                 </Text>
                 <View style={styles.openers}>
-                  {/*
-                    Grouped by what the customer is trying to do. The headings are the whole
-                    point: four variations on "what did I spend" told people that describing
-                    the past was all Fin does, so nobody thought to ask it to plan or decide.
-                  */}
+                  {}
                   {FIN_OPENER_GROUPS.map((group) => (
                     <View key={group.title} style={styles.openerGroup}>
                       <Text style={[styles.openerGroupTitle, { color: colors.mutedForeground }]}>
@@ -438,13 +340,7 @@ export default function MoneyAIScreen() {
           }
         />
 
-        {/*
-          Jump to latest, shown only when the reader has scrolled away from the bottom.
-
-          Web has had this; mobile followed every message instead, so there was nothing to
-          return to because the reader was never allowed to leave. Tapping it restores the
-          follow behaviour as well as scrolling, so the next reply lands in view.
-        */}
+        {}
         {!atBottom && messages.length > 0 ? (
           <TouchableOpacity
             onPress={() => {
@@ -465,15 +361,7 @@ export default function MoneyAIScreen() {
         ) : null}
         </View>
 
-        {/*
-          Composer.
-
-          `tabBarHeight`, not `bottomPad`. As a modal there was no tab bar below this and
-          clearing the home indicator was enough. As a tab there is one, it is absolutely
-          positioned so it overlays content, and `bottomPad` would have left the text input
-          underneath it — the single most important control on the screen, permanently
-          covered. `tabBarHeight` already includes the bottom inset.
-        */}
+        {}
         <View style={[styles.composer, { borderTopColor: colors.border, paddingBottom: tabBarHeight + 8 }]}>
           <TextInput
             value={input}
@@ -529,7 +417,6 @@ function SummaryCell({
   );
 }
 
-/** Renders one Fin turn, using parseFinBlocks for the amount-table formatting. */
 function FinBubble({
   message,
   colors,
@@ -537,7 +424,6 @@ function FinBubble({
 }: {
   message: FinMessageModel;
   colors: ReturnType<typeof useColors>;
-  /** Confirm the action at this index. Omitted where confirmation is not offered. */
   onConfirmAction?: (index: number) => void;
 }) {
   const isUser = message.role === 'user';
@@ -622,27 +508,13 @@ function FinBubble({
             {message.sending ? 'Sending…' : timeLabel(message.ts)}
           </Text>
           {message.failed && <Text style={[styles.msgTime, { color: colors.destructive }]}>Not delivered</Text>}
-          {/*
-            No copy affordance on Fin's replies.
-
-            It sat under every single message, doubling the height of the meta row and putting
-            a control next to a timestamp on a screen whose whole job is to be read. Nobody
-            copies financial advice out of a chat — and if they want to, the text is
-            `selectable`, which is the platform's own answer to this and costs no pixels.
-            Removed on request.
-          */}
+          {}
           {message.degraded && (
             <Text style={[styles.msgTime, { color: colors.warning }]}>from your records</Text>
           )}
         </View>
 
-        {/*
-          Below the reply and the meta row, inside the message column so the cards align with
-          the bubble rather than the full width of the list.
-
-          Only for assistant turns, and only when a handler was supplied — a read-only rendering
-          of a past thread has no business offering to write records.
-        */}
+        {}
         {!isUser && onConfirmAction && message.actions?.length
           ? message.actions.map((action, index) => {
               const done = action.status === 'done';
@@ -659,10 +531,7 @@ function FinBubble({
                     },
                   ]}
                 >
-                  {/*
-                    The summary above the button. Checking the figure is the whole point of a
-                    confirmation, so the amount is read before the control is reachable.
-                  */}
+                  {}
                   <Text style={[styles.actionSummary, { color: colors.foreground }]}>
                     {action.summary}
                   </Text>
@@ -675,8 +544,6 @@ function FinBubble({
 
                   <TouchableOpacity
                     onPress={() => onConfirmAction(index)}
-                    // Disabled while running and permanently once done — a `done` button that
-                    // still responds is how a customer gets two identical savings goals.
                     disabled={done || running}
                     accessibilityRole="button"
                     accessibilityLabel={done ? 'Already saved' : action.label}
@@ -860,7 +727,6 @@ const styles = StyleSheet.create({
   welcomeTitle: { fontFamily: 'Outfit_700Bold', fontSize: 17 },
   welcomeText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', lineHeight: 20, paddingHorizontal: 12 },
   openers: { width: '100%', gap: 8, marginTop: 6 },
-  // Grouped openers: a small heading, then the prompts belonging to it.
   openerGroup: { gap: 8 },
   openerGroupTitle: {
     fontFamily: 'PlusJakartaSans_700Bold',
@@ -904,7 +770,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
-    // Lifted off the thread so it reads as a control over the content, not part of it.
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.12,
@@ -912,7 +777,6 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   jumpLatestText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12 },
-  // ── Confirmable actions ────────────────────────────────────────────────────
   actionCard: {
     marginTop: 8,
     borderRadius: 16,
@@ -930,7 +794,6 @@ const styles = StyleSheet.create({
     gap: 6,
     borderRadius: 12,
     paddingHorizontal: 16,
-    // 44 so the control meets the tap-target guideline without the card growing around it.
     minHeight: 44,
   },
   actionButtonText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
@@ -950,7 +813,6 @@ const styles = StyleSheet.create({
     fontSize: 15,
   },
   sendBtn: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
-  // History sheet
   sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
   sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 16, gap: 12 },
   sheetHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },

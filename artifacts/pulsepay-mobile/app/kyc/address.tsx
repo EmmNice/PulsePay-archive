@@ -28,22 +28,6 @@ interface PickedDoc {
   size?: number;
 }
 
-/**
- * Tier 3: address plus proof of address.
- *
- * Two server calls, in order: `POST /api/kyc/address` saves the address and moves
- * the record to AWAITING_DOCUMENT, then `POST /api/kyc/address/upload` attaches
- * the file as multipart. They are separate endpoints server-side and must stay
- * separate here.
- *
- * The ordering has a consequence worth being deliberate about: if the address
- * saves and the upload then fails, the customer's record sits in
- * AWAITING_DOCUMENT. Re-submitting is safe — the address call is idempotent in
- * effect (it overwrites the same fields) and the server rejects a second upload
- * once the document is in review. So on upload failure we keep the customer on
- * this screen with their file still selected rather than sending them back to the
- * start, because the only thing left to do is retry the upload.
- */
 export default function AddressScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -74,8 +58,6 @@ export default function AddressScreen() {
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
       quality: 0.8,
-      // A single document; no editing UI, since cropping a utility bill tends to
-      // remove the address or the date a reviewer needs.
       allowsMultipleSelection: false,
     });
     if (result.canceled || !result.assets?.length) return;
@@ -133,8 +115,6 @@ export default function AddressScreen() {
         documentType: docType,
       });
 
-      // The server can grant Tier 3 outright in configurations that do not need a
-      // document. Uploading afterwards would then be rejected as out of state.
       if (saved.kycTier === 3) return { uploaded: false };
 
       if (!doc) throw new Error('Attach your proof of address to continue.');
@@ -220,7 +200,7 @@ export default function AddressScreen() {
           }))}
         />
 
-        {/* Attachment */}
+        {}
         {doc ? (
           <View
             style={[

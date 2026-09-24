@@ -32,7 +32,6 @@ import { useQuery } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 
 import { copyText } from "@/lib/clipboard";
-// ── Animated balance counter ──────────────────────────────────────────────────
 function AnimatedNumber({ from, to, prefix = "", suffix = "", decimals = 2 }: {
   from: number; to: number; prefix?: string; suffix?: string; decimals?: number;
 }) {
@@ -59,18 +58,6 @@ function AnimatedNumber({ from, to, prefix = "", suffix = "", decimals = 2 }: {
   return <>{prefix}{formatted}{suffix}</>;
 }
 
-/*
- * Quick actions all wear the brand.
- *
- * These previously had a different hue each — amber Airtime, blue Data, green Add
- * Funds, red Cards — which made Home read as a tray of unrelated coloured chips
- * instead of one product. Colour here carried no meaning: nothing about buying
- * data is "informational", and nothing about the Cards shortcut is destructive.
- *
- * Semantic colours are reserved for state that MEANS something (success, error,
- * warning, pending). A shortcut is not a state, so every tile now uses the coral
- * brand surface and the icon alone distinguishes the action.
- */
 const quickActions = [
   { href: "/airtime",    label: "Airtime",     icon: Smartphone,     bg: "bg-primary-surface", color: "text-primary" },
   { href: "/data",       label: "Data",        icon: Wifi,           bg: "bg-primary-surface", color: "text-primary" },
@@ -104,7 +91,6 @@ function getTxLabel(note: string, type: string): string {
   return note.length > 42 ? note.slice(0, 42) + "..." : note;
 }
 
-// ── Banner Carousel ──────────────────────────────────────────────────────────
 function BannerCarousel({ banners }: { banners: any[] }) {
   const [current, setCurrent] = useState(0);
   const touchX = useRef<number | null>(null);
@@ -151,8 +137,7 @@ function BannerCarousel({ banners }: { banners: any[] }) {
       <div onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
         {b.imageUrl ? (
           <div className="relative">
-            {/* Artwork is admin-owned: rendered as uploaded, never recoloured,
-                filtered or replaced by the app. */}
+            {}
             <img
               src={b.imageUrl}
               alt={b.title || "Promo"}
@@ -192,9 +177,6 @@ function BannerCarousel({ banners }: { banners: any[] }) {
       {banners.length > 1 && (
         <div className="absolute bottom-2 left-0 right-0 flex justify-center gap-1.5 pointer-events-none">
           {banners.map((_, i) => (
-            /* Dots sit on top of arbitrary artwork, so they are fixed white
-               rather than --primary-foreground, which is near-ink in dark mode
-               and disappeared against darker images. */
             <span key={i} className={`h-1.5 rounded-full transition-all duration-300 ${i === current ? "w-4 bg-white" : "w-1.5 bg-white/50"} shadow-e1`} />
           ))}
         </div>
@@ -209,8 +191,6 @@ export default function Dashboard() {
   const [, navigate] = useLocation();
   const { data: walletData, isLoading: walletLoading } = useWallet();
 
-  // Force PIN setup gate. Points at Security centre because that is where the
-  // PIN flow now lives; it auto-opens the PIN screen when forcesPinReset is set.
   useEffect(() => {
     if (user && (user as any).forcesPinReset) {
       navigate("/security-center");
@@ -254,8 +234,6 @@ export default function Dashboard() {
     : "text-subheading";
 
   const accountNumber = virtualAccount?.accountNumber;
-  // The provider's own bank name is the customer's actual bank and is shown as
-  // given; only the placeholder for a record we do not have yet is generic.
   const bankName = virtualAccount?.bankName || "PulsePay";
 
   function copyAccount() {
@@ -266,13 +244,6 @@ export default function Dashboard() {
         toast({ title: "Copied!", description: "Account number copied to clipboard." });
         setTimeout(() => setCopied(false), 2000);
       })
-      /*
-       * This is the button a customer presses to get the number they need in order to send
-       * themselves money. It had no failure path: on any browser without the Clipboard API
-       * the tap did nothing, silently, and the "Copied!" toast never appeared either — so
-       * the customer could not tell whether it had worked. Showing the number is the useful
-       * answer, because it is short enough to read straight off the toast.
-       */
       .catch(() => {
         toast({
           title: "Could not copy automatically",
@@ -286,7 +257,7 @@ export default function Dashboard() {
     <Layout>
       <div className="max-w-md mx-auto space-y-5">
 
-        {/* ── Mandatory KYC banner ── */}
+        {}
         {!((user as any)?.bvnVerified || ((user as any)?.kycTier ?? 0) >= 1) && (
           <Link href="/kyc">
             <div
@@ -306,18 +277,16 @@ export default function Dashboard() {
           </Link>
         )}
 
-        {/* ── 1. Premium Wallet Balance Card ── */}
+        {}
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.4, delay: 0.06 }}
         >
-          {/* The hero surface. `hero-balance` (index.css) is the only place in
-              the product allowed an aqua glow — see the note there before
-              reusing it anywhere else. */}
+          {}
           <div className="hero-balance relative overflow-hidden rounded-2xl border bg-card p-6 text-foreground shadow-e3">
 
-            {/* Institutional pattern overlay */}
+            {}
             <div className="absolute inset-0 pointer-events-none overflow-hidden">
               <div className="absolute -top-16 -right-16 w-56 h-56 bg-foreground/5 rounded-full" />
               <div className="absolute -bottom-12 -left-12 w-44 h-44 bg-foreground/5 rounded-full" />
@@ -325,7 +294,7 @@ export default function Dashboard() {
             </div>
 
             <div className="relative z-10">
-              {/* Header row */}
+              {}
               <div className="flex items-start justify-between mb-5">
                 <div>
                   <p className="text-primary text-xs font-bold uppercase tracking-wider">Total Balance</p>
@@ -342,7 +311,7 @@ export default function Dashboard() {
                 </button>
               </div>
 
-              {/* Balance */}
+              {}
               {walletLoading ? (
                 <Skeleton className="h-12 w-44 bg-foreground/20 mb-1" />
               ) : (
@@ -360,16 +329,10 @@ export default function Dashboard() {
                 </div>
               )}
 
-              {/*
-                Account number, or an explanation and a way forward.
-                This was `{virtualAccount ? <chip/> : <div className="mb-5" />}` —
-                an empty spacer. A customer with no account was told nothing at
-                all, and the query threw away the 404 body that already carried
-                the reason.
-              */}
+              {}
               <AccountState />
 
-              {/* Action buttons */}
+              {}
               <div className="flex gap-3">
                 <Link href="/add-funds" className="flex-1">
                   <button
@@ -394,14 +357,14 @@ export default function Dashboard() {
           </div>
         </motion.div>
 
-        {/* ── 2. Promo Banner Carousel ── */}
+        {}
         {activeBanners.length > 0 && (
           <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
             <BannerCarousel banners={activeBanners} />
           </motion.div>
         )}
 
-        {/* ── 3. Quick Actions ── */}
+        {}
         <motion.div
           initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
@@ -443,7 +406,7 @@ export default function Dashboard() {
           </div>
         </motion.div>
 
-        {/* ── 4. Recent Activity ── */}
+        {}
         <motion.div
           initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}

@@ -1,10 +1,3 @@
-/**
- * Reading and writing what Fin remembers.
- *
- * The allowlist, the sanitiser and the accessors are in `memoryKinds.ts`, which has no
- * database import so the pure context builder can use them. See the docblock there.
- */
-
 import { sql } from "drizzle-orm";
 import { db } from "../db.js";
 import { ensureFinPlanningSchema } from "./schema.js";
@@ -16,10 +9,6 @@ import {
   type MemoryEntry,
 } from "./memoryKinds.js";
 
-/*
- * Re-exported so callers have one import for the feature. The split is about which module may
- * touch the database, not about making every consumer know where each symbol lives.
- */
 export {
   MEMORY_KINDS,
   MAX_TEXT_LENGTH,
@@ -31,10 +20,6 @@ export {
   type MemoryEntry,
 } from "./memoryKinds.js";
 
-/* -------------------------------------------------------------------------- */
-/* Storage                                                                    */
-/* -------------------------------------------------------------------------- */
-
 export async function getMemory(userId: string): Promise<MemoryEntry[]> {
   await ensureFinPlanningSchema();
   const result = await db.execute(sql`
@@ -43,8 +28,6 @@ export async function getMemory(userId: string): Promise<MemoryEntry[]> {
   const out: MemoryEntry[] = [];
   for (const row of result.rows as any[]) {
     const kind = String(row.kind);
-    // A row whose kind is no longer in the allowlist is skipped rather than shown. That is
-    // what makes removing a kind a safe operation: it stops being read immediately.
     if (!isMemoryKind(kind)) continue;
     const spec = MEMORY_KINDS[kind];
     out.push({
@@ -79,11 +62,6 @@ export async function setMemory(
     stored = amount.toFixed(2);
   } else {
     stored = sanitiseMemoryText(String(rawValue ?? ""));
-    /*
-     * Refused rather than stored empty. Sanitising can legitimately empty a value — somebody
-     * typing only an account number, for instance — and silently keeping a blank row would
-     * tell the customer their note was saved when nothing was.
-     */
     if (!stored) throw new MemoryInputError("There was nothing in that Fin can keep");
   }
 
@@ -104,13 +82,6 @@ export async function setMemory(
   };
 }
 
-/**
- * Forget one thing, or everything.
- *
- * "Forget everything" has to be one call rather than a loop over kinds, because a customer
- * asking to be forgotten should not be able to end up half-forgotten if a request fails
- * partway through.
- */
 export async function forgetMemory(userId: string, kind?: string): Promise<number> {
   await ensureFinPlanningSchema();
   if (kind !== undefined) {
@@ -125,4 +96,3 @@ export async function forgetMemory(userId: string, kind?: string): Promise<numbe
   `);
   return (result.rows as any[]).length;
 }
-

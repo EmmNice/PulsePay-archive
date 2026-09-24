@@ -13,24 +13,6 @@ import {
 } from "lucide-react";
 import { motion } from "framer-motion";
 
-/**
- * App preferences.
- *
- * Scope is deliberately narrow: appearance, language, notification entry point,
- * and closing the account. It is reached from My account → App preferences.
- *
- * What used to be here and where it went:
- *   - Refer & Earn        → Services → Rewards (/rewards)
- *   - Security accordion  → Security centre (/security-center), which now owns
- *     the transfer PIN, password, biometrics and app lock outright
- *   - Verification status → My account → Identity verification (/kyc)
- *   - Support & legal     → Services → Support / Information
- *   - Sign out            → Services (one authoritative location)
- *
- * Please do not re-add account, security or service rows here. Two menus that
- * both lead to "Security" is the exact problem this split removed.
- */
-
 function SettingsRow({
   icon: Icon,
   label,
@@ -83,13 +65,11 @@ export default function Settings() {
     <Layout title="App preferences">
       <div className="max-w-md mx-auto">
 
-        {/* ── Preferences ── */}
+        {}
         <SectionHeader label="Preferences" />
         <div className="rounded-2xl border border-border/50 bg-card overflow-hidden mb-4 divide-y divide-border/40">
 
-          {/* Appearance. Three explicit choices rather than an on/off switch:
-              with dark as the default, a binary toggle gives a customer no way
-              to say "follow my phone". */}
+          {}
           <div className="px-5 py-3.5">
             <div className="flex items-center gap-4">
               <div className="w-9 h-9 rounded-xl bg-muted flex items-center justify-center shrink-0">
@@ -133,8 +113,7 @@ export default function Settings() {
             </div>
           </div>
 
-          {/* Notifications — links to the real page instead of the "Coming
-              soon" toast this row used to show while /notifications existed. */}
+          {}
           <Link href="/notifications">
             <SettingsRow
               icon={Bell}
@@ -144,16 +123,10 @@ export default function Settings() {
             />
           </Link>
 
-          {/*
-            The Language row was removed rather than left as a "Coming soon" toast.
-            A settings row that opens nothing is the clearest signal a product is a
-            prototype, and it invites the customer to keep tapping something that
-            will never respond. The app is English-only; when a second locale
-            actually exists, the row comes back with a real screen behind it.
-          */}
+          {}
         </div>
 
-        {/* ── Close Account ── */}
+        {}
         {isLocalAuth && <CloseAccountSection />}
 
         <p className="text-center text-caption text-muted-foreground py-6">
@@ -164,7 +137,6 @@ export default function Settings() {
   );
 }
 
-// ── Close Account (separate component for clarity) ─────────────────────────
 type DeleteStep = "idle" | "warning" | "confirm" | "done";
 
 function CloseAccountSection() {
@@ -175,17 +147,6 @@ function CloseAccountSection() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  /*
-   * These describe what closure actually does.
-   *
-   * The previous list was inaccurate in ways that mattered. It said "your wallet
-   * balance and any funds on hold will be permanently lost" — closure is now
-   * refused outright while a balance remains, and telling a customer their money
-   * will be destroyed was both untrue and frightening. It also promised that
-   * transaction history and KYC data would be deleted, which a licensed payment
-   * provider cannot do: those records are retained for a regulatory period and are
-   * shared with the counterparty of every transfer.
-   */
   const consequences = [
     "You will be signed out everywhere and will not be able to sign in again",
     "Your virtual cards will be cancelled and your account number closed",
@@ -204,8 +165,6 @@ function CloseAccountSection() {
       const res = await apiRequest("DELETE", "/api/auth/account", { password });
       const data = await res.json();
       if (!res.ok) {
-        // A blocked closure is not an error the customer caused — it is money or a
-        // payment still in flight, and the message says which.
         setError(data.message || "Incorrect password");
         setLoading(false);
         return;
@@ -214,7 +173,6 @@ function CloseAccountSection() {
       setStep("done");
       setTimeout(() => logout(), 5000);
     } catch (e: any) {
-      // apiRequest throws on non-2xx, so the blocker message arrives here.
       setError(e?.message || "Something went wrong. Please try again.");
       setLoading(false);
     }

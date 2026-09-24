@@ -1,18 +1,3 @@
-/**
- * The staff console API — its own auth, onboarding, management and passkeys, under `/api/staff`.
- *
- * This router is the second half of the standalone staff identity. It never calls the customer
- * auth stack (`isAuthenticated`, `getUserId`, `req.user`) and never touches the `users` table: a
- * staff member signs in here with their corporate email and staff password, completes a staff
- * second factor, and receives a staff session — all keyed on `staff_accounts.id`.
- *
- * Route families:
- *   /api/staff/auth/*      login → second-factor → session (email OTP or passkey), logout, session
- *   /api/staff/invites/*   super-admin issues invites; invitees verify + accept (set password)
- *   /api/staff/accounts/*  super-admin lists staff, changes status and roles (escalation-guarded)
- *   /api/staff/webauthn/*  passkey enrolment for the signed-in staff member
- *   /api/staff/me          the caller's own identity + authority
- */
 import crypto from "crypto";
 
 import bcrypt from "bcryptjs";
@@ -74,7 +59,6 @@ import { setStaffSessionCookie, clearStaffSessionCookie } from "./staff-session"
 
 const webauthn = createStaffWebauthnService({ store: staffWebauthnDbStore });
 
-/** Passkey enforcement. Off by default so the first staff member can complete OTP and enrol. */
 function staffPasskeyEnforced(): boolean {
   return (process.env.STAFF_WEBAUTHN_REQUIRED ?? "").trim().toLowerCase() === "true";
 }
@@ -103,7 +87,6 @@ function internalError(res: Response, e: any): void {
   if (!res.headersSent) res.status(500).json({ message: "Something went wrong." });
 }
 
-/** Validate a roles array from a request body into clean, known roles (at least one). */
 function readRoles(raw: unknown): { roles: StaffRole[] } | { error: string } {
   if (!Array.isArray(raw) || raw.length === 0) return { error: "At least one role is required." };
   const roles: StaffRole[] = [];
@@ -131,7 +114,6 @@ const otpLimiter = rateLimit({
 });
 
 export function registerStaffRoutes(app: Express): void {
-  /* ── Auth: password → second factor → session ─────────────────────────────── */
 
   app.post("/api/staff/auth/login", authLimiter, async (req: Request, res: Response) => {
     try {
@@ -143,14 +125,12 @@ export function registerStaffRoutes(app: Express): void {
       }
 
       const account = await getStaffAccountByEmail(email);
-      // Generic failure for a missing account or wrong password — no enumeration of who is staff.
       const bcryptOk = account?.passwordHash ? await bcrypt.compare(password, account.passwordHash) : false;
       if (!account || !bcryptOk) {
         res.status(401).json({ code: "STAFF_LOGIN_FAILED", message: "Invalid email or password." });
         return;
       }
 
-      // Password proven — now the account must actually be allowed in.
       const access = staffConsoleAccess(account);
       if (!access.ok) {
         res.status(403).json({ code: access.code, message: access.message });
@@ -201,7 +181,6 @@ export function registerStaffRoutes(app: Express): void {
         return;
       }
 
-      // A passkey holder may not fall back to OTP; enforcement-on with no passkey must enrol.
       const factor = await secondFactorForStaff(id);
       if (factor !== "otp") {
         res.status(403).json({
@@ -214,7 +193,6 @@ export function registerStaffRoutes(app: Express): void {
         return;
       }
 
-      // One code per 60s.
       const existing = await readStaffOtp(id);
       if (existing && existing.expiresAt.getTime() - Date.now() > OTP_TTL_MS - OTP_RESEND_LOCK_MS) {
         res.status(429).json({ message: "A code was just sent. Please wait before requesting another." });
@@ -242,7 +220,6 @@ export function registerStaffRoutes(app: Express): void {
         res.status(503).json({ message: "Could not send your code. Contact your administrator." });
         return;
       }
-      // Non-production only: the code is returned where a developer can use it.
       res.json({ sent: true, dev_code: code });
     } catch (e) {
       internalError(res, e);
@@ -379,13 +356,6 @@ export function registerStaffRoutes(app: Express): void {
     res.json({ ok: true });
   });
 
-  /*
-   * Change your own staff password. Behind the gate (a live staff session), and requires the
-   * CURRENT password as a step-up — holding a session is not enough to change the credential, so a
-   * walked-up unlocked laptop cannot re-key the account. This is how a staff member replaces a
-   * bootstrap/invite password with one of their own, without env vars and without anyone else
-   * seeing it.
-   */
   app.post("/api/staff/auth/change-password", staffGate, async (req: Request, res: Response) => {
     try {
       const currentPassword = typeof req.body?.currentPassword === "string" ? req.body.currentPassword : "";
@@ -407,7 +377,6 @@ export function registerStaffRoutes(app: Express): void {
         res.status(400).json({ code: "STAFF_BAD_PASSWORD", message: "Your current password is incorrect." });
         return;
       }
-      // Already ACTIVE — do not change status, only the credential.
       await setStaffPassword(req.staff!.id, newPassword, { activate: false });
       await recordStaffAudit({
         actorStaffId: req.staff!.staffId,
@@ -429,8 +398,6 @@ export function registerStaffRoutes(app: Express): void {
   app.get("/api/staff/me", staffGate, (req: Request, res: Response) => {
     res.json({ staff: req.staff, authority: describeStaffAuthority(normaliseRoles(req.staff?.roles)) });
   });
-
-  /* ── Passkey enrolment for the signed-in staff member ─────────────────────── */
 
   app.post("/api/staff/webauthn/register/options", staffGate, async (req: Request, res: Response) => {
     try {
@@ -481,7 +448,6 @@ export function registerStaffRoutes(app: Express): void {
         res.status(400).json({ message: "Invalid credential id." });
         return;
       }
-      // Removing the last passkey while enforcement is on would lock this member out.
       if (staffPasskeyEnforced()) {
         const existing = await webauthn.listCredentials(req.staff!.id);
         if (existing.length <= 1) {
@@ -511,8 +477,6 @@ export function registerStaffRoutes(app: Express): void {
     }
   });
 
-  /* ── Onboarding: super-admin issues invites ───────────────────────────────── */
-
   app.post(
     "/api/staff/invites",
     staffGate,
@@ -540,13 +504,11 @@ export function registerStaffRoutes(app: Express): void {
           return;
         }
 
-        // Only a super-admin can invite another super-admin.
         if (roleResult.roles.includes("super_admin") && !isSuperAdminRole(normaliseRoles(req.staff?.roles))) {
           res.status(403).json({ code: "STAFF_FORBIDDEN", message: "Only a super administrator can invite a super administrator." });
           return;
         }
 
-        // Refuse if an account already exists for this address.
         if (await getStaffAccountByEmail(email)) {
           res.status(409).json({ code: "STAFF_EMAIL_TAKEN", message: "A staff account already exists for that email." });
           return;
@@ -597,7 +559,6 @@ export function registerStaffRoutes(app: Express): void {
           roles: invite.roles,
           department: invite.department,
           expiresAt: invite.expiresAt,
-          // In non-production, hand back the link so a developer can complete the flow without email.
           ...(isProduction ? {} : { devAcceptLink: link }),
         });
       } catch (e) {
@@ -666,8 +627,6 @@ export function registerStaffRoutes(app: Express): void {
     },
   );
 
-  /* ── Invite acceptance (public — proves control of the mailbox + sets a password) ── */
-
   app.get("/api/staff/invites/verify/:token", async (req: Request, res: Response) => {
     try {
       const token = String(req.params.token ?? "");
@@ -697,7 +656,6 @@ export function registerStaffRoutes(app: Express): void {
         return;
       }
 
-      // Guard the race: claim the invite first, and only proceed if THIS request claimed it.
       const claimed = await db
         .update(staffInvites)
         .set({ acceptedAt: new Date() })
@@ -738,8 +696,6 @@ export function registerStaffRoutes(app: Express): void {
     }
   });
 
-  /* ── Staff management ─────────────────────────────────────────────────────── */
-
   app.get(
     "/api/staff/accounts",
     staffGate,
@@ -747,8 +703,6 @@ export function registerStaffRoutes(app: Express): void {
     async (_req: Request, res: Response) => {
       try {
         const rows = await db.select().from(staffAccountsTable).orderBy(desc(staffAccountsTable.createdAt));
-        // Also hand the console the closed vocab it renders in its pickers, so a client list can
-        // never drift from what the server will accept.
         res.json({
           accounts: rows.map(toStaffIdentity),
           departments: ASSIGNABLE_DEPARTMENTS,
@@ -874,7 +828,6 @@ export function registerStaffRoutes(app: Express): void {
     },
   );
 
-  /* Edit the staffing name and/or department (NOT privilege — roles have their own route). */
   app.patch(
     "/api/staff/accounts/:id",
     staffGate,
@@ -924,7 +877,5 @@ export function registerStaffRoutes(app: Express): void {
     },
   );
 
-  // Reference the imported department list so a future validator can surface it; also documents
-  // that the closed department list is shared with the admin staffing model.
   void ASSIGNABLE_DEPARTMENTS;
 }

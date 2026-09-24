@@ -3,7 +3,7 @@ import { Link } from "wouter";
 export default function NotFound() {
   return (
     <div className="min-h-screen w-full flex flex-col items-center justify-center px-6 bg-background">
-      {/* Logo */}
+      {}
       <div className="flex items-center gap-2.5 mb-10">
         <svg width="40" height="40" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
           <rect width="36" height="36" rx="10" fill="hsl(var(--primary))" />
@@ -14,7 +14,7 @@ export default function NotFound() {
         </span>
       </div>
 
-      {/* 404 visual */}
+      {}
       <div className="text-center max-w-sm">
         <div className="w-20 h-20 rounded-3xl bg-primary/10 flex items-center justify-center mx-auto mb-6">
           <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="hsl(var(--primary))" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">

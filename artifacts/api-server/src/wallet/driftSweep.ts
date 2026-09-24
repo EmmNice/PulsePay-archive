@@ -1,39 +1,3 @@
-/**
- * The WALLET_BALANCE_DRIFT sweep — reconstruct each wallet's ledger, compare, record, alarm.
- *
- * The rules live in `wallet/balanceDrift.ts`, which imports no database and is where they are
- * tested. This module is the I/O: which rows belong to which wallet, and what a finding turns
- * into.
- *
- * ## What it will not do
- *
- * It writes no balance, moves no money, and resolves nothing. On a disagreement it records the
- * figures exactly as observed and raises one alert. The fault this exists for was money moving
- * with no record; a detector allowed to "correct" a balance would be the same class of
- * mistake with a clean conscience.
- *
- * ## The one query that matters, and its two subtleties
- *
- *   1. **A row belongs to the trajectory when it carries a snapshot, not when it is
- *      `completed`.** An external transfer debits the wallet under a `pending` row (the hold),
- *      so a status filter would drop a row whose money left and report the gap as a break. The
- *      filter is `available_balance_after IS NOT NULL`.
- *
- *   2. **A row's snapshot belongs to the wallet on the side matching its `direction`.** An
- *      internal transfer writes two rows, each carrying BOTH wallet ids: the `transfer_out`
- *      row's snapshot is the sender's, the `transfer_in` row's is the recipient's. Attributing
- *      by "whichever id is non-null" would hand each wallet the other's snapshot. So the owner
- *      is `to_wallet_id` for a CREDIT and `from_wallet_id` for a DEBIT. `direction` is null on
- *      a few legacy rows, which are single-sided, so it is derived from the null side there.
- *
- * ## Scale note
- *
- * The ledger is aggregated per wallet in a single grouped query, so this is two round-trips
- * regardless of wallet count. On a very large ledger the `array_agg` would want a windowed
- * pre-filter (LAG over the snapshots to find only discontinuous wallets); that optimisation is
- * noted rather than taken, because at this system's size the grouped read is cheaper than the
- * complexity, and correctness comes first.
- */
 import { and, eq, sql } from "drizzle-orm";
 
 import { walletBalanceDrift, wallets } from "@workspace/db";
@@ -63,18 +27,6 @@ interface AttributedRow {
   bal_after: string | number | null;
 }
 
-/**
- * Every wallet's snapshot-bearing rows, oldest first, attributed to one wallet by direction.
- *
- * Returns flat rows ordered by `(wallet_id, created_at, id)` and groups in JS. A grouped
- * `array_agg` would be one fewer conceptual step, but drivers disagree about how a
- * `numeric[]` / `text[]` aggregate comes back — parsed array versus the literal `{…}` string —
- * and a mis-parsed snapshot would read as a `NaN` balance and be reported as a phantom drift.
- * A flat select has no array to (mis)parse: every value is a scalar the driver already coerces.
- *
- * Exported so the attribution — which wallet owns a two-sided transfer row's snapshot, the
- * load-bearing part — has a direct test rather than one reachable only through the full sweep.
- */
 export async function walletLedgerRows(): Promise<Map<number, WalletLedgerRow[]>> {
   const rows = await executeRows<AttributedRow>(sql`
     SELECT
@@ -117,7 +69,6 @@ export async function walletLedgerRows(): Promise<Map<number, WalletLedgerRow[]>
   return map;
 }
 
-/** The related-row ids to keep on a finding: the pairs straddling each break, plus faults. */
 function relatedIdsFor(
   verdict: Extract<ReturnType<typeof classifyWalletBalanceDrift>, { drifted: true }>,
 ): string {
@@ -164,12 +115,6 @@ async function recordDrift(args: {
 
   if (inserted.length > 0) return { isNew: true };
 
-  /*
-   * An OPEN incident already exists. Refresh what was observed — the figures can move while a
-   * drift persists — and count the observation. `status` and `first_detected_at` are left
-   * alone: only a human closes one of these, and the age of a drift is part of how serious it
-   * is.
-   */
   await db
     .update(walletBalanceDrift)
     .set({
@@ -190,12 +135,6 @@ async function recordDrift(args: {
   return { isNew: false };
 }
 
-/**
- * Compare every wallet's stored balance against its own ledger.
- *
- * Iterates ALL wallets, not only those with rows: a wallet holding a balance with no
- * snapshot-bearing row at all is itself a finding, and it appears in no ledger aggregate.
- */
 export async function sweepWalletBalanceDrift(): Promise<WalletDriftSweepSummary> {
   const summary: WalletDriftSweepSummary = {
     examined: 0,
@@ -241,11 +180,6 @@ export async function sweepWalletBalanceDrift(): Promise<WalletDriftSweepSummary
         verdict,
       });
 
-      /*
-       * Alarm once per incident, not once per observation. A repeating sweep on an unresolved
-       * drift would otherwise raise the same critical event every pass, and an alert that
-       * repeats itself is one people learn to close unread.
-       */
       if (isNew) {
         logSecurityEvent("wallet_balance_drift", {
           userId: wallet.userId,

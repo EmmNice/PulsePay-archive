@@ -1,17 +1,3 @@
-/**
- * Device models: what the server will store, and what it refuses.
- *
- * This accepts a value the client chooses, which `describeSessionDevice` in security.ts
- * had deliberately refused to do — "a client-supplied label would let a stolen session
- * name itself 'iPhone 15 Pro' to blend into the list". The refusal was reversed on
- * purpose, because every Android handset otherwise rendered as the same string on the one
- * screen whose job is "sign out anything you do not recognise". See deviceModel.ts for
- * the full trade.
- *
- * These tests pin the four constraints that keep the original objection answered:
- * sanitised server-side, never replacing the server-derived platform label, pinned once
- * at session creation, and length-capped.
- */
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -32,11 +18,6 @@ describe("sanitiseDeviceModel", () => {
   });
 
   it("strips the separator the session row uses to join model and platform", () => {
-    /*
-     * The row renders "model · platform". A model allowed to contain that separator could
-     * present itself as two facts, one of which the server never said — which is exactly
-     * the blending the original refusal was worried about.
-     */
     expect(sanitiseDeviceModel("Pixel · PulsePay app on Android")).toBe("Pixel PulsePay app on Android");
   });
 
@@ -64,8 +45,6 @@ describe("sanitiseDeviceModel", () => {
   });
 
   it("returns null rather than an empty string", () => {
-    // A row whose model is '' would render with no label at all — worse than the generic
-    // platform label it was meant to improve on.
     expect(sanitiseDeviceModel("")).toBeNull();
     expect(sanitiseDeviceModel("   ")).toBeNull();
     expect(sanitiseDeviceModel("···")).toBeNull();
@@ -93,18 +72,12 @@ describe("reading the header", () => {
   });
 
   it("does not trust the client's own sanitisation", () => {
-    // The app sanitises too, but this is the copy that decides what is stored.
     expect(deviceModelFromHeaders({ "x-device-model": "Pixel·8<b>" })).toBe("Pixel8b");
   });
 });
 
 describe("the model never replaces the server-derived platform label", () => {
   it("is a separate column from device_info", () => {
-    /*
-     * The separation IS the security property. `device_info` comes from
-     * `describeSessionDevice` and cannot be chosen by the client, so keeping the two apart
-     * means a spoofed model can never misrepresent what KIND of session it is.
-     */
     const schema = readFileSync(
       join(SRC, "..", "..", "..", "lib", "db", "src", "schema", "schema.ts"),
       "utf8",
@@ -124,7 +97,6 @@ describe("the model never replaces the server-derived platform label", () => {
       security.indexOf("export function inactivityCheck"),
     );
     expect(fn.length).toBeGreaterThan(0);
-    // describeSessionDevice must not have learned about the model.
     expect(fn).not.toContain("x-device-model");
     expect(fn).not.toContain("deviceModel");
   });
@@ -140,9 +112,6 @@ describe("the model never replaces the server-derived platform label", () => {
   });
 
   it("still never returns the session token", () => {
-    // Pre-existing guarantee, re-checked because this change edits that select list: the
-    // token is a live replayable credential and a single XSS would have escalated to
-    // account takeover across every device.
     const routes = readFileSync(join(SRC, "routes", "routes.ts"), "utf8");
     const handler = routes.slice(
       routes.indexOf('app.get("/api/sessions"'),
@@ -153,12 +122,6 @@ describe("the model never replaces the server-derived platform label", () => {
 });
 
 describe("the model is pinned once, at session creation", () => {
-  /*
-   * The whole anti-relabelling argument rests on this. A value re-read from a header on
-   * every request is a value its holder can change later, so a live session could rename
-   * itself at will — which is the objection in `describeSessionDevice`, and the reason
-   * `inactivityCheck` stamps `clientKind` exactly once.
-   */
   const localAuth = readFileSync(join(SRC, "localAuth.ts"), "utf8");
 
   it("is written by every path that creates a session row", () => {
@@ -171,8 +134,6 @@ describe("the model is pinned once, at session creation", () => {
   });
 
   it("is never updated afterwards, anywhere in the server", () => {
-    // An `UPDATE ... SET device_model` would silently undo the pinning, so it is banned
-    // outright rather than reviewed case by case.
     const files = ["localAuth.ts", "routes/routes.ts", "security.ts", "deviceModel.ts"];
     for (const file of files) {
       const source = readFileSync(join(SRC, file), "utf8");
@@ -183,12 +144,6 @@ describe("the model is pinned once, at session creation", () => {
 });
 
 describe("the client and server sanitisers do not drift", () => {
-  /*
-   * The rule exists in two places: here, and in the app's lib/securityLogic.ts, which
-   * needs it to render a model it has not round-tripped through the server yet. Two copies
-   * of a validation rule drift, and the direction that matters is the client becoming more
-   * permissive than the server — so the shape of both is compared rather than trusted.
-   */
   const mobile = readFileSync(
     join(SRC, "..", "..", "pulsepay-mobile", "lib", "securityLogic.ts"),
     "utf8",

@@ -1,22 +1,3 @@
-/**
- * The FX migration's SQL, executed for real against PGlite.
- *
- * ## The defect this pins
- *
- * The first version ran `COMMENT ON COLUMN ... IS $1` with a bind parameter.
- * Postgres does not accept parameters in COMMENT ON, so it raised a syntax error
- * on the very FIRST column — aborting the migration before the remaining columns
- * were added and before the FX settings were seeded.
- *
- * The consequences were not subtle. The funding route writes those columns, so
- * every USD card funding failed. `getFxConfig` found no settings row and fell back
- * to the compiled-in rate, so the "admin-controlled" rate was not admin-controlled.
- * And the admin panel's FX section had nothing to edit. All from one statement
- * that typechecked perfectly.
- *
- * A typecheck cannot catch invalid SQL in a template string, and neither can a
- * unit test that mocks the database. The only thing that catches it is running it.
- */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 
@@ -27,7 +8,6 @@ const { COLUMNS, SETTINGS, addColumnSql, commentColumnSql } = await import("../m
 const client = new PGlite();
 
 beforeAll(async () => {
-  // Minimal shape of the two tables the migration touches.
   await client.exec(`
     CREATE TABLE card_transactions (
       id SERIAL PRIMARY KEY,
@@ -79,8 +59,6 @@ describe("the FX migration SQL actually executes", () => {
   });
 
   it("leaves the columns actually present and readable", async () => {
-    // The real failure was columns MISSING while the code wrote to them, so
-    // assert existence from the catalogue rather than trusting the ALTER's return.
     const res = await client.query<{ column_name: string }>(
       `SELECT column_name FROM information_schema.columns WHERE table_name = 'card_transactions'`,
     );
@@ -91,11 +69,6 @@ describe("the FX migration SQL actually executes", () => {
   });
 
   it("accepts the exact values the funding route writes", async () => {
-    /*
-     * The precisions have to hold real figures. `fx_markup_rate` at 6dp matters:
-     * a 1.5% spread is 0.015000, and a scale too coarse would silently round a
-     * small spread to zero and make the ledger disagree with the revenue.
-     */
     await client.exec(`
       INSERT INTO card_transactions
         (card_id, user_id, amount, currency, type, status, description,
@@ -122,11 +95,6 @@ describe("the FX migration SQL actually executes", () => {
   });
 
   it("seeds the FX settings, so the rate is operator-controlled from first boot", async () => {
-    /*
-     * This is the half that never ran in production. `card_settings` held exactly
-     * one unrelated row, so every conversion used the compiled-in fallback and the
-     * admin panel had nothing to show — the rate was never actually configurable.
-     */
     for (const s of SETTINGS) {
       await client.query(
         `INSERT INTO card_settings (key, value, description) VALUES ($1, $2, $3) ON CONFLICT (key) DO NOTHING`,
@@ -157,14 +125,6 @@ describe("the FX migration SQL actually executes", () => {
   });
 
   it("seeds the settings BEFORE the cosmetic comments run", async () => {
-    /*
-     * Ordering, asserted against the source.
-     *
-     * The seed is load-bearing and the comments are decoration, so a failure to
-     * annotate a column must never again be able to starve the seed. This is
-     * exactly what went wrong: the comments ran first and took everything with
-     * them.
-     */
     const fs = await import("fs");
     const path = await import("path");
     const src = fs.readFileSync(path.join(__dirname, "..", "migrate_card_fx.ts"), "utf8");
@@ -174,7 +134,6 @@ describe("the FX migration SQL actually executes", () => {
     expect(seedIdx).toBeGreaterThan(-1);
     expect(commentIdx).toBeGreaterThan(-1);
     expect(seedIdx, "the settings seed must run before the column comments").toBeLessThan(commentIdx);
-    // And each comment is individually guarded.
     expect(body.slice(commentIdx - 200, commentIdx + 200)).toMatch(/try\s*\{/);
   });
 });

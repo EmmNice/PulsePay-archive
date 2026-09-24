@@ -1,17 +1,3 @@
-/**
- * The wallet drift sweep, end to end against a real Postgres (PGlite).
- *
- * Two things can only be proven with the database in the loop, and both are load-bearing:
- *
- *   1. **Attribution by direction.** An internal transfer writes two rows, each carrying BOTH
- *      wallet ids. The sweep's SQL must hand the sender the `transfer_out` snapshot and the
- *      recipient the `transfer_in` one — attributing by "whichever id is non-null" would give
- *      each wallet the other's balance trajectory. A unit test cannot check the SQL.
- *
- *   2. **The snapshot filter, not a status filter.** A `pending` external-transfer hold still
- *      moved the balance and carries a snapshot, so it must be counted; a row with no snapshot
- *      must not be.
- */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -76,11 +62,9 @@ describe("attribution: an internal transfer's snapshot goes to the right wallet"
     `);
     const ledger = await walletLedgerRows();
 
-    // Wallet 1 (sender) sees ONLY row 1, its debit — not row 2, which also carries from=1.
     expect(ledger.get(1)).toEqual([
       { id: 1, direction: "DEBIT", amount: 2000, balanceBefore: 7000, balanceAfter: 5000 },
     ]);
-    // Wallet 2 (recipient) sees ONLY row 2, its credit.
     expect(ledger.get(2)).toEqual([
       { id: 2, direction: "CREDIT", amount: 2000, balanceBefore: 1000, balanceAfter: 3000 },
     ]);
@@ -123,7 +107,6 @@ describe("the wallet-1 ₦5,000 gap is detected and recorded", () => {
     expect(f.severity).toBe("high");
     expect(Number(f.net_unexplained)).toBe(-5000);
     expect(Number(f.break_count)).toBe(1);
-    // The two rows straddling the gap are kept as evidence.
     expect(f.related_transaction_ids.split(",").map(Number).sort()).toEqual([13, 17]);
   });
 
@@ -138,11 +121,6 @@ describe("the wallet-1 ₦5,000 gap is detected and recorded", () => {
 
 describe("the filter is snapshot presence, not status", () => {
   it("counts a pending hold that moved the balance, so it is not a false break", async () => {
-    /*
-     * An external transfer debits under a `pending` row. Its snapshot (5000 → 3000) is real,
-     * and the stored balance followed it. A status='completed' filter would drop this row and
-     * report the drop to 3000 as an unexplained break; the snapshot filter counts it.
-     */
     await client.exec(`
       INSERT INTO wallets (id, user_id, balance) VALUES (1, 'u1', '3000.00');
       INSERT INTO transactions (id, from_wallet_id, to_wallet_id, amount, direction, status, available_balance_before, available_balance_after) VALUES

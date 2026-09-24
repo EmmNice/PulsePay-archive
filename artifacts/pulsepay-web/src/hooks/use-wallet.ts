@@ -3,10 +3,6 @@ import { api, buildUrl } from "@/lib/api-routes";
 import { z } from "zod";
 import { API_BASE } from "@/lib/queryClient";
 
-// ============================================
-// Wallet & User Hooks
-// ============================================
-
 export function useWallet() {
   return useQuery({
     queryKey: [api.wallet.get.path],
@@ -18,25 +14,7 @@ export function useWallet() {
       }
       return api.wallet.get.responses[200].parse(await res.json());
     },
-    /*
-     * 30 s, up from 8 s.
-     *
-     * The balance is not a live feed. Every inbound credit already arrives through a
-     * webhook and every outbound movement is initiated by the customer, so the only thing
-     * an 8-second poll bought was noticing someone else's transfer up to 22 seconds
-     * sooner — at the cost of 7-8 requests per minute per open tab, each costing three
-     * database round trips because of the duplicated user lookups in the middleware chain.
-     *
-     * Anything the customer does themselves invalidates this key and refetches
-     * immediately, so their OWN actions are still reflected at once. This interval only
-     * governs how quickly a change made elsewhere appears.
-     */
     refetchInterval: 30000,
-    /*
-     * With no `staleTime` this query was stale the instant it resolved, so the global
-     * `refetchOnWindowFocus` fired a fresh request on every tab focus IN ADDITION to the
-     * interval. On a phone, switching apps and back was enough to trigger it repeatedly.
-     */
     staleTime: 15000,
   });
 }
@@ -55,10 +33,6 @@ export function useSearchUsers(query: string) {
   });
 }
 
-// ============================================
-// Transaction Hooks
-// ============================================
-
 export function useTransactions() {
   return useQuery({
     queryKey: [api.transactions.list.path],
@@ -67,23 +41,6 @@ export function useTransactions() {
       if (!res.ok) throw new Error("Failed to fetch transactions");
       return api.transactions.list.responses[200].parse(await res.json());
     },
-    /*
-     * 60 s, up from 8 s — and this one mattered far more than the balance poll.
-     *
-     * `GET /api/transactions` returns the customer's ENTIRE lifetime ledger: no LIMIT, no
-     * pagination, every column. Polling that every 8 seconds meant re-fetching and
-     * re-serialising the whole history seven times a minute, over an uncompressed
-     * connection, against a table that had no index to serve it. On a mid-range Android on
-     * 3G the response frequently had not arrived before the next interval fired, so the
-     * requests queued and the phone spent its bandwidth re-downloading data it already had.
-     *
-     * A ledger only changes when a transaction happens, and every path that creates one
-     * invalidates this key — so the customer's own activity still appears instantly. The
-     * interval is purely a safety net for credits that arrive while the app is open.
-     *
-     * The mobile app already does it this way (`staleTime`, no interval), which is why it
-     * feels quicker than the web app on the same connection.
-     */
     refetchInterval: 60000,
     staleTime: 30000,
   });
@@ -147,10 +104,6 @@ export function useRequestMoney() {
     },
   });
 }
-
-// ============================================
-// Subscription Hooks
-// ============================================
 
 export function useSubscriptions() {
   return useQuery({

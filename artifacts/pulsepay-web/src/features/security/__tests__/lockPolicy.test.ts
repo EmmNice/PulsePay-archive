@@ -1,23 +1,3 @@
-/**
- * App-lock policy tests.
- *
- * The rule under test is `shouldLockAfterBackground`, deliberately pure so it can
- * be checked without simulating a browser lifecycle. Two things are being
- * protected:
- *
- *   1. Every option the settings screen OFFERS is actually HONOURED. The previous
- *      arrangement had the option list in one file and the mode-to-milliseconds
- *      mapping in another, with nothing tying them together, so an option could be
- *      offered and silently do nothing. The parity test below fails if the two
- *      ever drift again.
- *
- *   2. Elapsed background time is measured from a real timestamp. The old
- *      implementation kept it in a React ref, so it was lost on reload: select
- *      "After 30 minutes", background the app, close the tab, return an hour
- *      later, and it opened unlocked. The timed modes protected the customer only
- *      while the page stayed loaded — i.e. only when they had not actually left.
- */
-
 import { describe, it, expect, beforeEach } from "vitest";
 import {
   DEFAULT_LOCK_MODE,
@@ -43,8 +23,6 @@ beforeEach(() => {
 
 describe("the offered options are the honoured options", () => {
   it("maps every option in the UI list to a defined policy", () => {
-    // The regression guard. An option added to LOCK_OPTIONS without a case in
-    // lockAfterMs would previously have appeared in the UI and done nothing.
     for (const opt of LOCK_OPTIONS) {
       const ms = lockAfterMs(opt.value);
       if (opt.value === "never") expect(ms).toBeNull();
@@ -85,11 +63,8 @@ describe("reading the stored preference", () => {
   });
 
   it("migrates the retired 10-minute option to the nearest survivor", () => {
-    // Silently resetting these customers to the default would change a security
-    // preference they deliberately chose, without telling them.
     localStorage.setItem(LOCK_MODE_STORAGE_KEY, "10min");
     expect(readLockMode()).toBe("15min");
-    // Migration is persisted, so it happens once rather than on every read.
     expect(localStorage.getItem(LOCK_MODE_STORAGE_KEY)).toBe("15min");
   });
 
@@ -130,15 +105,12 @@ describe("elapsed background time decides the lock", () => {
   });
 
   it("does not lock when the app was never backgrounded", () => {
-    // Someone reading continuously must not be interrupted.
     expect(
       shouldLockAfterBackground({ mode: "1min", backgroundedAt: null, now }),
     ).toBe(false);
   });
 
   it("still locks when a long absence spans a page load", () => {
-    // The case the old in-memory ref could not express, and the reason the
-    // timestamp is persisted outside the tab.
     markBackgrounded(now - 45 * MIN);
     const restored = readBackgroundedAt();
     expect(restored).toBe(now - 45 * MIN);
@@ -148,8 +120,6 @@ describe("elapsed background time decides the lock", () => {
   });
 
   it("tolerates a clock that has moved backwards", () => {
-    // NTP correction or a manually changed device clock must not produce a
-    // negative elapsed time that silently disables the lock forever.
     expect(
       shouldLockAfterBackground({ mode: "5min", backgroundedAt: now + 10 * MIN, now }),
     ).toBe(false);
@@ -177,8 +147,6 @@ describe("the persisted timestamp", () => {
 
 describe("unknown modes fail secure", () => {
   it("treats an unrecognised mode as lock-immediately", () => {
-    // Reached only if a stored value bypasses readLockMode(). A default of
-    // "never" here would turn a corrupted preference into no lock at all.
     expect(lockAfterMs("something-else" as LockMode)).toBe(0);
   });
 });

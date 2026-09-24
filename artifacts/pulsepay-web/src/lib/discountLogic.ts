@@ -1,28 +1,5 @@
-/**
- * The instant-discount breakdown, for DISPLAY only.
- *
- * ## What this is not
- *
- * It is not what the customer is charged. The server quotes the discount inside each
- * purchase route from the same stored rules and debits the wallet accordingly; this
- * module exists so the checkout sheet can SHOW the breakdown — "Original ₦1,000,
- * Discount −₦20, Total ₦980" — rather than presenting a total with no explanation.
- *
- * That split is deliberate. If the client computed the price, a tampered client would
- * set its own price. Because it only computes a label, the worst a bad client can do is
- * misdescribe a saving on its own screen while still being charged correctly.
- *
- * ## Why it is duplicated from the server at all
- *
- * The alternative is a round trip per keystroke to price an amount the customer is
- * still typing. The rules are a small map fetched once and cached, and the arithmetic
- * is two lines. Kept deliberately identical in shape to `api-server/billerDiscounts.ts`
- * — including the clamps — so the number on screen matches the number charged.
- */
-
 export type BillKind = 'airtime' | 'data' | 'cable' | 'electricity';
 
-/** Exactly what `GET /api/billers/discounts` returns. */
 export interface DiscountRules {
   airtime?: Record<string, number>;
   data?: Record<string, number>;
@@ -54,16 +31,9 @@ function lookup(
   return 0;
 }
 
-/** Round to whole kobo, so a displayed figure cannot differ from the charged one. */
 const kobo = (naira: number) => Math.round(naira * 100);
 const toNaira = (k: number) => Math.round(k) / 100;
 
-/**
- * The breakdown for one purchase. Mirrors the server's `quoteDiscount`, clamps included.
- *
- * Total by construction: a missing rule, a zero amount or a malformed value all yield a
- * zero discount, which renders as "no discount" rather than as an error.
- */
 export function quoteDiscount(input: {
   kind: BillKind;
   faceValue: number;
@@ -99,8 +69,6 @@ export function quoteDiscount(input: {
     if (flat > 0) discountKobo = kobo(flat);
   }
 
-  // Never reach the face value: a zero or negative payable would be a free purchase,
-  // and a negative debit is a credit. Same clamp as the server.
   const maxDiscount = Math.max(0, faceKobo - 1);
   if (discountKobo > maxDiscount) discountKobo = maxDiscount;
   if (discountKobo < 0) discountKobo = 0;
@@ -113,12 +81,6 @@ export function quoteDiscount(input: {
   };
 }
 
-/**
- * The badge for a plan tile — "₦20 off", "2% off" — or null when there is no rule.
- *
- * Null rather than an empty string so a caller cannot accidentally render an empty
- * badge frame, which looks like a loading state that never resolves.
- */
 export function discountBadge(quote: DiscountQuote): string | null {
   if (quote.discount <= 0) return null;
   if (quote.percent) return `${quote.percent}% off`;

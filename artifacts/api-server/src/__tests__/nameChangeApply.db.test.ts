@@ -1,12 +1,3 @@
-/**
- * Applying an approved name change, against a real query planner.
- *
- * The pure parts (`applyNamePatch`, `allAccountsWithName`) do not need a database. What does
- * is everything the bug was actually made of: that BOTH renderings of the wallet name move
- * together, that only the confirmed wallet is touched, that a legacy row belonging to the
- * same customer is left alone, and that the card re-sync cannot observe the old name.
- */
-
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -71,8 +62,6 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await client.exec(`DELETE FROM users; DELETE FROM virtual_accounts;`);
-  /* The real row, as it stands in production: the provisioning fallback string in the column
-   * and 9PSB's own value in the blob — the two already disagreeing. */
   await client.exec(`
     INSERT INTO users (id, first_name, last_name, kyc_tier, allow_name_edit)
     VALUES ('u1', 'Fan', 'Base', 3, true);
@@ -105,11 +94,6 @@ const walletRow = async (accountNumber = "1100090640") => {
 
 describe("both renderings of the wallet name move together", () => {
   it("mirrors 9PSB's exact string into the column AND the blob", async () => {
-    /*
-     * The condition that hid the original bug: the blob held the provider's name while the
-     * column every screen reads held ours. Fixing one and not the other would leave the same
-     * class of disagreement in place.
-     */
     const out = await mirrorWalletName({
       accountNumber: "1100090640",
       heldName: "PULSEPAY/CHUKWUEMEKA GODSON",
@@ -157,7 +141,6 @@ describe("both renderings of the wallet name move together", () => {
   });
 
   it("refuses to write an empty name", async () => {
-    // `account_name` is NOT NULL and is rendered on the funding screen.
     const out = await mirrorWalletName({ accountNumber: "1100090640", heldName: "   ", db: testDb as any });
     expect(out).toEqual({ columnUpdated: false, blobUpdated: false });
     expect((await walletRow()).account_name).toBe("PP / Base Fan");
@@ -166,12 +149,6 @@ describe("both renderings of the wallet name move together", () => {
 
 describe("only the confirmed wallet is touched", () => {
   it("leaves a legacy row belonging to the same customer alone", async () => {
-    /*
-     * The previous version updated every virtual_accounts row for the user. A 9PSB
-     * confirmation would then rewrite the name on a retired legacy account that 9PSB have
-     * never heard of — and those rows are kept deliberately, as evidence of what an account
-     * was called at the time money moved through it.
-     */
     await client.exec(`
       INSERT INTO virtual_accounts (user_id, account_reference, account_name, account_number, bank_name, provider)
       VALUES ('u1', 'ref-legacy', 'PP / Base Fan', '1003224691', 'Wema bank', 'legacy')
@@ -201,16 +178,11 @@ describe("applyNameChangeNow", () => {
     const row = await userRow();
     expect(row.first_name).toBe("Godson");
     expect(row.last_name).toBe("Chukwuemeka");
-    // The one-time grant is spent by the same write that used it.
     expect(row.allow_name_edit).toBe(false);
     expect((await walletRow()).account_name).toBe("PULSEPAY/CHUKWUEMEKA GODSON");
   });
 
   it("clears any pending self-serve change so it cannot land later and overwrite this", async () => {
-    /*
-     * An approval can arrive on a row that already has a delayed change armed. Left armed, the
-     * older intention would be promoted an hour later and silently replace the reviewed name.
-     */
     await client.exec(`
       UPDATE users SET pending_first_name = 'Stale', pending_last_name = 'Name',
         pending_name_effective_at = '2026-09-01T16:00:00.000Z' WHERE id = 'u1'
@@ -223,12 +195,6 @@ describe("applyNameChangeNow", () => {
   });
 
   it("enqueues the card re-sync only after the name is written", async () => {
-    /*
-     * The ordering trap that moved this out of the approval handler once before:
-     * `enqueueCardKycSync` reads the `users` row later, in a worker. Enqueued before the write
-     * it pushes the OLD name to the issuer and then considers itself done, with nothing to
-     * correct it afterwards. The callback reads the row back to prove what it would have seen.
-     */
     const seen: any[] = [];
     await applyNameChangeNow(
       { userId: "u1", name: GODSON, kycTier: 3, providerHeldName: "PULSEPAY/CHUKWUEMEKA GODSON", accountNumber: "1100090640" },
@@ -243,11 +209,6 @@ describe("applyNameChangeNow", () => {
   });
 
   it("applies the name but reports the wallet as stale when nothing was confirmed", async () => {
-    /*
-     * The override case, and the no-9PSB-wallet case. The customer's name is still what they
-     * are called, but the bank has not agreed to anything — so the column keeps answering with
-     * the name payers will actually see, and the divergence is reported.
-     */
     const stale: string[] = [];
     await applyNameChangeNow(
       { userId: "u1", name: GODSON, kycTier: 3, providerHeldName: null, accountNumber: "1100090640" },
@@ -278,11 +239,6 @@ describe("allAccountsWithName", () => {
   });
 
   it("leaves data it does not understand alone rather than rebuilding it", () => {
-    /*
-     * The blob is legacy-shaped on older rows — the Monnify era wrote several collection banks
-     * into it. Replacing it with a freshly built array here would discard data this function
-     * has no way to reconstruct.
-     */
     expect(allAccountsWithName("not json", "1100090640", "X")).toBeNull();
     expect(allAccountsWithName('{"not":"an array"}', "1100090640", "X")).toBeNull();
     expect(allAccountsWithName("[null,3]", "1100090640", "X")).toBeNull();

@@ -31,7 +31,6 @@ import {
   memberSinceLabel,
 } from '@/lib/profileLogic';
 
-/** Renders an avatar URL: DiceBear SVGs via SvgUri, uploaded data/photo via Image. */
 function Avatar({
   url,
   size,
@@ -65,25 +64,12 @@ function ProfileScreen() {
   const { user, refreshUser } = useAuth();
   const { accountNumber } = useAccountNumber();
 
-  /*
-   * Details the customer gave us that this screen never showed.
-   *
-   * All of them already arrive on `GET /api/auth/user` — `toSafeUser` returns the whole users
-   * row minus a secret denylist — so these were data the screen declined to render rather than
-   * data it did not have. Each is conditional: "Gender: —" for somebody who has not reached
-   * the step that collects it is noise.
-   */
   const genderLabel = (() => {
     const raw = String((user as any)?.gender ?? '').trim();
     if (!raw) return null;
     return raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase();
   })();
 
-  /*
-   * The server-composed address is preferred over rebuilding it from parts, so one spelling of
-   * the customer's address exists in the product. The fallback covers rows written before
-   * `users.address` was populated.
-   */
   const addressLabel = (() => {
     const composed = String((user as any)?.address ?? '').trim();
     if (composed) return composed;
@@ -98,10 +84,6 @@ function ProfileScreen() {
     return parts.length ? parts.join(', ') : null;
   })();
 
-  /*
-   * Which document is on file, never the number. `bvnOnFile`/`ninOnFile` are the presence
-   * booleans toSafeUser derives for exactly this; the encrypted values never leave the server.
-   */
   const identityLabel = (() => {
     const held = [
       (user as any)?.bvnOnFile ? 'BVN' : null,
@@ -110,20 +92,13 @@ function ProfileScreen() {
     return held.length ? `${held.join(' and ')} on file` : null;
   })();
 
-
   const [showAvatar, setShowAvatar] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const tier = (user?.kycTier ?? 0) as 0 | 1 | 2 | 3;
-  /*
-   * Prefer the server's grant-aware label, so an approved Ultimate customer reads "Ultimate" rather
-   * than the hardcoded "Pro Tier". Falls back to the local tier table for an older app build that
-   * predates `effectiveLimits`. See `GET /api/auth/user`.
-   */
   const standing = accountStanding(user);
   const name = fullName(user ?? {});
   const memberSince = memberSinceLabel(user?.createdAt);
-
 
   const selectDicebear = useMutation({
     mutationFn: (avatarUrl: string) => api.patch('/api/auth/profile/avatar-url', { avatarUrl }),
@@ -143,7 +118,6 @@ function ProfileScreen() {
     },
     onError: (e) => setError(e instanceof ApiError ? e.message : 'Could not upload your photo.'),
   });
-
 
   const pickPhoto = async () => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -169,7 +143,6 @@ function ProfileScreen() {
     });
   };
 
-
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
       <ScreenHeader title="Personal details" />
@@ -177,7 +150,7 @@ function ProfileScreen() {
         contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 32 }]}
         showsVerticalScrollIndicator={false}
       >
-        {/* Avatar + name */}
+        {}
         <View style={styles.avatarBlock}>
           <View style={[styles.avatarRing, { borderColor: `${colors.primary}40` }]}>
             <View style={styles.avatarClip}>
@@ -199,15 +172,14 @@ function ProfileScreen() {
           </View>
         </View>
 
-        {/* Personal info */}
+        {}
         <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Text style={[styles.cardLabel, { color: colors.mutedForeground }]}>Personal information</Text>
           <InfoRow label="Full name" value={name} colors={colors} />
           <InfoRow label="Email" value={user?.email ?? '—'} verified colors={colors} />
           <InfoRow label="Phone" value={user?.phone ?? '—'} verified={user?.phoneVerified} colors={colors} />
           <InfoRow label="Date of birth" value={user?.dateOfBirth ?? 'Not provided'} colors={colors} />
-          {/* From `virtual_accounts` via GET /api/virtual-account. Reading
-              `user.accountNumber` here always produced the em dash. */}
+          {}
           <InfoRow label="Account no." value={accountNumber ?? 'Not yet issued'} colors={colors} />
           {genderLabel && <InfoRow label="Gender" value={genderLabel} colors={colors} />}
           {addressLabel && <InfoRow label="Address" value={addressLabel} colors={colors} />}
@@ -220,20 +192,11 @@ function ProfileScreen() {
           />
         </View>
 
-        {/*
-          ── No correction entry point on this screen, deliberately ────────────────
-          The form is its own screen and is reached from Services → "Name and date of birth".
-
-          A row pointing at it used to sit here, on the argument that somebody opening Personal
-          details BECAUSE their name is wrong should be able to report it from the screen showing
-          the problem. That argument lost: Personal details is where a customer READS their
-          details, and a second route into a three-day review process made the screen look like a
-          place to edit them. One entry point, under Services, where the other requests live.
-        */}
+        {}
         {memberSince && <Text style={[styles.memberSince, { color: colors.mutedForeground }]}>{memberSince}</Text>}
       </ScrollView>
 
-      {/* Avatar picker */}
+      {}
       <Modal visible={showAvatar} transparent animationType="slide" onRequestClose={() => setShowAvatar(false)}>
         <View style={styles.sheetBackdrop}>
           <View style={[styles.sheet, { backgroundColor: colors.background, paddingBottom: bottomPad + 16 }]}>
@@ -358,7 +321,6 @@ const styles = StyleSheet.create({
   requestLink: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12 },
   diffBox: { borderWidth: 1, borderRadius: 12, padding: 12, gap: 2 },
   diffLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 10, textTransform: 'uppercase', letterSpacing: 0.5 },
-  // ── The supporting-document block ──────────────────────────────────────────
   requestHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 17 },
   proofBox: { borderWidth: 1, borderRadius: 12, padding: 12, gap: 8 },
   proofTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5, flex: 1 },
@@ -399,17 +361,6 @@ const styles = StyleSheet.create({
   },
 });
 
-/*
- * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
- *
- * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
- * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
- * with no leftover error, no half-filled form, no open sheet and no stale spinner.
- *
- * A remount rather than a reset function, because a reset function is a hand-maintained list of
- * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
- * hook's docblock for why the trigger is route departure and not blur.
- */
 export default function ProfileScreenRoute() {
   return <ProfileScreen key={useScreenInstance('/profile')} />;
 }

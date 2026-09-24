@@ -1,24 +1,3 @@
-/**
- * Operator-configurable tier limits.
- * ─────────────────────────────────────────────────────────────────────────────
- * Three separable properties, and the third is the one that nearly shipped broken.
- *
- * 1. A configured limit is honoured — otherwise the setting is decoration.
- * 2. A configured limit CANNOT exceed the regulatory ceiling, whether it arrives
- *    through the API or is written straight into the table. A limit widened past
- *    what PulsePay is licensed for is not a UX defect, it is unlicensed money
- *    movement, and it would be found by an examiner rather than by us.
- * 3. A failure to READ the configuration inside the debit transaction must not
- *    take the debit down with it.
- *
- * Property 3 is why `effectiveTierLimits` takes `inTransaction`. In Postgres one
- * failed statement aborts the whole transaction, so the try/catch that looks like a
- * safety net is not one: the catch runs, defaults are chosen, and the debit then
- * fails anyway on a poisoned transaction. Nine existing tests failed with
- * "Failed query: UPDATE wallets" — the UPDATE, not the SELECT — which is exactly
- * that poisoning, and is what forced the savepoint.
- */
-
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -80,11 +59,6 @@ describe("the setting keys", () => {
   });
 
   it("exposes no key for the balance cap", () => {
-    /*
-     * Deliberate. The balance cap is enforced on the inbound credit path through the
-     * synchronous `balanceCapFor`, which does not consult settings — so a key for it
-     * would be a knob that silently does nothing, which is worse than no knob.
-     */
     expect(TIER_LIMIT_SETTING_KEYS.some((k) => k.includes("balance"))).toBe(false);
   });
 });
@@ -102,8 +76,6 @@ describe("validateTierLimit", () => {
     const r = validateTierLimit(1, "daily", 500_000);
     expect(r.ok).toBe(false);
     expect(r.ok === false && r.reason).toContain("regulatory ceiling");
-    // Says what would actually have to change, rather than implying a bigger number
-    // would be accepted with more permissions.
     expect(r.ok === false && r.reason).toContain("licence");
   });
 
@@ -115,19 +87,12 @@ describe("validateTierLimit", () => {
   });
 
   it("lets Tier 3's daily be raised above the shipped default", () => {
-    /*
-     * The one place the ceiling is deliberately ABOVE the default: ₦2,000,000 shipped
-     * against a ₦5,000,000 regulatory figure, so compliance can widen it without a
-     * deploy.
-     */
     expect(REGULATORY_TIER_CEILINGS[3].daily).toBeGreaterThan(TIER_LIMITS[3].daily);
     expect(validateTierLimit(3, "daily", 5_000_000).ok).toBe(true);
     expect(validateTierLimit(3, "daily", 5_000_001).ok).toBe(false);
   });
 
   it("has no ceiling below its own default, so the shipped table is itself legal", () => {
-    // A default above its ceiling would mean the code ships in a state the validator
-    // would refuse to configure — an internally contradictory limit table.
     for (const tier of [0, 1, 2, 3] as const) {
       expect(TIER_LIMITS[tier].perTransaction).toBeLessThanOrEqual(
         REGULATORY_TIER_CEILINGS[tier].perTransaction,
@@ -148,17 +113,11 @@ describe("effectiveTierLimits", () => {
     await setLimit(tierLimitSettingKey(1, "daily"), "25000");
     const limits = await effectiveTierLimits(testDb as any);
     expect(limits[1].daily).toBe(25_000);
-    // And leaves every other cap alone.
     expect(limits[1].perTransaction).toBe(TIER_LIMITS[1].perTransaction);
     expect(limits[2].daily).toBe(TIER_LIMITS[2].daily);
   });
 
   it("ignores a stored value above the ceiling, re-validating on READ", async () => {
-    /*
-     * The API validates on write, but a value can reach this table by other routes — a
-     * hand-run UPDATE during an incident, a restored dump, a migration. Trusting the
-     * table would mean the ceiling is enforced only for people who use the front door.
-     */
     await setLimit(tierLimitSettingKey(1, "daily"), "999999999");
     const limits = await effectiveTierLimits(testDb as any);
     expect(limits[1].daily).toBe(TIER_LIMITS[1].daily);
@@ -184,16 +143,8 @@ describe("effectiveTierLimits", () => {
 
 describe("a failed read inside a transaction does not poison it", () => {
   it("lets the surrounding transaction continue after the settings read fails", async () => {
-    /*
-     * The property the savepoint exists for, driven through a real transaction because
-     * that is the only place it can be observed. Without `inTransaction`, the SELECT
-     * against a missing table aborts the transaction and the INSERT below fails with
-     * "current transaction is aborted" — which is how nine unrelated tests failed with
-     * an error naming an UPDATE they had every right to expect to succeed.
-     */
     await client.exec(`CREATE TABLE IF NOT EXISTS canary (n integer)`);
     await client.exec(`DELETE FROM canary`);
-    // Hide the settings table so the read inside the transaction genuinely fails.
     await client.exec(`ALTER TABLE card_settings RENAME TO card_settings_hidden`);
 
     let limitsSeen: number | null = null;
@@ -203,17 +154,11 @@ describe("a failed read inside a transaction does not poison it", () => {
         limitsSeen = limits[1].daily;
       });
     } catch {
-      /* handled below via the canary count */
     } finally {
       await client.exec(`ALTER TABLE card_settings_hidden RENAME TO card_settings`);
     }
     expect(limitsSeen).toBe(TIER_LIMITS[1].daily);
 
-    /*
-     * Run it again writing through raw SQL on the same transaction, which is the
-     * cleanest way to assert "the transaction still works" without depending on a
-     * drizzle table object.
-     */
     await client.exec(`ALTER TABLE card_settings RENAME TO card_settings_hidden`);
     let committed = false;
     try {
@@ -224,7 +169,6 @@ describe("a failed read inside a transaction does not poison it", () => {
       });
     } catch (err) {
       committed = false;
-      // Surfaced so a failure here reads as the poisoning it is, not as a mystery.
       console.info(`[test] transaction did not survive: ${String(err)}`);
     } finally {
       await client.exec(`ALTER TABLE card_settings_hidden RENAME TO card_settings`);
@@ -245,8 +189,6 @@ describe("the configured limits reach the decision", () => {
     const r = evaluateSpend({ tier: 1, amount: 20_000, spent: 0, configured });
     expect(r?.code).toBe("KYC_PER_TRANSACTION_LIMIT_EXCEEDED");
     expect(r?.limit).toBe(10_000);
-    // The message quotes the configured figure, so the customer is told the limit
-    // actually being applied to them.
     expect(r?.message).toContain("₦10,000");
   });
 
@@ -257,8 +199,6 @@ describe("the configured limits reach the decision", () => {
 
   it("never lets configuration widen a BUSINESS account's limits, which are already unlimited", () => {
     const configured = { ...TIER_LIMITS, 1: { ...TIER_LIMITS[1], daily: 1 } };
-    // A business account bypasses the tier table entirely, so a tightened tier limit
-    // must not accidentally start applying to it.
     expect(limitsFor({ tier: 1, accountType: "BUSINESS", configured }).daily).toBe(
       Number.POSITIVE_INFINITY,
     );
@@ -272,8 +212,6 @@ describe("the configured limits reach the decision", () => {
 
 describe("Tier 2's corrected daily allowance", () => {
   it("permits ₦200,000 across a rolling day", () => {
-    // The bug this fixes: at ₦100,000 a Tier 2 customer was refused at half their
-    // entitlement and told to upgrade to Tier 3 to unlock what was already theirs.
     expect(evaluateSpend({ tier: 2, amount: 100_000, spent: 100_000 })).toBeNull();
     expect(evaluateSpend({ tier: 2, amount: 1, spent: 200_000 })?.code).toBe(
       "KYC_DAILY_LIMIT_EXCEEDED",
@@ -281,8 +219,6 @@ describe("Tier 2's corrected daily allowance", () => {
   });
 
   it("still caps a single transaction at ₦100,000", () => {
-    // The two figures are different regulated numbers and tier 2 is the one tier
-    // where they diverge: ₦100,000 in one go, ₦200,000 across a day.
     expect(evaluateSpend({ tier: 2, amount: 150_000, spent: 0 })?.code).toBe(
       "KYC_PER_TRANSACTION_LIMIT_EXCEEDED",
     );

@@ -1,25 +1,3 @@
-/**
- * Card money integrity: what the issuer holds, what we stored, what our ledger implies.
- *
- * ## Why this screen exists
- *
- * Four tables record everything the card-reconciliation machinery knows — `card_balance_drift`,
- * `card_funding_reconciliation`, `card_webhook_events` and `card_ledger_reversals` — and until
- * now **nothing could read any of them**. The drift detector found the ₦2,998 discrepancy on its
- * first production run, and the only person who saw it was whoever ran the SQL. A control nobody
- * can read is not a control.
- *
- * ## Why there is no "edit balance" anywhere on it
- *
- * The provider's figure is the source of truth for what a card holds. An administrator typing a
- * balance would be inventing a third number beside the issuer's and the ledger's, which is how
- * this incident became invisible for two days in the first place.
- *
- * So the only money action here is APPROVE or REJECT on a reversal that the server has already
- * derived from the ledger — twice, by two independent routes that must agree. There is no amount
- * field, because an operator-supplied figure is indistinguishable from a typo and this credits a
- * customer's wallet. See `cards/ledgerReversal.ts`.
- */
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Clock, RefreshCw, ShieldAlert } from "lucide-react";
@@ -154,12 +132,6 @@ const Pill = ({ tone, children }: { tone: "bad" | "warn" | "ok" | "mute"; childr
 );
 
 const statusTone = (s: string): "bad" | "warn" | "ok" | "mute" => {
-  /*
-   * MANUAL_REVIEW reads as "bad" alongside NEEDS_REVIEW, because it means the same thing to the
-   * person looking at it: nothing automatic will ever resolve this row. It is the status every
-   * `CARD_REFUND` row is born in, deliberately outside any sweep's reach — so this screen is the
-   * only place one surfaces, and it must not be styled as routine.
-   */
   if (["REFUND_REQUIRED", "NEEDS_REVIEW", "MANUAL_REVIEW", "BLOCKED", "FAILED", "OPEN"].includes(s))
     return "bad";
   if (["PENDING", "PROPOSED", "APPROVED", "deferred", "EXECUTING"].includes(s)) return "warn";
@@ -179,15 +151,6 @@ export function CardReconciliationPanel({ active }: { active: boolean }) {
   });
 
   const decide = useMutation({
-    /*
-     * The two paths are written out in full rather than interpolating the action.
-     *
-     * `/api/admin/cards/reversals/${id}/${action}` works at runtime but makes the endpoints
-     * invisible to `admin-wiring-audit.test.ts`, which only lets a `${}` hole stand in for a
-     * `:param`. That rule exists because one generic `/api/admin/${x}` string would otherwise
-     * vouch for every admin route in the server — which is how a completed fraud queue sat
-     * unreachable. Spelling both out keeps the audit able to see them.
-     */
     mutationFn: async ({ id, action }: { id: number; action: "approve" | "reject" }) =>
       (
         await apiRequest(
@@ -212,14 +175,6 @@ export function CardReconciliationPanel({ active }: { active: boolean }) {
     onSettled: () => setBusyId(null),
   });
 
-  /**
-   * Ask the server to DERIVE a reversal for a drifted card. Moves no money.
-   *
-   * There is no amount in the request, deliberately — the server computes it from the card
-   * ledger and cross-checks it against the wallet ledger, and refuses if the two disagree. The
-   * incident reference is built from the drift row so that re-clicking returns the existing
-   * proposal instead of creating a second one (`incident_ref` is UNIQUE).
-   */
   const propose = useMutation({
     mutationFn: async (d: DriftRow) =>
       (
@@ -259,7 +214,6 @@ export function CardReconciliationPanel({ active }: { active: boolean }) {
 
   const openDrift = (data?.drift ?? []).filter((d) => d.status === "OPEN");
   const liveFunding = (data?.funding ?? []).filter((f) =>
-    /* MANUAL_REVIEW counts as live: a row no sweep can claim stays unresolved until a person acts. */
     ["PENDING", "REFUND_REQUIRED", "NEEDS_REVIEW", "MANUAL_REVIEW"].includes(f.status),
   );
   const awaiting = (data?.reversals ?? []).filter((r) => ["PROPOSED", "APPROVED"].includes(r.status));
@@ -300,7 +254,7 @@ export function CardReconciliationPanel({ active }: { active: boolean }) {
         ))}
       </div>
 
-      {/* ── REVERSALS ─────────────────────────────────────────────────────── */}
+      {}
       <section className="space-y-2">
         <h4 className="text-sm font-semibold flex items-center gap-2">
           <ShieldAlert className="w-4 h-4 text-warning" /> Ledger reversals
@@ -367,11 +321,7 @@ export function CardReconciliationPanel({ active }: { active: boolean }) {
 
                 {r.status === "PROPOSED" || r.status === "BLOCKED" ? (
                   <div className="flex gap-2">
-                    {/*
-                      A BLOCKED proposal offers no Approve button at all. The server would refuse it
-                      anyway — but a button that exists and always fails teaches an operator that
-                      refusals are noise.
-                    */}
+                    {}
                     {r.status === "PROPOSED" && (
                       <Button
                         size="sm"
@@ -405,7 +355,7 @@ export function CardReconciliationPanel({ active }: { active: boolean }) {
         )}
       </section>
 
-      {/* ── DRIFT ─────────────────────────────────────────────────────────── */}
+      {}
       <section className="space-y-2">
         <h4 className="text-sm font-semibold flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 text-destructive" /> Balance drift
@@ -446,11 +396,7 @@ export function CardReconciliationPanel({ active }: { active: boolean }) {
                     <td className="py-1.5 pr-3">{when(d.first_detected_at)}</td>
                     <td className="py-1.5 pr-3">{when(d.last_checked_at)}</td>
                     <td className="py-1.5 pr-3">
-                      {/*
-                        Proposing is where a correction starts, and it starts HERE — from an
-                        observed discrepancy rather than from a blank form. The button asks the
-                        server to derive the figure; it carries no amount, and it moves no money.
-                      */}
+                      {}
                       {d.status === "OPEN" ? (
                         <Button
                           size="sm"
@@ -472,7 +418,7 @@ export function CardReconciliationPanel({ active }: { active: boolean }) {
         )}
       </section>
 
-      {/* ── FUNDING RECONCILIATION ────────────────────────────────────────── */}
+      {}
       <section className="space-y-2">
         <h4 className="text-sm font-semibold flex items-center gap-2">
           <Clock className="w-4 h-4 text-warning" /> Funding reconciliation
@@ -518,7 +464,7 @@ export function CardReconciliationPanel({ active }: { active: boolean }) {
         )}
       </section>
 
-      {/* ── UNMATCHED PROVIDER MOVEMENTS ──────────────────────────────────── */}
+      {}
       <section className="space-y-2">
         <h4 className="text-sm font-semibold">Unmatched provider events</h4>
         <p className="text-xs text-muted-foreground">
@@ -570,7 +516,7 @@ export function CardReconciliationPanel({ active }: { active: boolean }) {
         )}
       </section>
 
-      {/* ── ALERTS ────────────────────────────────────────────────────────── */}
+      {}
       <section className="space-y-2">
         <h4 className="text-sm font-semibold flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 text-muted-foreground" /> Related alerts

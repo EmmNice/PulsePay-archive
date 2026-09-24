@@ -1,16 +1,3 @@
-/**
- * How long a session may sit idle, and why the answer differs by client.
- *
- * The reported problem: the app asked customers to sign in again every day. The cause
- * was a 24-hour idle window applied to every session, chosen for the browser — where
- * the app lock is a `localStorage` flag and therefore not a boundary at all — and then
- * inherited by the native app, where the lock is enforced by the OS and the session
- * cookie lives in the Keychain/Keystore.
- *
- * These tests pin the shape of the fix, including the part that is a security
- * decision rather than a preference: the client kind is recorded once, from the first
- * authenticated request, so a header cannot be used later to widen the window.
- */
 import fs from "fs";
 import path from "path";
 
@@ -30,13 +17,10 @@ describe("telling the native app apart from a browser", () => {
   it("recognises the header the app sends", () => {
     expect(clientKindFromHeaders({ "x-pulse-client": "mobile-android" } as any)).toBe("mobile");
     expect(clientKindFromHeaders({ "x-pulse-client": "mobile-ios" } as any)).toBe("mobile");
-    // Case is not the client's problem.
     expect(clientKindFromHeaders({ "x-pulse-client": "Mobile-iOS" } as any)).toBe("mobile");
   });
 
   it("treats anything else as a browser, including a missing header", () => {
-    // Every browser, and every app build older than this change. Failing to the
-    // stricter window is the right direction for a default.
     expect(clientKindFromHeaders({} as any)).toBe("web");
     expect(clientKindFromHeaders({ "x-pulse-client": "" } as any)).toBe("web");
     expect(clientKindFromHeaders({ "x-pulse-client": "web" } as any)).toBe("web");
@@ -59,8 +43,6 @@ describe("the idle window", () => {
   });
 
   it("never exceeds the absolute session lifetime", () => {
-    // The absolute cap must remain the boundary that fires first for an abandoned
-    // handset; an idle window longer than it would be dead code pretending to be a rule.
     expect(idleWindowFor("mobile")).toBeLessThanOrEqual(ABSOLUTE_SESSION_LIFETIME_MS);
     expect(idleWindowFor("web")).toBeLessThanOrEqual(ABSOLUTE_SESSION_LIFETIME_MS);
   });
@@ -113,10 +95,6 @@ describe("the middleware applies the window it recorded, not the one requested",
   });
 
   it("does NOT let a later header change it", () => {
-    /*
-     * The security-relevant assertion. Whoever holds a stolen cookie must not be
-     * able to award themselves the 30-day window by claiming to be the app.
-     */
     const session = sessionStub({ clientKind: "web" });
     runMiddleware(session, { "x-pulse-client": "mobile-ios" });
     expect((session as any).clientKind).toBe("web");
@@ -131,7 +109,6 @@ describe("the middleware applies the window it recorded, not the one requested",
   });
 
   it("keeps a mobile session alive across the same gap", () => {
-    // The actual complaint: this is the request that used to sign the customer out.
     const session = sessionStub({ clientKind: "mobile", lastUserActivity: Date.now() - (DAY + 60_000) });
     const { nexted, status } = runMiddleware(session);
     expect(nexted).toBe(true);
@@ -151,8 +128,6 @@ describe("the middleware applies the window it recorded, not the one requested",
   });
 
   it("preserves the previous activity time for the step-up check", () => {
-    // requireRecentActivity needs the gap as it was when the request arrived; once
-    // lastUserActivity is stamped to now that information is gone.
     const last = Date.now() - 10 * 60_000;
     const session = sessionStub({ clientKind: "mobile", lastUserActivity: last });
     runMiddleware(session);
@@ -163,9 +138,6 @@ describe("the middleware applies the window it recorded, not the one requested",
 
 describe("the cookie outlives the idle window it is paired with", () => {
   it("no longer expires the cookie a week in", () => {
-    // A 7-day cookie with a 30-day session was two limits for one thing, and the
-    // accidental one was tighter: eight days away signed the customer out for no
-    // stated reason.
     const src = read("integrations/auth/oidcAuth.ts");
     expect(src).toContain("const sessionTtl = 30 * 24 * 60 * 60 * 1000;");
     expect(src).not.toContain("const sessionTtl = 7 * 24 * 60 * 60 * 1000;");

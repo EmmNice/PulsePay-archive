@@ -1,21 +1,3 @@
-/**
- * PulseGifts — the hub.
- * ─────────────────────────────────────────────────────────────────────────────
- * Services → PulseGifts → browse a card → buy it. Cards already bought sit at the top.
- *
- * ## Why the owned cards come first
- *
- * The catalogue is the reason a customer opens this screen the first time, and the thing they own is
- * the reason every time after. A gift card is also the one purchase in this app that is not finished
- * when the payment succeeds — the code still has to be fetched and used — so a customer returning to
- * spend one must not have to scroll past a shop to find it.
- *
- * ## What this screen deliberately does not do
- *
- * No amount entry and no reveal. Choosing a figure happens on `/gift-card-buy` and the code is shown
- * on `/gift-card-detail` behind a PIN. A list row with a money button is how somebody taps the wrong
- * one, which is the same reason `/vault` navigates rather than transacts.
- */
 import React, { useMemo, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
@@ -40,11 +22,6 @@ export default function GiftCardsScreen() {
   const { bottomPad } = useScreenLayout();
   const [query, setQuery] = useState('');
 
-  /*
-   * The catalogue is cached server-side with its own TTL and carries `refreshedAt`, so there is no
-   * value in polling it. A long `staleTime` here; the default 15s refetch would be a provider round
-   * trip per quarter minute for a list of shop names that changes monthly.
-   */
   const catalogueQ = useQuery({
     queryKey: ['vouchers-catalogue'],
     queryFn: async () =>
@@ -54,11 +31,6 @@ export default function GiftCardsScreen() {
     retry: 1,
   });
 
-  /*
-   * The owned list DOES refetch on the default interval, and that is the point: a `pending` card
-   * becomes `issued` when the reconciliation sweep or the provider finishes, and the customer is
-   * sitting on this screen waiting for exactly that to happen.
-   */
   const mineQ = useQuery({
     queryKey: ['vouchers'],
     queryFn: async () =>
@@ -72,7 +44,6 @@ export default function GiftCardsScreen() {
   );
 
   const mine = mineQ.data ?? [];
-  /** Only the live ones. A refunded card is in Transactions, not in a wallet of gift cards. */
   const active = useMemo(
     () => mine.filter((v) => v.status === 'issued' || v.status === 'pending'),
     [mine],
@@ -99,15 +70,7 @@ export default function GiftCardsScreen() {
           </View>
         )}
 
-        {/*
-          * ── UNAVAILABLE, AND THE CUSTOMER OWNS NOTHING ───────────────────────
-          *
-          * Hoisted out of the section below and given the whole screen, because in this one case the
-          * screen genuinely IS empty. `styles.empty` carries `flex: 1` + `justifyContent: 'center'`, which
-          * only centres if it is a direct flex child of the scroll content — nested inside the section it
-          * sat in the top third with a large dead gap beneath the button, which reads as a page that
-          * failed to finish loading rather than a considered state. Same shape as the vault's empty state.
-          */}
+        {}
         {disabled && active.length === 0 && (
           <View style={styles.empty}>
             <View style={[styles.emptyIcon, { backgroundColor: `${colors.primary}18` }]}>
@@ -131,13 +94,7 @@ export default function GiftCardsScreen() {
           </View>
         )}
 
-        {/*
-          * ── UNAVAILABLE, BUT THE CUSTOMER OWNS CARDS ─────────────────────────
-          *
-          * A compact note rather than the takeover above. Their cards are the reason they opened the
-          * screen and those still work — a full-screen "unavailable" state would push somebody's own
-          * property off the view to announce that BUYING is off, which is not what they came for.
-          */}
+        {}
         {disabled && active.length > 0 && (
           <View style={[styles.notice, { backgroundColor: colors.card, borderColor: colors.border }]}>
             <Text style={[styles.noticeTitle, { color: colors.foreground }]}>
@@ -158,13 +115,7 @@ export default function GiftCardsScreen() {
         )}
 
         <View style={disabled ? styles.sectionCollapsed : styles.section}>
-          {/*
-            * The heading is suppressed when there is nothing to choose from.
-            *
-            * "Choose a gift card" sitting directly above "Gift cards are unavailable right now" promises
-            * an action and then withdraws it in the next line. A heading that contradicts the only thing
-            * under it is worse than no heading.
-            */}
+          {}
           {!disabled && (
             <Text style={[styles.sectionLabel, { color: colors.foreground }]}>
               {active.length > 0 ? 'Buy another' : 'Choose a gift card'}
@@ -216,15 +167,9 @@ export default function GiftCardsScreen() {
   );
 }
 
-/** A card the customer already owns. Shows state, never a code. */
 function OwnedCard({ voucher }: { voucher: VoucherOrderSummary }) {
   const colors = useColors();
   const state = voucherStatusLabel(voucher.status);
-  /*
-   * `waiting` uses the muted colour rather than `warning`: waiting for a gift card is the normal
-   * course of events, not a problem, and an amber row teaches customers to worry. `positive` uses
-   * the brand coral — `credit` green means money ARRIVED and nothing else.
-   */
   const tone =
     state.tone === 'positive' ? colors.primary : state.tone === 'negative' ? colors.destructive : colors.mutedForeground;
 
@@ -253,7 +198,6 @@ function OwnedCard({ voucher }: { voucher: VoucherOrderSummary }) {
   );
 }
 
-/** A catalogue entry. Tapping goes to the amount picker, never straight to a charge. */
 function ProductRow({ product }: { product: VoucherProduct }) {
   const colors = useColors();
   const subtitle = product.categories?.[0] ?? product.description ?? null;
@@ -288,10 +232,6 @@ const styles = StyleSheet.create({
   screen: { flex: 1 },
   content: { padding: 20, gap: 22, flexGrow: 1 },
   section: { gap: 12 },
-  /*
-   * No gap and no flex when the catalogue is down: the section is empty in that state, and a gap on an
-   * empty view still contributes spacing — which is what left a visible hole under the notice card.
-   */
   sectionCollapsed: { gap: 0 },
   sectionLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
   search: {
@@ -324,13 +264,6 @@ const styles = StyleSheet.create({
   noticeTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
   noticeText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19 },
   noticeCta: { marginTop: 10, alignSelf: 'flex-start' },
-  /*
-   * Matches the vault's empty state, so an unavailable product looks like the rest of the app.
-   *
-   * `flex: 1` with `justifyContent: 'center'` is what centres it, and it only works because this view is a
-   * direct child of the scroll content — the first version nested it inside a section and it sat in the
-   * top third with dead space below.
-   */
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 12 },
   emptyIcon: {
     width: 84,

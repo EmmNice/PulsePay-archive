@@ -10,20 +10,14 @@ export function serveStatic(app: Express) {
     );
   }
 
-  // Hashed assets (JS/CSS bundles) — cached forever; content hash changes on each deploy
   app.use("/assets", express.static(path.join(distPath, "assets"), {
     index: false,
     maxAge: "1y",
     immutable: true,
   }));
 
-  // All other static files (favicon, manifest, etc.) — no cache
   app.use(express.static(distPath, { index: false, maxAge: 0 }));
 
-  // ── SPA catch-all — always serve index.html; never cache the HTML shell ────
-  // Express 5 changed wildcard handling: app.use("*", ...) no longer works as
-  // a universal catch-all. Using app.use with no path matches all unhandled
-  // requests, which is the correct SPA fallback pattern.
   app.use((_req, res) => {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
     res.setHeader("Pragma", "no-cache");

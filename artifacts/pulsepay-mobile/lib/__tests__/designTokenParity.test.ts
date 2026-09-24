@@ -1,29 +1,3 @@
-/**
- * The mobile palette against the web one.
- *
- * ## Why this test exists
- *
- * `constants/colors.ts` is a hand-maintained transcription of the web app's CSS custom
- * properties: React Native has no `hsl()` in its style system, so the HSL tokens in
- * `pulsepay-web/src/index.css` are converted to hex by hand and pasted in.
- *
- * That arrangement has already failed once, and the file's own docblock records it: the
- * previous header claimed it mirrored `index.css` "exactly" and gave
- * `hsl(221,83%,53%) → #2563EB`, while the web app had been coral for two design
- * generations. The mobile app was a different-coloured product carrying a comment
- * asserting it was the same one.
- *
- * Nothing detected that, because no test read both files. Grepping either tree for the
- * other's token file found only prose. This is that missing test.
- *
- * ## Why a tolerance, and why it is small
- *
- * The comparison is HSL → 8-bit RGB, and different tools round the final channel
- * differently — `hsl(9 63% 58%)` lands on #D76550 or #D86552 depending on whether the
- * intermediate is rounded or truncated. A ±2/255 tolerance absorbs that and nothing else:
- * the failure this test is built for was blue against coral, a distance of over 100 per
- * channel. A tolerance wide enough to hide a hue change would defeat the point.
- */
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,7 +8,6 @@ function read(rel: string): string {
   return fs.readFileSync(path.join(REPO, rel), 'utf8').replace(/\r\n/g, '\n');
 }
 
-/** The `:root` block of the web stylesheet — light mode, which is what mobile transcribes. */
 function webLightVars(): Record<string, string> {
   const css = read('artifacts/pulsepay-web/src/index.css');
   const start = css.indexOf(':root');
@@ -47,7 +20,6 @@ function webLightVars(): Record<string, string> {
   return vars;
 }
 
-/** The `light` palette out of the mobile constants file. */
 function mobileLightTokens(): Record<string, string> {
   const source = read('artifacts/pulsepay-mobile/constants/colors.ts');
   const start = source.indexOf('light: {');
@@ -83,17 +55,10 @@ function hslToRgb(value: string): [number, number, number] | null {
 const hexToRgb = (hex: string): [number, number, number] =>
   [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
 
-/** The largest per-channel difference, in 1/255 steps. */
 function channelDistance(a: [number, number, number], b: [number, number, number]): number {
   return Math.max(...a.map((c, i) => Math.abs(c - b[i]!)));
 }
 
-/**
- * Which mobile token transcribes which web custom property.
- *
- * `border` maps to `--card-border` rather than a `--border`: both exist in the stylesheet
- * with the same value, and the card border is the one mobile's surfaces actually draw.
- */
 const TRANSCRIBED: Record<string, string> = {
   primary: '--primary',
   primaryFill: '--primary-fill',
@@ -110,30 +75,12 @@ const TRANSCRIBED: Record<string, string> = {
   accent: '--accent',
   destructiveForeground: '--destructive-foreground',
   successForeground: '--success-foreground',
-  /*
-   * `credit` is mobile's new name for the green that means "money arrived"; its ink is
-   * the same white web puts on `--success`, so it transcribes cleanly.
-   */
   creditForeground: '--success-foreground',
   warningForeground: '--warning-foreground',
 };
 
-/** Rounding only. See the docblock — a hue change is ~100 per channel, not 2. */
 const ROUNDING_TOLERANCE = 2;
 
-/**
- * Status colours where the two clients genuinely differ, with the measured distance.
- *
- * These are NOT rounding. They are recorded rather than corrected because every mobile
- * value here passes WCAG AA against its own foreground, and in the `warning` case has MORE
- * contrast headroom than the web value (5.42:1 against white, versus 4.78:1) — so
- * "syncing" it would be a small legibility regression made for tidiness. Repainting a
- * status colour is a design decision; this table makes the current state explicit and
- * fails if the gap ever widens.
- *
- * `secondaryForeground` and `accentForeground` are the same story: mobile reuses its ink
- * colour where web derives a slightly lifted one.
- */
 const KNOWN_DIVERGENCES: Record<string, { webVar: string; maxDistance: number; why: string }> = {
   warning: {
     webVar: '--warning',
@@ -147,36 +94,7 @@ const KNOWN_DIVERGENCES: Record<string, { webVar: string; maxDistance: number; w
   },
   destructive: { webVar: '--destructive', maxDistance: 5, why: 'hand-tuned, both pass AA on white' },
   accentForeground: { webVar: '--accent-foreground', maxDistance: 4, why: 'hand-tuned deep coral' },
-  /*
-   * `credit` is the token that used to be called `success`, and it still matches web's
-   * `--success` to within rounding — 3/255 — because it is the same green it always was.
-   * Only the NAME changed on mobile, to say what the colour is for.
-   */
   credit: { webVar: '--success', maxDistance: 3, why: 'hand-tuned, both pass AA on white' },
-  /*
-   * ── A DELIBERATE HUE CHANGE, NOT A DRIFT ──────────────────────────────────────
-   *
-   * 156/255 apart, which is about as far as two colours get. Mobile's `success` is now
-   * brand coral #B44430 and web's `--success` is still green #18774B.
-   *
-   * This is recorded rather than corrected because it is a design decision that has
-   * only been carried out on one client so far. Green was retired on mobile as the
-   * colour of a completed operation — a coral product was handing the customer a
-   * bright green screen at the moment a payment landed — and green now means one
-   * thing, money arriving, which is what `credit` above is for. Web has 281 references
-   * to its `--success` token and its own credit/debit surfaces to separate first, so
-   * flipping the CSS variable there would repaint web's transaction list at the same
-   * time and could not be verified in this change.
-   *
-   * The shared artefact was NOT left to diverge: both receipt documents —
-   * `mobile/lib/receipt.ts` and `web/src/features/receipts/receiptDocument.ts` — were
-   * retinted together, because one transaction shared from either client has to
-   * produce one document.
-   *
-   * The ratchet still does its job. If web's `--success` moves, this fails and someone
-   * has to decide; and when web is migrated, this entry becomes a small number again
-   * or moves back into TRANSCRIBED.
-   */
   success: {
     webVar: '--success',
     maxDistance: 156,
@@ -189,7 +107,6 @@ describe('the mobile palette is derived from the web one', () => {
   const mobile = mobileLightTokens();
 
   it('found both token sets', () => {
-    // Without this, every assertion below could pass against an empty object.
     expect(Object.keys(web).length).toBeGreaterThan(30);
     expect(Object.keys(mobile).length).toBeGreaterThan(15);
   });
@@ -217,11 +134,6 @@ describe('the mobile palette is derived from the web one', () => {
   it.each(Object.entries(KNOWN_DIVERGENCES))(
     '%s diverges by no more than the distance already recorded',
     (token, { webVar, maxDistance }) => {
-      /*
-       * A ratchet, not an exemption. The gap may close; it must not widen. If the web value
-       * moves further away, this fails and someone has to decide which is right — which is
-       * the conversation the missing test was costing us.
-       */
       const wanted = hslToRgb(web[webVar]!);
       expect(wanted, `${webVar} should be an HSL triplet`).not.toBeNull();
       const distance = channelDistance(wanted!, hexToRgb(mobile[token]!));
@@ -233,14 +145,6 @@ describe('the mobile palette is derived from the web one', () => {
   );
 
   it('accounts for every colour in the mobile light palette', () => {
-    /*
-     * The sweep that makes the two tables above meaningful. Without it, a token could be
-     * added to colors.ts with no web counterpart and nothing would notice — which is how
-     * the palettes drifted apart the first time.
-     *
-     * `text` and `tint` are Expo template names kept as aliases; they are asserted to equal
-     * the tokens they alias rather than mapped to a web variable of their own.
-     */
     const ALIASES = ['text', 'tint'];
     const accounted = new Set([
       ...Object.keys(TRANSCRIBED),
@@ -260,15 +164,10 @@ describe('the mobile palette is derived from the web one', () => {
   });
 
   it('keeps coral as one brand hue across both clients', () => {
-    /*
-     * The specific regression the file's docblock describes. Asserted on hue rather than
-     * on a hex, because that is the property that was wrong: the mark was blue.
-     */
     for (const webVar of ['--primary', '--primary-fill', '--background', '--card']) {
       const hue = Number(web[webVar]!.match(/^(\d+)/)![1]);
       expect(hue, `${webVar} should sit on the coral hue`).toBeLessThanOrEqual(20);
     }
-    // And the mobile transcription must be a warm colour, i.e. red channel dominant.
     for (const token of ['primary', 'primaryFill', 'background', 'card']) {
       const [r, g, b] = hexToRgb(mobile[token]!);
       expect(r, `${token} (${mobile[token]}) should be warm, not blue`).toBeGreaterThan(b);
@@ -277,11 +176,6 @@ describe('the mobile palette is derived from the web one', () => {
   });
 
   it('does not put white text on the identity coral', () => {
-    /*
-     * Mirrors the rule web states in its own token comments: #D86552 is 3.56:1 against
-     * white and fails AA, which is why `primaryFill` exists. Both clients must keep the
-     * two values distinct, or the split silently stops meaning anything.
-     */
     expect(mobile.primary).not.toBe(mobile.primaryFill);
     const luminance = (hex: string) => {
       const [r, g, b] = hexToRgb(hex).map((v) => {
@@ -291,19 +185,11 @@ describe('the mobile palette is derived from the web one', () => {
       return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
     };
     const onWhite = (hex: string) => 1.05 / (luminance(hex) + 0.05);
-    // The fill is the one that carries white text, so it must be the darker of the two.
     expect(onWhite(mobile.primaryFill!)).toBeGreaterThan(onWhite(mobile.primary!));
     expect(onWhite(mobile.primaryFill!)).toBeGreaterThanOrEqual(4.5);
   });
 
   it('records that mobile has no spacing or typography tokens', () => {
-    /*
-     * Not a failure — a boundary. Web exposes `--space-*` and `--font-*` through
-     * tailwind.config.ts; mobile has neither, and its layout numbers are named constants in
-     * lib/layout.ts instead. This assertion exists so that the absence is a documented
-     * decision rather than something a reader has to rediscover, and so that adding a
-     * spacing scale to mobile is a visible change here.
-     */
     const mobileConstants = read('artifacts/pulsepay-mobile/constants/colors.ts');
     expect(mobileConstants).not.toContain('spacing');
     expect(mobileConstants).toContain('radius');

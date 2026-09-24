@@ -24,25 +24,11 @@ const NETWORKS = [
   { id: "MTN", label: "MTN", color: "#FFC003", bg: "#FFF8DC" },
   { id: "Glo", label: "Glo", color: "#008751", bg: "#E8F5E9" },
   { id: "Airtel", label: "Airtel", color: "#E40000", bg: "#FFEBEE" },
-  /* `id` is the backend enum value and must stay "9mobile"; the label is what
-     the customer reads, and 9mobile has rebranded to T2. */
   { id: "9mobile", label: "T2", color: "#FF6B00", bg: "#FFF0E6" },
 ];
 
 const QUICK_AMOUNTS = [100, 200, 500, 1000, 2000, 5000];
 
-// detectNetwork: see @workspace/nigeria, imported below.
-
-/*
- * `"pin"` was missing from this union, and that absence WAS the bug.
- *
- * `POST /api/airtime/topup` is guarded by `requirePinForDebit`, so it refuses any
- * request without a `pin`. This page went straight from `review` to `processing`
- * to `mutate()`, so the server's "Your transaction PIN is required." came back
- * every time and was rendered as a FAILED RECEIPT — a receipt for a transaction
- * that never left the browser. Data, electricity and cable were all identical.
- * `Transfer.tsx` has always had the step; this now mirrors it.
- */
 type AirtimeStep = "network" | "details" | "review" | "pin" | "processing" | "result";
 
 export default function Airtime() {
@@ -52,36 +38,22 @@ export default function Airtime() {
   const [, navigate] = useLocation();
   const [showDuplicateModal, setShowDuplicateModal] = useState(false);
 
-  // Step state
   const [step, setStep] = useState<AirtimeStep>("network");
 
-  // Form state
   const [selectedNetwork, setSelectedNetwork] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
   const [rawAmount, setRawAmount] = useState("");
 
-  // Result
   const [receiptData, setReceiptData] = useState<UnifiedReceiptProps | null>(null);
 
-  // Validation
   const [validationError, setValidationError] = useState("");
 
-  // PIN step-up. See the note on AirtimeStep for why this was missing.
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinAttemptsLeft, setPinAttemptsLeft] = useState<number | null>(null);
   const [showPinSetup, setShowPinSetup] = useState(false);
 
   const balance = parseFloat(wallet?.balance ?? "0");
   const numericAmount = parseFloat(rawAmount.replace(/,/g, "")) || 0;
-  /*
-   * The instant discount, from the ADMIN-MANAGED rules rather than a hardcoded 5%.
-   *
-   * This page multiplied by 0.95 and printed "Discount (5%)". That number was the old
-   * global `airtime_commission_percent` default frozen into the UI, so once the rate
-   * became per-network (MTN 2%, Airtel 3%, …) web showed every customer a 5% saving and
-   * a total the server would not charge. Display only — the server quotes the real
-   * discount inside the purchase route from these same rules.
-   */
   const discountRules = useDiscountRules();
   const quote = quoteDiscount({
     kind: "airtime",
@@ -98,10 +70,6 @@ export default function Airtime() {
         network: selectedNetwork,
         phoneNumber,
         amount: String(numericAmount),
-        // Sent WITH the debit, never verified separately: one attempt spent per
-        // real attempt. `/api/airtime/topup` is behind `requirePinForDebit`, and
-        // this page never sent a PIN at all — so every purchase was refused with
-        // PIN_REQUIRED and the message shown as a failed receipt.
         ...(auth.pin ? { pin: auth.pin } : {}),
         ...(auth.webauthnAuthorization ? { webauthnAuthorization: auth.webauthnAuthorization } : {}),
       });
@@ -129,11 +97,6 @@ export default function Airtime() {
         setStep("review");
         return;
       }
-      /*
-       * PIN problems keep the customer on the keypad with the reason on it. A
-       * mistyped PIN is not a failed purchase — nothing was debited — so issuing a
-       * failure receipt for it would be wrong as well as alarming.
-       */
       const code = e instanceof ApiError ? e.code : undefined;
       if (code === "WRONG_PIN" || code === "PIN_REQUIRED") {
         setPinError(toUserMessage(e, "bill"));
@@ -148,8 +111,6 @@ export default function Airtime() {
         return;
       }
       if (code === "ACCOUNT_LOCKED") {
-        // The keypad is worse than useless while locked — every entry is refused
-        // before it is compared.
         setStep("review");
         toast({ title: "Account locked", description: toUserMessage(e, "bill"), variant: "destructive" });
         return;
@@ -189,12 +150,6 @@ export default function Airtime() {
     setRawAmount(clean ? Number(clean).toLocaleString() : "");
   }
 
-  /**
-   * Review → PIN. Deliberately does NOT submit.
-   *
-   * If the customer has no PIN at all, send them to set one rather than to a
-   * keypad the server will refuse — same branch `Transfer.tsx` takes.
-   */
   function handleSubmit() {
     setPinError(null);
     setPinAttemptsLeft(null);
@@ -205,14 +160,12 @@ export default function Airtime() {
     setStep("pin");
   }
 
-  /** Authorise and buy in one request. */
   function submitPurchase(pin?: string, webauthnAuthorization?: string) {
     setPinError(null);
     setStep("processing");
     mutation.mutate({ pin, webauthnAuthorization });
   }
 
-  // RESULT STEP
   if (step === "result" && receiptData) {
     return (
       <Layout>
@@ -221,7 +174,6 @@ export default function Airtime() {
     );
   }
 
-  // PROCESSING STEP
   if (step === "processing") {
     return (
       <Layout>
@@ -245,7 +197,7 @@ export default function Airtime() {
     <Layout>
       <div className="max-w-md mx-auto pb-10">
 
-        {/* Back button */}
+        {}
         {step !== "network" && (
           <button
             onClick={goBack}
@@ -256,7 +208,7 @@ export default function Airtime() {
           </button>
         )}
 
-        {/* Balance pill */}
+        {}
         <div className="flex items-center justify-between bg-primary/8 border border-primary/20 rounded-2xl px-4 py-3 mb-6">
           <div>
             <p className="text-xs text-muted-foreground">Available Balance</p>
@@ -269,7 +221,7 @@ export default function Airtime() {
           </div>
         </div>
 
-        {/* STEP: NETWORK */}
+        {}
         {step === "network" && (
           <div className="space-y-5">
             <div>
@@ -286,7 +238,7 @@ export default function Airtime() {
                   className="flex flex-col items-center gap-2 p-5 rounded-2xl border-2 border-border/50 bg-card hover:border-primary/40 hover:shadow-md transition-all active:scale-95"
                   style={{ borderColor: selectedNetwork === n.id ? n.color : undefined }}
                 >
-                  {/* The carrier's own mark, not its initial. See NetworkLogo.tsx. */}
+                  {}
                   <NetworkLogo network={n.id} className="w-12 h-12 rounded-full" />
                   <span className="text-sm font-bold text-foreground">{n.label}</span>
                 </button>
@@ -295,7 +247,7 @@ export default function Airtime() {
           </div>
         )}
 
-        {/* STEP: DETAILS */}
+        {}
         {step === "details" && (
           <div className="space-y-5">
             <div>
@@ -303,7 +255,7 @@ export default function Airtime() {
               <p className="text-sm text-muted-foreground mt-0.5">Enter phone number and amount</p>
             </div>
 
-            {/* Network badge */}
+            {}
             <div className="flex items-center gap-2">
               {NETWORKS.filter(n => n.id === selectedNetwork).map(n => (
                 <span key={n.id} className="inline-flex items-center gap-1.5 pl-1 pr-3 py-1 rounded-full text-xs font-bold" style={{ backgroundColor: n.bg, color: n.color }}>
@@ -313,7 +265,7 @@ export default function Airtime() {
               ))}
             </div>
 
-            {/* Phone number */}
+            {}
             <div>
               <label className="text-sm font-semibold text-foreground mb-1.5 block">Phone Number</label>
               <Input
@@ -330,7 +282,7 @@ export default function Airtime() {
               />
             </div>
 
-            {/* Amount */}
+            {}
             <div>
               <label className="text-sm font-semibold text-foreground mb-1.5 block">Amount</label>
               <div className="relative">
@@ -359,7 +311,7 @@ export default function Airtime() {
               </div>
             </div>
 
-            {/* Summary */}
+            {}
             {numericAmount > 0 && (
               <div className="bg-muted/40 border border-border/50 rounded-2xl p-4 space-y-2">
                 <div className="flex justify-between text-sm">
@@ -404,7 +356,7 @@ export default function Airtime() {
           </div>
         )}
 
-        {/* STEP: REVIEW */}
+        {}
         {step === "review" && (
           <div className="space-y-5">
             <div>
@@ -459,7 +411,7 @@ export default function Airtime() {
         )}
       </div>
 
-      {/* No PIN yet — offer to set one instead of a keypad the server must refuse. */}
+      {}
       {showPinSetup && (
         <PinSetupModal
           open={showPinSetup}
@@ -474,8 +426,7 @@ export default function Airtime() {
         />
       )}
 
-      {/* The step-up itself. Closing it returns to review with the details intact —
-          nothing has been sent, so nothing is half-done. */}
+      {}
       {step === "pin" && (
         <PinVerifyModal
           open={true}

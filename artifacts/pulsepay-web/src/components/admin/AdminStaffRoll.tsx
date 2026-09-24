@@ -1,18 +1,3 @@
-/**
- * Staff management — the console screen for the standalone staff identity.
- * ─────────────────────────────────────────────────────────────────────────────
- * Backed entirely by /api/staff/accounts (the staff identity), NOT the customer users table. A row
- * here is a `staff_accounts` record: its own login, its own roles, its own audit identity. This
- * screen lists them and lets a super administrator:
- *
- *   - correct the staffing name and department (PATCH /api/staff/accounts/:id),
- *   - change the roles that grant every permission (PATCH /api/staff/accounts/:id/roles),
- *   - suspend or restore console access (PATCH /api/staff/accounts/:id/status).
- *
- * It deliberately cannot change a staff ID (an immutable audit handle) or a password (recovery is a
- * fresh super-admin invitation). Suspension revokes the CONSOLE and touches nothing else — a staff
- * account owns no wallet or customer record to freeze.
- */
 import { useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, Check, Loader2, ShieldOff, ShieldCheck, X } from "lucide-react";
@@ -109,8 +94,6 @@ export function AdminStaffRoll({ active }: { active: boolean }) {
     );
   }
 
-  // The error state comes BEFORE the empty state: a roll that failed to load must not read as a
-  // platform with no staff.
   if (isError) {
     return (
       <div
@@ -255,8 +238,7 @@ export function AdminStaffRoll({ active }: { active: boolean }) {
                     </button>
                   </div>
 
-                  {/* Roles — the whole of this account's authority. Saved separately so a name fix
-                      and a privilege change are two deliberate, separately-audited actions. */}
+                  {}
                   <div>
                     <p className="text-xs font-semibold mb-1.5">Roles</p>
                     <div className="flex flex-wrap gap-1.5">

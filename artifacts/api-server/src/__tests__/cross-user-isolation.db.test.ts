@@ -1,25 +1,3 @@
-/**
- * Cross-user isolation, executed against real Postgres.
- *
- * ## Why this exists alongside idor-ownership-audit.test.ts
- *
- * That file is a SOURCE audit: it proves the ownership clause is written. This one proves
- * the clause WORKS. Those are different claims, and the gap between them is where the
- * interesting bugs live — a predicate can be present and still be wrong:
- *
- *   - `or(a, b)` where the ownership term binds to only one branch, so one arm of the
- *     disjunction is unscoped. `walletStatementScope` is exactly an `or(...)`, and the
- *     dispute route combines it with a second `or(...)` over two reference columns. Two
- *     nested disjunctions joined by an `and` is precisely the shape that silently loses a
- *     scoping term to operator precedence, and no amount of reading proves it did not.
- *   - a `uuid` column compared against a text parameter, which can throw or coerce
- *     depending on the cast.
- *
- * So these tests seed two customers with adjacent data and assert that the real SQL the
- * real handlers use returns the owner's row and NOTHING of the neighbour's. PGlite is real
- * Postgres, so the operator precedence and the casts are the production ones.
- */
-
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -41,7 +19,6 @@ vi.mock("../db", () => ({
 const { transactions, disputes, virtualCards, vaultSavings, notifications } = schema;
 const { storage } = await import("../storage");
 
-/** Two customers, adjacent ids, adjacent wallets — the setup an off-by-one predicate passes. */
 const ALICE = "user-alice";
 const BOB = "user-bob";
 const ALICE_WALLET = 1;
@@ -120,7 +97,6 @@ beforeAll(async () => {
   `);
 });
 
-/** Alice's and Bob's references, learned after seeding. */
 let aliceRef = "";
 let bobRef = "";
 
@@ -134,7 +110,6 @@ beforeEach(async () => {
     ALICE,
     BOB,
   ]);
-  // One debit each, same amount and type, so only the wallet distinguishes them.
   const a = await client.query<{ wallet_transaction_reference: string }>(
     `INSERT INTO transactions (from_wallet_id, amount, type, gateway_transaction_reference)
      VALUES ($1, 1500.00, 'transfer_out', 'GW-ALICE') RETURNING wallet_transaction_reference`,
@@ -149,12 +124,6 @@ beforeEach(async () => {
   bobRef = b.rows[0].wallet_transaction_reference;
 });
 
-/**
- * The exact predicate `POST /api/disputes` uses to resolve a disputed transaction.
- * Reproduced rather than imported because it is inline in the route; if the route changes
- * shape, `idor-ownership-audit.test.ts` fails on the source and this stays honest about
- * what it is testing.
- */
 function disputeLookup(walletId: number, reference: string) {
   return testDb
     .select({
@@ -190,36 +159,21 @@ describe("disputing a transaction by reference", () => {
   });
 
   it("returns NOTHING for a neighbour's wallet reference", async () => {
-    /*
-     * The headline claim. Two nested `or(...)`s joined by an `and` is the shape where a
-     * scoping term gets lost to operator precedence, and the result would be that Alice
-     * can dispute Bob's transaction — filing a claim about a payment that is not hers, for
-     * an amount read off Bob's row, into an operator's refund queue.
-     */
     expect(await disputeLookup(ALICE_WALLET, bobRef)).toHaveLength(0);
     expect(await disputeLookup(ALICE_WALLET, "GW-BOB")).toHaveLength(0);
-    // And symmetrically, so the test cannot pass by Alice's wallet id happening to sort first.
     expect(await disputeLookup(BOB_WALLET, aliceRef)).toHaveLength(0);
     expect(await disputeLookup(BOB_WALLET, "GW-ALICE")).toHaveLength(0);
   });
 
   it("returns nothing for a reference that exists for nobody", async () => {
     expect(await disputeLookup(ALICE_WALLET, "GW-NOBODY")).toHaveLength(0);
-    // A well-formed but unused uuid — proves the ::text cast does not throw on a miss.
     expect(await disputeLookup(ALICE_WALLET, "00000000-0000-0000-0000-000000000000")).toHaveLength(0);
   });
 
   it("does not throw on a reference that is not a uuid at all", async () => {
-    /*
-     * `wallet_transaction_reference` is a `uuid` column. Comparing it to arbitrary client
-     * text without the `::text` cast raises `invalid input syntax for type uuid`, which the
-     * route would surface as a 500 — and a 500-vs-404 split is itself an oracle telling an
-     * attacker which inputs are even reference-shaped.
-     */
     await expect(disputeLookup(ALICE_WALLET, "not-a-uuid-at-all")).resolves.toHaveLength(0);
     await expect(disputeLookup(ALICE_WALLET, "'; DROP TABLE transactions; --")).resolves.toHaveLength(0);
 
-    // The table is still there, i.e. the parameter really was bound, not interpolated.
     const still = await client.query(`SELECT count(*)::int AS n FROM transactions`);
     expect((still.rows[0] as any).n).toBe(2);
   });
@@ -245,7 +199,6 @@ describe("disputing a transaction by reference", () => {
 
     expect(row.userId).toBe(ALICE);
     expect(row.amount).toBe("1500.00");
-    // Server-owned columns took their defaults because the insert omitted them.
     expect(row.status).toBe("PENDING");
     expect(row.adminNotes).toBeNull();
   });
@@ -261,9 +214,6 @@ describe("the storage helpers that other routes delegate ownership to", () => {
     const aliceNote = seeded.rows[0].id;
     const bobNote = seeded.rows[1].id;
 
-    // Alice aiming at Bob's notification: the call succeeds and changes nothing. These
-    // routes answer 200 either way — deliberately the least informative shape there is —
-    // so "no mutation" is the only observable the test can assert.
     await storage.markNotificationRead(bobNote, ALICE);
     await storage.deleteNotification(ALICE, bobNote);
 
@@ -274,8 +224,6 @@ describe("the storage helpers that other routes delegate ownership to", () => {
     expect(bobRow).toHaveLength(1);
     expect(bobRow[0].isRead).toBe(false);
 
-    // And the same calls DO work on her own, so the test is not passing because the
-    // helpers are simply broken.
     await storage.markNotificationRead(aliceNote, ALICE);
     const aliceRow = await testDb
       .select({ id: notifications.id, isRead: notifications.isRead })
@@ -293,7 +241,6 @@ describe("adjacent-object isolation for the id-bearing card and vault routes", (
       [ALICE, BOB],
     );
 
-    // The predicate all seventeen card routes share.
     const cardCols = { id: virtualCards.id, cardId: virtualCards.cardId, userId: virtualCards.userId };
     const own = await testDb
       .select(cardCols)

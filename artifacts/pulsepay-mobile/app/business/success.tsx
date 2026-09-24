@@ -5,18 +5,6 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { Button } from '@/components/Button';
 
-/**
- * Submitted.
- *
- * The next step is documents, and this screen leads with it rather than just
- * saying "we'll be in touch" — an application with no CAC certificate attached
- * cannot actually be approved, so a customer who stops here has not finished,
- * even though it looks like they have.
- *
- * No back gesture (pinned in `_layout.tsx`): returning to the review screen would
- * invite a second submission, which the server refuses with a 409 the customer
- * cannot interpret.
- */
 export default function BusinessSuccessScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();

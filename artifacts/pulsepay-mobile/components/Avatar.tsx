@@ -4,21 +4,6 @@ import { Image } from 'expo-image';
 import { SvgUri } from 'react-native-svg';
 import { useColors } from '@/hooks/useColors';
 
-/**
- * The customer's profile picture.
- *
- * One component, because the same three-way render was being reimplemented at
- * every call site and one of them (Settings) had only ever implemented the
- * initials branch — so the Settings screen showed "Gc" forever even for a
- * customer who had set a photo. That is the bug this consolidates away.
- *
- * The three cases are not interchangeable:
- *   - A DiceBear avatar is an SVG served over HTTP. `expo-image` cannot render
- *     remote SVG, so it needs `SvgUri`.
- *   - An uploaded photo (or a base64 data URL) is a raster image and needs
- *     `expo-image`.
- *   - No avatar at all falls back to initials on the brand fill.
- */
 export function Avatar({
   url,
   size,
@@ -27,9 +12,7 @@ export function Avatar({
 }: {
   url?: string | null;
   size: number;
-  /** Initials to show when there is no avatar. */
   fallback: string;
-  /** Corner radius. Defaults to a squircle; pass size/2 for a circle. */
   radius?: number;
 }) {
   const colors = useColors();

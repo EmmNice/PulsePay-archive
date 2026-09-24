@@ -7,14 +7,6 @@ import { useColors } from '@/hooks/useColors';
 import { Button } from '@/components/Button';
 import { Banner } from '@/components/StateViews';
 
-/**
- * Confirmation after setting or changing the transaction PIN.
- *
- * Exists mainly to carry the transfer hold. Changing a PIN pauses outgoing money
- * for 12 hours, and the server returns that message; dropping the customer back on
- * the dashboard without it means they discover the restriction later, when a
- * payment is refused, with no way to connect the two.
- */
 export default function PinDoneScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();

@@ -37,8 +37,6 @@ export default function AcceptAdminInvite() {
     if (password !== confirm) { setFormError("Passwords do not match."); return; }
     setLoading(true);
     try {
-      // The staffing name is set by the inviting super administrator, not typed here — so acceptance
-      // only proves control of the mailbox and sets a password.
       const res = await apiRequest("POST", "/api/staff/invites/accept", { token, password });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Failed to set up account");

@@ -35,15 +35,10 @@ describe("expanding rows into messages", () => {
       "ExponentPushToken[a]",
       "ExponentPushToken[b]",
     ]);
-    // Not duplication: one customer, two handsets, both should be told.
     expect(plan.origins.every((o) => o.outboxId === 1)).toBe(true);
   });
 
   it("keeps origins positionally aligned with messages", () => {
-    /*
-     * The alignment planOutcomes depends on. Lose it and a DeviceNotRegistered is
-     * attributed to the wrong token, which disables a device that was working.
-     */
     const plan = buildSendPlan(
       [row({ id: 1, userId: "a" }), row({ id: 2, userId: "b" })],
       new Map([
@@ -59,8 +54,6 @@ describe("expanding rows into messages", () => {
   });
 
   it("reports a row with no live device instead of queueing it", () => {
-    // Five attempts against a customer who has never installed the app are five
-    // certain failures; the in-app row was written regardless.
     const plan = buildSendPlan([row({ id: 9, userId: "nobody" })], new Map());
     expect(plan.messages).toHaveLength(0);
     expect(plan.rowsWithoutDevice).toEqual([9]);
@@ -106,10 +99,6 @@ describe("attributing tickets back to rows", () => {
   });
 
   it("does not retry a row whose only failure was a dead token", () => {
-    /*
-     * Resending would go to the same dead token. The row is finished, and the token is
-     * disabled instead.
-     */
     const tickets: TicketLike[] = [
       { status: "error", message: "gone", details: { error: "DeviceNotRegistered" } },
       { status: "ok", id: "tk-2" },
@@ -134,7 +123,6 @@ describe("attributing tickets back to rows", () => {
 
     const rowOne = plan.rowOutcomes.find((r) => r.outboxId === 1)!;
     expect(rowOne.retry).toBe(true);
-    // The successful ticket is still recorded, so its receipt is collected.
     expect(plan.ticketRows.map((t) => t.ticketId)).toContain("tk-1");
   });
 
@@ -174,12 +162,10 @@ describe("attributing tickets back to rows", () => {
     expect(
       plan.tokenActions.every((a) => a.disposition.action === "retry_config_fault"),
     ).toBe(true);
-    // Nothing disabled. This is the case that would otherwise empty the table.
     expect(plan.tokenActions.some((a) => a.disposition.action === "disable_token")).toBe(false);
   });
 
   it("ignores a ticket with no matching origin rather than guessing", () => {
-    // A misattributed failure disables a device that was fine.
     const plan = planOutcomes(
       [{ status: "ok", id: "tk-1" }, { status: "ok", id: "tk-extra" }],
       [{ outboxId: 1, attempts: 0, token: "tok-1" }],

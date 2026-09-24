@@ -1,28 +1,3 @@
-/**
- * Tier 2 identity document tests.
- *
- * ## The defect
- *
- * 9PSB WaaS v3.1 §6a accepts four ID types, and their own reference payload for
- * `wallet_upgrade` sends `"nin": ""` — the NIN is optional, and the document is
- * described by `idType` + `idNumber`.
- *
- * `PsbAdapter` already validated `idType` against exactly those four. The
- * customer-facing route did not: it required `/^\d{11}$/` on `nin` and rejected
- * everything else *before* the adapter was reached. A customer holding only a
- * driver's licence, voter's card or passport could not complete Tier 2 at all —
- * and therefore could not get a virtual card, which requires Tier 2 — even though
- * the provider was perfectly willing to verify them.
- *
- * ## Why the non-NIN formats are checked loosely
- *
- * Only the NIN has a format we can state with confidence (11 digits, NIMC).
- * Licence, voter's card and passport numbers vary by issuing state, year and
- * series, and 9PSB publishes no pattern. A regex invented here would reject valid
- * documents, which is worse than forwarding a malformed one and surfacing the
- * provider's answer. These tests pin that decision deliberately.
- */
-
 import { describe, it, expect } from "vitest";
 import {
   KYC_ID_TYPES,
@@ -49,9 +24,6 @@ describe("the accepted set matches 9PSB WaaS v3.1 §6a", () => {
   });
 
   it("requires an expiry date for every type EXCEPT NIN", () => {
-    // §6a: idExpiryDate is "Mandatory, Optional for NIN". A NIN does not expire,
-    // so demanding one would make Tier 2 impossible; omitting it for the other
-    // three guarantees a provider rejection.
     expect(KYC_ID_TYPES["1"].requiresExpiry).toBe(false);
     expect(KYC_ID_TYPES["2"].requiresExpiry).toBe(true);
     expect(KYC_ID_TYPES["3"].requiresExpiry).toBe(true);
@@ -59,8 +31,6 @@ describe("the accepted set matches 9PSB WaaS v3.1 §6a", () => {
   });
 
   it("rejects labels and invented codes, which is what broke Tier 2 before", () => {
-    // Plausible-looking labels are all invalid; 9PSB answers with a generic
-    // parameter error rather than naming the field.
     for (const bad of ["NIN", "NATIONAL_ID", "National ID", "0", "5", "passport", "", null, undefined, 1]) {
       expect(isKycIdTypeCode(bad as unknown)).toBe(false);
     }
@@ -94,7 +64,6 @@ describe("NIN validation stays strict", () => {
   });
 
   it("trims surrounding whitespace rather than rejecting it", () => {
-    // Customers paste from documents and messages; whitespace is not a real error.
     expect(validateKycId({ idType: "1", idNumber: "  12345678901  " })).toMatchObject({ ok: true, value: "12345678901" });
   });
 });
@@ -135,8 +104,6 @@ describe("the other three types are now accepted", () => {
   });
 
   it("does NOT impose an invented format on non-NIN documents", () => {
-    // The point of the loose check: these all differ in shape and all are
-    // plausible. Rejecting any of them would lock out a real customer.
     const plausible = ["FKJ12345AA1", "ABC-123-XYZ", "PP1234567", "0123456789ABCDEF", "AKW 04A2B3C4"];
     for (const n of plausible) {
       expect(validateKycId({ idType: "2", idNumber: n, ...withExpiry }).ok, n).toBe(true);
@@ -146,14 +113,11 @@ describe("the other three types are now accepted", () => {
 
 describe("backward compatibility and defaults", () => {
   it("treats a missing idType as NIN, so existing clients keep working", () => {
-    // The old contract was `{ nin }` with no idType at all.
     expect(validateKycId({ idNumber: "12345678901" })).toMatchObject({ ok: true });
     expect(validateKycId({ idNumber: "notanin" }).ok).toBe(false);
   });
 
   it("names the accepted types when the type is wrong", () => {
-    // The old failure was a provider rejection with no useful reason. The error
-    // has to say what the value must be.
     const r = validateKycId({ idType: "NIN", idNumber: "12345678901" });
     expect(r.ok).toBe(false);
     expect(r.code).toBe("ID_TYPE_INVALID");
@@ -163,28 +127,12 @@ describe("backward compatibility and defaults", () => {
   });
 
   it("never leaks the ID number back in an error message", () => {
-    // Error strings end up in logs and support tickets.
     const r = validateKycId({ idType: "1", idNumber: "99999999999x" });
     expect(r.message ?? "").not.toContain("99999999999");
   });
 });
 
 describe("the route and the adapter agree", () => {
-  /*
-   * This test used to read PsbAdapter's source and check that its own private
-   * `ID_TYPES` map listed the same four codes as this module. That guarded a real
-   * hazard — two copies of the same vocabulary, and a customer who passes this
-   * validator only to be rejected by the adapter — but it guarded it by grepping
-   * source text, and it could only ever detect divergence, never prevent it.
-   *
-   * The adapter now imports KYC_ID_TYPES directly, so divergence is impossible by
-   * construction rather than merely detected. The remaining risk is that someone
-   * reintroduces a private copy, so that is what is asserted: the adapter derives
-   * the codes from here and does not restate them.
-   *
-   * Acceptance of each individual code is proven behaviourally, against the real
-   * adapter, in payment/__tests__/psb-tier-upgrade.test.ts.
-   */
   it("derives its codes from this module instead of keeping a second copy", async () => {
     const fs = await import("fs");
     const path = await import("path");
@@ -196,16 +144,11 @@ describe("the route and the adapter agree", () => {
     expect(src, "adapter must import the shared id-type vocabulary").toMatch(
       /import\s*{[^}]*KYC_ID_TYPES[^}]*}\s*from\s*"\.\.\/\.\.\/kyc-id-types\.js"/s,
     );
-    // A second, private map is the precise regression this guards.
     expect(src, "adapter must not declare its own ID_TYPES map").not.toMatch(/const ID_TYPES/);
-    // The conditional-expiry rule must also come from the shared table rather than
-    // being restated as a magic literal.
     expect(src, "expiry rule must read requiresExpiry").toContain("requiresExpiry");
   });
 
   it("does not send a non-NIN number in the provider's nin field", async () => {
-    // 9PSB's own sample sends `"nin": ""`. Feeding a passport number into a field
-    // called `nin` would corrupt the provider's record and ours.
     const fs = await import("fs");
     const path = await import("path");
     const src = fs.readFileSync(path.join(__dirname, "..", "routes", "routes.ts"), "utf8");

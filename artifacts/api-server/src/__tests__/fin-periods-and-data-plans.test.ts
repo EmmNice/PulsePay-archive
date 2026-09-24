@@ -1,21 +1,6 @@
-/**
- * Two customer-visible defects, pinned.
- *
- * 1. Fin had no clock. Asked "how much did I spend this week?" it answered
- *    "I don't know today's exact date, so I can't precisely define 'this week'" —
- *    while the UI offered that exact question as a suggested prompt.
- * 2. The data catalogue was invented in the browser. Five stale MTN bundles with
- *    locally-made-up ids that could never resolve at 9PSB, the web client omitted
- *    the required `amount` so every purchase failed validation, and the server
- *    debited whatever amount it was told.
- */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
-
-// ───────────────────────────────────────────────────────────────────────────────
-// Fin's calendar
-// ───────────────────────────────────────────────────────────────────────────────
 
 const {
   startOfLagosDay,
@@ -30,20 +15,16 @@ const {
 
 describe("Lagos calendar", () => {
   it("puts a late-evening UTC instant on the correct Lagos day", () => {
-    // 2026-08-15T23:30Z is already 00:30 on the 16th in Lagos (UTC+1). Getting
-    // this wrong moves a transaction into the wrong day, and then the wrong week.
     expect(lagosDateString(new Date("2026-08-15T23:30:00Z"))).toBe("2026-08-16");
     expect(lagosDateString(new Date("2026-08-15T22:30:00Z"))).toBe("2026-08-15");
   });
 
   it("starts the week on Monday", () => {
-    // 2026-08-15 is a Saturday; its ISO week began Monday the 10th.
     const week = startOfLagosWeek(new Date("2026-08-15T09:00:00Z"));
     expect(lagosDateString(week)).toBe("2026-08-10");
   });
 
   it("keeps Sunday in the week that began the preceding Monday", () => {
-    // A Sunday-start week would silently move this into the NEXT week's total.
     const sunday = new Date("2026-08-16T12:00:00Z");
     expect(lagosDateString(startOfLagosWeek(sunday))).toBe("2026-08-10");
   });
@@ -66,7 +47,6 @@ describe("Lagos calendar", () => {
 
   it("names the day and time in words Fin can quote", () => {
     const stamp = lagosHumanTimestamp(new Date("2026-08-15T08:12:00Z"));
-    // The whole point: Fin must be able to say what day it is.
     expect(stamp).toContain("Saturday");
     expect(stamp).toContain("15 August 2026");
     expect(stamp).toContain("09:12");
@@ -80,21 +60,16 @@ describe("Lagos calendar", () => {
   it("returns half-open, non-overlapping named periods", () => {
     const p = namedPeriods(new Date("2026-08-15T09:00:00Z"));
     expect(p.thisWeek.from.getTime()).toBe(startOfLagosWeek(p.now).getTime());
-    // Last week ends exactly where this week begins — no gap, no double count.
     expect(p.lastWeek.to.getTime()).toBe(p.thisWeek.from.getTime());
     expect(p.lastMonth.to.getTime()).toBe(p.thisMonth.from.getTime());
     expect(p.today.from.getTime()).toBeGreaterThanOrEqual(p.thisWeek.from.getTime());
   });
 });
 
-// ───────────────────────────────────────────────────────────────────────────────
-// Fin's context now carries the clock and pre-computed totals
-// ───────────────────────────────────────────────────────────────────────────────
-
 const { buildFinancialContext } = await import("../ai/finContext.js");
 const { buildFinSystemPrompt } = await import("../ai/prompts/fin.js");
 
-const NOW = new Date("2026-08-15T09:00:00Z"); // Saturday
+const NOW = new Date("2026-08-15T09:00:00Z");
 
 function tx(date: string, amount: number, over: Record<string, unknown> = {}) {
   return { amount: String(amount), type: "transfer_out", status: "completed", createdAt: new Date(date), ...over };
@@ -106,11 +81,11 @@ describe("Fin knows what day it is", () => {
     periodLabel: "July 2026 to date",
     now: NOW,
     transactions: [
-      tx("2026-08-14T10:00:00Z", 2000), // this week
-      tx("2026-08-11T10:00:00Z", 500), // this week
-      tx("2026-08-05T10:00:00Z", 1500), // this month, last week-ish
-      tx("2026-07-20T10:00:00Z", 3000), // last month
-      tx("2026-08-13T10:00:00Z", 10000, { type: "topup", direction: "CREDIT" }), // income
+      tx("2026-08-14T10:00:00Z", 2000),
+      tx("2026-08-11T10:00:00Z", 500),
+      tx("2026-08-05T10:00:00Z", 1500),
+      tx("2026-07-20T10:00:00Z", 3000),
+      tx("2026-08-13T10:00:00Z", 10000, { type: "topup", direction: "CREDIT" }),
     ],
   });
 
@@ -121,7 +96,6 @@ describe("Fin knows what day it is", () => {
 
   it("computes this week's spend exactly, rather than leaving it to the model", () => {
     const thisWeek = ctx.periods.find((p) => p.label === "this week")!;
-    // Monday 10th onwards: 2000 + 500. The 5th is outside it.
     expect(thisWeek.expenses).toBe(2500);
   });
 
@@ -129,7 +103,7 @@ describe("Fin knows what day it is", () => {
     const lastMonth = ctx.periods.find((p) => p.label.startsWith("last month"))!;
     const thisMonth = ctx.periods.find((p) => p.label.startsWith("this month"))!;
     expect(lastMonth.expenses).toBe(3000);
-    expect(thisMonth.expenses).toBe(4000); // 2000 + 500 + 1500
+    expect(thisMonth.expenses).toBe(4000);
   });
 
   it("counts credits as income, not spend", () => {
@@ -138,7 +112,6 @@ describe("Fin knows what day it is", () => {
   });
 
   it("marks in-progress periods so a comparison cannot be made carelessly", () => {
-    // Otherwise Fin reports a fall in spending on the 2nd of every month.
     expect(ctx.periods.find((p) => p.label === "this week")!.complete).toBe(false);
     expect(ctx.periods.find((p) => p.label.startsWith("this month"))!.complete).toBe(false);
     expect(ctx.periods.find((p) => p.label === "last week")!.complete).toBe(true);
@@ -152,7 +125,6 @@ describe("Fin knows what day it is", () => {
       now: NOW,
       transactions: [tx("2026-08-14T10:00:00Z", 5000, { type: "card_funding" })],
     });
-    // Funding a card is not spending — the money is still the customer's.
     expect(moved.periods.find((p) => p.label === "this week")!.expenses).toBe(0);
   });
 
@@ -162,16 +134,11 @@ describe("Fin knows what day it is", () => {
     expect(prompt).toContain("2026-08-15");
     expect(prompt).toContain("Saturday");
     expect(prompt).toMatch(/Never tell the customer you do not know the date/);
-    // And the pre-computed table it should read from.
     expect(prompt).toContain("## SPENDING BY PERIOD");
     expect(prompt).toContain("this week");
     expect(prompt).toContain("STILL IN PROGRESS");
   });
 });
-
-// ───────────────────────────────────────────────────────────────────────────────
-// The data catalogue
-// ───────────────────────────────────────────────────────────────────────────────
 
 let vasEnabled = true;
 let plansResponse: any[] = [];
@@ -233,7 +200,6 @@ describe("data plan catalogue", () => {
   it("returns the provider's own plan ids, not invented ones", async () => {
     const c = await getDataPlanCatalogue("08031234567");
     expect(c.available).toBe(true);
-    // "mtn-3" could never have resolved at 9PSB.
     expect(c.plans.map((p) => p.planId)).toContain("MTN-30D-10GB");
     expect(c.plans.every((p) => !/^mtn-\d$/.test(p.planId))).toBe(true);
   });
@@ -247,31 +213,12 @@ describe("data plan catalogue", () => {
   it("offers nothing when the provider is not configured", async () => {
     vasEnabled = false;
     const c = await getDataPlanCatalogue("08031234567");
-    // Falling back to a stale hardcoded list is how a customer gets debited for a
-    // bundle that never arrives.
     expect(c.available).toBe(false);
     expect(c.plans).toEqual([]);
     expect(c.reason).toBeTruthy();
   });
 
   it("does not tell the CUSTOMER that our deployment is misconfigured", () => {
-    /*
-     * This assertion replaces one that required the opposite. It demanded `reason` match
-     * /not configured/i, which pinned the copy
-     *
-     *   "The data bundle catalogue is provided by our telecoms partner, which is not configured on
-     *    this deployment."
-     *
-     * Two things wrong with that sentence, and the test was enforcing both. It names a supplier the
-     * customer has no relationship with — who we buy airtime from is our supply chain, not their
-     * problem — and it discloses that our own environment is set up wrongly, which is an internal
-     * fault dressed up as an explanation. No tier-1 bank tells a customer either thing.
-     *
-     * The honesty requirement is untouched and is checked above: `available` is false and `plans` is
-     * empty, so nothing is offered that cannot be delivered. What changed is who carries the
-     * embarrassment. Operators still get the real reason — it is in the server log and on
-     * `/api/diag/readiness`, which is where a configuration fault belongs.
-     */
     const CUSTOMER_FACING = [
       "Data bundles are unavailable right now. Please try again shortly.",
       "We could not load data bundles for this number just now. Please try again shortly.",
@@ -305,7 +252,6 @@ describe("purchase pricing is server-derived", () => {
     const r = await resolveDataPlan("08031234567", "MTN-30D-10GB");
     expect("plan" in r).toBe(true);
     if (!("plan" in r)) return;
-    // The client used to send this figure. It could send any figure.
     expect(r.plan.price).toBe(4500);
   });
 
@@ -321,20 +267,6 @@ describe("purchase pricing is server-derived", () => {
   });
 });
 
-
-/**
- * Duration groups and readable titles.
- *
- * The Buy Data screen rendered every plan for every duration at once, titled with the
- * provider's raw bundle field — so a Glo tile read "135MB (WhatsApp, Twitter,
- * Facebook,TikTok, snapchat, Telegram,Instagram, Threads and GloTV)" wrapped over eight
- * lines in a card a third of the screen wide. And `cadence` could not fix the grouping:
- * it puts 1-, 2- and 3-day plans in one "daily" bucket, so "1 day" and "2 days" could
- * not be offered as separate choices.
- *
- * Both are decided here rather than in each client, so the phone and the browser show
- * the same groups with the same names and neither has to parse provider prose.
- */
 describe("validity as a number of days", () => {
   it("reads the shapes the provider actually sends", () => {
     expect(parseValidityDays("1 Day")).toBe(1);
@@ -356,7 +288,6 @@ describe("validity as a number of days", () => {
   });
 
   it("returns null rather than a made-up number", () => {
-    // A wrong duration would sort a plan into the wrong group and mislabel it.
     expect(parseValidityDays("")).toBeNull();
     expect(parseValidityDays("unlimited")).toBeNull();
     expect(parseValidityDays("—")).toBeNull();
@@ -368,7 +299,6 @@ describe("the duration group a plan belongs to", () => {
     expect(bucketForDays(1)).toBe("day1");
     expect(bucketForDays(2)).toBe("day2_3");
     expect(bucketForDays(3)).toBe("day2_3");
-    // All three of those are a single "daily" under the old classification.
     expect(classifyCadence("1 Day")).toBe(classifyCadence("3 Days"));
   });
 
@@ -410,7 +340,6 @@ describe("splitting the provider's bundle name", () => {
   });
 
   it("returns an unrecognised name whole rather than truncating it", () => {
-    // Dropping half of a name we do not understand is worse than a long title.
     expect(splitBundleName("Unlimited Weekend")).toEqual({ headline: "Unlimited Weekend", detail: null });
     expect(splitBundleName("")).toEqual({ headline: "Data", detail: null });
   });
@@ -427,7 +356,6 @@ describe("the catalogue carries its own groups", () => {
 
   it("returns only the groups that have plans, in display order", async () => {
     const catalogue = await getDataPlanCatalogue("08031234567");
-    // The fixture is 1 day, 7 days, 30 days, 90 days — so no "2–3 days" group.
     expect(catalogue.buckets.map((b) => b.id)).toEqual(["day1", "weekly", "monthly", "extended"]);
     expect(catalogue.buckets.map((b) => b.label)).toEqual(["1 day", "Weekly", "Monthly", "Longer"]);
     for (const bucket of catalogue.buckets) expect(bucket.count).toBeGreaterThan(0);
@@ -453,7 +381,6 @@ describe("the catalogue carries its own groups", () => {
     resetDataPlanCache();
     const catalogue = await getDataPlanCatalogue("08031234567");
     expect(catalogue.available).toBe(false);
-    // Present and empty rather than undefined: a client must not have to guard for it.
     expect(catalogue.buckets).toEqual([]);
   });
 });

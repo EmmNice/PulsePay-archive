@@ -40,7 +40,6 @@ export default function ResetPasswordScreen() {
     onError: (e) => setError(e instanceof ApiError ? e.message : 'Could not reset your password. Please try again.'),
   });
 
-  // No token → the link is missing or malformed.
   if (!token) {
     return (
       <View style={[styles.flex, styles.centered, { backgroundColor: colors.background }]}>
@@ -84,11 +83,7 @@ export default function ResetPasswordScreen() {
       style={[styles.flex, { backgroundColor: colors.background }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      {/*
-        `insets.top` was used and `insets.bottom` was not, so the submit button at the end of
-        this form ran flush into the Android navigation bar. Explicit flex on the container for
-        the same reason as everywhere else — see lib/__tests__/transferLayout.test.ts.
-      */}
+      {}
       <ScrollView
         style={styles.flex}
         contentContainerStyle={[

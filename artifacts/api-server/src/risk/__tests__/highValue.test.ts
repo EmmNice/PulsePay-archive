@@ -1,18 +1,3 @@
-/**
- * High-value transaction monitoring.
- * ─────────────────────────────────────────────────────────────────────────────
- * The properties that matter, and the one that nearly made this unusable:
- *
- *  1. Thresholds come from settings, re-validated on read.
- *  2. A crossed CUMULATIVE threshold raises ONE flag, not one per subsequent payment.
- *  3. `atTierCeiling` distinguishes "large" from "unusual" — without it the shipped
- *     thresholds make the queue mostly compliant Tier 2 customers.
- *  4. Monitoring never breaks a payment.
- *
- * Property 2 is a database guarantee (a partial unique index), so it runs against real
- * Postgres. Asserted against a fake it would be an assertion about the fake.
- */
-
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -30,7 +15,6 @@ vi.mock("../../db", () => ({
   pool: {},
 }));
 
-/** Captured emails, so the alert is assertable without a mail host. */
 const queued: Array<{ dedupeKey: string; subject: string; category: string; html: string }> = [];
 vi.mock("../../email/outbox.js", () => ({
   async queueEmail(input: any) {
@@ -125,8 +109,6 @@ beforeAll(async () => {
       description text, updated_at timestamp, updated_by text
     );
   `);
-  // Production DDL verbatim — a local copy that drifts is how a suite goes green against a
-  // table the deployment does not have. The partial unique index is the point of this test.
   await client.exec(CREATE_HIGH_VALUE_FLAGS_SQL);
   for (const sql of HIGH_VALUE_FLAGS_INDEXES_SQL) await client.exec(sql);
 });
@@ -158,8 +140,6 @@ async function spend(amount: number, agoDays = 0, type = "transfer_out"): Promis
   );
 }
 
-// ── 1. Thresholds ────────────────────────────────────────────────────────────
-
 describe("threshold configuration", () => {
   it("ships the agreed values", () => {
     expect(DEFAULT_RISK_THRESHOLDS).toEqual({
@@ -172,25 +152,11 @@ describe("threshold configuration", () => {
   });
 
   it("clears Tier 2's own limits, so a compliant power user is NOT flagged", () => {
-    /*
-     * The regression this replaces. The first version shipped ₦100,000 / ₦200,000 — exactly
-     * Tier 2's per-transaction and daily limits — so a customer using the allowance they are
-     * entitled to was flagged every day, and the queue filled with law-abiding people.
-     *
-     * A strict inequality, not just "not equal": a threshold AT the ceiling flags the
-     * customer who reaches it, so clearing the ceiling is the property that matters.
-     */
     expect(DEFAULT_RISK_THRESHOLDS.nairaSingleTxn).toBeGreaterThan(TIER_LIMITS[2].perTransaction);
     expect(DEFAULT_RISK_THRESHOLDS.nairaDailyCum).toBeGreaterThan(TIER_LIMITS[2].daily);
   });
 
   it("does not set the 30-day threshold at or below the daily one", () => {
-    /*
-     * Two equal thresholds on nested windows are not two signals. Anyone crossing ₦500,000 in
-     * a day has by definition crossed ₦500,000 in thirty days, so every daily flag would
-     * arrive with a monthly twin — double the queue, no extra information, and an officer who
-     * learns to dismiss the pair.
-     */
     expect(DEFAULT_RISK_THRESHOLDS.nairaMonthlyCum).toBeGreaterThan(
       DEFAULT_RISK_THRESHOLDS.nairaDailyCum,
     );
@@ -208,8 +174,6 @@ describe("threshold configuration", () => {
   it("refuses zero, which would flag everything rather than disable the check", () => {
     const r = validateRiskThreshold("naira_high_value_single_txn", 0);
     expect(r.ok).toBe(false);
-    // The message has to say WHY, because "0 means off" is the natural reading of a
-    // threshold and it is the opposite of what the comparison does.
     expect(r.ok === false ? r.error : "").toContain("flag every transaction");
   });
 
@@ -229,7 +193,6 @@ describe("threshold configuration", () => {
   });
 
   it("ignores a zero written straight into the table", async () => {
-    // Re-validated on read, so a value that skipped the API cannot flag every transaction.
     await client.exec(
       `INSERT INTO card_settings (key, value) VALUES ('naira_high_value_single_txn', '0')`,
     );
@@ -246,27 +209,15 @@ describe("threshold configuration", () => {
   });
 });
 
-// ── 2. The decision ──────────────────────────────────────────────────────────
-
 describe("evaluateHighValue", () => {
   const thresholds = DEFAULT_RISK_THRESHOLDS;
 
   it("flags at the threshold, not above it", () => {
-    /*
-     * `>=`, because a threshold of ₦100,000 reads as "₦100,000 is high value". With `>` the
-     * configured number would be the largest amount that is NOT flagged — and a threshold set
-     * exactly at a tier limit would then never fire at all.
-     */
     expect(evaluateHighValue({ thresholds, tier: 2, singleNgn: 500_000 })).toHaveLength(1);
     expect(evaluateHighValue({ thresholds, tier: 2, singleNgn: 499_999.99 })).toHaveLength(0);
   });
 
   it("marks a Tier 3 customer inside their own allowance as atTierCeiling", () => {
-    /*
-     * Still worth recording now that the thresholds clear Tier 2. A Tier 3 customer has a
-     * ₦2,000,000 per-transaction allowance, so ₦400,000 crosses the monitoring threshold while
-     * being entirely ordinary for them — large, not unusual.
-     */
     const [breach] = evaluateHighValue({ thresholds, tier: 3, singleNgn: 900_000 });
     expect(breach.atTierCeiling).toBe(true);
   });
@@ -277,14 +228,11 @@ describe("evaluateHighValue", () => {
   });
 
   it("no longer flags a Tier 2 customer using their full lawful allowance", () => {
-    // The whole point of raising the defaults: ₦100,000 single and ₦200,000 daily are Tier 2's
-    // own limits, and they must now pass unremarked.
     expect(evaluateHighValue({ thresholds, tier: 2, singleNgn: 100_000 })).toHaveLength(0);
     expect(evaluateHighValue({ thresholds, tier: 2, dailyNgn: 200_000 })).toHaveLength(0);
   });
 
   it("never claims atTierCeiling for USD, which has no tier allowance", () => {
-    // False is the honest answer where the question does not apply.
     const [breach] = evaluateHighValue({ thresholds, tier: 2, singleUsd: 900 });
     expect(breach.trigger).toBe("usd_single");
     expect(breach.atTierCeiling).toBe(false);
@@ -319,8 +267,6 @@ describe("evaluateHighValue", () => {
   });
 });
 
-// ── 3. USD aggregation ───────────────────────────────────────────────────────
-
 describe("sumUsdCardSpend", () => {
   beforeEach(async () => {
     await client.exec(`
@@ -337,11 +283,6 @@ describe("sumUsdCardSpend", () => {
   });
 
   it("counts only settled USD card debits inside the window", async () => {
-    /*
-     * Every exclusion is deliberate: a FAILED authorisation moved no money, a CREDIT is a
-     * funding, a REVERSAL returns money, a FEE is OUR charge — and including fees would mean
-     * PulsePay's own pricing pushed a customer over a threshold about their spending.
-     */
     expect(await sumUsdCardSpend(USER, rolling30dStart())).toBe(150);
   });
 
@@ -350,8 +291,6 @@ describe("sumUsdCardSpend", () => {
     expect(await sumUsdCardSpend(USER, rolling30dStart())).toBe(0);
   });
 });
-
-// ── 4. Flagging, and not re-flagging ─────────────────────────────────────────
 
 describe("assessHighValue", () => {
   it("raises a flag and emails the customer", async () => {
@@ -366,18 +305,12 @@ describe("assessHighValue", () => {
     expect(flag.kyc_tier).toBe(2);
     expect(flag.status).toBe("open");
 
-    // largeTxAlertEmailHtml, wired at last.
     expect(queued).toHaveLength(1);
     expect(queued[0].category).toBe("large_transaction_alert");
     expect(queued[0].html).toContain("Ada");
   });
 
   it("raises ONE flag for a crossed cumulative threshold, not one per payment", async () => {
-    /*
-     * The property the partial unique index exists for. A customer ₦10 past their 30-day
-     * figure would otherwise generate a flag and an email per transaction for the rest of the
-     * month — which is how a monitoring queue becomes unusable in a week.
-     */
     await spend(1_800_000, 1);
     await spend(1_800_000, 2);
     await spend(1_800_000, 3);
@@ -386,7 +319,6 @@ describe("assessHighValue", () => {
     expect(first.flagged.length).toBeGreaterThan(0);
     const afterFirst = (await rows(`SELECT id FROM high_value_flags`)).length;
 
-    // Two more assessments, as three more payments would trigger.
     await assessHighValue({ userId: USER });
     await assessHighValue({ userId: USER });
 
@@ -402,10 +334,6 @@ describe("assessHighValue", () => {
   });
 
   it("raises a NEW flag once the previous one is reviewed", async () => {
-    /*
-     * The index is partial on `status = 'open'` precisely so this can happen. A second flag
-     * after a review is the interesting signal: the behaviour continued after somebody looked.
-     */
     await spend(6_000_000, 1);
     await assessHighValue({ userId: USER });
     const open = await rows(`SELECT id FROM high_value_flags WHERE status = 'open'`);
@@ -416,7 +344,6 @@ describe("assessHighValue", () => {
   });
 
   it("records atTierCeiling so the queue can separate large from unusual", async () => {
-    // Tier 3, whose ₦2m allowance comfortably covers ₦400,000 — large, not unusual.
     await client.exec(`UPDATE users SET kyc_tier = 3 WHERE id = '${USER}'`);
     await assessHighValue({ userId: USER, singleNgn: 900_000 });
     expect((await rows(`SELECT at_tier_ceiling FROM high_value_flags`))[0].at_tier_ceiling).toBe(true);
@@ -435,8 +362,6 @@ describe("assessHighValue", () => {
   });
 
   it("does not email for a USD-only breach", async () => {
-    // largeTxAlertEmailHtml renders naira. Mailing a customer "₦300.00" for a $300 card spend
-    // would be wrong in a way they would reasonably read as a bug.
     await client.exec(
       `INSERT INTO card_transactions (card_id, user_id, amount, currency, type, status)
        VALUES ('c1', '${USER}', '6000.0000', 'USD', 'DEBIT', 'SUCCESS')`,
@@ -465,11 +390,6 @@ describe("assessHighValue", () => {
   });
 
   it("excludes platform fees from the cumulative naira figure", async () => {
-    /*
-     * Inherited from `dailySpendScope` rather than re-derived. Our own card and KYC fees must
-     * not push a customer over a threshold about their own spending — and re-writing this SUM
-     * by hand is how that exclusion, and the P2P double-entry fix, would have been lost.
-     */
     await spend(4_000_000, 1, "card_maintenance_fee");
     await spend(4_000_000, 2, "card_issuance_fee");
     const result = await assessHighValue({ userId: USER });
@@ -477,18 +397,10 @@ describe("assessHighValue", () => {
   });
 });
 
-// ── 5. The admin queue ───────────────────────────────────────────────────────
-
 describe("the admin queue", () => {
   beforeEach(async () => {
-    /*
-     * EXACTLY the tier limit, so this flag is at-ceiling. ₦150,000 would EXCEED Tier 2's
-     * ₦100,000 per-transaction allowance and therefore be `atTierCeiling: false` — which is
-     * correct behaviour and made an earlier version of the filter test assert the wrong thing.
-     */
     await client.exec(`UPDATE users SET kyc_tier = 3 WHERE id = '${USER}'`);
     await assessHighValue({ userId: USER, singleNgn: 900_000 });
-    // And one that is genuinely unusual: far past even Tier 3's allowance.
     await client.exec(
       `INSERT INTO high_value_flags (user_id, trigger, currency, observed_amount, threshold_amount, at_tier_ceiling, kyc_tier)
        VALUES ('${USER}', 'naira_monthly', 'NGN', '20000000', '5000000', false, 3)`,
@@ -498,8 +410,6 @@ describe("the admin queue", () => {
   it("lists open flags with the customer attached", async () => {
     const { flags } = await listHighValueFlags({ status: "open" });
     expect(flags).toHaveLength(2);
-    // Asserted per-flag rather than by index: both rows share a created_at, so the ordering
-    // between them is not defined and an index-based assertion is a coin flip.
     for (const flag of flags) {
       expect(flag.email).toBe("ada@example.com");
       expect(flag.kycTier).toBe(3);
@@ -507,11 +417,6 @@ describe("the admin queue", () => {
   });
 
   it("filters to genuinely unusual activity", async () => {
-    /*
-     * The filter that makes the queue usable given the shipped thresholds. Without it most
-     * rows are compliant Tier 2 customers at their ceiling, and a queue like that stops being
-     * read — which costs more than no queue, because it looks like coverage.
-     */
     const { flags } = await listHighValueFlags({ status: "open", unusualOnly: true });
     expect(flags).toHaveLength(1);
     expect(flags[0].trigger).toBe("naira_monthly");
@@ -523,7 +428,6 @@ describe("the admin queue", () => {
     expect(summary.open).toBe(2);
     expect(summary.openUnusual).toBe(1);
     expect(summary.reviewed).toBe(0);
-    // The thresholds ride along, because "flagged against what?" is the first question.
     expect(summary.thresholds.nairaSingleTxn).toBe(500_000);
   });
 
@@ -532,7 +436,6 @@ describe("the admin queue", () => {
     const ids = open.map((r) => r.id);
 
     expect(await markHighValueReviewed({ ids, adminId: "admin-1", note: "known trader" })).toBe(2);
-    // Conditional on status='open', so a second click cannot overwrite who looked first.
     expect(await markHighValueReviewed({ ids, adminId: "admin-2" })).toBe(0);
 
     const [flag] = await rows(`SELECT reviewed_by, review_note FROM high_value_flags ORDER BY id`);

@@ -4,15 +4,6 @@ const IDENTITY_INDEX = "card_transactions_funding_provider_txn_idx";
 const UNSAFE_REFERENCE_INDEX = "card_transactions_funding_provider_ref_idx";
 const LEGACY_WEBHOOK_GUARD = "card_transactions_block_legacy_funding_webhook";
 
-/**
- * Phase 1 of the rolling migration.
- *
- * Install this before deploying typed writers. The trigger is the database deployment gate: old
- * synchronous-route writes remain allowed and participate in the compatibility index, while old
- * webhook writes whose provider_ref namespace cannot be known fail closed. The durable webhook
- * inbox releases failed claims for provider retry, so they are processed after a typed writer is
- * live rather than risking duplicate money application.
- */
 export function cardTransactionIdentityPrepareCommands(): string[] {
   return [
     `ALTER TABLE card_transactions ADD COLUMN IF NOT EXISTS provider_name text;`,
@@ -43,11 +34,6 @@ export function cardTransactionIdentityPrepareCommands(): string[] {
       BEFORE INSERT ON card_transactions
       FOR EACH ROW EXECUTE FUNCTION block_legacy_funding_webhook_write();
     `,
-    /*
-     * This is the one safe legacy backfill. The synchronous route has always written the issuer's
-     * transaction.id to provider_ref and, unlike the webhook, writes source_amount_ngn/FX evidence.
-     * Provider name comes from the card row. Ambiguous webhook-only rows remain untyped.
-     */
     `
       UPDATE card_transactions AS ct
          SET provider_name = lower(vc.provider),
@@ -75,7 +61,6 @@ export function cardTransactionIdentityPrepareCommands(): string[] {
   ];
 }
 
-/** Index DDL is intentionally separate: every statement runs outside a transaction block. */
 export function cardTransactionIdentityConcurrentIndexCommands(): string[] {
   return [
     `DROP INDEX CONCURRENTLY IF EXISTS ${UNSAFE_REFERENCE_INDEX};`,
@@ -102,10 +87,6 @@ export function cardTransactionIdentityConcurrentIndexCommands(): string[] {
   ];
 }
 
-/**
- * Phase 2, run only after every old application instance has drained. Until then the trigger is
- * what queues old untyped webhook funding instead of guessing whether provider_ref is a reference.
- */
 export function cardTransactionIdentityFinalizeCommands(): string[] {
   return [
     `DROP TRIGGER IF EXISTS ${LEGACY_WEBHOOK_GUARD} ON card_transactions;`,
@@ -116,7 +97,6 @@ export function cardTransactionIdentityFinalizeCommands(): string[] {
 async function runStatements(label: string, commands: readonly string[]): Promise<void> {
   for (const statement of commands) {
     try {
-      /* Deliberately one pool query per statement; CONCURRENTLY cannot run in a transaction. */
       await pool.query(statement);
     } catch (error) {
       console.error(
@@ -150,7 +130,6 @@ const EXPECTED_IDENTITY_PREDICATE =
   "AND provider_ref IS NOT NULL AND (source_amount_ngn IS NOT NULL OR " +
   "description ~~ 'Refund of tx #% to card:%'::text) AND type = 'CREDIT'::text";
 
-/** Normalize catalog formatting only; do not remove boolean grouping or predicate terms. */
 function normalizeCatalogSql(value: string): string {
   return value.replace(/"/g, "").replace(/\s+/g, " ").trim().toLowerCase();
 }
@@ -199,7 +178,6 @@ async function readIdentityIndex(): Promise<IdentityIndexState | null> {
   return result.rows[0] ?? null;
 }
 
-/** Deployment command. Do not invoke this from application startup. */
 export async function runCardTransactionIdentityDeploymentMigration(): Promise<void> {
   await runStatements("prepare", cardTransactionIdentityPrepareCommands());
   const [dropUnsafeReferenceIndex, createIdentityIndex] =
@@ -211,14 +189,12 @@ export async function runCardTransactionIdentityDeploymentMigration(): Promise<v
     console.log(`[migrate_card_transaction_identity] preserving valid index ${IDENTITY_INDEX}`);
   } else {
     if (existing?.is_valid) {
-      /* Never remove a live mutex and expose writers while rebuilding. */
       throw new Error(
         `${IDENTITY_INDEX} exists with an incompatible live definition; replace it with a ` +
           "concurrently-built index while retaining the old mutex",
       );
     }
     if (existing) {
-      /* An interrupted concurrent build leaves an invalid remnant that IF NOT EXISTS cannot fix. */
       await runStatements("drop-invalid-index", [
         `DROP INDEX CONCURRENTLY IF EXISTS ${IDENTITY_INDEX};`,
       ]);
@@ -236,10 +212,6 @@ export async function finalizeCardTransactionIdentityDeployment(): Promise<void>
   console.log("[migrate_card_transaction_identity] legacy webhook gate removed");
 }
 
-/**
- * Startup is read-only. It verifies columns plus the exact valid/ready unique index and rejects the
- * former provider-reference index; it never takes production write locks to repair schema.
- */
 export async function verifyCardTransactionIdentityMigration(): Promise<void> {
   const requiredColumns = [
     "provider_name",

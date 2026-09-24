@@ -34,7 +34,7 @@ describe("buildCustomerReportAlert", () => {
     const a = buildCustomerReportAlert(base);
     expect(a.decision).toBe("REVIEW");
     expect(a.score).toBe(REVIEW_THRESHOLD);
-    expect(a.score).toBeLessThan(70); // below the block threshold
+    expect(a.score).toBeLessThan(70);
   });
 
   it("tags the alert as a customer report and carries the case + transaction link", () => {

@@ -1,17 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { classifyRestriction, isSafeToRetryWithSameKey } from '../restrictions';
 
-/**
- * The cases that decide whether a customer can be led into sending money twice,
- * or into chasing money that already arrived.
- */
-
 describe('outcomes where money may already have moved', () => {
-  /*
-   * The single most important assertion in this file. If a timeout is classified
-   * as retryable, the UI offers "Try again" on a transfer that may already have
-   * debited the customer.
-   */
   it('never marks an unconfirmed outcome as retryable', () => {
     for (const code of [
       'PAYMENT_OUTCOME_UNCONFIRMED',
@@ -47,7 +37,6 @@ describe('outcomes that already succeeded', () => {
       const result = classifyRestriction({ status: 409, code });
       expect(result.action, code).toBe('already-done');
       expect(result.retryable, code).toBe(false);
-      // Not "may have moved" — it definitively did, and is known.
       expect(result.mayHaveMoved, code).toBe(false);
     }
   });
@@ -144,12 +133,6 @@ describe('defaults', () => {
 });
 
 describe('retrying with the same idempotency key', () => {
-  /*
-   * Reusing the key is what makes a retry safe: the server recognises the second
-   * attempt as the same intent. So retry AND unconfirmed both qualify — for the
-   * unconfirmed case, replaying the same key is precisely how the real outcome is
-   * discovered without risking a second debit.
-   */
   it('allows a same-key replay for transient and unconfirmed failures', () => {
     expect(isSafeToRetryWithSameKey({ status: 500 })).toBe(true);
     expect(
@@ -169,52 +152,24 @@ describe('retrying with the same idempotency key', () => {
   });
 });
 
-
 describe('a transfer the bank refused outright', () => {
-  /*
-   * The other half of the pair at the top of this file, and the reason it needs its
-   * own action rather than sharing one.
-   *
-   * `TRANSFER_NOT_SENT` arrives as a 502 and means the opposite of a timeout: the
-   * provider refused the request before creating a transaction, a status query
-   * confirmed the transfer does not exist, and the debit is queued to be returned.
-   * Nothing moved, and we know it.
-   *
-   * Before this classification existed the code fell through to the generic `retry`
-   * default — and on `send-external.tsx`, `retry` puts the message on the PIN pad and
-   * keeps the review sheet open. The customer would read "this did not go through"
-   * while looking at a live Send button.
-   */
   it('classifies it as not-sent, not as a transient failure', () => {
     const result = classifyRestriction({ status: 502, code: 'TRANSFER_NOT_SENT' });
     expect(result.action).toBe('not-sent');
   });
 
   it('does not claim the money may have moved, because it provably did not', () => {
-    /*
-     * The distinction that matters to the customer: `mayHaveMoved` drives copy telling
-     * them to watch their history for a transfer that is never going to appear.
-     */
     const result = classifyRestriction({ status: 502, code: 'TRANSFER_NOT_SENT' });
     expect(result.mayHaveMoved).toBe(false);
     expect(classifyRestriction({ status: 504 }).mayHaveMoved).toBe(true);
   });
 
   it('offers no same-key replay, which the backend would refuse for ever', () => {
-    /*
-     * Not a safety limit — nothing moved, so a second attempt cannot double-pay. The
-     * key is spent: the backend settled it with this refusal and replays the same
-     * answer. A genuine second attempt is a new payment with a new key.
-     */
     expect(isSafeToRetryWithSameKey({ status: 502, code: 'TRANSFER_NOT_SENT' })).toBe(false);
     expect(classifyRestriction({ status: 502, code: 'TRANSFER_NOT_SENT' }).retryable).toBe(false);
   });
 
   it('is still distinguishable from a bare 502 with no code', () => {
-    /*
-     * A 5xx with no code really is unknown, and must keep the transient treatment.
-     * Only the explicit code carries the "we asked, it does not exist" evidence.
-     */
     expect(classifyRestriction({ status: 502 }).action).toBe('retry');
   });
 });

@@ -1,19 +1,3 @@
-/**
- * Re-pricing a recurring charge, and the fee that goes with it.
- * ─────────────────────────────────────────────────────────────────────────────
- *
- * The engine used to debit `subscriptions.amount` — a figure captured once at sign-up — for ever,
- * and never imported `fees.ts`. Two live consequences:
- *
- *   - a DSTV bouquet moving ₦19,000 → ₦21,000 meant we kept sending ₦19,000, the provider rejected
- *     it, and the renewal failed every month for a reason nothing in the app explained;
- *   - recurring renewals escaped the convenience fee the interactive routes charge, which is both a
- *     revenue leak and a visible inconsistency: paying DSTV by hand cost ₦200 more than paying it
- *     on a schedule.
- *
- * The assertions worth having here are about what is NOT re-priced and what fails safe, because
- * this code runs unattended against third-party catalogues.
- */
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { ResolvedBillerTarget } from "../billerTarget";
 
@@ -58,10 +42,6 @@ describe("which products get re-priced", () => {
   });
 
   it("re-prices data from the plan catalogue, for the destination NUMBER", async () => {
-    /*
-     * Per number, not per network: `resolveDataPlan` fetches the catalogue for the MSISDN so a
-     * ported line is priced on the network it actually sits on.
-     */
     dataPlan.mockResolvedValue({ plan: { price: 3_500 } });
     const t = target({ kind: "data", productKey: "MTN:1001", phoneNumber: "08031234567" });
     expect(await livePriceFor(t)).toBe(3_500);
@@ -69,17 +49,12 @@ describe("which products get re-priced", () => {
   });
 
   it("does NOT re-price airtime — the amount is the customer's choice", async () => {
-    /*
-     * ₦500 of airtime is ₦500. There is no tariff to look up, and returning a "live price" here
-     * would be overwriting a decision the customer made.
-     */
     expect(await livePriceFor(target({ kind: "airtime", productKey: "MTN:airtime" }))).toBeNull();
     expect(cataloguePrice).not.toHaveBeenCalled();
     expect(dataPlan).not.toHaveBeenCalled();
   });
 
   it("does NOT re-price electricity — likewise customer-chosen", async () => {
-    // You buy ₦5,000 of power. How many units that is, is the provider's business.
     expect(await livePriceFor(target({ kind: "electricity", productKey: "ikeja:prepaid" }))).toBeNull();
     expect(cataloguePrice).not.toHaveBeenCalled();
   });
@@ -92,10 +67,6 @@ describe("failing safe, because this runs unattended", () => {
   });
 
   it("returns null rather than throwing when the catalogue is unreachable", async () => {
-    /*
-     * The most important one. A provider having a bad afternoon must degrade to the stored amount,
-     * not suspend somebody's television.
-     */
     cataloguePrice.mockRejectedValue(new Error("upstream timeout"));
     await expect(livePriceFor(target())).resolves.toBeNull();
   });
@@ -135,10 +106,6 @@ describe("the convenience fee", () => {
   });
 
   it("is NOT added to data or airtime", async () => {
-    /*
-     * Those carry a discount instead, and the two are mutually exclusive per product — the same
-     * rule CheckoutSheet documents on the client.
-     */
     dataPlan.mockResolvedValue({ plan: { price: 3_500 } });
     const charge = await priceRecurringCharge({
       storedAmount: 3_500,
@@ -150,7 +117,6 @@ describe("the convenience fee", () => {
   });
 
   it("adds nothing at all for a standing commitment with no biller", async () => {
-    // A row named "Rent" buys nothing from anybody. Nothing to price, nothing to charge on top.
     const charge = await priceRecurringCharge({
       storedAmount: 150_000,
       target: null,
@@ -165,10 +131,6 @@ describe("the convenience fee", () => {
 
 describe("the mandate is what makes re-pricing safe", () => {
   it("refuses a live price that exceeds the authorised ceiling", async () => {
-    /*
-     * Without this, "re-fetch the live price" means a background job debits whatever a third
-     * party's catalogue returns. This is the case where the catalogue is wrong, not the tariff.
-     */
     cataloguePrice.mockResolvedValue({ amount: 190_000, label: "x", itemId: "x" });
     const charge = await priceRecurringCharge({
       storedAmount: 19_000,
@@ -192,10 +154,6 @@ describe("the mandate is what makes re-pricing safe", () => {
   });
 
   it("counts the FEE against the ceiling too", async () => {
-    /*
-     * The fee is part of what leaves the wallet, so a ceiling checked against the bare product
-     * price would let the real debit exceed what the customer authorised.
-     */
     cataloguePrice.mockResolvedValue({ amount: 20_900, label: "x", itemId: "x" });
     convenienceFee.mockResolvedValue(200);
     const charge = await priceRecurringCharge({

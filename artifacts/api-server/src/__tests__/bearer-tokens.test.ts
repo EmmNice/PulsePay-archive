@@ -1,11 +1,3 @@
-/**
- * The mobile access token — what it asserts, and every way it must refuse.
- *
- * See bearerTokens.ts for the design. The short version: the native app cannot hold a
- * credential in an `HttpOnly` envelope the way a browser can, so its long-lived half
- * is split from the value it presents on every request. This file pins the properties
- * that make the presented half safe to accept.
- */
 import { describe, it, expect, beforeAll } from "vitest";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
@@ -54,8 +46,6 @@ describe("mint and verify", () => {
   });
 
   it("carries the session id, which is what makes the session hydratable", () => {
-    // Without this the token could not name a session, and the whole design — one
-    // authenticated path, every existing gate still reading req.session — collapses.
     const issued = issueAccessToken(claims, 0);
     const result = verifyAccessToken(issued!.token, 0);
     expect(result.ok && result.claims.sessionId).toBe("sess-abc");
@@ -76,8 +66,6 @@ describe("mint and verify", () => {
   });
 
   it("reports expiry distinctly from invalidity, because the client acts differently", () => {
-    // `expired` means "go and refresh"; anything else means the token was never ours
-    // and refreshing on it would be a pointless loop.
     const issued = issueAccessToken(claims, 0)!;
     expect(verifyAccessToken(issued.token, 10 ** 15)).toEqual({
       ok: false,
@@ -122,9 +110,6 @@ describe("tampering", () => {
     parts[4] = String(10 ** 15);
     const result = verifyAccessToken(parts.join("."), 10 ** 14);
     expect(result.ok).toBe(false);
-    // Reported as a bad signature rather than as expired, because the signature is
-    // checked BEFORE the expiry is read. An attacker-supplied number must never be
-    // the thing that decides "expired", which is the answer that invites a refresh.
     if (!result.ok) expect(result.reason).toBe("bad_signature");
   });
 
@@ -137,12 +122,6 @@ describe("tampering", () => {
 });
 
 describe("audience separation", () => {
-  /*
-   * The admin bearer token and the customer access token are both `Authorization:
-   * Bearer` values signed with the SAME SESSION_SECRET. Without a purpose bound into
-   * each signature, one would verify as the other — and the admin token names a user
-   * id, so an admin token accepted as a customer access token would be a session.
-   */
   it("does not accept an admin token as a customer access token", () => {
     const adminToken = issueAdminToken("user-1");
     expect(adminToken).toBeTruthy();
@@ -186,7 +165,6 @@ describe("no secret, no tokens", () => {
     try {
       process.env.SESSION_SECRET = "b".repeat(48);
       const issued = issueAccessToken(claims, 0)!;
-      // Minted under the second secret, so it must NOT verify under the first.
       process.env.SESSION_SECRET = original;
       expect(verifyAccessToken(issued.token, 0).ok).toBe(false);
     } finally {
@@ -204,8 +182,6 @@ describe("reading the Authorization header", () => {
   });
 
   it("ignores Basic, which on this server belongs to the 9PSB webhooks", () => {
-    // `verifyPsbBasicAuth` in security.ts reads the same header. Matching loosely here
-    // would have this module inspecting somebody else's credential.
     expect(bearerTokenFromHeader("Basic dXNlcjpwYXNz")).toBeNull();
   });
 
@@ -244,7 +220,6 @@ describe("refresh token material", () => {
     const seen = new Set<string>();
     for (let i = 0; i < 200; i += 1) {
       const token = generateRefreshToken();
-      // 32 bytes base64url — no padding, url-safe alphabet only.
       expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
       expect(seen.has(token)).toBe(false);
       seen.add(token);

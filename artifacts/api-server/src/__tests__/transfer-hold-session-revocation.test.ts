@@ -1,25 +1,3 @@
-/**
- * `applyTransferHold` is the single place a sensitive credential change now
- * revokes sessions — see the docblock on `applyTransferHold` in transferHold.ts.
- *
- * ## The gap this closes
- *
- * Before this, session revocation was hand-written at each of four call sites,
- * and a PIN reset via emailed OTP (`POST /api/pin/reset-verify`) revoked NONE:
- * it applied the transfer hold and revoked the two biometric shortcuts, but left
- * every session — including an attacker's, if the reset was performed by someone
- * other than the legitimate account holder using only mailbox access — alive
- * afterwards. That is the exact sequence a takeover follows: get in, change a
- * credential, then move money once the dust settles. A PIN reset that leaves the
- * attacker's session standing accomplishes nothing.
- *
- * ## What is tested against a REAL (in-memory) Postgres
- *
- * The `sess->>'userId'` JSONB extraction and the `sid`/`session_token` exclusion
- * are exactly the kind of SQL that a source-level assertion cannot verify — a
- * typo in the operator or the column name would still read as plausible source.
- * PGlite runs the actual DELETEs against actual rows.
- */
 import path from "path";
 
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
@@ -42,10 +20,6 @@ vi.mock("../securityTelemetry.js", () => ({
   logSecurityEvent: async () => {},
   getClientIp: () => null,
 }));
-// The two biometric revocations are exercised by their own test files
-// (biometric-login.test.ts, txn-biometric.test.ts). Stubbed here so this file is
-// about session revocation alone, and does not need every users column those
-// modules touch.
 vi.mock("../biometricAuth.js", () => ({ revokeBiometricToken: async () => {} }));
 vi.mock("../biometricPin.js", () => ({ revokeTxnBiometricToken: async () => {} }));
 
@@ -90,8 +64,6 @@ beforeEach(async () => {
 });
 
 async function seedSessions() {
-  // Three sessions for USER: "current", "other-1", "other-2" — plus one for a
-  // different account, which must survive every scenario below untouched.
   await client.query(
     `INSERT INTO sessions (sid, sess, expire) VALUES
        ('current',  $1::jsonb, now() + interval '1 day'),
@@ -140,12 +112,6 @@ describe("applyTransferHold with currentSid — an authenticated action keeps it
 describe("applyTransferHold with NO currentSid — a recovery flow trusts no session", () => {
   it("kills EVERY session for the user, including a hypothetical 'current' one, for PIN_RESET", async () => {
     await seedSessions();
-    /*
-     * This is the exact call `POST /api/pin/reset-verify` makes: no currentSid,
-     * because proof of an emailed OTP is not proof that the request came from
-     * the account owner rather than someone who stole a session AND has access
-     * to the mailbox.
-     */
     await applyTransferHold(USER, TRANSFER_HOLD_REASON.PIN_RESET);
 
     expect(await remainingSessionSids()).toEqual(["unrelated"]);
@@ -163,9 +129,6 @@ describe("applyTransferHold with NO currentSid — a recovery flow trusts no ses
 
 describe("the hold is applied even when there are no sessions to revoke", () => {
   it("does not throw, and still sets transferHoldUntil, when the user has never logged in from a second device", async () => {
-    // No seedSessions() call — an account with zero rows in `sessions` is the
-    // normal case for a brand-new account, and the DELETEs must be no-ops rather
-    // than failures.
     const until = await applyTransferHold(USER, TRANSFER_HOLD_REASON.PASSWORD_CHANGED);
     const row = await client.query<{ transfer_hold_until: string }>(
       `SELECT transfer_hold_until FROM users WHERE id = $1`,
@@ -210,38 +173,12 @@ describe("every route that reaches a credential-change reason passes the right c
   });
 
   it("no hand-written session DELETE survives outside transferHold.ts for these four flows", () => {
-    /*
-     * The literal regression this whole file exists to prevent: a FIFTH
-     * credential-change call site copying the old hand-rolled DELETE pattern
-     * instead of going through `applyTransferHold`. If this string reappears in
-     * routes.ts, someone re-introduced the duplication (or, worse, a gap).
-     */
     const routes = read("routes/routes.ts");
     expect(routes).not.toMatch(/DELETE FROM sessions WHERE sess->>'userId' = \$\{userId\}/);
   });
 });
 
-
 describe("revokeSessionsForSecurityAction — an administrative action, with no transfer hold", () => {
-  /**
-   * ## The gap this closes
-   *
-   * `PATCH /api/admin/users/:userId/suspend` wrote `isSuspended: true` and stopped
-   * there, so every live cookie for a suspended account kept working. That was mostly
-   * covered by the `checkSuspension` middleware, which re-reads the row on every
-   * request — real protection, but only on the routes that remember to attach it, so
-   * enforcement was per-route rather than absolute. Suspension is normally applied
-   * because something is wrong *right now*, which is exactly the case where waiting
-   * for the customer's next request to land on a guarded route is the wrong answer.
-   *
-   * ## Why it is not `applyTransferHold`
-   *
-   * That would also stamp a twelve-hour outgoing-transfer cool-off and a
-   * `transferHoldReason` naming a credential change that never happened. A suspended
-   * customer is stopped from everything already, and the hold would quietly expire
-   * while the suspension continued — leaving a misleading reason on the row. The
-   * absence of a hold is therefore a property worth asserting, not an omission.
-   */
   beforeEach(seedSessions);
 
   it("destroys every session for the account, including the acting one", async () => {
@@ -280,11 +217,6 @@ describe("revokeSessionsForSecurityAction — an administrative action, with no 
   });
 
   it("the suspend route revokes on suspend and NOT on un-suspend", () => {
-    /*
-     * Un-suspending is a restoration. Signing a customer out of their devices as a
-     * consequence of having their access returned would be a pointless second penalty,
-     * so the call has to sit behind the `suspend` branch rather than run unconditionally.
-     */
     const SRC = path.resolve(__dirname, "..");
     const routes = require("fs")
       .readFileSync(path.join(SRC, "routes/routes.ts"), "utf8")
@@ -296,10 +228,8 @@ describe("revokeSessionsForSecurityAction — an administrative action, with no 
     const handler = routes.slice(at, at + 2500);
 
     expect(handler).toContain("revokeSessionsForSecurityAction(userId");
-    // Guarded by the branch, not run for both directions.
     const callAt = handler.indexOf("revokeSessionsForSecurityAction(userId");
     expect(handler.slice(0, callAt)).toMatch(/if \(suspend\) \{\s*$/m);
-    // And it must not have been routed through the credential-change helper.
     expect(handler).not.toContain("applyTransferHold");
   });
 });

@@ -1,39 +1,3 @@
-/**
- * Facial verification — the only entry point features may use.
- *
- * ## What this owns
- *
- * Method selection, the baseline artifact, the match threshold, the attempt
- * ceiling, and the audit trail. Callers say "verify this person for this purpose"
- * and get a decision; they never choose a provider, hold a threshold, or decide
- * what counts as a match.
- *
- * ## Method 1 and Method 2
- *
- * **Method 1 — stored baseline.** Compare the live selfie against the artifact we
- * captured when the customer's identity was verified. Cheap, no upstream call, and
- * available for anyone with a baseline.
- *
- * **Method 2 — identity authority.** Route the customer's verified BVN or NIN plus
- * the live selfie to the biometric engine, which compares against the face on the
- * identity record. Used when no baseline exists, and used *in preference* to
- * Method 1 when the provider cannot do 1:1 comparison — which is the case for 9PSB
- * today.
- *
- * Selection is by capability, not by configuration, so adding a provider that can
- * do 1:1 comparison changes which method runs with no change to any caller.
- *
- * ## What this deliberately does not do
- *
- * It does not decide what a match *authorises*. `verify()` returns a decision and
- * writes an audit row; clearing `requiresFacialVerification`, releasing a lockout
- * or permitting a password reset are the caller's business, because those are
- * account-state changes and belong with the code that owns that state.
- *
- * It never persists the live selfie. The image exists for the duration of one call.
- * The baseline is the only face artifact stored, it is encrypted at rest, and it is
- * only ever written from a check the identity provider validated.
- */
 import { randomUUID } from "node:crypto";
 
 import { eq, sql } from "drizzle-orm";
@@ -53,18 +17,13 @@ import {
 } from "./types/IFacialVerificationProvider.js";
 
 export interface FacialVerificationDecision {
-  /** Whether the check passed BOTH the provider verdict and our threshold. */
   verified: boolean;
   confidence: number;
-  /** True when the score was derived from a boolean verdict rather than measured. */
   scoreIsDerived: boolean;
   method: FacialVerificationMethod;
   provider: string;
-  /** Customer-safe explanation when `verified` is false. */
   reason?: string;
-  /** Facial attempts left before the check itself is blocked. */
   attemptsLeft?: number;
-  /** Set when the facial check is blocked outright. */
   blockedUntil?: Date;
 }
 
@@ -80,7 +39,6 @@ interface VerifySubject {
   facialVerificationBlockedUntil: Date | null;
 }
 
-/** Decoded size of a base64 image, without allocating the buffer. */
 function base64Bytes(value: string): number {
   const body = value.includes(",") ? value.slice(value.indexOf(",") + 1) : value;
   const padding = body.endsWith("==") ? 2 : body.endsWith("=") ? 1 : 0;
@@ -105,12 +63,6 @@ async function loadSubject(userId: string): Promise<VerifySubject | null> {
   return row ?? null;
 }
 
-/**
- * Record the attempt. Append-only, and it never contains the image.
- *
- * Written for successes as well as failures: a run of near-threshold passes on one
- * account is only visible as a pattern if the passes are recorded too.
- */
 async function recordAttempt(row: {
   userId: string;
   purpose: FacialVerificationPurpose;
@@ -132,19 +84,10 @@ async function recordAttempt(row: {
       )
     `);
   } catch (err: any) {
-    // An audit write failing must not decide the customer's outcome, but it must
-    // be loud: this is the evidence trail for an authentication control.
     console.error("[Facial] Failed to record verification attempt:", err?.message ?? err);
   }
 }
 
-/**
- * Which comparison to run for this customer.
- *
- * Capability first, then what we hold. A provider that cannot compare two images
- * gets routed to the identity authority even when a baseline exists, because a
- * baseline we cannot use is not a reason to refuse the check.
- */
 export function resolveMethod(
   subject: Pick<VerifySubject, "faceTemplateEncrypted" | "bvnVerified" | "ninVerified" | "bvnEncrypted" | "ninEncrypted">,
 ): FacialVerificationMethod | null {
@@ -160,7 +103,6 @@ export function resolveMethod(
 }
 
 export const FacialVerificationService = {
-  /** Whether a facial check can be attempted at all in this deployment. */
   isAvailable(): boolean {
     try {
       return getFacialProvider().isConfigured();
@@ -177,13 +119,6 @@ export const FacialVerificationService = {
     }
   },
 
-  /**
-   * Whether this specific customer could pass a facial check if asked.
-   *
-   * Called before *requiring* one, so the product never routes someone into a gate
-   * they have no way through — which for an account lockout would be a permanent
-   * lockout.
-   */
   async canVerify(userId: string): Promise<boolean> {
     if (!this.isAvailable()) return false;
     const subject = await loadSubject(userId);
@@ -191,13 +126,6 @@ export const FacialVerificationService = {
     return resolveMethod(subject) !== null;
   },
 
-  /**
-   * Run a facial check.
-   *
-   * Never throws for an ordinary outcome — a non-match, a missing baseline, a
-   * blocked customer and a provider outage all come back as a decision with a
-   * reason, because every caller is an auth path that must respond rather than 500.
-   */
   async verify(params: {
     userId: string;
     liveImage: string;
@@ -218,7 +146,6 @@ export const FacialVerificationService = {
       };
     }
 
-    // ── Brute-force ceiling on the check itself ─────────────────────────────
     const now = new Date();
     if (subject.facialVerificationBlockedUntil && subject.facialVerificationBlockedUntil > now) {
       return {
@@ -278,8 +205,6 @@ export const FacialVerificationService = {
           reference,
         });
       } else {
-        // Method 2: route the verified identity number to the engine. Decrypted
-        // here and never logged; the adapter passes it straight to the provider.
         const useBvn = subject.bvnVerified === true && Boolean(subject.bvnEncrypted);
         const identityNumber = decryptPii((useBvn ? subject.bvnEncrypted : subject.ninEncrypted)!);
         result = await provider.verifyAgainstIdentity({
@@ -294,13 +219,6 @@ export const FacialVerificationService = {
       }
     } catch (err: any) {
       const code = err instanceof FacialVerificationError ? err.code : "PROVIDER_UNAVAILABLE";
-      /*
-       * A provider failure does NOT spend an attempt.
-       *
-       * Counting our own outage against the customer's budget would let an upstream
-       * incident lock people out of their accounts permanently — the check would
-       * exhaust its attempts without ever having compared a face.
-       */
       await recordAttempt({
         userId: params.userId,
         purpose: params.purpose,
@@ -325,12 +243,6 @@ export const FacialVerificationService = {
       };
     }
 
-    /*
-     * Both conditions must hold. The provider's verdict is authoritative for a
-     * rejection, and the threshold is ours — a provider that returns
-     * `matched: true` with a 0.6 similarity has not met our bar, and one that says
-     * no is a no regardless of the number beside it.
-     */
     const verified = result.matched && result.confidence >= threshold;
 
     await recordAttempt({
@@ -370,7 +282,6 @@ export const FacialVerificationService = {
       };
     }
 
-    // ── Failed match: spend an attempt, atomically ──────────────────────────
     const [updated] = await db
       .update(users)
       .set({ facialVerificationAttempts: sql`${users.facialVerificationAttempts} + 1` })
@@ -409,14 +320,6 @@ export const FacialVerificationService = {
     };
   },
 
-  /**
-   * Store a baseline face artifact after an identity check the provider validated.
-   *
-   * Only ever called from a validated FACIAL identity check — the artifact's value
-   * is that a third party attested this face belonged to the identity at the moment
-   * of capture. Storing a selfie nobody validated would give us a reference photo
-   * of whoever was holding the phone.
-   */
   async captureBaseline(params: {
     userId: string;
     image: string;
@@ -434,14 +337,11 @@ export const FacialVerificationService = {
         .where(eq(users.id, params.userId));
       return true;
     } catch (err: any) {
-      // Never fail the KYC flow because the baseline could not be kept: the
-      // identity check itself has already succeeded, and Method 2 remains available.
       console.error("[Facial] Failed to store baseline artifact:", err?.message ?? err);
       return false;
     }
   },
 
-  /** Discard a stored baseline. Used by the erasure path. */
   async clearBaseline(userId: string): Promise<void> {
     await db
       .update(users)

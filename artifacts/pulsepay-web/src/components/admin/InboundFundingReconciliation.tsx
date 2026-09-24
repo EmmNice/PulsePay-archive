@@ -1,29 +1,3 @@
-/**
- * Inbound bank funding: what 9PSB says landed, versus what our ledger shows.
- *
- * ## Why this screen exists
- *
- * Until now, every naira entering PulsePay by bank transfer depended on ONE inbound webhook. If that
- * delivery was lost, rejected, or failed after 9PSB exhausted its ten retries, the money sat in the
- * customer's 9PSB wallet, absent from our ledger, and **nobody could find out** — there was no sweep,
- * no report and no alert for inbound funding.
- *
- * This asks 9PSB's own authoritative list (`POST /api/v1/wallet_transactions`) for every active
- * account and shows the credits we cannot account for. Each row is a customer whose money is at the
- * bank and not in their balance.
- *
- * ## It has no action button, deliberately
- *
- * `CardWithdrawalReviewQueue` has "Reconcile now" because that reconciler can settle — it asks the
- * issuer and applies the answer through the same crediting function the webhook uses, so a duplicate
- * is impossible.
- *
- * This one cannot yet. Crediting from a `wallet_transactions` entry is only safe once we know which key
- * on that entry carries the same session reference the webhook path builds its idempotency marker
- * from (`psb_ref:<ref>`, protected by a partial unique index). Every sandbox account currently returns
- * an empty list, so that key is an inference. A button that credited on an inference would be the
- * defect this whole exercise exists to prevent — so the screen reports, and a human decides.
- */
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, RefreshCw } from "lucide-react";
 
@@ -54,10 +28,6 @@ export function InboundFundingReconciliation({ active }: { active: boolean }) {
     queryKey: ["/api/admin/inbound-funding/reconcile"],
     queryFn: async () => (await apiRequest("GET", "/api/admin/inbound-funding/reconcile")).json(),
     enabled: active,
-    /*
-     * Not on an interval. Each run costs one provider call per active account, and the server already
-     * sweeps hourly and alarms on its own — this screen is for looking, not for polling.
-     */
     staleTime: 5 * 60 * 1000,
     refetchOnWindowFocus: false,
   });
@@ -73,10 +43,7 @@ export function InboundFundingReconciliation({ active }: { active: boolean }) {
         data-testid="inbound-recon-error"
       >
         <p className="text-sm font-semibold">Could not compare 9PSB's ledger with ours.</p>
-        {/*
-          Said out loud for the same reason the other two queues say it: a failed read is not an
-          all-clear, and an operator who reads a blank screen as "nothing outstanding" stops looking.
-        */}
+        {}
         <p className="text-xs text-muted-foreground mt-1">
           This is a failed read, not an all-clear. Do not treat it as "no missing credits".
         </p>
@@ -158,10 +125,7 @@ export function InboundFundingReconciliation({ active }: { active: boolean }) {
                   </>
                 ) : (
                   <>
-                    {/*
-                      The honest version of "we cannot tell". Matching this by amount is how one credit
-                      becomes two, so it is reported rather than guessed at.
-                    */}
+                    {}
                     9PSB gave no reference we can identify on this entry, so it cannot be matched
                     safely. A person has to reconcile this one against 9PSB directly.
                   </>
@@ -175,10 +139,7 @@ export function InboundFundingReconciliation({ active }: { active: boolean }) {
       {data.errors.length > 0 ? (
         <div className="rounded-lg border p-3 text-xs" data-testid="inbound-recon-errors">
           <p className="font-medium">Accounts we could not read</p>
-          {/*
-            Kept separate from the findings. An unreachable provider is not evidence that nothing
-            landed, and folding these into "0 unaccounted" would turn an outage into an all-clear.
-          */}
+          {}
           <ul className="text-muted-foreground mt-1 space-y-0.5">
             {data.errors.map((e) => (
               <li key={e.accountNumber}>

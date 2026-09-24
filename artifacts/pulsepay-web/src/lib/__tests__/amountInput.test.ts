@@ -1,20 +1,3 @@
-/**
- * The web amount formatter, and its parity with mobile's.
- *
- * ## Why a copy exists at all
- *
- * `pulsepay-mobile/lib/amountInput.ts` and this file are deliberate duplicates. Input EDITING
- * deals in half-typed values — "1500.", "0." — which are not numbers yet, and that is a
- * different concern from formatting a settled figure, so it does not belong in
- * `@workspace/statement-period` alongside `amountToWords`. But the two copies must agree
- * character for character: the same customer's ₦20,000 has to look identical in the app and the
- * browser, and an admin adjusting a ledger is reading a figure that customer will see on the
- * other platform.
- *
- * So the last describe block reads BOTH files and asserts the exported function bodies match.
- * That is a blunt instrument and it is the right one here — anything subtler would let a
- * "harmless" divergence through, and the divergence that matters is the one nobody noticed.
- */
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
@@ -49,16 +32,10 @@ describe("grouping as the digits arrive", () => {
 
 describe("what is mid-typing survives", () => {
   it("keeps a trailing decimal point", () => {
-    /*
-     * Rewriting "100000." to "100,000" would delete the separator the user just pressed, and
-     * they would press it again — producing "100000.." on a field that strips the second dot,
-     * so the keystroke appears to do nothing.
-     */
     expect(groupAmountInput("100000.")).toBe("100,000.");
   });
 
   it("keeps a single decimal digit without padding it", () => {
-    // "100,000.50" would put the caret between the 5 and the 0 they are about to type.
     expect(groupAmountInput("100000.5")).toBe("100,000.5");
   });
 
@@ -71,10 +48,6 @@ describe("what is mid-typing survives", () => {
 
 describe("pasting a formatted figure", () => {
   it("reads a pasted naira string correctly", () => {
-    /*
-     * THE bug this replaces. The hand-rolled fields used `replace(/[^0-9]/g, "")`, which turns
-     * a pasted "₦20,000.00" into "2000000" — a hundred times the amount, silently.
-     */
     expect(sanitiseAmountInput("₦20,000.00")).toBe("20000.00");
     expect(parseAmountInput("₦20,000.00")).toBe(20_000);
   });
@@ -89,7 +62,6 @@ describe("pasting a formatted figure", () => {
   });
 
   it("treats a second dot as a typo rather than discarding the entry", () => {
-    // Keeps the first separator; the rest of the digits become decimals.
     expect(sanitiseAmountInput("1.2.3")).toBe("1.23");
   });
 
@@ -104,11 +76,6 @@ describe("pasting a formatted figure", () => {
 
 describe("the value handed to the API", () => {
   it("is null, not zero, when nothing usable is typed", () => {
-    /*
-     * A caller testing `if (!amount)` cannot tell ₦0 from an empty field, and `NaN` compares
-     * false against every bound so it slips past a `< 100` minimum check. Both mistakes have
-     * been live in this codebase.
-     */
     for (const input of ["", ".", "0", "0.00", "abc", null, undefined]) {
       expect(parseAmountInput(input as string)).toBeNull();
     }
@@ -131,19 +98,12 @@ describe("the canonical confirmation label", () => {
   });
 
   it("is null when there is no amount, so nothing renders", () => {
-    // A "₦0.00" confirmation line looks like a stuck field.
     expect(canonicalAmountLabel("")).toBeNull();
     expect(canonicalAmountLabel("0")).toBeNull();
   });
 });
 
 describe("web and mobile do not drift", () => {
-  /**
-   * Read a file's exported function bodies, normalised.
-   *
-   * Comments and whitespace are stripped because the two files carry different prose — the web
-   * copy explains why it is a copy. What must match is the CODE.
-   */
   function exportedBodies(absPath: string): string {
     return fs
       .readFileSync(absPath, "utf8")
@@ -166,7 +126,6 @@ describe("web and mobile do not drift", () => {
   );
 
   it("finds both files", () => {
-    // A path that silently fails to resolve would make the parity assertion vacuous.
     expect(fs.existsSync(WEB)).toBe(true);
     expect(fs.existsSync(MOBILE)).toBe(true);
   });
@@ -174,10 +133,6 @@ describe("web and mobile do not drift", () => {
   it.each(["sanitiseAmountInput", "groupAmountInput", "parseAmountInput", "canonicalAmountLabel"])(
     "%s has the same body on both platforms",
     (fnName) => {
-      /*
-       * Sliced from the function signature to the next `export`, so each is compared
-       * independently and a failure names which one drifted.
-       */
       const bodyOf = (source: string) => {
         const at = source.indexOf(`export function ${fnName}`);
         expect(at, `${fnName} should be exported`).toBeGreaterThan(-1);

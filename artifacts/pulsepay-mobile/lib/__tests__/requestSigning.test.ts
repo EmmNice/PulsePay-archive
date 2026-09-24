@@ -1,22 +1,8 @@
-/**
- * HMAC request signing — the mobile side.
- *
- * `computeSignatureHeaders` and the path allowlist are pure functions with no
- * react-native import, so — unlike `biometricPinAuth.ts` and `appHardening.ts`
- * — this module IS fully testable, not just source-assertable. These tests
- * verify the actual bytes against Node's `crypto` module computing the same
- * HMAC-SHA256 independently, which is what proves interoperability with the
- * server's implementation in api-server/src/requestSigning.ts: both sides
- * compute `HMAC-SHA256(secret, "METHOD\nPATH\nTIMESTAMP\nBODY_SHA256_HEX")`,
- * and if this file's assertions match Node's `crypto` module bit-for-bit, they
- * match the server's `createHmac("sha256", ...)` bit-for-bit too — the same
- * primitive, verified from two independent implementations.
- */
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { createHash, createHmac } from 'node:crypto';
 import { computeSignatureHeaders } from '../requestSigningLogic';
 
-const SECRET_HEX = 'a'.repeat(64); // 32 bytes, matching the server's randomBytes(32)
+const SECRET_HEX = 'a'.repeat(64);
 
 function referenceSignature(method: string, path: string, timestamp: string, body: string): string {
   const bodyHash = createHash('sha256').update(body, 'utf8').digest('hex');
@@ -52,8 +38,6 @@ describe('computeSignatureHeaders: interoperability with the server', () => {
   });
 
   it('matches for card withdrawal, with no body', () => {
-    // The empty-body case (bodyHash of ""). Uses card withdraw, which is still signed —
-    // vault moves are no longer signed (internal wallet↔vault).
     Date.now = () => 1_700_000_000_002;
     const headers = computeSignatureHeaders('POST', '/api/cards/9/withdraw', undefined, SECRET_HEX);
     expect(headers!['X-Signature']).toBe(
@@ -96,8 +80,6 @@ describe('the path allowlist', () => {
   });
 
   it('does NOT sign vault deposit or withdraw (internal wallet↔vault move)', () => {
-    // Money never leaves the customer here, so the signature layer buys nothing —
-    // and requiring it locked customers out of their own savings. Mirrors the server.
     expect(computeSignatureHeaders('POST', '/api/vault/42/deposit', '{}', SECRET_HEX)).toBeNull();
     expect(computeSignatureHeaders('POST', '/api/vault/42/withdraw', '{}', SECRET_HEX)).toBeNull();
   });
@@ -113,8 +95,6 @@ describe('the path allowlist', () => {
   });
 
   it('a path that merely starts with a signed prefix but is a different resource is not matched loosely', () => {
-    // "/api/transfers/internal-history" must not be treated as "/api/transfers/internal"
-    // by a naive prefix check that forgot the trailing boundary.
     expect(computeSignatureHeaders('GET', '/api/transfers/internal-history', undefined, SECRET_HEX)).toBeNull();
   });
 });
@@ -126,14 +106,6 @@ describe('returns null, never throws, with no secret', () => {
 });
 
 describe('the Keychain-backed wrapper (lib/requestSigning.ts) — asserted from source', () => {
-  /*
-   * `requestSigning.ts` imports react-native (for `Platform.OS`) via
-   * `secureStorage.ts`, which ships Flow-typed source this bundler-free test
-   * runner cannot execute — the same constraint `biometricPinAuth.ts` and
-   * `appHardening.ts` document. So the properties that matter here are pinned
-   * from source, and the actual cryptography is covered above against the
-   * PURE logic module it delegates to.
-   */
   const fs = require('node:fs');
   const path = require('node:path');
   const src: string = fs.readFileSync(path.join(__dirname, '..', 'requestSigning.ts'), 'utf8');
@@ -159,5 +131,3 @@ describe('the Keychain-backed wrapper (lib/requestSigning.ts) — asserted from 
     expect(src).toContain('export { computeSignatureHeaders, pathIsSigned } from "./requestSigningLogic";');
   });
 });
-
-

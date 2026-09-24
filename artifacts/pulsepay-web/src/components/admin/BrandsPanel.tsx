@@ -1,29 +1,3 @@
-/**
- * Brand review: biller logos, and the merchants a customer's card was used at.
- *
- * ─────────────────────────────────────────────────────────────────────────────
- * WHY BOTH CATALOGUES LIVE ON ONE SCREEN
- * ─────────────────────────────────────────────────────────────────────────────
- * They are different data with the same operator task: look at a logo, decide
- * whether it is the right one, fix the domain if it is not. Splitting that across
- * two pages would mean two places to learn and two places to forget.
- *
- * They are NOT the same problem underneath, and the screen says so:
- *
- *   Billers   — a closed set of fifteen. Their domains were seeded from
- *               best-known values that nobody verified against each company's
- *               live site, so a wrong one yields a wrong logo rather than an
- *               error. This table is the review that was owed.
- *
- *   Merchants — an open set, discovered from real card spend. Their domains come
- *               from an automated lookup that REFUSES to guess when it cannot
- *               corroborate a match, and flags its weaker matches for a human.
- *               This table is where that flag is finally actionable.
- *
- * Until this existed, `review_needed` was set by the resolver and read by nobody —
- * a safety net with no floor under it, which is worse than not claiming to have
- * one. Same category of defect as a retry loop with no consumer.
- */
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest } from "@/lib/queryClient";
@@ -42,7 +16,6 @@ interface BillerBrandRow {
   domain: string | null;
   logoUrl: string | null;
   logoUrlDark: string | null;
-  /** Operator-hosted logo that overrides Brandfetch. Null = use the composed URL. */
   customLogoUrl: string | null;
   customLogoUrlDark: string | null;
   logoOk: boolean | null;
@@ -65,27 +38,8 @@ interface CardMerchantRow {
   isActive: boolean;
 }
 
-/**
- * A logo exactly as a customer's device will request it.
- *
- * Rendered from the stored URL rather than recomposed here, so what an operator
- * approves is the same string the apps are handed. A failure falls back to the
- * initials tile — the same contract the apps use, so this screen cannot show a
- * working logo for something that renders blank on a handset.
- */
 function LogoPreview({ url, label }: { url: string | null; label: string }) {
   const [failed, setFailed] = useState(false);
-  /*
-   * Retry when the URL changes.
-   *
-   * Without this, `failed` was sticky per row: once a biller's preview failed to
-   * load a bad URL (e.g. an ImgBB *page* link pasted by mistake), it flipped to the
-   * initials tile and STAYED there — so after the operator pasted a correct link and
-   * saved, the same row kept showing letters and looked broken, while a row that had
-   * never failed rendered the very same URL fine. React keeps the component instance
-   * (keyed by biller id) across refetches, so the stale `failed` survived the fix.
-   * Resetting on every URL change makes a corrected link render immediately.
-   */
   useEffect(() => {
     setFailed(false);
   }, [url]);
@@ -111,7 +65,6 @@ function LogoPreview({ url, label }: { url: string | null; label: string }) {
   );
 }
 
-/** How a merchant's domain was arrived at, said plainly. */
 function SourceBadge({ source, score }: { source: string | null; score: string | null }) {
   const tone =
     source === "descriptor" || source === "operator"
@@ -167,7 +120,6 @@ export function BrandsPanel() {
     void queryClient.invalidateQueries({ queryKey: ["/api/admin/cards/merchants"] });
   };
 
-  /** Surface the server's own message: a rejected http:// URL is the operator's to see. */
   const fail = (e: unknown, fallback: string) =>
     toast({
       title: "Could not save",
@@ -189,7 +141,6 @@ export function BrandsPanel() {
 
   const saveBillerCustomLogo = useMutation({
     mutationFn: async ({ billerId, customLogoUrl }: { billerId: string; customLogoUrl: string }) => {
-      // Empty string clears it (hands the biller back to Brandfetch); the server maps "" → null.
       const r = await apiRequest("PATCH", `/api/admin/billers/brands/${billerId}`, { customLogoUrl });
       return r.json();
     },
@@ -236,8 +187,6 @@ export function BrandsPanel() {
       return r.json();
     },
     onSuccess: () => {
-      // Saving marks the row operator-owned, so the resolver leaves it alone from
-      // now on. Worth saying, because it is the reason a fix does not get undone.
       toast({ title: "Merchant saved", description: "This row is now operator-owned." });
       invalidate();
     },
@@ -273,7 +222,7 @@ export function BrandsPanel() {
 
   return (
     <div className="space-y-8">
-      {/* ── Card merchants ─────────────────────────────────────────────────── */}
+      {}
       <div>
         <div className="flex flex-wrap items-center justify-between gap-3 mb-1">
           <h2 className="text-lg font-bold text-foreground">Card Merchants</h2>
@@ -356,11 +305,7 @@ export function BrandsPanel() {
                         </span>
                       )}
                     </div>
-                    {/*
-                      The raw descriptor is shown, not hidden. It is the evidence the
-                      label was derived from, and an operator judging whether "Netflix"
-                      is right needs to see that it came from "POS-NETFLIX-US".
-                    */}
+                    {}
                     <p className="text-xs text-muted-foreground font-mono mt-0.5">
                       {m.sampleDescriptor ?? m.merchantKey} · seen {m.seenCount}×
                     </p>
@@ -388,16 +333,10 @@ export function BrandsPanel() {
         )}
       </div>
 
-      {/* ── Instant discounts ─────────────────────────────────────────────── */}
-      {/*
-        The instant-discount editor is NOT rendered here any more. It lives on the
-        "Biller Pricing" tab in the Financial group, next to Revenue and Pricing &
-        Referrals, which is where an operator looking for bill margins actually goes.
-        Two copies of an editor that writes one whole-object `bank_controls` row would
-        also mean two places to leave a stale draft.
-      */}
+      {}
+      {}
 
-      {/* ── Biller brands ──────────────────────────────────────────────────── */}
+      {}
       <div>
         <div className="flex flex-wrap items-center justify-between gap-3 mb-1">
           <h2 className="text-lg font-bold text-foreground">Biller Logos</h2>
@@ -442,7 +381,7 @@ export function BrandsPanel() {
               return (
                 <div key={b.id} className="p-3 space-y-3">
                   <div className="flex items-center gap-3">
-                    {/* Preview the logo the CUSTOMER sees: custom wins over the composed URL. */}
+                    {}
                     <LogoPreview url={b.customLogoUrl ?? b.logoUrl} label={b.label} />
                     <div className="min-w-[160px] flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
@@ -468,16 +407,12 @@ export function BrandsPanel() {
                           </span>
                         )}
                       </div>
-                      {/*
-                        The provider-facing id, shown because it is NOT editable and an
-                        operator must not confuse it with the label. Renaming it would be a
-                        silent vending failure — it is what gets sent on a real purchase.
-                      */}
+                      {}
                       <p className="text-xs text-muted-foreground font-mono mt-0.5">{b.billerId}</p>
                     </div>
                   </div>
 
-                  {/* Brandfetch path: the brand domain the composed logo is built from. */}
+                  {}
                   <div className="flex flex-wrap items-center gap-2">
                     <label className="text-caption text-muted-foreground w-full sm:w-32 shrink-0">
                       Brand domain
@@ -500,12 +435,7 @@ export function BrandsPanel() {
                     </Button>
                   </div>
 
-                  {/*
-                    Custom logo: an operator-hosted asset that OVERRIDES Brandfetch. This is
-                    the escape hatch for billers Brandfetch has nothing for — Glo, T2, and
-                    several DISCOs. Paste an https URL to a hosted PNG/SVG; leave empty to
-                    fall back to Brandfetch. https-only is enforced server-side.
-                  */}
+                  {}
                   <div className="flex flex-wrap items-center gap-2">
                     <label className="text-caption text-muted-foreground w-full sm:w-32 shrink-0">
                       Custom logo URL
@@ -539,11 +469,6 @@ export function BrandsPanel() {
   );
 }
 
-
-/* -------------------------------------------------------------------------- */
-/* Biller Settings — instant checkout discounts                               */
-/* -------------------------------------------------------------------------- */
-
 interface DiscountRules {
   airtime?: Record<string, number>;
   data?: Record<string, number>;
@@ -551,71 +476,8 @@ interface DiscountRules {
   electricity?: Record<string, number>;
 }
 
-/** The networks and billers an operator sets a rate against. */
 const AIRTIME_NETWORKS = ["MTN", "AIRTEL", "GLO", "9mobile"] as const;
-/*
- * The cable biller and disco lists that used to feed discount inputs are gone with them.
- * Neither is discountable — see the note in the panel body — and leaving the constants
- * behind would invite the inputs back.
- */
 
-/**
- * Instant discounts, per biller.
- *
- * ## What these values do
- *
- * They are an INSTANT DISCOUNT at checkout, not a cashback credit. A ₦1,000 airtime
- * top-up at 2% debits the customer ₦980 and still delivers ₦1,000 of airtime — the
- * difference is our commission, handed over as a saving. There is no second ledger
- * entry and nothing to reconcile.
- *
- * Airtime is a PERCENTAGE because the customer picks an arbitrary amount. Data, cable
- * and electricity are FLAT NAIRA because they are fixed-price products, which is also
- * how the commission on them is actually negotiated.
- *
- * ## Why a whole-object save
- *
- * The editor renders the entire table, so it saves the entire table. A per-field patch
- * could not distinguish "I cleared MTN" from "I did not mention MTN". The server drops
- * zero, negative and unparseable values on the way in, so clearing a field is how a
- * rule is removed.
- */
-/**
- * Exported so the **Biller Pricing** tab can mount it.
- *
- * It used to be rendered only from `BrandsPanel`, which is the "Brand Logos" tab under
- * System — so the one screen that sets airtime, data, cable and electricity margins lived
- * behind a menu item about LOGOS, three groups away from Revenue and Pricing. It was
- * reported as "the admin panel doesn't have the airtime and data for the % bonus", and that
- * is a fair description of a control nobody can find.
- */
-/**
- * One grid of discount inputs.
- *
- * ## Why this is at module level, and why that is the bug fix
- *
- * This was declared INSIDE `DiscountSettings`, as `const Group = (...) => ...`, and
- * rendered as `<Group kind="airtime" … />`. That is the whole focus bug.
- *
- * A component defined in a render body gets a new function identity on every render. React
- * compares element types by identity, so a new identity is a DIFFERENT COMPONENT TYPE —
- * it cannot reconcile the old tree with the new one, so it unmounts the entire subtree and
- * mounts a fresh one. Every keystroke called `setValue` → `setDraft` → re-render → new
- * `Group` type → every `<Input>` in the grid destroyed and recreated. The focused DOM node
- * was one of them, so focus was lost and the on-screen keyboard closed, on every single
- * character.
- *
- * The inputs were always correctly controlled; nothing was wrong with the state flow. The
- * defect was purely that the element type was unstable, which is why it looked like a
- * mysterious re-render problem rather than a typo. Hoisting the declaration out of the
- * component body makes the type constant for the life of the module, so React updates the
- * existing DOM nodes in place and the caret never moves.
- *
- * `memo` on top of that is a smaller, separate win: the grid re-renders only when its own
- * values change rather than on every keystroke anywhere in the panel. It is only effective
- * because the callbacks below are wrapped in `useCallback` — a fresh `onChange` identity
- * every render would defeat the comparison.
- */
 const DiscountGroup = memo(function DiscountGroup({
   kind,
   keys,
@@ -688,25 +550,8 @@ export function DiscountSettings() {
       }),
   });
 
-  /*
-   * Memoised because `valueFor` depends on it. `?? {}` allocates a new empty object on
-   * every render, so without this the callback identity would change on every render even
-   * when nothing had loaded or changed.
-   */
   const rules = useMemo(() => rulesQ.data?.rules ?? {}, [rulesQ.data]);
 
-  /*
-   * Flatten to `kind.key` so one state object drives every input.
-   *
-   * Both callbacks are `useCallback`-wrapped so the memoised `DiscountGroup` above can
-   * actually skip work — a fresh function identity each render would make its props
-   * compare unequal every time and defeat the memo entirely.
-   *
-   * `setValue` uses the updater form and therefore depends on nothing, so its identity is
-   * stable for the life of the component. `valueFor` has to depend on `draft` and `rules`
-   * because it reads them; that is correct and cheap — it changes when the values change,
-   * which is exactly when the grid does need to re-render.
-   */
   const valueFor = useCallback(
     (kind: keyof DiscountRules, key: string): string => {
       const id = `${kind}.${key}`;
@@ -724,7 +569,6 @@ export function DiscountSettings() {
   );
 
   const submit = () => {
-    // Rebuild the whole object from what is on screen, so a cleared field removes a rule.
     const next: DiscountRules = {};
     const add = (kind: keyof DiscountRules, keys: readonly string[]) => {
       const table: Record<string, number> = {};
@@ -735,17 +579,6 @@ export function DiscountSettings() {
       if (Object.keys(table).length) next[kind] = table;
     };
     add("airtime", AIRTIME_NETWORKS);
-    /*
-     * Cable and electricity are deliberately not built. The server drops them anyway, and
-     * sending them would make the save response report a rejection for values the panel
-     * no longer offers a way to enter.
-     */
-    /*
-     * Data keys are the provider's plan ids, so the set is whatever is already stored
-     * PLUS whatever the picker has touched this session. Rebuilding from only the plans
-     * currently on screen would delete every rule for the other networks, since the
-     * picker shows one network at a time.
-     */
     add("data", [
       ...new Set([
         ...Object.keys(rules.data ?? {}),
@@ -790,25 +623,7 @@ export function DiscountSettings() {
             <DiscountGroup kind="airtime" keys={AIRTIME_NETWORKS} unit="%" valueFor={valueFor} setValue={setValue} />
           </section>
 
-          {/*
-            Cable and electricity are NOT here, and their absence is the fix.
-
-            Those inputs existed, saved without complaint, and changed nothing. Neither
-            `POST /api/cable/pay` nor `POST /api/electricity/pay` consults the discount
-            table — they debit `amount + utility_convenience_fee`. So a value typed here
-            never altered a single charge, while `GET /api/billers/discounts` served it to
-            the apps, which rendered it as a green "Save ₦200" pill on a package the
-            customer was then charged full price for, plus the fee.
-
-            It is easy to see how it happened: an operator wanting a ₦200 convenience fee
-            found a box labelled with the biller's name and a naira amount and used it.
-            Nothing pushed back, because this table cannot express a markup at all — the
-            parser drops zero and negatives and the quote only ever subtracts.
-
-            The server now refuses to save cable and electricity rules, so leaving the
-            inputs here would show an operator a value that silently vanishes. The pointer
-            below sends them to the control that actually does what they want.
-          */}
+          {}
           <section className="rounded-md border border-border bg-muted/40 p-3">
             <h3 className="mb-1 text-body-strong text-foreground">
               Cable TV & electricity — use the convenience fee instead
@@ -839,23 +654,6 @@ export function DiscountSettings() {
   );
 }
 
-/**
- * Setting a flat discount against a REAL data plan.
- *
- * ## Why this needs a live lookup rather than a form
- *
- * Data discounts are keyed on the provider's own plan ids (`mtn-1.5gb-30` and the
- * like). Those come from 9PSB, differ per network, and change without notice — so there
- * is no fixed list to render inputs from, and inventing one would let an operator price
- * a plan that does not exist while the plan customers actually buy stays undiscounted.
- *
- * So the operator supplies a number on the network they are pricing, this fetches the
- * same catalogue the customer app sees, and every discount is set against a plan the
- * provider has just confirmed it sells.
- *
- * Existing rules are listed separately below, because a rule set against a plan that
- * has since left the catalogue would otherwise become invisible and unremovable.
- */
 function DataPlanDiscountPicker({
   rules,
   onChange,
@@ -885,8 +683,6 @@ function DataPlanDiscountPicker({
 
   const plans = plansQ.data?.available ? plansQ.data.plans : [];
   const listed = new Set(plans.map((p) => p.planId));
-  // Rules whose plan is not in the catalogue currently on screen — shown so they can
-  // still be edited or cleared.
   const orphans = Object.keys(rules).filter((id) => !listed.has(id));
 
   return (

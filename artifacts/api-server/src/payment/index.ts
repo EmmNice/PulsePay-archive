@@ -1,25 +1,8 @@
-/**
- * server/payment — Payment Abstraction Layer
- *
- * Public API surface. Import from here — never from individual adapter files.
- *
- * Quick reference:
- *   import { PaymentService } from "./payment/index.js";
- *   const result = await PaymentService.verifyBvn({ ... });
- *
- * For advanced use (overriding a provider in tests):
- *   import { PaymentProviderFactory } from "./payment/index.js";
- *   PaymentProviderFactory.override("psb", myMockAdapter);
- */
-
-// ── Core service & factory ────────────────────────────────────────────────────
 export { PaymentService } from "./PaymentService.js";
 export { PaymentProviderFactory } from "./PaymentProviderFactory.js";
 
-// ── Configuration ─────────────────────────────────────────────────────────────
 export { paymentConfig, logPaymentProviderStatus } from "./config/PaymentConfig.js";
 
-// ── Error types ───────────────────────────────────────────────────────────────
 export {
   PaymentError,
   AuthenticationError,
@@ -34,7 +17,6 @@ export {
   classifyProviderError,
 } from "./types/errors.js";
 
-// ── DTOs ──────────────────────────────────────────────────────────────────────
 export type {
   VirtualAccountDTO,
   BankAccountEntryDTO,
@@ -61,10 +43,8 @@ export type {
   HealthCheckDTO,
 } from "./types/dtos.js";
 
-// ── Adapter types ─────────────────────────────────────────────────────────────
 export type { IPaymentProvider, ProviderName } from "./types/IPaymentProvider.js";
 
-// ── Adapter classes (needed only for custom provider registration) ─────────────
 export { PsbAdapter } from "./adapters/PsbAdapter.js";
 export { SwervAdapter } from "./adapters/SwervAdapter.js";
 export { FlutterwaveAdapter } from "./adapters/FlutterwaveAdapter.js";

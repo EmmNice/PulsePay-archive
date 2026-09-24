@@ -1,20 +1,3 @@
-/**
- * THE JOURNAL UNDER GENUINE CONCURRENCY.
- * ═════════════════════════════════════════════════════════════════════════════
- *
- * PGlite is a single connection, so `ledger-double-entry.test.ts` cannot express two
- * transactions running at once — and "the book stays balanced under concurrency" is
- * exactly the claim that cannot be reasoned into existence. This suite opens real
- * concurrent connections to a real PostgreSQL server and counts what happened.
- *
- * It is SKIPPED unless `LEDGER_TEST_DATABASE_URL` names a throwaway database, so CI
- * without a server stays green rather than silently not running:
- *
- *     LEDGER_TEST_DATABASE_URL=postgres://postgres@127.0.0.1:55432/ledger_test \
- *       pnpm --filter @workspace/api-server exec vitest run ledger-journal-concurrency
- *
- * It DROPs and recreates its tables, and refuses a host that looks managed.
- */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { Pool } from "pg";
 
@@ -105,10 +88,6 @@ async function derived(code: string): Promise<number> {
   return Number(r.rows[0]?.m ?? 0);
 }
 
-/**
- * The production debit, guarded exactly as `storage.debitWallet` writes it, with the
- * ledger row inserted in the SAME transaction — which is what the trigger hangs off.
- */
 async function guardedSpend(walletId: number, amount: string, type = "airtime"): Promise<boolean> {
   const c = await pool.connect();
   try {
@@ -190,7 +169,6 @@ describe.skipIf(!ENABLED)("the journal under genuine concurrency", () => {
 
     const v = await verifyLedger(q);
     expect(v.trialBalanceMinor).toBe(0);
-    // The journal recorded exactly the money that moved, no more and no less.
     expect(await derived(`liability:wallet:${w}`)).toBe(-300000);
     const entries = await pool.query(
       `SELECT count(*)::int AS n FROM ledger_transactions WHERE kind = 'airtime'`,
@@ -235,7 +213,6 @@ describe.skipIf(!ENABLED)("the journal under genuine concurrency", () => {
 
     const stored = Number(await walletBalance(w));
     const derivedMinor = await derived(`liability:wallet:${w}`);
-    // Opening 5000 was never journalled, so the journal holds only the movement.
     expect(derivedMinor).toBe(Math.round((stored - 5000) * 100));
     expect((await verifyLedger(q)).trialBalanceMinor).toBe(0);
   });
@@ -261,7 +238,6 @@ describe.skipIf(!ENABLED)("the journal under genuine concurrency", () => {
           [b, amount],
         );
         const bAfter = cr.rows[0].balance as string;
-        // Both legs, exactly as the transfer route writes them.
         await c.query(
           `INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, type, status,
                                      available_balance_before, available_balance_after)
@@ -288,7 +264,6 @@ describe.skipIf(!ENABLED)("the journal under genuine concurrency", () => {
 
     const v = await verifyLedger(q);
     expect(v.trialBalanceMinor).toBe(0);
-    // Every transfer that committed did so with both legs.
     expect(v.internalClearingMinor).toBe(0);
     const aMoved = await derived(`liability:wallet:${a}`);
     const bMoved = await derived(`liability:wallet:${b}`);
@@ -311,7 +286,6 @@ describe.skipIf(!ENABLED)("the journal under genuine concurrency", () => {
          VALUES ($1, 400.00, 'airtime', 'completed', 'DEBIT', 1000.00, 600.00)`,
         [w],
       );
-      // Stands in for anything failing after the money moved — a provider error, a crash.
       await c.query(`INSERT INTO transactions (amount, type) VALUES (1.00, NULL)`);
       await c.query("COMMIT");
     } catch {
@@ -323,7 +297,6 @@ describe.skipIf(!ENABLED)("the journal under genuine concurrency", () => {
 
     expect(threw).toBe(true);
     expect(await walletBalance(w)).toBe("1000.00");
-    // The journal entry went with it: no orphan accounting for money that did not move.
     expect(await derived(`liability:wallet:${w}`)).toBe(0);
     const n = await pool.query(`SELECT count(*)::int AS n FROM ledger_entries`);
     expect(Number(n.rows[0].n)).toBe(0);
@@ -343,11 +316,10 @@ describe.skipIf(!ENABLED)("the journal under genuine concurrency", () => {
     }
     await pool.query(`UPDATE wallets SET balance = 1000.00 WHERE id = $1`, [w]);
 
-    // Four backfills at once, which is what four booting containers would do.
     await Promise.allSettled([runBackfillOn(q), runBackfillOn(q), runBackfillOn(q), runBackfillOn(q)]);
 
     const n = await pool.query(`SELECT count(*)::int AS n FROM ledger_transactions`);
-    expect(Number(n.rows[0].n)).toBe(10); // ten rows, no opening entry needed
+    expect(Number(n.rows[0].n)).toBe(10);
     expect(await derived(`liability:wallet:${w}`)).toBe(100000);
     const v = await verifyLedger(q);
     expect(v.trialBalanceMinor).toBe(0);
@@ -379,7 +351,6 @@ describe.skipIf(!ENABLED)("the journal under genuine concurrency", () => {
     expect(v.trialBalanceMinor).toBe(0);
     expect(v.cacheDisagreements).toHaveLength(0);
 
-    // Every wallet's journal movement equals its stored movement from ₦4,000.
     for (const w of wallets) {
       const stored = Number(await walletBalance(w));
       expect(await derived(`liability:wallet:${w}`)).toBe(Math.round((stored - 4000) * 100));
@@ -420,19 +391,6 @@ describe.skipIf(!ENABLED)("the journal under genuine concurrency", () => {
   });
 });
 
-/**
- * PHASE 2, STAGE 1 UNDER CONCURRENCY — item 7 of the plan's required tests.
- *
- * `ledger-authority-stage1.test.ts` proves both modes on PGlite, which is a single connection. Two
- * properties can only be established with real ones, and both are prerequisites for stage 3:
- *
- *   · The constraint does not become a bottleneck or a false-positive generator when many wallets
- *     are moving at once. It is DEFERRABLE INITIALLY DEFERRED, so every one of N concurrent
- *     transactions runs it at ITS OWN commit — a per-wallet check that accidentally read across
- *     wallets would fail intermittently and only under load, which is the worst way to find out.
- *   · In ENFORCE mode it refuses the offending transaction WITHOUT blocking unrelated wallets. A
- *     constraint that serialises the whole product cannot be switched on.
- */
 describe.skipIf(!ENABLED)("the balance-authority constraint under concurrency", () => {
   async function installAuthority(mode: "REPORT" | "ENFORCE") {
     const { LEDGER_AUTHORITY_DDL } = await import("../migrate_ledger_authority.js");
@@ -440,7 +398,6 @@ describe.skipIf(!ENABLED)("the balance-authority constraint under concurrency", 
     await pool.query(`UPDATE ledger_authority_config SET mode = $1 WHERE only_row`, [mode]);
   }
 
-  /** A balance change with the poster suppressed — the fault being made impossible. */
   async function spendWithoutJournalling(walletId: number, amount: string): Promise<boolean> {
     const c = await pool.connect();
     try {
@@ -454,7 +411,7 @@ describe.skipIf(!ENABLED)("the balance-authority constraint under concurrency", 
         await c.query("ROLLBACK");
         return false;
       }
-      await c.query("COMMIT"); // the deferred constraint fires here
+      await c.query("COMMIT");
       return true;
     } catch {
       await c.query("ROLLBACK").catch(() => {});
@@ -477,23 +434,15 @@ describe.skipIf(!ENABLED)("the balance-authority constraint under concurrency", 
     const results = await Promise.all(
       Array.from({ length: 40 }, (_, i) => guardedSpend(wallets[i % 8]!, "100.00")),
     );
-    // Each wallet holds ₦1,000 and is asked for ₦100 five times, so all 40 are affordable.
     expect(results.filter(Boolean)).toHaveLength(40);
 
     const v = await verifyLedger(q);
     expect(v.authorityViolations).toEqual([]);
     expect(v.walletDisagreements).toEqual([]);
     expect(v.trialBalanceMinor).toBe(0);
-    // The maintained position drifting from the entries under load is the failure that would make
-    // an O(1) authorization read fiction, so it is checked here rather than only per-account.
     expect(v.cacheDisagreements).toEqual([]);
     for (const w of wallets) expect(await walletBalance(w)).toBe("500.00");
 
-    /*
-     * The authoritative balance calculation — the middle box of the target state — must agree with
-     * ground truth for every wallet after 40 racing spends. This is the arithmetic stage 3 will
-     * authorise against, so it has to be right under contention and not merely in the quiet case.
-     */
     for (const w of wallets) {
       const r = await pool.query(
         `SELECT ledger_wallet_balance_minor($1) AS cached,
@@ -517,53 +466,30 @@ describe.skipIf(!ENABLED)("the balance-authority constraint under concurrency", 
       bystanders.push(w);
     }
 
-    /*
-     * One transaction moves a balance without journalling it, while eight legitimate spends run on
-     * other wallets at the same time. The offender must be refused and the bystanders must not be.
-     */
     const [offender, ...rest] = await Promise.all([
       spendWithoutJournalling(victim, "250.00"),
       ...Array.from({ length: 8 }, (_, i) => guardedSpend(bystanders[i % 4]!, "50.00")),
     ]);
 
-    expect(offender).toBe(false); // refused at COMMIT
-    expect(rest.filter(Boolean)).toHaveLength(8); // nobody else was blocked
+    expect(offender).toBe(false);
+    expect(rest.filter(Boolean)).toHaveLength(8);
 
-    expect(await walletBalance(victim)).toBe("1000.00"); // rolled back entirely
+    expect(await walletBalance(victim)).toBe("1000.00");
     for (const w of bystanders) expect(await walletBalance(w)).toBe("900.00");
 
     const v = await verifyLedger(q);
-    expect(v.authorityViolations).toEqual([]); // a refused write records nothing
+    expect(v.authorityViolations).toEqual([]);
     expect(v.walletDisagreements).toEqual([]);
     expect(v.trialBalanceMinor).toBe(0);
   });
 
   it("does not refuse a legitimate debit in ENFORCE mode on an account that already has a balance", async () => {
-    /*
-     * THE DEFECT THIS PINS, on real PostgreSQL because that is where it was measured.
-     *
-     * `ledger_post_pair` moves a balance with `INSERT ... ON CONFLICT DO UPDATE SET balance_minor =
-     * existing + EXCLUDED.balance_minor`, so the row it PROPOSES carries the DELTA. The
-     * non-negativity guard was `BEFORE INSERT OR UPDATE`, which fires on that proposed row before the
-     * conflict resolves — so it compared a debit's delta against zero as though it were the final
-     * position. A wallet holding ₦10,000 debited ₦2,500 presented the guard with −250000 and the
-     * payment was refused.
-     *
-     * It was unreachable while every customer account was created permissive. Making customer
-     * negativity depend on the authority mode made it reachable, which means that as written,
-     * flipping stage 3 to ENFORCE would have refused essentially every debit on any account with an
-     * existing balance row — the whole product, discovered at the flip.
-     *
-     * The guard is `AFTER` now, so it reads the merged result. This test would fail against the
-     * BEFORE version.
-     */
     await resetAll();
     await installAuthority("ENFORCE");
     const w = await seedWallet("0.00");
     await guardedCredit(w, "10000.00");
     expect(await derived(`liability:wallet:${w}`)).toBe(1000000);
 
-    // Five ordinary debits, each well within the balance, on an account that already has a row.
     for (let i = 0; i < 5; i++) {
       expect(await guardedSpend(w, "2500.00".replace("2500", String(500 * (i + 1))))).toBe(true);
     }
@@ -577,14 +503,9 @@ describe.skipIf(!ENABLED)("the balance-authority constraint under concurrency", 
   });
 
   it("still refuses a debit that would drive the derived position negative in ENFORCE mode", async () => {
-    /*
-     * The other half: the guard must not have been defanged by moving it to AFTER. A wallet whose
-     * journal history cannot account for its stored balance — created under REPORT, because stage 1
-     * refuses to create that state under ENFORCE — then spent under ENFORCE.
-     */
     await resetAll();
     await installAuthority("REPORT");
-    const w = await seedWallet("5000.00"); // stored, with no journalled history behind it
+    const w = await seedWallet("5000.00");
     await pool.query(`UPDATE ledger_authority_config SET mode = 'ENFORCE' WHERE only_row`);
 
     const c = await pool.connect();
@@ -610,7 +531,7 @@ describe.skipIf(!ENABLED)("the balance-authority constraint under concurrency", 
     }
 
     expect(refused).toBe(true);
-    expect(await walletBalance(w)).toBe("5000.00"); // untouched
+    expect(await walletBalance(w)).toBe("5000.00");
     expect((await verifyLedger(q)).trialBalanceMinor).toBe(0);
   });
 
@@ -624,7 +545,6 @@ describe.skipIf(!ENABLED)("the balance-authority constraint under concurrency", 
       wallets.push(w);
     }
 
-    // Three unjournalled writes per wallet, all racing. REPORT mode must commit them all.
     const outcomes = await Promise.all(
       wallets.flatMap((w) => [
         spendWithoutJournalling(w, "10.00"),
@@ -635,11 +555,10 @@ describe.skipIf(!ENABLED)("the balance-authority constraint under concurrency", 
     expect(outcomes.filter(Boolean)).toHaveLength(15);
 
     const v = await verifyLedger(q);
-    // One row per wallet, not one per write: a persistent disagreement is one work item.
     expect(v.authorityViolations).toHaveLength(5);
     expect(v.balanced).toBe(false);
     for (const violation of v.authorityViolations) {
-      expect(violation.differenceMinor).toBe(-3000); // ₦30 short of the journal, each
+      expect(violation.differenceMinor).toBe(-3000);
     }
   });
 });

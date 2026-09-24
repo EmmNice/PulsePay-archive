@@ -27,24 +27,6 @@ import { formatDate } from "@/lib/formatDate";
 import { formatNaira } from "@/lib/format";
 import { accountStanding } from "@/lib/accountTier";
 
-/**
- * The AI Support Centre — deliberately NOT part of the Support Center tab.
- *
- * These are two different products and joining them is what caused the confusion this
- * replaces. A CASE is a record: it has a reference the customer follows, a status, a history,
- * and it stays after it is closed. A HANDOFF is a conversation waiting for a person: it is
- * live, it is claimed, and it is over in minutes. Putting them in one queue meant a complaint
- * and a request to talk sat next to each other looking identical while needing completely
- * different responses.
- *
- * Three panels, matching the three things an operator actually does:
- *
- *  - QUEUE     — who is waiting to speak to a person, and claiming them.
- *  - TRAINING  — correcting what the assistant says, with a preview that shows whether an
- *                answer would ever actually be reached.
- *  - LOOKUP    — type the one identifier a customer always knows, their account number.
- */
-
 type Panel = "live" | "queue" | "training" | "lookup";
 
 const HANDOFF_TONE: Record<string, "info" | "warning" | "success" | "muted" | "destructive"> = {
@@ -62,22 +44,7 @@ interface Handoff {
   email: string | null;
   reason: string | null;
   transcript: string | null;
-  /*
-   * The case raised for this handoff.
-   *
-   * The column has existed since the table was created and nothing ever wrote to it, so
-   * a customer who asked for a human produced a queue entry that lived entirely outside
-   * the case system — no status transitions, no SLA clock, no audit trail. It is
-   * populated now; null means the handoff predates the link or the case could not be
-   * raised, which is visible below rather than silent.
-   */
   ticket_id: number | null;
-  /**
-   * The linked case's reference, joined server-side.
-   *
-   * Replying is addressed by reference, not by id, so without this the console could show that a
-   * case existed and still had no way to write to it.
-   */
   ticket_reference: string | null;
   status: string;
   claimed_by_admin_id: string | null;
@@ -122,10 +89,6 @@ export function SupportAiCentre({ adminUserId }: { adminUserId: string }) {
   });
   const waiting = queue?.counts?.WAITING ?? 0;
 
-  /*
-   * The live queue's own count, for the tab badge. Polled here as well as inside the panel so an
-   * agent sitting on another tab still sees somebody arrive — that is the whole point of a badge.
-   */
   const { data: liveQueue } = useQuery<{ counts: Record<string, number> }>({
     queryKey: ["/api/admin/support/live", "counts"],
     queryFn: async () => (await apiRequest("GET", "/api/admin/support/live")).json(),
@@ -134,11 +97,6 @@ export function SupportAiCentre({ adminUserId }: { adminUserId: string }) {
   const liveWaiting = liveQueue?.counts?.WAITING_AGENT ?? 0;
 
   const PANELS: { key: Panel; label: string; icon: any; count?: number }[] = [
-    /*
-     * Live chat first, because it is the only panel where somebody is waiting in real time. The
-     * handoff queue beside it is the older out-of-band flow: a request to be contacted, not a
-     * conversation.
-     */
     { key: "live", label: "Live chat", icon: MessageSquare, count: liveWaiting || undefined },
     { key: "queue", label: "Handoff queue", icon: Hand, count: waiting || undefined },
     { key: "training", label: "Train the assistant", icon: BookOpen },
@@ -195,10 +153,6 @@ export function SupportAiCentre({ adminUserId }: { adminUserId: string }) {
   );
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-// Panel 1 — the queue of people waiting for a person
-// ════════════════════════════════════════════════════════════════════════════
-
 const QUEUE_FILTERS = [
   { key: "WAITING", label: "Waiting" },
   { key: "CLAIMED", label: "Claimed" },
@@ -212,13 +166,6 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
   const [status, setStatus] = useState<string>("WAITING");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [note, setNote] = useState("");
-  /**
-   * The reply to the customer — deliberately separate state from `note`.
-   *
-   * They are different acts with different audiences and one of them is irreversible. An operator
-   * typed "Hello how can we assist you" into the resolve note, pressed the only button there was,
-   * and closed the request without the customer ever hearing from anybody.
-   */
   const [reply, setReply] = useState("");
 
   const { data, isLoading } = useQuery<{ handoffs: Handoff[]; counts: Record<string, number> }>({
@@ -228,7 +175,6 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
       const res = await apiRequest("GET", `/api/admin/support/handoffs${qs}`);
       return await res.json();
     },
-    // Paused while a request is open, so the row being read does not move under the cursor.
     refetchInterval: expanded ? false : 15_000,
   });
 
@@ -245,10 +191,6 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
       refresh();
     },
     onError: (e: any) => {
-      /*
-       * ALREADY_CLAIMED is not an error the agent caused — the server rejects the second of
-       * two simultaneous claims by design, so this reads as information, not a failure.
-       */
       const alreadyClaimed = e?.code === "ALREADY_CLAIMED";
       toast({
         title: alreadyClaimed ? "Someone got there first" : "Could not claim",
@@ -259,15 +201,6 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
     },
   });
 
-  /**
-   * Send the customer a message.
-   *
-   * Posts to the LINKED CASE's thread rather than to a new handoff-only channel, because that
-   * pipeline is already built and already reaches the customer: `TicketService.addMessage` with
-   * `author_type: 'agent'` writes an in-app notification AND an email, and the case screen in the
-   * app renders agent messages. Inventing a second message store for handoffs would have given the
-   * customer a reply in a place nothing displays.
-   */
   const sendReply = useMutation({
     mutationFn: async ({ ticketReference, body }: { ticketReference: string; body: string }) => {
       const res = await apiRequest(
@@ -275,11 +208,6 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
         `/api/admin/support/tickets/${ticketReference}/messages`,
         {
           body,
-          /*
-           * `false`, and not configurable here. This is the reply the customer is waiting for; an
-           * internal note would look identical to the agent who sent it and be invisible to the
-           * person who asked for help.
-           */
           internal: false,
         },
       );
@@ -375,7 +303,6 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
                     onClick={() => {
                       setExpanded(open ? null : h.reference);
                       setNote("");
-                      // A half-typed reply must not follow the agent into a different customer's row.
                       setReply("");
                     }}
                     className="w-full text-left px-4 py-3.5 hover:bg-muted/40 transition-colors"
@@ -409,20 +336,13 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
 
                   {open && (
                     <div className="px-4 pb-4 space-y-3 bg-muted/20">
-                      {/*
-                        What the customer typed, next to what we hold. The form asks for these
-                        rather than reading the session precisely so a mismatch is visible — it
-                        is usually the fastest explanation for whatever went wrong.
-                      */}
+                      {}
                       <div className="grid sm:grid-cols-2 gap-3 pt-3">
                         <Field label="Account number they gave" value={h.account_number} mono />
                         <Field label="Email they gave" value={h.email} />
                       </div>
 
-                      {/*
-                        The linked case. Shown even when absent: an unlinked handoff is
-                        recoverable but only if somebody can see that it is unlinked.
-                      */}
+                      {}
                       <div className="text-xs">
                         {h.ticket_id ? (
                           <span className="text-muted-foreground">
@@ -456,13 +376,7 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
                         </div>
                       ) : (
                         <>
-                          {/*
-                            ── REPLYING TO THE CUSTOMER ──────────────────────────────────────────
-                            The queue used to offer a transcript, a Claim button and a resolve note,
-                            and no way to say anything to the person who had asked to speak to
-                            somebody. The claim toast told the agent to "contact the customer now"
-                            without giving them anything to contact them WITH.
-                          */}
+                          {}
                           <div className="space-y-2">
                             <p className="text-overline text-muted-foreground font-semibold">
                               Reply to the customer
@@ -502,11 +416,6 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
                                   customer is notified in-app and by email.
                                 </span>
                               ) : (
-                                /*
-                                 * Disabled with the reason stated. A reply needs a case to live on;
-                                 * a button that silently did nothing would be worse than no button,
-                                 * which is what this whole change is about.
-                                 */
                                 <span
                                   className="text-caption text-warning"
                                   data-testid={`handoff-reply-blocked-${h.reference}`}
@@ -533,11 +442,7 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
                               )}
                             </Button>
                           )}
-                          {/*
-                            Says "internal" now. Identical-looking boxes where one messages a
-                            customer and the other closes the request is how a greeting ended up
-                            filed as a resolution note.
-                          */}
+                          {}
                           <Input
                             value={note}
                             onChange={(e) => setNote(e.target.value)}
@@ -594,10 +499,6 @@ function Field({
   );
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-// Panel 2 — training
-// ════════════════════════════════════════════════════════════════════════════
-
 const BLANK = { question: "", answer: "", keywords: "", category: "", priority: 0 };
 
 function KbTraining() {
@@ -650,9 +551,6 @@ function KbTraining() {
     onSuccess: () => {
       toast({
         title: "Deactivated",
-        // Says what actually happened. An operator who believes a row was deleted will be
-        // confused to find it still listed, and the honest description is also the reassuring
-        // one: nothing was destroyed.
         description: "It is no longer served. The record of what it answered is kept.",
       });
       refresh();
@@ -661,17 +559,6 @@ function KbTraining() {
       toast({ title: "Could not deactivate", description: e?.message, variant: "destructive" }),
   });
 
-  /**
-   * Put a deactivated answer back into service.
-   *
-   * The panel could take an answer out of service but had no way to put it back: the deactivate
-   * control was the only status control, and the edit form does not carry `is_active`. So an answer
-   * withdrawn to be reviewed could only be restored by someone calling the API by hand, which makes
-   * "review it before customers see it" a workflow nobody can actually complete in the panel.
-   *
-   * It reuses the existing PATCH, which already accepts `isActive` — no new endpoint, and the same
-   * `updated_by` provenance as every other edit.
-   */
   const reactivate = useMutation({
     mutationFn: async (id: number) => {
       const res = await apiRequest("PATCH", `/api/admin/support/kb/${id}`, { isActive: true });
@@ -737,11 +624,7 @@ function KbTraining() {
               placeholder="Keywords, comma separated — e.g. airtime, not received, no credit"
               data-testid="input-kb-keywords"
             />
-            {/*
-              Stated on the form, not discovered on rejection. Keywords are what retrieves the
-              entry; the question above is only what a human reads in the list. An answer saved
-              without them is never served, and nothing about the list would show that.
-            */}
+            {}
             <p className="text-caption text-muted-foreground mt-1.5 flex items-start gap-1.5">
               <AlertTriangle className="w-3 h-3 mt-0.5 shrink-0 text-warning" />
               Required. Keywords are what match a customer's wording — write how customers
@@ -821,11 +704,7 @@ function KbTraining() {
                     {e.keywords}
                   </p>
                   <p className="text-caption text-muted-foreground mt-1">
-                    {/*
-                      times_served is the most useful number here, and mostly for being zero:
-                      a curated answer that has never matched is written in language no
-                      customer uses.
-                    */}
+                    {}
                     served {e.times_served} {e.times_served === 1 ? "time" : "times"} · updated{" "}
                     {formatDate(e.updated_at, "d MMM yyyy")}
                   </p>
@@ -879,14 +758,6 @@ function KbTraining() {
   );
 }
 
-/**
- * "If a customer asked this, what would the assistant be given, and why?"
- *
- * The most important control on this screen. Without it, writing a curated answer is guesswork
- * with a feedback loop measured in real customers asking real questions — far too slow to
- * build a corpus against. Near-misses are shown deliberately: seeing an entry score 4 against
- * a threshold of 6 is what tells an operator which keyword is missing.
- */
 function MatchPreview() {
   const [question, setQuestion] = useState("");
   const [data, setData] = useState<{
@@ -986,21 +857,6 @@ function MatchPreview() {
   );
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-// Panel 3 — account lookup
-// ════════════════════════════════════════════════════════════════════════════
-
-/**
- * Type an account number, see who it is.
- *
- * The console's customer search filtered the loaded user list client-side over name and email
- * only — the payload did not even carry an account number — so an agent holding the one
- * identifier every customer knows by heart had no way to use it.
- *
- * Details come back masked, the same as every other admin read. Full contact details already
- * have a deliberate path that re-checks the admin's password and writes a security event;
- * a second endpoint returning them unmasked would make that control decorative.
- */
 function AccountLookup() {
   const [accountNumber, setAccountNumber] = useState("");
   const [submitted, setSubmitted] = useState("");
@@ -1080,14 +936,7 @@ function AccountLookup() {
             />
             <Field label="Email" value={data.user.email} />
             <Field label="Phone" value={data.user.phone} />
-            {/*
-              `accountStanding`, not `Tier ${x}` — so an agent reads the same words the customer
-              reads on their own account screen, including "Ultimate" for a granted customer.
-
-              And no `?? 0` default. This field said "Tier 0" for a fully verified Tier 3 customer
-              because the value was undefined, and a fallback that invents the WORST possible answer
-              is the one that gets a verified customer refused. Absent now renders as "—".
-            */}
+            {}
             <Field
               label="Account standing"
               value={
@@ -1115,10 +964,7 @@ function AccountLookup() {
             </div>
           )}
 
-          {/*
-            Handoffs and cases listed separately, and labelled as different things, because
-            they are: one is a request to speak to somebody, the other is a tracked record.
-          */}
+          {}
           <div className="grid sm:grid-cols-2 gap-4">
             <div>
               <p className="text-overline text-muted-foreground font-semibold mb-1.5">

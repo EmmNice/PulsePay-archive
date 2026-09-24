@@ -1,35 +1,3 @@
-/**
- * Ledger-versus-provider disagreement detection, executed against real Postgres.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## Why this had to be a database test
- *
- * The first version of `reconciliationExceptions.ts` joined a table called `provider_costs`. No such
- * table exists — the real wholesale figure is booked into `platform_revenue` by `billProviderCost.ts`.
- * Every query in that module is individually wrapped in `.catch()` so one broken class cannot hide the
- * other four, which meant the mistake produced no error anywhere: the function returned successfully,
- * two of the five classes silently never fired, and an operator reading an empty report would have
- * concluded no money was at risk.
- *
- * A source-level or mock-based test cannot catch that. Only executing the SQL can. So this file runs
- * the real queries against PGlite — real Postgres, real planner, real casts — over a schema built by
- * the real migration.
- *
- * ## What each test is actually claiming
- *
- * Two different kinds of claim, and both matter:
- *
- *   detection    — a seeded disagreement IS reported, and reported as the right class.
- *   silence      — a healthy row is NOT reported. This is the more important half. A detector that
- *                  flags correct transactions is worse than none, because the first phantom entry
- *                  teaches an operator to stop trusting the queue, and after that the real losses in
- *                  it are invisible too.
- *
- * The classifier round-trip at the bottom is the strongest test here: it feeds the actual output of
- * `classifyVtpass` — the only thing that ever writes `provider_status` on the VTpass path — through
- * `classifyProviderStatus`, for every branch the producer has. That pins the two halves together, and
- * it is the test that caught `code 000 with status "failed"` being read as a delivery.
- */
-
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -58,11 +26,6 @@ const { classifyVtpass } = await import("../vtpass");
 const { BILL_PROVIDER_COST_TYPE } = await import("../billProviderCost");
 
 beforeAll(async () => {
-  /*
-   * The columns the reconciliation work does NOT add, written out by hand — the same approach the
-   * other .db tests take. Only the reconciliation columns come from the migration, because those are
-   * the ones under test.
-   */
   await client.exec(`
     CREATE TABLE transactions (
       id serial PRIMARY KEY,
@@ -91,11 +54,6 @@ beforeAll(async () => {
     );
   `);
 
-  /*
-   * The migration, run through its own exported SQL rather than a hand-copied version of it. If a
-   * statement is not valid Postgres, this fails here — which is the check the production boot path
-   * cannot give us, because there the migration is deliberately non-fatal.
-   */
   for (const stmt of RECONCILIATION_COLUMNS_SQL) await client.exec(stmt);
   await client.exec(RECONCILIATION_INDEX_SQL);
 });
@@ -107,7 +65,6 @@ beforeEach(async () => {
   `);
 });
 
-/** One bill row. Everything optional defaults to a healthy, settled, unremarkable transaction. */
 async function seedBill(o: {
   type?: string;
   status?: string;
@@ -133,7 +90,6 @@ async function seedBill(o: {
   return r.rows[0].id;
 }
 
-/** A provider-cost row exactly as `recordProviderCost` writes it: reference_id is the tx id as text. */
 async function seedProviderCost(transactionId: number, wholesaleCost: string): Promise<void> {
   await client.query(
     `INSERT INTO platform_revenue (type, amount, wholesale_cost, net_margin, reference_id, description)
@@ -162,10 +118,6 @@ describe("the migration is valid, idempotent, and cheap", () => {
   });
 
   it("can be run twice, because it runs on every boot", async () => {
-    /*
-     * Not a theoretical concern: this migration is invoked unconditionally at startup, so the second
-     * boot is the normal case and a missing IF NOT EXISTS would fail every deploy after the first.
-     */
     for (const stmt of RECONCILIATION_COLUMNS_SQL) await client.exec(stmt);
     await client.exec(RECONCILIATION_INDEX_SQL);
     const cols = await client.query(
@@ -176,10 +128,6 @@ describe("the migration is valid, idempotent, and cheap", () => {
   });
 
   it("defaults requery_attempts to 0 rather than NULL, so the counter can be incremented", async () => {
-    /*
-     * `attempts = attempts + 1` against NULL yields NULL, which would silently stop the counter dead
-     * on its first increment and take the backoff with it.
-     */
     const id = await seedBill({});
     const r = await client.query<{ requery_attempts: number }>(
       `SELECT requery_attempts FROM transactions WHERE id = $1`,
@@ -189,10 +137,6 @@ describe("the migration is valid, idempotent, and cheap", () => {
   });
 
   it("indexes only the rows that need reconciling", async () => {
-    /*
-     * A full index on a nearly-always-NULL column would be dead weight on every write to the busiest
-     * table in the schema. The partial predicate is the whole reason this is affordable.
-     */
     const idx = await client.query<{ indexdef: string }>(
       `SELECT indexdef FROM pg_indexes WHERE indexname = 'transactions_reconciliation_idx'`,
     );
@@ -206,15 +150,10 @@ describe("class 1 — the provider delivered but our row is unresolved", () => {
     await seedBill({ status: "processing", providerStatus: "delivered" });
     const found = await reconciliationExceptions();
     expect(found.map((e) => e.kind)).toEqual(["PROVIDER_SUCCESS_LEDGER_UNKNOWN"]);
-    // The advice matters as much as the detection: this row must be settled, never refunded.
     expect(found[0].detail).toMatch(/do NOT refund/i);
   });
 
   it("says nothing about a processing row the provider has not resolved", async () => {
-    /*
-     * The ordinary case, and by far the most common row in the table. A vend in flight is not a
-     * disagreement, and reporting it as one would bury the real entries under every pending payment.
-     */
     await seedBill({ status: "processing", providerStatus: 'code 000 but status "pending"' });
     expect(await kindsOf()).toEqual([]);
   });
@@ -245,17 +184,11 @@ describe("class 3 — our float paid and we refunded the customer too", () => {
     await seedProviderCost(id, "985.00");
     const found = await reconciliationExceptions();
     expect(found.map((e) => e.kind)).toEqual(["FLOAT_DEBITED_CUSTOMER_REFUNDED"]);
-    // Both numbers have to appear or the entry is not actionable without a second query.
     expect(found[0].detail).toContain("985.00");
     expect(found[0].detail).toContain("1000.00");
   });
 
   it("joins on the reference_id shape recordProviderCost actually writes", async () => {
-    /*
-     * This is the assertion the original `provider_costs` join failed. `reference_id` is text and
-     * `transactions.id` is an integer, so the join needs an explicit cast; without it Postgres raises
-     * an operator error that the per-class `.catch()` would swallow into silence.
-     */
     const id = await seedBill({ status: "refunded" });
     await seedProviderCost(id, "490.00");
     const found = await reconciliationExceptions();
@@ -264,30 +197,17 @@ describe("class 3 — our float paid and we refunded the customer too", () => {
   });
 
   it("says nothing about a refunded row where no provider charge was recorded", async () => {
-    /*
-     * The correct refund: the provider stated a failure, nothing was charged, the customer got their
-     * money back. Nobody is out of pocket and there is nothing to investigate.
-     */
     await seedBill({ status: "refunded", providerStatus: "code 016 — provider states failure" });
     expect(await kindsOf()).toEqual([]);
   });
 
   it("says nothing when the recorded charge is zero", async () => {
-    /*
-     * A zero cost is not evidence our float paid. Only a positive charge means the provider took
-     * money, and only then is a refund a double loss.
-     */
     const id = await seedBill({ status: "refunded" });
     await seedProviderCost(id, "0.00");
     expect(await kindsOf()).toEqual([]);
   });
 
   it("ignores revenue rows that are not provider costs", async () => {
-    /*
-     * `platform_revenue` is shared by transfer margins, FX spreads and vault penalties. A transfer
-     * margin that happens to carry the same numeric reference must not be read as a bill's wholesale
-     * cost — that would fabricate an exception from an unrelated table row.
-     */
     const id = await seedBill({ status: "refunded" });
     await client.query(
       `INSERT INTO platform_revenue (type, amount, wholesale_cost, reference_id)
@@ -309,20 +229,11 @@ describe("class 4 — we refunded but the provider delivered", () => {
   });
 
   it("does NOT report a refund the provider itself declared a failure", async () => {
-    /*
-     * Transaction #100 in production. VTpass returned a definitive `016`, we refunded, and that was
-     * correct. Reporting it would send somebody to claw back money the customer was owed — the single
-     * most damaging false positive this module could produce.
-     */
     await seedBill({ status: "refunded", providerStatus: "code 016 — provider states failure" });
     expect(await kindsOf()).toEqual([]);
   });
 
   it("does NOT report a refund where the provider stated failure under a 000 code", async () => {
-    /*
-     * The specific string that broke the first classifier. `code 000 with status "failed"` is a
-     * DEFINITIVE FAILURE, and a rule that matched `code 000` read it as a delivery.
-     */
     await seedBill({ status: "refunded", providerStatus: 'code 000 with status "failed"' });
     expect(await kindsOf()).toEqual([]);
   });
@@ -340,10 +251,6 @@ describe("class 5 — the same service bought twice for one payment", () => {
   });
 
   it("reports one row carrying two provider charges", async () => {
-    /*
-     * The other shape of the same loss, and invisible to the reference check above: one ledger row,
-     * two separate charges against our float.
-     */
     const id = await seedBill({ status: "completed", ref: "202609070749VTA0000000101" });
     await seedProviderCost(id, "490.00");
     await seedProviderCost(id, "490.00");
@@ -357,37 +264,18 @@ describe("class 5 — the same service bought twice for one payment", () => {
     await seedBill({ status: "completed", ref: "202609070749VTA0000000103" });
     await seedBill({ status: "completed", ref: null });
     await seedBill({ status: "completed", ref: null });
-    /*
-     * The NULL pair is the case worth stating, because `GROUP BY` DOES collect NULLs into one group,
-     * so the inner aggregate really does report them as a group of two.
-     *
-     * What stops that becoming a false positive is the join, not the `IS NOT NULL` filter: `d.ref =
-     * t.gateway_transaction_reference` is NULL rather than true when both sides are NULL, so no row
-     * matches. Verified by removing the filter — this test still passes without it. The filter is kept
-     * because grouping rows that can never join is wasted work, but it is not the safety property, and
-     * a comment claiming otherwise would send the next person to defend the wrong line.
-     */
     expect(await kindsOf()).toEqual([]);
   });
 });
 
 describe("scope and safety", () => {
   it("looks at bills only", async () => {
-    /*
-     * Transfers and card transactions have their own reconcilers and their own invariants. A refunded
-     * transfer is not a bill exception, and judging it by these rules would be meaningless.
-     */
     await seedBill({ type: "transfer", status: "refunded", providerStatus: "delivered" });
     await seedBill({ type: "funding", status: "completed", providerStatus: "code 016 — provider states failure" });
     expect(await kindsOf()).toEqual([]);
   });
 
   it("changes nothing it looks at", async () => {
-    /*
-     * The guarantee that makes this safe to expose on an admin route and safe to run on a schedule.
-     * The bug this whole area is recovering from was an automated process acting on no evidence, so
-     * the detector is not permitted to act at all.
-     */
     const id = await seedBill({ status: "refunded", providerStatus: "delivered" });
     const before = await client.query(`SELECT * FROM transactions WHERE id = $1`, [id]);
     const revenueBefore = await client.query(`SELECT count(*)::int AS n FROM platform_revenue`);
@@ -417,10 +305,6 @@ describe("scope and safety", () => {
   });
 
   it("names both sides of the disagreement on every entry", async () => {
-    /*
-     * An entry that does not say what each side claims forces a second query before anybody can act,
-     * and an operator who has to go digging is an operator who deals with the queue tomorrow.
-     */
     await seedBill({
       status: "refunded",
       providerStatus: "delivered",
@@ -436,13 +320,6 @@ describe("scope and safety", () => {
   });
 });
 
-/**
- * The producer and the consumer, pinned together.
- *
- * `provider_status` on a VTpass row is always `classifyVtpass().reason`. So rather than asserting
- * against strings copied out of that module — which would keep passing if it changed — every case
- * below generates the real reason from the real classifier and asserts what this module makes of it.
- */
 describe("classifyProviderStatus agrees with the classifier that writes the column", () => {
   const reasonFor = (code: string | null, status?: string) =>
     classifyVtpass({
@@ -462,11 +339,6 @@ describe("classifyProviderStatus agrees with the classifier that writes the colu
   it.each(["failed", "reversed"])(
     "reads a 000 code with a stated failure (%s) as failed, NOT delivered",
     (status) => {
-      /*
-       * The bug. VTpass answers `000` — "transaction processed" — and puts the real outcome in the
-       * nested status. A classifier that matched the code called this a delivery, which would have
-       * reported every correct refund as money to claw back.
-       */
       const r = reasonFor("000", status);
       expect(r.verdict).toBe("FAILED");
       expect(classifyProviderStatus(r.reason)).toBe("failed");
@@ -500,11 +372,6 @@ describe("classifyProviderStatus agrees with the classifier that writes the colu
   it.each(["010", "011", "012", "018", "021", "022", "023", "024", "027", "028", "034", "035", "085", "087"])(
     "reads nothing-vended code %s as failed, because a refund on it is correct",
     (code) => {
-      /*
-       * NO_ATTEMPT is definitive in the safe direction: the request was rejected before anything was
-       * bought. Classifying it as failed is what stops a correct refund from being reported as an
-       * exception, and lets a row wrongly marked `completed` be caught by class 2.
-       */
       const r = reasonFor(code);
       expect(r.verdict).toBe("NO_ATTEMPT");
       expect(classifyProviderStatus(r.reason)).toBe("failed");
@@ -514,12 +381,6 @@ describe("classifyProviderStatus agrees with the classifier that writes the colu
   it.each(["001", "014", "015", "019", "030", "044", "083", "089", "099"])(
     "reads ask-again code %s as unknown, never as failure",
     (code) => {
-      /*
-       * The set the whole integration exists to protect. `099` is processing and `014` is VTpass's own
-       * duplicate guard confirming a previous attempt was accepted. Reading either as failure risks
-       * refunding delivered airtime; reading it as success risks telling a customer they have a service
-       * they do not.
-       */
       const r = reasonFor(code);
       expect(r.verdict).toBe("INDETERMINATE");
       expect(classifyProviderStatus(r.reason)).toBeNull();
@@ -539,7 +400,6 @@ describe("classifyProviderStatus agrees with the classifier that writes the colu
   });
 
   it("reads 9PSB's own vocabulary, which is written to the same column", () => {
-    // `reconcilePendingBills` stores 9PSB's raw status verbatim, so both dialects land here.
     expect(classifyProviderStatus("success")).toBe("success");
     expect(classifyProviderStatus("SUCCESS")).toBe("success");
     expect(classifyProviderStatus("failed")).toBe("failed");
@@ -561,11 +421,6 @@ describe("classifyProviderStatus agrees with the classifier that writes the colu
 
 describe("the reconciliation state itself", () => {
   it("is a value the exception report can carry without disturbing the money status", async () => {
-    /*
-     * The design decision, asserted rather than described: a row awaiting reconciliation keeps
-     * `status = 'processing'`, which is what both customer apps render and what is actually true. The
-     * operator's view of the row lives in a separate column.
-     */
     const id = await seedBill({ status: "processing", providerStatus: "delivered" });
     await client.query(
       `UPDATE transactions SET reconciliation_status = $1, reconciliation_note = 'unresolved' WHERE id = $2`,
@@ -577,7 +432,6 @@ describe("the reconciliation state itself", () => {
     );
     expect(r.rows[0].status).toBe("processing");
     expect(r.rows[0].reconciliation_status).toBe("REQUIRED");
-    // And it is still detected, because the disagreement is with the provider, not with the flag.
     expect(await kindsOf()).toEqual(["PROVIDER_SUCCESS_LEDGER_UNKNOWN"]);
   });
 });

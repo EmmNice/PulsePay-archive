@@ -13,37 +13,6 @@ import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColors } from '@/hooks/useColors';
 
-/**
- * Pick a data bundle from a sheet, instead of scrolling a wall of tiles.
- *
- * ## Why this replaced the grid
- *
- * The Buy Data screen rendered every bundle for the chosen duration as a two-column grid of
- * tiles. On MTN's monthly bucket that is ~30 tiles, so the screen ran for several screenfuls
- * and the button that actually pays was pushed below the fold — the owner's report was
- * literally "look at data, nowhere to pay". Two things were wrong at once: the list was
- * unbounded, and the commit control's visibility depended on how long the list happened to be.
- *
- * A dropdown that opens a sheet fixes both, and it is the pattern the owner asked for by
- * pointing at another Nigerian bank's app: the screen stays one short form (number →
- * bundle → pay) whose height does not depend on the catalogue, and the pay button is always
- * on screen because nothing can push it down.
- *
- * ## Why the duration filter moved in here
- *
- * The duration chips used to sit on the screen, above the grid, so choosing "Monthly" was a
- * step you took on the form before you could see any prices. Inside the sheet they are what
- * they actually are — a filter over one list — and "All" becomes possible, which it was not
- * before: the old screen could only ever show one bucket at a time.
- *
- * ## Prices shown here are the SERVER's
- *
- * `payable` is what the wallet will be debited (the admin's `data_commission_percent` and any
- * flat per-plan rule already applied by `GET /api/data/plans`), `price` is the face value it
- * is struck through against. This component never computes a discount — doing that on the
- * client is how a screen ends up promising a saving the debit does not honour.
- */
-
 export interface SheetPlan {
   planId: string;
   size: string;
@@ -51,7 +20,6 @@ export interface SheetPlan {
   detail: string | null;
   validity: string;
   price: number;
-  /** What the wallet is actually debited. Absent on an older server — falls back to `price`. */
   payable?: number;
   discount?: number;
   discountPercent?: number | null;
@@ -64,7 +32,6 @@ export interface SheetBucket {
   count: number;
 }
 
-/** The discounted price and the saving, exactly as the server priced them. */
 export function planPricing(p: SheetPlan): { payable: number; saved: number; badge: string | null } {
   const payable = p.payable ?? p.price;
   const saved = p.discount ?? Math.max(0, p.price - payable);
@@ -77,7 +44,6 @@ export function planPricing(p: SheetPlan): { payable: number; saved: number; bad
   return { payable, saved, badge };
 }
 
-/** One line of summary for the closed dropdown, e.g. "1.5GB · 30 Days". */
 export function describePlan(p: SheetPlan | undefined): string | null {
   if (!p) return null;
   return `${p.headline} · ${p.validity}`;
@@ -100,11 +66,6 @@ export function DataBundleSheet({
 }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  /*
-   * `null` means "All". Local to the sheet: it is a view filter, not part of the purchase,
-   * so it must not survive into the form the customer is filling in — and resetting it on
-   * every open would lose the filter mid-comparison, which is why it is state and not a prop.
-   */
   const [filter, setFilter] = useState<string | null>(null);
 
   const visiblePlans = useMemo(
@@ -115,7 +76,7 @@ export function DataBundleSheet({
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.root}>
-        {/* Tapping the dimmed area dismisses — the expected gesture for a sheet. */}
+        {}
         <Pressable
           style={styles.scrim}
           onPress={onClose}
@@ -147,11 +108,7 @@ export function DataBundleSheet({
             </TouchableOpacity>
           </View>
 
-          {/*
-            Duration filter. "All" first and selected by default, because a customer who
-            already knows the bundle they want should not have to guess which bucket the
-            provider filed it under.
-          */}
+          {}
           {buckets.length > 0 && (
             <ScrollView
               horizontal
@@ -278,7 +235,6 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 18,
     paddingTop: 8,
-    // Bounded so a long catalogue scrolls inside the sheet instead of covering the screen.
     maxHeight: '82%',
   },
   grip: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, marginBottom: 12 },

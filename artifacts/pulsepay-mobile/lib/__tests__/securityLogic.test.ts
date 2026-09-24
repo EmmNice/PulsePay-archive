@@ -95,17 +95,6 @@ describe('securityPosture', () => {
   });
 });
 
-
-/**
- * Device models — the rule, written and tested before anything produces one.
- *
- * Nothing sends a model today: it needs `expo-device`, which is not in the shipped binary
- * (see DEFERRED_UNTIL_NATIVE_BUILD), and it needs a decision about trusting a
- * client-supplied label that `describeSessionDevice` in the api-server currently refuses
- * to make. These tests pin the sanitisation so whoever turns it on is not writing the
- * rule under deadline, and pin the no-model behaviour so the deferral cannot regress the
- * screen as it stands.
- */
 describe('sanitiseDeviceModel', () => {
   it('passes a real model through unchanged', () => {
     for (const model of ['Pixel 8 Pro', 'iPhone 15 Pro Max', 'SM-A546E', 'Redmi Note 12']) {
@@ -114,8 +103,6 @@ describe('sanitiseDeviceModel', () => {
   });
 
   it('strips punctuation that could imitate the row separator', () => {
-    // The row renders "model · platform". A model containing its own separator could
-    // present itself as two facts, one of which the server never said.
     expect(sanitiseDeviceModel('Pixel · PulsePay app on Android')).toBe('Pixel PulsePay app on Android');
     expect(sanitiseDeviceModel('Pixel<b>8</b>')).toBe('Pixelb8b');
   });
@@ -132,14 +119,11 @@ describe('sanitiseDeviceModel', () => {
     const long = sanitiseDeviceModel('A'.repeat(200));
     expect(long).toHaveLength(MAX_DEVICE_MODEL_LENGTH);
 
-    // Slicing mid-gap would otherwise leave "Word " with a dangling space.
     const cut = sanitiseDeviceModel(`${'A'.repeat(MAX_DEVICE_MODEL_LENGTH - 1)} BBBB`);
     expect(cut).toBe('A'.repeat(MAX_DEVICE_MODEL_LENGTH - 1));
   });
 
   it('returns null rather than an empty label', () => {
-    // A caller treating '' as a name would render a session row with no label at all —
-    // worse than the generic string it replaced.
     expect(sanitiseDeviceModel('')).toBeNull();
     expect(sanitiseDeviceModel('   ')).toBeNull();
     expect(sanitiseDeviceModel('···')).toBeNull();
@@ -155,11 +139,6 @@ describe('sanitiseDeviceModel', () => {
 
 describe('deviceName with a model', () => {
   it('renders the model alongside the server-derived platform, model first', () => {
-    /*
-     * Both halves, deliberately. The model is what a customer recognises; the platform is
-     * what the SERVER derived and a client cannot choose. Keeping both means a spoofed
-     * model still cannot misrepresent what kind of session it is.
-     */
     expect(deviceName('PulsePay app on Android', 'Pixel 8 Pro')).toBe(
       'Pixel 8 Pro · PulsePay app on Android',
     );
@@ -183,21 +162,10 @@ describe('deviceName with a model', () => {
   });
 
   it('does not let an unusable model downgrade a good platform label', () => {
-    // A rejected model must leave the row reading as it did, not blank it.
     expect(deviceName('PulsePay app on Android', '···')).toBe('PulsePay app on Android');
   });
 });
 
-
-/**
- * The Security screen's layout contract, asserted from source.
- *
- * `app/security.tsx` imports react-native, so it cannot be rendered here — the same
- * constraint biometricPinAuth.test.ts and appLock.test.ts work around, by the same
- * technique. What is pinned is the small set of values the brief actually specified, so
- * "uniform 16pt rows" does not quietly drift back to 14 the next time somebody adjusts a
- * row.
- */
 describe('the Security screen layout', () => {
   const src = readFileSync(join(import.meta.dirname, '..', '..', 'app', 'security.tsx'), 'utf8');
 
@@ -206,11 +174,6 @@ describe('the Security screen layout', () => {
   });
 
   it('keeps the safe-area inset in the bottom padding as well as the 32', () => {
-    /*
-     * `bottomPad + 32`, not a bare 32. Dropping the inset would put the last row under
-     * the Android system nav bar — the same class of mistake as the pay-bar clearance
-     * work in #325, in the opposite direction.
-     */
     expect(src).toContain('paddingBottom: bottomPad + 32');
   });
 
@@ -237,7 +200,6 @@ describe('the Security screen layout', () => {
     expect(src).toContain('const CARD_RADIUS = 16');
     expect(src).toContain('borderTopLeftRadius: CARD_RADIUS');
     expect(src).toContain('borderBottomLeftRadius: CARD_RADIUS');
-    // The card must use the same constant, or the corners disagree by a pixel.
     expect(src).toContain('borderRadius: CARD_RADIUS, overflow: \'hidden\'');
   });
 
@@ -249,16 +211,10 @@ describe('the Security screen layout', () => {
     expect(src).toContain('Security Tip');
     expect(src).toContain('borderLeftWidth: 3');
     expect(src).toContain('borderLeftColor: colors.primary');
-    // The old grey-caption treatment is gone, not merely restyled around.
     expect(src).not.toContain('inlineNoteText');
   });
 
   it('does not import expo-device, which is not in the shipped binary', () => {
-    /*
-     * nativeBinaryContract.test.ts scans for this repo-wide, but asserting it here too
-     * puts the failure next to the feature that wants the module — so whoever adds the
-     * import finds out from the test named after the screen.
-     */
     expect(src).not.toContain('expo-device');
   });
 });

@@ -1,15 +1,3 @@
-/**
- * The reference a customer is shown, and the two things about it that can quietly rot.
- *
- * These assertions exist because this logic was UNTESTABLE until it was extracted. It lived in
- * `email.ts`, which reaches the database layer and throws at import time without
- * `DATABASE_URL`, so no unit test could reach it — the same reason `cards/issuerLedgerMatch.ts`
- * and `inbound/psbLedgerEntry.ts` were pulled out of their modules.
- *
- * What it replaced: a vault deposit's detail screen showed `Reference  f5a58724-351a-4d6a-…`,
- * the row's `wallet_transaction_reference`. Unique, immutable, indexed — and unusable, because
- * nobody reads thirty-six hex characters to a support agent.
- */
 import { describe, it, expect } from "vitest";
 import {
   customerReference,
@@ -27,17 +15,11 @@ describe("a real reference always wins", () => {
   });
 
   it("ignores whitespace-only as if it were absent", () => {
-    // A blank column is common on internal rows; it must not become the reference.
     expect(customerReference({ reference: "   ", transactionId: 146, at: AT })).toBe(
       "TXN-20260918-0146",
     );
   });
 
-  /*
-   * The caller filters internal keys, not this function. Asserted so the division of
-   * responsibility is explicit: if this ever starts filtering, `withCounterparties` would be
-   * doing it twice, and if the caller stops, `VAULT-AF-…` reaches a customer.
-   */
   it("does NOT filter internal keys — that is the caller's job", () => {
     expect(customerReference({ reference: "VAULT-AF-12-2026-09-18", transactionId: 1 })).toBe(
       "VAULT-AF-12-2026-09-18",
@@ -68,7 +50,6 @@ describe("the derived form", () => {
   });
 
   it("pads the month and day, so the shape is fixed-width", () => {
-    // `2026-1-5` would sort and align wrongly everywhere it is printed.
     expect(formatTransactionReference({ transactionId: 1, at: new Date("2026-01-05T00:00:00Z") }))
       .toBe("TXN-20260105-0001");
   });
@@ -93,7 +74,6 @@ describe("referenceDate", () => {
   });
 
   it("returns undefined for absent or unparseable values, so the caller falls back to now", () => {
-    // Returning an Invalid Date instead would render "TXN-NaNNaNNaN-0146".
     expect(referenceDate(null)).toBeUndefined();
     expect(referenceDate(undefined)).toBeUndefined();
     expect(referenceDate("not a date")).toBeUndefined();

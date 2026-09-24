@@ -1,20 +1,3 @@
-/**
- * The read-time title cleaner.
- *
- * Two properties are being pinned here, and the second matters more than the first:
- *
- *   1. the reported titles come out clean;
- *   2. everything else comes out UNCHANGED.
- *
- * (2) is the one that keeps this safe to run on every transaction read. A cleaner that improves
- * six known strings and quietly mangles a seventh is worse than no cleaner, because the mangling
- * lands on a receipt and there is no stored copy of what it used to say on the screen.
- *
- * Nothing here asserts anything about `planName`, `itemId` or `productKey`. Those are load-bearing
- * lookup keys rebuilt on every renewal (see `subscriptions/billerTarget.ts`) and this module is
- * forbidden from being used on them at all — `slugifyPlanName` remains the only thing that
- * produces them.
- */
 import { describe, expect, it } from "vitest";
 import {
   formatCustomerIdentifier,
@@ -29,10 +12,6 @@ describe("sanitizeProductTitle: a duplicated brand prefix", () => {
   });
 
   it("collapses it case-insensitively, keeping the label's own casing", () => {
-    /*
-     * The LATER token wins. The first is the prefix a write path bolted on; the second is part
-     * of the provider's actual label, so its casing is the one the customer sees on their bill.
-     */
     expect(sanitizeProductTitle("GOTV GOtv Jinja")).toBe("GOtv Jinja");
     expect(sanitizeProductTitle("dstv DStv Compact Plus")).toBe("DStv Compact Plus");
   });
@@ -42,10 +21,6 @@ describe("sanitizeProductTitle: a duplicated brand prefix", () => {
   });
 
   it("leaves a SINGLE leading brand completely alone", () => {
-    /*
-     * The bug being avoided: "strip the brand" instead of "strip the duplicate". A bouquet name
-     * with no brand on it is not identifiable on a statement.
-     */
     expect(sanitizeProductTitle("DStv Padi")).toBe("DStv Padi");
     expect(sanitizeProductTitle("GOtv Jinja")).toBe("GOtv Jinja");
     expect(sanitizeProductTitle("Ikeja Electric")).toBe("Ikeja Electric");
@@ -69,7 +44,6 @@ describe("sanitizeProductTitle: a raw slug in prose", () => {
   });
 
   it("handles the bare `provider planName` form the productKey rebuilds into", () => {
-    // `productKey` is `dstv:dstv-padi-n4-400`; describeTarget renders it with the colon replaced.
     expect(sanitizeProductTitle("dstv dstv-padi-n4-400")).toBe("DStv Padi");
   });
 
@@ -83,10 +57,6 @@ describe("sanitizeProductTitle: a raw slug in prose", () => {
   });
 
   it("does not treat a hyphenated human title as a slug", () => {
-    /*
-     * Structural detection, and the structure includes "no capitals". Anything with a capital in
-     * it was written for a human.
-     */
     expect(sanitizeProductTitle("DStv Compact-Plus")).toBe("DStv Compact-Plus");
     expect(sanitizeProductTitle("Pay-As-You-Go")).toBe("Pay-As-You-Go");
   });
@@ -105,7 +75,6 @@ describe("sanitizeProductTitle: a raw slug in prose", () => {
   });
 
   it("leaves a digit run that is part of the product name", () => {
-    // Not anchored as an identifier clause, so nothing is removed.
     expect(sanitizeProductTitle("DStv Padi 2 Months")).toBe("DStv Padi 2 Months");
     expect(sanitizeProductTitle("Smile 15GB Bundle")).toBe("Smile 15GB Bundle");
   });
@@ -167,7 +136,6 @@ describe("sanitizeProductTitle: totality", () => {
   it("never returns a title that is only punctuation or a stranded separator", () => {
     for (const raw of ["for IUC: 2488624255", "on 2488624255", "· ", "()"]) {
       const out = sanitizeProductTitle(raw);
-      // Either it cleaned to something with a word in it, or it kept the original verbatim.
       expect(out === raw.trim() || /[A-Za-z0-9]/.test(out)).toBe(true);
     }
   });
@@ -183,11 +151,6 @@ describe("formatCustomerIdentifier", () => {
   });
 
   it("does NOT mask or truncate — every digit survives", () => {
-    /*
-     * This is the customer's own meter on the customer's own screen. A masked meter number
-     * cannot be checked against the number printed on the meter, which is the only reason
-     * anybody reads it.
-     */
     const raw = "0121567890";
     const shown = formatCustomerIdentifier("electricity", raw);
     expect(shown.replace(/\D/g, "")).toBe(raw);

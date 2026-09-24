@@ -7,16 +7,6 @@ import {
   resetProviderFailures,
 } from "../providerDiag";
 
-/**
- * Provider failure diagnostics.
- *
- * This buffer exists so an admin can read why a provider refused a call without
- * server log access. That makes it a place provider error text comes to rest,
- * and provider error text routinely echoes the request that caused it — so the
- * property worth pinning is that a card number or a BVN cannot survive the trip
- * into it. The PCI work removed cardholder data from the database; a debugging
- * aid must not quietly put it back.
- */
 describe("scrubProviderMessage", () => {
   it("removes a PAN echoed back in a rejection", () => {
     const scrubbed = scrubProviderMessage('{"message":"card 4111111111111111 declined"}');
@@ -37,7 +27,6 @@ describe("scrubProviderMessage", () => {
   });
 
   it("keeps short numbers that carry the diagnosis", () => {
-    // A status code, an amount or an expiry is the useful part of the message.
     const scrubbed = scrubProviderMessage("HTTP 400 rejected, amount 2500.00, expiry 09/28");
     expect(scrubbed).toContain("400");
     expect(scrubbed).toContain("2500.00");
@@ -88,8 +77,6 @@ describe("recordProviderFailure", () => {
   });
 
   it("keeps field-level detail, which is often the only diagnostic part", () => {
-    // the issuer answers a rejected registration with the summary "Validation
-    // failed" and names the offending field only in the body.
     recordProviderFailure("swerv", "POST /customers", {
       message: "Validation failed",
       status: 400,
@@ -109,8 +96,6 @@ describe("recordProviderFailure", () => {
   });
 
   it("scrubs on the way in, not on the way out", () => {
-    // Storing raw and filtering at read time would leave sensitive text sitting
-    // in process memory, and one forgotten reader would expose it.
     recordProviderFailure("swerv", "POST /cards", new Error("pan 4111111111111111 refused"));
     expect(recentProviderFailures()[0].message).not.toContain("4111111111111111");
   });

@@ -16,12 +16,6 @@ interface ChatMessage {
   ticketReference?: string | null;
 }
 
-/**
- * Inline PulseAssist chat on the support page.
- *
- * Lets the customer ask a question before filing a formal case. If the AI
- * determines it cannot help, it creates a ticket and hands over to a human.
- */
 export function SupportChat() {
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -34,7 +28,6 @@ export function SupportChat() {
   const [sending, setSending] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  // Check if AI is available
   const { data: aiStatus } = useQuery<{
     available: boolean;
     configured: boolean;
@@ -63,7 +56,6 @@ export function SupportChat() {
     setSending(true);
 
     try {
-      // Build history from previous messages (excluding welcome)
       const history = messages
         .filter((m) => m.id !== "welcome")
         .map((m) => ({ role: m.role, text: m.text }));
@@ -98,31 +90,23 @@ export function SupportChat() {
     }
   }, [input, sending, messages]);
 
-  // Don't render if AI is not configured
   if (aiStatus && !aiStatus.configured) return null;
 
   return (
     <Card className="flex flex-col overflow-hidden" data-testid="support-chat">
-      {/* Header */}
+      {}
       <div className="flex items-center gap-2.5 border-b border-border/60 px-card py-3">
         <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-surface">
           <PulseAssistMark size={16} className="text-primary" />
         </div>
         <div className="min-w-0">
-          {/*
-            Named, not described. This said "Chat with support", which is a label for a feature
-            rather than the name of who is answering — and it was the one place in the web UI
-            that did not call the assistant by its name while its own greeting says "You're
-            chatting with PulsePay Support". Mobile already titles the screen this way.
-
-            PulseAssist stays credited exactly once per surface, on the page heading above.
-          */}
+          {}
           <p className="text-sm font-semibold text-foreground">PulsePay Support</p>
           <p className="text-micro text-muted-foreground">Get instant answers or escalate to our team</p>
         </div>
       </div>
 
-      {/* Messages */}
+      {}
       <div
         ref={scrollRef}
         className="flex max-h-[320px] min-h-[180px] flex-col gap-3 overflow-y-auto px-card py-3"
@@ -166,7 +150,7 @@ export function SupportChat() {
         )}
       </div>
 
-      {/* Input */}
+      {}
       <div className="flex items-center gap-2 border-t border-border/60 px-card py-3">
         <input
           type="text"

@@ -1,39 +1,3 @@
-/**
- * A 500 must not describe the inside of the system, and CORS must not trust a
- * hosting platform's wildcard.
- *
- * ## 171 handlers let the exception write the response body
- *
- *     res.status(500).json({ message: e.message })
- *
- * with `e` an un-narrowed `any`. Whatever threw got to answer the customer:
- *
- *   - Postgres errors carry the table, column and constraint names plus a fragment
- *     of the failing statement — a schema map, handed out one 500 at a time.
- *   - Provider errors routinely echo the request that caused them. On the KYC route
- *     that meant the customer's own BVN, date of birth and phone came back over
- *     HTTP.
- *   - Anything throwing a bare Error could return internal paths.
- *
- * Dozens of those sites also never logged, so the only record of a failure was the
- * response the customer had already closed.
- *
- * The split now follows the status code, which is where it belongs: a 4xx says what
- * is wrong, a 5xx says only that something is. The handlers that classify before
- * answering — `respondToDebitFailure`, and the
- * `e.message?.startsWith("Insufficient") ? 400 : 500` pattern — are untouched and
- * still return their own wording.
- *
- * ## CORS allowed any free subdomain on two hosting platforms
- *
- * Behind `ALLOW_DEV_CORS`, the allowlist also accepted
- * `https://<anything>.vercel.app` and anything ending `.replit.dev`. With
- * `Access-Control-Allow-Credentials: true` and production cookies at
- * `SameSite=None`, that is full credentialed read access for whoever registers a
- * free subdomain — and the `.replit.dev` test was an unanchored `endsWith`, so it
- * did not even require a subdomain boundary. The only thing standing in the way was
- * nobody ever setting one environment variable.
- */
 import fs from "fs";
 import path from "path";
 
@@ -53,7 +17,6 @@ const read = (rel: string) =>
 const routes = read("routes/routes.ts");
 const app = read("app.ts");
 
-/** A minimal Express-ish response. */
 function fakeRes() {
   const out: any = { statusCode: 0, body: undefined, headersSent: false };
   out.status = (c: number) => {
@@ -82,7 +45,6 @@ describe("internalError", () => {
 
     expect(res.statusCode).toBe(500);
     expect(res.body).toEqual({ message: "Could not save your details" });
-    // None of the interesting parts reach the caller.
     const serialised = JSON.stringify(res.body);
     expect(serialised).not.toContain("users_email_unique");
     expect(serialised).not.toContain("victim@example.com");
@@ -135,9 +97,6 @@ describe("no route hands an exception message to a caller on a 500", () => {
     for (const rel of ["routes/routes.ts", "support/routes.ts", "onboarding.ts"]) {
       const src = read(rel);
       for (const line of src.split("\n")) {
-        // `status` is computed, and its 4xx branch is legitimate — the guard above
-        // it diverts 500 to internalError, so the line itself is only reached for a
-        // classified 4xx.
         if (line.includes("res.status(status)")) continue;
         expect(leak.test(line), `${rel}: ${line.trim().slice(0, 110)}`).toBe(false);
       }
@@ -150,24 +109,16 @@ describe("no route hands an exception message to a caller on a 500", () => {
   });
 
   it("keeps the routes that CLASSIFY the error and answer 4xx", () => {
-    // These are deliberate: they decide the status from the error first, so their
-    // message is a business message and not an accident.
     expect(routes).toContain('e.message?.startsWith("Insufficient") ? 400 : 500');
     expect(routes).toContain("respondToDebitFailure(res, err,");
   });
 
   it("diverts the 500 branch of every computed-status handler", () => {
-    // `status = <classified> ? 400 : 500` then `res.status(status).json({ message:
-    // e.message })` still returned the raw message whenever the classification
-    // fell through to 500.
     const guards = routes.match(/if \(status === 500\) \{ internalError\(res, (?:e|err), /g) ?? [];
     expect(guards.length).toBeGreaterThanOrEqual(7);
   });
 
   it("stops answering a provider failure with the provider's own words", () => {
-    // 502/503 are not classifications of the customer's request; they are us
-    // reporting that somebody else broke, and the provider's text is not ours to
-    // forward.
     for (const line of routes.split("\n")) {
       if (!/res\.status\(50[23]\)/.test(line)) continue;
       expect(/message:\s*(?:e|err)\??\.message/.test(line), line.trim().slice(0, 110)).toBe(false);
@@ -175,12 +126,8 @@ describe("no route hands an exception message to a caller on a 500", () => {
   });
 
   it("preserves each route's own customer-facing wording", () => {
-    // The rewrite carried the existing fallback text across rather than replacing
-    // every message with one generic sentence.
     expect(routes).toContain('internalError(res, err, "Failed to update role")');
     expect(routes).toContain('internalError(res, e, "Upload failed")');
-    // And the catch variable is whatever that handler actually bound, not a
-    // hardcoded `e` that would be a compile error in a `catch (err)` block.
     expect(routes).toContain("internalError(res, err, ");
     expect(routes).toContain("internalError(res, e, ");
   });
@@ -188,8 +135,6 @@ describe("no route hands an exception message to a caller on a 500", () => {
   it("keeps respondToDebitFailure's 4xx classification intact", () => {
     const at = routes.indexOf("const respondToDebitFailure");
     const body = routes.slice(at, routes.indexOf("\n  };", at));
-    // LimitExceededError and "Insufficient" still produce a 400 with their own
-    // message; only the unclassified tail changed.
     expect(body).toContain("err instanceof LimitExceededError");
     expect(body).toContain('err.message.startsWith("Insufficient")');
     expect(body).toContain("internalError(res, err, fallbackMessage)");
@@ -209,8 +154,6 @@ describe("CORS does not trust a hosting platform wildcard", () => {
   });
 
   it("keeps the guarded suffix mechanism as the way to allow previews", () => {
-    // HTTPS-only, rejects path smuggling, and refuses any suffix less specific
-    // than a registrable domain.
     expect(app).toContain("matchesAllowedSuffix");
     expect(app).toContain("isSpecificEnoughSuffix");
   });
@@ -222,22 +165,6 @@ describe("CORS does not trust a hosting platform wildcard", () => {
 
 describe("the raw body is captured for every parser a provider might use", () => {
   it("hooks urlencoded as well as json", () => {
-    // The card issuer and Resend sign the exact bytes; `verify` is the only hook that sees
-    // them. Without it on urlencoded, a form-encoded delivery left rawBody
-    // undefined, which turns HMAC verification into a 500 rather than a 401 — and
-    // would fail OPEN for any verifier that read a missing body as "nothing to
-    // check".
-    /*
-     * The capture moved into a shared `captureRawBody` helper when the JSON body limit was
-     * split (small by default, large only for the base64-selfie route) — there are now THREE
-     * parsers, and repeating the assignment three times is how one of them ends up without it.
-     *
-     * So the property is checked in two halves rather than by looking for the literal
-     * assignment inside each parser: the helper really does assign `req.rawBody`, and every
-     * parser really does use the helper. That is strictly stronger than the previous
-     * substring-within-200-characters check, which would also have passed if a fourth parser
-     * were added with no verify hook at all.
-     */
     expect(app, "captureRawBody must assign the raw buffer").toMatch(
       /const captureRawBody[\s\S]{0,160}req\.rawBody = buf/,
     );

@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatBillingAddress, readBillingAddress } from "../billingAddress";
 
-/**
- * The address fields exactly as Swerv returned them for card_U8wCYK4WotDsTdgnNEGC on
- * 2026-09-07. Copied from the live response, not composed — this is the shape the
- * extraction has to handle, including the US locale for a Nigerian customer's card.
- */
 const LIVE_CARD_ADDRESS = {
   address_city: "Cheyenne",
   address_state: "Wyoming",
@@ -30,11 +25,6 @@ describe("readBillingAddress", () => {
     expect(readBillingAddress(undefined)).toBeUndefined();
   });
 
-  /*
-   * The case that motivated the empty-string handling: the same live card object
-   * carries card_number: "" and masked_pan: "". Swerv uses "" for unset, so a naive
-   * presence check would report an address made entirely of empty strings.
-   */
   it("treats Swerv's empty strings as absent, not as an address", () => {
     expect(
       readBillingAddress({
@@ -59,8 +49,6 @@ describe("readBillingAddress", () => {
     );
   });
 
-  // AVS verifies the street and the postal code. Without both, the address cannot
-  // complete a checkout, and a half-address invites the customer to guess the rest.
   it("withholds the whole address when the street is missing", () => {
     expect(
       readBillingAddress({
@@ -83,8 +71,6 @@ describe("readBillingAddress", () => {
     ).toBeUndefined();
   });
 
-  // City/state/country are conveniences for filling a form. Their absence must not
-  // suppress an address that AVS can still verify.
   it("keeps an address that has the two AVS fields but nothing else", () => {
     expect(
       readBillingAddress({ address_street: "1603 Capitol Avenue", address_postal_code: "82001" }),
@@ -96,8 +82,6 @@ describe("readBillingAddress", () => {
       address_street: "1603 Capitol Avenue",
       address_postal_code: "82001",
     });
-    // Object.keys, not toEqual: an explicit `city: undefined` would serialise as
-    // "city": null through some JSON paths and render as an empty row.
     expect(Object.keys(address ?? {}).sort()).toEqual(["postalCode", "street"]);
   });
 

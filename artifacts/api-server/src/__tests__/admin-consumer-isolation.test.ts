@@ -1,35 +1,3 @@
-/**
- * The admin panel and the customer app must not be one surface.
- *
- * ## What they were
- *
- * One Express app, one session cookie (`connect.sid`, path `/`) carrying both
- * `userId` and the admin two-factor flags, one React bundle, one `index.html`, one
- * login endpoint, one origin allowlist. The only separation was client-side route
- * guards plus per-route admin middleware.
- *
- * Consequences, all of them real:
- *
- *   - **Admin capability travelled with every consumer request.** Anything able to
- *     read or replay the session cookie on any of ~300 consumer endpoints held the
- *     admin console too.
- *   - **Super-admins skipped the second factor entirely.** `isAdminMiddleware`
- *     returned `next()` for them above the OTP check, so a super-admin signing in at
- *     the ordinary CUSTOMER login form had full `/api/admin/*` access without ever
- *     opening the console.
- *   - **The admin bearer token was attached to every request**, admin or not, by
- *     `queryClient.ts`.
- *   - **An authenticated non-admin was told the route was an admin route** —
- *     `403 {"message":"Admin access required."}`.
- *   - **An anonymous visitor could be redirected to the admin login** purely because
- *     of the hostname the bundle was served from, and the check matched *any*
- *     `*.vercel.app`.
- *   - **`adminPortalKeyGuard` was never mounted**, so the `X-Admin-Key` the client
- *     shipped from a public bundle was checked by nothing while readiness counted it
- *     as configured.
- *
- * These tests drive the real cookie helpers and the real middleware wiring.
- */
 import fs from "fs";
 import path from "path";
 
@@ -66,13 +34,7 @@ const read = (rel: string) => strip(fs.readFileSync(path.join(SRC, rel), "utf8")
 const readWeb = (rel: string) => strip(fs.readFileSync(path.join(WEB, rel), "utf8"));
 
 const routes = read("routes/routes.ts");
-// After the staff cutover the admin gate delegates to the staff bridge; the behavioural checks
-// that used to read the gate body now read the bridge, where the logic actually lives.
 const bridge = read("staff/staffAdminBridge.ts");
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 1. Session and cookie scope separation
-// ─────────────────────────────────────────────────────────────────────────────
 
 describe("the two audiences have two cookies", () => {
   it("names the customer session for what it is", () => {
@@ -87,8 +49,6 @@ describe("the two audiences have two cookies", () => {
   });
 
   it("scopes the admin cookie to a path the consumer routes are not under", () => {
-    // This is the isolation. Browsers scope cookies by path, so the admin credential
-    // is simply not attached to /api/transfers or /api/auth/user.
     expect(ADMIN_SESSION_PATH).toBe("/api/admin");
     for (const consumerPath of [
       "/api/auth/user",
@@ -99,7 +59,6 @@ describe("the two audiences have two cookies", () => {
     ]) {
       expect(consumerPath.startsWith(ADMIN_SESSION_PATH)).toBe(false);
     }
-    // And every admin route is under it.
     for (const adminPath of ["/api/admin/users", "/api/admin/stats", "/api/admin/session"]) {
       expect(adminPath.startsWith(ADMIN_SESSION_PATH)).toBe(true);
     }
@@ -125,7 +84,6 @@ describe("renaming the customer cookie does not sign anyone out", () => {
   it("presents an existing connect.sid under the new name", () => {
     const out = shim(`${LEGACY_SESSION_COOKIE}=s%3Aabc.def`);
     expect(out).toContain(`${USER_SESSION_COOKIE}=s%3Aabc.def`);
-    // The original is left alone; logout clears it explicitly.
     expect(out).toContain(`${LEGACY_SESSION_COOKIE}=s%3Aabc.def`);
   });
 
@@ -137,7 +95,6 @@ describe("renaming the customer cookie does not sign anyone out", () => {
   it("cannot invent a session that was not there", () => {
     expect(shim(undefined)).toBeUndefined();
     expect(shim("other=1")).toBe("other=1");
-    // An empty legacy value is not a session either.
     expect(shim(`${LEGACY_SESSION_COOKIE}=`)).toBe(`${LEGACY_SESSION_COOKIE}=`);
   });
 
@@ -157,20 +114,9 @@ describe("logout ends both credentials", () => {
   });
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 2. The admin session cookie itself
-// ─────────────────────────────────────────────────────────────────────────────
-
 describe("the admin session cookie", () => {
   const NOW = 1_760_000_000_000;
 
-  /*
-   * The client the cookie is bound to.
-   *
-   * The cookie now carries the address and a hash of the browser it was issued to, both
-   * inside the signature, so every mint needs one. `bindingOf(req)` is what produces
-   * these in the real code.
-   */
   const CLIENT = { ip: "203.0.113.7", uaHash: "Zm9vYmFyYmF6cXV4" };
 
   it("round-trips a claim", () => {
@@ -194,7 +140,6 @@ describe("the admin session cookie", () => {
   });
 
   it("expires eight hours after two-factor, however active the admin is", () => {
-    // Activity extends the idle window, never the hard life.
     const value = mintAdminSession({
       userId: "admin-1",
       verifiedAt: NOW,
@@ -222,10 +167,7 @@ describe("the admin session cookie", () => {
   });
 
   it("will not accept a token minted for another purpose", () => {
-    // The purpose string is inside the signature, so an admin bearer token from
-    // admin-token.ts cannot be presented here.
     const parts = mintAdminSession({ userId: "a", verifiedAt: NOW, lastActivityAt: NOW, ...CLIENT })!.split(".");
-    // Index 5: the payload is id.verified.activity.ip.uaHash.purpose.signature.
     parts[5] = "admin-session";
     expect(readAdminSession(parts.join("."), NOW)).toBeNull();
   });
@@ -258,10 +200,6 @@ describe("the admin session cookie", () => {
   });
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 3. A customer cannot reach, or be told about, the admin surface
-// ─────────────────────────────────────────────────────────────────────────────
-
 describe("the admin gate authenticates the standalone staff identity", () => {
   const gate = (() => {
     const at = routes.indexOf("const isAdminMiddleware");
@@ -269,20 +207,17 @@ describe("the admin gate authenticates the standalone staff identity", () => {
   })();
 
   it("delegates to the staff bridge and never reads a customer session", () => {
-    // The gate authenticates a STAFF session (cookie or X-Staff-Token), not req.session.userId.
     expect(gate).toContain("authenticateStaffAdmin(req, res)");
     expect(gate).not.toContain("getUserId(req)");
     expect(gate).not.toContain("db.select().from(users)");
   });
 
   it("requires a staff session — a customer cannot reach the console", () => {
-    // No staff session ⇒ refused. resolveStaffSession reads only the staff cookie/bearer.
     expect(bridge).toContain("resolveStaffSession(req)");
     expect(bridge).toContain('code: "ADMIN_2FA_REQUIRED"');
   });
 
   it("has no super-admin second-factor bypass and no parallel OTP records", () => {
-    // There is simply no path to next() without a valid staff session in the bridge.
     expect(bridge).not.toContain("adminVerifiedMap");
     expect(bridge).not.toMatch(/isSuperAdmin\)\s*\{[\s\S]{0,120}?return\b/);
   });
@@ -299,13 +234,6 @@ describe("the admin gate authenticates the standalone staff identity", () => {
 });
 
 describe("the role middlewares", () => {
-  /*
-   * These were four hand-copied bodies and are now one factory. The assertions moved
-   * with them: instead of checking the same ordering four times, each property is
-   * checked once against `requireAdminRole`, plus a check that every role middleware
-   * is in fact built from it — which is the part that would silently regress if
-   * somebody hand-wrote a fifth gate.
-   */
   const factory = (() => {
     const at = routes.indexOf("const requireAdminRole = (");
     expect(at, "requireAdminRole not found").toBeGreaterThan(-1);
@@ -318,15 +246,11 @@ describe("the role middlewares", () => {
   })();
 
   it("authenticates the staff session and authorises from staff roles", () => {
-    // Every role gate authenticates the staff identity (idempotent if isAdminMiddleware ran) and
-    // checks the predicate against req.staffFlags — the staff-role projection, not a users row.
     expect(factory).toContain("authenticateStaffAdmin(req, res)");
     expect(factory).toContain("hasRole(req.staffFlags)");
   });
 
   it("has no ADMIN_USER_ID customer bootstrap bypass", () => {
-    // The break-glass env identity is gone; a staff super-admin is the recovery path, so no gate
-    // can be satisfied by an environment variable that outranks the database.
     expect(factory).not.toContain("isBootstrapSuperAdmin");
     expect(factory).not.toContain('logSecurityEvent("admin_bootstrap_role_use"');
   });
@@ -348,8 +272,6 @@ describe("the role middlewares", () => {
   }
 
   it("no longer lets a bare isAdmin stand in for the support or card role", () => {
-    // `userRecord?.isSuperAdmin || userRecord?.isAdmin || userRecord?.isSupportAdmin`
-    // — a role every admin already holds granted the role that was meant to narrow it.
     const support = rolesSrc.slice(rolesSrc.indexOf("const isSupportAdminMiddleware"));
     const card = rolesSrc.slice(rolesSrc.indexOf("const isCardAdminMiddleware"));
     expect(support.slice(0, support.indexOf("\n"))).not.toMatch(/u\?\.isAdmin/);
@@ -371,7 +293,6 @@ describe("GET /api/admin/session tells the truth without renewing anything", () 
   })();
 
   it("derives its answer from the staff session alone", () => {
-    // No customer session, no users lookup — the status comes from the staff session.
     expect(body).toContain("resolveStaffSession(req)");
     expect(body).not.toContain("db.select().from(users)");
   });
@@ -386,14 +307,9 @@ describe("GET /api/admin/session tells the truth without renewing anything", () 
   });
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 4. Hostname separation
-// ─────────────────────────────────────────────────────────────────────────────
-
 describe("hostname separation", () => {
   const ORIGINAL = process.env.ADMIN_HOST;
 
-  /** Run the guard and report what it did. */
   function call(host: string, urlPath: string) {
     const req: any = { headers: { host }, path: urlPath };
     let nexted = false;
@@ -434,20 +350,6 @@ describe("hostname separation", () => {
     expect(call("pulsepay.com.ng", "/admin").nexted).toBe(true);
   });
 
-  /*
-   * Admin console HTML on the customer host must be INDISTINGUISHABLE from any other
-   * unknown path — which means falling through to the SPA, not a special 404.
-   *
-   * This used to assert the opposite. The guard answered /admin and /admin-login with
-   * a 61-byte unstyled 404 while every other unknown path returned the 4 KB app
-   * shell, so the difference itself announced that those paths were handled
-   * specially, and a scanner could infer an admin surface existed. Hiding something
-   * by responding to it differently does not hide it.
-   *
-   * It is safe to fall through because the customer and admin apps are now separate
-   * builds: the customer deployment contains no admin code, so /admin renders the
-   * ordinary customer NotFound page.
-   */
   it("lets admin console HTML fall through on the customer host, indistinguishably", () => {
     process.env.ADMIN_HOST = "admin.pulsepay.com.ng";
     for (const p of ["/admin", "/admin-login", "/admin/accept-invite"]) {
@@ -455,33 +357,11 @@ describe("hostname separation", () => {
       expect(r.nexted, p).toBe(true);
       expect(r.status, p).toBe(0);
     }
-    // Identical treatment to a path nobody has ever routed.
     const unknown = call("pulsepay.com.ng", "/xyzzy");
     expect(unknown.nexted).toBe(true);
     expect(unknown.status).toBe(0);
   });
 
-  /*
-   * The admin API is deliberately NOT hostname-gated, and this used to be the
-   * opposite assertion.
-   *
-   * Gating it took the console down in production. The console is a static build on
-   * its own host (admin.pulsepay.com.ng, a different platform) and the API it calls
-   * lives on the customer host, so every /api/admin/* request arrives with
-   * `Host: pulsepay.com.ng` and was answered 404 — while no request ever arrives with
-   * `Host: admin.pulsepay.com.ng`, because that name never reaches this server. The
-   * endpoint was unreachable from everywhere, so the console could render its login
-   * form and never complete the second factor.
-   *
-   * Hostname gating assumed the console and its API shared an origin. That was true
-   * when it was written and stopped being true when the console moved hosts.
-   *
-   * This gate was never an authentication boundary — a Host header is client-supplied
-   * — and the real gate is untouched: every /api/admin/* route still needs the
-   * `pulse_admin_session` capability cookie alongside the customer session, naming the
-   * same person, plus a verified second factor. Cross-origin reads are stopped by the
-   * CORS allowlist, which names the admin origin only.
-   */
   it("does not hostname-gate the admin API, which would break the console", () => {
     process.env.ADMIN_HOST = "admin.pulsepay.com.ng";
     for (const p of ["/api/admin/users", "/api/admin/session", "/api/admin/otp/verify"]) {
@@ -503,8 +383,6 @@ describe("hostname separation", () => {
   });
 
   it("keeps the customer app off the admin host as well", () => {
-    // The separation runs both ways: the admin origin holds the admin cookie, so a
-    // customer page served there would be the one reaching for the better credential.
     process.env.ADMIN_HOST = "admin.pulsepay.com.ng";
     expect(call("admin.pulsepay.com.ng", "/dashboard").nexted).toBe(false);
     expect(call("admin.pulsepay.com.ng", "/api/transfers/internal").nexted).toBe(false);
@@ -519,29 +397,14 @@ describe("hostname separation", () => {
 
   it("answers a blocked API path with JSON and a blocked HTML path with HTML", () => {
     process.env.ADMIN_HOST = "admin.pulsepay.com.ng";
-    /*
-     * Only the reverse direction still blocks anything, so both cases are on the
-     * admin host now. The content type matters: a fetch() caller parsing an HTML
-     * error page as JSON gets a confusing syntax error instead of a clear 404.
-     */
     expect(call("admin.pulsepay.com.ng", "/api/transfers/internal").body).toEqual({
       message: "Not found",
     });
     expect(String(call("admin.pulsepay.com.ng", "/dashboard").body)).toContain("404");
   });
 
-  /*
-   * The scenario that actually took the console down, stated as a test.
-   *
-   * The admin console is served from admin.pulsepay.com.ng by a different platform.
-   * Its API base is the customer host, so its requests reach this server with
-   * `Host: pulsepay.com.ng`. If the admin API is ever hostname-gated again, this is
-   * the request that 404s, and the symptom is that admin sign-in gets as far as the
-   * password step and then cannot complete the second factor.
-   */
   it("lets the cross-origin admin console reach its own API", () => {
     process.env.ADMIN_HOST = "admin.pulsepay.com.ng";
-    // Exactly what the Vercel-hosted console sends to the Railway-hosted API.
     const r = call("pulsepay.com.ng", "/api/admin/otp/verify");
     expect(r.nexted).toBe(true);
     expect(r.status).toBe(0);
@@ -554,7 +417,6 @@ describe("hostname separation", () => {
     expect(isAdminPath("/api/admin/users")).toBe(true);
     expect(isAdminPath("/dashboard")).toBe(false);
     expect(isAdminPath("/api/auth/user")).toBe(false);
-    // Not fooled by a prefix that merely starts the same way.
     expect(isAdminPath("/administrator")).toBe(false);
     expect(isAdminPath("/api/administrative")).toBe(false);
   });
@@ -577,10 +439,6 @@ describe("hostname separation", () => {
   });
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 5. The client never sends a customer to admin, nor an admin token to a customer route
-// ─────────────────────────────────────────────────────────────────────────────
-
 describe("the web client", () => {
   const queryClient = readWeb("lib/queryClient.ts");
   const customerApp = readWeb("CustomerApp.tsx");
@@ -588,10 +446,6 @@ describe("the web client", () => {
   const adminHeaders = readWeb("lib/adminHeaders.admin.ts");
 
   it("attaches the admin bearer token only to admin URLs", () => {
-    // It was sent on EVERY request, so an 8-hour admin credential was published to
-    // ~300 consumer endpoints, only four of which can even use it.
-    // The implementation moved to a build-swappable module so it is absent from the
-    // customer bundle entirely, not merely unreachable within it.
     expect(adminHeaders).toContain("function isAdminApiUrl");
     expect(queryClient).toContain("adminHeadersFor(url)");
     expect(queryClient).toContain('from "@admin-headers"');
@@ -600,7 +454,6 @@ describe("the web client", () => {
   });
 
   it("recognises admin URLs relative and absolute", () => {
-    // Mirrors the implementation, which strips an origin before testing the path.
     const isAdmin = (u: string) => {
       const p = u.startsWith("http") ? u.replace(/^https?:\/\/[^/]+/, "") : u;
       return p.startsWith("/api/admin/") || p === "/api/admin";
@@ -609,26 +462,13 @@ describe("the web client", () => {
     expect(isAdmin("https://pulsepay.com.ng/api/admin/session")).toBe(true);
     expect(isAdmin("/api/auth/user")).toBe(false);
     expect(isAdmin("https://pulsepay.com.ng/api/transfers/internal")).toBe(false);
-    // Not fooled by a consumer path that contains the word.
     expect(isAdmin("/api/support/admin-notes")).toBe(false);
   });
 
   it("never redirects a visitor to the admin login on a hostname guess", () => {
-    /*
-     * `_isAdminHost` was `hostname.endsWith(".vercel.app") || hostname === "admin..." ||
-     * VITE_API_BASE_URL === "https://pulsepay.com.ng"`, and `/` then did
-     * window.location.replace("/admin-login") — for anyone, signed in or not.
-     */
     expect(customerApp).not.toContain("_isAdminHost");
     expect(customerApp).not.toContain("function AdminRedirect");
     expect(customerApp).not.toContain('endsWith(".vercel.app")');
-    /*
-     * The runtime flag is gone as well. `/` used to be
-     * `IS_ADMIN_PORTAL_BUILD ? AdminLogin : Home`, so one variable decided which
-     * product a deployment was — and set on the wrong deployment it published the
-     * internal console on the customer domain. The customer bundle now has no admin
-     * component to render under any condition.
-     */
     expect(customerApp).not.toContain("VITE_ADMIN_PORTAL");
     expect(customerApp).not.toContain("IS_ADMIN_PORTAL_BUILD =");
     expect(customerApp).toContain('<Route path="/" component={Home} />');
@@ -641,15 +481,6 @@ describe("the web client", () => {
     expect(body).not.toContain("/admin");
   });
 
-  /*
-   * The customer app must NOT special-case /admin.
-   *
-   * It used to carry `<Route path="/admin/:rest*" component={NotFound} />` so an
-   * unknown admin path did not render customer chrome. With the bundles split that
-   * is now backwards: any special handling makes /admin distinguishable from an
-   * ordinary unknown path, and the difference is what tells a scanner an admin
-   * surface exists. Falling through to the same catch-all as /xyzzy is the point.
-   */
   it("does not special-case any admin path in the customer app", () => {
     expect(customerApp).not.toContain('path="/admin');
     expect(customerApp).not.toContain("AdminLogin");
@@ -658,23 +489,11 @@ describe("the web client", () => {
   });
 
   it("asks its own API base whether the visitor is a signed-in staff member", () => {
-    // It was hardcoded to https://pulsepay.com.ng, so a preview deployment answered its own guard
-    // from production's session. It now probes the staff session on the configured API base.
     expect(adminApp).toContain("`${API_BASE}/api/staff/auth/session`");
     expect(adminApp).not.toContain('fetch("https://pulsepay.com.ng/api/admin/session"');
   });
 });
 
-
-/**
- * The admin session is bound to the client that completed two-factor.
- *
- * Stealing the cookie is no longer sufficient: the address and the browser it was issued
- * to are inside the signature, so a replay from anywhere else does not verify. The
- * operational cost is real and intended — an admin whose address changes mid-session is
- * signed out and has to complete two-factor again, which is why the console belongs on a
- * static corporate egress or a ZTNA tunnel.
- */
 describe("the admin session is bound to one client", () => {
   const NOW = 1_760_000_000_000;
 
@@ -688,16 +507,10 @@ describe("the admin session is bound to one client", () => {
       cookies: {},
     }) as any;
 
-  /** Mint a cookie the way the OTP route does: bound to the request that verified. */
   const cookieFor = (req: any, userId = "admin-1") =>
     mintAdminSession({ userId, verifiedAt: NOW, lastActivityAt: NOW, ...bindingOf(req) })!;
 
   it("derives the binding from req.ip, never from a caller-supplied header", () => {
-    /*
-     * The proxy APPENDS to X-Forwarded-For rather than replacing it, so its left-most
-     * entry is whatever the client sent. Reading it is how an allowlist elsewhere in this
-     * codebase became spoofable.
-     */
     const spoofed = request({ ip: "203.0.113.7" });
     spoofed.headers["x-forwarded-for"] = "10.0.0.1, 203.0.113.7";
     expect(bindingOf(spoofed).ip).toBe("203.0.113.7");
@@ -707,7 +520,6 @@ describe("the admin session is bound to one client", () => {
     const binding = bindingOf(request({ ua: "Mozilla/5.0 (Macintosh) AdminConsole/1" }));
     expect(binding.uaHash).not.toContain("Mozilla");
     expect(binding.uaHash.length).toBeLessThanOrEqual(16);
-    // Same browser, same hash — the comparison has to be stable.
     expect(bindingOf(request({ ua: "Mozilla/5.0 (Macintosh) AdminConsole/1" })).uaHash).toBe(binding.uaHash);
   });
 
@@ -718,17 +530,6 @@ describe("the admin session is bound to one client", () => {
     expect(result.claim?.userId).toBe("admin-1");
   });
 
-  /*
-   * ── Address changes ────────────────────────────────────────────────────────
-   *
-   * These three cases exist because the first version of this control terminated the
-   * session on any address change, and that locked the operator out of their own console:
-   * carrier NAT hands a phone on mobile data a new public address every few minutes, so
-   * signing in, working, and being silently signed out was the normal cycle.
-   *
-   * The strict behaviour is still here and still correct — but only where the deployment
-   * can hold an address still, which is the same precondition the IP allowlist has.
-   */
   const withIpBinding = <T>(mode: string | undefined, fn: () => T): T => {
     const previous = process.env.ADMIN_SESSION_IP_BINDING;
     if (mode === undefined) delete process.env.ADMIN_SESSION_IP_BINDING;
@@ -742,14 +543,12 @@ describe("the admin session is bound to one client", () => {
   };
 
   it("by default honours a changed address, and reports the drift", () => {
-    // The default cannot be the mode that signs the real administrator out on 4G.
     const cookie = cookieFor(request({ ip: "203.0.113.7" }));
     const result = withIpBinding(undefined, () =>
       readAdminSessionForRequest(request({ ip: "198.51.100.4", cookie }), NOW + 1_000),
     );
     expect(result.ok).toBe(true);
     expect(result.claim?.userId).toBe("admin-1");
-    // Reported, not discarded: the case strict mode used to block is now visible instead.
     expect(result.ipDrift).toBe(true);
   });
 
@@ -782,18 +581,12 @@ describe("the admin session is bound to one client", () => {
   });
 
   it("only recognises the two documented modes, so a typo cannot silently disable it", () => {
-    // `ADMIN_SESSION_IP_BINDING=Strict` must not fall through to "off".
     expect(withIpBinding("STRICT", () => adminIpBindingMode())).toBe("strict");
     expect(withIpBinding("nonsense", () => adminIpBindingMode())).toBe("observe");
     expect(withIpBinding("", () => adminIpBindingMode())).toBe("observe");
   });
 
   it("checks the browser BEFORE the address, so the stronger finding wins", () => {
-    /*
-     * A request that changed both must be reported as a browser change, which terminates.
-     * If the address were checked first, the default mode would return the weaker verdict —
-     * drift, allowed — and the browser change would never be seen.
-     */
     const cookie = cookieFor(request({ ip: "203.0.113.7", ua: "AdminConsole/1" }));
     const result = withIpBinding(undefined, () =>
       readAdminSessionForRequest(
@@ -806,7 +599,6 @@ describe("the admin session is bound to one client", () => {
   });
 
   it("still terminates on a changed browser in every mode", () => {
-    // No legitimate session changes its User-Agent mid-flight, so this is not a mode.
     for (const mode of [undefined, "strict", "off"] as const) {
       const cookie = cookieFor(request({ ua: "AdminConsole/1" }));
       const result = withIpBinding(mode, () =>
@@ -830,7 +622,6 @@ describe("the admin session is bound to one client", () => {
   });
 
   it("cannot have its binding stripped, because the fields are signed", () => {
-    // Removing the two binding fields to escape the check has to break the signature.
     const parts = cookieFor(request()).split(".");
     expect(parts).toHaveLength(7);
     const stripped = [parts[0], parts[1], parts[2], parts[5], parts[6]].join(".");
@@ -846,19 +637,12 @@ describe("the admin session is bound to one client", () => {
   it("still expires on time regardless of a matching binding", () => {
     const req = request();
     const cookie = cookieFor(req);
-    // Idle window, then the hard two-factor life.
     expect(readAdminSessionForRequest(request({ cookie }), NOW + ADMIN_IDLE_TIMEOUT_MS).ok).toBe(false);
     expect(ADMIN_IDLE_TIMEOUT_MS).toBe(15 * 60 * 1000);
     expect(ADMIN_SESSION_TTL_MS).toBe(8 * 60 * 60 * 1000);
   });
 
   it("is enforced at the gate and at every role middleware, not just declared", () => {
-    /*
-     * After the cutover the gate and the role factory both delegate to the staff bridge, which reads
-     * the bound staff session. What is pinned: both go through authenticateStaffAdmin, all five role
-     * middlewares are built from the shared factory, and the bridge uses the BOUND reader
-     * (readStaffSessionForRequest via resolveStaffSession), never an unbound one.
-     */
     const gate = routes.slice(
       routes.indexOf("const isAdminMiddleware"),
       routes.indexOf("const requireAdminRole"),
@@ -870,7 +654,6 @@ describe("the admin session is bound to one client", () => {
     );
     expect(factory).toContain("authenticateStaffAdmin(req, res)");
     expect(routes.match(/= requireAdminRole\(/g) ?? []).toHaveLength(5);
-    // The bridge reads the client-bound staff session, not an unbound cookie read.
     expect(bridge).toContain("resolveStaffSession(req)");
     expect(bridge).toContain("readStaffSessionForRequest(req)");
   });
@@ -886,16 +669,11 @@ describe("the admin session is bound to one client", () => {
   });
 
   it("records an allowed address change instead of letting it pass unremarked", () => {
-    // Under the default mode nothing is refused, so this event is the only trace.
     expect(bridge).toContain("ipDrift");
     expect(bridge).toContain('logSecurityEvent("admin_session_ip_drift"');
   });
 
   it("does not clear the cookie for a drift, only for a real termination", () => {
-    /*
-     * The drift branch records and honours; it must not clear the cookie, or a rotated mobile
-     * address becomes a lockout loop again. Scoped to the drift branch by matching its braces.
-     */
     const start = bridge.indexOf("session.cookieClaim.ipDrift");
     expect(start, "drift branch not found").toBeGreaterThan(-1);
     let depth = 0;
@@ -916,18 +694,12 @@ describe("the admin session is bound to one client", () => {
   });
 
   it("DOES clear the cookie for a suspended staff account, which is a real termination", () => {
-    /*
-     * The other half of the same rule. A suspended staff account means console access is revoked;
-     * leaving the credential in the browser would let the console retry with something that can no
-     * longer work, and re-authenticating is exactly what should be required if suspension is lifted.
-     */
     const suspension = bridge.slice(bridge.indexOf("staffConsoleAccess(account)"));
     expect(suspension.slice(0, 800)).toContain("clearStaffSessionCookie");
     expect(suspension.slice(0, 800)).toContain('logSecurityEvent("admin_forbidden"');
   });
 
   it("binds at the moment two-factor completes", () => {
-    // The OTP route mints from the request, so the binding is the client that verified.
     expect(routes).toContain("setAdminSessionCookie(res, req, userId)");
   });
 });

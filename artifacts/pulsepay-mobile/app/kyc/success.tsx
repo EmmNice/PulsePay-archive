@@ -8,16 +8,6 @@ import { Button } from '@/components/Button';
 import { formatNaira } from '@/lib/api';
 import { TIER_DISPLAY, type KycTier } from '@/lib/kyc';
 
-/**
- * Outcome screen for a completed KYC step.
- *
- * `pending` exists because two of the three steps can legitimately end in "we
- * have it, it is not decided yet": Tier 2 when the provider defers to its webhook,
- * and Tier 3 always, since a person reviews the document. Presenting either as
- * "Verified" would be untrue and would send the customer to try a feature that is
- * still locked; presenting them as failures would make them submit again and
- * create duplicates. So the state is shown as its own thing.
- */
 export default function KycOutcomeScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();

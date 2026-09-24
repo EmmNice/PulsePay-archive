@@ -20,17 +20,8 @@ import {
   SUPPORT_CATEGORIES,
 } from "../taxonomy.js";
 
-/**
- * The case status machine.
- *
- * Enforced server-side because an illegal transition is a data-integrity problem,
- * not a UI one. These pin the transitions that would lose information if they were
- * ever allowed.
- */
 describe("ticket status transitions", () => {
   it("cannot jump from submitted straight to closed without a resolution path", () => {
-    // Allowed, because a duplicate or spam case is legitimately closed unread —
-    // but it must be an explicit move, never the result of a status typo.
     expect(canTransition("SUBMITTED", "CLOSED")).toBe(true);
     expect(canTransition("CLOSED", "UNDER_REVIEW")).toBe(false);
   });
@@ -44,8 +35,6 @@ describe("ticket status transitions", () => {
   });
 
   it("sends a reopened case back through review, not straight to resolved", () => {
-    // Resolving twice without anyone looking again is how a customer gets the
-    // same wrong answer twice.
     expect(canTransition("RESOLVED", "UNDER_REVIEW")).toBe(true);
     expect(allowedTransitions("RESOLVED")).not.toContain("SUBMITTED");
   });
@@ -71,17 +60,7 @@ describe("ticket status transitions", () => {
 });
 
 describe("customer-facing status", () => {
-  /*
-   * The customer vocabulary is the exact set the business specified. These pin the
-   * label AND the copy for each, because the copy is a commitment the customer
-   * reads, and pin the rule that every internal status maps to one of the seven.
-   */
   const EXPECTED: Record<TicketStatus, { label: string; step: string; help: RegExp }> = {
-    /*
-     * "passed to support", on request: the report form's long explanation was cut to one line,
-     * and the past-tense sentence that was asked for moved here — the confirmation the customer
-     * lands on straight after submitting, which is the first place it is true.
-     */
     SUBMITTED: { label: "Submitted", step: "submitted", help: /ticket has been passed to support/i },
     RECEIVED: { label: "Submitted", step: "submitted", help: /ticket has been passed to support/i },
     UNDER_REVIEW: { label: "Under Review", step: "under_review", help: /reviewing your report/i },
@@ -101,8 +80,6 @@ describe("customer-facing status", () => {
       help: /escalated for further review/i,
     },
     RESOLVED: { label: "Resolved", step: "resolved", help: /your report has been resolved/i },
-    // A bare REJECTED reads as "Declined"; a CLOSED case defaults to resolved and is
-    // corrected to "Declined" by customerFacingForTicket when the outcome says so.
     REJECTED: {
       label: "Declined",
       step: "declined",
@@ -122,23 +99,15 @@ describe("customer-facing status", () => {
   });
 
   it("now SHOWS escalation to the customer, rather than hiding it as under review", () => {
-    // The business asked for "Escalated — your report has been escalated for
-    // further review" to be a visible, reassuring state.
     expect(customerFacing("ESCALATED").step).toBe("escalated");
     expect(customerFacing("ESCALATED").label).toBe("Escalated");
   });
 
   it("keeps the journey to three honest steps", () => {
-    // filed -> being looked at -> done. The interim states render ON the middle
-    // step; a dot each would imply progress that has not happened.
     expect(CUSTOMER_JOURNEY).toEqual(["submitted", "under_review", "resolved"]);
   });
 
   it("exposes no internal workflow words to the customer", () => {
-    // Internal jargon the spec explicitly forbids showing, plus the underscore
-    // status tokens (UNDER_REVIEW, ACTION_REQUIRED, AWAITING_PROVIDER). Words that
-    // are ALSO legitimate customer language — "submitted", "resolved", "escalated"
-    // — are allowed; a customer label never contains an underscore.
     const forbidden = [
       "PENDING_PROVIDER",
       "REFUND_REQUESTED",
@@ -156,15 +125,12 @@ describe("customer-facing status", () => {
       for (const term of forbidden) {
         expect(text).not.toContain(term);
       }
-      // No raw underscore token leaks into either the label or the help copy.
       expect(facing.label).not.toContain("_");
       expect(facing.help).not.toContain("_");
     }
   });
 
   it("shows a closed case by its real disposition — declined when the outcome was not upheld", () => {
-    // CLOSED after a decline reads "Declined", not a bare "Closed" that hides the
-    // outcome. Derived purely from the stored resolutionCode.
     const declined = customerFacingForTicket({ status: "CLOSED", resolutionCode: "NO_FAULT_FOUND" });
     expect(declined.step).toBe("declined");
     expect(declined.label).toBe("Declined");
@@ -175,8 +141,6 @@ describe("customer-facing status", () => {
   });
 
   it("uses neutral wording for an open fraud report and never says 'fraud' before it is established", () => {
-    // "Do not tell the customer a transaction is fraudulent until the
-    // investigation has established it." While open, the wording stays neutral.
     const fraudUnderReview = customerFacingForTicket({
       status: "UNDER_REVIEW",
       category: "security",
@@ -185,7 +149,6 @@ describe("customer-facing status", () => {
     expect(fraudUnderReview.help).toMatch(/may contact you if we need more information/i);
     expect(fraudUnderReview.help.toLowerCase()).not.toContain("fraud");
 
-    // A non-fraud case keeps the plain wording.
     const ordinary = customerFacingForTicket({
       status: "UNDER_REVIEW",
       category: "transfer",
@@ -201,8 +164,6 @@ describe("ticket references", () => {
   });
 
   it("is not sequential", () => {
-    // A sequential public reference discloses case volume and lets a customer
-    // guess the reference next to theirs.
     const refs = new Set(Array.from({ length: 50 }, () => generateTicketReference()));
     expect(refs.size).toBeGreaterThan(40);
   });
@@ -230,8 +191,6 @@ describe("support taxonomy", () => {
   });
 
   it("treats the whole security category as sensitive regardless of issue", () => {
-    // Someone reporting "something else" under Security is still reporting a
-    // security problem.
     expect(isSensitiveIssue("security", "other")).toBe(true);
   });
 
@@ -253,8 +212,6 @@ describe("support taxonomy", () => {
   });
 
   it("offers an escape hatch in every category", () => {
-    // A taxonomy with no "something else" forces customers to file under the
-    // wrong heading, which corrupts every report built on the data.
     for (const category of SUPPORT_CATEGORIES) {
       expect(category.issues.some((i) => i.id === "other")).toBe(true);
     }

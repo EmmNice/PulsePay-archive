@@ -37,15 +37,12 @@ describe("fingerprinting the action", () => {
   const base = { actionKey: "USER_BALANCE_ADJUST", method: "PATCH", path: "/api/admin/users/u1/balance", body: { amount: "100", note: "goodwill" } };
 
   it("is stable across key order", () => {
-    // Same instruction, different serialisation. An approval must not be invalidated by
-    // which browser sent it.
     expect(fingerprintAction(base)).toBe(
       fingerprintAction({ ...base, body: { note: "goodwill", amount: "100" } }),
     );
   });
 
   it("changes when the amount changes", () => {
-    // This is the property that stops an approval for ₦100 licensing ₦10,000,000.
     expect(fingerprintAction({ ...base, body: { amount: "10000000", note: "goodwill" } }))
       .not.toBe(fingerprintAction(base));
   });
@@ -60,8 +57,6 @@ describe("fingerprinting the action", () => {
   });
 
   it("ignores the approval fields themselves", () => {
-    // The second request carries approvalId and the first cannot; including it would
-    // guarantee every approval mismatched.
     expect(fingerprintAction({ ...base, body: { ...base.body, approvalId: 12 } })).toBe(fingerprintAction(base));
   });
 
@@ -116,11 +111,6 @@ describe("deciding whether an approval licenses this request", () => {
   });
 
   it("refuses a self-approval even if the row says APPROVED", () => {
-    /*
-     * Re-checked at execution, not trusted from approval time. If the approve endpoint
-     * were ever bypassed or a row written by hand, this is the check that still holds
-     * the two-person rule up.
-     */
     expect(evaluateApproval(stored({ approvedBy: "drafter" }), EXPECTED, LATER))
       .toEqual({ ok: false, reason: "self_approved" });
   });
@@ -247,8 +237,6 @@ describe("the middleware", () => {
   });
 
   it("answers 202 rather than 200, so a console cannot read it as done", async () => {
-    // A 200 here is how an operator ends up telling a customer they have been credited
-    // when nothing has happened yet.
     const h = harness();
     const { req, res, next } = reqres({ amount: "5000" });
     await h.middleware(req as any, res as any, next);
@@ -287,7 +275,6 @@ describe("the middleware", () => {
     const fingerprint = fingerprintAction({
       actionKey: "USER_BALANCE_ADJUST", method: "PATCH", path: "/api/admin/users/u1/balance", body,
     });
-    // The second caller loses the conditional UPDATE.
     const h = harness({ find: stored({ fingerprint }), claim: false });
     const { req, res, next, wasNexted } = reqres({ ...body, approvalId: 7 });
     await h.middleware(req as any, res as any, next);
@@ -313,7 +300,6 @@ describe("the middleware", () => {
   });
 
   it("passes through untouched when the action does not apply in this direction", async () => {
-    // Suspending protects a customer and stays immediate; only lifting is controlled.
     const middleware = requireDualControl(DUAL_CONTROL_ACTIONS.USER_UNSUSPEND, {
       store: { create: vi.fn(), findById: vi.fn(), claimForExecution: vi.fn() } as any,
       actorOf: () => ({ id: "drafter" }),
@@ -358,32 +344,15 @@ describe("the middleware", () => {
 
 describe("the policy", () => {
   it("covers every action under dual control, and nothing has been added silently", () => {
-    /*
-     * Manual ledger adjustment, unfreezing an account, system limits, and lifting Post No
-     * Debit.
-     *
-     * An exact list rather than a `toContain`, deliberately: this assertion's job is to
-     * make ADDING an action a visible decision. A new entry means a new route somebody
-     * decided needs two pairs of eyes — or, worse, an existing route that quietly acquired
-     * a second approver and now blocks in production until a second admin exists.
-     */
     expect(Object.keys(DUAL_CONTROL_ACTIONS).sort())
       .toEqual(["USER_BALANCE_ADJUST", "USER_PND_LIFT", "USER_UNSUSPEND", "VELOCITY_LIMITS_UPDATE"]);
   });
 
   it("controls only the LIFTING of Post No Debit, never the applying", () => {
-    /*
-     * The asymmetry that makes this safe. PND is applied at the moment somebody believes
-     * money is being stolen, so requiring a second approver to apply it would leave the
-     * account paying out while two people coordinate. Lifting is the action an attacker — or
-     * a compromised admin session — actually needs.
-     */
     const action = DUAL_CONTROL_ACTIONS.USER_PND_LIFT;
     expect(action.appliesWhen?.({ body: { restricted: false } } as any)).toBe(true);
     expect(action.appliesWhen?.({ body: { restricted: "false" } } as any)).toBe(true);
     expect(action.appliesWhen?.({ body: { restricted: true } } as any)).toBe(false);
-    // A compliance officer approves it, not a treasury approver: PND is applied on a fraud
-    // report or a court order, and judging whether that is resolved is a compliance call.
     expect(action.approverRole).toBe("compliance");
   });
 
@@ -413,19 +382,6 @@ describe("the wiring", () => {
   }
 
   it("balance adjustment is OFF dual control for launch, and says so", () => {
-    /*
-     * `USER_BALANCE_ADJUST` was in the list above. It is out at the product owner's explicit
-     * instruction — twice — because the restriction was unusable rather than strict: neither admin
-     * account holds `is_finance_admin`, so the role gate answered the uniform 404 ("Error / Not
-     * found" in the console), and dual control then needed a second finance-role admin to approve,
-     * which no account could be. There was no path through it from the UI.
-     *
-     * This test is not a rubber stamp. It holds the removal to three conditions:
-     *   1. the route is still admin-only,
-     *   2. the removal is marked as pre-launch and points at the checklist that restores it,
-     *   3. the policy entry survives in `fourEyes.ts`, so restoring is putting middleware back and
-     *      nothing else.
-     */
     const at = routes.indexOf('app.patch("/api/admin/users/:userId/balance"');
     expect(at, "route not found").toBeGreaterThan(-1);
     const line = routes.slice(at, routes.indexOf("\n", at));
@@ -439,26 +395,11 @@ describe("the wiring", () => {
   });
 
   it("the adjustment is still attributed to the admin who made it", () => {
-    // Removing the approval requirement must not remove the record. This is the one control that
-    // cannot be restored retrospectively.
     const at = routes.indexOf('app.patch("/api/admin/users/:userId/balance"');
-    /*
-     * Bounded by the NEXT route declaration rather than by a character count.
-     *
-     * It was `at + 4200`, which broke the moment the handler grew — the refund-once guard added ~1.8k
-     * characters ahead of the audit calls and pushed them outside the window, so the test failed while
-     * both audits were present and correct. A magic length measures the wrong thing: what matters is
-     * that the audit lines are inside THIS handler, and "up to the next route" says exactly that and
-     * cannot drift as the body changes.
-     */
     const next = routes.indexOf("\n  app.", at + 10);
     const body = routes.slice(at, next > at ? next : undefined);
     expect(body).toContain('auditLog(req, "BALANCE_CREDIT"');
     expect(body).toContain('auditLog(req, "BALANCE_DEBIT"');
-    /*
-     * And the refused-duplicate case is audited too. A refused double refund is a real event worth
-     * finding later: it says an operator believed a refund was owed when one had already been paid.
-     */
     expect(body).toContain('auditLog(req, "BALANCE_CREDIT_REFUSED_DUPLICATE_REFUND"');
   });
 
@@ -468,7 +409,6 @@ describe("the wiring", () => {
   });
 
   it("claims execution with a conditional UPDATE on the APPROVED state", () => {
-    // Not a read-then-write: that is how the same approval gets spent twice.
     const at = routes.indexOf("async claimForExecution");
     const body = routes.slice(at, routes.indexOf("\n    },", at));
     expect(body).toContain('eq(adminPendingActions.state, "APPROVED")');
@@ -486,7 +426,6 @@ describe("the wiring", () => {
     const body = routes.slice(at, routes.indexOf("\n  });", at));
     expect(body).toContain("canApprove(");
     expect(body).toContain("approverRoleFor(row.actionKey)");
-    // A second approver racing the first must not overwrite the decision.
     expect(body).toContain("eq(adminPendingActions.state, row.state)");
   });
 
@@ -496,37 +435,11 @@ describe("the wiring", () => {
   });
 
   it("is NOT append-only, because its state has to change", () => {
-    // The tamper-evident copy is admin_audit_logs, which is.
     expect(appendOnly).not.toContain('"admin_pending_actions"');
     expect(appendOnly).toContain('"admin_audit_logs"');
   });
 });
 
-
-/**
- * Dual control on a deployment with exactly one administrator.
- *
- * ## The defect
- *
- * The owner reported: "I am super admin I debit an account it same another admin
- * have to approve it no that's no right."
- *
- * They were right about the symptom. Dual control means "two people". PulsePay
- * currently has ONE administrator, so there was no second person to ask — the
- * middleware created a draft, answered 202 "needs a second administrator's
- * approval", and the action could never be completed by anyone. Every route behind
- * dual control was effectively dead, and the queue accumulated rows nobody could
- * ever clear.
- *
- * ## Why the fix is not a super-admin exemption
- *
- * Exempting the highest-privilege account would be exactly backwards: that account
- * is the one an attacker wants, and the one whose actions most need a witness. The
- * question asked is "does a second administrator exist at all?" — not "who is
- * asking?". So the control degrades honestly when it cannot function, announces
- * that it did, and resumes enforcing the moment a second admin appears, with no
- * configuration and nothing to remember to switch back on.
- */
 describe("dual control with only one administrator", () => {
   function soleHarness(over: { others?: number; actorId?: string } = {}) {
     const created: any[] = [];
@@ -562,19 +475,6 @@ describe("dual control with only one administrator", () => {
   }
 
   it("REFUSES rather than silently passing when there is nobody else to approve it", async () => {
-    /*
-     * ── CHANGED DELIBERATELY: the silent bypass is gone. ───────────────────────
-     *
-     * This used to assert `wasNexted() === true` — the action proceeded, an alert was logged,
-     * and the administrator was never told that the second-approver control had just been
-     * skipped on their behalf. That is a silent bypass of dual control, and "never silently
-     * bypass dual control" is the rule this module exists to serve.
-     *
-     * The escape hatch still exists, because a platform with one Super Admin must not be
-     * locked out of balance adjustments — but using it is now a deliberate, attributable act
-     * (see the emergency-override case below). The refusal names exactly what to send, so the
-     * console can render a confirmation step instead of guessing.
-     */
     const h = soleHarness({ others: 0 });
     const { req, res, next, wasNexted } = call();
     await h.middleware(req as any, res as any, next);
@@ -587,25 +487,15 @@ describe("dual control with only one administrator", () => {
   });
 
   it("proceeds when the sole administrator explicitly invokes the emergency override", async () => {
-    /*
-     * The other half of the same property: the owner must never be locked out. An
-     * acknowledged override runs the action — this is what keeps a single-Super-Admin
-     * deployment usable, and it is why the refusal above is a 428 rather than a 403.
-     */
     const h = soleHarness({ others: 0 });
     const { req, res, next, wasNexted } = call();
     (req as any).body = { ...(req as any).body, emergencyOverride: true };
     await h.middleware(req as any, res as any, next);
     expect(wasNexted()).toBe(true);
-    expect(res.statusCode).toBe(0); // never answered — the route ran
+    expect(res.statusCode).toBe(0);
   });
 
   it("distinguishes a refused attempt from an executed override in the alert", async () => {
-    /*
-     * The two outcomes must be separable in the security feed. A refusal is routine; an
-     * executed override is the only circumstance in which a balance adjustment has no
-     * witness, and collapsing them into one event would bury the one that matters.
-     */
     const refused = soleHarness({ others: 0 });
     const a = call();
     await refused.middleware(a.req as any, a.res as any, a.next);
@@ -619,9 +509,6 @@ describe("dual control with only one administrator", () => {
   });
 
   it("does NOT create a draft nobody could ever approve", async () => {
-    // A draft that cannot be approved is worse than no control at all: it silently
-    // converts the action into a permanent failure and leaves a row in the queue
-    // for ever.
     const h = soleHarness({ others: 0 });
     const { req, res, next } = call();
     await h.middleware(req as any, res as any, next);
@@ -630,9 +517,6 @@ describe("dual control with only one administrator", () => {
   });
 
   it("announces the bypass loudly rather than proceeding in silence", async () => {
-    // The whole safety story here rests on this alert being raised. A dual-control
-    // action that executed with one pair of eyes and no record is indistinguishable
-    // from the control not existing.
     const h = soleHarness({ others: 0 });
     const { req, res, next } = call();
     await h.middleware(req as any, res as any, next);
@@ -645,7 +529,6 @@ describe("dual control with only one administrator", () => {
   });
 
   it("resumes enforcing the moment a second administrator exists", async () => {
-    // Self-correcting: no flag to unset, nothing to remember.
     const h = soleHarness({ others: 1 });
     const { req, res, next, wasNexted } = call();
     await h.middleware(req as any, res as any, next);
@@ -657,9 +540,6 @@ describe("dual control with only one administrator", () => {
   });
 
   it("is not a super-admin exemption — a second admin binds the super admin too", async () => {
-    // The identity of the actor is never consulted. Only the existence of somebody
-    // else. If this ever starts depending on who is asking, the highest-privilege
-    // account has become the least supervised one.
     const h = soleHarness({ others: 2, actorId: "super-admin" });
     const { req, res, next, wasNexted } = call();
     await h.middleware(req as any, res as any, next);
@@ -668,8 +548,6 @@ describe("dual control with only one administrator", () => {
   });
 
   it("still enforces when no counter is supplied at all", async () => {
-    // Fail CLOSED on absence. A route wired without `countEligibleApprovers` must
-    // keep the old, strict behaviour rather than silently losing the control.
     const created: any[] = [];
     const middleware = requireDualControl(DUAL_CONTROL_ACTIONS.USER_BALANCE_ADJUST, {
       store: {
@@ -688,8 +566,6 @@ describe("dual control with only one administrator", () => {
   });
 
   it("checks for an approver before it builds a draft, not after", async () => {
-    // Order matters: the count query has to gate draft creation, otherwise the row
-    // is written and then abandoned on every sole-admin action.
     const calls: string[] = [];
     const middleware = requireDualControl(DUAL_CONTROL_ACTIONS.USER_BALANCE_ADJUST, {
       store: {
@@ -713,43 +589,17 @@ describe("the sole-administrator wiring", () => {
   const telemetry = readFileSync(join(import.meta.dirname, "..", "securityTelemetry.ts"), "utf8");
 
   it("wires the approver count into the middleware", () => {
-    /*
-     * This asserts the WIRING only, deliberately.
-     *
-     * It used to assert the query's clauses as source text — `ne(users.id, …)`,
-     * `eq(users.isAdmin, true)`, `isSuspended` — which was the weakest kind of test
-     * in this file: it proved the characters were present, not that the query
-     * returns the right number, and it broke the moment the query moved to its own
-     * module without anything behaving differently.
-     *
-     * The query now lives in `../adminApprovers` precisely so it can be EXECUTED,
-     * and its behaviour — including the bigint-to-string trap that would have made
-     * the whole fix a silent no-op — is covered against a real query planner in
-     * `admin-approver-count.db.test.ts`.
-     */
     expect(routes).toContain("countEligibleApprovers");
     expect(routes).toContain("countOtherActiveAdmins");
   });
 
   it("keeps the counting query out of fourEyes, so the policy stays db-free", () => {
-    // The whole dual-control policy is testable without a database because
-    // fourEyes.ts imports only node:crypto and Express types. Worth protecting.
     const fourEyes = readFileSync(join(import.meta.dirname, "..", "fourEyes.ts"), "utf8");
     expect(fourEyes).not.toContain("@workspace/db");
     expect(fourEyes).not.toMatch(/from\s+"\.\/db"/);
   });
 
   it("records an EXECUTED override at critical severity, and a refusal below it", () => {
-    /*
-     * A money-moving admin action that executed unwitnessed is the highest-value line in the
-     * security feed, so it must not be filterable as routine — that requirement is unchanged.
-     * What changed is which event carries it.
-     *
-     * `admin_dual_control_sole_administrator` no longer means "it executed": the middleware now
-     * refuses unless the override is explicit, so that event records the REFUSAL and is graded
-     * medium. The executed override has its own event, and that is the critical one. Leaving
-     * both at critical would bury the line that matters underneath the routine one.
-     */
     expect(telemetry).toContain("admin_emergency_override");
     expect(telemetry).toContain('admin_emergency_override: "critical"');
     expect(telemetry).toContain("admin_dual_control_sole_administrator");

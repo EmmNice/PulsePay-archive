@@ -1,32 +1,3 @@
-/**
- * A 200 from Swerv's fund endpoint was not the same thing as a funded card.
- *
- * ## The defect
- *
- * `SwervAdapter.fundVirtualCard` typed the response as `SwervSuccessResponse` — `{ message }` —
- * and discarded it. The only thing that could fail a funding was an HTTP-level throw, so a 200
- * whose body said `status: "FAILED"` was recorded as a completed funding. Because the route
- * debits the wallet BEFORE calling the issuer and then increments `virtual_cards.balance`
- * locally, a declined funding produced spendable card balance in PulsePay's books that did not
- * exist at the issuer, against money already taken from the customer.
- *
- * `SwervTransactionEnvelope` was already defined and already documented as the "body of
- * `POST /cards/{id}/fund` and `/withdraw`". Withdraw used it. Fund never did.
- *
- * ## Why Swerv's answer made reading it necessary
- *
- * Swerv confirmed on 2026-09-01 that fund is SYNCHRONOUS: `COMPLETED` in the response means the
- * card balance is already updated on their side. That makes the response authoritative — there
- * is no later webhook that would have corrected a wrong reading, which is what the old code was
- * implicitly relying on.
- *
- * ## Why three outcomes
- *
- * A boolean forces every non-`COMPLETED` answer into "failed", and "failed" refunds. The refund
- * is the dangerous direction: refunding a funding Swerv applied leaves the card funded at the
- * issuer AND the customer's naira returned. So an unknown outcome must keep the debit and
- * escalate, exactly as `isIndeterminate` retains the hold on the withdrawal path.
- */
 import { describe, it, expect } from "vitest";
 
 import {
@@ -73,11 +44,6 @@ describe("a COMPLETED funding is settled", () => {
   });
 
   it("settles even when the ids are absent, because the STATUS is the settlement", () => {
-    /*
-     * The id is only needed to stop the webhook double-crediting. Refusing to settle without one
-     * would turn a missing convenience into a failed funding, which is a much worse outcome than
-     * a funding the webhook might credit twice.
-     */
     const result = classifyFundResponse({ transaction: { status: "COMPLETED" } });
     expect(result.kind).toBe("settled");
     if (result.kind !== "settled") return;
@@ -86,7 +52,6 @@ describe("a COMPLETED funding is settled", () => {
   });
 
   it("normalises a blank id to null rather than an empty string", () => {
-    // An empty string would later look like a real correlation key and match nothing.
     const result = classifyFundResponse({ transaction: { status: "COMPLETED", id: "   ", reference: "" } });
     if (result.kind !== "settled") throw new Error("expected settled");
     expect(result.providerTransactionId).toBeNull();
@@ -125,11 +90,6 @@ describe("everything else is indeterminate, and must not refund", () => {
   );
 
   it("treats APPROVED as indeterminate, not settled", () => {
-    /*
-     * `mapSwervTransactionStatus` maps APPROVED to SUCCESS, which is right for displaying a
-     * webhook event and too broad for deciding whether PulsePay may create card balance. An
-     * authorisation is not a settlement, and APPROVED is not what Swerv named.
-     */
     expect(classifyFundResponse({ transaction: { status: "APPROVED" } }).kind).toBe("indeterminate");
   });
 
@@ -141,12 +101,6 @@ describe("everything else is indeterminate, and must not refund", () => {
   });
 
   it("treats a body with no transaction as indeterminate — the exact old fixture", () => {
-    /*
-     * `{ message: "ok" }` is what the tests used to mock for a successful funding, and what the
-     * old code accepted. Fund is not one of Swerv's message-only endpoints, so an empty body
-     * here is an anomaly rather than a convention, and reading an anomaly as success is what
-     * created card balance nobody could prove existed.
-     */
     const result = classifyFundResponse({ message: "ok" });
     expect(result.kind).toBe("indeterminate");
     if (result.kind !== "indeterminate") return;
@@ -154,17 +108,11 @@ describe("everything else is indeterminate, and must not refund", () => {
   });
 
   it("treats undefined and null as indeterminate", () => {
-    // SwervClient returns undefined for an empty 200.
     expect(classifyFundResponse(undefined).kind).toBe("indeterminate");
     expect(classifyFundResponse(null).kind).toBe("indeterminate");
   });
 
   it("never throws on a malformed envelope", () => {
-    /*
-     * This runs immediately after the customer's wallet has been debited. Throwing on a shape
-     * surprise would turn a readable provider answer into an unhandled failure at the worst
-     * possible moment.
-     */
     for (const bad of [{}, { transaction: null }, { transaction: 42 }, { transaction: { status: 7 } }] as unknown[]) {
       expect(() => classifyFundResponse(bad as SwervTransactionEnvelope)).not.toThrow();
       expect(classifyFundResponse(bad as SwervTransactionEnvelope).kind).toBe("indeterminate");
@@ -198,12 +146,6 @@ describe("the error a caller has to branch on", () => {
   });
 
   it("does not report a definite failure for a transport error", () => {
-    /*
-     * The default that matters. A timeout, a socket reset, a 502, a DNS failure — none of them
-     * says whether Swerv applied the funding, and Swerv having confirmed funding is synchronous
-     * means it may well have. Anything that is not an explicitly classified terminal status must
-     * fall on the do-not-refund side.
-     */
     for (const err of [
       new Error("socket hang up"),
       new Error("ETIMEDOUT"),
@@ -226,19 +168,12 @@ describe("the error a caller has to branch on", () => {
     });
     expect(err.settlement.reason).toContain("PENDING");
     expect(err.name).toBe("SwervFundNotSettledError");
-    // An Error, so an unprepared catch block still logs something meaningful.
     expect(err).toBeInstanceOf(Error);
   });
 });
 
 describe("funding and withdrawal are deliberately NOT symmetric", () => {
   it("COMPLETED settles a funding, which is the opposite of withdrawal", async () => {
-    /*
-     * Withdraw's 200 means "processing has started, not final settlement" — Swerv confirmed that
-     * separately — and it settles on a `WITHDRAW` + `COMPLETED` webhook. Fund settles in its own
-     * response. The instinct to make the two consistent would have been wrong in both
-     * directions, so the asymmetry is pinned here and in SwervAdapter.test.ts.
-     */
     expect(classifyFundResponse(settled).kind).toBe("settled");
 
     const { SwervAdapter } = await import("../../SwervAdapter.js");
@@ -246,26 +181,7 @@ describe("funding and withdrawal are deliberately NOT symmetric", () => {
   });
 });
 
-
 describe("the identifiers on a NON-settled outcome", () => {
-  /**
-   * These were dropped, and that omission is what made an unresolved funding unresolvable.
-   *
-   * Swerv answer a PROCESSING fund call with a full transaction object — PROVIDER VERIFIED on
-   * 2026-09-09 against the sandbox:
-   *
-   *     POST /cards/{id}/fund {"amount":500}
-   *     → 200 {"message":"Card funding is processing",
-   *            "transaction":{"id":"txn_qNCUfMLaQpkuDQt5f5br",
-   *                           "reference":"ref_CtwaxBewswESpHeKjby2",
-   *                           "status":"PROCESSING"}}
-   *
-   * Without those two values the reconciler can only match a later provider transaction by
-   * amount and time window, and two fundings of the same amount minutes apart are
-   * indistinguishable that way. A refund decision may not rest on that, so
-   * `decideFundingAction` refuses to make one — which means dropping these fields did not
-   * merely lose data, it removed the only path to an automatic resolution.
-   */
   const processingEnvelope = {
     message: "Card funding is processing",
     transaction: {
@@ -294,12 +210,6 @@ describe("the identifiers on a NON-settled outcome", () => {
   });
 
   it("reports null rather than an empty string when the issuer sends neither", () => {
-    /*
-     * `null` and `""` behave differently downstream: the reconciler treats a null identifier
-     * as "no deterministic match is possible" and refuses to decide, whereas an empty string
-     * would be compared against the provider's history and match nothing — the same outcome
-     * reached by accident instead of on purpose.
-     */
     const settlement = classifyFundResponse({
       transaction: { id: "", reference: "   ", status: "PROCESSING" },
     } as never);
@@ -309,34 +219,6 @@ describe("the identifiers on a NON-settled outcome", () => {
   });
 });
 
-
-/**
- * Confirming a PROCESSING funding against the issuer's own ledger.
- *
- * ## The defect
- *
- * Everything above reads ONE response correctly, and there is a fact about that response nobody
- * had connected to the customer: `COMPLETED` is not what the fund endpoint returns. It returns
- * `PROCESSING`, verified on a live sandbox card for both currencies, and then settles within
- * seconds. So `classifyFundResponse` answered `indeterminate` on every single top-up, the route
- * took its 202 branch on every single top-up, and every customer was told "we are still
- * confirming this" — including the overwhelming majority whose money had already landed.
- *
- * The success branch, the funded receipt and the confirmation were unreachable in production. A
- * customer of this platform had never once seen a card funding confirmed.
- *
- * ## Why the fix is not `SWERV_FUND_SETTLED_STATUS = "PROCESSING"`
- *
- * Because `settled` is the permission to CREATE CARD BALANCE, and `PROCESSING` is the issuer
- * saying it has not decided. Crediting on it is phantom money — spendable before anyone notices —
- * which is the exact defect this module was written to stop. The status being the common one does
- * not make it proven.
- *
- * So the funding is PROVEN instead: the record is located in the issuer's own card ledger by the
- * identifier the fund call returned, and settles only if that record reports a terminal success.
- * The bar for creating balance is unchanged. Only the evidence is: a second read rather than an
- * assumption about the first.
- */
 describe("confirming a funding against the issuer's card ledger", () => {
   const PROVIDER_TRANSACTION_ID = "txn_abc";
 
@@ -391,15 +273,6 @@ describe("confirming a funding against the issuer's card ledger", () => {
   });
 
   it("does NOT turn a ledger refusal into a failure — a refund is not this function's decision", () => {
-    /*
-     * The load-bearing safety rule. Seeing DECLINED looks like grounds to refund, and it is not:
-     * refunding is the dangerous direction, and refunding a funding the issuer actually applied
-     * leaves the card funded AND the naira returned. A refund decision belongs to the
-     * reconciler, which has a grace period, a retry budget and a human for `FLAG_FOR_REFUND`.
-     *
-     * So every non-success is the SAME outcome — `not-confirmed` — and this function has exactly
-     * one direction it can move money in: the one where the issuer has already been paid.
-     */
     for (const status of ["DECLINED", "FAILED", "REVERSED", "CANCELLED", "EXPIRED"]) {
       const outcome = confirmFundingInLedger([{ id: "txn_abc", status }], PROVIDER_TRANSACTION_ID);
       expect(outcome.kind, `${status} must not confirm`).toBe("not-confirmed");
@@ -409,12 +282,6 @@ describe("confirming a funding against the issuer's card ledger", () => {
   });
 
   it("refuses to confirm without an identifier, however suggestive the ledger looks", () => {
-    /*
-     * The other load-bearing rule: an identifier match is MANDATORY, never amount-and-time. Two
-     * ₦1,000 top-ups a minute apart are indistinguishable by amount, and settling one on the
-     * other's evidence would credit a funding that never happened. Same rule
-     * `decideFundingAction` enforces with `matchedOnProviderIdentifier`.
-     */
     const ledgerFullOfSuccesses = [
       { id: "txn_1", status: "COMPLETED" },
       { id: "txn_2", status: "COMPLETED" },
@@ -428,11 +295,6 @@ describe("confirming a funding against the issuer's card ledger", () => {
   });
 
   it("does not match an empty ledger identifier against an empty search key", () => {
-    /*
-     * A blank on both sides must not be a match. `classifyFundResponse` already normalises `""`
-     * to `null` for this reason; this is the same guard one layer down, because a match here
-     * credits money.
-     */
     expect(confirmFundingInLedger([{ id: "", reference: "  ", status: "COMPLETED" }], PROVIDER_TRANSACTION_ID).kind).toBe(
       "not-confirmed",
     );
@@ -453,7 +315,6 @@ describe("confirming a funding against the issuer's card ledger", () => {
   });
 
   it("handles an empty ledger without throwing", () => {
-    // This runs immediately after a wallet debit. Throwing here would be the worst moment.
     expect(confirmFundingInLedger([], PROVIDER_TRANSACTION_ID).kind).toBe("not-confirmed");
   });
 });

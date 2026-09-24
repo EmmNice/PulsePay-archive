@@ -1,10 +1,3 @@
-/**
- * Facial verification — public surface.
- *
- * Features import from here. Nothing outside this directory should import an
- * adapter or the factory directly; the exceptions are tests, which use
- * `overrideFacialProvider` to substitute an engine.
- */
 export { FacialVerificationService, resolveMethod, type FacialVerificationDecision } from "./FacialVerificationService.js";
 export { biometricConfig } from "./config/BiometricConfig.js";
 export {

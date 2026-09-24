@@ -22,16 +22,6 @@ import {
 import type { AIProviderName, IAIProvider } from "../types/IAIProvider.js";
 import { ProviderHealthTracker } from "../health.js";
 
-/**
- * AWS Bedrock adapter, built on the Converse API.
- *
- * Converse rather than InvokeModel: InvokeModel requires a different request and
- * response body for every model family (Anthropic messages, Titan textGenerationConfig,
- * Llama prompt strings), so the model id could not be a configuration value —
- * changing it would mean changing code, which is the thing this refactor exists to
- * prevent. Converse takes one shape and normalises across families, so
- * BEDROCK_FIN_AI_MODEL can point at Claude today and Nova or Llama tomorrow.
- */
 export class BedrockAdapter implements IAIProvider {
   readonly providerName: AIProviderName = "bedrock";
 
@@ -43,14 +33,6 @@ export class BedrockAdapter implements IAIProvider {
     return aiConfig.bedrock.configured;
   }
 
-  /**
-   * Build the client lazily and rebuild it if the region changes.
-   *
-   * Explicit credentials are passed only when present; otherwise the SDK's
-   * default chain resolves them, which is how a task role or instance profile is
-   * meant to work. Passing `credentials: undefined` is not the same as omitting
-   * it — the former disables the chain — hence the conditional spread.
-   */
   private getClient(): BedrockRuntimeClient {
     const region = aiConfig.bedrock.region;
     if (this.client && this.clientRegion === region) return this.client;
@@ -80,9 +62,6 @@ export class BedrockAdapter implements IAIProvider {
       content: [{ text: m.text }] as ContentBlock[],
     }));
 
-    // Converse rejects an empty conversation, and a system prompt alone is not a
-    // turn. Callers always pass at least the customer's message, so this only
-    // guards a programming error.
     if (messages.length === 0) {
       throw new AIMalformedResponseError("bedrock", "No messages supplied to generateText");
     }
@@ -108,8 +87,6 @@ export class BedrockAdapter implements IAIProvider {
         .trim();
 
       if (!text) {
-        // Distinct from an outage: the call was billed and returned nothing,
-        // which normally means the output budget was consumed before any text.
         throw new AIEmptyResponseError(
           "bedrock",
           `Model ${model} returned no text (stopReason: ${response.stopReason ?? "unknown"})`,
@@ -176,13 +153,6 @@ ${request.shapeDescription}`,
   }
 }
 
-/**
- * Extract a JSON object from model output.
- *
- * Models wrap JSON in prose or code fences even when told not to, and failing the
- * whole request over a stray fence would be needlessly brittle. Anything that is
- * still not valid JSON is rejected rather than guessed at.
- */
 export function parseJsonPayload(text: string): unknown | null {
   const withoutFences = text.replace(/```(?:json)?/gi, "").trim();
   const candidates = [withoutFences];
@@ -202,7 +172,6 @@ export function parseJsonPayload(text: string): unknown | null {
     try {
       return JSON.parse(candidate);
     } catch {
-      // try the next candidate
     }
   }
   return null;

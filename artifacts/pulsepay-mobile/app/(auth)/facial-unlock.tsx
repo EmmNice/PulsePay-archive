@@ -11,24 +11,6 @@ import { SelfieCapture } from '@/components/SelfieCapture';
 import { toUserMessage } from '@/lib/errors';
 import { classifyFacialFailure, facialApi } from '@/lib/facial';
 
-/**
- * Facial verification to clear a locked account.
- *
- * The server sets `requiresFacialVerification` when it wants proof of the person,
- * not just the password — after a suspicious sign-in pattern, for instance. This
- * screen is how a customer clears it on Android; previously there was no way to,
- * so an affected customer was simply stuck.
- *
- * Two things this screen deliberately does NOT do:
- *
- *  • It does not sign the customer in. The endpoint clears the flag and nothing
- *    else — no session, no tier, no lifted transfer hold. Treating a face match as
- *    an authentication would mean a photograph could stand in for a password.
- *  • It does not offer a retry after a block. The remedy differs: a failure means
- *    try again in better light, a block means the attempt budget is spent, and
- *    offering "try again" there just wastes the customer's time on something that
- *    cannot succeed until the window passes.
- */
 export default function FacialUnlockScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -53,8 +35,6 @@ export default function FacialUnlockScreen() {
     setError(null);
     try {
       await facialApi.verify(userId, selfie);
-      // The flag is cleared, but the customer still has to sign in — the endpoint
-      // issues no session.
       router.replace({
         pathname: '/(auth)/login',
         params: { verified: '1', email: params.email ?? '' },
@@ -74,7 +54,6 @@ export default function FacialUnlockScreen() {
           );
           break;
         case 'not-required':
-          // Nothing to clear; do not make them do work for no reason.
           router.replace('/(auth)/login');
           return;
         case 'failed':

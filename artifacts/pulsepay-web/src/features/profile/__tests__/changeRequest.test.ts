@@ -1,23 +1,3 @@
-/**
- * The Personal details screen showed a field that does not exist, and no way to fix the ones
- * that do.
- *
- * ## Two defects on one screen
- *
- * **The ACCOUNT NO. row was always empty.** It read `user.accountNumber`. There is no such
- * field: `users` has no account-number column, and the number lives in `virtual_accounts`
- * behind `GET /api/virtual-account`. So it rendered an em dash for every customer, verified or
- * not. Mobile had already diagnosed this exact read — see `hooks/useAccountNumber.ts`, whose
- * docblock says "Neither field exists" — and this page was never migrated. It is removed rather
- * than re-pointed, because the account number has its own panel on My account with the copy
- * affordance that makes it useful.
- *
- * **There was no way to correct anything.** The only route to a name change was an
- * administrator setting `allowNameEdit`, after which the customer got one self-revoking edit.
- * Same two parties and the same decision in the wrong order: the customer, who is the only
- * person who knows what is wrong, had no way to say so, and the administrator was authorising
- * "a name change" in the abstract because nothing recorded what had been asked for.
- */
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
@@ -47,7 +27,6 @@ function read(rel: string): string {
     .replace(/\r\n/g, "\n");
 }
 
-/** Comments stripped, so nothing passes against the prose describing the fix. */
 function codeOnly(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
 }
@@ -76,11 +55,6 @@ describe("the draft", () => {
   });
 
   it("sends only what changed", () => {
-    /*
-     * The form is pre-filled, so posting all four fields would ask a reviewer to approve three
-     * no-ops — and the server rejects a request whose every field already matches, which would
-     * read to the customer as the form being broken.
-     */
     const draft = { ...draftFromCurrent(CURRENT), lastName: "Adeyemi", reason: REASON };
     expect(requestPayload(draft, CURRENT).changes).toEqual({ lastName: "Adeyemi" });
   });
@@ -140,11 +114,6 @@ describe("draft validation", () => {
   });
 
   it("uses the same name pattern as the server", () => {
-    /*
-     * Asserted directly against the server module's source, because the client's copy exists
-     * only to avoid a round trip — if the two diverge, the client either rejects something the
-     * server would accept (a name nobody can enter) or accepts something it will not.
-     */
     const server = read("../../api-server/src/profileChangeRequests.ts");
     const match = /const NAME_PATTERN = (\/.*\/u);/.exec(server);
     expect(match, "NAME_PATTERN not found in the server module").not.toBeNull();
@@ -163,19 +132,12 @@ describe("draft validation", () => {
   });
 
   it("does NOT decide whether the date of birth is editable", () => {
-    /*
-     * That depends on `dateOfBirthSource`, a fact about the account rather than the input, and
-     * the server refuses it with a message naming the real remedy — correct it with your bank.
-     * Two places deciding when somebody may change their own birthday would eventually
-     * disagree, and the client's copy is the one that would be stale.
-     */
     const logic = codeOnly(read("features/profile/changeRequestLogic.ts"));
     expect(logic).not.toContain("dateOfBirthSource");
     expect(logic).not.toContain("BVN");
   });
 
   it("returns one problem at a time", () => {
-    // A wall of red on a form somebody is still filling in is worse than one clear thing.
     const draft = { ...draftFromCurrent(CURRENT), firstName: "Ada2", lastName: "", reason: "x" };
     const problem = validateDraft(draft, CURRENT);
     expect(problem).not.toBeNull();
@@ -195,7 +157,6 @@ describe("status presentation", () => {
   });
 
   it("treats a withdrawal as neutral, not as a failure", () => {
-    // The customer did it themselves; colouring their own action red is telling them off.
     expect(statusPresentation("WITHDRAWN").tone).toBe("neutral");
   });
 
@@ -225,15 +186,12 @@ describe("the screen", () => {
   });
 
   it("shows the details the customer actually gave us", () => {
-    // Every one of these was already on the /api/auth/user response and simply not rendered.
     expect(profile).toContain('label="Gender"');
     expect(profile).toContain('label="Address"');
     expect(profile).toContain('label="Identity"');
   });
 
   it("shows the identity document on file, never the number", () => {
-    // bvnOnFile/ninOnFile are the presence booleans toSafeUser derives; the encrypted values
-    // are on the secret denylist and must never reach a screen.
     expect(profile).toContain("bvnOnFile");
     expect(profile).toContain("ninOnFile");
     expect(profile).not.toContain("bvnEncrypted");
@@ -241,37 +199,15 @@ describe("the screen", () => {
   });
 
   it("ties the phone tick to the actual verification flag", () => {
-    /*
-     * It was unconditional `verified`, so a number changed five minutes ago through
-     * PATCH /api/auth/profile — which explicitly clears `phoneVerified` because the new number
-     * is unproven — still showed a green check.
-     */
     expect(profile).toContain("verified={!!(user as any)?.phoneVerified}");
   });
 
   it("keeps Personal details read-only, with no route into the correction flow", () => {
-    /*
-     * The reverse of what this used to assert, and the reversal was a decision.
-     *
-     * A "Something wrong here?" row used to sit at the bottom of this page, defended on the
-     * grounds that somebody opening Personal details BECAUSE their name is wrong should be able
-     * to report it from the page showing the problem.
-     *
-     * That lost. Personal details is where a customer READS their details; a second route into a
-     * three-day review process made the page read as a place to edit them, and the request now
-     * has one home under Services with the other requests. That the form is still reachable is
-     * asserted against the navigation model, not against this page.
-     */
     expect(profile).not.toContain("link-request-correction");
     expect(profile).not.toContain('href="/name-change"');
   });
 
   it("no longer carries the form itself, so there is one place a correction is requested", () => {
-    /*
-     * Two hosts for a flow that uploads an identity document and writes a review request is the drift
-     * this move exists to prevent — and the copy nobody is looking at is the one that keeps a stale
-     * validation rule.
-     */
     expect(profile).not.toContain("<ChangeRequestCard");
     expect(profile).not.toContain("{allowNameEdit && (");
   });
@@ -281,7 +217,6 @@ describe("the name change page", () => {
   const page = codeOnly(read("pages/NameChange.tsx"));
 
   it("offers the request flow to everybody, not only when allowNameEdit is set", () => {
-    // The card must not be inside the allowNameEdit branch, which is the old inverted flow.
     const cardAt = page.indexOf("<ChangeRequestCard");
     const gateAt = page.indexOf("{allowNameEdit && (");
     expect(cardAt).toBeGreaterThan(-1);
@@ -290,16 +225,10 @@ describe("the name change page", () => {
   });
 
   it("keeps the admin-granted one-time edit as the exception", () => {
-    // Still honoured — it is the support escape hatch for what this flow cannot express.
     expect(page).toContain("allowNameEdit");
   });
 
   it("is reachable from Services, not only by typing the URL", () => {
-    /*
-     * The whole point of the move. A page with no entry point is worse than a buried card, and this
-     * repository has shipped that exact fault before — the broadband vending path went out with no way
-     * in at all.
-     */
     const nav = codeOnly(read("lib/navigation.ts"));
     const services = nav.slice(nav.indexOf("SERVICE_GROUPS"), nav.indexOf("ACCOUNT_GROUPS"));
     expect(services).toContain('href: "/name-change"');
@@ -338,24 +267,12 @@ describe("the admin queue", () => {
   });
 });
 
-
-/* ────────────────────────────────────────────────────────────────────────────
- * The supporting document
- *
- * A reviewer was being asked to change the name on a bank account with nothing to go on
- * but the customer's own sentence in `reason`. The document is now mandatory, and these
- * assertions cover the two ways that can go wrong on the client: accepting a file the
- * server will reject (a wasted upload on mobile data), and letting the form be submitted
- * without one (a request the server now refuses outright).
- * ──────────────────────────────────────────────────────────────────────────── */
-
 const A_VALID_FILE = { name: "nin-slip.jpg", size: 900_000 };
 
 describe("the attached document", () => {
   it("is required — no file is a blocking problem, not a warning", () => {
     const problem = validateDocument(null, "NIN_SLIP");
     expect(problem).not.toBeNull();
-    // Names the documents that are acceptable, so the message is actionable on its own.
     expect(problem!.message).toMatch(/NIN|voter|passport|affidavit/i);
   });
 
@@ -368,8 +285,6 @@ describe("the attached document", () => {
   });
 
   it("ignores the case of the extension, as the server's filter does", () => {
-    // Phone cameras produce IMG_0001.JPG. Rejecting that would be a bug only some
-    // customers ever hit, which is the worst kind.
     expect(validateDocument({ name: "IMG_0001.JPG", size: 1000 }, "NIN_SLIP")).toBeNull();
     expect(validateDocument({ name: "SCAN.PDF", size: 1000 }, "NIN_SLIP")).toBeNull();
   });
@@ -388,20 +303,12 @@ describe("the attached document", () => {
   });
 
   it("refuses a file over 5 MB, so the customer is not told after the upload", () => {
-    /*
-     * Absolute byte counts, not `DOCUMENT_MAX_BYTES ± 1`. Expressing the sizes in terms of
-     * the constant makes the test move with it, so raising the ceiling to 12 MB would keep
-     * this green while the server still refused at 5 — which is exactly the drift the test
-     * is here to catch. A 6 MB photo is a realistic phone camera output.
-     */
     const problem = validateDocument({ name: "photo.jpg", size: 6 * 1024 * 1024 }, "NIN_SLIP");
     expect(problem).not.toBeNull();
     expect(problem!.message).toMatch(/5 MB/);
   });
 
   it("allows a file of exactly the limit", () => {
-    // The server's multer limit rejects ABOVE 5 MB, so refusing exactly 5 MB here would
-    // reject a file the server would have taken.
     expect(validateDocument({ name: "photo.jpg", size: 5 * 1024 * 1024 }, "NIN_SLIP")).toBeNull();
     expect(validateDocument({ name: "photo.jpg", size: 5 * 1024 * 1024 - 1 }, "NIN_SLIP")).toBeNull();
   });
@@ -412,8 +319,6 @@ describe("the attached document", () => {
   });
 
   it("reports the missing file before quibbling about the type", () => {
-    // Both are wrong here. The file is the thing the customer has to go and fetch, so it
-    // is the one worth naming first.
     const problem = validateDocument(null, "NOT_A_REAL_TYPE");
     expect(problem!.message).toMatch(/NIN|voter|passport|affidavit/i);
   });
@@ -424,8 +329,6 @@ describe("the document contract against the server", () => {
   const kyc = read("../../api-server/src/kyc.ts");
 
   it("offers exactly the document types the server accepts", () => {
-    // Parsed out of the server's own DOCUMENT_TYPES literal, so adding a type there
-    // without adding it here fails rather than silently narrowing the picker.
     const literal = server.slice(
       server.indexOf("export const DOCUMENT_TYPES = ["),
       server.indexOf("] as const;", server.indexOf("export const DOCUMENT_TYPES = [")),
@@ -442,11 +345,6 @@ describe("the document contract against the server", () => {
   });
 
   it("never offers an extension the server's filter would reject", () => {
-    /*
-     * A subset, not an equality. The server also takes `.webp`; the picker deliberately
-     * does not advertise it, because the copy promises "PNG, JPG, PDF". Being narrower
-     * than the server is safe — being wider means a customer uploads and is then refused.
-     */
     const allowed = kyc.slice(kyc.indexOf("const allowed = ["));
     const serverExtensions = [...allowed.slice(0, allowed.indexOf("]")).matchAll(/"(\.\w+)"/g)].map(
       (m) => m[1],
@@ -507,10 +405,6 @@ describe("the multipart body", () => {
   });
 });
 
-/* ────────────────────────────────────────────────────────────────────────────
- * PROCESSING — approved, but nothing written yet
- * ──────────────────────────────────────────────────────────────────────────── */
-
 describe("a request being processed", () => {
   const processing: ChangeRequestSummary = {
     id: 7,
@@ -523,11 +417,6 @@ describe("a request being processed", () => {
   };
 
   it("still counts as in flight, so the form stays locked", () => {
-    /*
-     * If this only matched PENDING the card would flip back to the editable form the
-     * instant a reviewer approved, inviting a second correction against a name that is
-     * already mid-change — and the server's one-in-flight index would refuse it.
-     */
     expect(pendingRequest([processing])?.id).toBe(7);
   });
 
@@ -570,18 +459,12 @@ describe("the notice on a request in flight", () => {
   });
 
   it("never names a partner, vendor or third party", () => {
-    // The customer-facing rule for this whole feature: our own compliance team owns the
-    // outcome, whatever machinery sits behind it.
     for (const status of ["PENDING", "PROCESSING"]) {
       const notice = pendingReviewNotice({ ...base, status });
       expect(notice).not.toMatch(/partner|vendor|third[- ]party|provider|bank provider/i);
     }
   });
 });
-
-/* ────────────────────────────────────────────────────────────────────────────
- * The card itself
- * ──────────────────────────────────────────────────────────────────────────── */
 
 describe("the correction form on screen", () => {
   const raw = read("features/profile/ChangeRequestCard.tsx");
@@ -600,7 +483,6 @@ describe("the correction form on screen", () => {
 
   it("warns, under the last name, that the spelling must match BVN/NIN", () => {
     expect(raw).toContain("Ensure spelling matches your BVN/NIN records exactly to avoid rejection.");
-    // Under the surname field specifically — that is the field it is about.
     expect(card.indexOf("input-change-last-name")).toBeLessThan(card.indexOf("bvn-match-note"));
   });
 
@@ -613,8 +495,6 @@ describe("the correction form on screen", () => {
   });
 
   it("blocks submission while the document is missing or wrong", () => {
-    // `firstProblem` folds validateDocument into the field validation, and the button is
-    // disabled on it — so a request with no attachment cannot leave the client.
     expect(card).toContain("validateDocument(documentFile, documentType)");
     expect(card).toContain("disabled={submit.isPending || !!firstProblem}");
   });
@@ -622,7 +502,6 @@ describe("the correction form on screen", () => {
   it("posts multipart, since a JSON helper cannot carry a file", () => {
     expect(card).toContain("requestFormData(");
     expect(card).toContain('credentials: "include"');
-    // The JSON helper must not be what sends this request.
     const submitBody = card.slice(card.indexOf("const submit = useMutation"), card.indexOf("const withdraw"));
     expect(submitBody.length).toBeGreaterThan(0);
     expect(submitBody).not.toContain("apiRequest(");
@@ -634,11 +513,6 @@ describe("the correction form on screen", () => {
   });
 
   it("does not offer the editable fields while a request is in flight", () => {
-    /*
-     * The pending branch returns before the form, which is stronger than disabling the
-     * inputs: there is no code path that renders them. Asserted structurally so that
-     * moving the form above the guard fails here.
-     */
     const guard = card.indexOf("if (pending) {");
     const firstInput = card.indexOf("input-change-first-name");
     expect(guard).toBeGreaterThan(-1);
@@ -651,26 +525,11 @@ describe("the correction form on screen", () => {
   });
 });
 
-
-
-/* ────────────────────────────────────────────────────────────────────────────
- * The reviewer's side of the document gate
- * ──────────────────────────────────────────────────────────────────────────── */
-
 describe("the admin queue and the verification outcome", () => {
   const raw = read("components/admin/ProfileChangeQueue.tsx");
   const queue = codeOnly(raw);
 
   it("does not report a failed verification as a success", () => {
-    /*
-     * ## The bug this exists to catch
-     *
-     * An approval that fails verification comes back HTTP 200 with `verified: false` — the
-     * reviewer's action DID succeed, the platform then declined the request itself. Because
-     * the component only branched on `nameChangeEffectiveAt`, that response fell through to
-     * "Change applied", so a reviewer was told a name had been changed when the request had
-     * just been REJECTED and the customer's name was untouched.
-     */
     expect(queue).toContain('_result?.verified === false');
     const branch = queue.slice(
       queue.indexOf('_result?.verified === false'),
@@ -679,20 +538,10 @@ describe("the admin queue and the verification outcome", () => {
     expect(branch.length).toBeGreaterThan(0);
     expect(branch).toMatch(/not applied|unchanged/i);
     expect(branch).toContain('variant: "destructive"');
-    // And it must not fall through to the success toast.
     expect(branch).toContain("return;");
   });
 
   it("checks `verified` before any success branch, not after", () => {
-    /*
-     * The ordering is the whole control. A `verified: false` response carries no `walletName`
-     * either, so a success branch evaluated first would fall through to "Change applied" for a
-     * request that had just been REJECTED.
-     *
-     * This used to be stated against `nameChangeEffectiveAt`, which no longer exists: a reviewed
-     * name change is applied at once now, because the bank has already amended the account by the
-     * time it is approved.
-     */
     const verified = queue.indexOf("_result?.verified === false");
     const wallet = queue.indexOf("_result?.walletName");
     expect(verified).toBeGreaterThan(-1);
@@ -701,34 +550,17 @@ describe("the admin queue and the verification outcome", () => {
   });
 
   it("does not promise the customer's name changes on a timer", () => {
-    /*
-     * Reversed deliberately. The queue used to toast "Name change scheduled — takes effect at
-     * 4:32". That copy described a delay that existed to stop what a payer sees changing
-     * underneath them — but a payer sees the BANK's value, and by the time a request is approved
-     * the bank has already changed it. The delay only widened the window in which we contradicted
-     * them.
-     */
     expect(queue).not.toContain("nameChangeEffectiveAt");
     expect(queue).not.toContain("describeNameChangeTime");
   });
 
   it("shows the reviewer the name the bank answers with, read live", () => {
-    /*
-     * The decisive fact on the screen and the one that cannot be inferred from anything else on
-     * it: our own stored account name is a copy, and the copy going stale is the bug this exists
-     * to prevent.
-     */
     expect(queue).toContain("packet.providerName");
     expect(queue).toContain("providerName.confirmed");
     expect(raw).toMatch(/has NOT made the amendment yet/);
   });
 
   it("offers the override only after the check has actually refused", () => {
-    /*
-     * An override is only ever the answer to a specific refusal, so it is rendered from the
-     * blocked state rather than sitting next to Approve permanently. A control that is always
-     * available stops reading as exceptional.
-     */
     expect(queue).toContain("PROVIDER_NAME_NOT_UPDATED");
     expect(queue).toContain("blocked[request.id]");
     const override = queue.slice(queue.indexOf("blocked[request.id] && ("));
@@ -744,35 +576,26 @@ describe("the admin queue and the verification outcome", () => {
   });
 
   it("only offers the re-check on a request that is already decided", () => {
-    /*
-     * While a request is in flight, approving re-reads the name live and the check passes on its
-     * own. A second button there would be a different route to the same effect.
-     */
     expect(queue).toContain("button-refresh-wallet-name");
     expect(queue).toContain('request.status !== "PENDING" && request.status !== "PROCESSING"');
   });
 
   it("can reach decided requests at all, which is what makes a stale name fixable", () => {
-    // A request approved before the check existed has no in-flight row left to re-approve.
     expect(queue).toContain("statusFilter");
     expect(queue).toContain("/api/admin/profile-change-requests?status=");
   });
 
   it("hides the decision buttons on a request that is already decided", () => {
-    // The server answers 409 ALREADY_REVIEWED, so the buttons could only ever produce an error.
     expect(queue).toContain('request.status === "PENDING" || request.status === "PROCESSING"');
   });
 
   it("links to the proof through the tokenised path the server minted", () => {
     expect(queue).toContain("request.documentUrl");
     expect(queue).toContain("target=\"_blank\"");
-    // It must not try to build a path from a storage key — the server does not send one.
     expect(queue).not.toContain("documentKey");
   });
 
   it("says so plainly when a request has no document", () => {
-    // A reviewer needs to tell "no proof was required" apart from "the proof is missing";
-    // only one of those is a reason to decline.
     expect(raw).toContain("predates the requirement");
   });
 
@@ -781,11 +604,6 @@ describe("the admin queue and the verification outcome", () => {
   });
 
   it("marks a row that is mid-verification and disables acting on it", () => {
-    /*
-     * The review handler claims the row conditionally and returns 409 ALREADY_REVIEWED for
-     * anything no longer PENDING, so a live button here offers an action whose only possible
-     * outcome is an error.
-     */
     expect(queue).toContain('request.status === "PROCESSING"');
     expect(queue).toContain('disabled={busyId === request.id || request.status === "PROCESSING"}');
   });
@@ -797,13 +615,6 @@ describe("the admin queue and the verification outcome", () => {
 });
 
 describe("the internal failure reason stays internal", () => {
-  /*
-   * The reason a verification failed is a diagnostic — it can name a stale diff, a missing
-   * document, a mismatch against the identity record. The customer gets
-   * VERIFICATION_FAILED_CUSTOMER_MESSAGE instead, and the server asserts that sentence
-   * carries no vendor names or codes. This is the client half of the same rule: the field
-   * must not appear in anything a customer renders.
-   */
   const CUSTOMER_FACING = [
     "features/profile/ChangeRequestCard.tsx",
     "features/profile/changeRequestLogic.ts",
@@ -818,7 +629,6 @@ describe("the internal failure reason stays internal", () => {
   });
 
   it("is only ever read by the admin console", () => {
-    // A sweep, so a new customer-facing screen cannot quietly start rendering it.
     const SRC = path.join(__dirname, "..", "..", "..");
     const offenders: string[] = [];
     const walk = (dir: string) => {
@@ -837,7 +647,6 @@ describe("the internal failure reason stays internal", () => {
     };
     walk(SRC);
 
-    // Non-empty, or the sweep is not actually looking at anything.
     expect(offenders.length).toBeGreaterThan(0);
     for (const file of offenders) {
       expect(file, `${file} renders an internal diagnostic`).toMatch(/^components\/admin\//);

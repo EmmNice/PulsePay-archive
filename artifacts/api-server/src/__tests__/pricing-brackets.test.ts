@@ -1,38 +1,6 @@
-/**
- * The five transfer pricing brackets: contiguous, gapless, and never priced below cost.
- *
- * ## What these guard
- *
- * The operator's decision is a fixed set of amount brackets, each with one price they enter:
- *
- *     ₦0 – ₦9,999 · ₦10,000 – ₦49,999 · ₦50,000 – ₦199,999 · ₦200,000 – ₦499,999 · ₦500,000+
- *
- * Three separate things can go wrong with that, and each has actually happened in this codebase:
- *
- *   1. **A GAP.** Bands were once a full naira apart (…max 5000, next min 5001), so ₦5,000.50
- *      matched no band and fell through to the flat-rate fallback — a different price from the one
- *      the screen showed. Contiguity is asserted in exact kobo below, not by eye.
- *
- *   2. **A PRICE BELOW COST.** 9PSB charge ₦10/₦20/₦40 by transfer size whatever we charge. A ₦25
- *      token fee once sat on a band reaching ₦50,000, where the cost is ₦40, so every free-token
- *      transfer at the top of that band lost ₦15 — silently, because the transfer succeeded.
- *
- *   3. **DRIFT between the screen and the engine.** If the admin form carries its own copy of the
- *      boundaries, the two can disagree, and then the price shown is not the price charged.
- *      `PRICING_BRACKETS` is the single source of truth and the seed, the migration and the UI all
- *      derive from it.
- */
 import { describe, it, expect } from "vitest";
 import type { FeeTier } from "../pricing";
 
-/*
- * Set before the modules load, and load them dynamically for that reason.
- *
- * `pricing.ts` imports `db`, which resolves DATABASE_URL at module scope and throws without one.
- * A static `import` is hoisted above any assignment in this file, so the env var has to be in place
- * before the import evaluates — hence top-level await rather than a plain import. Nothing connects:
- * the pool is constructed lazily and these are pure functions.
- */
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
 const { PRICING_BRACKETS, bracketProviderCostCeiling, minimumFeeForAmountRange, getTierForAmount } =
@@ -57,8 +25,6 @@ describe("the bracket set the operator asked for", () => {
   it("starts at zero and ends unbounded, so every amount matches something", () => {
     expect(PRICING_BRACKETS[0]!.minAmount).toBe(0);
     expect(PRICING_BRACKETS[PRICING_BRACKETS.length - 1]!.maxAmount).toBeNull();
-    // Only the last bracket may be unbounded — an unbounded middle bracket would make every
-    // bracket above it unreachable.
     for (const b of PRICING_BRACKETS.slice(0, -1)) {
       expect(b.maxAmount).not.toBeNull();
     }
@@ -68,11 +34,6 @@ describe("the bracket set the operator asked for", () => {
     for (let i = 1; i < PRICING_BRACKETS.length; i++) {
       const prev = PRICING_BRACKETS[i - 1]!;
       const cur = PRICING_BRACKETS[i]!;
-      /*
-       * Compared in integer kobo deliberately. In naira floats the adjacent pair
-       * 9,999.99 → 10,000.00 differs by 0.010000000000218, which a `=== 0.01` test reads as a gap
-       * on bands that are in fact contiguous. This is the same reasoning as auditPricingTiers.
-       */
       const gapKobo = toKobo(cur.minAmount) - toKobo(prev.maxAmount!);
       expect(gapKobo, `${prev.label} → ${cur.label} must be exactly one kobo apart`).toBe(1);
     }
@@ -80,7 +41,6 @@ describe("the bracket set the operator asked for", () => {
 });
 
 describe("the backend selects the bracket from the amount", () => {
-  /** The brackets as the fee engine sees them, priced at a safe flat ₦50. */
   const tiers: FeeTier[] = PRICING_BRACKETS.map((b, i) => ({
     id: i + 1,
     label: b.label,
@@ -92,15 +52,11 @@ describe("the backend selects the bracket from the amount", () => {
     sortOrder: i + 1,
   }));
 
-  /*
-   * Every boundary, from both sides. Off-by-one-kobo at a boundary is the entire failure mode
-   * here, so the cases are the exact edges rather than comfortable mid-bracket amounts.
-   */
   const cases: [number, string][] = [
-    [100, "₦0 – ₦9,999"],           // the minimum transfer
+    [100, "₦0 – ₦9,999"],
     [9_999, "₦0 – ₦9,999"],
-    [9_999.99, "₦0 – ₦9,999"],      // top of bracket 1, to the kobo
-    [10_000, "₦10,000 – ₦49,999"],  // bottom of bracket 2
+    [9_999.99, "₦0 – ₦9,999"],
+    [10_000, "₦10,000 – ₦49,999"],
     [49_999.99, "₦10,000 – ₦49,999"],
     [50_000, "₦50,000 – ₦199,999"],
     [199_999.99, "₦50,000 – ₦199,999"],
@@ -117,8 +73,6 @@ describe("the backend selects the bracket from the amount", () => {
   }
 
   it("leaves no amount above the minimum unmatched", () => {
-    // Walks the kobo either side of every boundary; an unmatched amount silently falls through to
-    // the flat-rate fallback, which is a different price from the one the screen shows.
     const probes = [100, 9_999.98, 9_999.99, 10_000, 10_000.01, 49_999.99, 50_000,
                     199_999.99, 200_000, 499_999.99, 500_000, 500_000.01];
     for (const amount of probes) {
@@ -129,25 +83,17 @@ describe("the backend selects the bracket from the amount", () => {
 
 describe("no bracket can be priced into a loss", () => {
   it("floors each bracket at the 9PSB cost at its TOP, the worst case", () => {
-    // Cost is monotonic in amount, so the top of the bracket is where a price is most likely to be
-    // underwater. An unbounded bracket is worst-case the top rate.
     expect(PRICING_BRACKETS.map((b) => bracketProviderCostCeiling(b))).toEqual([10, 20, 40, 40, 40]);
     expect(minimumFeeForAmountRange(null)).toBe(psbDisbursementCost(Number.POSITIVE_INFINITY));
   });
 
   it("never carries a below-cost price forward from the old bands", () => {
-    /*
-     * The realignment inherits the operator's price, but not a loss. This is the exact defect
-     * migrate_flat_pricing had to repair: a ₦25 fee on a band whose top costs ₦40.
-     */
     const rows = bracketRowsFrom([{ minAmount: 0, maxAmount: null, standardFee: 25 }]);
     for (const r of rows) {
       const cost = parseFloat(r.tokenFee);
       expect(parseFloat(r.standardFee), `${r.label} priced below its ₦${cost} cost`).toBeGreaterThanOrEqual(cost);
     }
-    // The ₦25 survives only where it is genuinely above cost (the ₦10 bracket).
     expect(rows[0]!.standardFee).toBe("25.00");
-    // …and is lifted to cost where it was not.
     expect(rows[2]!.standardFee).toBe("40.00");
   });
 
@@ -164,7 +110,6 @@ describe("no bracket can be priced into a loss", () => {
 
 describe("the realignment carries forward the price actually in force", () => {
   it("reads the old price at each new bracket's lower bound", () => {
-    // Two old bands: ₦30 under ₦50k, ₦120 above it.
     const old = [
       { minAmount: 0, maxAmount: 49_999.99, standardFee: 30 },
       { minAmount: 50_000, maxAmount: null, standardFee: 120 },
@@ -176,18 +121,17 @@ describe("the realignment carries forward the price actually in force", () => {
 
     const rows = bracketRowsFrom(old);
     expect(rows.map((r) => r.standardFee)).toEqual([
-      "30.00",  // ₦0 – ₦9,999      inherits the ₦30 band
-      "30.00",  // ₦10,000 – ₦49,999
-      "120.00", // ₦50,000 – ₦199,999 inherits the ₦120 band
-      "120.00", // ₦200,000 – ₦499,999
-      "120.00", // ₦500,000+
+      "30.00",
+      "30.00",
+      "120.00",
+      "120.00",
+      "120.00",
     ]);
   });
 
   it("falls back to a safe default where no old band covered the bracket", () => {
-    // An old set that started at ₦100,000 leaves the lower brackets with nothing to inherit.
     const rows = bracketRowsFrom([{ minAmount: 100_000, maxAmount: null, standardFee: 90 }]);
-    expect(rows[0]!.standardFee).toBe("50.00"); // fallback, and above the ₦10 cost
+    expect(rows[0]!.standardFee).toBe("50.00");
     expect(rows[1]!.standardFee).toBe("50.00");
     expect(parseFloat(rows[0]!.standardFee)).toBeGreaterThanOrEqual(parseFloat(rows[0]!.tokenFee));
   });
@@ -201,8 +145,6 @@ describe("the realignment carries forward the price actually in force", () => {
       ["200000.00", "499999.99"],
       ["500000.00", null],
     ]);
-    // Ordering is positional, so the screen lists them smallest-first without the operator
-    // maintaining a sort column by hand.
     expect(rows.map((r) => r.sortOrder)).toEqual([1, 2, 3, 4, 5]);
   });
 });

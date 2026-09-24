@@ -1,34 +1,3 @@
-/**
- * 9PSB's `meterToken` webhook: the only route by which a slow electricity token can reach us.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## Why this is a money-safety test even though no money moves
- *
- * A prepaid electricity token IS the thing the customer paid for. Lose it and they have been debited
- * for nothing they can use, and unlike a failed vend there is nothing to refund against — the disco
- * vended, our float paid, and the only copy of the token was in a webhook we dropped.
- *
- * Three measured facts make that a live risk rather than a hypothetical:
- *
- *   1. A 9PSB electricity vend answers `202 Transaction in progress` at ~20s. Settling later is the
- *      NORMAL path for this product.
- *   2. `billspayment/status` returns `{ transactionStatus, description }` and NO token. So a requery
- *      can tell us the vend succeeded and still never yield the token.
- *   3. Therefore this webhook is the ONLY way a token for a slow vend can reach us. There is no
- *      second chance and no recovery path.
- *
- * ## The bug this file was written against
- *
- * Before the `meter-token` branch existed, the payload
- *
- *     { billerId, customerId, customerName, reference, tokenDetails, debitAccount }
- *
- * carried no `amount`, no `accountnumber`, and no `accountNumber` + `status` pair. It therefore fell
- * through every classifier to `unknown`, failed the `mentionsMoney` test, and was classified `ignored`
- * — which is ACKED 200 with our success envelope and dropped. 9PSB would have counted the notification
- * delivered, never retried, and the customer's token would have been destroyed by a handler reporting
- * success. `classifies the documented payload, and does not silently ignore it` is that bug.
- */
-
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -46,7 +15,6 @@ vi.mock("../../db", () => ({
   pool: {},
 }));
 
-// Valid credential. Authentication itself is covered by the existing PSB webhook suites.
 vi.mock("../../security.js", () => ({ verifyPsbWebhookBasicAuth: () => true }));
 vi.mock("../../security", () => ({ verifyPsbWebhookBasicAuth: () => true }));
 vi.mock("../../fees", () => ({ computeInboundFee: async () => 0 }));
@@ -54,10 +22,6 @@ vi.mock("../../notifications", () => ({
   createNotification: async () => undefined,
   notifyUser: async () => undefined,
 }));
-/*
- * The requery 9PSB's docs demand for INFLOWS. Stubbed to prove a negative: a token notification must
- * never call it, because it is the money path.
- */
 const notificationRequery = vi.fn(async () => ({ responseCode: "00", data: { amount: "100.00" } }));
 vi.mock("../../psb-waas.js", () => ({
   notificationRequery,
@@ -73,7 +37,6 @@ const { billReference, transactionIdFromBillReference, billKindFromReference } =
 
 const provider = new PsbInboundWebhook();
 
-/** 9PSB's documented payload, verbatim from the spec they sent. */
 const meterTokenPayload = (over: Record<string, unknown> = {}) => ({
   eventType: "meterToken",
   billerId: "BP-IKEJA",
@@ -85,7 +48,6 @@ const meterTokenPayload = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-/** A minimal Express req/res pair that records what was sent. */
 function reqRes(body: unknown) {
   const sent: { status?: number; json?: any } = {};
   const req: any = {
@@ -111,7 +73,6 @@ function reqRes(body: unknown) {
   return { req, res, sent };
 }
 
-/** The handler acks and then works in setImmediate, so a test has to wait past the ack. */
 const settle = () => new Promise((r) => setTimeout(r, 30));
 
 beforeAll(async () => {
@@ -146,7 +107,6 @@ beforeAll(async () => {
       last_error text, processed_at timestamp, created_at timestamp DEFAULT now()
     );
   `);
-  // The columns under test come from the migration itself, not a hand-copied version of it.
   for (const stmt of METER_TOKEN_COLUMNS_SQL) await client.exec(stmt);
 });
 
@@ -164,7 +124,6 @@ beforeEach(async () => {
   `);
 });
 
-/** An electricity vend already debited and left `processing`, which is the case this webhook serves. */
 async function seedElectricity(id = 8001, over: { type?: string; status?: string; token?: string } = {}) {
   await client.query(
     `INSERT INTO transactions
@@ -193,18 +152,11 @@ const logs = async () =>
     )
   ).rows;
 
-// ══════════════════════════════════════════════════════════════════════════════
-
 describe("classification", () => {
   const parse = (body: any, query: any = {}) =>
     provider.parse({ body, query, headers: {}, rawBody: JSON.stringify(body) } as any);
 
   it("classifies the documented payload, and does not silently ignore it", () => {
-    /*
-     * THE bug. `ignored` is acked 200 with the success envelope, so 9PSB stops retrying and the token
-     * is destroyed by a handler that reported success. Since this is the only route a slow vend's token
-     * can travel, "ignored" here means the customer never gets what they paid for.
-     */
     const evt = parse(meterTokenPayload());
     expect(evt.kind).toBe("meter_token");
     expect(evt.kind).not.toBe("ignored");
@@ -214,11 +166,6 @@ describe("classification", () => {
   });
 
   it("recognises it by shape even without the eventType field", () => {
-    /*
-     * Their spec names `eventType`, but 9PSB's samples have omitted documented fields before — the
-     * whole reason `detectEvent` reads shape rather than trusting the `?event=` hint. A payload with a
-     * token and a reference is a token notification whatever it calls itself.
-     */
     const { eventType, ...withoutType } = meterTokenPayload() as any;
     expect(parse(withoutType).kind).toBe("meter_token");
   });
@@ -229,21 +176,12 @@ describe("classification", () => {
   });
 
   it("keys idempotency on their echo of our reference, namespaced", () => {
-    /*
-     * `reference` is our own reference echoed back, so it is already unique per transaction and stable
-     * across their retries — exactly what the mutex needs. Namespaced so it cannot collide with an
-     * inflow's nipsessionid in the same (provider, event_ref) unique index.
-     */
     const evt = parse(meterTokenPayload());
     expect(evt.providerRef).toBe(`metertoken:${billReference("electricity", 8001)}`);
     expect(evt.merchantRef).toBe(billReference("electricity", 8001));
   });
 
   it("carries no amount, because the payload has none", () => {
-    /*
-     * A zero here would put a money field on an event that moves none, and a later reader would treat
-     * it as real. Absent is the honest value.
-     */
     expect(parse(meterTokenPayload()).amount).toBeUndefined();
   });
 
@@ -254,10 +192,6 @@ describe("classification", () => {
   });
 
   it("does not swallow an inflow that happens to mention a token", () => {
-    /*
-     * The ordering risk in the other direction. A money-bearing payload must never be diverted into the
-     * token branch, because the token branch credits nothing — that would silently drop a real deposit.
-     */
     const inflow = parse({
       amount: "5000.00",
       accountnumber: "1100011303",
@@ -270,10 +204,6 @@ describe("classification", () => {
 
 describe("the acknowledgement 9PSB requires", () => {
   it("is byte-for-byte the envelope in their spec", async () => {
-    /*
-     * Their integration guide: deviating makes 9PSB retry up to ten times. `status` is lowercase
-     * deliberately — the v3 PDF said "SUCCESS" and the integration guide won.
-     */
     await seedElectricity();
     const { req, res, sent } = reqRes(meterTokenPayload());
     await handleInboundWebhook(provider as any, req, res);
@@ -297,12 +227,6 @@ describe("recording the token", () => {
   });
 
   it("correlates a reference carrying 9PSB's PPY- prefix", async () => {
-    /*
-     * Not defensive programming. 9PSB stores our reference prefixed — visible in their own error
-     * messages, "Transaction with reference 'PPY-9PA…' not found" — so a notification generated from
-     * their records can arrive in the prefixed form while everything we send uses the bare one.
-     * Stripping it is the difference between recognising their notification and dropping it.
-     */
     await seedElectricity();
     const { req, res } = reqRes(
       meterTokenPayload({ reference: `PPY-${billReference("electricity", 8001)}` }),
@@ -314,12 +238,6 @@ describe("recording the token", () => {
   });
 
   it("moves no money and does not touch the ledger status", async () => {
-    /*
-     * The guarantee that makes it safe to accept this from an endpoint authenticated only by a shared
-     * Basic Auth credential with no signature. A token arriving is strong evidence the vend landed —
-     * and acting on strong evidence rather than a verdict is the mistake this codebase has already paid
-     * for. The reconciler decides `status`, on an authenticated server-to-server requery.
-     */
     await seedElectricity();
     const before = await balance();
 
@@ -334,7 +252,6 @@ describe("recording the token", () => {
   });
 
   it("never calls the money requery", async () => {
-    // `notificationRequery` is the inflow confirmation path. A token notification must not enter it.
     await seedElectricity();
     const { req, res } = reqRes(meterTokenPayload());
     await handleInboundWebhook(provider as any, req, res);
@@ -354,11 +271,6 @@ describe("recording the token", () => {
 
 describe("idempotency", () => {
   it("is unchanged by a redelivery of the same notification", async () => {
-    /*
-     * 9PSB retries up to ten times. The mutex stops the second attempt reaching the handler at all, and
-     * the conditional write would stop it anyway — belt and braces, because a token is the one thing
-     * here that cannot be reissued.
-     */
     await seedElectricity();
     for (let i = 0; i < 3; i++) {
       const { req, res } = reqRes(meterTokenPayload());
@@ -371,12 +283,6 @@ describe("idempotency", () => {
   });
 
   it("keeps the FIRST token and refuses to overwrite it with a different one", async () => {
-    /*
-     * The first token recorded is the one the customer has already been shown. Overwriting it would
-     * change the number under them — and if the second value were wrong they would hold a token that
-     * opens nothing, with no record of the one that did. Reported rather than resolved: only somebody
-     * with the disco's records can say which the meter will accept.
-     */
     await seedElectricity(8001, { token: "1111 1111 1111 1111 1111" });
     const { req, res } = reqRes(meterTokenPayload({ tokenDetails: "2222 2222 2222 2222 2222" }));
     await handleInboundWebhook(provider as any, req, res);
@@ -387,21 +293,9 @@ describe("idempotency", () => {
 });
 
 describe("the three refusals — each releases the mutex so 9PSB retries", () => {
-  /*
-   * `failed` renames the event_ref out of the way, freeing it for the provider's next attempt. For
-   * everything else in this pipeline a released mutex risks a double credit; for a token it costs
-   * nothing, because writing the same token twice is writing it once. NOT retrying costs the customer
-   * their electricity, so the asymmetry runs the other way here.
-   */
   const released = async () => (await logs()).some((l) => l.event_ref.startsWith("released:"));
 
   it("refuses a reference it cannot decode, rather than guessing a transaction", async () => {
-    /*
-     * Guessing would write one customer's token onto another customer's row: lost for the payer AND
-     * handed to somebody else. The token stays in the error log, which is deliberately the one place it
-     * is written in full — if we cannot identify the transaction, that line is the only surviving copy
-     * of something a customer paid for.
-     */
     await seedElectricity();
     const { req, res, sent } = reqRes(meterTokenPayload({ reference: "NOT-A-REFERENCE" }));
     await handleInboundWebhook(provider as any, req, res);
@@ -409,7 +303,6 @@ describe("the three refusals — each releases the mutex so 9PSB retries", () =>
 
     expect((await rowOf(8001)).meter_token).toBeNull();
     expect(await released()).toBe(true);
-    // Still acked, because 9PSB requires the envelope; the mutex release is what invites the retry.
     expect(sent.json).toMatchObject({ code: "00" });
   });
 
@@ -424,27 +317,6 @@ describe("the three refusals — each releases the mutex so 9PSB retries", () =>
   });
 
   it("refuses a reference whose own product letter is not electricity", async () => {
-    /*
-     * Caught BEFORE the database is touched, from the reference itself. `9PA…` is an airtime reference,
-     * so a meter token quoting one means the correlation is wrong at the provider's end — and a token
-     * does not belong on an airtime purchase.
-     *
-     * Distinct from the test below, which is the same refusal reached from the other direction. This
-     * one checks what the REFERENCE claims; that one checks what the ROW actually is. A mutation
-     * removing this early check left the suite green until this test existed, because the conditional
-     * write's own `type = 'electricity'` clause was covering for it — defence in depth is only
-     * defensible when each layer is independently pinned.
-     */
-    /*
-     * The row this airtime reference decodes to is an ELECTRICITY vend. That is what makes this the
-     * case where the two layers genuinely differ, and it is the only reason the early check is not
-     * redundant: the conditional write's `type = 'electricity'` clause would be satisfied and the token
-     * would be written, on the strength of a reference we have already established is inconsistent with
-     * itself.
-     *
-     * Verified by mutation — removing the early check makes this test fail while every other refusal
-     * still passes, because for all of those the database clause covers it.
-     */
     await seedElectricity(8002);
     const { req, res } = reqRes(meterTokenPayload({ reference: billReference("airtime", 8002) }));
     await handleInboundWebhook(provider as any, req, res);
@@ -455,11 +327,6 @@ describe("the three refusals — each releases the mutex so 9PSB retries", () =>
   });
 
   it("refuses when the ROW is not electricity, even if the reference says it is", async () => {
-    /*
-     * The same refusal from the other direction: an electricity-shaped reference pointing at a row that
-     * is not an electricity vend. Reached through the conditional write rather than the early check, so
-     * both layers are covered independently.
-     */
     await seedElectricity(8001, { type: "airtime" });
     const { req, res } = reqRes(meterTokenPayload());
     await handleInboundWebhook(provider as any, req, res);
@@ -477,12 +344,6 @@ describe("the three refusals — each releases the mutex so 9PSB retries", () =>
   });
 });
 
-/**
- * The decoder, on its own.
- *
- * Every case here is a refusal rather than a coercion, because the only caller uses the answer to
- * decide whose ledger row receives something worth money.
- */
 describe("decoding a 9PSB bill reference back to a transaction", () => {
   it("round-trips every product", () => {
     for (const kind of ["airtime", "data", "electricity", "cable"] as const) {
@@ -513,12 +374,12 @@ describe("decoding a 9PSB bill reference back to a transaction", () => {
       "",
       "   ",
       "NOT-A-REFERENCE",
-      "9PA00000000000001", // 17 chars — one short
-      "9PA0000000000000012", // 19 chars — one long
-      "9PZ000000000008001", // unknown product letter
-      "FWE000000000008001", // Flutterwave's namespace
-      "202609070749VTA0000000100", // a VTpass request id
-      "9PE00000000000800x", // not all digits
+      "9PA00000000000001",
+      "9PA0000000000000012",
+      "9PZ000000000008001",
+      "FWE000000000008001",
+      "202609070749VTA0000000100",
+      "9PE00000000000800x",
       "9PE 00000000008001",
     ]) {
       expect(transactionIdFromBillReference(bad as string), `${bad} should not decode`).toBeNull();
@@ -530,10 +391,6 @@ describe("decoding a 9PSB bill reference back to a transaction", () => {
   });
 
   it("does not accept exponent or whitespace forms that Number() would", () => {
-    /*
-     * `Number("1e5")` is 100000 and `Number(" 12 ")` is 12. Either would silently name a real but wrong
-     * transaction, which is the failure this decoder exists to prevent.
-     */
     expect(transactionIdFromBillReference("9PE0000000000001e5")).toBeNull();
     expect(transactionIdFromBillReference("9PE0000000000 8001")).toBeNull();
   });

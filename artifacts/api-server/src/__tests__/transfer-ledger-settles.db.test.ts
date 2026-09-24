@@ -1,37 +1,3 @@
-/**
- * A settled transfer settles its statement line, against a real Postgres.
- *
- * ## The gap
- *
- * The transfer route writes its `transactions` row inside the debit transaction as
- * `pending`, and its comment states the intent: the deterministic `PP-XFER-<id>`
- * reference means "this row is joinable to its bank_transfers row and **a later
- * requery can settle both**".
- *
- * It could not. `updateBankTransferStatus` wrote to `bank_transfers` and nothing else,
- * so a transfer settled anywhere other than in its original request — by the 5-minute
- * reconciler, by an admin requery, or by the refund flag — left the statement line
- * `pending` for ever.
- *
- * PRODUCTION VERIFIED, 2026-09-09: `bank_transfers` 3 read `status=failed`,
- * `refund_status=REQUESTED`, while `transactions` 146 for the same ₦1,050 still read
- * `pending`.
- *
- * Two consequences, and the second is not cosmetic:
- *
- *   1. The customer's statement shows a debit that never resolves, and after an
- *      approved refund it sits beside the reversal credit.
- *   2. `dailySpendScope` counts `status = 'completed'` only. A transfer that really
- *      left, but was confirmed by the reconciler rather than by the request, never
- *      counted towards the customer's KYC daily limit.
- *
- * ## Why a database test
- *
- * The guarantee is a conditional UPDATE — matched on a reference, filtered on
- * `pending`. Asserting the source contains an `update` proves nothing about which rows
- * it matches, and "matches nothing" is exactly how this failed. PGlite is real
- * Postgres in-process, so the predicate is adjudicated by an actual planner.
- */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -54,11 +20,6 @@ const { storage, transferLedgerReference } = await import("../storage");
 const USER = "user-xfer-1";
 
 beforeAll(async () => {
-  /*
-   * Literal DDL, mirroring the model — the convention in this suite. `deletion_state`
-   * is included on `users` because a NULL where the model has NOT NULL DEFAULT has
-   * already made a healthy query look broken once; see `execute-returns-a-queryresult.test.ts`.
-   */
   await client.exec(`
     CREATE TABLE wallets (
       id       serial PRIMARY KEY,
@@ -135,7 +96,6 @@ afterAll(async () => {
   await client.close();
 });
 
-/** A pending transfer with the pending statement line the route writes beside it. */
 async function seedPendingTransfer(opts: { amount?: string; fee?: string } = {}) {
   const w = await client.query<{ id: number }>(
     `INSERT INTO wallets (user_id, balance) VALUES ($1, '5000.00') RETURNING id`,
@@ -177,11 +137,6 @@ describe("the reference both tables are joined on", () => {
 
 describe("a transfer confirmed later settles its statement line", () => {
   it("marks the ledger row completed when the reconciler confirms SUCCESS", async () => {
-    /*
-     * The limit hole. Before this, a transfer confirmed by the 5-minute reconciler
-     * stayed `pending` on the statement — and `dailySpendScope` counts `completed`
-     * only, so money that had genuinely left never counted against the daily limit.
-     */
     const { transferId, ledgerId } = await seedPendingTransfer();
 
     await storage.updateBankTransferStatus(transferId, "completed", "PP-XFER-1");
@@ -191,10 +146,6 @@ describe("a transfer confirmed later settles its statement line", () => {
   });
 
   it("marks the ledger row failed when the transfer is flagged for refund", async () => {
-    /*
-     * Exactly the production row: transfer `failed` + `REQUESTED`, statement line
-     * left `pending`.
-     */
     const { transferId, ledgerId } = await seedPendingTransfer();
 
     const flagged = await storage.flagTransferForRefund(
@@ -208,12 +159,6 @@ describe("a transfer confirmed later settles its statement line", () => {
   });
 
   it("settles the line on an idempotent redelivery of the same outcome", async () => {
-    /*
-     * The interrupted-first-attempt case: `bank_transfers` already says `completed`
-     * and the ledger row does not. A redelivery is not an error and must still close
-     * the gap, or the one path most likely to have left it open is the one path that
-     * never fixes it.
-     */
     const { transferId, ledgerId } = await seedPendingTransfer();
     await client.query(`UPDATE bank_transfers SET status = 'completed' WHERE id = $1`, [transferId]);
     expect(await ledgerStatus(ledgerId)).toBe("pending");
@@ -225,17 +170,8 @@ describe("a transfer confirmed later settles its statement line", () => {
 });
 
 describe("approving the refund closes a line flagged before this existed", () => {
-  /*
-   * The retrospective case, and the reason it is a separate path rather than dead
-   * code. Approval can normally only act on a transfer `flagTransferForRefund`
-   * already settled the line for — but a transfer flagged BEFORE that settlement
-   * shipped still has a `pending` line and nothing else will ever look at it: the
-   * transfer is no longer `pending`, so no reconciler and no requery revisits it.
-   * Production has one such row.
-   */
   it("settles a line left pending by an older flag", async () => {
     const { walletId, transferId, ledgerId } = await seedPendingTransfer();
-    // The state production is in: flagged and awaiting approval, line still pending.
     await client.query(
       `UPDATE bank_transfers SET status = 'failed', refund_status = 'REQUESTED' WHERE id = $1`,
       [transferId],
@@ -246,16 +182,11 @@ describe("approving the refund closes a line flagged before this existed", () =>
 
     expect(result).toEqual({ refunded: 1050 });
     expect(await ledgerStatus(ledgerId)).toBe("failed");
-    // And the money is back, once.
     const w = await client.query<{ balance: string }>(`SELECT balance FROM wallets WHERE id = $1`, [walletId]);
     expect(Number(w.rows[0]!.balance)).toBeCloseTo(6050, 2);
   });
 
   it("does not credit twice when approval is repeated", async () => {
-    /*
-     * The guarantee that must survive the addition above: only a REQUESTED refund is
-     * actioned, so a second approval is a no-op and cannot move money again.
-     */
     const { walletId, transferId } = await seedPendingTransfer();
     await client.query(
       `UPDATE bank_transfers SET status = 'failed', refund_status = 'REQUESTED' WHERE id = $1`,
@@ -271,21 +202,6 @@ describe("approving the refund closes a line flagged before this existed", () =>
   });
 });
 
-// ── The refund is LINKED to its transfer, not merely described in a note ─────
-/**
- * ## Why this link had to exist
- *
- * A refund credit carried no reference back to the transfer that caused it — the only connection
- * was the prose in `note`. So the invariant "no transfer is refunded twice" could not be checked
- * structurally, and when I tried to check it anyway I joined credits to transfers by AMOUNT.
- * Transfers 3 and 4 in production are both ₦1,050 on the same wallet, so each matched both credits
- * and the checker reported a double refund that had not happened. I then "corrected" it with a
- * ±2-second window and reproduced the same false positive, because the two refunds landed 23 ms
- * apart.
- *
- * The only sound check available was the arithmetic total across the whole wallet. These assertions
- * are what make it answerable per transfer.
- */
 describe("the refund credit is structurally linked to its transfer", () => {
   const flagged = async () => {
     const seeded = await seedPendingTransfer();
@@ -307,7 +223,6 @@ describe("the refund credit is structurally linked to its transfer", () => {
     const linked = t.rows[0]!.refund_transaction_id;
     expect(linked).not.toBeNull();
 
-    // And it points at a real reversal credit for the right amount.
     const credit = await client.query<{ type: string; amount: string; direction: string }>(
       `SELECT type, amount, direction FROM transactions WHERE id = $1`,
       [linked],
@@ -321,10 +236,6 @@ describe("the refund credit is structurally linked to its transfer", () => {
     const { transferId } = await flagged();
     await storage.approveTransferRefund(transferId, "admin-1");
 
-    /*
-     * The check that was impossible before: count the credits belonging to THIS transfer, by
-     * identity. No amount, no time window.
-     */
     const joined = await client.query<{ credits: string }>(
       `SELECT count(t.id) AS credits
          FROM bank_transfers bt
@@ -336,20 +247,9 @@ describe("the refund credit is structurally linked to its transfer", () => {
   });
 
   it("is not confused by a SECOND transfer of the identical amount on the same wallet", async () => {
-    /*
-     * Production's exact shape, and the case that defeated the amount-based check. Two ₦1,050
-     * transfers on one wallet, both refunded — each must be linked to its own credit and neither
-     * may claim the other's.
-     */
     const first = await flagged();
     const second = await flagged();
 
-    /*
-     * `seedPendingTransfer` creates a fresh wallet per call, so the second transfer is MOVED onto
-     * the first's wallet. That is the production shape being reproduced deliberately — transfers 3
-     * and 4 are both ₦1,050 on wallet 9 — and it is the exact configuration that made an
-     * amount-based join report a refund that had not happened.
-     */
     await client.query(`UPDATE bank_transfers SET wallet_id = $1 WHERE id = $2`, [
       first.walletId,
       second.transferId,
@@ -366,7 +266,6 @@ describe("the refund credit is structurally linked to its transfer", () => {
     const [a, b] = rows.rows;
     expect(a!.refund_transaction_id).not.toBeNull();
     expect(b!.refund_transaction_id).not.toBeNull();
-    // Distinct credits — this is the assertion the amount join could not make.
     expect(a!.refund_transaction_id).not.toBe(b!.refund_transaction_id);
   });
 
@@ -380,10 +279,6 @@ describe("the refund credit is structurally linked to its transfer", () => {
   });
 
   it("cannot let one credit be claimed as the refund for two transfers", async () => {
-    /*
-     * Enforced by a UNIQUE index rather than by code, so it holds against a hand-written UPDATE as
-     * well as against a bug.
-     */
     const first = await flagged();
     const second = await flagged();
     await storage.approveTransferRefund(first.transferId, "admin-1");
@@ -405,10 +300,6 @@ describe("the refund credit is structurally linked to its transfer", () => {
 
 describe("what it must not touch", () => {
   it("leaves a ledger row that is already terminal alone", async () => {
-    /*
-     * Forward transitions only, matching the guard `updateBankTransferStatus` applies
-     * to its own row. A redelivery or a race must not walk a settled row backwards.
-     */
     const { transferId, ledgerId } = await seedPendingTransfer();
     await client.query(`UPDATE transactions SET status = 'completed' WHERE id = $1`, [ledgerId]);
 
@@ -418,14 +309,8 @@ describe("what it must not touch", () => {
   });
 
   it("touches only the row belonging to THIS transfer", async () => {
-    /*
-     * `PP-XFER-1` must not match `PP-XFER-11`. The match is an equality on the whole
-     * reference, not a prefix — a `LIKE 'PP-XFER-1%'` would settle another
-     * customer's transfer, which is the kind of thing a prefix match does quietly.
-     */
     const first = await seedPendingTransfer();
     const second = await seedPendingTransfer();
-    // Force the second reference to be the first's with a digit appended.
     await client.query(
       `UPDATE transactions SET gateway_transaction_reference = $1 WHERE id = $2`,
       [`${transferLedgerReference(first.transferId)}1`, second.ledgerId],
@@ -438,11 +323,6 @@ describe("what it must not touch", () => {
   });
 
   it("does not settle a row of another type carrying the same reference", async () => {
-    /*
-     * `type = 'bank_transfer'` is part of the match. A refund or reversal row stamped
-     * with the same reference for traceability must not be settled by the transfer's
-     * own settlement.
-     */
     const { walletId, transferId, ledgerId } = await seedPendingTransfer();
     const other = await client.query<{ id: number }>(
       `INSERT INTO transactions
@@ -459,16 +339,11 @@ describe("what it must not touch", () => {
 
   it("does not settle anything for a non-terminal status", async () => {
     const { transferId, ledgerId } = await seedPendingTransfer();
-    // `pending` → `pending` is a no-op transition, and must not rewrite the line.
     await storage.updateBankTransferStatus(transferId, "pending");
     expect(await ledgerStatus(ledgerId)).toBe("pending");
   });
 
   it("still settles the transfer when there is no ledger row to settle", async () => {
-    /*
-     * Rows written before the ledger line existed have no match. A no-op is
-     * legitimate; throwing here would make a settleable transfer unsettleable.
-     */
     const w = await client.query<{ id: number }>(
       `INSERT INTO wallets (user_id, balance) VALUES ($1, '100.00') RETURNING id`,
       [USER],

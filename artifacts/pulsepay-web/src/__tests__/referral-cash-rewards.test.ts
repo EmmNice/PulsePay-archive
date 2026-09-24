@@ -1,34 +1,3 @@
-/**
- * Referral cash rewards — web copy and display logic.
- *
- * ## The defects these pin
- *
- * 1. THE SCREEN PROMISED THE WRONG REWARD. ReferralCard said "Share your code,
- *    earn free transfers" and "You earn 3 free transfers"; Rewards.tsx said
- *    "Free transfers are applied automatically to your next transfers". The
- *    reward is ₦500 CASH to the customer AND ₦500 to their friend. Copy that
- *    still mentions free transfers is not stale, it is false advertising about
- *    money.
- *
- * 2. IT IMPLIED CREDITING IS INSTANT. Payout is two-step on the server: `earned`
- *    when the friend qualifies, `paid` when it is released. "Applied
- *    automatically" left a customer sitting in `earned` with no way to tell it
- *    had worked.
- *
- * 3. IT SHOWED A COUNT WHERE THE REAL TOTALS BELONG. The card rendered a
- *    hardcoded free-transfer promise and a `completed` count instead of the
- *    customer's actual earned/paid naira from the API.
- *
- * 4. THE SIGNUP FORM DROPPED THE REFERRAL CODE. Every share link points at
- *    /signup?ref=CODE, but the form had no such field and never read the query
- *    string, so a customer who followed a friend's link got no reward for either
- *    side unless they somehow knew to type the code in.
- *
- * The web suite runs without a DOM (see vitest.config.ts), so component copy is
- * asserted by reading the source — the convention used by
- * no-vendor-names-in-ui.test.ts and security-messaging.test.ts.
- */
-
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -57,7 +26,6 @@ const rewardsPage = read("pages/Rewards.tsx");
 const signupPage = read("pages/Signup.tsx");
 const adminPage = read("pages/Admin.tsx");
 
-/** Source with comments stripped — the assertions are about rendered copy. */
 const stripComments = (s: string) =>
   s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 
@@ -67,7 +35,6 @@ describe("customer-facing copy no longer promises free transfers", () => {
     expect(code).not.toMatch(/free transfers?/i);
     expect(code).not.toMatch(/earn free/i);
     expect(code).not.toMatch(/3 free/);
-    // The specific strings that were there.
     expect(code).not.toContain("Share your code, earn free transfers");
     expect(code).not.toContain("You earn 3 free transfers");
   });
@@ -82,7 +49,6 @@ describe("customer-facing copy no longer promises free transfers", () => {
     for (const [name, source] of [["ReferralCard", referralCard], ["Rewards", rewardsPage]] as const) {
       expect(source, `${name} should use referralsLogic`).toMatch(/from "@\/lib\/referralsLogic"/);
     }
-    // The reward amount is never hardcoded into the markup.
     expect(stripComments(referralCard)).not.toMatch(/₦500/);
     expect(stripComments(rewardsPage)).not.toMatch(/₦500/);
   });
@@ -91,9 +57,6 @@ describe("customer-facing copy no longer promises free transfers", () => {
     expect(referralCard).toMatch(/paidTotalLabel/);
     expect(referralCard).toMatch(/info\.paidNgn/);
     expect(referralCard).toMatch(/info\.earnedNgn/);
-    // The old hardcoded promise line is gone from the rendered markup. Asserted
-    // against comment-stripped source because the component's own docblock
-    // quotes the copy it replaced.
     expect(stripComments(referralCard)).not.toMatch(/You earn \d/);
   });
 
@@ -128,14 +91,12 @@ describe("signup accepts an optional referral code", () => {
   });
 
   it("does not gate submission on the referral code being valid", () => {
-    // No `.refine`/`.min` on referralCode would make a bad code fail the signup.
     expect(signupPage).not.toMatch(/referralCode:\s*z\s*\.string\(\)\.min\(/);
   });
 });
 
 describe("admin referrals surface", () => {
   it("registers the tab, in the tab list AND the sidebar group", () => {
-    // A tab missing from navGroups renders nothing in the sidebar.
     expect(adminPage).toMatch(/type AdminTab =[^;]*"referrals"/);
     expect(adminPage).toMatch(/\{ key: "referrals", label: "Referrals", icon: Gift/);
     expect(adminPage).toMatch(/label: "Finance", items: tabs\.filter\(t => \[[^\]]*"referrals"/);
@@ -165,8 +126,6 @@ describe("admin referrals surface", () => {
     expect(adminPage).toMatch(/\/api\/admin\/referrals\/search\?code=/);
   });
 });
-
-// ── The shared logic, mirrored by the mobile suite ───────────────────────────
 
 describe("referralDisplay", () => {
   const full: ReferralInfo = {
@@ -277,8 +236,6 @@ describe("web and mobile stay in step", () => {
     );
     const exportsOf = (s: string) =>
       [...s.matchAll(/export (?:function|const) (\w+)/g)].map((m) => m[1]).sort();
-    // The two clients must not tell a customer different things about the same
-    // money, so the helper surface is asserted identical.
     expect(exportsOf(mobile)).toEqual(exportsOf(read("lib/referralsLogic.ts")));
   });
 });

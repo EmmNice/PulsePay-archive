@@ -33,7 +33,6 @@ describe('notification categories', () => {
   });
 
   it('falls back to account for unknown, null or empty types', () => {
-    // The neutral bucket — an unknown type must still be shown, not dropped.
     expect(categorizeNotification('something_new')).toBe('account');
     expect(categorizeNotification(null)).toBe('account');
     expect(categorizeNotification(undefined)).toBe('account');
@@ -64,11 +63,6 @@ describe('unread count', () => {
 });
 
 describe('notification tap destinations resolve to real routes', () => {
-  /*
-   * Same guard routes.test.ts applies to router.push call sites: a destination that
-   * is not a real file route is a runtime crash the moment a customer taps a
-   * notification. This checks every route this module can emit against the app tree.
-   */
   const APP_DIR = join(__dirname, '..', '..', 'app');
 
   const walk = (dir: string): string[] =>
@@ -117,14 +111,12 @@ describe('relative time', () => {
   });
 
   it('shows an absolute date beyond a week', () => {
-    // Older than 7 days → a day/month label rather than an ever-growing "Nd".
     const out = formatRelativeTime('2026-07-01T12:00:00Z', now);
     expect(out).not.toMatch(/^\d+[mhd]$/);
     expect(out.length).toBeGreaterThan(0);
   });
 
   it('treats a future timestamp as just now rather than negative', () => {
-    // Device/server clock skew: a notification cannot arrive from the future.
     expect(formatRelativeTime('2026-08-18T12:05:00Z', now)).toBe('just now');
   });
 

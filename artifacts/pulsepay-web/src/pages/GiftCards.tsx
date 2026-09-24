@@ -1,21 +1,3 @@
-/**
- * PulseGifts — the hub.
- * ─────────────────────────────────────────────────────────────────────────────
- * Services → PulseGifts → pick a card → choose an amount. Cards already bought sit at the top.
- *
- * ## Why owned cards come first
- *
- * The catalogue is why a customer opens this page the first time; the card they own is why every time
- * after. A gift card is also the only purchase in this product that is not finished when the payment
- * succeeds — the code still has to be fetched and used — so somebody returning to spend one must not
- * scroll past a shop to find it.
- *
- * ## The kill switch
- *
- * `vouchers_enabled` gates buying and browsing, so the catalogue can answer 503 while the owned list
- * keeps working. That asymmetry is deliberate on the server and this page has to respect it: a disabled
- * product must never look like a lost gift card.
- */
 import { useMemo, useState } from "react";
 import { Link } from "wouter";
 import { useQuery } from "@tanstack/react-query";
@@ -38,10 +20,6 @@ import {
 export default function GiftCards() {
   const [query, setQuery] = useState("");
 
-  /*
-   * The catalogue is already cached server-side and carries `refreshedAt`, so the global 15-second poll
-   * would be a provider round trip every quarter minute for a list of shop names that changes monthly.
-   */
   const catalogueQ = useQuery<{ products: VoucherProduct[] }>({
     queryKey: ["/api/vouchers/catalogue"],
     staleTime: 10 * 60 * 1000,
@@ -49,10 +27,6 @@ export default function GiftCards() {
     retry: 1,
   });
 
-  /*
-   * The owned list keeps the default poll, and that is the point: a `pending` card becomes `issued` when
-   * the sweep or the provider finishes, and the customer is sitting here waiting for exactly that.
-   */
   const mineQ = useQuery<{ vouchers: VoucherOrderSummary[] }>({
     queryKey: ["/api/vouchers"],
     retry: 1,
@@ -63,7 +37,6 @@ export default function GiftCards() {
     [catalogueQ.data, query],
   );
 
-  /** Only live cards. A refunded one belongs in Transactions, not in a wallet of gift cards. */
   const active = useMemo(
     () => (mineQ.data?.vouchers ?? []).filter((v) => v.status === "issued" || v.status === "pending"),
     [mineQ.data],
@@ -90,11 +63,7 @@ export default function GiftCards() {
         )}
 
         <section aria-labelledby={catalogueUnavailable ? undefined : "gift-cards-shop"}>
-          {/*
-            * The heading is suppressed when there is nothing to choose from. "Choose a gift card" directly
-            * above "Gift cards are unavailable right now" promises an action and withdraws it in the next
-            * line — a heading that contradicts the only thing under it is worse than no heading.
-            */}
+          {}
           {!catalogueUnavailable && (
             <h2 id="gift-cards-shop" className="mb-2 px-1 text-overline text-muted-foreground">
               {active.length > 0 ? "Buy another" : "Choose a gift card"}
@@ -136,21 +105,7 @@ export default function GiftCards() {
             </Card>
           )}
 
-          {/*
-            * ── UNAVAILABLE, AND THE CUSTOMER OWNS NOTHING ─────────────────────
-            *
-            * The full state, because in this one case the page genuinely IS empty. Two things the first
-            * version got wrong, both obvious once it was on a real screen:
-            *
-            *   · It said "try again in a few minutes" and offered no way to try, so the instruction
-            *     described work the customer had to do by hand — leave the page and come back.
-            *   · It left the rest of the view blank, which reads as a broken app rather than a supplier
-            *     being briefly unavailable. It now says what PulseGifts is, so the page keeps a purpose
-            *     while it cannot sell anything.
-            *
-            * The copy names no supplier: the customer's relationship is with PulsePay, and naming a vendor
-            * explains nothing they can act on.
-            */}
+          {}
           {catalogueUnavailable && active.length === 0 && (
             <Card
               className="flex flex-col items-center gap-3 px-card py-12 text-center"
@@ -179,13 +134,7 @@ export default function GiftCards() {
             </Card>
           )}
 
-          {/*
-            * ── UNAVAILABLE, BUT THE CUSTOMER OWNS CARDS ───────────────────────
-            *
-            * A compact note rather than the block above. Their cards are why they opened the page and those
-            * still work; a full-height "unavailable" panel would push somebody's own property down the view
-            * to announce that BUYING is off, which is not what they came for.
-            */}
+          {}
           {catalogueUnavailable && active.length > 0 && (
             <Card className="space-y-1 px-card py-4" data-testid="text-gift-cards-buying-unavailable">
               <p className="text-body-strong text-foreground">Buying is unavailable right now</p>
@@ -228,14 +177,8 @@ export default function GiftCards() {
   );
 }
 
-/** A card the customer already owns. Shows state; never a code. */
 function OwnedRow({ voucher }: { voucher: VoucherOrderSummary }) {
   const state = voucherStatusLabel(voucher.status);
-  /*
-   * `waiting` is muted rather than amber: waiting for a gift card is the normal course of events, and a
-   * warning-coloured row teaches customers to worry. Nothing here is emerald either — green means money
-   * arrived, and a gift card is money leaving.
-   */
   const tone =
     state.tone === "positive"
       ? "text-foreground"
@@ -268,7 +211,6 @@ function OwnedRow({ voucher }: { voucher: VoucherOrderSummary }) {
   );
 }
 
-/** A catalogue entry. Goes to the amount picker, never straight to a charge. */
 function ProductRow({ product }: { product: VoucherProduct }) {
   const subtitle = product.categories?.[0] ?? product.description ?? null;
 

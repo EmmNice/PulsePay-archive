@@ -1,19 +1,3 @@
-/**
- * The admin authentication boundary.
- *
- * The finding these pin: admin two-factor authentication was one-factor. Both OTP
- * routes resolved the caller as
- *
- *     getUserId(req) || req.body?.userId || req.headers["x-user-id"]
- *
- * with a comment saying it was "safe because we verify the user is an admin via DB
- * lookup below". The lookup establishes that the NAMED ACCOUNT is an admin. It
- * establishes nothing about the caller. So knowing an administrator's user id was
- * enough to have an OTP sent to their mailbox and then guess six digits — and a
- * correct guess minted an eight-hour admin bearer token. Requesting a fresh OTP
- * reset the five-attempt counter, so the guessing budget was effectively unbounded
- * per IP window.
- */
 import fs from "fs";
 import path from "path";
 
@@ -45,9 +29,6 @@ describe("admin token types are not interchangeable", () => {
     process.env.SESSION_SECRET = STRONG_SECRET;
     const challenge = issueAdminChallengeToken("admin-1")!;
     expect(challenge).toBeTruthy();
-    // A challenge proves only "this caller knew the password". Accepting it as the
-    // post-2FA bearer token would let the OTP step be skipped in the other
-    // direction — password only, no second factor.
     expect(verifyAdminToken(challenge)).toBeNull();
     expect(verifyAdminChallengeToken(challenge)?.userId).toBe("admin-1");
   });
@@ -63,7 +44,6 @@ describe("admin token types are not interchangeable", () => {
     process.env.SESSION_SECRET = STRONG_SECRET;
     const challenge = issueAdminChallengeToken("admin-1")!;
     const [id, exp, , sig] = challenge.split(".");
-    // Swapping the purpose invalidates the signature, because purpose is signed.
     const forged = `${id}.${exp}.admin-session.${sig}`;
     expect(verifyAdminToken(forged)).toBeNull();
     expect(verifyAdminChallengeToken(forged)).toBeNull();
@@ -129,8 +109,6 @@ describe("the OTP routes require the password factor", () => {
   const routes = read("routes/routes.ts");
 
   it("no longer accepts a caller-supplied user id as identity", () => {
-    // This is the bypass. Both routes read it, and `otp/verify` minted an 8-hour
-    // admin bearer token on success.
     expect(routes).not.toContain('getUserId(req) || req.body?.userId || req.headers["x-user-id"]');
   });
 
@@ -158,11 +136,6 @@ describe("the OTP routes require the password factor", () => {
 
 describe("the admin bearer token is not left lying around in the browser", () => {
   const WEB = path.resolve(__dirname, "../../../pulsepay-web/src");
-  /*
-   * Comments are stripped, because these assertions are about CODE. A docblock that
-   * explains why the customer stub deliberately carries no bearer token necessarily
-   * names the header it is not sending, and that prose should not read as a violation.
-   */
   const webRead = (rel: string) =>
     fs
       .readFileSync(path.join(WEB, rel), "utf8")
@@ -170,21 +143,10 @@ describe("the admin bearer token is not left lying around in the browser", () =>
       .replace(/^\s*\/\/.*$/gm, "");
 
   it("is read from sessionStorage only", () => {
-    // localStorage kept an 8-hour admin credential across browser restarts, long
-    // after the console was closed, readable by any script on the origin.
-    /*
-     * The bearer-token plumbing moved out of the shared query client into
-     * `lib/adminHeaders.admin.ts`, which only the admin build imports (via the
-     * `@admin-headers` alias). That is what keeps the token, its header name and this
-     * storage read out of the customer artifact entirely rather than merely out of its
-     * execution path.
-     */
-    // The console now carries the STAFF bearer (X-Staff-Token), stored in sessionStorage only.
     const headers = webRead("lib/adminHeaders.admin.ts");
     expect(headers).not.toContain('localStorage.getItem("staffToken")');
     expect(headers).toContain('sessionStorage.getItem("staffToken")');
 
-    // And the customer stand-in must not read any staff token at all.
     const stub = webRead("lib/adminHeaders.customer.ts");
     expect(stub).not.toContain("staffToken");
     expect(stub).not.toContain("X-Staff-Token");

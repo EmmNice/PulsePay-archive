@@ -1,16 +1,3 @@
-/**
- * A purchase screen may not claim more than the provider told us.
- *
- * ## The finding
- *
- * All four bill screens called `setSuccess(true)` on any 2xx and ignored the
- * `providerStatus` the server had always been sending. So "accepted, outcome
- * unknown" and "confirmed delivered" rendered the same green screen — and a
- * purchase the reconciler later refunded had already been reported as a success.
- *
- * Nothing asserted what the success screen claimed, which is how it survived. The
- * assertions below are about the CLAIM, not the layout.
- */
 import { describe, it, expect } from 'vitest';
 import { describePurchaseOutcome, describeRefundedError, shouldCelebrate } from '../purchaseOutcome';
 
@@ -25,7 +12,6 @@ describe('a refunded bill error becomes a clean result, not a form error', () =>
     expect(out).not.toBeNull();
     expect(out!.delivered).toBe(false);
     expect(out!.body).toContain('Nothing has been charged');
-    // Never celebrated — the money came back, nothing was delivered.
     expect(shouldCelebrate(out!)).toBe(false);
   });
 
@@ -55,11 +41,6 @@ describe('only a confirmed delivery is reported as done', () => {
   });
 
   it('does NOT celebrate a merely accepted vend', () => {
-    /*
-     * The exact case the user hit: a 201 with providerStatus "pending" rendered
-     * "Airtime Sent!". The money has left, but nobody has confirmed the airtime
-     * arrived.
-     */
     const out = describePurchaseOutcome({ status: 'processing', providerStatus: 'pending' }, WHAT);
     expect(out.delivered).toBe(false);
     expect(out.tone).toBe('pending');
@@ -68,11 +49,6 @@ describe('only a confirmed delivery is reported as done', () => {
   });
 
   it('never claims success without an explicit delivered', () => {
-    /*
-     * Fails CLOSED. An older server build, a proxy dropping the field, or a shape
-     * we do not recognise must not be read as confirmation — under-claiming costs
-     * a glance at the history, over-claiming is the bug.
-     */
     for (const response of [
       {},
       null,
@@ -96,19 +72,13 @@ describe('only a confirmed delivery is reported as done', () => {
   });
 
   it('reports a refund as not completed, never as success', () => {
-    // Cannot currently reach the client on a 2xx, but if that changes a refund
-    // must not fall through to the default and read as pending-but-fine.
     const out = describePurchaseOutcome({ status: 'refunded', providerStatus: 'pending' }, WHAT);
     expect(out.delivered).toBe(false);
     expect(out.title).toMatch(/not completed/i);
-    // Widened from /returned to your wallet/: the copy was restandardised to bank
-    // phrasing ("refunded in full"). What must hold is the PROMISE, not the wording.
     expect(out.body).toMatch(/refunded|returned/i);
   });
 
   it('lets a ledger failure override a delivered provider status', () => {
-    // If our own ledger says the money came back, that wins — the customer's
-    // balance is the thing they can check.
     expect(describePurchaseOutcome({ status: 'refunded', providerStatus: 'delivered' }, WHAT).delivered).toBe(false);
   });
 });
@@ -126,12 +96,8 @@ describe('the copy is honest about what happened', () => {
   });
 
   it('tells the customer the money moved AND that a failure self-corrects', () => {
-    // Both halves matter. "Processing" alone invites "did you take my money?", and
-    // the auto-refund is the reassurance that makes waiting acceptable.
     const body = describePurchaseOutcome({ providerStatus: 'pending' }, WHAT).body;
     expect(body).toMatch(/debited/i);
-    // Same widening. The guarantee is that a failure self-corrects without the
-    // customer chasing it; "refunded automatically" states it as a bank would.
     expect(body).toMatch(/refunded automatically|return the money automatically/i);
   });
 });

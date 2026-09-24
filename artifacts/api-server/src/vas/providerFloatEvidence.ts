@@ -1,62 +1,15 @@
-/**
- * WHICH PROVIDERS CAN TELL US WHAT WE HOLD WITH THEM — and which cannot.
- * ═════════════════════════════════════════════════════════════════════════════════════
- *
- * A float account can only be reconciled against an EXTERNAL figure. If the provider will not tell us
- * our own balance, then every number we hold for that float is our own arithmetic, and checking our
- * arithmetic against itself proves nothing. That distinction decides whether an opening position may
- * be captured automatically, so it is recorded here as data rather than re-derived at each call site.
- *
- * ## Why this is a table and not an `if`
- *
- * The temptation with a missing balance endpoint is to substitute something adjacent: sum the
- * per-customer wallets, take the last webhook, total the transfers we believe we sent. Each of those
- * is a DERIVED figure wearing an authoritative one's clothes, and each would silently convert "we
- * cannot verify this float" into "this float verifies". Writing the verdict down per provider, with the
- * exact endpoint that justifies it, makes the substitution visible as a change to this file.
- *
- * ## The verdicts, and what each licenses
- *
- * · `AUTHORITATIVE_BALANCE` — the provider returns OUR float balance from a named endpoint. An opening
- *   position may be captured automatically from it, and the float can be reconciled continuously.
- * · `BLOCKED` — no such endpoint. The opening position must stay BLOCKED and the float stays
- *   un-reconciled, reported as un-evidenced. It is NOT to be estimated, back-derived from movement, or
- *   inferred from a per-customer aggregate.
- *
- * There is deliberately no third verdict for "close enough".
- */
-
-/** Whether a provider exposes an authoritative figure for the float WE hold with it. */
 export type FloatEvidenceVerdict = "AUTHORITATIVE_BALANCE" | "BLOCKED";
 
 export interface ProviderFloatEvidence {
-  /** The provider key as it is stored in `vas_provider_balance_snapshot.provider`. */
   provider: string;
   verdict: FloatEvidenceVerdict;
-  /** The ledger account this provider's float lives in, so the verdict is traceable to a balance. */
   accountCode: string;
-  /** The exact call that returns our balance. Null when the verdict is BLOCKED. */
   endpoint: string | null;
-  /** Why the verdict is what it is — the sentence an auditor gets instead of a shrug. */
   reason: string;
-  /**
-   * What was actually checked before concluding BLOCKED, so the conclusion is falsifiable. A provider
-   * shipping a balance endpoint later should be able to read this and see exactly what to change.
-   */
   endpointsChecked?: readonly string[];
 }
 
-/**
- * Every provider float this system holds a position in, and whether it can be proven.
- *
- * One entry per float, including the BLOCKED ones. Omitting the blocked providers would make this look
- * like a list of reconcilable floats rather than a complete account of what we hold and cannot check.
- */
 export const PROVIDER_FLOAT_EVIDENCE: Readonly<Record<string, ProviderFloatEvidence>> = {
-  /*
-   * The only reconcilable float in the system. VTpass is prepaid and answers two questions nobody else
-   * here answers: what our balance is, and what each vend charged it.
-   */
   vtpass: {
     provider: "vtpass",
     verdict: "AUTHORITATIVE_BALANCE",
@@ -68,16 +21,6 @@ export const PROVIDER_FLOAT_EVIDENCE: Readonly<Record<string, ProviderFloatEvide
       "opening position can be captured from the provider and the float reconciled continuously.",
   },
 
-  /*
-   * 9PSB. The pooled float is the account customer funding lands in, and there is no endpoint for it.
-   *
-   * `wallet_enquiry` and `get_wallet` both return a balance, which is exactly what makes this worth
-   * spelling out: they are PER-CUSTOMER balances, keyed by NUBAN and BVN respectively. Summing them
-   * would produce a figure for the customer wallets, not for the pooled operating float, and it would
-   * be assembled by us from N calls rather than reported by 9PSB as one position. That is a derived
-   * number, and using it as a reconciliation anchor would be the precise error this registry exists to
-   * prevent.
-   */
   psb: {
     provider: "psb",
     verdict: "BLOCKED",
@@ -97,11 +40,6 @@ export const PROVIDER_FLOAT_EVIDENCE: Readonly<Record<string, ProviderFloatEvide
     ],
   },
 
-  /*
-   * The card issuer. Per-card balances exist and are used; the corporate float behind them does not
-   * appear in the API at all. `float_alert_threshold_usd` defaults to 0 precisely because there is no
-   * figure to compare a threshold against.
-   */
   swerv: {
     provider: "swerv",
     verdict: "BLOCKED",
@@ -117,11 +55,6 @@ export const PROVIDER_FLOAT_EVIDENCE: Readonly<Record<string, ProviderFloatEvide
     ],
   },
 
-  /*
-   * Flutterwave is a collections gateway here, not a float we pre-fund: money passes through it to the
-   * bank. Listed so the table answers "every provider", and BLOCKED because settlement timing means
-   * any balance would have to be inferred from our own expectations.
-   */
   flutterwave: {
     provider: "flutterwave",
     verdict: "BLOCKED",
@@ -135,17 +68,10 @@ export const PROVIDER_FLOAT_EVIDENCE: Readonly<Record<string, ProviderFloatEvide
   },
 } as const;
 
-/** The evidence entry for a provider, or null when the provider is not a known float. */
 export function floatEvidenceFor(provider: string): ProviderFloatEvidence | null {
   return PROVIDER_FLOAT_EVIDENCE[String(provider ?? "").trim().toLowerCase()] ?? null;
 }
 
-/**
- * Whether an opening position may be captured from this provider's own reported balance.
- *
- * An unknown provider is refused, not defaulted. A float nobody has assessed is exactly the case where
- * an automatic capture would invent an anchor.
- */
 export function mayCaptureOpeningPositionAutomatically(provider: string): {
   allowed: boolean;
   reason: string;
@@ -166,7 +92,6 @@ export function mayCaptureOpeningPositionAutomatically(provider: string): {
   return { allowed: true, reason: entry.reason };
 }
 
-/** The whole table, for the readiness matrix and the float diagnostics. */
 export function floatEvidenceReport() {
   const providers = Object.values(PROVIDER_FLOAT_EVIDENCE);
   return {

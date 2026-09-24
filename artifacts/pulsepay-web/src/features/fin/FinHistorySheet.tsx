@@ -1,15 +1,3 @@
-/**
- * Conversation history.
- *
- * A bottom sheet rather than a separate route: history is a way of getting back into
- * a conversation, not a destination. A route would put a page between the customer
- * and their thread, add a back-stack entry, and lose the chat's scroll position on
- * return.
- *
- * Grouped by Today / Yesterday / Earlier because a bare list of timestamps is
- * unreadable once there are more than a few — the customer thinks "the one from this
- * morning", not "the one at 11:04".
- */
 import { Loader2, MessageSquarePlus } from "lucide-react";
 
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -25,7 +13,6 @@ export interface FinConversationSummary {
   active: boolean;
 }
 
-/** Start-of-day in the browser's own timezone, which is what "today" means here. */
 function startOfDay(d: Date): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 }
@@ -104,11 +91,7 @@ export function FinHistorySheet({
             </div>
           )}
 
-          {/*
-            * Empty state that explains rather than just saying "nothing here".
-            * A first-time customer has no history by definition, and telling them
-            * their conversations WILL be kept is the useful information.
-            */}
+          {}
           {!loading && conversations.length === 0 && (
             <div className="py-10 text-center">
               <p className="text-sm font-semibold text-foreground">No conversations yet</p>
@@ -145,11 +128,7 @@ export function FinHistorySheet({
                         <div className="min-w-0 flex-1">
                           <div className="flex items-baseline gap-2">
                             <p className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
-                              {/*
-                                * Titles come from the customer's own first question,
-                                * set server-side. "Chat 1" would tell them nothing
-                                * about which thread they are looking at.
-                                */}
+                              {}
                               {c.title ?? "Untitled conversation"}
                             </p>
                             <span className="shrink-0 text-micro tabular-nums text-muted-foreground">

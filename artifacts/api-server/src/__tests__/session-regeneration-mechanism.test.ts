@@ -1,21 +1,3 @@
-/**
- * Session regeneration has to actually work, on a real express-session.
- *
- * Adding `regenerateSession()` to the login paths is the highest-risk change in
- * the security pass: if it misbehaves, nobody can sign in. The source-level test
- * next door proves the call is in the right place; this one proves the mechanism
- * does what the login handlers need from it.
- *
- * Four properties matter:
- *   1. The session id changes. That is the entire point — a pre-auth id must not
- *      be promoted to an authenticated one.
- *   2. Data written AFTER regeneration survives, because the handlers set
- *      `userId` next and then `save()`.
- *   3. `req.session.id` is the new id by the time the handler reads it — the login
- *      path passes it to `bindDeviceAndKillOtherSessions` and records it in
- *      `active_sessions`, so a stale value would bind the wrong session.
- *   4. The old id no longer resolves to a session, so a planted cookie is dead.
- */
 import http from "http";
 import type { AddressInfo } from "net";
 
@@ -25,7 +7,6 @@ import session from "express-session";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
-/** The helper under test, re-declared verbatim from localAuth.ts. */
 function regenerateSession(req: any): Promise<"ok" | "error" | "timeout"> {
   return new Promise((resolve) => {
     if (typeof req.session?.regenerate !== "function") {
@@ -52,13 +33,11 @@ app.use(
   }),
 );
 
-/** Stands in for the reactivation flow, which writes to a pre-auth session. */
 app.post("/pre-auth", (req: any, res) => {
   req.session.pendingReactivation = { userId: "victim", startedAt: Date.now() };
   req.session.save(() => res.json({ sid: req.session.id }));
 });
 
-/** Stands in for a login handler. */
 app.post("/login", async (req: any, res) => {
   const before = req.session.id;
   const outcome = await regenerateSession(req);
@@ -76,7 +55,6 @@ app.post("/login", async (req: any, res) => {
     res.json({
       outcome,
       before,
-      // What the handler would hand to bindDeviceAndKillOtherSessions.
       idSeenByHandler: req.session.id,
       userId: req.session.userId,
     });
@@ -119,11 +97,9 @@ describe("regenerateSession on a real express-session", () => {
 
     expect(body.outcome).toBe("ok");
     expect(body.userId).toBe("u1");
-    // 1 and 3: the id changed, and the handler sees the NEW one.
     expect(body.before).toBe(preAuthSid);
     expect(body.idSeenByHandler).not.toBe(preAuthSid);
 
-    // 2: the authenticated session is usable on the next request.
     const newCookie = sidOf(login)!;
     expect(newCookie).toBeTruthy();
     const me = await fetch(`${base}/whoami`, { headers: { cookie: `connect.sid=${newCookie}` } });
@@ -139,7 +115,6 @@ describe("regenerateSession on a real express-session", () => {
       headers: { cookie: `connect.sid=${plantedCookie}` },
     });
 
-    // 4: the attacker still holds the cookie they planted. It resolves to nothing.
     const stale = await fetch(`${base}/whoami`, {
       headers: { cookie: `connect.sid=${plantedCookie}` },
     });
@@ -169,7 +144,6 @@ describe("regenerateSession on a real express-session", () => {
   });
 
   it("reports ok rather than failing when the store has no regenerate", async () => {
-    // Defensive: a session implementation without regenerate() must not break login.
     expect(await regenerateSession({ session: {} })).toBe("ok");
     expect(await regenerateSession({})).toBe("ok");
   });

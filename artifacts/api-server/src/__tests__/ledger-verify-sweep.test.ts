@@ -1,22 +1,3 @@
-/**
- * THE LEDGER VERIFICATION SWEEP — what a failed invariant turns into.
- * ═════════════════════════════════════════════════════════════════════════════════════
- *
- * `ledgerVerify.ts` decides whether the journal is coherent; `ledgerVerifySweep.ts` decides what
- * a person is told about it. This suite covers the second, which is where the operational value
- * is: verification that nobody reads is verification that did not happen.
- *
- * Two properties matter more than the rest, and neither is about arithmetic:
- *
- *   1. **One alert per incident, not one per pass.** The sweep runs every 30 minutes and an
- *      unresolved discrepancy is re-found every time. An alert that repeats itself is one people
- *      learn to close unread — the wallet drift sweep documents the same rule.
- *
- *   2. **One incident across replicas.** Every app instance runs every scheduled job; there is no
- *      leader election anywhere in this repository. `alertCoalescing` in securityTelemetry is a
- *      per-process map and cannot dedupe across instances, so the partial unique index on the
- *      incident table is what does it. The concurrent case below is the one that proves it.
- */
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -34,7 +15,6 @@ vi.mock("../db", () => ({
   pool: {},
 }));
 
-/** Every security event the sweep raises, so "alarm once" is directly assertable. */
 const raised: Array<{ type: string; severity?: string; details?: string }> = [];
 vi.mock("../securityTelemetry", () => ({
   logSecurityEvent: async (type: string, options: any = {}) => {
@@ -51,11 +31,6 @@ const { sweepLedgerVerification, findingsFrom, LEDGER_INCIDENT_KINDS } = await i
 );
 const { verifyLedger } = await import("../ledgerVerify.js");
 
-/*
- * `verifyLiveLedger` takes a client off the real pool, which does not exist here. The sweep is
- * otherwise untouched — it still runs its own findings mapping, its own inserts and its own
- * alerting against PGlite.
- */
 vi.mock("../ledgerVerify", async () => {
   const actual = await vi.importActual<any>("../ledgerVerify");
   return {
@@ -164,18 +139,12 @@ async function incidents(): Promise<any[]> {
   return r.rows as any[];
 }
 
-/** A wallet whose stored balance the journal cannot account for — the ₦5,000 shape. */
 async function seedWalletDisagreement(): Promise<number> {
   const w = await seedWallet("0.00");
   await moneyRow({ type: "funding", to: w, amount: "1000.00", before: "0.00", after: "1000.00" });
-  // Balance moves with no row, exactly like the production continuity break.
   await client.query(`UPDATE wallets SET balance = 950.00 WHERE id = $1`, [w]);
   return w;
 }
-
-// ═════════════════════════════════════════════════════════════════════════════════════
-// The mapping — pure, no database
-// ═════════════════════════════════════════════════════════════════════════════════════
 
 describe("findingsFrom maps each broken invariant to one finding", () => {
   const clean = {
@@ -209,7 +178,6 @@ describe("findingsFrom maps each broken invariant to one finding", () => {
     const f = findingsFrom({ ...clean, internalClearingMinor: 500000 });
     expect(f[0]!.kind).toBe("ONE_LEGGED_TRANSFER");
     expect(f[0]!.severity).toBe("critical");
-    // The wording has to say where the money went, not just that a number is wrong.
     expect(f[0]!.detail).toMatch(/reached nobody/);
   });
 
@@ -225,7 +193,6 @@ describe("findingsFrom maps each broken invariant to one finding", () => {
   });
 
   it("treats a stale balance cache as high, not critical", () => {
-    // The entries are authoritative, so this is a wrong readout rather than lost money.
     const f = findingsFrom({
       ...clean,
       cacheDisagreements: [{ code: "asset:vas_prepaid", cachedMinor: 1, rebuiltMinor: 2, differenceMinor: -1 }],
@@ -235,7 +202,6 @@ describe("findingsFrom maps each broken invariant to one finding", () => {
   });
 
   it("does not raise a finding for a row that is merely awaiting settlement", () => {
-    // A pending row has correctly not moved money, so its absence is not a discrepancy.
     const f = findingsFrom({
       ...clean,
       skippedTransactions: [{ reason: "awaiting_settlement", count: 3, totalMinor: 90000 }],
@@ -258,10 +224,6 @@ describe("findingsFrom maps each broken invariant to one finding", () => {
   });
 
   it("reports every broken invariant separately rather than collapsing them", () => {
-    /*
-     * Separate incidents on purpose: a cache drift and a negative customer position are
-     * different investigations, and resolving one must not close the other.
-     */
     const f = findingsFrom({
       ...clean,
       trialBalanceMinor: 1,
@@ -274,14 +236,9 @@ describe("findingsFrom maps each broken invariant to one finding", () => {
         { walletId: 7, storedMinor: 0, derivedMinor: 300, differenceMinor: -300, occurrences: 1 },
       ],
     });
-    // Every kind, each its own finding — so the set must be exactly LEDGER_INCIDENT_KINDS.
     expect(f.map((x) => x.kind).sort()).toEqual([...LEDGER_INCIDENT_KINDS].sort());
   });
 });
-
-// ═════════════════════════════════════════════════════════════════════════════════════
-// The sweep — incidents and alerting
-// ═════════════════════════════════════════════════════════════════════════════════════
 
 describe("the sweep records findings and alarms once", () => {
   it("says nothing and opens no incident for a coherent journal", async () => {
@@ -313,7 +270,6 @@ describe("the sweep records findings and alarms once", () => {
     expect(raised).toHaveLength(1);
     expect(raised[0]!.type).toBe("ledger_verification_failed");
     expect(raised[0]!.severity).toBe("critical");
-    // The house convention: the alert says what will and will not happen next.
     expect(raised[0]!.details).toMatch(/Nothing has been changed — this needs a person/);
   });
 
@@ -323,10 +279,9 @@ describe("the sweep records findings and alarms once", () => {
     await sweepLedgerVerification();
     expect(raised).toHaveLength(1);
 
-    // Four more passes over an unresolved discrepancy — a full two hours at the real cadence.
     for (let i = 0; i < 4; i++) await sweepLedgerVerification();
 
-    expect(raised).toHaveLength(1); // still one
+    expect(raised).toHaveLength(1);
     const rows = await incidents();
     expect(rows).toHaveLength(1);
     expect(Number(rows[0]!.check_count)).toBe(5);
@@ -337,7 +292,6 @@ describe("the sweep records findings and alarms once", () => {
     await sweepLedgerVerification();
     const before = (await incidents())[0]!;
 
-    // The drift widens. The incident must reflect what is true now, not what was first seen.
     await client.query(`UPDATE wallets SET balance = 100.00 WHERE id = $1`, [w]);
     await sweepLedgerVerification();
     const after = (await incidents())[0]!;
@@ -352,7 +306,6 @@ describe("the sweep records findings and alarms once", () => {
     await sweepLedgerVerification();
     expect(raised).toHaveLength(1);
 
-    // Only a human closes one of these; the sweep never sets RESOLVED itself.
     await client.query(
       `UPDATE ledger_verification_incident SET status = 'RESOLVED', resolved_at = now(),
               resolved_by = 'admin', resolution_note = 'investigated' WHERE status = 'OPEN'`,
@@ -366,7 +319,6 @@ describe("the sweep records findings and alarms once", () => {
   });
 
   it("opens one incident per kind so resolving one does not hide another", async () => {
-    // A wallet the journal cannot explain AND a row it could not place at all.
     await seedWalletDisagreement();
     await moneyRow({ type: "airtime", amount: "50.00", from: null, to: null });
 
@@ -378,12 +330,6 @@ describe("the sweep records findings and alarms once", () => {
   });
 
   it("survives concurrent passes without duplicating an incident or an alert", async () => {
-    /*
-     * This is the replica case. Every app instance runs every scheduled job and there is no
-     * leader election in this repository, so several sweeps genuinely do find the same
-     * discrepancy at once. The partial unique index is what makes exactly one of them the
-     * reporter — `alertCoalescing` is per-process and could not.
-     */
     await seedWalletDisagreement();
 
     const summaries = await Promise.all([
@@ -399,11 +345,10 @@ describe("the sweep records findings and alarms once", () => {
   });
 
   it("never throws when verification itself fails", async () => {
-    // A detector that can take the process down is worse than no detector.
     await client.exec(`DROP TABLE ledger_entries CASCADE`);
     const summary = await sweepLedgerVerification();
     expect(summary.errors).toBeGreaterThan(0);
     expect(summary.findings).toBe(0);
-    await applyLedger(); // put it back for any later case
+    await applyLedger();
   });
 });

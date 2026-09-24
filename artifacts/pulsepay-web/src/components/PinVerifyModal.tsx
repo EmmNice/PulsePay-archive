@@ -19,18 +19,7 @@ interface PinVerifyModalProps {
   pinError?: string | null;
   lockedUntil?: string | null;
   isLocked?: boolean;
-  /**
-   * Which action this authorises, for passkey step-up. When set, a passkey
-   * assertion is attempted automatically before the PIN grid is usable — see
-   * `useWebauthnStepUp`. Omitted entirely means this modal behaves exactly as
-   * it did before this feature existed: PIN entry only.
-   */
   webauthnScope?: WebauthnScope;
-  /**
-   * Called with the grant nonce on a successful passkey step-up, INSTEAD of
-   * `onVerified`. The caller sends this nonce as `webauthnAuthorization`
-   * alongside the same request it would otherwise send `pin` on.
-   */
   onWebauthnAuthorized?: (nonce: string) => void;
 }
 
@@ -149,7 +138,7 @@ export function PinVerifyModal({
     <>
       <Dialog open={open && !showLocked} onOpenChange={(v) => { if (!v) onClose(); }}>
         <DialogContent className="max-w-sm mx-auto rounded-3xl border-0 shadow-2xl p-0 overflow-hidden">
-          {/* Header */}
+          {}
           <div className="bg-primary-fill px-6 pt-8 pb-10 text-primary-foreground text-center">
             <div className="w-16 h-16 bg-white/20 rounded-2xl flex items-center justify-center mx-auto mb-4">
               <Lock className="w-9 h-9" />
@@ -165,11 +154,7 @@ export function PinVerifyModal({
           </div>
 
           <div className="px-6 py-6 space-y-5 -mt-4 bg-card rounded-t-3xl">
-            {/*
-              Passkey step-up. "unavailable" renders nothing (via
-              WebauthnStepUpChrome), so a customer who never registered a
-              passkey sees exactly the PIN grid this modal always had.
-            */}
+            {}
             {webauthnScope && (
               <div className="-mb-1">
                 <WebauthnStepUpChrome
@@ -218,15 +203,7 @@ export function PinVerifyModal({
               </Button>
             </div>
 
-            {/*
-              SPA navigation, not a raw <a href>.
-              A plain anchor triggers a full page load, which tears down the
-              running app and remounts it. /support is a ProtectedRoute, so on the
-              fresh mount it renders before the auth query has resolved and bounces
-              the customer to the login screen — from the middle of a payment. The
-              modal is closed first so the customer is not left with a dialog open
-              behind the page they land on.
-            */}
+            {}
             <p className="text-center text-xs text-muted-foreground">
               Forgot your PIN?{" "}
               <button

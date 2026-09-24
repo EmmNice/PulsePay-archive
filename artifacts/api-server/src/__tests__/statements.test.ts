@@ -1,19 +1,3 @@
-/**
- * Statement of Account tests.
- *
- * Two separable concerns, tested separately:
- *
- *   assembleStatement — the arithmetic and provenance. This is where a statement
- *   can be wrong in a way that matters, so it is tested against real Postgres with
- *   real rows. The important assertions are that balances come from the recorded
- *   snapshots and that a missing snapshot is reported as missing rather than
- *   replaced with a computed figure.
- *
- *   renderStatementPdf — that a valid PDF actually comes out. Deliberately checked
- *   by inspecting the bytes, because "the endpoint returned 200" is exactly the
- *   evidence that lets a broken or empty document ship.
- */
-
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -35,7 +19,6 @@ const { assembleStatement, renderStatementPdf } = await import("../statements");
 const USER = "cust-1";
 const WALLET = 1;
 
-/** Collect a stream into a Buffer so the PDF bytes can be inspected. */
 function collect(): { stream: Writable; done: Promise<Buffer> } {
   const chunks: Buffer[] = [];
   let resolve!: (b: Buffer) => void;
@@ -48,8 +31,6 @@ function collect(): { stream: Writable; done: Promise<Buffer> } {
 }
 
 beforeAll(async () => {
-  // Only the columns the statement reads. A full schema copy would rot against
-  // the real one without testing anything extra.
   await client.exec(`
     CREATE TABLE users (
       id text PRIMARY KEY, email text, first_name text, last_name text, middle_name text,
@@ -173,8 +154,6 @@ describe("balances come from the ledger, not from arithmetic on the page", () =>
     `);
     const s = await assembleStatement({ userId: USER, from: FROM, to: TO });
     expect(s.rows).toHaveLength(0);
-    // Still a recorded figure — the closing snapshot of the last movement before
-    // the period — not a number derived by summing anything.
     expect(s.openingBalance).toBe(5000);
     expect(s.closingBalance).toBe(5000);
   });
@@ -186,9 +165,6 @@ describe("balances come from the ledger, not from arithmetic on the page", () =>
   });
 
   it("declares balances unavailable rather than inventing them", async () => {
-    // Rows predating the snapshot columns. A statement that quietly computes a
-    // balance here looks authoritative and may not reconcile, which is the worst
-    // possible failure for this document.
     await client.exec(`
       INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, type, direction, status, created_at)
       VALUES (${WALLET}, NULL, 1000.00, 'airtime', 'DEBIT', 'completed', '2026-07-05T10:00:00Z');
@@ -197,7 +173,6 @@ describe("balances come from the ledger, not from arithmetic on the page", () =>
     expect(s.openingBalance).toBeNull();
     expect(s.closingBalance).toBeNull();
     expect(s.balancesUnavailable).toBe(true);
-    // The transactions themselves are still complete and reported.
     expect(s.rows).toHaveLength(1);
     expect(s.rows[0]!.balance).toBeNull();
   });
@@ -223,8 +198,6 @@ describe("the movement columns", () => {
     const transfer = s.rows.find((r) => r.description.startsWith("Bank transfer"))!;
     expect(transfer.providerReference).toBeNull();
     expect(transfer.fee).toBe(50);
-    // An empty cell means "no fee recorded against this row", which is not the
-    // same claim as zero.
     expect(s.rows.find((r) => r.description.startsWith("Airtime"))!.fee).toBeNull();
     expect(s.totals.fees).toBe(50);
   });
@@ -259,8 +232,6 @@ describe("the movement columns", () => {
   });
 
   it("does not print internal idempotency markers as descriptions", async () => {
-    // `note` doubles as the credit-once marker for inbound funding, so without
-    // this a customer's statement reads "card_ref:PP-CARD-9".
     await client.exec(`
       INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, available_balance_before,
         available_balance_after, type, direction, status, note, created_at)
@@ -282,18 +253,6 @@ describe("the movement columns", () => {
   });
 });
 
-/**
- * Naming the other party — against the database, not against the source text.
- *
- * The owner's real statement described every transfer as "Transfer to user", the literal
- * placeholder the internal-transfer route stores when the sender leaves the note blank.
- * A statement customers hand to landlords, embassies and lenders cannot decline to say
- * who they paid.
- *
- * The risk in fixing it is the opposite one, so it is pinned here too: resolving a
- * counterparty means reading a row that belongs to somebody else, and only their name
- * and institution may cross into this document.
- */
 describe("a transfer names the other party", () => {
   const OTHER_USER = "cust-2";
   const OTHER_WALLET = 9;
@@ -324,8 +283,6 @@ describe("a transfer names the other party", () => {
   });
 
   it("replaces the 'Transfer to user' placeholder with the internal recipient's name", async () => {
-    // The exact defect photographed: the note carries no information, so the name is the
-    // most useful thing the row can say.
     await seedSecondCustomer();
     await client.exec(`
       INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, available_balance_before,
@@ -350,7 +307,6 @@ describe("a transfer names the other party", () => {
   });
 
   it("keeps a real note and appends the name, rather than overwriting it", async () => {
-    // "rent for August" is the entire reason the note field exists.
     await seedSecondCustomer();
     await client.exec(`
       INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, available_balance_before,
@@ -363,11 +319,6 @@ describe("a transfer names the other party", () => {
   });
 
   it("never prints another customer's account number, phone or email", async () => {
-    /*
-     * The whole surface of the disclosure. If a future change widens either lookup, this
-     * fails — which is the only reason it is asserted against the assembled statement
-     * rather than the description alone.
-     */
     await seedSecondCustomer();
     await client.exec(`
       INSERT INTO bank_transfers (id, user_id, wallet_id, amount, recipient_bank_name,
@@ -384,18 +335,13 @@ describe("a transfer names the other party", () => {
     const printed = JSON.stringify(s.rows);
     expect(printed).toContain("CHIDI NWANKWO");
     expect(printed).toContain("Bola Adeyemi");
-    expect(printed).not.toContain("0123456789");   // recipient's account number
-    expect(printed).not.toContain("08020000000");  // other customer's phone
+    expect(printed).not.toContain("0123456789");
+    expect(printed).not.toContain("08020000000");
     expect(printed).not.toContain("bola@example.com");
-    expect(printed).not.toContain("Awolowo");      // their address
+    expect(printed).not.toContain("Awolowo");
   });
 
   it("does not resolve a bank transfer belonging to a different customer", async () => {
-    /*
-     * `PP-XFER-<id>` is a global sequence, so a reference alone is not proof of
-     * ownership. Without the userId predicate a crafted or mis-stamped reference would
-     * pull another customer's recipient onto this statement.
-     */
     await seedSecondCustomer();
     await client.exec(`
       INSERT INTO bank_transfers (id, user_id, wallet_id, amount, recipient_bank_name,
@@ -438,13 +384,8 @@ describe("rendering produces a real PDF", () => {
     renderStatementPdf(s, stream);
     const pdf = await done;
 
-    // Header and trailer: proves a complete document was written, not a truncated
-    // stream that a browser would refuse to open.
     expect(pdf.subarray(0, 5).toString("latin1")).toBe("%PDF-");
     expect(pdf.subarray(-1024).toString("latin1")).toContain("%%EOF");
-    // A statement with three transactions, a masthead and a summary block is
-    // several kilobytes. A near-empty PDF still has a valid header, so size is
-    // the assertion that catches "rendered nothing".
     expect(pdf.length).toBeGreaterThan(3_000);
   });
 
@@ -472,26 +413,11 @@ describe("rendering produces a real PDF", () => {
     const { stream, done } = collect();
     renderStatementPdf(s, stream);
     const pdf = await done;
-    // Each page object appears in the document; more than one proves the row loop
-    // broke the page rather than drawing off the bottom edge.
     const pageCount = (pdf.toString("latin1").match(/\/Type\s*\/Page[^s]/g) ?? []).length;
     expect(pageCount).toBeGreaterThan(1);
   });
 });
 
-
-/**
- * An arbitrary date range, which is what the period selector now sends.
- *
- * The old flow could only ask for a whole calendar month, so "opening balance" was
- * always the balance at the start of a month — a boundary the ledger happens to have
- * a row near. A custom range puts the boundary anywhere, including in the middle of a
- * day with transactions on both sides of it, and the two figures a reader checks first
- * have to be the balance at exactly those two instants.
- *
- * Seeded across five months so a mid-March-to-mid-August range has history before it,
- * inside it, and after it.
- */
 const { lagosDayStart, lagosDayEnd } = await import("@workspace/statement-period");
 
 describe("balances are struck at the exact dates asked for", () => {
@@ -521,11 +447,7 @@ describe("balances are struck at the exact dates asked for", () => {
       to: lagosDayEnd(2026, 8, 20),
     });
 
-    // 4,000 is the balance the 14 March debit left behind — the money the customer
-    // walked into 15 March with, not a figure recomputed from the rows on the page.
     expect(s.openingBalance).toBe(4000);
-    // 5,250 is where the last transaction on 20 August left them. The 21 August
-    // funding of 9,999 is outside the range and must not appear.
     expect(s.closingBalance).toBe(5250);
     expect(s.balancesUnavailable).toBe(false);
     expect(s.rows).toHaveLength(3);
@@ -543,22 +465,12 @@ describe("balances are struck at the exact dates asked for", () => {
       from: lagosDayStart(2026, 3, 14),
       to: lagosDayEnd(2026, 8, 20),
     });
-    // Now the 14 March debit is inside the period, so the opening balance is what it
-    // started from — 5,000 — and the row count grows by one.
     expect(s.openingBalance).toBe(5000);
     expect(s.closingBalance).toBe(5250);
     expect(s.rows).toHaveLength(4);
   });
 
   it("respects Lagos day boundaries at both ends", async () => {
-    /*
-     * The 14 March row is at 22:30 UTC, which is 23:30 on the 14th in Lagos. A range
-     * starting on the 15th must exclude it — and would not have, when the client sent
-     * a UTC instant built from the browser's local midnight.
-     *
-     * The 20 August row is at 21:00 UTC, 22:00 Lagos: late on the last day, and the
-     * kind of row a range that stopped at 00:59 Lagos would have dropped.
-     */
     await seedFiveMonths();
     const s = await assembleStatement({
       userId: USER,
@@ -588,11 +500,9 @@ describe("balances are struck at the exact dates asked for", () => {
       to: lagosDayEnd(2026, 8, 20),
     });
 
-    // No transaction counted twice and none missing.
     expect(first.totals.count + second.totals.count).toBe(whole.totals.count);
     expect(first.totals.debits + second.totals.debits).toBe(whole.totals.debits);
     expect(first.totals.credits + second.totals.credits).toBe(whole.totals.credits);
-    // And the seam holds: the first statement's closing balance is the second's opening.
     expect(second.openingBalance).toBe(first.closingBalance);
     expect(whole.openingBalance).toBe(first.openingBalance);
     expect(whole.closingBalance).toBe(second.closingBalance);

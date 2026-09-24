@@ -1,23 +1,3 @@
-/**
- * Admin email broadcasts: who gets them, who does not, and what they do to the outbox.
- * ─────────────────────────────────────────────────────────────────────────────
- * Three properties matter more than the rest, and each one fails silently if it is wrong:
- *
- *   1. A BROADCAST MUST NOT DELAY A DEBIT ALERT. The outbox is one FIFO queue ordered by
- *      `next_attempt_at ASC` and drained 100 rows every 30 seconds. Enqueue 8,000 rows for `now`
- *      and every transactional email for the next forty minutes queues behind them. Nothing about
- *      that looks broken — the broadcast succeeds, the alerts arrive, just late — which is exactly
- *      how the `financialLimiter` starvation presented.
- *
- *   2. AN OPT-OUT MUST HOLD ON EVERY PATH. An explicit recipient list is the one that gets missed,
- *      because it is the branch that skips the filter query entirely.
- *
- *   3. THE PREVIEW COUNT MUST EQUAL THE SEND COUNT. An operator reports the previewed number to
- *      somebody. If the send silently mails fewer, the report was wrong and nobody finds out.
- *
- * PGlite, because all three are properties of SQL — an ORDER BY, a WHERE clause, and two queries
- * agreeing — and a mock would assert the shape of a query object instead of its result.
- */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -60,11 +40,6 @@ const { broadcastBodyToHtml } = await import("../../email.js");
 const ACTOR = { id: "admin-1", email: "admin@pulsepay.com.ng" };
 
 beforeAll(async () => {
-  /*
-   * Literal DDL, mirroring the other .db suites: a divergence between a migration and the model
-   * then fails HERE rather than in production. `broadcast_opt_out_at` and `is_verified` are the two
-   * columns the audience query turns on, so they are the reason this table is here at all.
-   */
   await client.exec(`
     CREATE TABLE users (
       id                    varchar PRIMARY KEY,
@@ -187,7 +162,6 @@ beforeEach(async () => {
   `);
 });
 
-/** A mailable customer: verified, with an address, not opted out. */
 async function seedCustomer(
   id: string,
   over: { verified?: boolean; email?: string | null; optedOut?: boolean; kycTier?: number } = {},
@@ -219,8 +193,6 @@ const outboxRows = async () =>
 
 const DRAFT = { subject: "PulsePay now supports X", bodyText: "Hello.\n\nSomething new." };
 
-// ── 1. The outbox is shared, and a broadcast may not monopolise it ───────────
-
 describe("a broadcast is paced so it cannot starve transactional mail", () => {
   it("staggers next_attempt_at across batches instead of queueing everything for now", async () => {
     for (let i = 0; i < BROADCAST_BATCH_SIZE * 2 + 5; i++) await seedCustomer(`u${i}`);
@@ -230,18 +202,12 @@ describe("a broadcast is paced so it cannot starve transactional mail", () => {
     const rows = await outboxRows();
     const times = [...new Set(rows.map((r) => new Date(r.next_attempt_at).getTime()))].sort();
 
-    // Three batches → three distinct send times, one interval apart.
     expect(times).toHaveLength(3);
     expect(times[1]! - times[0]!).toBe(BROADCAST_BATCH_INTERVAL_MS);
     expect(times[2]! - times[1]!).toBe(BROADCAST_BATCH_INTERVAL_MS);
   });
 
   it("puts no more than one batch in the first tick", async () => {
-    /*
-     * The drain takes 100 rows per tick. A batch of 50 leaves half of every tick for transactional
-     * mail, which is the whole point — a broadcast in flight slows other email down rather than
-     * stopping it. If somebody raises the batch size to the drain size this fails.
-     */
     for (let i = 0; i < 300; i++) await seedCustomer(`u${i}`);
 
     await sendBroadcast({ ...DRAFT, filter: {} }, ACTOR);
@@ -254,11 +220,6 @@ describe("a broadcast is paced so it cannot starve transactional mail", () => {
   });
 
   it("leaves a transactional email queued later still sorting FIRST", async () => {
-    /*
-     * The property that actually protects the customer, asserted the way the worker sees it: the
-     * claim is `ORDER BY next_attempt_at ASC`. A debit alert queued a second AFTER a 200-recipient
-     * broadcast must still be the next thing sent.
-     */
     for (let i = 0; i < 200; i++) await seedCustomer(`u${i}`);
     await sendBroadcast({ ...DRAFT, filter: {} }, ACTOR);
 
@@ -286,8 +247,6 @@ describe("a broadcast is paced so it cannot starve transactional mail", () => {
   });
 });
 
-// ── 2. Exactly once, and resumable ───────────────────────────────────────────
-
 describe("each recipient is queued exactly once", () => {
   it("derives the dedupe key from the campaign and the person, not a clock", async () => {
     await seedCustomer("u1");
@@ -302,7 +261,6 @@ describe("each recipient is queued exactly once", () => {
     await seedCustomer("u1");
     const first = await sendBroadcast({ ...DRAFT, filter: {} }, ACTOR);
 
-    // Queueing the same keys again is what a resumed fan-out does.
     const again = await queueEmail({
       dedupeKey: `broadcast:${first.broadcastId}:u1`,
       to: "u1@example.com",
@@ -315,16 +273,12 @@ describe("each recipient is queued exactly once", () => {
   });
 
   it("a second broadcast of the same text is a DIFFERENT campaign and does mail again", async () => {
-    // The opposite failure: a dedupe key derived from the content would make a deliberate resend
-    // silently do nothing.
     await seedCustomer("u1");
     await sendBroadcast({ ...DRAFT, filter: {} }, ACTOR);
     await sendBroadcast({ ...DRAFT, filter: {} }, ACTOR);
     expect(await outboxRows()).toHaveLength(2);
   });
 });
-
-// ── 3. Who is excluded, and on every path ────────────────────────────────────
 
 describe("the audience only contains people an announcement may reach", () => {
   it("excludes a customer who opted out", async () => {
@@ -337,20 +291,6 @@ describe("the audience only contains people an announcement may reach", () => {
   });
 
   it("excludes a PER-CATEGORY opt-out, which this path used to ignore entirely", async () => {
-    /*
-     * ── THE GAP THIS CLOSES ─────────────────────────────────────────────────────
-     *
-     * The legacy broadcaster honoured only `users.broadcast_opt_out_at`, the old global switch. The
-     * per-category `email_preferences` table, its CHECK constraint, the customer-facing
-     * `GET/POST /api/email-preferences/categories` routes and `setEmailPreference` all existed and
-     * worked — the newer CAMPAIGN pipeline consults them at fan-out and again at delivery. This path
-     * consulted none of it.
-     *
-     * So a customer who switched off `promotions` through the API kept receiving every legacy
-     * broadcast. From their side that is indistinguishable from PulsePay ignoring their request, and
-     * the next step is the spam button — which suppresses the address and damages the sending domain
-     * for everybody else.
-     */
     await seedCustomer("subscribed");
     await seedCustomer("opted-out-of-promos");
     await client.query(
@@ -364,14 +304,6 @@ describe("the audience only contains people an announcement may reach", () => {
   });
 
   it("treats NO PREFERENCE ROW as subscribed, which is the whole invariant", async () => {
-    /*
-     * The other half, and the one a plain JOIN would break. The governing rule is **no row means
-     * subscribed** — a row exists only because a customer decided something — so the predicate has to
-     * be a `NOT EXISTS` anti-join. Written as a `LEFT JOIN ... WHERE subscribed = false` it would look
-     * equivalent and would mail only the handful of people who have ever opened a settings screen.
-     *
-     * A row saying `subscribed = true` must also not exclude anybody.
-     */
     await seedCustomer("never-touched-settings");
     await seedCustomer("explicitly-subscribed");
     await client.query(
@@ -387,17 +319,6 @@ describe("the audience only contains people an announcement may reach", () => {
   });
 
   it("excludes a SUPPRESSED address, which this path also ignored", async () => {
-    /*
-     * `suppressionFor` had exactly ONE non-test caller in the whole codebase, on the campaign path. A
-     * hard bounce or a spam complaint therefore stopped campaign mail and nothing else.
-     *
-     * The schema's own docblock states the rule: suppression outranks consent, including for required
-     * categories, because continuing to mail a dead address is what gets the sending domain throttled
-     * — which then delays the OTPs and debit alerts that matter far more than an announcement.
-     *
-     * Suppression is keyed on the ADDRESS rather than the user id, deliberately, so the predicate
-     * matches on `lower(trim(email))` — exactly the form `normaliseEmail` writes.
-     */
     await seedCustomer("deliverable");
     await seedCustomer("bounced");
     await client.query(`INSERT INTO email_suppressions (email, reason) VALUES ($1, 'bounce')`, [
@@ -410,11 +331,6 @@ describe("the audience only contains people an announcement may reach", () => {
   });
 
   it("honours a per-category opt-out on the EXPLICIT recipient list too", async () => {
-    /*
-     * The branch that gets missed, for the new predicates as well as the old one. `resolveAudience`
-     * short-circuits on `userIds`, and an admin pasting a clipboard of ids is not consent. The
-     * predicates live in the shared `mailable` array precisely so both branches get them.
-     */
     await seedCustomer("willing");
     await seedCustomer("refused");
     await client.query(
@@ -427,10 +343,6 @@ describe("the audience only contains people an announcement may reach", () => {
   });
 
   it("excludes an UNVERIFIED address", async () => {
-    /*
-     * An address nobody has proved they control is a likely bounce, and bouncing a bulk send is how
-     * a sending domain earns a reputation problem that then delays OTPs and debit alerts.
-     */
     await seedCustomer("keep");
     await seedCustomer("unverified", { verified: false });
     await sendBroadcast({ ...DRAFT, filter: {} }, ACTOR);
@@ -448,11 +360,6 @@ describe("the audience only contains people an announcement may reach", () => {
   });
 
   it("HONOURS AN OPT-OUT EVEN FOR AN EXPLICIT RECIPIENT LIST", async () => {
-    /*
-     * The branch that gets missed. `resolveAudience` short-circuits on `userIds` and returns them
-     * without touching the database, which is correct for push — but an admin pasting ids is not
-     * consent, and the ids came from a clipboard, not from a query that knows who opted out.
-     */
     await seedCustomer("willing");
     await seedCustomer("refused", { optedOut: true });
 
@@ -470,8 +377,6 @@ describe("the audience only contains people an announcement may reach", () => {
   });
 });
 
-// ── 4. The preview tells the truth ───────────────────────────────────────────
-
 describe("the preview and the send agree", () => {
   it("previews exactly the number it will queue", async () => {
     for (let i = 0; i < 7; i++) await seedCustomer(`ok${i}`);
@@ -487,10 +392,6 @@ describe("the preview and the send agree", () => {
   });
 
   it("reports the skipped count SEPARATELY rather than folding it into the total", async () => {
-    /*
-     * A filter matching 4,000 that can mail 90 is almost always a mistake in the filter, and it is
-     * invisible if one number is shown.
-     */
     await seedCustomer("ok");
     await seedCustomer("out1", { optedOut: true });
     await seedCustomer("out2", { optedOut: true });
@@ -522,12 +423,10 @@ describe("the preview and the send agree", () => {
     expect(row?.skipped_opt_out_count).toBe(1);
     expect(row?.audience_description).toBe("All customers");
     expect(row?.created_by_email).toBe(ACTOR.email);
-    // `queued`, not `sent` — the provider has accepted nothing yet.
     expect(row?.status).toBe("queued");
   });
 
   it("writes the archive row even when the audience turns out to be empty", async () => {
-    // The attempt is a fact worth keeping: "why did nobody get it" is answered by the row.
     const result = await sendBroadcast({ ...DRAFT, filter: {} }, ACTOR);
     expect(result.recipientCount).toBe(0);
     expect(
@@ -537,15 +436,8 @@ describe("the preview and the send agree", () => {
   });
 });
 
-// ── 5. The opt-out itself ────────────────────────────────────────────────────
-
 describe("opt-out and opt-in", () => {
   it("keeps the FIRST opt-out timestamp when asked twice", async () => {
-    /*
-     * The date is the evidence. "I unsubscribed in March and got one in April" is answered by
-     * comparing it against the broadcast's date, and a timestamp that refreshed on every request
-     * would destroy exactly the fact being asked about.
-     */
     await seedCustomer("u1");
     const first = await optOutOfBroadcasts("u1");
     expect(first.changed).toBe(true);
@@ -569,16 +461,8 @@ describe("opt-out and opt-in", () => {
   });
 });
 
-// ── 6. What an administrator may put in a customer's inbox ───────────────────
-
 describe("the composer cannot inject markup or a link", () => {
   it("escapes HTML, so a typed anchor renders as text", () => {
-    /*
-     * THE RUNTIME HALF OF THE EMAIL LINK POLICY. That policy is enforced only by a test that reads
-     * `email.ts` as text, and a source scan cannot see runtime input. Without escaping, an admin
-     * could put a phishing-shaped anchor into a message to every customer and the policy test would
-     * still pass.
-     */
     const html = broadcastBodyToHtml('<a href="https://evil.example/verify">Verify your account</a>');
     expect(html).not.toContain("<a href");
     expect(html).toContain("&lt;a href=");
@@ -603,7 +487,6 @@ describe("the composer cannot inject markup or a link", () => {
 
 describe("validateBroadcast", () => {
   it("refuses a subject containing a line break", () => {
-    // Header injection in every mail system ever written.
     expect(validateBroadcast({ subject: "Hi\nBcc: x@y.z", bodyText: "b", filter: {} })).toMatch(/line breaks/);
   });
 
@@ -615,11 +498,6 @@ describe("validateBroadcast", () => {
   });
 
   it("accepts a body that is only markup, because escaping makes it visible text", () => {
-    /*
-     * Not a refusal. `<>` renders as `&lt;&gt;` — odd-looking, but it is text the admin typed and
-     * the preview shows it exactly as the customer will see it. An earlier draft of
-     * `validateBroadcast` refused this via an unreachable check; see the note there.
-     */
     expect(validateBroadcast({ subject: "Subject", bodyText: "<>", filter: {} })).toBeNull();
   });
 
@@ -634,50 +512,17 @@ describe("validateBroadcast", () => {
   });
 });
 
-
-// ── 7. The unsubscribe promise, kept in both directions ──────────────────────
-
 describe("List-Unsubscribe is added to broadcasts and to nothing else", () => {
   const WORKER = readFileSync(join(import.meta.dirname, "..", "worker.ts"), "utf8");
   const EMAIL_TS = readFileSync(join(import.meta.dirname, "..", "..", "email.ts"), "utf8");
-  /** The shared footer, which is where the visible unsubscribe copy lives now. */
   const FOOTER_SOURCE = readFileSync(join(import.meta.dirname, "..", "components.ts"), "utf8");
 
   it("keys the header on the broadcast category rather than on a stored column", () => {
-    /*
-     * Derived, not stored. It is a property of the KIND of mail, so a per-row column could carry a
-     * stale unsubscribe address, and — worse — could be set on a transactional row.
-     */
     expect(WORKER).toMatch(/row\.category === BROADCAST_CATEGORY/);
     expect(WORKER).toContain('"List-Unsubscribe"');
   });
 
   it("offers RFC 8058 one-click AND keeps the mailto beside it", () => {
-    /*
-     * ── THIS ASSERTED mailto-ONLY, AND THAT WAS OVERRULED ───────────────────────
-     *
-     * It read "uses a mailto, never a URL", refusing the hosted one-click form for the reason
-     * `emailLinkPolicy` refuses every other product link: a customer trained to click "unsubscribe"
-     * in a PulsePay email is trained to click a forged one.
-     *
-     * The owner asked for a standalone link twice. The reasoning does not survive contact with THIS
-     * header, on two grounds:
-     *
-     *   1. `List-Unsubscribe` is consumed by the mail CLIENT — it becomes Gmail's own Unsubscribe
-     *      chip — so it teaches no habit about links in message bodies at all.
-     *   2. Gmail and Yahoo honour `List-Unsubscribe-Post` only with an https endpoint, and both now
-     *      expect bulk senders to provide working one-click. A mailto-only header is a deliverability
-     *      liability on a sending reputation shared with password resets and debit alerts — the exact
-     *      quota the owner has already been burned by.
-     *
-     * The mailto stays alongside, as RFC 8058 intends, so a client with no one-click support still
-     * has a route and the two describe the same opt-out.
-     */
-    /*
-     * The header is composed from two locals now, so the assertion follows the composition rather
-     * than grepping one template for both forms — the previous version matched a single literal and
-     * would pass on a header that had lost the mailto entirely.
-     */
     expect(WORKER, "the mailto form must still be built").toMatch(
       /const mailto = `<mailto:\$\{unsubscribeAddress\(\)\}\?subject=Unsubscribe>`/,
     );
@@ -689,59 +534,22 @@ describe("List-Unsubscribe is added to broadcasts and to nothing else", () => {
   });
 
   it("degrades to the mailto rather than emitting a link it cannot sign", () => {
-    /*
-     * No signing key means no token. An unsubscribe URL that 404s is worse than a slower mailto, and
-     * a header pointing at a broken endpoint is what actually costs sender reputation.
-     */
     expect(WORKER).toMatch(/if \(!url\) return \{ "List-Unsubscribe": mailto \};/);
     expect(WORKER).toMatch(/row\.userId \? broadcastUnsubscribeUrl\(row\.userId\) : null/);
   });
 
   it("is inside a conditional, so it cannot reach a debit alert", () => {
-    /*
-     * The failure this guards: a `List-Unsubscribe` on a debit alert invites a mail client to offer
-     * "block these messages" on the notice that a customer's money moved, and some clients act on
-     * it without asking. `users.broadcastOptOutAt` silences announcements only, and this header has
-     * to match that promise exactly.
-     */
     const at = WORKER.indexOf('"List-Unsubscribe"');
     expect(at).toBeGreaterThan(0);
     const before = WORKER.slice(Math.max(0, at - 400), at);
     expect(before).toContain("BROADCAST_CATEGORY");
-    // And no unconditional headers block anywhere in the send call.
     expect(WORKER).not.toMatch(/headers:\s*\{\s*"List-Unsubscribe"[^}]*\},?\s*\n\s*\}\);/);
   });
 
   it("puts a visible unsubscribe route in the broadcast template and only there", () => {
-    /*
-     * The header is invisible to a customer whose client does not surface it, so the message carries
-     * the same route visibly. Only the broadcast asks for one: a transactional email has nothing to
-     * unsubscribe from, and offering it on a receipt would imply a customer can switch off the notice
-     * that their money moved.
-     *
-     * ── THE ROUTE MOVED FROM THE BODY INTO THE SHARED FOOTER ─────────────────────
-     *
-     * This template used to draw its own paragraph above the footer: "To stop receiving
-     * announcements, email support@pulsepay.com.ng with the subject 'Unsubscribe'." The footer
-     * underneath then said "Questions? Email support@pulsepay.com.ng." — the same address twice,
-     * three sentences apart, which on a two-line announcement was most of the message.
-     *
-     * So the template now PASSES the mailto to `emailWrapper` and the footer renders a three-word
-     * link in its legal part. The rule is unchanged and is still enforceable the same way: the footer
-     * grows an unsubscribe only when a caller supplies one, and this is the only caller that does.
-     * `?subject=Unsubscribe` is preserved because the receiving inbox filters on it.
-     */
-    /*
-     * Comments stripped before the negative assertion. The first version of this test checked the
-     * raw slice for the removed instruction and FAILED — on the prose two paragraphs above, which
-     * quotes the sentence it is asserting the absence of. A rule that cannot be written down without
-     * breaking itself is a rule somebody deletes; `pinPromptsAreIdentical.test.ts` hit the identical
-     * trap and records it.
-     */
     const raw = EMAIL_TS.slice(EMAIL_TS.indexOf("export function broadcastEmailHtml"));
     const template = raw.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/^\s*\/\/.*$/gm, " ");
     expect(template).toContain("mailto:${unsubscribeAddress}?subject=Unsubscribe");
-    // Passed to the wrapper, not drawn inline — otherwise the duplication comes straight back.
     expect(template).toMatch(
       /emailWrapper\([\s\S]*mailto:\$\{unsubscribeAddress\}\?subject=Unsubscribe`,\s*\);/,
     );
@@ -752,28 +560,7 @@ describe("List-Unsubscribe is added to broadcasts and to nothing else", () => {
   });
 
   it("keeps the unsubscribe OUT of transactional mail, asserted on rendered output", async () => {
-    /*
-     * Imported inside the test, and lazily, because this suite's other cases read `email.ts` as TEXT
-     * and never loaded the module. Pulling it in at the top would drag the transport and its database
-     * handle into a file that mocks neither.
-     */
     const { debitAlertEmailHtml, broadcastEmailHtml } = await import("../../email.js");
-    /*
-     * ── WAS A SOURCE GREP OF `emailWrapper`'s BODY; NOW A RENDER ────────────────
-     *
-     * The old form sliced the `emailWrapper` function out of `email.ts` and asserted the slice did
-     * not contain "Unsubscribe". That worked while the footer's markup was inline in that function.
-     * The shared footer now lives in `email/components.ts` and takes an OPTIONAL `unsubscribeMailto`,
-     * so the property under test is no longer "this function body has no such string" — it is
-     * "transactional mail renders without one, and broadcasts render with one".
-     *
-     * Asserting it on the rendered HTML is strictly better anyway: it survives the footer moving
-     * again, and it tests the thing that reaches the customer rather than the shape of the source.
-     *
-     * The rule itself is unchanged and is the reason this test exists: a receipt has nothing to
-     * unsubscribe FROM, and offering the control on one implies a customer can switch off the notice
-     * that their money moved. Some clients act on a `List-Unsubscribe` without asking.
-     */
     const transactional = debitAlertEmailHtml({
       firstName: "Ada",
       amount: 5_000,
@@ -781,7 +568,6 @@ describe("List-Unsubscribe is added to broadcasts and to nothing else", () => {
       newBalance: 12_000,
     });
     expect(transactional).not.toMatch(/unsubscribe/i);
-    // Guards the render: the shared footer really is present in what was just checked.
     expect(transactional).toContain("mailto:support@pulsepay.com.ng");
 
     const broadcast = broadcastEmailHtml({
@@ -793,16 +579,6 @@ describe("List-Unsubscribe is added to broadcasts and to nothing else", () => {
   });
 
   it("tells the customer what an opt-out does NOT switch off", () => {
-    /*
-     * The one thing customers misunderstand about unsubscribing from a bank, and the reason it must
-     * be said: `users.broadcastOptOutAt` does not touch account or money alerts, so a customer who
-     * believes otherwise is a customer who unsubscribes from their own debit alerts.
-     *
-     * Read from the shared footer now rather than from the broadcast template — the sentence moved
-     * there when the template's inline unsubscribe paragraph was removed for duplicating the footer's
-     * support line. The tense tightened with the move ("continue", not "will continue"), so the
-     * assertion is on the promise rather than on the exact clause.
-     */
     expect(FOOTER_SOURCE).toMatch(/Alerts about your account and your money continue/);
   });
 });

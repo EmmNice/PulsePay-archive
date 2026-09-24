@@ -1,18 +1,3 @@
-/**
- * THE DOUBLE-ENTRY JOURNAL — invariants, every money path, and the historical backfill.
- * ═════════════════════════════════════════════════════════════════════════════════════
- *
- * Runs against PGlite, which is real PostgreSQL: `plpgsql`, `CONSTRAINT TRIGGER …
- * DEFERRABLE INITIALLY DEFERRED` and `BEFORE UPDATE OR DELETE` triggers were all verified
- * to behave identically there before this suite was written, so the enforcement being
- * tested is the enforcement that ships.
- *
- * The DDL is imported from `migrate_double_entry_ledger.ts` rather than restated, so these
- * tests cannot pass against a schema that differs from the one deployed.
- *
- * Genuine concurrency cannot be expressed on a single connection and is proved separately
- * by `ledger-double-entry-concurrency.db.test.ts` against a real multi-connection server.
- */
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -41,7 +26,6 @@ const {
 const { verifyLedger, describeVerification, cacheDisagreements, walletDisagreements } =
   await import("../ledgerVerify.js");
 
-/** Production DDL for the two tables the journal hangs off, from information_schema. */
 const BASE_DDL = `
   CREATE TABLE wallets (
     id       serial PRIMARY KEY,
@@ -65,7 +49,6 @@ const BASE_DDL = `
   );
 `;
 
-/** A thin BackfillQueryable over PGlite. */
 const q = {
   async query(sql: string, params?: unknown[]) {
     const r = await client.query(sql, params as any[]);
@@ -84,7 +67,6 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  // Append-only triggers block DELETE, so the journal is torn down by dropping it.
   await client.exec(`
     DROP TRIGGER IF EXISTS transactions_post_to_ledger ON transactions;
     DROP TRIGGER IF EXISTS transactions_post_to_ledger_after_update ON transactions;
@@ -109,7 +91,6 @@ async function seedWallet(balance: string): Promise<number> {
   return r.rows[0]!.id;
 }
 
-/** Insert a transactions row the way the money primitives do, with balance snapshots. */
 async function moneyRow(opts: {
   type: string;
   amount: string;
@@ -158,7 +139,6 @@ async function entriesFor(txnRef: string) {
   return r.rows.map((x) => ({ code: x.code, dir: x.direction, minor: Number(x.amount_minor) }));
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
 describe("the chart of accounts and rules are installed as declared", () => {
   it("seeds every core account with the correct normal side", async () => {
     for (const a of CORE_ACCOUNTS) {
@@ -168,7 +148,6 @@ describe("the chart of accounts and rules are installed as declared", () => {
       );
       expect(r.rows.length, `${a.code} missing`).toBe(1);
       expect(r.rows[0]!.type).toBe(a.type);
-      // Assets and expenses rise on a debit; everything else rises on a credit.
       expect(r.rows[0]!.normal_side).toBe(
         a.type === "ASSET" || a.type === "EXPENSE" ? "DEBIT" : "CREDIT",
       );
@@ -177,20 +156,8 @@ describe("the chart of accounts and rules are installed as declared", () => {
   });
 
   it("grows both sides of the balance sheet on an inbound deposit", async () => {
-    /*
-     * Money arriving increases what we hold (cash asset, debited) and increases what we
-     * owe the customer (liability, credited). Both sides go up by the same amount — which
-     * is the whole point of double entry, and is why a funding cannot be recorded without
-     * naming where the cash landed.
-     */
     const w = await seedWallet("0.00");
     await moneyRow({ type: "funding", to: w, amount: "10.00", before: "0.00", after: "10.00" });
-    /*
-     * The cash lands in the FLOAT. This asserted `cash:in_transit:psb` while funding was posted
-     * there awaiting a sweep that does not exist — the NUBAN is a virtual address onto the pooled
-     * float, and by the time this posting happens 9PSB has settled and we have verified it
-     * server-to-server. See the note on the rule in migrate_double_entry_ledger.ts.
-     */
     expect(await accountBalance("cash:psb:float")).toBe(1000);
     expect(await accountBalance("cash:in_transit:psb")).toBe(0);
     expect(await accountBalance(`liability:wallet:${w}`)).toBe(1000);
@@ -274,7 +241,6 @@ describe("every money path posts a balanced pair to the right accounts", () => {
       after: "10000.00",
     });
     const entries = await entriesFor(`tx:${id}`);
-    // This is the entry that makes "Hhjjjj" visible as a cost instead of a deposit.
     expect(entries.find((e) => e.dir === "DEBIT")!.code).toBe("expense:goodwill");
     expect(entries.find((e) => e.dir === "CREDIT")!.code).toBe(`liability:wallet:${w}`);
     expect(await accountBalance("expense:goodwill")).toBe(1000000);
@@ -284,13 +250,11 @@ describe("every money path posts a balanced pair to the right accounts", () => {
   it("nets internal transfer clearing to zero across both legs", async () => {
     const a = await seedWallet("6088.00");
     const b = await seedWallet("0.00");
-    // Both legs carry both wallet ids, exactly as the transfer route writes them.
     await moneyRow({ type: "transfer_out", amount: "500.00", from: a, to: b, before: "6088.00", after: "5588.00" });
     await moneyRow({ type: "transfer_in", amount: "500.00", from: a, to: b, before: "0.00", after: "500.00" });
 
     expect(await accountBalance(`liability:wallet:${a}`)).toBe(-50000);
     expect(await accountBalance(`liability:wallet:${b}`)).toBe(50000);
-    // The clearing account is the proof the transfer had two legs.
     expect(await accountBalance("liability:internal_clearing")).toBe(0);
     expect(await trialBalanceMinor(q)).toBe(0);
   });
@@ -299,7 +263,6 @@ describe("every money path posts a balanced pair to the right accounts", () => {
     const a = await seedWallet("1000.00");
     const b = await seedWallet("0.00");
     await moneyRow({ type: "transfer_out", amount: "500.00", from: a, to: b, before: "1000.00", after: "500.00" });
-    // A one-legged transfer is precisely what reconciliation must be able to see.
     expect(await accountBalance("liability:internal_clearing")).toBe(50000);
     expect(await trialBalanceMinor(q)).toBe(0);
   });
@@ -307,7 +270,6 @@ describe("every money path posts a balanced pair to the right accounts", () => {
 
 describe("movement is derived from the recorded balances, not from status", () => {
   it("posts a refunded bill purchase, because the money genuinely left", async () => {
-    // Transaction 36 in production: cable ₦1,200, status 'refunded', moved 18620 -> 17420.
     const w = await seedWallet("18620.00");
     const id = await moneyRow({
       type: "cable",
@@ -351,8 +313,6 @@ describe("movement is derived from the recorded balances, not from status", () =
   });
 
   it("trusts the snapshot direction over the rule when they disagree", async () => {
-    // A row typed as a debit whose balances went UP is a credit. The snapshot wins,
-    // because it is what the code that moved the money recorded at the time.
     const w = await seedWallet("1000.00");
     const id = await moneyRow({
       type: "airtime",
@@ -555,7 +515,6 @@ describe("fractional, boundary and malformed amounts", () => {
       });
     }
     expect(await trialBalanceMinor(q)).toBe(0);
-    // The journal's derived customer balance equals the wallet's closing balance.
     expect(await accountBalance(`liability:wallet:${w}`)).toBe(
       Math.round((bal - 100000) * 100),
     );
@@ -563,15 +522,8 @@ describe("fractional, boundary and malformed amounts", () => {
 });
 
 describe("negative balances: what blocks, and what reports", () => {
-  /*
-   * The customer protection is the CHECK constraint on `wallets.balance`, proven in
-   * ledger-overspend-invariant.test.ts. The journal is a derived view, and it must never
-   * be able to REFUSE a payment the authoritative ledger already approved — so a negative
-   * derived customer balance is reported, not thrown. See the long note in the poster.
-   */
   it("does not let the journal refuse a money path it cannot explain", async () => {
     const w = await seedWallet("100.00");
-    // No opening balance posted, so the journal has no history for this wallet at all.
     const id = await moneyRow({
       type: "airtime",
       amount: "150.00",
@@ -579,15 +531,12 @@ describe("negative balances: what blocks, and what reports", () => {
       before: "100.00",
       after: "-50.00",
     });
-    // The posting succeeds — the mirror records what happened rather than blocking it.
     expect(await entriesFor(`tx:${id}`)).toHaveLength(2);
     expect(await accountBalance(`liability:wallet:${w}`)).toBe(-15000);
     expect(await trialBalanceMinor(q)).toBe(0);
   });
 
   it("still enforces non-negativity on an account marked allow_negative = false", async () => {
-    // Proves the guard trigger itself works, which is what phase 2 flips on for customer
-    // accounts once the journal becomes authoritative.
     await client.query(
       `INSERT INTO ledger_accounts (code, name, type, currency, normal_side, allow_negative)
        VALUES ('test:strict', 'strict', 'LIABILITY', 'NGN', 'CREDIT', false)`,
@@ -603,14 +552,10 @@ describe("negative balances: what blocks, and what reports", () => {
 
 describe("historical backfill", () => {
   it("replays recorded history, then labels what it cannot explain", async () => {
-    // Build history the way it exists in production: rows that explain part of the
-    // balance, and a stored balance that is higher than the rows account for.
     const w = await seedWallet("0.00");
     await client.exec(`DROP TRIGGER IF EXISTS transactions_post_to_ledger ON transactions`);
     await moneyRow({ type: "funding", to: w, amount: "1000.00", before: "0.00", after: "1000.00" });
     await moneyRow({ type: "airtime", amount: "200.00", from: w, before: "1000.00", after: "800.00" });
-    // The stored balance is ₦5,000 above what the rows explain — the shape of the
-    // wallet-1 CONTINUITY_BREAK.
     await client.query(`UPDATE wallets SET balance = 5800.00 WHERE id = $1`, [w]);
 
     const report = await runBackfillOn(q);
@@ -619,12 +564,10 @@ describe("historical backfill", () => {
     expect(report.transactionsPosted).toBe(2);
     expect(report.trialBalanceMinor).toBe(0);
 
-    // The residual is reported, not hidden.
     expect(report.walletsWithResidual).toHaveLength(1);
     expect(report.walletsWithResidual[0]!.residualMinor).toBe(500000);
     expect(report.openingResidualTotalMinor).toBe(500000);
 
-    // And it is booked against equity, labelled as unexplained.
     const opening = await entriesFor(`opening:wallet:${w}`);
     expect(opening).toHaveLength(2);
     expect(opening.find((e) => e.dir === "DEBIT")!.code).toBe("equity:opening_balance");
@@ -638,7 +581,6 @@ describe("historical backfill", () => {
     expect(meta.rows[0]!.reason).toMatch(/unexplained residual/i);
     expect(meta.rows[0]!.note).toMatch(/NOT a reconstructed transaction/i);
 
-    // After the opening entry the journal derives exactly the stored balance.
     expect(await accountBalance(`liability:wallet:${w}`)).toBe(580000);
     expect(await computeWalletResiduals(q)).toHaveLength(0);
   });
@@ -669,7 +611,6 @@ describe("historical backfill", () => {
     const kinds = await client.query<{ kind: string; n: number }>(
       `SELECT kind, count(*)::int AS n FROM ledger_transactions GROUP BY kind ORDER BY kind`,
     );
-    // Exactly the replayed row plus one opening entry. Nothing else.
     expect(kinds.rows).toEqual([
       { kind: "funding", n: 1 },
       { kind: "opening_imbalance", n: 1 },
@@ -718,7 +659,6 @@ describe("historical backfill", () => {
     const report = await runBackfillOn(q);
     expect(report.walletsWithResidual[0]!.residualMinor).toBe(-60000);
     const opening = await entriesFor(`opening:wallet:${w}`);
-    // Stored below derived: the customer's liability is reduced, equity absorbs it.
     expect(opening.find((e) => e.dir === "DEBIT")!.code).toBe(`liability:wallet:${w}`);
     expect(opening.find((e) => e.dir === "CREDIT")!.code).toBe("equity:opening_balance");
     expect(await trialBalanceMinor(q)).toBe(0);
@@ -749,17 +689,6 @@ describe("historical backfill", () => {
   });
 });
 
-
-// ═══════════════════════════════════════════════════════════════════════════════
-/**
- * Reconciliation must FIND things, not just report "ok".
- *
- * The reconciliation this replaces compared counts, filtered on the wrong provider and
- * hardcoded its amount columns to zero — so it reported ok every night while a ₦5,000
- * continuity break sat open. Each case below plants a specific, known discrepancy and
- * asserts that the checker names it. A reconciliation that cannot fail a planted fault is
- * decoration.
- */
 describe("reconciliation detects each discrepancy class", () => {
   it("reports a clean book as balanced", async () => {
     const w = await seedWallet("0.00");
@@ -780,8 +709,6 @@ describe("reconciliation detects each discrepancy class", () => {
   it("catches a wallet whose stored balance disagrees with the journal", async () => {
     const w = await seedWallet("0.00");
     await moneyRow({ type: "funding", to: w, amount: "1000.00", before: "0.00", after: "1000.00" });
-    // Someone moves the stored balance without a ledger entry — the shape of the ₦5,000
-    // CONTINUITY_BREAK: a balance that fell "with no row".
     await client.query(`UPDATE wallets SET balance = 950.00 WHERE id = $1`, [w]);
 
     const v = await verifyLedger(q);
@@ -800,7 +727,6 @@ describe("reconciliation detects each discrepancy class", () => {
     await client.query(`UPDATE wallets SET balance = 500.00 WHERE id = $1`, [w]);
     expect((await verifyLedger(q)).balanced).toBe(true);
 
-    // The cache is the one mutable table in the ledger, so it is the one that can lie.
     await client.query(
       `UPDATE ledger_account_balances SET balance_minor = 999999
          WHERE account_id = (SELECT id FROM ledger_accounts WHERE code = 'income:fees')`,
@@ -816,7 +742,6 @@ describe("reconciliation detects each discrepancy class", () => {
   it("catches a one-legged internal transfer", async () => {
     const a = await seedWallet("1000.00");
     const b = await seedWallet("0.00");
-    // Only the sending leg is written — money left one customer and reached nobody.
     await moneyRow({ type: "transfer_out", amount: "500.00", from: a, to: b, before: "1000.00", after: "500.00" });
 
     const v = await verifyLedger(q);
@@ -824,14 +749,12 @@ describe("reconciliation detects each discrepancy class", () => {
     expect(v.balanced).toBe(false);
     expect(describeVerification(v)).toMatch(/one-legged transfer/);
 
-    // Posting the matching leg clears it.
     await moneyRow({ type: "transfer_in", amount: "500.00", from: a, to: b, before: "0.00", after: "500.00" });
     expect((await verifyLedger(q)).internalClearingMinor).toBe(0);
   });
 
   it("catches a negative derived customer balance", async () => {
     const w = await seedWallet("100.00");
-    // A debit with no history behind it: the journal cannot explain the money.
     await moneyRow({ type: "airtime", amount: "150.00", from: w, before: "100.00", after: "-50.00" });
 
     const v = await verifyLedger(q);
@@ -850,7 +773,6 @@ describe("reconciliation detects each discrepancy class", () => {
     await runBackfillOn(q);
 
     const v = await verifyLedger(q);
-    // Both are admissions, not corruption: the book still balances and the wallet agrees.
     expect(v.trialBalanceMinor).toBe(0);
     expect(v.walletDisagreements).toHaveLength(0);
     expect(v.suspenseMinor).not.toBe(0);
@@ -860,7 +782,6 @@ describe("reconciliation detects each discrepancy class", () => {
   });
 
   it("agrees with the journal for every wallet after a full backfill", async () => {
-    // Several wallets, mixed history, mismatched stored balances — then reconcile.
     await client.exec(`DROP TRIGGER IF EXISTS transactions_post_to_ledger ON transactions`);
     const w1 = await seedWallet("0.00");
     const w2 = await seedWallet("0.00");
@@ -870,7 +791,6 @@ describe("reconciliation detects each discrepancy class", () => {
     await moneyRow({ type: "transfer_out", amount: "500.00", from: w1, to: w2, before: "4810.00", after: "4310.00" });
     await moneyRow({ type: "transfer_in", amount: "500.00", from: w1, to: w2, before: "0.00", after: "500.00" });
     await moneyRow({ type: "credit", to: w3, amount: "10000.00", before: "0.00", after: "10000.00" });
-    // Stored balances deliberately include an unexplained extra on w3.
     await client.query(`UPDATE wallets SET balance = 4310.00 WHERE id = $1`, [w1]);
     await client.query(`UPDATE wallets SET balance = 500.00 WHERE id = $1`, [w2]);
     await client.query(`UPDATE wallets SET balance = 12500.00 WHERE id = $1`, [w3]);
@@ -885,13 +805,6 @@ describe("reconciliation detects each discrepancy class", () => {
     expect(v.internalClearingMinor).toBe(0);
     expect(v.negativeCustomerBalances).toHaveLength(0);
     expect(v.balanced).toBe(true);
-    /*
-     * The unexplained ₦2,500 shows up as NEGATIVE equity, and that sign is the point.
-     * `equity:opening_balance` has a credit normal side, so debiting it to hand a customer
-     * money the records cannot source REDUCES equity — which is economically what
-     * happened: we owe more without having received cash for it. A positive figure here
-     * would mean the opposite (customers holding less than history says they should).
-     */
     expect(v.openingBalanceMinor).toBe(-250000);
   });
 
@@ -903,7 +816,6 @@ describe("reconciliation detects each discrepancy class", () => {
     await runBackfillOn(q);
     expect((await verifyLedger(q)).balanced).toBe(true);
 
-    // Reinstate the live trigger and keep trading.
     await applyLedger();
     let bal = 3000;
     for (const [type, delta] of [

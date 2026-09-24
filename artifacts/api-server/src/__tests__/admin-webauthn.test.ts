@@ -11,20 +11,6 @@ import {
   type AdminWebauthnStore,
 } from "../adminWebauthn";
 
-/**
- * What can and cannot be tested here.
- *
- * A genuine WebAuthn ceremony needs an authenticator's private key, which this suite has
- * no way to produce — so the tests that would "prove" a successful assertion are the ones
- * a real security key must prove, and pretending otherwise with a stubbed verifier would
- * assert only that the stub was called.
- *
- * What IS tested is everything around the signature, which is where the exploitable
- * mistakes live: the challenge being single-use, a revoked key being genuinely dead, a
- * credential belonging to a different admin being refused, the counter-regression check,
- * and the policy that stops OTP being a parallel way in.
- */
-
 const NOW = new Date("2026-08-18T12:00:00.000Z");
 
 function fakeStore(seed: AdminCredentialRecord[] = []) {
@@ -55,7 +41,6 @@ function fakeStore(seed: AdminCredentialRecord[] = []) {
       return credentials.length < before;
     },
     async saveChallenge(input) {
-      // Mirrors the real store: an earlier live challenge for the same purpose is spent.
       for (const c of challenges) {
         if (c.userId === input.userId && c.purpose === input.purpose && !c.consumedAt) c.consumedAt = NOW;
       }
@@ -91,16 +76,11 @@ const service = (store: AdminWebauthnStore) => createAdminWebauthnService({ stor
 
 describe("which factor an administrator must use", () => {
   it("a passkey holder is passkey-only, enforcement or not", () => {
-    /*
-     * The core of "no SMS OTP as primary". If both remain available, the attacker with a
-     * stolen password chooses, and the hardware key protects nobody.
-     */
     expect(adminSecondFactorPolicy({ hasPasskey: true, enforcementOn: false })).toBe("passkey");
     expect(adminSecondFactorPolicy({ hasPasskey: true, enforcementOn: true })).toBe("passkey");
   });
 
   it("no passkey and enforcement on means enrol first, NOT fall back to OTP", () => {
-    // A silent fallback would make the enforcement setting decorative.
     expect(adminSecondFactorPolicy({ hasPasskey: false, enforcementOn: true })).toBe("enrolment_required");
   });
 
@@ -111,8 +91,6 @@ describe("which factor an administrator must use", () => {
 
 describe("the relying party is the admin host", () => {
   it("is configurable, because a passkey is bound to one domain", () => {
-    // A credential registered against the customer host cannot verify here, and the
-    // failure is silent — hence its own environment variable.
     const source = readFileSync(join(__dirname, "../adminWebauthn.ts"), "utf8");
     expect(source).toContain("process.env.ADMIN_WEBAUTHN_RP_ID");
     expect(source).toContain("process.env.ADMIN_WEBAUTHN_ORIGIN");
@@ -121,7 +99,6 @@ describe("the relying party is the admin host", () => {
 
   it("demands user verification, unlike the customer flow", () => {
     const source = readFileSync(join(__dirname, "../adminWebauthn.ts"), "utf8");
-    // "preferred" would let a plugged-in key alone be sufficient.
     expect(source).toContain('userVerification: "required"');
     expect(source).toContain("requireUserVerification: true");
     expect(source).not.toContain('userVerification: "preferred"');
@@ -140,7 +117,6 @@ describe("challenges", () => {
     const store = fakeStore([credential()]);
     const svc = service(store);
     await svc.beginAuthentication("admin-1");
-    // First attempt consumes it — it fails on the signature, which is expected here.
     const first = await svc.completeAuthentication("admin-1", { id: "cred-aaa" } as any);
     expect(first.ok).toBe(false);
     const second = await svc.completeAuthentication("admin-1", { id: "cred-aaa" } as any);
@@ -160,7 +136,6 @@ describe("challenges", () => {
     const store = fakeStore([credential()]);
     const svc = service(store);
     await svc.beginRegistration("admin-1", "admin@example.com");
-    // Only a register-purpose challenge exists, so authentication has none.
     const result = await svc.completeAuthentication("admin-1", { id: "cred-aaa" } as any);
     expect(result).toEqual({ ok: false, reason: "no_challenge" });
   });
@@ -181,8 +156,6 @@ describe("authentication refusals", () => {
   it("refuses when the account has no credentials at all", async () => {
     const store = fakeStore([]);
     const svc = service(store);
-    // No credentials means beginAuthentication returns null, so seed a challenge via a
-    // registration ceremony to reach the credential check.
     await store.saveChallenge({ userId: "admin-1", purpose: "authenticate", challenge: "c", expiresAt: new Date(NOW.getTime() + 1000) });
     expect(await svc.completeAuthentication("admin-1", { id: "cred-aaa" } as any))
       .toEqual({ ok: false, reason: "no_credentials" });
@@ -209,16 +182,12 @@ describe("authentication refusals", () => {
   it("checks for a regressed counter, the cloned-authenticator signal", () => {
     const source = readFileSync(join(__dirname, "../adminWebauthn.ts"), "utf8");
     expect(source).toContain("counter_regressed");
-    // Equality at zero is legitimate for some platform passkeys, so only a regression is
-    // refused — guarding on `>= 0` would break real hardware.
     expect(source).toContain("match.counter > 0 && newCounter <= match.counter");
   });
 });
 
 describe("multiple credentials, and revocation", () => {
   it("keeps both keys when a second is enrolled", async () => {
-    // The customer flow overwrites; for an admin that would destroy the security key the
-    // moment a laptop passkey was added.
     const store = fakeStore([credential()]);
     await store.insertCredential({
       userId: "admin-1", credentialId: "cred-bbb", publicKey: "k", counter: 0, deviceLabel: "MacBook", createdAt: NOW,
@@ -297,7 +266,6 @@ describe("the routes", () => {
     const verify = line('app.post("/api/admin/webauthn/login/verify"');
     expect(options).not.toContain("isAdminMiddleware");
     expect(verify).not.toContain("isAdminMiddleware");
-    // But the password step must already be proven, and both are rate limited.
     expect(options).toContain("adminOtpLimiter");
     expect(verify).toContain("adminOtpLimiter");
   });
@@ -312,13 +280,11 @@ describe("the routes", () => {
   it("mints the same admin session cookie the OTP path does", () => {
     const at = routes.indexOf('app.post("/api/admin/webauthn/login/verify"');
     const body = routes.slice(at, routes.indexOf("\n  });", at));
-    // Two different records of "2FA complete" is how the weaker one ends up counting.
     expect(body).toContain("setAdminSessionCookie(res, req, userId)");
     expect(body).toContain("issueAdminToken(userId)");
   });
 
   it("refuses OTP for an administrator who holds a passkey — in BOTH otp routes", () => {
-    // send and verify. Guarding only one leaves the other as the way in.
     expect(routes.match(/const factor = await secondFactorFor\(userId\);/g) ?? []).toHaveLength(2);
     expect(routes.match(/ADMIN_WEBAUTHN_REQUIRED/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
   });
@@ -340,8 +306,6 @@ describe("the routes", () => {
   it("creates both tables in a migration", () => {
     expect(migration).toContain("CREATE TABLE IF NOT EXISTS admin_webauthn_credentials");
     expect(migration).toContain("CREATE TABLE IF NOT EXISTS admin_webauthn_challenges");
-    // The UNIQUE is load-bearing: a duplicate row's stale counter would make every later
-    // assertion look like a clone.
     expect(migration).toContain("credential_id text NOT NULL UNIQUE");
   });
 
@@ -353,7 +317,6 @@ describe("the routes", () => {
   it("consumes the stored challenge with a conditional UPDATE", () => {
     const at = routes.indexOf("async takeChallenge(");
     const body = routes.slice(at, routes.indexOf("\n      },", at));
-    // Read-then-write would let two concurrent verifications share one challenge.
     expect(body).toContain("isNull(adminWebauthnChallenges.consumedAt)");
     expect(body).toContain("gt(adminWebauthnChallenges.expiresAt, when)");
   });
@@ -361,7 +324,6 @@ describe("the routes", () => {
   it("reads and revokes credentials with revokedAt IS NULL everywhere", () => {
     const at = routes.indexOf("const adminWebauthn = createAdminWebauthnService({");
     const body = routes.slice(at, routes.indexOf("\n  });", at));
-    // A soft delete honoured in only some queries is not a revocation.
     const reads = body.match(/isNull\(adminWebauthnCredentials\.revokedAt\)/g) ?? [];
     expect(reads.length).toBeGreaterThanOrEqual(3);
   });

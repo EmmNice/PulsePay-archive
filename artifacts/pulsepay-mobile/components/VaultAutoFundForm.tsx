@@ -13,30 +13,6 @@ import {
   type AutoFundFrequency,
 } from '@/lib/autoFundLogic';
 
-/**
- * The auto-fund setup form: how much, how often, which day, what time, until when.
- *
- * ## Chips rather than dropdowns
- *
- * Every choice here has few enough options to show at once — three frequencies, seven weekdays,
- * twenty-eight days, twenty-four hours. A picker hides the options behind a tap and a modal, and the
- * thing a customer most needs from this screen is to SEE what they have chosen so they can spot a
- * mistake before authorising an indefinite series of debits. `OptionSheet` is right for a long list
- * of billers; it is the wrong shape for four visible states.
- *
- * ## The sentence at the bottom is the point
- *
- * "Weekly" and "Tuesday" and "9:00 AM" as three separate labels do not let anybody notice they picked
- * Tuesday when they meant Thursday. One sentence — *"Every Thursday at 9:00 AM"* — does, and it is the
- * same string `cadenceSentence` puts on the summary card and in the PIN confirmation, so what they
- * approve is what they were shown.
- *
- * ## Minute granularity is deliberately not offered
- *
- * The server stores an execution minute and defaults it to 0. Exposing it would add a second picker
- * to save somebody choosing 09:15 over 09:00, on a schedule whose whole purpose is that they stop
- * thinking about it. The field exists server-side so this can change without a migration.
- */
 export function VaultAutoFundForm({
   draft,
   onChange,
@@ -46,7 +22,6 @@ export function VaultAutoFundForm({
 }: {
   draft: AutoFundDraft;
   onChange: (next: AutoFundDraft) => void;
-  /** From `GET /api/vault/auto-fund/limits` — never hardcoded here. */
   maxMonthlyDay: number;
   disabled?: boolean;
   error?: string;
@@ -55,13 +30,6 @@ export function VaultAutoFundForm({
 
   const set = (patch: Partial<AutoFundDraft>) => onChange({ ...draft, ...patch });
 
-  /**
-   * Changing the frequency has to fix the day, not keep a stale one.
-   *
-   * Switching weekly→monthly with `executionDay: 7` would mean "the 7th of the month", which the
-   * customer never asked for and which the sentence below would then state confidently. Daily takes
-   * null because the server REJECTS a day sent with a daily frequency rather than ignoring it.
-   */
   const setFrequency = (frequency: AutoFundFrequency) => {
     if (frequency === 'daily') return set({ frequency, executionDay: null });
     if (frequency === 'weekly') return set({ frequency, executionDay: 1 });
@@ -156,11 +124,7 @@ export function VaultAutoFundForm({
               </TouchableOpacity>
             ))}
           </View>
-          {/*
-            Says WHY it stops at 28 rather than leaving it to look like an oversight. A customer who
-            wanted the 30th will otherwise read the missing chip as a bug — the server's rejection
-            message carries the same reason for the same purpose.
-          */}
+          {}
           <Text style={[styles.hint, { color: colors.mutedForeground }]}>
             Up to the {maxMonthlyDay}th, so the date exists in every month.
           </Text>
@@ -169,11 +133,7 @@ export function VaultAutoFundForm({
 
       <View style={styles.field}>
         <Text style={[styles.label, { color: colors.mutedForeground }]}>What time</Text>
-        {/*
-          Horizontal scroll rather than a wrapped grid: twenty-four chips wrapped would be four rows
-          and would push everything below it off a short screen. One row keeps the form scannable and
-          the selected hour is scrolled into view by the customer's own last tap.
-        */}
+        {}
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -211,11 +171,6 @@ export function VaultAutoFundForm({
             value={!!draft.endDate}
             disabled={disabled}
             onValueChange={(on) =>
-              /*
-               * Defaults to a year out rather than today. A picker opening on "now" invites an end
-               * date in the past, which the server rejects and which reads as the toggle being
-               * broken.
-               */
               set({
                 endDate: on
                   ? toDateInput(new Date(Date.now() + 365 * 24 * 60 * 60 * 1000))
@@ -237,11 +192,7 @@ export function VaultAutoFundForm({
         ) : null}
       </View>
 
-      {/*
-        ── WHAT THEY ARE ABOUT TO AGREE TO, IN ONE SENTENCE ──────────────────────
-        The same string as the summary card and the PIN confirmation, so the thing approved is the
-        thing shown. This is where a wrong weekday gets noticed.
-      */}
+      {}
       <View
         style={[
           styles.preview,
@@ -285,7 +236,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  /* Wide enough for "Monthly" without the three frequency chips being different widths. */
   chipWide: { flexGrow: 1 },
   chipDay: { minWidth: 44, paddingHorizontal: 8 },
   chipHour: { minWidth: 62 },

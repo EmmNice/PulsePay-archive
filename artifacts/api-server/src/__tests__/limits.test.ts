@@ -1,47 +1,8 @@
-/**
- * Transaction limit tests.
- *
- * Three separable things are under test, and they need different techniques.
- *
- * 1. THE NUMBERS THEMSELVES (pure, no database)
- *    The tier table had drifted across five separate declarations. The values
- *    are asserted literally against the product spec so that any future edit to
- *    `TIER_LIMITS` that contradicts the spec fails here rather than silently
- *    changing what customers can move.
- *
- * 2. THE DAILY-SPEND PREDICATE (real database)
- *    What is being verified IS SQL, so it is executed by a real query planner.
- *    An internal transfer writes two rows that BOTH carry
- *    `from_wallet_id = sender`, so summing on `from_wallet_id` alone charged
- *    every P2P transfer twice to the sender and never once to the recipient. The
- *    negative control runs the OLD predicate over the same rows and asserts that
- *    it does double-count — without it, a test that stopped exercising the scope
- *    would still pass and silently stop protecting anything.
- *
- * 3. RACE SAFETY (real database)
- *    Every limit check used to be a pre-flight read in middleware that committed
- *    nothing. N concurrent requests each read the same "spent so far", each
- *    concluded there was room, and all N went through. The fix moves the binding
- *    check inside the debit transaction, behind a per-user advisory lock.
- *
- *    Scope limit, stated plainly: PGlite is a single-connection Postgres, so it
- *    serialises transactions on its own. These tests therefore prove that the
- *    in-transaction check reads freshly committed state and rejects the overspend
- *    — which is the half that was actually broken — but they do NOT exercise
- *    contention between two real connections. `pg_advisory_xact_lock(hashtext(…))`
- *    is verified to be valid SQL that Postgres accepts (below); its mutual
- *    exclusion under real parallelism is a property of Postgres, not of this
- *    code, and would need a multi-connection server to load-test.
- */
-
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { sql } from "drizzle-orm";
 
-// @workspace/db throws at import unless DATABASE_URL is set, and constructs a
-// pg.Pool from it. The pool is never queried — every statement here goes through
-// the PGlite handle — but the variable must exist before that module evaluates.
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 const schema = await import("@workspace/db");
 
@@ -68,8 +29,8 @@ const {
   LimitExceededError,
 } = await import("../limits");
 
-const W = 1; // wallet under test
-const W_OTHER = 2; // counterparty wallet
+const W = 1;
+const W_OTHER = 2;
 const USER = "u1";
 
 beforeAll(async () => {
@@ -141,24 +102,7 @@ afterAll(async () => {
   await client.close();
 });
 
-// ── 1. The numbers ──────────────────────────────────────────────────────────
-
 describe("the tier table matches the product spec", () => {
-  /*
-   * These are the figures the business signed off. A change here is a change to what
-   * customers are allowed to move, so it should never happen by accident.
-   *
-   * Tier 2's daily was ₦100,000 and is now ₦200,000, changed deliberately. The old
-   * value conflated two different regulated numbers: ₦100,000 is the maximum SINGLE
-   * deposit for a tier 2 account, while CBN's revised mobile-money limits put the
-   * DAILY cumulative transaction limit at ₦200,000 against the ₦500,000 cumulative
-   * balance this table already used. So tier 2 is now the one tier where the
-   * per-transaction and daily caps legitimately differ.
-   *
-   * What it cost while wrong: a Tier 2 customer who had sent ₦100,000 was refused for
-   * the rest of the day at half their entitlement, and advised to complete Tier 3
-   * verification to unlock a limit that was already theirs.
-   */
   it.each([
     [0, 3_000, 3_000, 20_000],
     [1, 50_000, 50_000, 300_000],
@@ -172,15 +116,12 @@ describe("the tier table matches the product spec", () => {
   });
 
   it("no longer treats Tier 3 as having an unlimited balance", () => {
-    // Two of the five old copies used Number.MAX_SAFE_INTEGER here, which is not
-    // a cap at all — it silently exempted the highest tier from the cap check.
     expect(TIER_LIMITS[3].balanceCap).not.toBe(Number.MAX_SAFE_INTEGER);
     expect(Number.isFinite(TIER_LIMITS[3].balanceCap)).toBe(true);
     expect(balanceCapFor(3)).toBe(5_000_000);
   });
 
   it("clamps a tier value outside the known range instead of returning undefined", () => {
-    // One old copy fell back to `?? 50_000`, a cap belonging to no tier.
     expect(normalizeTier(null)).toBe(0);
     expect(normalizeTier(undefined)).toBe(0);
     expect(normalizeTier(-5)).toBe(0);
@@ -191,9 +132,6 @@ describe("the tier table matches the product spec", () => {
 });
 
 describe("per-transaction ceiling", () => {
-  // This did not exist anywhere before. A Tier 1 customer with an empty ledger
-  // could previously move their entire daily allowance in one shot, but nothing
-  // stopped a single request larger than the tier's stated single-spend limit.
   it("rejects a single spend above the tier ceiling", () => {
     const r = evaluateSpend({ tier: 1, amount: 50_001, spent: 0 });
     expect(r?.code).toBe("KYC_PER_TRANSACTION_LIMIT_EXCEEDED");
@@ -212,7 +150,6 @@ describe("per-transaction ceiling", () => {
 
 describe("rolling daily ceiling", () => {
   it("rejects when prior spend plus this amount would breach it", () => {
-    // Tier 2's daily is ₦200,000, so the breach point moved with it.
     const r = evaluateSpend({ tier: 2, amount: 30_000, spent: 180_000 });
     expect(r?.code).toBe("KYC_DAILY_LIMIT_EXCEEDED");
     expect(r?.remaining).toBe(20_000);
@@ -239,9 +176,6 @@ describe("CBN device-change window", () => {
   });
 
   it("does NOT raise the limit for a tier that is already stricter", () => {
-    // The old code did `inWindow ? 20_000 : tierLimit`, which RAISED Tier 0's
-    // daily allowance from ₦3,000 to ₦20,000 — the device-change rule made a
-    // barely-verified account almost seven times more capable.
     const r = evaluateSpend({ tier: 0, amount: 10_000, spent: 0, reactivationLimitUntil: future });
     expect(r).not.toBeNull();
     expect(r?.limit).toBe(3_000);
@@ -254,8 +188,6 @@ describe("CBN device-change window", () => {
   });
 
   it("does not advertise a tier upgrade as the fix for a CBN block", () => {
-    // Upgrading KYC does not lift the device-change ceiling, so suggesting it
-    // would send the customer somewhere that cannot help them.
     const r = evaluateSpend({ tier: 1, amount: 100, spent: 19_950, reactivationLimitUntil: future });
     expect(r?.code).toBe("CBN_REACTIVATION_LIMIT");
     expect(r?.message).not.toContain("Tier 2");
@@ -269,11 +201,8 @@ describe("limit formatting", () => {
   });
 });
 
-// ── 2. The daily-spend predicate, against a real planner ────────────────────
-
 describe("daily spend measurement", () => {
   it("counts an internal transfer once against the sender and not at all against the recipient", async () => {
-    // Both legs carry from_wallet_id = sender. This is the defect.
     await client.exec(`
       INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, type, direction, status)
       VALUES (${W}, ${W_OTHER}, 5000.00, 'transfer_out', 'DEBIT',  'completed'),
@@ -284,8 +213,6 @@ describe("daily spend measurement", () => {
   });
 
   it("NEGATIVE CONTROL: the old from_wallet_id-only sum double-counts it", async () => {
-    // If this ever stops double-counting, the predicate above is no longer
-    // testing anything and this file has quietly stopped protecting the limit.
     await client.exec(`
       INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, type, direction, status)
       VALUES (${W}, ${W_OTHER}, 5000.00, 'transfer_out', 'DEBIT',  'completed'),
@@ -328,12 +255,6 @@ describe("daily spend measurement", () => {
   });
 });
 
-// ── 3. Race safety ──────────────────────────────────────────────────────────
-
-/**
- * A debit shaped like the real transfer routes: binding limit check and balance
- * mutation inside ONE transaction.
- */
 async function attemptSpend(amount: number): Promise<"ok" | "limit"> {
   try {
     await testDb.transaction(async (tx) => {
@@ -363,8 +284,6 @@ async function completedSpend(): Promise<number> {
 
 describe("the advisory lock is real SQL", () => {
   it("Postgres accepts pg_advisory_xact_lock(hashtext(...)) as used in production", async () => {
-    // Cheap, but the alternative is discovering at runtime that the lock
-    // statement itself throws, in which case every debit fails closed.
     await expect(
       testDb.transaction(async (tx) => {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${"spend:" + USER}))`);
@@ -376,9 +295,6 @@ describe("the advisory lock is real SQL", () => {
 
 describe("concurrent spends cannot exceed the daily limit", () => {
   it("admits only as many parallel debits as the limit affords", async () => {
-    // Tier 1 = ₦50,000/day. Ten simultaneous ₦10,000 debits are fired; at most
-    // five can legitimately land. Before the in-transaction re-check, the
-    // pre-flight middleware read 0 spent for all ten and all ten proceeded.
     const results = await Promise.all(Array.from({ length: 10 }, () => attemptSpend(10_000)));
 
     const ok = results.filter((r) => r === "ok").length;
@@ -401,11 +317,8 @@ describe("concurrent spends cannot exceed the daily limit", () => {
   });
 
   it("NEGATIVE CONTROL: a pre-flight-only check lets every parallel request through", async () => {
-    // This reproduces the old behaviour exactly: read the total, decide, then
-    // debit in a separate transaction. It must overspend, otherwise the test
-    // above is not demonstrating anything.
     const preflightThenDebit = async (amount: number) => {
-      const spent = await sumDailySpend(testDb as any, W); // committed read, outside any tx
+      const spent = await sumDailySpend(testDb as any, W);
       const rejection = evaluateSpend({ tier: 1, amount, spent });
       if (rejection) return "limit";
       await testDb.transaction(async (tx) => {
@@ -421,12 +334,10 @@ describe("concurrent spends cannot exceed the daily limit", () => {
       Array.from({ length: 10 }, () => preflightThenDebit(10_000)),
     );
     expect(results.filter((r) => r === "ok").length).toBe(10);
-    expect(await completedSpend()).toBe(100_000); // double the Tier 1 daily limit
+    expect(await completedSpend()).toBe(100_000);
   });
 
   it("re-reads the tier inside the transaction, so a downgrade takes effect immediately", async () => {
-    // The middleware may have read Tier 3 microseconds before compliance
-    // downgraded the account. The binding check must use current state.
     await client.exec(`UPDATE users SET kyc_tier = 3 WHERE id = '${USER}'`);
     expect(await attemptSpend(200_000)).toBe("ok");
     await client.exec(`UPDATE users SET kyc_tier = 1 WHERE id = '${USER}'`);

@@ -1,42 +1,3 @@
-/**
- * The welcome email is sent once, for the event that earned it.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## The defect
- *
- * A customer of several months received "Welcome to PulsePay" three times in one
- * afternoon.
- *
- * `POST /api/onboarding/profile` is the last onboarding step AND the profile editor —
- * the card flow sends existing customers back to it to add the postcode the issuer
- * demands. Its ordering gate is a FLOOR:
- *
- *     if (stepIndex(user.onboardingStep) < stepIndex("PROFILE")) → 409
- *
- * `COMPLETE` is index 3 and `PROFILE` is index 2, so `3 < 2` is false and an account
- * that finished onboarding in May sails through, re-writes `onboardingStep:
- * "COMPLETE"`, and — before this fix — was mailed a welcome. Three saves, three
- * welcomes. Nothing deduplicated them, because the send was a direct `sendEmail` and
- * so never touched `email_outbox`, the one table with a `UNIQUE (dedupe_key)` on it.
- *
- * ## What is pinned here
- *
- * 1. The FIRST completion queues exactly one welcome.
- * 2. A REPEAT save by an already-complete customer queues nothing — and still saves
- *    their profile and answers 200, because refusing the edit would trade an email bug
- *    for a worse one.
- * 3. The dedupe key is `welcome:<userId>`: stable, derived from the account, with no
- *    timestamp in it. A key containing `Date.now()` would satisfy the unique index and
- *    guarantee nothing.
- * 4. The welcome goes through the OUTBOX, not the request path, so a rate-limited mail
- *    host means a delayed welcome rather than a silently lost one.
- *
- * ## Why real Postgres
- *
- * Point 3 is only meaningful against a real `UNIQUE (dedupe_key)` — that index is the
- * only thing that can settle two concurrent submits, which the read-then-write in the
- * handler cannot. Asserting it against a spy would test the spy.
- */
-
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -62,18 +23,10 @@ vi.mock("../securityTelemetry", () => ({
   getClientIp: () => "127.0.0.1",
 }));
 
-/** Rescheduling a card KYC sync is fire-and-forget in the handler and irrelevant here. */
 vi.mock("../cards/kycSync", () => ({
   async retryCardKycNow() {},
 }));
 
-/**
- * The transport, so a failure here reads as "the handler tried to send inline" rather
- * than as a network error.
- *
- * This is the assertion for point 4: nothing in this suite may reach `sendEmail`. The
- * welcome must arrive as an `email_outbox` row.
- */
 const inlineSends: Array<{ to: string; subject: string }> = [];
 vi.mock("../email/send", () => ({
   async sendEmail(msg: { to: string; subject: string }) {
@@ -91,15 +44,6 @@ const { registerOnboardingRoutes } = await import("../onboarding.js");
 
 const USER = "user-welcome-1";
 
-/**
- * The route table, captured from a stand-in for Express.
- *
- * There is no HTTP client in this package's test dependencies, and adding one to reach
- * a handler that takes `(req, res)` would buy nothing: the last function registered for
- * a path IS the handler, and calling it directly runs the same code an HTTP request
- * would. Auth is injected into `registerOnboardingRoutes`, so nothing has to be
- * defeated to get past it.
- */
 type Handler = (req: any, res: any) => any;
 const handlers = new Map<string, Handler>();
 const fakeApp = {
@@ -118,7 +62,6 @@ interface Answer {
   body: any;
 }
 
-/** Invokes the profile handler and returns what it answered. */
 async function saveProfile(body: Record<string, unknown>): Promise<Answer> {
   const handler = handlers.get("POST /api/onboarding/profile");
   if (!handler) throw new Error("POST /api/onboarding/profile was never registered");
@@ -138,7 +81,6 @@ async function saveProfile(body: Record<string, unknown>): Promise<Answer> {
   return answer;
 }
 
-/** A complete, valid profile submission. Lagos/Ikeja is a real state/LGA pair. */
 const VALID_PROFILE = {
   dateOfBirth: "1994-04-12",
   gender: "Male",
@@ -153,7 +95,6 @@ async function rows(sql: string): Promise<Record<string, unknown>[]> {
   return (await client.query(sql)).rows as Record<string, unknown>[];
 }
 
-/** Queued welcome emails, oldest first. Read from the real table. */
 async function queuedWelcomes(): Promise<Record<string, unknown>[]> {
   return rows(
     `SELECT dedupe_key, category, subject, to_address, user_id FROM email_outbox
@@ -161,14 +102,6 @@ async function queuedWelcomes(): Promise<Record<string, unknown>[]> {
   );
 }
 
-/**
- * Every welcome the customer would actually receive, by whichever route it left.
- *
- * The "was not welcomed again" assertions have to be route-agnostic. Checking only the
- * outbox lets the original bug pass them for the wrong reason — it sent inline, so the
- * outbox was empty and a customer got three emails while the test reported none. This
- * counts both, so the only way to satisfy it is to not send.
- */
 async function welcomesByAnyRoute(): Promise<string[]> {
   const queued = (await queuedWelcomes()).map((r) => `queued:${r.to_address}`);
   const inline = inlineSends
@@ -210,17 +143,12 @@ describe("finishing onboarding", () => {
     await saveProfile(VALID_PROFILE);
     const [welcome] = await queuedWelcomes();
 
-    // Exact, not a pattern: a key carrying a timestamp or a random suffix would pass
-    // `UNIQUE (dedupe_key)` every time and make the constraint decorative.
     expect(welcome.dedupe_key).toBe(`welcome:${USER}`);
   });
 
   it("does not put the mail on the request path", async () => {
     await saveProfile(VALID_PROFILE);
 
-    // The response does not claim the email was sent, so there is nothing to be honest
-    // about by sending inline — and inline sending is what silently dropped welcomes
-    // whenever the mail host was rate-limiting.
     expect(inlineSends).toEqual([]);
     expect(await queuedWelcomes()).toHaveLength(1);
   });
@@ -237,10 +165,6 @@ describe("a customer who finished onboarding months ago", () => {
     await seed("COMPLETE");
   });
 
-  /*
-   * THE REPORTED BUG. Fails against the pre-fix handler, which sent the welcome
-   * whenever the row ended up `COMPLETE` — which every save does.
-   */
   it("is not welcomed again when they edit their profile", async () => {
     const answer = await saveProfile({ ...VALID_PROFILE, postalCode: "100001" });
 
@@ -249,9 +173,6 @@ describe("a customer who finished onboarding months ago", () => {
   });
 
   it("still gets the edit they came for", async () => {
-    // The fix must not turn an email bug into a data-loss bug. The postcode is exactly
-    // why an existing customer is sent back to this screen — the USD card issuer
-    // requires it — so the save has to land.
     await saveProfile({ ...VALID_PROFILE, postalCode: "100001", city: "Ikeja" });
 
     const [user] = await rows(
@@ -264,7 +185,6 @@ describe("a customer who finished onboarding months ago", () => {
   });
 
   it("is not welcomed again however many times they save", async () => {
-    // Three saves in an afternoon is what was actually reported.
     await saveProfile({ ...VALID_PROFILE, postalCode: "100001" });
     await saveProfile({ ...VALID_PROFILE, postalCode: "100001" });
     await saveProfile({ ...VALID_PROFILE, postalCode: "100002" });
@@ -274,16 +194,6 @@ describe("a customer who finished onboarding months ago", () => {
 });
 
 describe("the dedupe key as a second line of defence", () => {
-  /*
-   * The transition check is read-then-write: two concurrent submits can both observe
-   * `PROFILE` and both decide to send. That race cannot be closed in application code,
-   * only in the database — which is the whole reason this goes through the outbox
-   * rather than staying a `sendEmail` call.
-   *
-   * Driven here by putting the account back to `PROFILE` and completing it a second
-   * time. That is the same decision the racing request would reach, and the assertion
-   * is that the row does not appear twice.
-   */
   it("survives the step being completed twice", async () => {
     await seed("PROFILE");
     await saveProfile(VALID_PROFILE);
@@ -296,12 +206,6 @@ describe("the dedupe key as a second line of defence", () => {
   });
 
   it("is not the only guard, because delivered rows are pruned", async () => {
-    /*
-     * `pruneSentEmailOutbox` deletes `sent` rows after EMAIL_SENT_RETENTION_MS and the
-     * key goes with them, so the index protects a 30-day window and no longer. The
-     * customer who reported this had been registered for months — well outside it.
-     * Simulated by clearing the table, which is what the pruner leaves behind.
-     */
     const { EMAIL_SENT_RETENTION_MS } = await import("../email/retry.js");
     expect(EMAIL_SENT_RETENTION_MS).toBeLessThan(365 * 24 * 60 * 60_000);
 

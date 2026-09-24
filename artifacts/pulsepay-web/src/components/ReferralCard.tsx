@@ -16,23 +16,6 @@ import {
   type ReferralInfo,
 } from "@/lib/referralsLogic";
 
-/**
- * Refer & Earn.
- *
- * Moved out of pages/Settings.tsx: an earning feature is a PulsePay service,
- * not an app preference, so it now lives under Services → Rewards. Spacing is
- * owned by the parent page rather than baked in here, so it can sit inside a
- * normal page container.
- *
- * ## The copy this replaces was promising the wrong reward
- *
- * It said "Share your code, earn free transfers" and "You earn 3 free transfers",
- * and it headlined a free-transfer-token count. The reward is now ₦500 CASH to
- * the customer AND ₦500 to their friend. It also showed a hardcoded reward count
- * where the real earned/paid naira totals belong, and said nothing about payout
- * review — so a customer whose reward was sitting in `earned` had no way to tell
- * it had worked. All of that now comes from the API via `referralsLogic`.
- */
 export function ReferralCard() {
   const { toast } = useToast();
   const [copied, setCopied] = useState(false);
@@ -61,9 +44,6 @@ export function ReferralCard() {
   };
 
   const handleShare = () => {
-    // The previous fallback pointed at a hard-coded https://pulsepay.com.ng/register,
-    // but the sign-up route is /signup — so every shared link 404'd whenever the
-    // server did not supply shareLink. `referralShareLink` derives it instead.
     if (navigator.share) {
       navigator.share({
         title: "Join me on PulsePay",
@@ -72,21 +52,6 @@ export function ReferralCard() {
       }).catch(() => {});
       return;
     }
-    /*
-     * `navigator.clipboard` is not always there, and not always allowed.
-     *
-     * It is undefined on any page not served over HTTPS or localhost (it is a
-     * secure-context-only API), and `writeText` rejects outright when the document does not
-     * have permission — an iframe without `clipboard-write`, or Firefox with
-     * `dom.events.asyncClipboard.clipboardItem` disabled. Unguarded, the first case threw
-     * `TypeError: Cannot read properties of undefined` straight out of the click handler
-     * and the second produced an unhandled rejection.
-     *
-     * Either way the old code then showed "Share link copied!" — announcing success for a
-     * copy that had not happened, so the customer pasted whatever was in the clipboard
-     * before. Telling them nothing would be better than that; telling them the truth and
-     * showing the link so they can copy it by hand is better still.
-     */
     void (async () => {
       try {
         await copyText(link);
@@ -117,11 +82,7 @@ export function ReferralCard() {
             <div>
               <p className="text-sm font-bold text-foreground">Refer &amp; Earn</p>
               <p className="text-micro text-muted-foreground" data-testid="text-referral-headline">
-                {/*
-                  Stop promising a reward the operator has switched off.
-                  The code still works and the relationship is still recorded, so the
-                  wording says "paused" rather than implying the feature is gone.
-                */}
+                {}
                 {info.programmeEnabled
                   ? rewardHeadline(info.rewardPerSideNgn)
                   : "Referral rewards are paused right now"}
@@ -137,7 +98,7 @@ export function ReferralCard() {
           )}
         </div>
 
-        {/* Referral code display */}
+        {}
         <div className="flex items-center gap-2 bg-background/70 border border-border/60 rounded-xl px-4 py-2.5 mb-3">
           <span className="flex-1 font-mono text-lg font-bold tracking-[0.2em] text-foreground" data-testid="text-referral-code">
             {info.hasCode ? info.code : "—"}
@@ -152,7 +113,7 @@ export function ReferralCard() {
           </button>
         </div>
 
-        {/* Real naira totals from the API — not a hardcoded reward count. */}
+        {}
         <div className="flex flex-wrap items-center gap-4 mb-3">
           <div className="flex items-center gap-1.5">
             <Wallet className="w-3 h-3 text-muted-foreground" />

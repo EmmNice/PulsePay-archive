@@ -4,24 +4,10 @@ import { AlertCircle, RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 
-/**
- * Shared layout and state patterns.
- *
- * The audit found only 9 of 33 screens had any empty state and 13 of 33 had a
- * loading state, each hand-rolled differently. These components give every
- * screen the same vocabulary so the gaps can be closed consistently.
- */
-
-/* -------------------------------------------------------------------------- */
-/* SectionHeader                                                              */
-/* -------------------------------------------------------------------------- */
-
 export interface SectionHeaderProps extends React.HTMLAttributes<HTMLDivElement> {
   title: string;
   description?: string;
-  /** Right-aligned affordance, typically a "See all" link or a filter. */
   action?: React.ReactNode;
-  /** Renders the title as the given heading level for correct document outline. */
   as?: "h1" | "h2" | "h3";
 }
 
@@ -46,19 +32,11 @@ export function SectionHeader({
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/* DataRow — the label/value row used by receipts, reviews and detail screens  */
-/* -------------------------------------------------------------------------- */
-
 export interface DataRowProps extends React.HTMLAttributes<HTMLDivElement> {
   label: string;
-  /** Rendered on the right. Pass a <Money> or <StatusBadge> where relevant. */
   value: React.ReactNode;
-  /** Secondary line under the value, e.g. a bank name under an account number. */
   hint?: string;
-  /** Emphasise as the decisive figure of the screen (the total). */
   emphasis?: boolean;
-  /** Allow long references to wrap instead of overflowing. */
   wrap?: boolean;
 }
 
@@ -98,14 +76,9 @@ export function DataRow({
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/* EmptyState                                                                 */
-/* -------------------------------------------------------------------------- */
-
 export interface EmptyStateProps extends React.HTMLAttributes<HTMLDivElement> {
   icon?: React.ComponentType<{ className?: string }>;
   title: string;
-  /** One sentence explaining what will appear here and how to make it appear. */
   description?: string;
   action?: React.ReactNode;
   size?: "sm" | "md";
@@ -149,16 +122,8 @@ export function EmptyState({
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/* ErrorState                                                                 */
-/* -------------------------------------------------------------------------- */
-
 export interface ErrorStateProps extends React.HTMLAttributes<HTMLDivElement> {
   title?: string;
-  /**
-   * What went wrong, in the customer's terms. Never pass a raw exception
-   * message or a provider error code here — those belong in the logs.
-   */
   description?: string;
   onRetry?: () => void;
   retryLabel?: string;

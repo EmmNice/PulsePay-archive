@@ -25,18 +25,6 @@ interface BusinessVerificationResponse {
   limits: { label: string; perTransactionLabel: string; dailyLabel: string; balanceCapLabel: string };
 }
 
-/**
- * Business verification — the hub.
- *
- * Deliberately its own section, not a step inside `app/kyc/`. Individual KYC
- * verifies a person and raises their own limits; this verifies a company, needs
- * documents and directors, and is what unlocks QR acceptance. Mixing them would
- * mean one flow with two unrelated halves and a customer being asked for a CAC
- * certificate to raise their personal transfer limit.
- *
- * Progress is read from the server, like the KYC hub — there is no local notion
- * of "where am I", so the screen is correct after a reinstall.
- */
 export default function BusinessHomeScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -44,16 +32,12 @@ export default function BusinessHomeScreen() {
   const { data, isLoading, error, refetch } = useQuery<BusinessVerificationResponse>({
     queryKey: ['business-verification'],
     queryFn: () => api.get<BusinessVerificationResponse>('/api/business/verification'),
-    // The row changes when compliance decides, which happens while nobody is
-    // looking at this screen.
     staleTime: 0,
   });
 
   const application = data?.application ?? null;
   const status = application ? statusCopy(application.status, application.reviewNote) : null;
   const missingDocs = application ? missingRequiredDocuments(
-    // Only the count comes back, not the kinds — so a non-zero count is treated
-    // as "something is attached" and the documents screen shows the detail.
     application.documentCount > 0 ? [{ kind: 'CAC_CERTIFICATE' }, { kind: 'TIN_CERTIFICATE' }] : [],
   ) : [];
 

@@ -1,36 +1,3 @@
-/**
- * Confirmed money that cannot be banked is HELD, not dropped.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## What was wrong
- *
- * The unattributable and PND paths already held money in `inbound_credit_quarantine`.
- * Two paths that reach exactly the same state did not, and one more could lose revenue
- * silently:
- *
- *  1. **No wallet row.** The customer is IDENTIFIED — attribution succeeded — and
- *     `storage.getWallet` returns nothing. That was a `console.warn` and a mutex release.
- *     The sender's bank had debited them, 9PSB had confirmed the settlement, and the
- *     platform's only record was one warning line plus a `released:<ts>:<ref>` row whose
- *     purpose is to be ignored.
- *
- *  2. **CAP_EXCEEDED.** Same shape: real money, known owner, and a KYC balance cap that
- *     forbids banking it. Released with nothing recorded, while the customer sees no
- *     credit and no explanation. Both lawful resolutions — raise the tier, or return it
- *     to the sender — need somebody to know the money is there.
- *
- *  3. **The inbound fee row.** Written AFTER the wallet credit and unguarded. A throw fell
- *     to the outer catch, which releases the ref; the provider's retry then found the
- *     credit marker present and marked the event `processed`. The customer was correct,
- *     the fee was deducted from the gross, and the `platform_revenue` row was never
- *     written — a silent revenue leak, invisible in every report, growing with volume.
- *
- * ## Why these drive the real handler
- *
- * All three are properties of control flow: which branch runs, and what it leaves in the
- * database. Asserting on source text would prove the code was typed, not that the money
- * is accounted for. So these run the real `handleInboundWebhook` against PGlite and then
- * read the rows.
- */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -49,7 +16,6 @@ vi.mock("../../db", () => ({
   pool: {},
 }));
 
-/** The inbound fee is admin-configurable; controlled per-test so the fee path is reachable. */
 const inboundFee = vi.fn(async (_amount: number) => 0);
 vi.mock("../../fees", () => ({ computeInboundFee: (amt: number) => inboundFee(amt) }));
 vi.mock("../../notifications", () => ({
@@ -70,7 +36,6 @@ const OWNER = "user-owner";
 const OWNED_NUMBER = "1100072516";
 const REF = "nip-suspense-1";
 
-/** Always authenticates, always confirms ₦500 — the provider is not what is under test. */
 const provider: InboundWebhookProvider = {
   name: "psb",
   enabled: true,
@@ -249,7 +214,6 @@ beforeEach(async () => {
   `);
 });
 
-/** Give the owner a wallet. Omitted deliberately in the no-wallet tests. */
 async function giveWallet(balance = "1000.00") {
   await client.query(`INSERT INTO wallets (user_id, balance) VALUES ($1, $2)`, [OWNER, balance]);
 }
@@ -292,7 +256,6 @@ describe("an identified customer with no wallet", () => {
     await handleInboundWebhook(provider, first.req, first.res);
     await settle();
 
-    // An operator provisions the wallet; 9PSB retries.
     await giveWallet("0.00");
     const second = reqRes();
     await handleInboundWebhook(provider, second.req, second.res);
@@ -311,13 +274,11 @@ describe("an identified customer with no wallet", () => {
     const held = await quarantine();
     expect(held).toHaveLength(1);
     expect(held[0]!.attempts).toBeGreaterThan(1);
-    // And only the FIRST one pages.
     expect(await events("inbound_credit_quarantined")).toHaveLength(1);
   });
 });
 
 describe("a credit that would breach the KYC balance cap", () => {
-  /** Tier 2's cap is finite; a balance already at it makes any credit a breach. */
   async function walletAtCap() {
     await giveWallet("999999999.00");
   }
@@ -331,7 +292,6 @@ describe("a credit that would breach the KYC balance cap", () => {
     const held = await quarantine();
     expect(held).toHaveLength(1);
     expect(held[0]!.reason).toBe("cap_exceeded");
-    // The GROSS confirmed amount — no fee is taken on money we are not banking.
     expect(Number(held[0]!.amount)).toBe(500);
   });
 
@@ -369,14 +329,12 @@ describe("a fee row that fails cannot unwind a correct credit", () => {
     await handleInboundWebhook(provider, req, res);
     await settle();
 
-    // Net credit: 500 - 25.
     expect(await balanceOf(OWNER)).toBe("1475.00");
     const rev = await revenueRows();
     expect(rev).toHaveLength(1);
     expect(rev[0]!.type).toBe("inbound_fee");
     expect(Number(rev[0]!.amount)).toBe(25);
     expect(rev[0]!.reference_id).toBe(REF);
-    // And no alert, because nothing went wrong.
     expect(await events("inbound_fee_unrecorded")).toHaveLength(0);
   });
 
@@ -453,7 +411,6 @@ describe("a fee row that fails cannot unwind a correct credit", () => {
     await handleInboundWebhook(provider, req, res);
     await settle();
 
-    // Quarantine is for money that has NOT reached a customer. This money has.
     expect(await quarantine()).toHaveLength(0);
     spy.mockRestore();
   });

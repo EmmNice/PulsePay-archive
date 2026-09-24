@@ -1,22 +1,3 @@
-/**
- * Support SLA tests.
- *
- * ## What did not exist
- *
- * No first-response target, no resolution target, no breach flag, no report. The
- * only commitments were prose buried in email copy — a dispute email promised
- * "24–72 hours" — with nothing measuring either. So a customer could not see when
- * to expect a reply, and nobody could answer "how many cases are overdue right
- * now", which is the first question a complaint-handling function is judged on.
- *
- * The two decisions worth pinning are both about honesty:
- *
- *  - an AI reply does NOT satisfy first response, because counting it would let the
- *    SLA read green while nobody had looked at the case;
- *  - reprioritising re-derives deadlines from the ORIGINAL creation time, because
- *    restarting the clock would erase the wait the customer had already had.
- */
-
 import { describe, it, expect } from "vitest";
 import {
   SLA_TARGETS,
@@ -36,8 +17,6 @@ const ago = (ms: number) => new Date(now.getTime() - ms);
 
 describe("targets", () => {
   it("gets tighter as priority rises", () => {
-    // A monotonic ladder, so no priority is accidentally more relaxed than a
-    // lower one — which would make the whole scale meaningless.
     const order = ["low", "normal", "high", "urgent"] as const;
     for (let i = 1; i < order.length; i++) {
       expect(SLA_TARGETS[order[i]].firstResponseHours)
@@ -48,8 +27,6 @@ describe("targets", () => {
   });
 
   it("gives urgent a one-hour first response", () => {
-    // The cases that reach urgent are unauthorised card use, account takeover and
-    // money already gone — the damage grows while the case waits.
     expect(SLA_TARGETS.urgent.firstResponseHours).toBe(1);
   });
 
@@ -109,7 +86,6 @@ describe("evaluating an open case", () => {
     expect(sla.responded).toBe(true);
     expect(sla.firstResponseBreached).toBe(false);
     expect(sla.minutesToFirstResponse).toBeNull();
-    // The resolution deadline is what remains to act on.
     expect(sla.nextDueAt?.getTime()).toBe(ago(30 * HOUR).getTime() + 120 * HOUR);
   });
 
@@ -132,8 +108,6 @@ describe("evaluating an open case", () => {
   });
 
   it("honours a stored deadline over a recomputed one", () => {
-    // Stored deadlines are what keep a case opened under one promise from being
-    // retroactively judged against a later, tighter one.
     const sla = evaluateSla(
       {
         ...base,
@@ -148,28 +122,12 @@ describe("evaluating an open case", () => {
 
   it("respects the tighter target after an escalation raises priority", () => {
     const created = ago(5 * HOUR);
-    // normal: still inside 24h. urgent: an hour was blown four hours ago.
     expect(evaluateSla({ ...base, priority: "normal", createdAt: created }, now).firstResponseBreached).toBe(false);
     expect(evaluateSla({ ...base, priority: "urgent", createdAt: created }, now).firstResponseBreached).toBe(true);
   });
 });
 
 describe("what the customer is told", () => {
-  /*
-   * These three used to assert the OPPOSITE — that the message quoted "24", counted down in
-   * minutes, and said "we haven't replied within our target time". That was the behaviour,
-   * and it was wrong for this product.
-   *
-   * PulsePay is powered by a bank. A duplicate bill charge, a stuck NUBAN credit, a failed
-   * disbursement — those are resolved on 9PSB's queue, not ours. Quoting four hours on
-   * somebody else's work manufactures a second complaint on top of the one the customer
-   * arrived with, and the customer in the report was reading exactly that promise while their
-   * case sat with the bank.
-   *
-   * The internal SLA is untouched: `evaluateSla` still measures it and the breach watcher
-   * still fires, because knowing a case is late is how support leads do their job. What the
-   * CUSTOMER is told is now only what we can guarantee.
-   */
   it("never quotes a reply time, because the queue is not always ours", () => {
     for (const priority of ["urgent", "high", "normal", "low"] as const) {
       const msg = customerCaseAgeMessage({ status: "RECEIVED", priority, createdAt: ago(1 * HOUR) }, now);
@@ -194,16 +152,12 @@ describe("what the customer is told", () => {
   });
 
   it("does not tell the customer about the breach in SLA language", () => {
-    // Internal terminology in a customer message invites a complaint about the
-    // complaint.
     const msg = customerCaseAgeMessage({ status: "UNDER_REVIEW", priority: "high", createdAt: ago(99 * HOUR) }, now);
     expect(msg.toLowerCase()).not.toContain("sla");
     expect(msg.toLowerCase()).not.toContain("breach");
   });
 
   it("acknowledges a slow case rather than pretending it is fine", () => {
-    // Still acknowledged — dropping the target does not mean dropping the honesty. It just
-    // no longer implies we had a deadline of our own that we missed.
     const msg = customerCaseAgeMessage(
       { status: "UNDER_REVIEW", priority: "normal", createdAt: ago(200 * HOUR), firstRespondedAt: ago(199 * HOUR) },
       now,
@@ -215,12 +169,6 @@ describe("what the customer is told", () => {
 
 describe("an AI reply does not count as a first response", () => {
   it("leaves the case awaiting a human", () => {
-    /*
-     * The rule lives in TicketService.addMessage: only `agent` sets
-     * firstRespondedAt. Asserted here at the model level too — a case where
-     * PulseAssist answered and no human ever looked must still read as awaiting
-     * first response, or the SLA measures the robot's diligence.
-     */
     const aiOnly = evaluateSla(
       { status: "UNDER_REVIEW", priority: "high", createdAt: ago(9 * HOUR), firstRespondedAt: null },
       now,
@@ -233,8 +181,6 @@ describe("an AI reply does not count as a first response", () => {
     const fs = await import("fs");
     const path = await import("path");
     const src = fs.readFileSync(path.join(__dirname, "..", "TicketService.ts"), "utf8");
-    // The guard must key on 'agent' and be conditional on it not already being set,
-    // so a second agent reply cannot move the timestamp and erase a breach.
     expect(src).toMatch(/authorType === "agent"[\s\S]{0,80}!existing\.firstRespondedAt/);
   });
 });

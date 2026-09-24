@@ -1,30 +1,7 @@
-/**
- * Structured resolution outcomes.
- *
- * ## Why free text was not enough
- *
- * Closing a case previously required only a free-text `resolution`. That is enough
- * to tell one customer what happened and useless for everything else: you cannot
- * count how many disputes ended in a refund, cannot tell a provider fault from a
- * customer error, cannot spot that the same root cause produced forty cases this
- * month, and cannot answer a regulator asking how complaints were disposed of.
- *
- * The free text stays — it is what the customer reads. A code is recorded
- * alongside it so the same facts are also countable.
- *
- * ## Why `refundIssued` is a flag rather than an inferred thing
- *
- * "Was the customer refunded" must not be a matter of interpreting prose. It is
- * the single most consequential fact about a payment complaint, and it needs to be
- * queryable for reconciliation against the actual credits.
- */
-
 export interface ResolutionOutcome {
   code: string;
   label: string;
-  /** Does this outcome mean the customer got money back? */
   refundIssued: boolean;
-  /** Was the complaint justified? Drives quality reporting, not customer comms. */
   upheld: boolean;
   description: string;
 }
@@ -130,7 +107,6 @@ export function listResolutionOutcomes(): readonly ResolutionOutcome[] {
   return RESOLUTION_OUTCOMES;
 }
 
-/** Outcomes that mean money went back to the customer. For reconciliation. */
 export function refundingCodes(): string[] {
   return RESOLUTION_OUTCOMES.filter((o) => o.refundIssued).map((o) => o.code);
 }

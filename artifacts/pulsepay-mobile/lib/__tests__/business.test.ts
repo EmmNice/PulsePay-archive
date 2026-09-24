@@ -1,25 +1,3 @@
-/**
- * Business (KYB) onboarding rules on the device.
- *
- * These mirror the server's, and the value is speed of feedback: a customer is
- * told "Director 2 needs a valid email" while they are still looking at the field,
- * rather than after a round trip. The server revalidates everything, so a
- * disagreement here costs a wasted request, not a bad application.
- *
- * Three things are worth more than they look:
- *
- * 1. **Dates are parsed, not pattern-matched.** Every rejected value in the date
- *    block below satisfies /^\d{4}-\d{2}-\d{2}$/, including "9999-99-99" and
- *    "2000-02-31" — which a naive `new Date` silently turns into 2 March.
- *
- * 2. **One error at a time, in screen order.** A form that lights up eight fields
- *    reads as a wall of failure. The assertions pin the ORDER, so the customer is
- *    always sent backwards to the first problem, never forwards past it.
- *
- * 3. **TIN is required.** It was optional server-side, and both the 9PSB corporate
- *    submission and QR merchant registration refuse without it — so an application
- *    could be approved, grant business limits, and dead-end at both.
- */
 import { describe, it, expect } from 'vitest';
 import {
   BUSINESS_TYPES,
@@ -72,7 +50,6 @@ describe('company details', () => {
   });
 
   it('requires a TIN', () => {
-    // The gap that made a business approvable and then useless.
     const err = validateCompanyDetails(company({ tin: '' }));
     expect(err?.field).toBe('tin');
     expect(err?.message).toMatch(/tax identification/i);
@@ -96,11 +73,6 @@ describe('company details', () => {
   });
 
   it('reports the FIRST problem in screen order', () => {
-    /*
-     * Everything is blank. The answer must be the field nearest the top of the
-     * form, so the customer is sent backwards to it rather than being shown the
-     * last failure in the function.
-     */
     const err = validateCompanyDetails(emptyBusinessDraft());
     expect(err?.field).toBe('businessName');
   });
@@ -162,12 +134,6 @@ describe('the whole draft', () => {
   });
 
   it('catches two directors sharing a BVN', () => {
-    /*
-     * A BVN identifies one human, and this can only be seen across entries — which
-     * is why it lives here rather than in validateDirector. Almost always a
-     * copy-paste while filling in the second director, and 9PSB reject the whole
-     * bundle for it without saying which two collided.
-     */
     const draft = company({
       directors: [director(), director({ firstName: 'Bola', email: 'bola@x.ng' })],
     });
@@ -177,8 +143,6 @@ describe('the whole draft', () => {
   });
 
   it('checks the company before the directors', () => {
-    // No point telling someone their director list is short while the business
-    // name is still blank.
     const draft = company({ businessName: '', directors: [] });
     expect(validateDraft(draft)?.field).toBe('businessName');
   });
@@ -205,7 +169,6 @@ describe('dates are parsed, not pattern-matched', () => {
   });
 
   it('rejects strings that only LOOK like dates', () => {
-    // All of these satisfy /^\d{4}-\d{2}-\d{2}$/.
     expect(normaliseDateInput('9999-99-99')).toBeNull();
     expect(normaliseDateInput('1985-13-01')).toBeNull();
     expect(normaliseDateInput('2000-02-31')).toBeNull();
@@ -220,11 +183,6 @@ describe('dates are parsed, not pattern-matched', () => {
 
 describe('status copy', () => {
   it('only offers a resubmission after a rejection', () => {
-    /*
-     * An approved business has nothing to resubmit, and one under review would be
-     * opening a second application while the first is still live — which the
-     * server refuses with a 409 the customer cannot interpret.
-     */
     expect(statusCopy('REJECTED').canResubmit).toBe(true);
     expect(statusCopy('APPROVED').canResubmit).toBe(false);
     expect(statusCopy('PENDING').canResubmit).toBe(false);
@@ -243,7 +201,6 @@ describe('status copy', () => {
   });
 
   it('treats an unknown status as pending rather than throwing', () => {
-    // The server owns this vocabulary; a new value must not blank the screen.
     expect(statusCopy('SOMETHING_NEW').tone).toBe('pending');
   });
 });
@@ -259,8 +216,6 @@ describe('required documents', () => {
   });
 
   it('does not treat optional documents as blocking', () => {
-    // Refusing to proceed without a MEMART would stop a sole trader who has none
-    // from applying at all.
     expect(missingRequiredDocuments([{ kind: 'MEMART' }])).toEqual(['CAC certificate', 'TIN certificate']);
   });
 });
@@ -276,7 +231,6 @@ describe('option lists stay consistent with the server', () => {
   });
 
   it('only uses document kinds the server accepts', () => {
-    // The server whitelist. A kind not on it is rejected with UNKNOWN_DOCUMENT_KIND.
     const serverKinds = [
       'CAC_CERTIFICATE',
       'TIN_CERTIFICATE',

@@ -17,31 +17,6 @@ import {
 
 import { cn } from "@/lib/utils";
 
-/**
- * The single status renderer for PulsePay.
- *
- * Every status pill in the product must come from here. The colour, icon and
- * customer-facing wording for a given backend status live in exactly one
- * place, so "pending" can never look like success on one screen and like a
- * failure on another.
- *
- * The keys below are the values the backend actually emits — taken from
- * `lib/db/src/schema/schema.ts` and the API route handlers, not invented:
- *
- *   transactions.status      pending | completed | failed | processing | refunded
- *   transfer OTP gate        PENDING_OTP
- *   bill delivery result     delivered | unconfigured | refunded
- *   reversals                represented as transactions.type === "REVERSAL"
- *   virtual_cards.status     active | frozen | terminated
- *   disputes.status          OPEN | INVESTIGATING | RESOLVED | REJECTED
- *   refundStatus             REQUESTED | REFUNDED | REJECTED
- *   KYC / wallet upgrade     Completed | Declined | PENDING_REVIEW
- *
- * Anything unrecognised renders neutrally with the raw value humanised, so a
- * new backend status degrades gracefully instead of showing a blank pill or,
- * worse, defaulting to "successful".
- */
-
 export type StatusTone =
   | "success"
   | "pending"
@@ -54,11 +29,8 @@ export type StatusTone =
   | "neutral";
 
 type ToneStyle = {
-  /** Tailwind classes for the tinted pill. */
   pill: string;
-  /** Tailwind classes for the solid pill. */
   solid: string;
-  /** Tailwind class for the standalone dot. */
   dot: string;
   icon: React.ComponentType<{ className?: string }>;
   spin?: boolean;
@@ -125,13 +97,11 @@ const TONES: Record<StatusTone, ToneStyle> = {
 type StatusMeta = {
   tone: StatusTone;
   label: string;
-  /** Plain-language explanation shown in detail screens and tooltips. */
   help: string;
   icon?: React.ComponentType<{ className?: string }>;
 };
 
 const STATUS_MAP: Record<string, StatusMeta> = {
-  /* --- transactions ------------------------------------------------------ */
   completed: { tone: "success", label: "Successful", help: "This transaction completed successfully." },
   success: { tone: "success", label: "Successful", help: "This transaction completed successfully." },
   successful: { tone: "success", label: "Successful", help: "This transaction completed successfully." },
@@ -154,39 +124,31 @@ const STATUS_MAP: Record<string, StatusMeta> = {
   expired: { tone: "neutral", label: "Expired", help: "This expired before it could be completed." },
 
   refunded: { tone: "refunded", label: "Refunded", help: "We could not deliver this service, so the full amount has been returned to your balance." },
-  /* The bills engine returns "unconfigured" when a biller is not set up. The
-     backend refunds in that case, so the customer must be told the money is
-     back — never left looking like a silent failure. */
   unconfigured: { tone: "refunded", label: "Refunded", help: "This service is temporarily unavailable, so the full amount has been returned to your balance." },
   unvended: { tone: "refunded", label: "Refunded", help: "The service could not be delivered, so the full amount has been returned to your balance." },
 
   reversed: { tone: "reversed", label: "Reversed", help: "This transaction was reversed and the amount has been returned." },
   reversal: { tone: "reversed", label: "Reversal", help: "This entry reverses an earlier transaction." },
 
-  /* --- refund requests --------------------------------------------------- */
   requested: { tone: "pending", label: "Refund requested", help: "Your refund request has been received." },
   rejected: { tone: "failed", label: "Rejected", help: "This request was not approved." },
 
-  /* --- virtual cards ----------------------------------------------------- */
   active: { tone: "success", label: "Active", help: "This card is active and ready to use.", icon: ShieldCheck },
   frozen: { tone: "info", label: "Frozen", help: "This card is frozen. Payments will be declined until you unfreeze it.", icon: Snowflake },
   terminated: { tone: "neutral", label: "Terminated", help: "This card has been permanently closed and cannot be reused.", icon: Ban },
   blocked: { tone: "failed", label: "Blocked", help: "This card is blocked.", icon: Ban },
   inactive: { tone: "neutral", label: "Inactive", help: "This is not currently active." },
 
-  /* --- KYC / verification ------------------------------------------------ */
   verified: { tone: "success", label: "Verified", help: "Your identity has been verified.", icon: ShieldCheck },
   unverified: { tone: "warning", label: "Not verified", help: "Verify your identity to unlock higher limits.", icon: ShieldAlert },
   submitted: { tone: "pending", label: "Submitted", help: "We have received your documents and are reviewing them." },
 
-  /* --- disputes / tickets ------------------------------------------------ */
   open: { tone: "info", label: "Open", help: "This case is open." },
   investigating: { tone: "processing", label: "Investigating", help: "We are investigating this case." },
   resolved: { tone: "success", label: "Resolved", help: "This case has been resolved." },
   reopened: { tone: "warning", label: "Reopened", help: "This case has been reopened." },
   closed: { tone: "neutral", label: "Closed", help: "This case is closed." },
 
-  /* --- system / ops ------------------------------------------------------ */
   ok: { tone: "success", label: "Operational", help: "Everything is working normally." },
   degraded: { tone: "warning", label: "Degraded", help: "This service is working but slower than usual." },
   discrepancy: { tone: "warning", label: "Discrepancy", help: "A mismatch was detected and needs review." },
@@ -195,7 +157,6 @@ const STATUS_MAP: Record<string, StatusMeta> = {
   skipped: { tone: "neutral", label: "Skipped", help: "This was skipped." },
 };
 
-/** Look up the customer-facing meaning of a backend status value. */
 export function resolveStatus(status: string | null | undefined): StatusMeta {
   const key = String(status ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
   if (key && STATUS_MAP[key]) return STATUS_MAP[key]!;
@@ -219,10 +180,8 @@ export function statusHelp(status: string | null | undefined): string {
 
 export interface StatusBadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
   status: string | null | undefined;
-  /** Tinted pill (default) or solid fill for high-emphasis contexts. */
   appearance?: "pill" | "solid" | "dot";
   size?: "sm" | "md";
-  /** Override the derived label, e.g. to show "Awaiting bank" for pending. */
   label?: string;
   showIcon?: boolean;
 }

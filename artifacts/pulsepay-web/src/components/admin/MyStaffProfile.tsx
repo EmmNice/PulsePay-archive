@@ -1,17 +1,3 @@
-/**
- * Your staff profile / account — the signed-in staff member's own identity, read-only.
- *
- * Shows what is recorded about you as a staff member: staff ID, corporate email, department and
- * roles. It reads the standalone staff identity (`/api/staff/me`), NOT a customer record.
- *
- * ## Why read-only
- *
- * Name, department and roles are ASSIGNMENTS the organisation makes — a staff member is not the
- * authority on their own department or privilege, and the name is what every audit line resolves
- * to, so it must be stable. A super administrator changes these on the Admin Members → staff
- * accounts screen (including their own name/department there). This card therefore shows the facts
- * and does not offer edits the server would refuse.
- */
 import { useQuery } from "@tanstack/react-query";
 import { IdCard } from "lucide-react";
 

@@ -1,43 +1,3 @@
-/**
- * The transfer-PIN reset code is a real credential and must be stored like one.
- *
- * ## What was wrong
- *
- * `otp_verifications` was replaced by `contact_verifications` because, in the words
- * of its own schema docblock: codes were stored in PLAIN TEXT, there was NO ATTEMPT
- * COUNTER, and it was keyed by email string rather than user id. Every one-time code
- * in the product was migrated off it — except the one guarding the money.
- *
- * `POST /api/pin/reset-verify` compared `record.code !== otp` against the stored
- * plaintext, counted nothing, and carried no rate limiter of its own, so only the
- * global 120 req/min/IP applied. A wrong guess left the row intact. That makes a
- * six-digit space walkable at roughly 1,200 guesses per ten-minute code, with
- * unlimited fresh codes and no per-account brake at all — so an attacker holding the
- * password but NOT the mailbox could defeat the emailed second factor by grinding,
- * which is the entire thing that factor exists to prevent. Setting a transfer PIN is
- * authorisation to move money.
- *
- * There was a second, quieter defect. `/api/pin/reset-request` wrote into the same
- * email-keyed table that `/api/auth/verify-otp` read from as a "legacy fallback",
- * whose comment claimed "nothing writes there any more". It was false. Two different
- * purposes — proving you own an email address, and resetting the PIN that authorises
- * payments — shared one namespace, so a code issued for one could be spent on the
- * other.
- *
- * ## What these tests pin
- *
- * The code now goes through `contactVerification`'s `PIN_RESET` channel, which
- * already has bcrypt storage, a five-attempt counter incremented in SQL, single-use
- * consumption and expiry. So these tests assert the properties that are specific to
- * having done it that way: that the channel is genuinely isolated from the signup
- * channel, that the sandbox phone bypass cannot reach it, that the routes carry both
- * an account-scoped and an IP-scoped limiter, and that nothing anywhere still touches
- * the plaintext table.
- *
- * The counter and consumption mechanics themselves are already proven against real
- * Postgres by attempt-counters-atomic.test.ts and are not duplicated here.
- */
-
 import fs from "fs";
 import path from "path";
 
@@ -58,7 +18,6 @@ vi.mock("../db.js", () => ({
   pool: {},
 }));
 
-/** Captures what was emailed, so the subject line can be asserted. */
 const sentEmails: Array<{ to: string; subject: string }> = [];
 vi.mock("../email.js", () => ({
   sendEmail: async (opts: { to: string; subject: string }) => {
@@ -77,7 +36,6 @@ const { issueCode, verifyCode, MAX_ATTEMPTS } = await import("../contactVerifica
 
 const SRC = path.resolve(__dirname, "..");
 
-/** Source with comments stripped — the prose quotes the shapes being forbidden. */
 const read = (rel: string) =>
   fs
     .readFileSync(path.join(SRC, rel), "utf8")
@@ -118,14 +76,10 @@ async function rows(channel?: string) {
 
 describe("the PIN-reset code is stored like a credential", () => {
   it("is never written in plain text", async () => {
-    /*
-     * The headline defect. A database read — a backup, a support query, an injection —
-     * must not hand over a live code that sets the PIN authorising payments.
-     */
     await issueCode({ userId: USER, channel: "PIN_RESET", destination: "a@b.com" });
 
     const [row] = await rows("PIN_RESET");
-    expect(row.code_hash).toMatch(/^\$2[aby]\$/); // a bcrypt digest, not six digits
+    expect(row.code_hash).toMatch(/^\$2[aby]\$/);
     expect(row.code_hash).not.toMatch(/^\d{6}$/);
     expect(row).not.toHaveProperty("code");
   });
@@ -140,20 +94,13 @@ describe("the PIN-reset code is stored like a credential", () => {
       expect(outcome.attemptsLeft, `guess ${i}`).toBe(MAX_ATTEMPTS - i);
     }
 
-    // Dead, not merely wrong: a sixth guess cannot be made at all.
     expect((await verifyCode({ userId: USER, channel: "PIN_RESET", code: "000000" })) as any)
       .toMatchObject({ code: "TOO_MANY_ATTEMPTS" });
   });
 
   it("cannot be replayed once it has been spent", async () => {
-    /*
-     * A PIN reset revokes every session, so an attacker who observes a legitimate
-     * reset must not be able to re-spend the same code afterwards to set a PIN of
-     * their own.
-     */
     await issueCode({ userId: USER, channel: "PIN_RESET", destination: "a@b.com" });
     const [row] = await rows("PIN_RESET");
-    // Learn the code the only legitimate way a test can: by planting a known hash.
     const bcrypt = (await import("bcryptjs")).default;
     await client.query(`UPDATE contact_verifications SET code_hash = $1 WHERE id = $2`, [
       await bcrypt.hash("424242", 4),
@@ -168,12 +115,6 @@ describe("the PIN-reset code is stored like a credential", () => {
 
 describe("the PIN-reset channel is isolated from the signup channel", () => {
   it("a PIN-reset code cannot satisfy an email verification, or the reverse", async () => {
-    /*
-     * The namespace collision, stated as a test. Under `otp_verifications` both
-     * purposes were keyed by the same email string, so this separation did not exist:
-     * a code emailed to reset a PIN could be posted to the signup verifier, and a
-     * signup code could be posted to the PIN reset.
-     */
     const bcrypt = (await import("bcryptjs")).default;
     await issueCode({ userId: USER, channel: "PIN_RESET", destination: "a@b.com" });
     await issueCode({ userId: USER, channel: "EMAIL", destination: "a@b.com" });
@@ -189,7 +130,6 @@ describe("the PIN-reset channel is isolated from the signup channel", () => {
       emailRow.id,
     ]);
 
-    // Each code works only on the channel it was issued for.
     expect((await verifyCode({ userId: USER, channel: "EMAIL", code: "111111" })) as any).toMatchObject({ ok: false });
     expect((await verifyCode({ userId: USER, channel: "PIN_RESET", code: "222222" })) as any).toMatchObject({ ok: false });
     expect(await verifyCode({ userId: USER, channel: "PIN_RESET", code: "111111" })).toEqual({ ok: true });
@@ -197,12 +137,6 @@ describe("the PIN-reset channel is isolated from the signup channel", () => {
   });
 
   it("requesting a PIN reset does not invalidate a pending email verification", async () => {
-    /*
-     * `issueCode` supersedes per channel. If it superseded per user, a customer
-     * half-way through verifying their email address would silently lose that code by
-     * asking to reset their PIN — and would be told the code they were holding was
-     * wrong.
-     */
     await issueCode({ userId: USER, channel: "EMAIL", destination: "a@b.com" });
     await issueCode({ userId: USER, channel: "PIN_RESET", destination: "a@b.com" });
 
@@ -211,13 +145,6 @@ describe("the PIN-reset channel is isolated from the signup channel", () => {
   });
 
   it("uses a distinct email subject, so the two codes cannot be confused", async () => {
-    /*
-     * Not cosmetic. If both codes arrived under "Your PulsePay verification code", an
-     * attacker who can trigger a PIN reset could phone the customer, describe the
-     * email as a routine confirmation, and be read the code that resets the PIN
-     * guarding their money. A subject naming the actual consequence is what makes
-     * that lie contradict the evidence in the customer's inbox.
-     */
     await issueCode({ userId: USER, channel: "PIN_RESET", destination: "a@b.com" });
     await issueCode({ userId: USER, channel: "EMAIL", destination: "a@b.com" });
 
@@ -230,13 +157,6 @@ describe("the PIN-reset channel is isolated from the signup channel", () => {
 
 describe("the sandbox phone bypass cannot reach a PIN reset", () => {
   it("refuses the fixed sandbox code on the PIN_RESET channel", async () => {
-    /*
-     * `sandboxPhoneCode()` returns a FIXED, documented, defaulted code ("1234")
-     * whenever no SMS provider is configured. It is gated on `channel === "PHONE"`.
-     * Now that a money-critical channel shares `verifyCode`, that gate is load-bearing:
-     * if it were keyed on transport, or widened, a published constant would reset the
-     * transfer PIN of every account on any deployment without Termii.
-     */
     const bcrypt = (await import("bcryptjs")).default;
     await issueCode({ userId: USER, channel: "PIN_RESET", destination: "a@b.com" });
     const [row] = await rows("PIN_RESET");
@@ -250,7 +170,6 @@ describe("the sandbox phone bypass cannot reach a PIN reset", () => {
 
     expect(outcome.ok).toBe(false);
     expect(outcome.code).toBe("INCORRECT");
-    // And it burned an attempt rather than being treated as a special case.
     expect(Number((await rows("PIN_RESET"))[0].attempts)).toBe(1);
   });
 
@@ -262,11 +181,6 @@ describe("the sandbox phone bypass cannot reach a PIN reset", () => {
 
 describe("the plaintext table is retired", () => {
   it("no source file reads or writes otp_verifications any more", () => {
-    /*
-     * The table's replacement shipped long ago; the PIN reset was the last writer, and
-     * the signup "legacy fallback" was the last reader. With both gone the plaintext
-     * credential table has no code path at all and the column can be dropped.
-     */
     const offenders: string[] = [];
     const walk = (dir: string) => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -288,7 +202,6 @@ describe("the plaintext table is retired", () => {
 
   it("the signup verifier no longer has a plaintext fallback", () => {
     const localAuth = read("localAuth.ts");
-    // The specific shape: a `===` comparison against a stored code, with no counter.
     expect(localAuth).not.toMatch(/legacy\.code === String\(code\)/);
   });
 });
@@ -305,13 +218,6 @@ describe("both PIN-reset routes are throttled per account and per address", () =
   it.each(["/api/pin/reset-request", "/api/pin/reset-verify"])(
     "%s carries financialLimiter and otpLimiter",
     (routePath) => {
-      /*
-       * Both, deliberately. `financialLimiter` is keyed by USER ID and `otpLimiter` by
-       * IP: an IP-scoped limit alone is defeated by rotating addresses, and an
-       * account-scoped limit alone lets one host work through many accounts in
-       * parallel. Neither is sufficient by itself, which is why the absence of both was
-       * the exploitable part.
-       */
       const middleware = middlewareFor(routePath);
       expect(middleware).toContain("isAuthenticated");
       expect(middleware).toContain("financialLimiter");
@@ -323,17 +229,10 @@ describe("both PIN-reset routes are throttled per account and per address", () =
     const at = routes.indexOf('app.post("/api/pin/reset-verify"');
     const handler = routes.slice(at, at + 3000);
     expect(handler).toContain('verifyCode({ userId, channel: "PIN_RESET"');
-    // The old shape must not come back in any form.
     expect(handler).not.toMatch(/record\.code !==/);
   });
 
   it("still revokes every session, exempting none", () => {
-    /*
-     * Pre-existing behaviour that must survive the refactor: proof of email access is
-     * not proof that the session in front of us belongs to the account holder, so a PIN
-     * reset kills the caller's session too. Regressing this would turn the reset into
-     * the attacker's own PIN change.
-     */
     const at = routes.indexOf('app.post("/api/pin/reset-verify"');
     const handler = routes.slice(at, at + 4000);
     const call = handler.slice(handler.indexOf("applyTransferHold("));
@@ -341,11 +240,6 @@ describe("both PIN-reset routes are throttled per account and per address", () =
   });
 
   it("the identity-OTP dispatch route is throttled too", () => {
-    /*
-     * `/api/kyc/verify-otp` was capped at 5/10 min while `/api/kyc/tier1` — the route
-     * that makes the provider SEND the OTP — had only the global 120/min, so the send
-     * side was two orders of magnitude looser than the check side.
-     */
     expect(middlewareFor("/api/kyc/tier1")).toContain("otpLimiter");
   });
 });

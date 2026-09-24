@@ -1,29 +1,6 @@
-/**
- * The inbound email → support case flow, against a real query planner.
- *
- * Covers the ten steps the brief specifies, and the two that actually protect the
- * customer's thread:
- *
- *   - a duplicate webhook must not create a second message or a second case
- *   - a reply must land on the SAME case, never a duplicate one
- *
- * Run against PGlite rather than a mocked query builder because the guarantees
- * being tested are database guarantees: the unique index on
- * `inbound_provider_event_id`, and the fact that Postgres permits unlimited NULLs
- * in it so app-authored messages are unaffected. A mock would assert my beliefs
- * about the index instead of the index.
- *
- * NOTE ON CONCURRENCY: PGlite is single-connection and fully serialises
- * transactions, so it cannot reproduce true multi-connection contention. What is
- * verified here is that the constraint exists and rejects the duplicate — which is
- * the mechanism the application relies on to win that race.
- */
-
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 
-// Imported from emailMatching, not inboundEmail: these are pure text rules, and
-// importing the pipeline would pull in the database connection at module load.
 import { cleanSubject, findTicketReference } from "../emailMatching.js";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
@@ -31,10 +8,6 @@ process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 const client = new PGlite();
 
 beforeAll(async () => {
-  /*
-   * Only the columns the queries under test touch, plus every NOT NULL — a missing
-   * column here fails the whole statement, not just one selected value.
-   */
   await client.exec(`
     CREATE TABLE users (
       id text PRIMARY KEY,
@@ -112,8 +85,6 @@ afterAll(async () => {
   await client.close();
 });
 
-// ── helpers that mirror what the application does ───────────────────────────
-
 async function openCase(opts: {
   reference: string;
   email: string;
@@ -138,7 +109,6 @@ async function openCase(opts: {
   return ticketId;
 }
 
-/** The insert the inbound pipeline performs, so the constraint is exercised. */
 async function appendInbound(
   ticketId: number,
   eventId: string,
@@ -165,8 +135,6 @@ async function messageCount(ticketId: number): Promise<number> {
   return Number(rows[0].n);
 }
 
-// ── 1–2. A new email opens exactly one case ─────────────────────────────────
-
 describe("a new email opens one case with one reference", () => {
   it("stores the case and the customer's words as the first message", async () => {
     const id = await openCase({ reference: "PP-100001", email: "customer@example.com", eventId: "evt_1" });
@@ -178,13 +146,10 @@ describe("a new email opens one case with one reference", () => {
       [id],
     );
     expect(rows[0].reference).toBe("PP-100001");
-    // The CHANNEL is recorded, not the vendor — that is what survives a switch.
     expect(rows[0].source).toBe("email");
     expect(rows[0].channel).toBe("email");
   });
 });
-
-// ── 9. A duplicate webhook changes nothing ──────────────────────────────────
 
 describe("a duplicate webhook creates neither a second message nor a second case", () => {
   it("rejects a replayed event id at the database level", async () => {
@@ -194,7 +159,6 @@ describe("a duplicate webhook creates neither a second message nor a second case
     expect(first.ok).toBe(true);
     expect(await messageCount(id)).toBe(2);
 
-    // Same delivery, retried. Providers retry aggressively; this must be inert.
     const replay = await appendInbound(id, "evt_reply_1", "first reply");
     expect(replay.ok).toBe(false);
     expect(replay.code).toContain("23505");
@@ -203,8 +167,6 @@ describe("a duplicate webhook creates neither a second message nor a second case
 
   it("cannot create a second CASE from a replayed opening email either", async () => {
     await openCase({ reference: "PP-100003", email: "c@example.com", eventId: "evt_open" });
-    // The event id is carried on the first message, so replaying the email that
-    // OPENED the case is refused too — not just replies.
     const { rows } = await client.query<{ n: string }>(
       `SELECT COUNT(*)::text AS n FROM support_ticket_messages WHERE inbound_provider_event_id = 'evt_open'`,
     );
@@ -221,8 +183,6 @@ describe("a duplicate webhook creates neither a second message nor a second case
 
   it("does not constrain app-authored messages, which carry no event id", async () => {
     const id = await openCase({ reference: "PP-100005", email: "c@example.com", eventId: null });
-    // Postgres allows unlimited NULLs in a unique index. Without that property the
-    // index would permit exactly one app message in the entire table.
     for (let i = 0; i < 5; i++) {
       await client.query(
         `INSERT INTO support_ticket_messages (ticket_id, author_type, author_name, body)
@@ -234,12 +194,9 @@ describe("a duplicate webhook creates neither a second message nor a second case
   });
 });
 
-// ── 7–8. A reply lands on the same case ─────────────────────────────────────
-
 describe("a customer reply threads onto the same case", () => {
   it("finds the case from the In-Reply-To header we recorded when sending", async () => {
     const id = await openCase({ reference: "PP-100010", email: "c@example.com", eventId: "evt_o" });
-    // The outbound acknowledgement, with the id the provider returned.
     await client.query(
       `INSERT INTO support_ticket_messages
          (ticket_id, author_type, author_name, body, is_internal_note, channel, provider_message_id, email_provider)
@@ -256,7 +213,6 @@ describe("a customer reply threads onto the same case", () => {
     await appendInbound(id, "evt_reply_x", "still not resolved");
     expect(await messageCount(id)).toBe(3);
 
-    // Exactly one case for this customer — no duplicate was opened.
     const { rows: cases } = await client.query<{ n: string }>(
       `SELECT COUNT(*)::text AS n FROM support_tickets WHERE contact_email = 'c@example.com'`,
     );
@@ -275,11 +231,8 @@ describe("a customer reply threads onto the same case", () => {
   });
 });
 
-// ── Reference extraction rules ──────────────────────────────────────────────
-
 describe("reference extraction", () => {
   it("requires the PP- prefix, so amounts and dates are not mistaken for references", () => {
-    // Support email about money is full of six-digit numbers.
     expect(findTicketReference("I was debited 102394 naira on 120826")).toBeNull();
     expect(findTicketReference("my card ending 4109 was charged 250000")).toBeNull();
   });
@@ -312,8 +265,6 @@ describe("subject cleaning for a new case", () => {
   });
 });
 
-// ── A reply to a CLOSED case must not silently vanish ───────────────────────
-
 describe("a reply to a closed case", () => {
   it("is not appended to the closed thread", async () => {
     const id = await openCase({
@@ -326,17 +277,10 @@ describe("a reply to a closed case", () => {
       `SELECT status FROM support_tickets WHERE id = $1`,
       [id],
     );
-    /*
-     * The application opens a NEW case instead. Appending would put the customer's
-     * words in a thread nobody is watching; reopening would let anyone who can guess
-     * a reference reopen a settled case by sending an email.
-     */
     expect(rows[0].status).toBe("CLOSED");
     expect(await messageCount(id)).toBe(1);
   });
 });
-
-// ── Attachments are metadata, never bytes ───────────────────────────────────
 
 describe("inbound attachments", () => {
   it("records metadata and a provider reference, and no file content", async () => {
@@ -357,11 +301,6 @@ describe("inbound attachments", () => {
       [id],
     );
     expect(rows).toHaveLength(1);
-    /*
-     * No bytes column exists, by design. Railway's disk is ephemeral — KYC uploads
-     * already vanish on redeploy — so storing content would manufacture a second
-     * silent data-loss bug. The provider ids are enough to re-request the file.
-     */
     expect(Object.keys(rows[0] as object)).not.toContain("content");
     expect(Object.keys(rows[0] as object)).not.toContain("storage_path");
     expect((rows[0] as any).provider_attachment_id).toBe("att_1");
@@ -383,13 +322,9 @@ describe("inbound attachments", () => {
       `SELECT email_provider FROM support_ticket_attachments WHERE ticket_id = $1`,
       [id],
     );
-    // Deliberately NOT rewritten to whatever provider is active later. Rewriting it
-    // would be a lie about which vendor actually holds the bytes.
     expect(rows[0].email_provider).toBe("resend");
   });
 });
-
-// ── The schema change is provider-neutral ───────────────────────────────────
 
 describe("no migration is required when the provider changes", () => {
   it("names no vendor in any column or index", async () => {
@@ -398,11 +333,6 @@ describe("no migration is required when the provider changes", () => {
         WHERE table_name IN ('support_ticket_messages','support_ticket_attachments')`,
     );
     const names = rows.map((r) => r.column_name).join(" ");
-    /*
-     * The whole no-migration claim rests on this. A column called `resend_message_id`
-     * would force a rename — and therefore a migration and a backfill — the moment
-     * the provider changed.
-     */
     expect(names).not.toMatch(/resend|pulseassist|svix|mailgun|sendgrid|postmark/i);
     expect(names).toContain("provider_message_id");
     expect(names).toContain("email_provider");
@@ -412,8 +342,6 @@ describe("no migration is required when the provider changes", () => {
     const id = await openCase({ reference: "PP-100040", email: "c@example.com", eventId: "evt_p" });
     await appendInbound(id, "evt_p2", "sent while on resend");
 
-    // Simulate the switch: a new message recorded under a different provider name,
-    // on the same case, with no schema change and no rewrite of the old rows.
     await client.query(
       `INSERT INTO support_ticket_messages
          (ticket_id, author_type, author_name, body, channel, email_provider, inbound_provider_event_id)
@@ -426,11 +354,9 @@ describe("no migration is required when the provider changes", () => {
         WHERE ticket_id = $1 AND email_provider IS NOT NULL ORDER BY id`,
       [id],
     );
-    // One thread, one reference, two couriers. Nothing migrated, nothing rewritten.
     expect(rows.map((r) => r.email_provider)).toEqual(["resend", "pulseassist"]);
     expect(await messageCount(id)).toBe(3);
 
-    // And the case itself is untouched by the switch — same id, same reference.
     const { rows: t } = await client.query<{ reference: string }>(
       `SELECT reference FROM support_tickets WHERE id = $1`,
       [id],

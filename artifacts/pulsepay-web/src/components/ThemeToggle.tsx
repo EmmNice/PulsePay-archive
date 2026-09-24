@@ -7,7 +7,7 @@ export function ThemeToggle() {
 
   return (
     <div className="flex items-center gap-0.5 p-1 rounded-xl border border-border/60 bg-muted/60">
-      {/* Light button */}
+      {}
       <button
         onClick={() => setTheme("light")}
         data-testid="button-theme-light"
@@ -22,7 +22,7 @@ export function ThemeToggle() {
         <span className="hidden sm:inline">Light</span>
       </button>
 
-      {/* Dark button */}
+      {}
       <button
         onClick={() => setTheme("dark")}
         data-testid="button-theme-dark"

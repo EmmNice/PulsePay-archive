@@ -1,15 +1,3 @@
-/**
- * A Flutterwave bill vend that Flutterwave REJECTS must refund, not hang pending.
- *
- * A customer's airtime sat "Pending" indefinitely: Flutterwave rejected the vend with a 4xx
- * ("Please enable IP Whitelisting to access this service"), our code caught the throw, could not
- * tell a rejection from a timeout, and parked the row as `processing` — where every requery got the
- * same 4xx ("Transaction not found") and left the money stranded.
- *
- * The fix is the same distinction psb-bills already makes: a DEFINITIVE provider rejection (a 4xx —
- * the request was received and refused, so no vend happened) refunds immediately, while only an
- * INDETERMINATE failure (network/timeout, or a 5xx) stays pending for requery.
- */
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

@@ -1,67 +1,10 @@
-/**
- * Transaction fraud / risk engine.
- *
- * Before this existed, the only risk control in PulsePay was
- * `users.riskRating`, which was set by exactly one thing — three failed identity
- * verifications — and read by exactly one thing: `enforceComplianceLimits`, which
- * blocked `BLOCKED` users and FAILED OPEN on error. Nothing anywhere looked at
- * what a customer was actually doing with their money. There was no velocity
- * check, no amount-anomaly check, no new-beneficiary check, and no record of a
- * suspicious payment having been allowed.
- *
- * ## Design
- *
- * Rules are pure functions over a `RiskContext` that is gathered in one pass.
- * Each returns evidence or null. The score is the sum of the weights of the rules
- * that fired, capped at 100, and the decision is a threshold over that score.
- *
- * Two properties this shape buys:
- *
- * - **Every alert carries its evidence.** An alert that records only "score 65"
- *   is an unfalsifiable accusation: a reviewer cannot tell a genuine pattern from
- *   a threshold set too low, and cannot tune the rule that misfired. Each rule
- *   returns the numbers it saw.
- * - **The rules are testable without a database.** Gathering is separated from
- *   deciding, so the thresholds can be exercised directly.
- *
- * ## Deliberately independent of KYC tier
- *
- * The business tier is specified as having unlimited balance and spend. Unlimited
- * must not mean unmonitored, so nothing in this module consults tier limits. A
- * business account moving ₦50m is within its limits and may still be structuring.
- *
- * ## Where it runs, and what that does and does not guarantee
- *
- * `enforceFraudControls` runs as route middleware before the debit. It is the
- * enforcement point for BLOCK. Unlike the balance/limit checks it is NOT
- * re-evaluated inside the money transaction, because its signals are historical
- * rather than a running total, and holding a lock across several aggregate
- * queries would serialise every payment in the system.
- *
- * The consequence, stated plainly: two simultaneous payments are assessed against
- * the same history, so both can pass a velocity rule that a sequential pair would
- * have caught. What closes the loop is that a BLOCK decision persists
- * `riskRating`, so the next attempt is refused outright. This is a monitoring and
- * containment control, not a mutex.
- */
-
 import { sql, and, eq, gte, ne, desc } from "drizzle-orm";
 import { transactions, users, wallets, savedBeneficiaries, fraudAlerts } from "@workspace/db";
 import { db } from "./../db";
 import { PLATFORM_FEE_TYPES } from "../limits";
 import { BLOCK_THRESHOLD, REVIEW_THRESHOLD, THRESHOLDS } from "./thresholds.js";
-// Type-only: erased at runtime, so this does not create an import cycle with
-// customerReportAlert.ts (which imports the REVIEW_THRESHOLD value from here).
 import type { buildCustomerReportAlert } from "./customerReportAlert.js";
 
-// ── Tunables ────────────────────────────────────────────────────────────────
-
-/*
- * Thresholds live in a database-free module (thresholds.ts) so pure code can import
- * them without pulling in this engine's db dependency. They are imported at the top of
- * this file for the rules below, and re-exported here so every existing
- * `import { … } from "./engine"` keeps working unchanged.
- */
 export { BLOCK_THRESHOLD, REVIEW_THRESHOLD, THRESHOLDS };
 
 export type RuleCode =
@@ -80,13 +23,11 @@ export type RuleCode =
 
 export type Decision = "ALLOW" | "REVIEW" | "BLOCK";
 
-/** Everything the rules need, gathered once. */
 export interface RiskContext {
   userId: string;
   walletId: number | null;
   action: string;
   amount: number;
-  /** Masked destination identifier, or null for non-transfer actions. */
   counterparty: string | null;
   ipAddress: string | null;
   now: Date;
@@ -96,26 +37,19 @@ export interface RiskContext {
   pinAttempts: number;
   reactivationLimitUntil: Date | null;
 
-  /** Debits in the velocity window. */
   recentDebitCount: number;
   recentDebitTotal: number;
   recentDistinctCounterparties: number;
-  /** Mean completed debit, excluding platform fees. 0 when there is no history. */
   averageDebit: number;
-  /** Days since the last completed debit. null when there has never been one. */
   daysSinceLastDebit: number | null;
-  /** Has the customer paid this destination before? */
   isKnownCounterparty: boolean;
-  /** Recent debits at a similar just-under-threshold amount. */
   nearMissRepeats: number;
 }
 
 export interface FiredRule {
   code: RuleCode;
   weight: number;
-  /** Plain-language reason, safe to show an admin. */
   reason: string;
-  /** The numbers the rule saw. */
   evidence: Record<string, unknown>;
 }
 
@@ -126,13 +60,9 @@ export interface Assessment {
   context: RiskContext;
 }
 
-// ── Rules ───────────────────────────────────────────────────────────────────
-
 type Rule = (c: RiskContext) => FiredRule | null;
 
 const RULES: Rule[] = [
-  // Many payments in a few minutes is the classic signature of an account being
-  // emptied by someone who is not its owner.
   (c) =>
     c.recentDebitCount > THRESHOLDS.velocityCount
       ? {
@@ -157,9 +87,6 @@ const RULES: Rule[] = [
         }
       : null,
 
-  // A payment far larger than anything this customer has ever made. Floored so a
-  // customer whose history is three ₦200 airtime top-ups is not flagged for a
-  // ₦5,000 transfer.
   (c) => {
     if (c.averageDebit <= 0) return null;
     if (c.amount < THRESHOLDS.amountAnomalyFloor) return null;
@@ -178,7 +105,6 @@ const RULES: Rule[] = [
       : null;
   },
 
-  // A days-old account moving six figures has no track record to justify it.
   (c) =>
     c.accountAgeDays <= THRESHOLDS.newAccountDays && c.amount >= THRESHOLDS.newAccountAmount
       ? {
@@ -189,8 +115,6 @@ const RULES: Rule[] = [
         }
       : null,
 
-  // First payment to this destination, and it is large. Typical of a takeover or
-  // of a customer being socially engineered.
   (c) =>
     c.counterparty && !c.isKnownCounterparty && c.amount >= THRESHOLDS.newBeneficiaryAmount
       ? {
@@ -201,8 +125,6 @@ const RULES: Rule[] = [
         }
       : null,
 
-  // Paying many different destinations in minutes: layering, or a mule account
-  // distributing an inbound fraud payment.
   (c) =>
     c.recentDistinctCounterparties >= THRESHOLDS.fanoutDistinctCounterparties
       ? {
@@ -216,8 +138,6 @@ const RULES: Rule[] = [
         }
       : null,
 
-  // Repeated payments sized just below a threshold is deliberate avoidance, and
-  // is reportable under NFIU rules regardless of whether each payment is allowed.
   (c) =>
     c.nearMissRepeats >= THRESHOLDS.structuringRepeats
       ? {
@@ -240,8 +160,6 @@ const RULES: Rule[] = [
         }
       : null,
 
-  // Compliance has already flagged this customer. Not decisive alone, but it
-  // should push a borderline payment over the line.
   (c) =>
     c.riskRating === "HIGH"
       ? {
@@ -252,7 +170,6 @@ const RULES: Rule[] = [
         }
       : null,
 
-  // Someone guessing the PIN and then succeeding is the shape of a takeover.
   (c) =>
     c.pinAttempts >= 2
       ? {
@@ -263,8 +180,6 @@ const RULES: Rule[] = [
         }
       : null,
 
-  // The CBN device-change window already caps the amount; a large payment from a
-  // just-changed device is still worth recording.
   (c) =>
     c.reactivationLimitUntil && c.reactivationLimitUntil > c.now
       ? {
@@ -275,29 +190,6 @@ const RULES: Rule[] = [
         }
       : null,
 
-  /*
-   * Every rule above this line is a hard gate: nothing is scored until a value
-   * crosses its own line, and nothing is scored for HOW CLOSE it came. That is
-   * correct for each rule in isolation — "4 debits in 30 minutes" is ordinary,
-   * and a rule that scored it partially would flag most customers most days.
-   *
-   * The gap it leaves: a payment that sits at, say, 90% of every gate at once —
-   * 4 debits (velocity floor 5), ₦199,999 in the window (floor ₦200,000), to a
-   * brand-new destination for ₦99,999 (floor ₦100,000), from a 2-day-old account
-   * (floor 3 days) — passes every single rule and scores exactly 0, despite being
-   * maximally suspicious on every axis simultaneously. That is not a hole in any
-   * one rule; it is a consequence of scoring each one independently, and it is
-   * the shape of deliberate evasion by someone who has learned, or guessed,
-   * where the lines are.
-   *
-   * This rule does not lower any existing threshold — doing that would raise the
-   * false-positive rate for ordinary customers, which is the opposite of what a
-   * containment control is for. It adds one more signal: how many of the
-   * independent gates above were hugging their own line at once. Three or more,
-   * simultaneously, is itself the signal — a customer who is not evading
-   * anything has no reason for their velocity, their amount and their
-   * beneficiary history to all sit at 90% of a limit on the same request.
-   */
   (c) => {
     const r = THRESHOLDS.nearThresholdRatio;
     let nearMisses = 0;
@@ -334,7 +226,6 @@ const RULES: Rule[] = [
   },
 ];
 
-/** Score and decide. Pure — no I/O, so thresholds are directly testable. */
 export function assess(context: RiskContext): Assessment {
   const fired = RULES.map((r) => r(context)).filter((r): r is FiredRule => r !== null);
   const score = Math.min(100, fired.reduce((sum, r) => sum + r.weight, 0));
@@ -343,18 +234,8 @@ export function assess(context: RiskContext): Assessment {
   return { decision, score, fired, context };
 }
 
-// ── Gathering ───────────────────────────────────────────────────────────────
-
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/**
- * Debits that represent customer behaviour.
- *
- * Excludes the `transfer_in` leg (both legs of an internal transfer carry
- * `fromWalletId = sender`, so including it double-counts every P2P payment) and
- * excludes platform fees, which are our charges rather than the customer's
- * choices and would otherwise inflate every velocity count.
- */
 function behaviouralDebits(walletId: number, since: Date) {
   return and(
     eq(transactions.fromWalletId, walletId),
@@ -426,7 +307,6 @@ export async function gatherContext(input: {
     .from(transactions)
     .where(behaviouralDebits(walletId, windowStart));
 
-  // Lifetime average and last activity, from the same behavioural scope.
   const [history] = await db
     .select({
       avg: sql<string>`coalesce(avg(${transactions.amount}), '0')`,
@@ -435,8 +315,6 @@ export async function gatherContext(input: {
     .from(transactions)
     .where(behaviouralDebits(walletId, new Date(0)));
 
-  // Structuring: recent payments clustered just below a round threshold. Compared
-  // against this payment's own magnitude so it works at any scale.
   const roundThreshold = Math.pow(10, Math.floor(Math.log10(Math.max(input.amount, 1))) + 1);
   const nearMissFloor = roundThreshold * THRESHOLDS.structuringNearMissRatio;
   const [nearMiss] = await db
@@ -478,25 +356,6 @@ export async function gatherContext(input: {
   };
 }
 
-// ── Recording ───────────────────────────────────────────────────────────────
-
-/**
- * Persist an alert. Only REVIEW and BLOCK are recorded: writing a row for every
- * allowed payment would bury the ones that matter and make the table a second,
- * redundant copy of the ledger.
- *
- * Never throws. A telemetry failure must not stop a payment the engine allowed,
- * nor mask a block it decided on.
- */
-/**
- * Persist a fraud alert opened from a customer's own report (see
- * `customerReportAlert.ts`). Same table, same review workflow as engine-detected
- * alerts, so a customer-reported fraud lands in the dedicated fraud queue rather
- * than being handled as an ordinary support ticket.
- *
- * Never throws: failing to open the investigation must not fail the support case
- * the customer is relying on. Returns the alert id, or null on failure.
- */
 export async function recordCustomerReportAlert(
   values: ReturnType<typeof buildCustomerReportAlert>,
 ): Promise<number | null> {

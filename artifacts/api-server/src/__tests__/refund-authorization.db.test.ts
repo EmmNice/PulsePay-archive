@@ -1,29 +1,3 @@
-/**
- * Who may approve a refund, and who may not approve their own.
- * ─────────────────────────────────────────────────────────────────────────────
- * P3 of the refund hardening. P1 made the refund exactly-once at the database; this makes it
- * AUTHORISED. The two are independent: a perfectly idempotent refund that one person can both
- * originate and authorise is still self-authorised money movement.
- *
- * ## The gap this closes
- *
- * `refund_actioned_by` recorded who APPROVED. Nothing recorded who REQUESTED — so "the approver
- * must not be the requester" was not merely unenforced, it was UNENFORCEABLE, because the
- * information did not exist.
- *
- * It mattered most on one path. `POST /api/admin/transfers/:id/requery` lets an admin send
- * `{ forceReverse: true }` to flag a refund for a transfer THE PROVIDER HAS NO RECORD OF —
- * deliberately, because sometimes that is the right call. The same admin could then approve their
- * own flag, so one person could originate and authorise a payout against a transfer no provider
- * ever confirmed had failed.
- *
- * ## Why the separation is tested at the STORAGE layer
- *
- * Because that is where it is enforced. A middleware check protects one route; the check inside
- * `approveTransferRefund` — after the row lock — protects the operation, so it still holds for a
- * second route added later or a script calling storage directly. The route's permission gates are
- * asserted separately, from source, since they are middleware composition rather than behaviour.
- */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -99,7 +73,6 @@ afterAll(async () => {
   await client.close();
 });
 
-/** A wallet with a PENDING transfer on it, ready to be flagged. */
 async function seedPendingTransfer(amount = "1000.00", fee = "50.00") {
   const w = await client.query<{ id: number }>(
     `INSERT INTO wallets (user_id, balance) VALUES ($1, '0.00') RETURNING id`,
@@ -129,10 +102,6 @@ const creditCount = async (transferId: number) =>
     ).rows[0]!.n,
   );
 
-// ════════════════════════════════════════════════════════════════════════════
-// 1. THE REQUESTER IS RECORDED AT ALL
-// ════════════════════════════════════════════════════════════════════════════
-
 describe("who asked for the refund is recorded", () => {
   it("records the admin who flagged it", async () => {
     const { transferId } = await seedPendingTransfer();
@@ -147,11 +116,6 @@ describe("who asked for the refund is recorded", () => {
   });
 
   it("records NULL for a system-initiated flag, which is a fact not a gap", async () => {
-    /*
-     * The reconciler cron, the transfer route on a confirmed provider failure, and 9PSB reversal
-     * webhooks all flag with no human involved. NULL is the honest record, and it is what makes
-     * those approvable by any authorised admin.
-     */
     const { transferId } = await seedPendingTransfer();
     await storage.flagTransferForRefund(transferId, "provider reported FAILED");
 
@@ -163,10 +127,6 @@ describe("who asked for the refund is recorded", () => {
   });
 });
 
-// ════════════════════════════════════════════════════════════════════════════
-// 2. SELF-APPROVAL IS REFUSED
-// ════════════════════════════════════════════════════════════════════════════
-
 describe("an admin cannot approve the refund they requested", () => {
   it("refuses, and moves no money", async () => {
     const { walletId, transferId } = await seedPendingTransfer();
@@ -176,7 +136,6 @@ describe("an admin cannot approve the refund they requested", () => {
       "REFUND_SELF_APPROVAL",
     );
 
-    // Nothing moved, and the request is still open for somebody else.
     expect(await balanceOf(walletId)).toBe("0.00");
     expect(await creditCount(transferId)).toBe(0);
     const r = await client.query<{ refund_status: string; refund_actioned_by: string | null }>(
@@ -188,27 +147,17 @@ describe("an admin cannot approve the refund they requested", () => {
   });
 
   it("is a DIFFERENT answer from 'not awaiting approval'", async () => {
-    /*
-     * The distinction the route turns into 403 vs 409. Conflating them would report a refused
-     * self-approval as "already actioned" — wrong, and unfalsifiable from outside.
-     */
     const { transferId } = await seedPendingTransfer();
     await storage.flagTransferForRefund(transferId, "admin forced", ADMIN_A);
 
-    // Self-approval THROWS.
     await expect(storage.approveTransferRefund(transferId, ADMIN_A)).rejects.toThrow(
       "REFUND_SELF_APPROVAL",
     );
 
-    // A transfer that was never flagged returns null instead.
     const other = await seedPendingTransfer();
     expect(await storage.approveTransferRefund(other.transferId, ADMIN_A)).toBeNull();
   });
 });
-
-// ════════════════════════════════════════════════════════════════════════════
-// 3. A SEPARATE APPROVER SUCCEEDS
-// ════════════════════════════════════════════════════════════════════════════
 
 describe("a second admin can approve it", () => {
   it("credits amount plus fee and records both parties", async () => {
@@ -229,7 +178,6 @@ describe("a second admin can approve it", () => {
          FROM bank_transfers WHERE id = $1`,
       [transferId],
     );
-    // Both halves of the four-eyes record survive on the row, and they differ.
     expect(r.rows[0]!.refund_status).toBe("REFUNDED");
     expect(r.rows[0]!.refund_requested_by).toBe(ADMIN_A);
     expect(r.rows[0]!.refund_actioned_by).toBe(ADMIN_B);
@@ -237,11 +185,6 @@ describe("a second admin can approve it", () => {
   });
 
   it("lets any authorised admin approve a SYSTEM-initiated refund", async () => {
-    /*
-     * The case that must NOT be blocked. If a null requester counted as a self-approval match,
-     * every automatically-detected failed transfer would be unapprovable and customers would never
-     * be refunded — a safety control causing the harm it exists to prevent.
-     */
     const { walletId, transferId } = await seedPendingTransfer();
     await storage.flagTransferForRefund(transferId, "provider reported FAILED");
 
@@ -250,18 +193,8 @@ describe("a second admin can approve it", () => {
   });
 });
 
-// ════════════════════════════════════════════════════════════════════════════
-// 4. CONCURRENCY AND IDEMPOTENCY, WITH SEPARATION IN PLACE
-// ════════════════════════════════════════════════════════════════════════════
-
 describe("separation does not weaken the exactly-once guarantee", () => {
   it("two different approvers racing produce ONE credit", async () => {
-    /*
-     * PGlite is a single backend, so these are serialised by the connection rather than contending
-     * for a row lock in separate sessions — stated plainly because the harness cannot prove
-     * multi-backend contention. What it does prove: two approvals for one transfer yield one
-     * credit, one balance movement, and the loser gets a refusal rather than a second payout.
-     */
     const { walletId, transferId } = await seedPendingTransfer();
     await storage.flagTransferForRefund(transferId, "provider reported FAILED");
 
@@ -283,7 +216,6 @@ describe("separation does not weaken the exactly-once guarantee", () => {
     await storage.flagTransferForRefund(transferId, "admin forced", ADMIN_A);
 
     expect(await storage.approveTransferRefund(transferId, ADMIN_B)).toEqual({ refunded: 1050 });
-    // Second press of the same button.
     expect(await storage.approveTransferRefund(transferId, ADMIN_B)).toBeNull();
 
     expect(await creditCount(transferId)).toBe(1);
@@ -291,12 +223,6 @@ describe("separation does not weaken the exactly-once guarantee", () => {
   });
 
   it("the separation check cannot be bypassed by re-arming refund_status", async () => {
-    /*
-     * The P1 index and the P3 separation are independent guarantees, and both must hold when the
-     * application state is tampered with. Here the status is forced back to REQUESTED behind the
-     * code's back and the REQUESTER tries again: the separation check refuses BEFORE the index is
-     * even reached, so the outcome is a refusal rather than a rolled-back duplicate.
-     */
     const { walletId, transferId } = await seedPendingTransfer();
     await storage.flagTransferForRefund(transferId, "admin forced", ADMIN_A);
     await storage.approveTransferRefund(transferId, ADMIN_B);
@@ -308,7 +234,6 @@ describe("separation does not weaken the exactly-once guarantee", () => {
     await expect(storage.approveTransferRefund(transferId, ADMIN_A)).rejects.toThrow(
       "REFUND_SELF_APPROVAL",
     );
-    // And a separate admin is still stopped — by the index this time, not the separation rule.
     expect(await storage.approveTransferRefund(transferId, ADMIN_B)).toBeNull();
 
     expect(await creditCount(transferId)).toBe(1);
@@ -316,17 +241,12 @@ describe("separation does not weaken the exactly-once guarantee", () => {
   });
 });
 
-// ════════════════════════════════════════════════════════════════════════════
-// 5. THE ROUTE GATES — permission denial, and the 403/409 split
-// ════════════════════════════════════════════════════════════════════════════
-
 const routesSource = async () => {
   const { readFileSync } = await import("node:fs");
   const { join } = await import("node:path");
   return readFileSync(join(__dirname, "..", "routes", "routes.ts"), "utf8");
 };
 
-/** One route's registration line. */
 async function registrationOf(method: string, path: string): Promise<string> {
   const src = await routesSource();
   const at = src.indexOf(`app.${method}("${path}"`);
@@ -336,53 +256,27 @@ async function registrationOf(method: string, path: string): Promise<string> {
 
 describe("the refund routes require the refund permissions", () => {
   it("approving requires refunds.approve, ADDITIVELY beside the role gate", async () => {
-    /*
-     * Additive on purpose. `requirePermission` is built on `requireAdminRole`, and replacing the
-     * role gate with it would widen who can reach the route if the permission table ever grants
-     * `refunds.approve` to a role that should not be moving money. Both must pass.
-     */
     const line = await registrationOf("post", "/api/admin/transfers/:id/approve-refund");
     expect(line).toContain("isFinanceAdminMiddleware");
     expect(line).toContain('requirePermission("refunds.approve")');
   });
 
   it("rejecting requires refunds.approve too", async () => {
-    /*
-     * Rejecting moves no money, but it CLOSES a customer's refund claim, so it is an authorisation
-     * decision and gets the same gate.
-     *
-     * It deliberately does NOT get the approver ≠ requester rule: self-rejecting a refund you
-     * raised grants no capability you did not already have — you could simply not have raised it —
-     * whereas self-APPROVING authorises a payout. Applying separation there would block an admin
-     * from withdrawing their own mistaken flag, which is a worse outcome than the risk it removes.
-     */
     const line = await registrationOf("post", "/api/admin/transfers/:id/reject-refund");
     expect(line).toContain("isFinanceAdminMiddleware");
     expect(line).toContain('requirePermission("refunds.approve")');
   });
 
   it("listing pending refunds requires only refunds.read, not approve", async () => {
-    // Investigating and authorising are different jobs; the permission table already separates them.
     const line = await registrationOf("get", "/api/admin/refunds/pending");
     expect(line).toContain('requirePermission("refunds.read")');
     expect(line).not.toContain("refunds.approve");
   });
 
   it("the requery route records the admin who forced the flag", async () => {
-    /*
-     * The dangerous path: `{ forceReverse: true }` flags a refund for a transfer the provider has
-     * no record of. If the requester were not recorded here, the request would read as
-     * system-initiated and the same admin could approve it.
-     */
     const src = await routesSource();
     const at = src.indexOf('app.post("/api/admin/transfers/:id/requery"');
     const body = src.slice(at, src.indexOf('app.get("/api/admin/refunds/pending"', at));
-    /*
-     * Matched to the closing `);`, NOT with `\([^)]*\)`. The reason strings themselves contain
-     * parentheses — "(confirmed by admin requery)." — so a first-close-paren pattern truncated the
-     * match before the argument it was checking for, and reported a correct call site as missing
-     * the requester. The `);` sequence appears only at the end of the call.
-     */
     const flags = [...body.matchAll(/flagTransferForRefund\([\s\S]*?\);/g)].map((m) => m[0]);
     expect(flags.length, "expected three flag sites in the requery route").toBe(3);
     for (const call of flags) {
@@ -393,11 +287,6 @@ describe("the refund routes require the refund permissions", () => {
 
 describe("a refused self-approval is 403, not 500 and not 409", () => {
   it("is mapped explicitly before the generic error handler", async () => {
-    /*
-     * Without this the sentinel reaches `internalError`, which answers 500 and logs an exception —
-     * so a control working exactly as designed would page somebody and tell the operator
-     * "something went wrong" instead of "you need a second approver".
-     */
     const src = await routesSource();
     const at = src.indexOf('app.post("/api/admin/transfers/:id/approve-refund"');
     const handler = src.slice(at, src.indexOf("\n  });", at));
@@ -406,7 +295,6 @@ describe("a refused self-approval is 403, not 500 and not 409", () => {
     expect(selfAt, "the self-approval refusal is not mapped").toBeGreaterThan(-1);
     expect(selfAt, "it must be handled BEFORE the generic 500").toBeLessThan(genericAt);
     expect(handler).toMatch(/status\(403\)/);
-    // And "not awaiting approval" keeps its own, different status.
     expect(handler).toMatch(/status\(409\)/);
   });
 });

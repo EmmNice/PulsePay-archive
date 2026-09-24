@@ -15,22 +15,6 @@ interface UploadedDoc {
   uploadedAt: string;
 }
 
-/**
- * Attach the certificates a compliance reviewer has to actually read.
- *
- * ## Why the 5 MB file path and not `DocumentCapture`
- *
- * `DocumentCapture` compresses to base64 under roughly 75 KB, because that is what
- * 9PSB's inline `wallet_upgrade` fields accept. That is the right tool for a
- * selfie or an ID card thumbnail and the wrong one here: a human has to read the
- * registration number off a CAC certificate, and 75 KB of a full page of text is
- * not legible. This uses the same multipart path as the proof-of-address upload,
- * with the same 5 MB ceiling and extension whitelist.
- *
- * Re-uploading the same kind REPLACES it, server-side. Correcting a bad photo of
- * your CAC certificate is the common case, and appending would leave a reviewer
- * choosing between two files with no way to tell which is current.
- */
 export default function BusinessDocumentsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -56,11 +40,6 @@ export default function BusinessDocumentsScreen() {
       if (picked.canceled || !picked.assets?.[0]) return null;
 
       const asset = picked.assets[0];
-      /*
-       * Checked on the device before uploading. The server enforces both limits
-       * again — this exists so a customer on a slow connection is not made to wait
-       * for a 5 MB upload only to be told the file was never acceptable.
-       */
       const name = asset.fileName ?? `document-${Date.now()}.jpg`;
       if (!isAcceptedDocumentName(name)) {
         throw new Error('Attach a JPG, PNG, WebP or PDF file.');
@@ -77,7 +56,7 @@ export default function BusinessDocumentsScreen() {
       );
     },
     onSuccess: (result) => {
-      if (!result) return; // cancelled
+      if (!result) return;
       setUploaded(result.documents ?? []);
       queryClient.invalidateQueries({ queryKey: ['business-verification'] });
     },

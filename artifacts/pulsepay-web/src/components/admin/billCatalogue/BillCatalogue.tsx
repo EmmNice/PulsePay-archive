@@ -1,43 +1,3 @@
-/**
- * The bill catalogue — PulsePay's storefront for cable and electricity.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## What an operator is actually doing here
- *
- * Deciding what customers see AND what they pay. Each row carries three separate figures, and
- * conflating them is what this screen exists to stop:
- *
- *   RETAIL  PulsePay's price, set here. What the customer is charged, whichever provider fulfils it.
- *   COST    the provider's live figure, read at the moment this screen loads. Never charged.
- *   MARGIN  the difference. Negative means every sale of that package loses money.
- *
- * This screen used to say prices "come from the provider and cannot be set here". That was true and
- * it was the defect: the customer's price followed whichever provider happened to be primary, so a
- * fallback to a cheaper provider looked like a price change, and a package could go live at somebody
- * else's margin without anybody deciding to. A package with no retail price is NOT ON SALE — it is
- * never quietly priced from a provider.
- *
- * ## Why the provider's packages sit beside ours
- *
- * The left of the product panel is what we offer; the right is what the provider is publishing right
- * now. Both, because the two interesting states are only visible as a difference:
- *
- *   a provider package we do NOT offer   → something new to adopt, and a slug to adopt it BY rather
- *                                          than retype (a mistyped slug is an unbuyable product)
- *   a product the provider no longer has → "Withdrawn", which needs a human, and which would
- *                                          otherwise present to a customer as a package that fails
- *
- * ## Why the counts are in the biller list
- *
- * "12 of 40 mapped" is the one number that says whether a biller is safe to switch on. An operator who
- * enables a half-configured biller puts 28 unbuyable rows in front of customers, and nothing on the
- * biller row itself would have told them.
- *
- * ## Colours
- *
- * Semantic tokens only — `admin-content-foreground`, `admin-muted-foreground`, `destructive`,
- * `border-border`. The console has two theme scopes and a hard-coded colour is legible in one of them
- * at best; `admin-theme-legibility.test.ts` exists because that has already happened here.
- */
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -95,37 +55,22 @@ interface ProductRow {
   sortOrder: number;
   isActive: boolean;
   isFeatured: boolean;
-  /** PulsePay's retail price as a numeric string, or null when unpriced. What the customer pays. */
   retailAmount: string | null;
-  /** The provider's live figure — our COST, not the customer's price. */
   providerAmount: number | null;
   providerLabel: string | null;
-  /** retail − provider cost, when both are known. Negative means every sale loses money. */
   margin: number | null;
-  /** False when no retail price is set, in which case the product cannot be sold. */
   purchasable: boolean;
   withdrawn: boolean;
   mappings: MappingRow[];
-  /** What each mapped provider says the pinned code actually is. For verifying identity by hand. */
   providerIdentities: ProviderIdentity[];
   mappedProviders: string[];
 }
 
-/**
- * One provider's own account of a mapped code.
- *
- * Exists because nothing can verify automatically that our "DStv Compact" is the same bouquet at both
- * providers: they publish different names, codes and prices, and "Compact" is a prefix of "Compact
- * Plus" so a name comparison is worse than none. The operator compares these instead.
- */
 interface ProviderIdentity {
   provider: string;
   providerProductCode: string | null;
-  /** The provider's OWN label for that code, or null when they do not publish it. */
   providerName: string | null;
-  /** The provider's price — our cost at that provider. */
   providerCost: number | null;
-  /** False when the code is not in the provider's catalogue: it cannot be vended or costed. */
   found: boolean;
 }
 
@@ -141,19 +86,12 @@ interface ProviderPackage {
 const naira = (n: number | null) =>
   n === null ? "—" : `₦${n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-/**
- * What to call each provider on screen.
- *
- * `psb` is the internal key; nobody outside the codebase calls them that. Naming them properly is
- * the difference between a row an operator can read and one they have to decode.
- */
 const PROVIDER_NAMES: Record<string, string> = {
   psb: "9PSB",
   vtpass: "VTpass",
   flutterwave: "Flutterwave",
 };
 
-/** The price as a number, or null when unpriced. The column is `numeric`, so it arrives a string. */
 const retailOf = (p: ProductRow): number | null => {
   if (p.retailAmount === null) return null;
   const n = Number.parseFloat(p.retailAmount);
@@ -168,14 +106,6 @@ export function BillCatalogue() {
   const [search, setSearch] = useState("");
   const [banner, setBanner] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
 
-  /**
-   * The categories, from the catalogue itself.
-   *
-   * Hardcoding `["cable", "electricity"]` here would have made this screen the fourth place that
-   * list is written down, and the table it is read from is the one place that can actually add a
-   * third. It also left `/api/admin/bill-catalogue/categories` with no caller, which the console's
-   * own wiring audit correctly flagged as an endpoint nobody could reach.
-   */
   const categoriesQ = useQuery<{ categories: Array<{ id: number; key: string; label: string; isActive: boolean }> }>({
     queryKey: ["/api/admin/bill-catalogue/categories"],
     queryFn: async () => (await apiRequest("GET", "/api/admin/bill-catalogue/categories")).json(),
@@ -219,14 +149,6 @@ export function BillCatalogue() {
       (await apiRequest("GET", `/api/admin/bill-catalogue/search?q=${encodeURIComponent(search.trim())}`)).json(),
   });
 
-  /**
-   * Every mutation reports its own failure.
-   *
-   * A toggle that silently does nothing is the specific defect worth avoiding on a screen like this:
-   * an operator flips "Active", the request 403s, the switch springs back, and the only available
-   * conclusion is that the app is broken. `toUserMessage` already strips anything unsafe, and an
-   * operator who can read "403" knows to check their role rather than retry forever.
-   */
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["/api/admin/bill-catalogue/billers", category] });
     void qc.invalidateQueries({ queryKey: ["/api/admin/bill-catalogue/billers/products", selectedBiller] });
@@ -288,7 +210,6 @@ export function BillCatalogue() {
   const biller = billers.find((b) => b.id === selectedBiller) ?? null;
   const products = productsQ.data?.products ?? [];
 
-  /** Move a product one place and persist the whole order. */
   const move = (index: number, delta: number) => {
     const next = [...products];
     const target = index + delta;
@@ -297,12 +218,6 @@ export function BillCatalogue() {
     reorderProducts.mutate({ billerId: biller!.id, ids: next.map((p) => p.id) });
   };
 
-  /*
-   * Only active categories are offered. An inactive one is a category an operator has switched off,
-   * and putting a tab on screen for it would invite them to curate a storefront customers cannot see.
-   * Falls back to the two we know while the request is in flight, so the screen has tabs immediately
-   * rather than shifting when they arrive.
-   */
   const categories: CategoryKey[] = useMemo(() => {
     const fromApi = (categoriesQ.data?.categories ?? [])
       .filter((c) => c.isActive)
@@ -506,7 +421,7 @@ export function BillCatalogue() {
 
       {panel === "products" && (
         <div className="grid gap-4 lg:grid-cols-[minmax(0,320px)_minmax(0,1fr)]">
-          {/* ── Billers ─────────────────────────────────────────────────── */}
+          {}
           <section className="rounded-2xl border border-border/60 bg-card p-4">
             <h3 className="mb-3 text-sm font-semibold text-admin-content-foreground">Billers</h3>
             <EmailListState
@@ -537,10 +452,7 @@ export function BillCatalogue() {
                           ? " · customer enters the amount"
                           : ` · ${b.activeProductCount}/${b.productCount} live, ${b.mappedCount} mapped`}
                       </p>
-                      {/*
-                        The one number that says whether this is safe to switch on. A biller enabled
-                        with a third of its packages mapped puts unbuyable rows in front of customers.
-                      */}
+                      {}
                       {!b.amountIsUserEntered && b.productCount > 0 && b.mappedCount < b.activeProductCount && (
                         <p className="mt-1 text-caption text-warning">
                           {b.activeProductCount - b.mappedCount} live package(s) have no provider mapping
@@ -591,7 +503,7 @@ export function BillCatalogue() {
             </EmailListState>
           </section>
 
-          {/* ── Packages ────────────────────────────────────────────────── */}
+          {}
           <section className="rounded-2xl border border-border/60 bg-card p-4">
             {!biller ? (
               <p className="py-8 text-center text-sm text-admin-muted-foreground">
@@ -630,13 +542,6 @@ export function BillCatalogue() {
   );
 }
 
-/**
- * Electricity: one mapping per provider, no packages.
- *
- * A separate component rather than an empty package list, because the two are genuinely different
- * jobs and a screen that showed "no packages" for a disco would read as a configuration gap rather
- * than as how electricity works.
- */
 function BillerLevelMapping({
   biller,
   mappings,
@@ -687,9 +592,7 @@ function BillerLevelMapping({
             onChange={(e) => setProvider(e.target.value)}
             className="ml-2 rounded-md border border-border bg-background px-2 py-1 text-xs text-admin-content-foreground"
           >
-            {/* The active bill chain: 9PSB primary, Flutterwave fallback. VTpass was decommissioned
-                (its float retired), so it is no longer offered for new mappings — existing VTpass
-                mappings still display, and reconciliation of past VTpass vends is unaffected. */}
+            {}
             <option value="psb">psb</option>
             <option value="flutterwave">flutterwave</option>
           </select>
@@ -717,16 +620,6 @@ function BillerLevelMapping({
   );
 }
 
-/**
- * Set PulsePay's own retail price for one package.
- *
- * The field this screen used to refuse to have. Its absence was the reason the customer's price came
- * from whichever provider happened to be primary, and the reason a product could go live at somebody
- * else's margin without anybody deciding to.
- *
- * Clearing it is deliberately possible — that is how a product is taken off sale without archiving
- * it — and the empty state is spelled out rather than looking like a blank field nobody filled in.
- */
 function RetailPriceEditor({
   productId,
   current,
@@ -771,7 +664,6 @@ function RetailPriceEditor({
         className="rounded-md bg-primary px-2 py-1 text-xs font-semibold text-primary-foreground disabled:opacity-50"
         disabled={!valid}
         onClick={() => {
-          // Empty clears the price, which takes the product off sale. Explicit null, not 0.
           const next = value.trim() === "" ? null : Number(parsed.toFixed(2));
           onSave(
             productId,
@@ -792,7 +684,6 @@ function RetailPriceEditor({
   );
 }
 
-/** Cable: the package list, the provider's list, and the mapping for each. */
 function ProductPanel({
   biller,
   query,
@@ -836,12 +727,7 @@ function ProductPanel({
           : "These are the packages you sell. You set what the customer pays; each provider's own price is shown beneath it. A package with no price is not on sale."}
       </p>
 
-      {/*
-        WHERE these provider prices came from.
-        Sandbox catalogues can be years stale — a provider's sandbox can price DStv Compact at a
-        figure nothing like production — so an operator setting a customer price against them has to
-        know the figures are not today's. Saying nothing is how a sandbox number becomes a live price.
-      */}
+      {}
       {providerEnvironment === "sandbox" && (
         <p className="mb-3 rounded-lg border border-warning/40 bg-warning/5 p-2 text-xs text-admin-content-foreground">
           <strong>These are SANDBOX prices.</strong> Each provider's price below is read from their
@@ -880,15 +766,7 @@ function ProductPanel({
                         <span className="font-mono">{p.publicId}</span>
                         {p.withdrawn && <span className="ml-1 text-destructive">· withdrawn by the provider</span>}
                       </p>
-                      {/*
-                        ── ONE PRICE BLOCK, IN PLAIN WORDS ────────────────────
-                        This was three competing vocabularies — "retail", "cost", "margin" — plus a
-                        separate provider-identity panel underneath, and it read as jargon. Reported
-                        as "it really looks confusing".
-                        Now: what the CUSTOMER pays, then one line per provider saying what THEY
-                        charge us and what is left over. Same facts, named the way somebody pricing a
-                        product would say them out loud.
-                      */}
+                      {}
                       <div className="mt-2 space-y-1">
                         <div className="flex items-center gap-2">
                           <span className="text-caption text-admin-muted-foreground">Customer pays</span>
@@ -909,11 +787,7 @@ function ProductPanel({
                           </p>
                         )}
 
-                        {/*
-                          Every mapped provider, with ITS price. The question "how do I see 9PSB's
-                          price and VTpass's price" had no answer before: the row showed only the
-                          primary's figure, and the other lived in a separate panel below.
-                        */}
+                        {}
                         {p.providerIdentities.length > 0 ? (
                           <ul className="space-y-0.5" data-testid={`provider-prices-${p.publicId}`}>
                             {p.providerIdentities.map((id) => {
@@ -956,7 +830,7 @@ function ProductPanel({
                           </p>
                         )}
 
-                        {/* Both providers are needed: one to sell it, one to cover the first. */}
+                        {}
                         {p.providerIdentities.length > 0 && !p.mappedProviders.includes("flutterwave") && (
                           <p className="text-caption text-warning">
                             No Flutterwave backup — if 9PSB cannot sell it, the purchase fails.
@@ -969,12 +843,7 @@ function ProductPanel({
                         )}
                       </div>
 
-                      {/*
-                        The separate "verify each provider" panel that used to sit here is gone: its
-                        contents — each provider's own name, code and price — are now part of the one
-                        price block above, where an operator is already looking. Two panels saying
-                        overlapping things about the same product is what made this screen confusing.
-                      */}
+                      {}
                       {active.length === 0 ? (
                         <p className="mt-1 text-caption text-warning">No provider mapping</p>
                       ) : (
@@ -1031,7 +900,7 @@ function ProductPanel({
                         onChange={(e) => setProvider(e.target.value)}
                         className="rounded-md border border-border bg-background px-2 py-1 text-xs text-admin-content-foreground"
                       >
-                        {/* 9PSB + Flutterwave: the live chain. VTpass was decommissioned. */}
+                        {}
                         <option value="psb">psb</option>
                         <option value="flutterwave">flutterwave</option>
                       </select>
@@ -1062,10 +931,7 @@ function ProductPanel({
             })}
           </ul>
 
-          {/*
-            The biller-level mapping. Set once, inherited by every package, so an operator does not
-            repeat the provider's biller id on forty bouquets.
-          */}
+          {}
           <div className="mb-5 rounded-xl border border-border/60 p-3">
             <p className="text-xs font-medium text-admin-content-foreground">Provider biller id</p>
             <p className="mb-2 text-caption text-admin-muted-foreground">
@@ -1161,7 +1027,7 @@ function BillerIdRow({
           onChange={(e) => setProvider(e.target.value)}
           className="rounded-md border border-border bg-background px-2 py-1 text-xs text-admin-content-foreground"
         >
-          {/* 9PSB + Flutterwave: the live chain. VTpass was decommissioned. */}
+          {}
           <option value="psb">psb</option>
           <option value="flutterwave">flutterwave</option>
         </select>

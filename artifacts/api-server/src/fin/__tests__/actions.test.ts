@@ -1,18 +1,3 @@
-/**
- * Fin proposes; the customer confirms. The model never originates a figure.
- *
- * ## What is actually being defended
- *
- * The tempting design is to let the model emit a JSON block — "create a goal of ₦500,000 over
- * 6 months" — and act on it. It would usually be right. When it was wrong it would be
- * confidently wrong, the customer would see a plausible number in a confirmation dialog, and
- * the mistake would be indistinguishable from a correct one.
- *
- * So every figure in a proposal is parsed from the characters the customer typed, and the
- * tests below are mostly about the parser refusing: a number that is not an amount, a request
- * that is not a request, and above all anything that would move money.
- */
-
 import { describe, it, expect } from "vitest";
 
 import {
@@ -38,10 +23,6 @@ describe("amounts, written the way people write them", () => {
   });
 
   it("refuses a bare small number, which is never an amount", () => {
-    /*
-     * "save 6 months of rent" and "cut my data by 20" both contain a number and neither is a
-     * naira figure. A proposal for ₦6.00 is noise, and the customer can always state it properly.
-     */
     expect(parseAmount("save 6 months of rent")).toBeNull();
     expect(parseAmount("cut data by 20")).toBeNull();
     expect(parseAmount("in 3 months")).toBeNull();
@@ -66,7 +47,6 @@ describe("horizons", () => {
   });
 
   it("reads a named month, resolving to the next one that has not passed", () => {
-    // Asked in August: "by December" is this year, "by March" is next.
     expect(parseMonths("by december", NOW)).toBe(4);
     expect(parseMonths("by march", NOW)).toBe(7);
   });
@@ -81,7 +61,6 @@ describe("horizons", () => {
   });
 
   it("returns nothing when no horizon was given", () => {
-    // A goal with no date is valid, so this is an absence rather than a failure.
     expect(parseMonths("help me save 500k", NOW)).toBeNull();
   });
 });
@@ -120,8 +99,6 @@ describe("a savings goal", () => {
   });
 
   it("states the monthly cost in the summary, in full", () => {
-    // The confirmation exists so the customer can check the number, which means it has to be
-    // written the way the voice standard requires rather than as "83k".
     const actions = proposeActions({ message: "help me save 500k in 6 months", now: NOW });
     expect(actions[0]!.summary).toContain("₦500,000.00");
     expect(actions[0]!.summary).toContain("₦83,333.33 a month");
@@ -134,17 +111,11 @@ describe("a savings goal", () => {
   });
 
   it("does not invent a name from the message", () => {
-    /*
-     * "Help me save 500k for my sister's wedding" could name the goal, and extracting a name
-     * from free text produces things like "for my" often enough to matter. A plain editable
-     * default beats a goal called "for my".
-     */
     const actions = proposeActions({ message: "save 500k for my sister's wedding", now: NOW });
     expect(actions[0]!.body.name).toBe("Savings goal");
   });
 
   it("is not proposed for a question about saving", () => {
-    // "How much am I saving?" is a question, not an instruction to create anything.
     expect(proposeActions({ message: "how much am I saving?", now: NOW })).toEqual([]);
   });
 });
@@ -169,11 +140,6 @@ describe("a budget", () => {
   });
 
   it("offers measured suggestions when no figures were named", () => {
-    /*
-     * "Make me a budget" cannot be answered from the message, so the figures come from what the
-     * customer already spends. That is the only reason these can be offered at all: a suggestion
-     * from a rule of thumb would be a guess wearing a confirmation button.
-     */
     const actions = proposeActions({
       message: "make me a budget",
       suggestions: [
@@ -187,7 +153,6 @@ describe("a budget", () => {
   });
 
   it("offers at most three suggestions", () => {
-    // A confirmation surface with seven buttons is a form, not a decision.
     const many = Array.from({ length: 7 }, (_, i) => ({
       category: "airtime",
       label: `Cat ${i}`,
@@ -244,12 +209,6 @@ describe("nothing that moves money is ever proposable", () => {
   });
 
   it("proposes no action for any of them", () => {
-    /*
-     * The hard boundary. Budgets and goals are state and getting one wrong costs an edit;
-     * a transfer is irreversible, and conversational intent is the wrong input for it.
-     * "Send 5,000 to my brother" is ambiguous about which brother and which account, and
-     * PulsePay already has a screen with PIN entry, fraud controls, idempotency and KYC limits.
-     */
     for (const message of ["send 5000 to my brother", "pay 20k to GOTV", "buy 2k airtime for 08012345678"]) {
       const actions = proposeActions({ message, now: NOW });
       expect(actions.every((a) => a.kind !== "create_goal" || !/send|pay|buy/i.test(a.summary))).toBe(true);
@@ -261,7 +220,6 @@ describe("nothing that moves money is ever proposable", () => {
   });
 
   it("never proposes an endpoint outside the planning routes", () => {
-    // A structural guard: whatever a message says, a proposal can only ever call these three.
     const messages = [
       "send 500k to 0123456789",
       "save 500k in 6 months",
@@ -285,11 +243,6 @@ describe("nothing that moves money is ever proposable", () => {
 
 describe("the instruction given to Fin about a proposal", () => {
   it("forbids claiming the thing has been done", () => {
-    /*
-     * The specific lie this prevents. A model that says "I've set your budget" while a
-     * confirmation is still pending has misstated the customer's records, and the customer will
-     * believe it and not tap the button.
-     */
     const instruction = buildActionInstruction(
       proposeActions({ message: "set my airtime budget to 8000", now: NOW }),
     );
@@ -299,7 +252,6 @@ describe("the instruction given to Fin about a proposal", () => {
   });
 
   it("is empty when there is nothing to confirm", () => {
-    // Fin must never be told about a button the customer cannot see.
     expect(buildActionInstruction([])).toBe("");
   });
 

@@ -74,13 +74,6 @@ function TransactionsScreen() {
     retry: 1,
   });
 
-  /*
-   * The spinner belongs to the pull, not to the 15-second poll. See `lib/useManualRefresh.ts`.
-   *
-   * Both queries, because the running balance on every row is computed against the WALLET — a
-   * refresh that reloaded the transactions and left the wallet stale would redraw the list against
-   * an old balance.
-   */
   const manual = useManualRefresh(txQ.refetch, walletQ.refetch);
 
   const myWalletId = walletQ.data?.id ?? null;
@@ -152,7 +145,7 @@ function TransactionsScreen() {
         refreshing={manual.refreshing}
         ListHeaderComponent={
           <View style={styles.headerBlock}>
-            {/* Month navigator */}
+            {}
             <View style={[styles.monthNav, { backgroundColor: colors.card, borderColor: colors.border }]}>
               <TouchableOpacity onPress={prevMonth} hitSlop={8} accessibilityLabel="Previous month">
                 <Feather name="chevron-left" size={22} color={colors.foreground} />
@@ -176,7 +169,7 @@ function TransactionsScreen() {
               </TouchableOpacity>
             </View>
 
-            {/* Summary cards */}
+            {}
             <View style={styles.summaryRow}>
               <SummaryCard label="Spent" value={formatNaira(summary.outflow)} tint={colors.destructive} icon="trending-down" colors={colors} />
               <SummaryCard label="Received" value={formatNaira(summary.inflow)} tint={colors.credit} icon="trending-up" colors={colors} />
@@ -189,7 +182,7 @@ function TransactionsScreen() {
               />
             </View>
 
-            {/* Search */}
+            {}
             <View style={[styles.searchWrap, { backgroundColor: colors.card, borderColor: colors.border }]}>
               <Feather name="search" size={16} color={colors.mutedForeground} />
               <TextInput
@@ -208,7 +201,7 @@ function TransactionsScreen() {
               )}
             </View>
 
-            {/* Category chips */}
+            {}
             <FlatList
               horizontal
               data={filters}
@@ -271,11 +264,7 @@ function TransactionsScreen() {
         }
       />
 
-      {/*
-        No default month/year props: the statement period is its own thing now, and
-        defaults to the last 30 days rather than to whichever month the list happens
-        to be scrolled to.
-      */}
+      {}
       <StatementModal
         visible={showStatement}
         onClose={() => setShowStatement(false)}
@@ -311,13 +300,6 @@ function SummaryCard({
   );
 }
 
-/**
- * Statement request. The web app offers both a direct PDF download and an email
- * option; on the handset only the email path is offered, because saving a
- * fetched blob to device storage needs native file/sharing modules the app does
- * not yet bundle. The PDF still reaches the customer — it is emailed as an
- * attachment — so no capability is lost, only the download location differs.
- */
 function StatementModal({
   visible,
   onClose,
@@ -330,18 +312,6 @@ function StatementModal({
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
 
-  /*
-   * A real date range, not a month.
-   *
-   * This was two dropdowns — a month, and one of three years — so "15 March to
-   * 20 August" was not expressible at all, and a customer who needed six months of
-   * history for a visa application had to request six separate documents.
-   *
-   * The shortcuts, the parsing and the 12-month limit come from
-   * @workspace/statement-period, which is the module the server validates with. So the
-   * error shown below is the error the API would return, and a range this screen
-   * accepts is a range the API accepts.
-   */
   const today = useMemo(() => lagosToday(), []);
   const [preset, setPreset] = useState<StatementPresetId>('last_30_days');
   const initial = useMemo(() => presetRange('last_30_days', today)!, [today]);
@@ -362,8 +332,6 @@ function StatementModal({
     }
   };
 
-  // Editing a date by hand is what "custom" means; without this the chip would keep
-  // claiming "Last 30 days" while the fields said something else.
   const editStart = (v: string) => {
     setStartDate(v);
     setPreset('custom');
@@ -417,7 +385,7 @@ function StatementModal({
               </View>
               <Text style={[styles.doneTitle, { color: colors.foreground }]}>Statement sent</Text>
               <Text style={[styles.doneText, { color: colors.mutedForeground }]}>
-                {/* The period the server says it issued, not the one this screen asked for. */}
+                {}
                 Your {mutation.data?.period?.label ?? periodLabel} statement is on its way to{' '}
                 {mutation.data?.sentTo ?? email ?? 'your email'}.
               </Text>
@@ -480,7 +448,7 @@ function StatementModal({
                 </View>
               </View>
 
-              {/* The refusal in the server's own words, before a request is made. */}
+              {}
               {!period.ok && (
                 <Text style={[styles.errorText, { color: colors.destructive }]} testID="stmt-period-error">
                   {period.message}
@@ -575,7 +543,6 @@ const styles = StyleSheet.create({
   emptyTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
   emptyText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', lineHeight: 20 },
   retry: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15, marginTop: 4 },
-  // Statement modal
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
   modalSheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 18, gap: 14 },
   modalHeader: { flexDirection: 'row', alignItems: 'flex-start' },
@@ -603,23 +570,6 @@ const styles = StyleSheet.create({
   doneText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', lineHeight: 20, marginBottom: 8 },
 });
 
-/*
- * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
- *
- * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
- * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
- * with no leftover error, no half-filled form, no open sheet and no stale spinner.
- *
- * A remount rather than a reset function, because a reset function is a hand-maintained list of
- * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
- * hook's docblock for why the trigger is route departure and not blur.
- */
 export default function TransactionsScreenRoute() {
-  /*
-   * The SECTION, not just this route — so opening a receipt and coming back does not discard the list.
-   * It used to reset the scroll position and the month/search/category filters every time, which is
-   * punishing when you are scrolling back through months looking for one payment. See
-   * TRANSACTIONS_SECTION_ROUTES.
-   */
   return <TransactionsScreen key={useScreenInstance(TRANSACTIONS_SECTION_ROUTES)} />;
 }

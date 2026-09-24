@@ -3,7 +3,7 @@ import { computeFundPreview, formatCardAmount, type CardFx } from '../cardFx';
 
 const baseFx: CardFx = {
   baseRate: 1650,
-  effectiveRate: 1674.75, // 1650 * 1.015
+  effectiveRate: 1674.75,
   markupRate: 0.015,
   spreadIncluded: true,
   isActive: true,
@@ -26,7 +26,6 @@ describe('computeFundPreview', () => {
 
   it('converts NGN to USD at the effective rate, rounded to 2dp', () => {
     const preview = computeFundPreview(baseFx, 10000);
-    // 10000 / 1674.75 = 5.9686... -> 5.97
     expect(preview?.amountUsd).toBeCloseTo(5.97, 2);
     expect(preview?.acceptable).toBe(true);
   });
@@ -44,9 +43,6 @@ describe('computeFundPreview', () => {
   });
 
   it('flags an amount that rounds to $0.00 as tooSmall', () => {
-    // A rate high enough that even the minimum-allowed NGN amount rounds to
-    // $0.00 — exercised directly rather than relying on min/max coincidentally
-    // producing it.
     const highRateFx: CardFx = { ...baseFx, effectiveRate: 999_999_999, minFundNgn: null, maxFundNgn: null };
     const preview = computeFundPreview(highRateFx, 1);
     expect(preview?.tooSmall).toBe(true);
@@ -66,7 +62,6 @@ describe('computeFundPreview', () => {
     expect(preview?.aboveMax).toBe(false);
   });
 });
-
 
 describe('formatCardAmount', () => {
   it('uses a dollar sign for a USD card', () => {
@@ -88,8 +83,6 @@ describe('formatCardAmount', () => {
   });
 
   it('does NOT fall back to naira for an unknown or missing currency', () => {
-    // The original bug was labelling everything naira. An unknown currency must
-    // show its code rather than guess a symbol.
     expect(formatCardAmount(2.18, 'GBP')).toBe('GBP 2.18');
     expect(formatCardAmount(2.18, undefined)).toBe('2.18');
   });

@@ -1,16 +1,3 @@
-/**
- * The one public write on the platform.
- *
- * `POST /api/support/contact` is unauthenticated by design — a visitor who cannot
- * log in still needs to reach a human. It had no rate limit and no length limits,
- * and ten requests in a row all returned 201 against the live deployment.
- *
- * Every call creates a real ticket in the queue an agent works AND sends
- * notification mail, so that is simultaneously a way to bury genuine complaints
- * under noise, unbounded attacker-controlled rows in the database, and an
- * email-amplification vector aimed at the platform's own support inbox — the same
- * address that receives critical security alerts.
- */
 import fs from "fs";
 import path from "path";
 
@@ -31,8 +18,6 @@ describe("public support endpoint", () => {
   });
 
   it("bounds every attacker-controlled field", () => {
-    // The only previous ceiling was the global 12 MB JSON body limit, so one
-    // unauthenticated request could store megabytes.
     expect(routes).toContain("const tooLong = ([");
     for (const field of ["name", "email", "phone", "subject", "message", "reference"]) {
       expect(routes, `${field} is unbounded`).toContain(`["${field}",`);
@@ -40,16 +25,11 @@ describe("public support endpoint", () => {
   });
 
   it("rejects rather than truncating", () => {
-    // A customer whose message was silently cut in half would not know the agent
-    // is reading a fragment.
     expect(routes).toContain("is too long — please keep it under");
     expect(routes).not.toMatch(/message\)\.trim\(\)\.slice\(0,\s*\d+\)/);
   });
 
   it("still accepts a normal submission — the limiter must not break the form", () => {
-    // Guard against over-correcting into a rule that rejects legitimate use: the
-    // caps are far above any real complaint, and only the 6 named fields are
-    // bounded.
     const caps = [...routes.matchAll(/\["(?:name|email|phone|subject|message|reference)",\s*\w+,\s*(\d+)\]/g)].map(
       (m) => Number(m[1]),
     );

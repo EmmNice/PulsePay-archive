@@ -1,30 +1,3 @@
-/**
- * The load-bearing test for mobile bearer auth: a bearer token produces a REAL session.
- *
- * ## Why this file matters more than it looks like it should
- *
- * Every control that protects money on this server reads `req.session` — the
- * five-minute step-up (`requireRecentActivity`), the idle window (`inactivityCheck`),
- * the absolute lifetime, the payment-authorisation grants, and the idempotency key's
- * identity. Every one of them FAILS OPEN when there is no session: their first line is
- * some form of `if (!sess?.userId) return next();`.
- *
- * So the obvious implementation of bearer auth — verify the token, set `req.localUser`,
- * call `next()` — would silently remove the step-up requirement and idempotency
- * protection from every money-out route on mobile. And it would pass the entire
- * existing test suite, because the tests that pin those gates assert middleware ORDER
- * in the route table rather than behaviour under a second authentication mode.
- *
- * Two things are therefore proved here against REAL `express-session`, not a stub:
- *
- *   1. A verified bearer token hydrates the session it names, which is what makes the
- *      claim "nothing downstream had to change" true rather than hopeful. This also
- *      pins the cookie-signature format that `signSessionId` reimplements — if
- *      upstream ever changes it, this test fails instead of mobile auth quietly
- *      breaking in production.
- *   2. A bearer-authenticated request that has been idle too long is REFUSED with
- *      `STEP_UP_REQUIRED`. That is the regression that would otherwise be invisible.
- */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import express from "express";
 import session from "express-session";
@@ -47,7 +20,6 @@ const store = new session.MemoryStore();
 let server: Server;
 let base: string;
 
-/** Put a session row in the store directly, as a login would have. */
 function seedStoredSession(sid: string, data: Record<string, unknown>): Promise<void> {
   return new Promise((resolve, reject) => {
     store.set(
@@ -70,7 +42,6 @@ beforeAll(async () => {
   const app = express();
   app.use(express.json());
 
-  // The real mount order from app.ts: the shim BEFORE the session middleware.
   app.use(bearerSessionShim);
   app.use(
     session({
@@ -89,7 +60,6 @@ beforeAll(async () => {
     res.json({ userId: sess.userId ?? null, sid: req.session.id, clientKind: sess.clientKind ?? null });
   });
 
-  // Stands in for a money-out route: the same gate, in the same position.
   app.post("/pay", requireRecentActivity, (_req, res) => res.json({ paid: true }));
 
   app.get("/needs-auth", (req, res) => {
@@ -113,10 +83,6 @@ afterAll(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
-/**
- * `response.json()` is typed `unknown` under this tsconfig, and every assertion below
- * reads a named field. One cast here rather than nineteen inline ones.
- */
 async function readJson(response: Response): Promise<Record<string, unknown>> {
   return (await response.json()) as Record<string, unknown>;
 }
@@ -136,11 +102,6 @@ describe("a verified bearer token hydrates the session it names", () => {
     });
     const body = await readJson(response);
 
-    /*
-     * This assertion is what proves `signSessionId` produces a value the installed
-     * express-session accepts. If the upstream cookie-signature format ever changes,
-     * this fails here rather than in production.
-     */
     expect(body.sid).toBe("sid-hydrate");
     expect(body.userId).toBe("user-1");
   });
@@ -154,8 +115,6 @@ describe("a verified bearer token hydrates the session it names", () => {
   });
 
   it("cannot invent a session: a token naming an absent session authenticates nobody", async () => {
-    // Fails CLOSED. express-session creates an empty session, `userId` is undefined,
-    // and the ordinary auth middleware refuses the request.
     const response = await fetch(`${base}/whoami`, {
       headers: { Authorization: `Bearer ${bearer("sid-does-not-exist")}` },
     });
@@ -194,11 +153,6 @@ describe("a verified bearer token hydrates the session it names", () => {
 
 describe("the step-up gate cannot fail open for a bearer request", () => {
   it("refuses a payment on a bearer session that has been idle too long", async () => {
-    /*
-     * THE test. A bearer path that set `req.localUser` without a session would sail
-     * through `requireRecentActivity` — its guard is `if (!sess?.userId) return
-     * next()` — and every mobile payment would skip the step-up silently.
-     */
     await seedStoredSession("sid-stale", {
       userId: "user-1",
       lastUserActivity: Date.now() - (STEP_UP_IDLE_MS + 5 * 60 * 1000),
@@ -255,13 +209,6 @@ describe("the step-up gate cannot fail open for a bearer request", () => {
   });
 
   it("documents the fail-open this design exists to avoid", async () => {
-    /*
-     * A request with NO session passes `requireRecentActivity` untouched. That is
-     * correct for genuinely unauthenticated traffic — the route's own auth refuses it
-     * — but it is exactly why a bearer path must produce a session rather than merely
-     * a user object. This assertion is the sentinel: it will keep passing, and it
-     * records why the two tests above are not optional.
-     */
     const response = await fetch(`${base}/pay`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -283,19 +230,12 @@ describe("the cookie path is untouched", () => {
   });
 
   it("answers a plain 401 with no code when no bearer token was involved", async () => {
-    // Byte-identical to the response the web app has always received. A browser that
-    // reads the body must not start seeing new fields because mobile gained a feature.
     const response = await fetch(`${base}/needs-auth`);
     expect(response.status).toBe(401);
     expect(await readJson(response)).toEqual({ message: "Unauthorized" });
   });
 
   it("serves the request from the cookie when the bearer token has expired", async () => {
-    /*
-     * During the rollout the app sends both. A bearer half that has aged must not
-     * break a request the cookie could serve, or the deploy is a regression for every
-     * install that has enrolled.
-     */
     await seedStoredSession("sid-both", { userId: "both-user" });
     const expired = issueAccessToken(
       { userId: "both-user", sessionId: "sid-both", familyId: "fam-1" },
@@ -324,7 +264,6 @@ describe("the cookie path is untouched", () => {
       },
     });
     const body = await readJson(response);
-    // One credential has to win, and it must not depend on the cookie parser.
     expect(body.sid).toBe("sid-b");
     expect(body.userId).toBe("user-b");
   });
@@ -375,8 +314,6 @@ describe("withSessionCookie", () => {
   });
 
   it("replaces an existing session cookie rather than appending a second", () => {
-    // Two values for one name is ambiguous, and which wins would then depend on the
-    // parser rather than on a decision made deliberately.
     const result = withSessionCookie(`${USER_SESSION_COOKIE}=old; theme=dark`, "s:new.sig");
     expect(result).toContain("theme=dark");
     expect(result).not.toContain(`${USER_SESSION_COOKIE}=old`);
@@ -386,12 +323,6 @@ describe("withSessionCookie", () => {
 
 describe("seedRebuiltSession", () => {
   it("carries activity forward so a refresh cannot launder staleness past the step-up", () => {
-    /*
-     * `requireRecentActivity` lets a session with no `previousActivityAt` through, on
-     * the correct grounds that a brand-new session was just authenticated by a login.
-     * A refresh is not a login. Without this, a handset idle overnight could refresh
-     * in the background and take its next payment straight past the gate.
-     */
     const lastUsed = new Date(Date.now() - 60 * 60 * 1000);
     const sess: Record<string, unknown> = {};
 
@@ -399,8 +330,6 @@ describe("seedRebuiltSession", () => {
 
     expect(sess.userId).toBe("user-1");
     expect(sess.previousActivityAt).toBe(lastUsed.getTime());
-    // Both stamps: `inactivityCheck` derives the one the gate reads from this one, so
-    // seeding only `previousActivityAt` would be overwritten on the very next request.
     expect(sess.lastUserActivity).toBe(lastUsed.getTime());
   });
 
@@ -423,17 +352,7 @@ describe("seedRebuiltSession", () => {
   });
 });
 
-
 describe("wiring: the shim must run before the session middleware", () => {
-  /*
-   * Behaviour cannot reach this. The tests above build their own app with the correct
-   * order, so they would keep passing if app.ts mounted the shim in the wrong place —
-   * and in the wrong place it does NOTHING AT ALL, silently: the session would already
-   * have been resolved from whatever cookie the request carried, every mobile request
-   * would fall back to the cookie, and nothing would error. So the order is pinned from
-   * source, the way this repo pins middleware order elsewhere (see
-   * security-hardening.test.ts and device-recognition-and-stepup.test.ts).
-   */
   const appSource = readFileSync(join(import.meta.dirname, "..", "app.ts"), "utf8");
 
   it("mounts the shim in app.ts", () => {
@@ -453,8 +372,6 @@ describe("wiring: the shim must run before the session middleware", () => {
     const shimAt = appSource.indexOf("app.use(bearerSessionShim)");
     expect(legacyAt).toBeGreaterThan(-1);
     expect(shimAt).toBeGreaterThan(legacyAt);
-    // Adjacent, not merely both present: anything between them that reads the session
-    // would see a request the bearer token had not yet been applied to.
     expect(shimAt - legacyAt).toBeLessThan(1200);
   });
 
@@ -464,13 +381,6 @@ describe("wiring: the shim must run before the session middleware", () => {
 });
 
 describe("wiring: both auth resolvers answer through respondUnauthorized", () => {
-  /*
-   * There are two near-identical resolvers — `isAuthenticated` in routes/routes.ts and
-   * `isLocalAuthenticated` in localAuth.ts. Neither needed a bearer branch, because the
-   * shim produces a real session before either runs. What they DID need is to report a
-   * refused token's reason, so the app can tell "refresh" from "sign out". A resolver
-   * that went back to a bare 401 would make every expired token look like a sign-out.
-   */
   it("routes.ts does not answer a bare 401 of its own", () => {
     const source = readFileSync(join(import.meta.dirname, "..", "routes", "routes.ts"), "utf8");
     const resolver = source.slice(
@@ -489,12 +399,6 @@ describe("wiring: both auth resolvers answer through respondUnauthorized", () =>
   });
 
   it("logout revokes the refresh family, or signing out on a phone is cosmetic", () => {
-    /*
-     * Destroying the session ends the current credential, but the refresh token lives
-     * in the Keychain independently of it — so without this the app's next request
-     * would mint a new access token and the customer who chose "sign out" would still
-     * be signed in.
-     */
     const source = readFileSync(join(import.meta.dirname, "..", "localAuth.ts"), "utf8");
     const logout = source.slice(
       source.indexOf('app.post("/api/auth/logout"'),

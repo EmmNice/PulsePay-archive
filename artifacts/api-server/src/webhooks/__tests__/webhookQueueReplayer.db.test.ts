@@ -1,52 +1,8 @@
-/**
- * The crash window between the 200 ack and the credit, and the replayer that closes it.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## The bug this file was written against
- *
- * `handleInboundWebhook` acks 9PSB with a 200 and then does the money work in a
- * `setImmediate`. Every failure it can SEE was already recoverable: `markLog("failed")`
- * releases the `(provider, event_ref)` mutex, 9PSB retries, and `reclaimAbandonedMutex`
- * lets the retry through.
- *
- * The process DYING was not. A redeploy or an OOM kill in that window left:
- *
- *   • `webhook_logs`  — `pending`, ref still locked
- *   • `webhook_queue` — `processing`, and nothing on earth read it
- *   • 9PSB            — holding a 200, so no redelivery would ever come
- *
- * `routes.ts` stated the consequence itself: "nothing in this codebase consumes
- * webhook_queue. The table is write-only." A real settlement in that state had left the
- * sender's account and would never reach the customer.
- *
- * ## Why these tests build the crash state directly
- *
- * A crash cannot be provoked from inside the process under test without also killing the
- * test. What CAN be asserted is the contract: given exactly the rows a crash leaves
- * behind — written here with the real `encodeQueuePayload`, not a hand-rolled shape —
- * the replayer settles the money exactly once, and only on the provider's authority.
- *
- * The two properties worth more than the rest:
- *
- *   1. Replay NEVER credits a stored amount. It re-calls `confirm()` every time, and the
- *      test proves it by storing ₦999,999 and confirming ₦500.
- *   2. Replay is idempotent. Running it twice over a row that was already credited must
- *      leave one credit, because in production we cannot know how far the dead attempt got.
- */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
-/*
- * A real 32-byte key, so the encrypted section of the payload is genuinely exercised rather
- * than falling through to the development fallback.
- *
- * `??=`, not `=`, and that matters. Assigning unconditionally clobbers the key for any file
- * that shares the worker, and `date-of-birth-encryption.test.ts` — which sets its own with
- * `??=` — then encrypts and decrypts across a key change and fails. It passed in isolation
- * and failed in the full run, which is the signature of exactly this. These tests need only
- * SOME valid key, never a specific one, so deferring to whatever is already set is free.
- */
 process.env.KYC_ENCRYPTION_KEY ??= "a".repeat(64);
 
 const schema = await import("@workspace/db");
@@ -72,10 +28,6 @@ import type {
   InboundConfirmation,
 } from "../InboundWebhookProvider";
 
-/**
- * A stub provider whose confirmation is controllable, so a test can say "the provider is
- * unreachable now" or "the provider settles ₦500, whatever the webhook claimed".
- */
 const confirmImpl = vi.fn<(evt: NormalizedInboundEvent) => Promise<InboundConfirmation>>();
 
 const stubProvider: InboundWebhookProvider = {
@@ -87,7 +39,6 @@ const stubProvider: InboundWebhookProvider = {
   ack: () => ({ status: true }),
 };
 
-// The replayer resolves providers through the registry; point it at the stub.
 vi.mock("../registry", () => ({
   getInboundWebhookProvider: (name: string) => (name === "psb" ? stubProvider : undefined),
   listInboundWebhookProviders: () => [stubProvider],
@@ -122,12 +73,6 @@ function bankCreditEvent(over: Partial<NormalizedInboundEvent> = {}): Normalized
   };
 }
 
-/**
- * Write exactly the rows a crash between the ack and the credit leaves behind.
- *
- * `agedMinutes` backdates the queue row so it is past the orphan window — the replayer
- * deliberately will not touch a `processing` row that might still be live work.
- */
 async function seedCrashedDelivery(
   evt: NormalizedInboundEvent,
   opts: { agedMinutes?: number; status?: string; attempts?: number; payload?: string } = {},
@@ -310,7 +255,6 @@ describe("the crash window is recoverable", () => {
 
   it("does NOT touch a processing row that could still be live work", async () => {
     const evt = bankCreditEvent();
-    // Two minutes old — well inside the ten-minute orphan window.
     const qid = await seedCrashedDelivery(evt, { agedMinutes: 2 });
 
     const swept = await replayInboundWebhookQueue();
@@ -328,8 +272,6 @@ describe("the crash window is recoverable", () => {
     await replayInboundWebhookQueue();
     expect(await balanceOf(OWNER)).toBe("1500.00");
 
-    // Force the row back into a replayable state, as a stuck row would be, and prove the
-    // credit guards — not the queue status — are what stop the second credit.
     await client.exec(`UPDATE webhook_queue SET status = 'failed', attempts = 0`);
     await replayInboundWebhookQueue();
 
@@ -340,7 +282,6 @@ describe("the crash window is recoverable", () => {
 
 describe("replay is provider-authoritative", () => {
   it("credits the provider's confirmed amount, never the amount stored in the row", async () => {
-    // The stored row claims ₦999,999. The provider settles ₦500.
     const evt = bankCreditEvent({ amount: "999999.00" });
     await seedCrashedDelivery(evt);
     confirmImpl.mockResolvedValue({ confirmed: true, amount: "500.00" });
@@ -426,26 +367,12 @@ describe("the attempt budget", () => {
 
     const swept = await replayInboundWebhookQueue();
 
-    /*
-     * `examined: 0`, not `skipped: 1`. The backoff is enforced in SQL now, so a deferred
-     * row is never a candidate — which is the whole point. When it was filtered in
-     * JavaScript after `ORDER BY id LIMIT 25`, a deferred row still occupied one of the 25
-     * slots, and 25 low-id rows in backoff could starve every newer row (including crash
-     * orphans holding real money) for hours.
-     */
     expect(swept.examined).toBe(0);
     expect(swept.skipped).toBe(0);
     expect(confirmImpl).not.toHaveBeenCalled();
   });
 
   it("does not let a backlog of deferred rows starve a crash orphan", async () => {
-    /*
-     * The starvation scenario, made concrete: MAX_PER_SWEEP is 25, so seed 30 deferred
-     * `failed` rows with LOW ids and then one orphan with a HIGH id. Under the old
-     * post-selection filter the 25 lowest ids were selected, all discarded as deferred, and
-     * the orphan — the only row holding money the provider will never redeliver — was never
-     * reached.
-     */
     for (let i = 0; i < 30; i += 1) {
       await client.query(
         `INSERT INTO webhook_queue (provider, payload, status, attempts, created_at, processed_at)
@@ -464,8 +391,6 @@ describe("the attempt budget", () => {
   });
 
   it("prioritises orphans over retries when both are eligible", async () => {
-    // An orphan holds a 200 the provider will never retry; a `failed` row still has
-    // 9PSB's own retry schedule behind it. Orphans are selected first for that reason.
     for (let i = 0; i < 30; i += 1) {
       await client.query(
         `INSERT INTO webhook_queue (provider, payload, status, attempts, created_at, processed_at)
@@ -477,30 +402,17 @@ describe("the attempt budget", () => {
 
     await replayInboundWebhookQueue();
 
-    // The orphan was reached despite 30 eligible lower-id retries ahead of it.
     expect((await queueRow(orphanId)).status).toBe("done");
   });
 
   it("reports a row stuck mid-processing, which no report covered before", async () => {
-    /*
-     * The sweep this replayer replaced flipped stale `processing` rows to `failed`, which at
-     * least made them visible to the admin diag. Replacing it with real replay closed the
-     * recovery gap and would have opened a visibility one: neither the exhaustion count nor
-     * the diag endpoint matches a `processing` row.
-     */
     await seedCrashedDelivery(bankCreditEvent(), { agedMinutes: 120 });
     expect(await countStalledWebhooks()).toBe(1);
-    // A fresh row is not reported, because it may legitimately still be in flight.
     await client.exec(`UPDATE webhook_queue SET processed_at = now()`);
     expect(await countStalledWebhooks()).toBe(0);
   });
 
   it("re-examines a claim that died mid-replay, rather than stranding it", async () => {
-    /*
-     * A replay that dies leaves the row in `replaying`. If the orphan query did not include
-     * that status the row would be stranded by its own claim — the new status would have
-     * created the very problem it was added to prevent.
-     */
     const evt = bankCreditEvent();
     const qid = await seedCrashedDelivery(evt, { status: "replaying", agedMinutes: 30 });
 
@@ -536,13 +448,11 @@ describe("the attempt budget", () => {
     const alerts = await securityEvents("webhook_replay_exhausted");
     expect(alerts).toHaveLength(1);
     expect(alerts[0]!.severity).toBe("critical");
-    // The alert must warn that the webhook-claimed figure is not authority to credit.
     expect(alerts[0]!.details).toContain("UNVERIFIED");
 
     expect((await queueRow(qid)).attempts).toBeGreaterThanOrEqual(REPLAY_ATTEMPT_BUDGET);
     expect(await countUnrecoveredWebhooks()).toBe(1);
 
-    // A later sweep must not alert again.
     await replayInboundWebhookQueue();
     expect(await securityEvents("webhook_replay_exhausted")).toHaveLength(1);
   });
@@ -600,13 +510,11 @@ describe("the stored payload protects what it carries", () => {
 
     expect(fp).not.toContain(token);
     expect(fp).toContain("/24c");
-    // Same token, same fingerprint — that is what makes two log lines correlatable.
     expect(meterTokenFingerprint(token)).toBe(fp);
     expect(meterTokenFingerprint("different token here")).not.toBe(fp);
   });
 
   it("parks a pre-encryption meter_token row instead of replaying an empty token", async () => {
-    // A v1 row, as written before the payload had an encrypted section.
     const legacy = JSON.stringify({
       ref: "metertoken:9PE000000000008001",
       kind: "meter_token",

@@ -20,25 +20,6 @@ import { formatDate } from "@/lib/formatDate";
 import { formatNaira, humanise, initials } from "@/lib/format";
 import { classifyTransaction } from "@/lib/transactions";
 
-/**
- * Customer 360 — the operational customer record.
- *
- * An operator finds a customer by ANY identifier they were given (customer ID, account
- * number, phone, email, name, or a transaction/case reference) — never a card number —
- * and sees identity + KYC + wallet + cards + recent transactions + cases + fraud +
- * security in one place. Everything is masked server-side; this component only renders
- * what `/api/admin/customers/:id/profile` returns, and that endpoint never sends a PAN,
- * a secret, or an unmasked contact detail.
- *
- * ## No machine tokens on screen
- *
- * Every value a customer or transaction carries is a database token — `bank_transfer`,
- * `card_funding`, `completed`, `ESCALATED`. None of those belong in front of a person.
- * Transaction rows are labelled through the same `classifyTransaction` the customer app
- * uses ("Bank transfer", "Card funded", "Reversal"); statuses and internal case states
- * are title-cased through `humanise`. If it looks like code, it is a bug.
- */
-
 type Tone = "info" | "warning" | "success" | "muted" | "destructive";
 
 const MATCH_LABEL: Record<string, string> = {
@@ -51,7 +32,6 @@ const MATCH_LABEL: Record<string, string> = {
   case_reference: "Case ref",
 };
 
-/** The tone for a transaction's settlement status. */
 function txStatusTone(status: unknown): Tone {
   const s = String(status ?? "").toLowerCase();
   if (["completed", "success", "successful", "delivered"].includes(s)) return "success";
@@ -60,7 +40,6 @@ function txStatusTone(status: unknown): Tone {
   return "muted";
 }
 
-/** The tone for a card's lifecycle status. */
 function cardStatusTone(status: unknown): Tone {
   const s = String(status ?? "").toLowerCase();
   if (s === "active") return "success";
@@ -68,7 +47,6 @@ function cardStatusTone(status: unknown): Tone {
   return "warning";
 }
 
-/** The tone for a case, keyed on what the customer is shown. */
 function caseTone(customerStatus: unknown): Tone {
   const s = String(customerStatus ?? "");
   if (s === "Resolved") return "success";
@@ -94,7 +72,6 @@ export function CustomerProfile({
   onOpenTrace,
 }: {
   initialUserId?: string | null;
-  /** Optional cross-navigation hooks so a case or transaction opens in its own surface. */
   onOpenCase?: (reference: string) => void;
   onOpenTrace?: (txId: number) => void;
 }) {
@@ -115,7 +92,6 @@ export function CustomerProfile({
   });
 
   const profile = useQuery<any>({
-    // Cache key only — not an endpoint path (the real call is built with the userId below).
     queryKey: ["admin-customer-profile", selected],
     enabled: !!selected,
     queryFn: async () => {
@@ -126,7 +102,7 @@ export function CustomerProfile({
 
   return (
     <div className="space-y-5">
-      {/* ── Search ─────────────────────────────────────────────────────── */}
+      {}
       <Card className="p-5">
         <p className="text-base font-semibold text-foreground">Find a customer</p>
         <p className="mt-1 text-sm text-muted-foreground">
@@ -199,7 +175,7 @@ export function CustomerProfile({
         )}
       </Card>
 
-      {/* ── Profile ────────────────────────────────────────────────────── */}
+      {}
       {selected && profile.isLoading && (
         <div className="flex justify-center py-16">
           <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
@@ -225,7 +201,7 @@ function Profile360({
   const name = [c.firstName, c.lastName].filter(Boolean).join(" ").trim() || c.email || c.id;
   return (
     <div className="space-y-5">
-      {/* ── Identity header ─────────────────────────────────────────────── */}
+      {}
       <Card className="p-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex min-w-0 items-start gap-4">
@@ -258,7 +234,7 @@ function Profile360({
           </div>
         </div>
 
-        {/* At-a-glance tiles */}
+        {}
         <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
           <Stat
             icon={WalletIcon}
@@ -276,7 +252,7 @@ function Profile360({
         </div>
       </Card>
 
-      {/* ── Cards ───────────────────────────────────────────────────────── */}
+      {}
       <Section title="Cards" icon={CreditCard} count={data.cards?.length} empty={!data.cards?.length}>
         {data.cards?.map((card: any) => (
           <Row key={card.cardId}>
@@ -291,7 +267,7 @@ function Profile360({
         ))}
       </Section>
 
-      {/* ── Reported cases ──────────────────────────────────────────────── */}
+      {}
       <Section title="Reported cases" icon={Ticket} count={data.cases?.length} empty={!data.cases?.length}>
         {data.cases?.map((k: any) => (
           <button
@@ -306,7 +282,7 @@ function Profile360({
             </span>
             <span className="flex shrink-0 items-center gap-2">
               <Badge variant={caseTone(k.customerStatus)}>{k.customerStatus}</Badge>
-              {/* The internal state the operator works from — title-cased, never a raw token. */}
+              {}
               <span className="hidden text-micro text-muted-foreground sm:inline">
                 {humanise(k.internalStatus)}
               </span>
@@ -315,7 +291,7 @@ function Profile360({
         ))}
       </Section>
 
-      {/* ── Recent transactions ─────────────────────────────────────────── */}
+      {}
       <Section
         title="Recent transactions"
         icon={WalletIcon}
@@ -342,7 +318,7 @@ function Profile360({
         ))}
       </Section>
 
-      {/* ── Fraud & security ────────────────────────────────────────────── */}
+      {}
       <Section
         title="Fraud & security"
         icon={ShieldAlert}
@@ -404,7 +380,6 @@ function Stat({
   );
 }
 
-/** A single left/right row within a section, with a hairline divider between rows. */
 function Row({ children }: { children: ReactNode }) {
   return <div className="flex items-center justify-between gap-3 py-2.5">{children}</div>;
 }

@@ -17,13 +17,6 @@ class AuthStorage implements IAuthStorage {
   }
 
   async upsertUser(userData: UpsertUser): Promise<User> {
-    /*
-     * Grants super-admin when the incoming OIDC subject matches the configured
-     * break-glass id. This file previously carried its OWN hardcoded fallback,
-     * `"52560845"` — a *different* literal from the `"61070832"` used by the
-     * route middlewares. Two divergent hardcoded super-admin ids in one codebase
-     * is the clearest possible argument for resolving it in one place.
-     */
     const isSuperAdmin = isBootstrapSuperAdmin(userData.id);
     const [user] = await db
       .insert(users)
@@ -46,7 +39,6 @@ class AuthStorage implements IAuthStorage {
       })
       .returning();
 
-    // Ensure the user has a wallet (idempotent)
     await db
       .insert(wallets)
       .values({ userId: user.id, balance: "0.00", currency: "NGN" })

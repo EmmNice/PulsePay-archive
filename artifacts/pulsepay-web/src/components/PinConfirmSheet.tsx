@@ -3,42 +3,6 @@ import { Loader2, ShieldCheck, X } from "lucide-react";
 import { WebauthnStepUpChrome } from "@/components/WebauthnStepUpChrome";
 import type { WebauthnScope } from "@/lib/webauthn";
 
-/**
- * A transaction-PIN prompt that COLLECTS the PIN and hands it back.
- *
- * ## Why it hands the PIN back instead of verifying it
- *
- * The card section previously verified a PIN through `POST /api/pin/verify` and
- * then performed the operation WITHOUT sending the PIN. Two separate things
- * happened: a client-side check that proved nothing to the server, and a
- * server-side gate (`requirePinForDebit`) that was never satisfied. The result was
- * that funding a card failed with `PIN_REQUIRED` for every customer who had a PIN
- * — they typed the correct PIN and were told something had gone wrong.
- *
- * So this component does not authenticate anything. It gathers four digits and
- * gives them to the caller, which sends them WITH the operation, so the server
- * verifies the PIN exactly once as part of the action it authorises. That also
- * means one attempt is spent per real attempt, rather than two round trips
- * disagreeing about whether anything happened.
- *
- * ## Why it states a reason
- *
- * A PIN prompt with no stated purpose trains people to enter their PIN whenever
- * something asks for it, which is the habit that makes phishing work. `summary` is
- * the specific action in the customer's own terms — "Fund your card with ₦5,000
- * ($2.99)" — so what is being authorised is on screen at the moment of
- * authorising it.
- *
- * ## Why it is only mounted when needed
- *
- * The caller must validate everything else first. The card section used to gate
- * the WHOLE area behind a PIN before anything was on screen, which meant a
- * customer who only wanted to check a balance was asked to authorise nothing in
- * particular — and, because the gate lived in shipped JavaScript, anyone who
- * wanted the card credentials could call the API directly and skip it. The gate
- * now lives on the server, on the two endpoints that warrant it, and this prompt
- * appears at the moment those are invoked.
- */
 export function PinConfirmSheet({
   open,
   title = "Confirm with your transaction PIN",
@@ -54,32 +18,18 @@ export function PinConfirmSheet({
 }: {
   open: boolean;
   title?: string;
-  /** What the PIN authorises, stated concretely. */
   summary: string;
-  /** Optional extra reassurance, e.g. where the money is going. */
   note?: string;
-  /** True while the caller's request is in flight. */
   confirming?: boolean;
   error?: string | null;
   attemptsLeft?: number | null;
   onConfirm: (pin: string) => void;
   onCancel: () => void;
-  /**
-   * Which action this authorises, for passkey step-up. Mirrors `PinVerifyModal`
-   * — see its docblock. Omitted means keypad-only, exactly as before.
-   */
   webauthnScope?: WebauthnScope;
-  /** Called with the grant nonce on a successful passkey step-up, INSTEAD of `onConfirm`. */
   onWebauthnAuthorized?: (nonce: string) => void;
 }) {
   const [digits, setDigits] = useState<string[]>([]);
 
-  /*
-   * Clear the entry whenever the sheet opens, and whenever the caller reports an
-   * error. Leaving stale digits after a rejection means the next tap appends to a
-   * PIN that was already wrong, so the customer submits five digits' worth of
-   * nonsense and burns another attempt without understanding why.
-   */
   useEffect(() => {
     if (open) setDigits([]);
   }, [open]);
@@ -122,18 +72,12 @@ export function PinConfirmSheet({
           </button>
         </div>
 
-        {/* What this PIN will do, before the keypad. */}
+        {}
         <h2 className="text-base font-bold text-foreground">{title}</h2>
         <p className="text-sm text-muted-foreground mt-1">{summary}</p>
         {note && <p className="text-xs text-muted-foreground mt-2">{note}</p>}
 
-        {/*
-          Passkey step-up. `enabled: open` — this component is declared once
-          by its caller and rendered unconditionally with only `open`
-          toggling, so gating the automatic attempt on it is what stops the
-          OS-level prompt firing the instant the PARENT PAGE mounts rather
-          than when this sheet actually opens.
-        */}
+        {}
         {webauthnScope && (
           <div className="mt-4">
             <WebauthnStepUpChrome scope={webauthnScope} enabled={open} onAuthorized={onWebauthnAuthorized ?? (() => {})} />
@@ -157,11 +101,7 @@ export function PinConfirmSheet({
           </p>
         )}
 
-        {/*
-          The attempt budget, ONLY when the server has reported it. Never guessed:
-          an invented count either alarms a customer with attempts to spare or
-          reassures one who has none left.
-        */}
+        {}
         {typeof attemptsLeft === "number" && attemptsLeft > 0 && (
           <p className="text-xs text-muted-foreground mb-3 text-center">
             {attemptsLeft} attempt{attemptsLeft === 1 ? "" : "s"} remaining before money-out is paused for

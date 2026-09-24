@@ -20,26 +20,11 @@ export type ErrorFallbackProps = {
 };
 
 export function ErrorFallback({ error, resetError }: ErrorFallbackProps) {
-  /*
-   * `useSystemColors`, NOT `useColors`: ErrorBoundary mounts OUTSIDE ThemeProvider so it
-   * can catch errors thrown inside it, which means this fallback cannot read that context.
-   * It did, so the screen whose entire job is to display a crash crashed while rendering —
-   * turning every caught error into a silent process death.
-   */
   const colors = useSystemColors();
   const insets = useSafeAreaInsets();
 
   const [isModalVisible, setIsModalVisible] = useState(false);
 
-  /*
-   * The support reference for this crash.
-   *
-   * Read in an effect rather than during render, deliberately. React calls
-   * `componentDidCatch` — which is what mints the reference — during the commit's layout
-   * phase, and this effect runs in the passive phase afterwards. Reading during render would
-   * race it and show an empty space on the first paint, which is the paint the customer
-   * actually looks at.
-   */
   const [supportRef, setSupportRef] = useState<string | null>(null);
   useEffect(() => {
     setSupportRef(lastErrorRef());
@@ -97,12 +82,7 @@ export function ErrorFallback({ error, resetError }: ErrorFallbackProps) {
           Please reload the app to continue.
         </Text>
 
-        {/*
-          Shown so that "it said something went wrong" becomes a reportable fault. Without
-          it, a support conversation about a mobile crash starts from a description of a grey
-          screen — there is no console to ask the customer to open and no way to inspect a
-          release build after the fact.
-        */}
+        {}
         {supportRef ? (
           <View
             style={[

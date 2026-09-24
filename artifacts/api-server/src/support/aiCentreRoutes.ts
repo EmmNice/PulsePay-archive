@@ -1,32 +1,3 @@
-/**
- * The AI support centre: a trainable answer corpus, and a queue of customers who asked for a
- * person.
- *
- * ## Why this is a separate module from `support/routes.ts`
- *
- * Because they are separate products, and conflating them is the confusion this exists to
- * remove. A CASE is a formal record with a reference, a status and an audit trail; it is
- * followed, not conversed with. The ASSISTANT is a conversation that can hand you to a human.
- * They were beginning to blur — the case screen had a chat composer, the assistant told people
- * to go and find "live chat" — and keeping the code apart is what keeps the products apart.
- *
- * ## What is here
- *
- *   - `POST /api/support/handoff` — the customer asks for a person, and supplies the account
- *     number and email an agent should identify them by.
- *   - the admin handoff queue: list, claim, resolve.
- *   - `GET /api/admin/support/lookup` — type an account number, see who it is.
- *   - the admin training surface for `support_kb_entries`, including a preview that explains
- *     what a given question would match and why.
- *
- * ## PII discipline
- *
- * The lookup returns MASKED details, exactly as `/api/admin/users` does, and reuses
- * `maskAdminUser` rather than formatting its own. Unmasking already exists as a deliberate,
- * password-confirmed, audited step (`POST /api/admin/users/:userId/reveal-contact`), and this
- * surface deliberately does not become a second way around it — a new endpoint that quietly
- * returned full phone numbers would make that control decorative.
- */
 import type { Express } from "express";
 import { eq } from "drizzle-orm";
 import { users } from "@workspace/db";
@@ -42,14 +13,6 @@ interface Deps {
   getUserId: (req: any) => string;
 }
 
-/**
- * A reference the customer can quote.
- *
- * `HO-` so it is instantly distinguishable from a case's `PP-`; an operator reading a
- * reference should know which of the two systems it belongs to without looking it up. Same
- * ambiguity-free alphabet as ticket references — no `0`/`O`, no `1`/`I`/`L` — because this
- * gets read aloud down a phone line.
- */
 const REF_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 function generateHandoffReference(): string {
   let out = "";
@@ -60,7 +23,6 @@ function generateHandoffReference(): string {
 const HANDOFF_STATUSES = ["WAITING", "CLAIMED", "RESOLVED", "CANCELLED"] as const;
 type HandoffStatus = (typeof HANDOFF_STATUSES)[number];
 
-/** Nigerian NUBAN is 10 digits. Anything else is a typo, not a lookup. */
 function normaliseAccountNumber(raw: unknown): string | null {
   const digits = String(raw ?? "").replace(/\D/g, "");
   return digits.length === 10 ? digits : null;
@@ -73,28 +35,6 @@ function cap(value: unknown, max: number): string {
 export function registerSupportAiRoutes(app: Express, deps: Deps): void {
   const { isAuthenticated, isAdminMiddleware, getUserId } = deps;
 
-  // ══════════════════════════════════════════════════════════════════════════
-  // Customer: ask for a human
-  // ══════════════════════════════════════════════════════════════════════════
-
-  /**
-   * The customer asks to be transferred to a person.
-   *
-   * ## Why a form, and why these two fields
-   *
-   * Escalation used to depend entirely on the model choosing to emit `[HANDOVER]`. There was no
-   * button and no server-side detection, so "I want to speak to a human" was answered with a
-   * list of support channels — one of which was the chat they were already in — and no person
-   * was ever told. This endpoint makes the request explicit and unmissable.
-   *
-   * The account number and email are asked for rather than read off the session on purpose.
-   * What an agent needs is what the CUSTOMER believes their details are: a mismatch between
-   * what they type and what is on the account is itself the most useful thing in the queue,
-   * and it is invisible if we quietly substitute our own record.
-   *
-   * The session's user id is recorded alongside, so the two can be compared rather than
-   * confused.
-   */
   app.post("/api/support/handoff", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -118,14 +58,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
         return;
       }
 
-      /*
-       * One open request per customer.
-       *
-       * Somebody who taps "Talk to a human" twice while waiting has not made two requests, and
-       * a queue with duplicates wastes the time of the agent who picks up the second one. The
-       * existing reference is returned so the customer sees continuity rather than a new
-       * number, which would suggest the first one was lost.
-       */
       const existing = await pool.query<{ reference: string }>(
         `SELECT reference FROM support_handoffs
           WHERE user_id = $1 AND status IN ('WAITING','CLAIMED')
@@ -133,14 +65,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
         [userId],
       );
       if (existing.rows[0]) {
-        /*
-         * Deliberately does NOT create a ticket.
-         *
-         * This branch skips the INSERT, so there is already a handoff row and — since the
-         * row that created it also created a ticket — already a ticket. Creating another
-         * here would put two cases in the agent queue for one customer who simply tapped
-         * twice, which is the exact duplication this dedupe exists to prevent.
-         */
         res.status(200).json({
           reference: existing.rows[0].reference,
           alreadyWaiting: true,
@@ -157,26 +81,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
         [reference, userId, accountNumber, email, reason || null, transcript || null],
       );
 
-      /*
-       * ── Raise a case for the agent, and link it ────────────────────────────────
-       *
-       * `support_handoffs.ticket_id` has existed since the table was created and nothing
-       * ever wrote to it. So a customer who asked for a human produced a queue entry that
-       * lived entirely outside the case system: no status transitions, no SLA clock, no
-       * audit trail, and nothing in the admin Cases list.
-       *
-       * The handoff row stays the customer-facing artefact and keeps its own `HO-`
-       * reference — `lib/humanHandoffIntent.ts` argues, correctly, that one action should
-       * produce one reference, so the `PP-` case number is internal and is NOT returned
-       * here. The link is one-directional by design: the migration's own comment says
-       * there is no foreign key because the handoff is evidence of a customer asking for
-       * help and must outlive anything it points at.
-       *
-       * AFTER the insert and inside its own try: the handoff is the record that matters,
-       * and a failure to raise the case must not lose it or fail the customer's request.
-       * A handoff with a null `ticket_id` is visibly unlinked in the admin queue, which is
-       * recoverable; a lost handoff is not.
-       */
       let ticketId: number | null = null;
       try {
         const [user] = await db
@@ -202,12 +106,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
             issueType: "question",
             subject: `Customer requested a human (${reference})`,
             description,
-            /*
-             * The account number and email the CUSTOMER TYPED, not the ones on the
-             * session. That is deliberate and is documented on the form: a mismatch
-             * between what they typed and what the account actually holds is itself the
-             * diagnostic an agent needs.
-             */
             contact: { name: [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim() || undefined, email },
           },
           {
@@ -218,8 +116,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
         );
 
         if (ticket) {
-          // Straight to ESCALATED: the customer has already said the assistant cannot
-          // help them, so this must not sit in the triage queue waiting to be read.
           await TicketService.escalate(
             ticket.id,
             { type: "system", name: "PulsePay" },
@@ -246,7 +142,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
     }
   });
 
-  /** The customer's own handoff requests, so the app can show "you're in the queue". */
   app.get("/api/support/handoff/mine", isAuthenticated, async (req: any, res) => {
     try {
       const { rows } = await pool.query(
@@ -261,10 +156,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
     }
   });
 
-  // ══════════════════════════════════════════════════════════════════════════
-  // Admin: the handoff queue
-  // ══════════════════════════════════════════════════════════════════════════
-
   app.get(
     "/api/admin/support/handoffs",
     isAdminMiddleware,
@@ -272,15 +163,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
       try {
         const status = String(req.query.status ?? "").trim().toUpperCase();
         const filtered = (HANDOFF_STATUSES as readonly string[]).includes(status);
-        /*
-         * The linked case's REFERENCE, not just its numeric id.
-         *
-         * An agent replying to a handoff writes to the linked case's thread, and the reply endpoint
-         * (`POST /api/admin/support/tickets/:reference/messages`) is keyed on the reference. Sending
-         * only `ticket_id` meant the console could display "Linked case: #79" and still had no way
-         * to address it — so the queue had a transcript, a claim button, and no way to say anything
-         * to the customer.
-         */
         const { rows } = await pool.query(
           filtered
             ? `SELECT h.*, t.reference AS ticket_reference
@@ -309,13 +191,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
     },
   );
 
-  /**
-   * Claim a request, so two agents do not both contact the same customer.
-   *
-   * Conditional on the row still being `WAITING`, in the UPDATE itself rather than in a
-   * read-then-write. Two agents pressing claim in the same second is exactly the case this
-   * guards, and a check performed in application code loses that race.
-   */
   app.post(
     "/api/admin/support/handoffs/:reference/claim",
     isAdminMiddleware,
@@ -369,23 +244,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
     },
   );
 
-  /**
-   * Type an account number, see who it is.
-   *
-   * ## Why this did not exist
-   *
-   * The admin console's customer search filtered the whole user list CLIENT-side over name and
-   * email only — the payload did not even carry an account number. So an agent holding the one
-   * identifier a customer always knows had no way to use it.
-   *
-   * ## Masked, and deliberately not a way around the reveal flow
-   *
-   * Returns `maskAdminUser`'s output, the same shape `/api/admin/users` returns. Full contact
-   * details already have a deliberate path — `POST /api/admin/users/:userId/reveal-contact`,
-   * which re-checks the admin's own password and writes an `admin_pii_unmask` security event.
-   * Returning unmasked details here would make that control decorative, so this returns the
-   * `userId` the existing flow needs and stops there.
-   */
   app.get(
     "/api/admin/support/lookup",
     isAdminMiddleware,
@@ -411,16 +269,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
         }
         const userId = rows[0].user_id;
 
-        /*
-         * Drizzle for the user row, raw SQL for the rest.
-         *
-         * Not a style preference — a bug fix. This was `pool.query("SELECT * FROM users")`, and raw
-         * `pg` returns the COLUMN names: `kyc_tier`, `first_name`. The console reads the camelCase
-         * shape every other admin endpoint returns (`/api/admin/users` goes through drizzle), so
-         * `kycTier` was undefined and the panel rendered `Tier ${undefined ?? 0}` — a confident
-         * "Tier 0" for a customer who is Tier 3 with an Ultimate grant. The name showed blank for
-         * the same reason. An agent trusting that panel would refuse a verified customer.
-         */
         const [user, wallet, handoffs, tickets] = await Promise.all([
           db.select().from(users).where(eq(users.id, userId)).limit(1),
           pool.query(`SELECT id, balance, currency FROM wallets WHERE user_id = $1`, [userId]),
@@ -443,14 +291,8 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
         }
 
         res.json({
-          // Masked server-side, like every other admin read of a customer.
           user: {
             ...maskAdminUser(userRow as any),
-            /*
-             * The standing the CUSTOMER sees, resolved by the same function that enforces their
-             * limits. Without it the console would say "Tier 3" to an agent while the customer's
-             * own account screen says "Ultimate", and the agent would quote the wrong ceiling.
-             */
             effectiveLimits: effectiveLimitsPayload(userRow as any),
           },
           wallets: wallet.rows,
@@ -463,10 +305,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
       }
     },
   );
-
-  // ══════════════════════════════════════════════════════════════════════════
-  // Admin: training the assistant
-  // ══════════════════════════════════════════════════════════════════════════
 
   app.get("/api/admin/support/kb", isAdminMiddleware, async (_req: any, res) => {
     try {
@@ -492,13 +330,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
         res.status(400).json({ message: "A question and an answer are both required." });
         return;
       }
-      /*
-       * Keywords are required, not optional. The question is what an operator reads in the
-       * list; the keywords are what actually retrieves the entry. An entry saved without them
-       * scores only on incidental word overlap, falls below the match threshold, and is never
-       * served — a curated answer that silently does nothing is worse than no entry at all,
-       * because somebody believes they have fixed the problem.
-       */
       if (keywords.length < 2) {
         res.status(400).json({
           code: "KEYWORDS_REQUIRED",
@@ -567,13 +398,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
     },
   );
 
-  /**
-   * Deactivate rather than delete.
-   *
-   * `times_served` is the record of what the assistant has been telling customers. Deleting a
-   * row destroys the evidence of every answer it gave, which is exactly what somebody
-   * investigating a complaint about a wrong answer needs to see.
-   */
   app.delete(
     "/api/admin/support/kb/:id",
     isAdminMiddleware,
@@ -596,16 +420,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
     },
   );
 
-  /**
-   * "If a customer asked this, what would the assistant be given, and why?"
-   *
-   * The most important endpoint in the training surface. Without it an operator writes an
-   * answer, saves it, and has no idea whether it will ever be reached — the feedback loop is a
-   * real customer asking a real question, which is far too slow to write a corpus against.
-   *
-   * Returns the score and the matched terms for every entry, not just the winners, so an
-   * operator can see the near-misses. That is what tells them the keyword they need to add.
-   */
   app.post(
     "/api/admin/support/kb/preview",
     isAdminMiddleware,

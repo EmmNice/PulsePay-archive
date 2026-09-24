@@ -1,60 +1,3 @@
-/**
- * Recoverable customer debts, and the restriction that applies while one is outstanding.
- *
- * ```
- *   provider reverses a confirmed withdrawal
- *     → record the reversal in the ledger
- *     → raise an explicit obligation for what was credited
- *     → recover: USD balance first, then NGN at the locked rate
- *     → whatever cannot be recovered stays outstanding and visible
- *     → outbound money movement is restricted until it is settled
- * ```
- *
- * ## The rule this module exists to keep
- *
- * A reversal must neither create money nor be ignored. When a provider takes back a
- * withdrawal it already confirmed, the naira has been in the customer's wallet for hours
- * or days and may be gone. The three easy answers are all wrong:
- *
- *   · forcing the wallet negative invents an overdraft product nobody designed;
- *   · writing the loss off silently creates money;
- *   · not recording the reversal leaves our ledger disagreeing with the provider's.
- *
- * So the debt is a row. It is recovered in full if the funds are there, partially if only
- * some are, and the remainder stays recoverable against future credits. Nothing is ever
- * manufactured, and every debit carries its reason.
- *
- * ## Recovery is from the naira wallet, and that is a settled decision
- *
- * A reversed USD withdrawal looks like it should be recovered from a USD balance, and an
- * earlier version of this module carried a USD-then-NGN ordering with a stub for the USD
- * half. It has been removed, because PulsePay has decided **not** to introduce a per-user
- * USD wallet: USD lives on the card, inside the Cards section, and the NGN wallet plus this
- * ledger are the source of truth for PulsePay-side money movement.
- *
- * That makes the naira wallet not a fallback but the correct and only source, for two
- * reasons:
- *
- * **It is where the money went.** The withdrawal credited the main NGN wallet after
- * conversion, so the naira is the debt. Recovering it is undoing exactly what was done.
- *
- * **The card balance is the provider's number, not ours.** A reversal returns the withdrawn
- * value TO the card at Swerv, so debiting `virtual_cards.balance` to settle a PulsePay debt
- * would leave our balance disagreeing with Swerv's — and making it agree would mean
- * withdrawing from the card again, which is the operation that just reversed. The card
- * balance is not a fund PulsePay can spend; it is a figure PulsePay mirrors.
- *
- * So there is one funding source and no ordering to get wrong.
- *
- * ## Why the ORIGINAL rate, not today's
- *
- * Recovery converts at the rate stored on the withdrawal, not the current admin rate. Both
- * are "PulsePay's approved rate" — the stored one is a snapshot of exactly that config — but
- * only the stored one returns the customer to where they were. Clawing back at a moved rate
- * would turn a provider's mistake into an FX trade against a customer who did nothing wrong,
- * which is the same reasoning `cards/reversal.ts` already applies to admin reversals.
- */
-
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import {
   cardObligationRecoveries,
@@ -65,34 +8,19 @@ import {
 import { db } from "../db";
 import { runningBalance } from "../money";
 
-/** Where a debt came from. Named, so a ledger line can always explain itself. */
 export type ObligationSource = "WITHDRAWAL_REVERSAL";
 
-/**
- * Where a recovery instalment was taken from.
- *
- * A union of one, and that is the honest shape rather than an oversight. PulsePay has
- * decided against a per-user USD wallet, so the naira wallet is the only balance a recovery
- * can draw on — see the module docblock. Kept as a named type, and stored as text on
- * `card_obligation_recoveries.source`, because provenance is worth recording explicitly and
- * a second source could be added later without a migration.
- */
 export type RecoverySource = "NGN_WALLET";
 
-/** The ledger type every obligation recovery debit is written as. */
 export const OBLIGATION_RECOVERY_TYPE = "card_reversal_recovery";
 
 export interface RaiseObligationInput {
   userId: string;
   source: ObligationSource;
-  /** The row this debt came from — `card_withdrawals.id` for a reversal. */
   sourceRef: string;
   reason: string;
-  /** Naira actually credited to the customer. The authoritative debt. */
   amountNgn: number;
-  /** The reversed amount in the card's currency, for provider reconciliation. */
   amountUsd?: number | null;
-  /** The rate the original credit used. Recovery honours it. */
   fxBaseRate?: number | null;
   cardId?: string | null;
   provider?: string | null;
@@ -101,26 +29,13 @@ export interface RaiseObligationInput {
 
 export interface ObligationRecoveryResult {
   obligationId: number | null;
-  /** False when this source event had already raised an obligation. */
   raised: boolean;
   recoveredNgn: number;
   outstandingNgn: number;
-  /** True when the debt is fully settled and no restriction remains from it. */
   settled: boolean;
-  /** Which balances the recovery drew on, in order. */
   drawnFrom: RecoverySource[];
 }
 
-/**
- * Raise a debt for a reversed withdrawal and immediately try to recover it.
- *
- * Idempotent on `(source, sourceRef)`: a redelivered reversal cannot raise a second
- * obligation for one withdrawal, which is what "posted to the ledger exactly once" means
- * here. A duplicate returns the current state without moving money.
- *
- * Recovery is attempted inline so the common case — the customer still has the funds —
- * behaves like an immediate clawback and leaves no restriction behind.
- */
 export async function raiseAndRecoverObligation(
   input: RaiseObligationInput,
 ): Promise<ObligationRecoveryResult> {
@@ -153,7 +68,6 @@ export async function raiseAndRecoverObligation(
     .returning({ id: cardObligations.id });
 
   if (claimed.length === 0) {
-    // Already raised. Report where it stands without re-applying anything.
     const [existing] = await db
       .select()
       .from(cardObligations)
@@ -194,13 +108,6 @@ export async function raiseAndRecoverObligation(
   };
 }
 
-/**
- * Recover everything this user owes, as far as their balances allow.
- *
- * Oldest debt first, and within each debt the USD balance before the NGN one. Safe to call
- * after any wallet credit and never throws: it runs in the aftermath of money arriving, and
- * a recovery problem must not turn a completed top-up into an error the customer sees.
- */
 export async function recoverObligations(userId: string): Promise<{
   recoveredNgn: number;
   outstandingNgn: number;
@@ -228,7 +135,6 @@ export async function recoverObligations(userId: string): Promise<{
         continue;
       }
 
-      // The naira wallet is the only source — see the module docblock.
       let remaining = outstanding;
       const fromNgn = await recoverFromNgn({ obligation, maxNgn: remaining });
       if (fromNgn > 0) {
@@ -238,14 +144,6 @@ export async function recoverObligations(userId: string): Promise<{
       }
 
       if (remaining <= 0) settledIds.push(obligation.id);
-      /*
-       * No `break` on a partial recovery.
-       *
-       * `feeRecovery` stops at the first row it cannot cover because its rows are uniform
-       * fees. Debts here are arbitrary amounts, so a wallet that cannot cover an older
-       * large debt may well cover a newer small one — and recovering what is possible is
-       * the instruction. Each iteration is independently atomic, so continuing is safe.
-       */
     }
 
     const outstandingTotal = await outstandingNgnFor(userId);
@@ -270,13 +168,6 @@ export async function recoverObligations(userId: string): Promise<{
   }
 }
 
-/**
- * Draw down the naira wallet — the only funding source for a recovery.
- *
- * See the module docblock for why there is no USD source: PulsePay has decided against a
- * per-user USD wallet, and a card balance is the provider's figure rather than a fund
- * PulsePay can spend.
- */
 async function recoverFromNgn(args: {
   obligation: typeof cardObligations.$inferSelect;
   maxNgn: number;
@@ -299,18 +190,6 @@ async function recoverFromNgn(args: {
   });
 }
 
-/**
- * Take one instalment, atomically, with its full audit trail.
- *
- * Four things happen or none of them do: the wallet is debited under a balance guard, a
- * wallet ledger row records the debit and why, the obligation's outstanding figure is
- * reduced under a guard of its own, and a recovery row links the two. A partial failure
- * here would be a debit nobody could explain, which is the specific outcome the
- * "never debit without recording why" rule forbids.
- *
- * Returns the naira actually taken — 0 when the wallet could not cover anything, which is
- * an ordinary outcome and not an error.
- */
 async function applyRecovery(args: {
   obligation: typeof cardObligations.$inferSelect;
   source: RecoverySource;
@@ -320,11 +199,6 @@ async function applyRecovery(args: {
   const { obligation, amountNgn } = args;
   try {
     return await db.transaction(async (tx) => {
-      /*
-       * Reduce the debt FIRST, guarded on it still being at least this large. That is the
-       * claim: two concurrent credits both triggering recovery cannot take the same
-       * instalment twice, because the second one's guard fails and it rolls back.
-       */
       const [claimed] = await tx
         .update(cardObligations)
         .set({
@@ -340,7 +214,6 @@ async function applyRecovery(args: {
         .returning();
       if (!claimed) return 0;
 
-      // The wallet debit, guarded so it can never overdraw.
       const [debited] = await tx
         .update(wallets)
         .set({ balance: sql`${wallets.balance} - ${amountNgn.toFixed(2)}::numeric` })
@@ -349,16 +222,9 @@ async function applyRecovery(args: {
         )
         .returning();
       if (!debited) {
-        // The balance moved between the read and here. Roll the claim back by throwing —
-        // the debt must not shrink without money moving.
         throw new ObligationInsufficientFunds();
       }
 
-      /*
-       * The wallet ledger row. Its own type and a note naming the obligation, so a
-       * customer or an auditor reading the statement can see exactly why the debit
-       * happened and trace it back. This is the "never debit without recording why" rule.
-       */
       const note =
         `Recovery of reversed card withdrawal — ${obligation.reason}`.slice(0, 240) +
         ` [obligation #${obligation.id}]`;
@@ -376,8 +242,6 @@ async function applyRecovery(args: {
         })
         .returning({ id: transactions.id });
 
-      // And the obligation-side audit line, so one debt recovered in instalments has one
-      // line per instalment rather than a running total that overwrites the last answer.
       await tx.insert(cardObligationRecoveries).values({
         obligationId: obligation.id,
         userId: obligation.userId,
@@ -386,15 +250,6 @@ async function applyRecovery(args: {
         transactionId: ledgerRow?.id ?? null,
       });
 
-      /*
-       * Settled? Close it in the same transaction.
-       *
-       * `claimed` is the row AFTER the update, so `outstandingNgn` already has this
-       * instalment deducted. Subtracting `amountNgn` again here marked any debt as settled
-       * the moment one instalment covered half of it — silently forgiving the remainder,
-       * which is precisely the "money created from nothing" this module exists to prevent.
-       * Caught by the two-debt partial-recovery test.
-       */
       const remaining = parseFloat(String(claimed.outstandingNgn));
       if (remaining <= 0.004) {
         await tx
@@ -416,7 +271,6 @@ async function applyRecovery(args: {
   }
 }
 
-/** Signals "the balance could not cover this instalment", so the claim rolls back. */
 class ObligationInsufficientFunds extends Error {
   constructor() {
     super("insufficient funds for obligation recovery");
@@ -431,9 +285,6 @@ async function markSettled(obligationId: number): Promise<void> {
     .where(and(eq(cardObligations.id, obligationId), eq(cardObligations.status, "OUTSTANDING")));
 }
 
-// ── Reads, and the restriction ───────────────────────────────────────────────
-
-/** Total naira this user still owes. 0 when nothing is outstanding. */
 export async function outstandingNgnFor(userId: string): Promise<number> {
   const rows = await db
     .select({ total: sql<string>`COALESCE(SUM(${cardObligations.outstandingNgn}), 0)` })
@@ -442,7 +293,6 @@ export async function outstandingNgnFor(userId: string): Promise<number> {
   return round2(parseFloat(rows[0]?.total ?? "0") || 0);
 }
 
-/** The outstanding debts themselves, for the customer's own view and the admin's. */
 export async function outstandingObligationsFor(userId: string) {
   return db
     .select()
@@ -451,7 +301,6 @@ export async function outstandingObligationsFor(userId: string) {
     .orderBy(asc(cardObligations.createdAt));
 }
 
-/** Every instalment taken against one debt — the audit trail. */
 export async function recoveriesFor(obligationId: number) {
   return db
     .select()
@@ -460,20 +309,6 @@ export async function recoveriesFor(obligationId: number) {
     .orderBy(asc(cardObligationRecoveries.createdAt));
 }
 
-/**
- * Whether this user is under the financial-recovery restriction.
- *
- * Derived from outstanding debt rather than stored as a flag on the user, deliberately.
- * A stored flag is a second source of truth that can drift out of step with the ledger —
- * left set after a debt is settled (locking someone out of their own money over nothing) or
- * cleared while a debt remains. Deriving it means the restriction lifts the instant the
- * last naira is recovered, with no cleanup step that can fail.
- *
- * Fails OPEN. This gate exists to protect PulsePay's recovery position, not to protect the
- * customer's money, so a database blip must not strand a customer who owes nothing — the
- * KYC, compliance, PIN and fraud gates all still stand in front of every route this is
- * applied to.
- */
 export async function recoveryRestrictionFor(userId: string): Promise<{
   restricted: boolean;
   outstandingNgn: number;
@@ -490,13 +325,6 @@ export async function recoveryRestrictionFor(userId: string): Promise<{
   }
 }
 
-/**
- * Ledger types a restricted customer may still have debited.
- *
- * The restriction stops the customer moving money away from recovery. It must not stop
- * recovery itself, and it must not stop PulsePay collecting what it is owed — otherwise
- * the restriction would block the only thing that lifts it.
- */
 export const RECOVERY_EXEMPT_DEBIT_TYPES: readonly string[] = [
   OBLIGATION_RECOVERY_TYPE,
   "card_fee_recovery",
@@ -506,10 +334,6 @@ export const RECOVERY_EXEMPT_DEBIT_TYPES: readonly string[] = [
   "kyc_lookup_fee",
 ];
 
-/**
- * Thrown by the binding guard. Carries the outstanding figure so the customer is told what
- * they owe rather than just being refused.
- */
 export class RecoveryRestrictedError extends Error {
   readonly code = "RECOVERY_RESTRICTED";
   readonly outstandingNgn: number;
@@ -523,22 +347,6 @@ export class RecoveryRestrictedError extends Error {
   }
 }
 
-/**
- * Refuse a debit that would move money away from an outstanding recovery.
- *
- * Called inside `storage.debitWallet`'s transaction, so it is binding rather than advisory.
- * Resolves the owner from the wallet — `wallets.user_id` is unique, so that is a 1:1 lookup
- * — because most debit callers do not pass a user id and a guard that only ran for the ones
- * that did would not be binding.
- *
- * Exempt types are PulsePay's own charges and the recovery debits themselves. Without that
- * exemption the restriction would block the recovery that lifts it, which is a deadlock
- * dressed as a safety feature.
- *
- * Fails OPEN on a query error, like the derived predicate: this protects PulsePay's
- * recovery position, not the customer's money, and every other gate on these paths still
- * stands.
- */
 export async function assertNotUnderRecoveryRestriction(
   exec: {
     select: (...args: any[]) => any;
@@ -563,19 +371,6 @@ export async function assertNotUnderRecoveryRestriction(
   }
 }
 
-/**
- * Express middleware: refuse outbound money movement while a recovery is outstanding.
- *
- * The customer-facing half of the restriction. It exists alongside the binding guard in
- * `debitWallet` so the refusal arrives as a clear 403 naming the amount, before any work is
- * done — rather than as a generic error from deep inside a transaction. Several money-out
- * routes (both transfer paths, vault deposit) hand-roll their debits and never reach
- * `debitWallet` at all, so for those this middleware IS the enforcement.
- *
- * Deliberately narrow: it gates only what it is attached to. Logging in, reading history,
- * completing KYC, receiving money and adding funds are all untouched — the restriction is
- * about stopping value leaving, not about locking someone out of their own account.
- */
 export function enforceRecoveryRestriction(getUserId: (req: any) => string | undefined) {
   return async (req: any, res: any, next: any): Promise<void> => {
     const userId = getUserId(req);
@@ -584,39 +379,16 @@ export function enforceRecoveryRestriction(getUserId: (req: any) => string | und
     if (!restricted) return next();
     res.status(403).json({
       code: "RECOVERY_RESTRICTED",
-      /*
-       * ── Kept short enough that the amount cannot swallow the message ──────────
-       *
-       * Both clients' `toUserMessage` replace any message longer than 180 characters with a
-       * generic fallback, on the assumption that something that long is a log rather than
-       * copy. This message interpolates an amount, so its length is not fixed — and at
-       * ₦125,000,000.00 the old wording reached 181 characters and was therefore discarded
-       * by the very clients it was written for.
-       *
-       * The failure mode was the worst possible one for this particular code: the customer's
-       * outgoing payments are blocked, and the one message that would have told them how much
-       * is owed and that adding funds clears it automatically got replaced by "something went
-       * wrong". A large outstanding recovery is exactly when the explanation matters most.
-       *
-       * "until it settles" and "it settles automatically" say the same thing as "until it is
-       * settled" / "it will be settled automatically" in 11 fewer characters, which puts the
-       * longest plausible amount comfortably inside the threshold. `security-messaging.test.ts`
-       * holds this to 178 — a margin, not the limit, so the next wording tweak cannot land
-       * back on the boundary.
-       */
       message:
         `A reversed card withdrawal of ₦${outstandingNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })} ` +
         `is being recovered from your account. Outgoing payments are paused until it settles. ` +
         `Add funds and it settles automatically.`,
       outstandingNgn,
-      // So a client can route the customer straight to the explanation rather than
-      // leaving them to guess what they have done wrong.
       resolution: "ADD_FUNDS",
     });
   };
 }
 
-/** Admin write-off. Requires an actor and a reason; never happens automatically. */
 export async function writeOffObligation(args: {
   obligationId: number;
   adminId: string;
@@ -644,7 +416,6 @@ export async function writeOffObligation(args: {
   return Boolean(updated);
 }
 
-/** Obligations an operator needs to see. */
 export async function allOutstandingObligations(limit = 200) {
   return db
     .select()

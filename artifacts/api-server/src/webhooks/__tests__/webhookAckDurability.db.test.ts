@@ -1,23 +1,3 @@
-/**
- * The 200 is a promise. This is the test that it is backed by something durable.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## What was wrong
- *
- * The durable replay record was written inside a bare `catch` annotated "non-fatal".
- * It was not non-fatal. Acking 9PSB tells them "delivered and understood" and they stop
- * retrying — so the queue row is the ONLY thing that can recover a delivery if this
- * process then dies before the credit lands. With the insert silently skipped, a real
- * settlement could leave the sender's account and leave nothing behind on our side.
- *
- * ## The contract asserted here
- *
- * If we cannot write the replay record, we do not ack. We answer 500, we credit nothing,
- * and we release the idempotency ref so 9PSB's retry (10 attempts, WaaS v3.1 §9) is not
- * answered "duplicate, success".
- *
- * Refusing a delivery while our database is unwell costs a retry. Accepting one without a
- * durable record can cost a customer their deposit. The asymmetry is the whole point.
- */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -171,7 +151,6 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  // Recreate the queue table in case a test dropped it.
   await client.exec(`DROP TABLE IF EXISTS webhook_queue;`);
   await client.exec(QUEUE_DDL);
   await client.exec(`
@@ -250,14 +229,12 @@ describe("a delivery is only acked once it is durably recorded", () => {
     await handleInboundWebhook(provider, req, res);
     await settle();
 
-    // The original ref must be free again...
     const held = await client.query(
       `SELECT id FROM webhook_logs WHERE provider = 'psb' AND event_ref = $1`,
       [REF],
     );
     expect(held.rows).toHaveLength(0);
 
-    // ...and the audit row must survive under a released name, with its reason.
     const released = await client.query<{ event_ref: string; status: string; event_type: string }>(
       `SELECT event_ref, status, event_type FROM webhook_logs WHERE event_ref LIKE 'released:%'`,
     );
@@ -288,7 +265,6 @@ describe("a delivery is only acked once it is durably recorded", () => {
     await settle();
     expect(first.sent.status).toBe(500);
 
-    // 9PSB retries; by now the table is back.
     await client.exec(QUEUE_DDL);
     const second = reqRes();
     await handleInboundWebhook(provider, second.req, second.res);

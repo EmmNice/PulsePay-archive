@@ -9,14 +9,6 @@ import {
   submitPublicEnquiry,
 } from "@/features/support/publicEnquiry";
 
-/*
- * How each enquiry type is coloured on THIS page. The options themselves — and the taxonomy ids
- * they map to — are shared with the landing page's form in `features/support/publicEnquiry.ts`.
- *
- * The two forms tint their selected state differently (a 30% border here, full strength there),
- * which is why only the colours are local. What is shared is the part that was wrong when it
- * diverged: where the message goes and what it is called when it arrives.
- */
 const TYPE_STYLES: Record<string, { color: string; bg: string; border: string }> = {
   question: { color: "text-info", bg: "bg-info-surface", border: "border-info/30" },
   feedback: { color: "text-success", bg: "bg-success-surface", border: "border-success/30" },
@@ -28,7 +20,6 @@ export default function Contact() {
   const { toast } = useToast();
   const [form, setForm] = useState({ name: "", email: "", type: "question", title: "", message: "" });
   const [submitting, setSubmitting] = useState(false);
-  // Shown after submission so the sender has something to quote back to us.
   const [reference, setReference] = useState<string | null>(null);
 
   async function handleSubmit(e: React.FormEvent) {
@@ -45,12 +36,6 @@ export default function Contact() {
       });
 
       if (!result.ok) {
-        /*
-         * The reason, not a shrug — and the classification lives in `submitPublicEnquiry` so this
-         * page and the landing page cannot disagree about it. A transport failure, a rate limit, a
-         * validation rejection and a server fault used to produce one identical toast here, which
-         * is how a 404 on the other form went unnoticed for so long.
-         */
         toast({ title: result.title, description: result.description, variant: "destructive" });
         return;
       }
@@ -61,7 +46,6 @@ export default function Contact() {
         description: enquiryReceivedMessage(result.reference),
         variant: "success",
       });
-      // Cleared only on success, so a rate limit does not cost somebody their message.
       setForm({ name: "", email: "", type: "question", title: "", message: "" });
     } finally {
       setSubmitting(false);
@@ -98,15 +82,7 @@ export default function Contact() {
               </div>
             </div>
             <div>
-              {/* Required by the unified support endpoint: a case with no name
-                  attached cannot be answered like a person.
-
-                  The placeholder is an instruction, not an invented person. It read "Ada Obi",
-                  which was the odd one out on its own form — every other field here uses a
-                  generic pattern ("you@example.com") or a prompt ("How can we help?", "Tell us
-                  more…"). A fabricated full name reads as sample data left in by mistake, and a
-                  name specific enough to belong to somebody invites the question of whose it is.
-                  Matches the landing-page form, which had the same defect. */}
+              {}
               <label className="block text-sm font-semibold text-foreground mb-2">Your name</label>
               <input
                 type="text"
@@ -157,19 +133,7 @@ export default function Contact() {
             <Button type="submit" disabled={submitting} className="w-full rounded-full h-12 font-semibold" data-testid="button-contact-submit">
               {submitting ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Sending...</> : "Send message"}
             </Button>
-            {/*
-              Three flex children on one line, and the email address cannot shrink.
-
-              This was `flex items-center justify-center gap-2` with the icon, the words and the
-              address as siblings. On a phone the address holds its width, so the only thing left
-              to give is the label — which collapsed into a three-line stack reading "or / email /
-              us at" beside a full-width address. It looked like a broken layout on the page whose
-              job is to be contacted.
-
-              Now: the row may wrap, the icon never shrinks, the label is kept whole so it can
-              never split mid-phrase again, and the address is allowed to break so a narrow screen
-              breaks the long token rather than squeezing everything around it.
-            */}
+            {}
             <p className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-sm text-muted-foreground pt-2">
               <Mail className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span className="whitespace-nowrap">or email us at</span>

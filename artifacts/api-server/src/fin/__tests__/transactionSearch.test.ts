@@ -1,25 +1,3 @@
-/**
- * Finding a transaction by the words written on it.
- *
- * ## What this feature is, and what it is not
- *
- * Fin sees the 40 most recent settled transactions, notes truncated at 120 characters.
- * Everything older is aggregate-only, so "find the ₦18,000 I sent with 'landlord balance' on
- * it" was unanswerable — and because Fin could not say *why*, its shrug read as "that payment
- * does not exist."
- *
- * It is NOT a tool call. Fin is one-shot and the model never authors a query; the term is
- * extracted from the customer's own words by the regexes under test here, the route runs an
- * owner-scoped statement, and the rows arrive as a context block the model may read but did not
- * choose. Same boundary as `proposeActions` — PulsePay decides, the model narrates.
- *
- * ## The bar these tests hold
- *
- * `null` is correct for almost every message and costs nothing. A parser that guessed would run
- * a LIKE over the ledger on every turn and hand Fin unrelated rows labelled "this is what they
- * asked about". A confidently wrong search is worse than no search, so most of what follows is
- * about REFUSING.
- */
 import { describe, it, expect } from "vitest";
 
 import {
@@ -42,7 +20,6 @@ describe("the phrasings customers actually use", () => {
     ["have i ever sent anything to mama bisi", "mama bisi"],
     ["which payment was for rent", "rent"],
     ["what transaction was for wedding contribution", "wedding contribution"],
-    // The REPLY phrasings — how customers answer "what did the remark say?"
     ["it said generator repair", "generator repair"],
     ["i wrote school fees", "school fees"],
     ["i put landlord balance", "landlord balance"],
@@ -59,11 +36,6 @@ describe("the phrasings customers actually use", () => {
   });
 
   it("is case-insensitive on the phrasing but preserves the term as typed", () => {
-    /*
-     * Preserved rather than lowercased because the term is echoed back into the prompt so Fin
-     * can name it. "Find the transaction with remark School Fees" should be quoted the way the
-     * customer wrote it; the SQL match is case-insensitive via ILIKE regardless.
-     */
     expect(searchTermInQuestion("FIND THE TRANSACTION WITH REMARK School Fees")).toBe(
       "School Fees",
     );
@@ -96,7 +68,6 @@ describe("messages that must NOT trigger a search", () => {
     "   ",
     "why is my card not working",
     "what did i spend on cable tv last month",
-    // Conversational noise the "it was …" reply pattern must not treat as a term.
     "it was a lot",
     "it was fine",
     "it was 5000",
@@ -106,11 +77,6 @@ describe("messages that must NOT trigger a search", () => {
   });
 
   it("refuses a term made only of the question's own vocabulary", () => {
-    /*
-     * The failure that would matter most. "payment", "money", "transaction" appear in a large
-     * share of every ledger, so searching for them returns a block of noise presented to the
-     * customer as the answer to their question.
-     */
     expect(searchTermInQuestion("find the transaction")).toBeNull();
     expect(searchTermInQuestion("find my payment")).toBeNull();
     expect(searchTermInQuestion("search for money")).toBeNull();
@@ -120,10 +86,6 @@ describe("messages that must NOT trigger a search", () => {
   });
 
   it("refuses a digits-only term, because that is a question about an amount", () => {
-    /*
-     * Fin already has every amount. Searching narrations for "5000" returns whichever rows
-     * happen to mention it and presents them as the matching payment.
-     */
     expect(searchTermInQuestion("find the transaction for 5000")).toBeNull();
     expect(searchTermInQuestion("search for ₦20,000")).toBeNull();
     expect(searchTermInQuestion("did i pay 1,500")).toBeNull();
@@ -162,10 +124,6 @@ describe("the term is bounded", () => {
 
 describe("LIKE metacharacters are neutralised", () => {
   it("escapes the wildcards", () => {
-    /*
-     * Without this a customer searching for "50% off" has the `%` read as a wildcard and matches
-     * their entire ledger — every row returned as "the transaction you were asking about".
-     */
     expect(escapeLikeTerm("50% off")).toBe("50\\% off");
     expect(escapeLikeTerm("a_b")).toBe("a\\_b");
   });
@@ -187,28 +145,17 @@ describe("LIKE metacharacters are neutralised", () => {
 
 describe("the documented contract", () => {
   it("caps the number of rows fetched", () => {
-    // A search that returned hundreds of rows would blow out the prompt with no token accounting.
     expect(MAX_NOTE_SEARCH_RESULTS).toBeGreaterThan(0);
     expect(MAX_NOTE_SEARCH_RESULTS).toBeLessThanOrEqual(25);
   });
 
   it("declares that search spans unsettled statuses", () => {
-    /*
-     * Asserted so the decision is visible rather than implied by a missing WHERE clause. The
-     * aggregates must stay settled-only — a refunded ₦20,000 bill counted as spending was Fin's
-     * most serious factual error — but search answers a different question, and it is usually
-     * asked BECAUSE something went wrong with the payment.
-     */
     expect(SEARCH_SPANS_ALL_STATUSES).toBe(true);
   });
 });
 
 describe("injection-shaped input is treated as text", () => {
   it("does not let a term carry SQL structure anywhere useful", () => {
-    /*
-     * The real defence is parameterisation in the route; this asserts the term is not
-     * pre-mangled into something that changes meaning, and that the parser does not choke.
-     */
     const term = searchTermInQuestion(`find the transaction with remark ' OR 1=1 --`);
     if (term !== null) {
       expect(term.length).toBeLessThanOrEqual(60);

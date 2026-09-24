@@ -15,20 +15,11 @@ import { formatNaira } from "@/lib/format";
 
 import type { SupportCategory, SupportTicket } from "./types";
 
-/**
- * Report an issue.
- *
- * A structured form rather than a chat box. A customer describing a failed
- * transfer in free text gives an agent a paragraph to interpret; a category, an
- * issue type and the transaction reference give them somewhere to start. It also
- * means the case can be routed before a human reads it.
- */
 export function CreateTicket({
   transaction,
   onCreated,
   onCancel,
 }: {
-  /** Pre-attached when the customer came from a transaction. */
   transaction?: {
     id: number;
     reference?: string | null;
@@ -49,11 +40,6 @@ export function CreateTicket({
   });
   const categories = taxonomy?.categories ?? [];
 
-  /*
-   * A transaction complaint is almost always about the payment itself, so the
-   * category is pre-selected. The customer can still change it — the guess is a
-   * shortcut, not a decision made for them.
-   */
   const [categoryId, setCategoryId] = useState(transaction ? "transfer" : "");
   const [issueId, setIssueId] = useState("");
   const [description, setDescription] = useState("");
@@ -103,11 +89,6 @@ export function CreateTicket({
       </div>
 
       {transaction && (
-        /*
-         * Shown, not hidden. The customer needs to see which transaction they are
-         * complaining about before they submit — a silently attached record is how
-         * you end up with a case about the wrong payment.
-         */
         <Card className="px-card py-card" data-testid="attached-transaction">
           <div className="flex items-start gap-3">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-primary-surface text-primary">
@@ -183,14 +164,9 @@ export function CreateTicket({
         )}
 
         {selectedIssue?.sensitive && (
-          /*
-           * Set the expectation before they submit. These cases skip the
-           * assistant and go to a person, and saying so avoids the customer
-           * waiting for a chat reply that is never coming.
-           */
           <div className="flex items-start gap-2 rounded-xl border border-primary/25 bg-primary-surface px-3.5 py-3">
             <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
-            {/* Short, on request. See the mobile form for why this stays present tense. */}
+            {}
             <p className="text-xs text-foreground">This goes straight to our support team.</p>
           </div>
         )}

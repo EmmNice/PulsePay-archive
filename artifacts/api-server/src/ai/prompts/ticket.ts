@@ -1,25 +1,9 @@
-/**
- * PulseAssist working on a support case.
- *
- * Distinct from the general assistant prompt because the situation is different:
- * the customer has already described their problem in a structured form, and
- * PulsePay already knows the transaction. Making them explain it again is the
- * main thing that makes chat-first support feel worse than a ticket.
- *
- * The hard rule here is about authority. The assistant can explain, guide and
- * gather; it cannot conclude that money has moved, been refunded or been
- * reversed, because it has no access to the ledger and no power to change it.
- * Saying "your refund has been processed" when nothing has been processed is the
- * single worst failure available to a bank's support assistant.
- */
-
 export interface TicketContext {
   reference: string;
   category: string;
   issueType: string;
   subject: string;
   description: string;
-  /** Customer-facing status label, not the internal one. */
   status: string;
   createdAt: string;
   transaction?: {
@@ -31,7 +15,6 @@ export interface TicketContext {
     counterparty: string | null;
     providerReference: string | null;
   } | null;
-  /** Prior thread, oldest first, internal notes already excluded. */
   history: Array<{ author: "customer" | "agent" | "ai" | "system"; body: string }>;
 }
 
@@ -89,7 +72,6 @@ If the case needs money moved, a transaction reversed, an account unlocked, a KY
 Do not use [HANDOVER] for questions you can answer, or to avoid a hard question.`;
 }
 
-/** Reply used when the assistant is unreachable while working a case. */
 export const TICKET_ASSISTANT_UNAVAILABLE =
   "Support chat can't respond right now, but your case is safe and our support team can see it. " +
   "Reply here with anything you want to add, or ask for a human agent and we'll pick it up.";

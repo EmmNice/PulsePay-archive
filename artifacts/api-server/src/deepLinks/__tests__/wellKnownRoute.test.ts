@@ -6,12 +6,9 @@ import express from "express";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { registerWellKnownRoutes } from "../wellKnownRoute";
 
-// Importing the route pulls in the logger, which reaches for config on load. Other
-// suites in this package set the same default for the same reason.
 process.env.DATABASE_URL ??=
   "postgres://unused:unused@127.0.0.1:5432/unused";
 
-/** 32 colon-separated hex bytes, the shape the Play Console prints. */
 const VALID_FINGERPRINT =
   "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:" +
   "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99";
@@ -29,11 +26,6 @@ let server: http.Server;
 let origin: string;
 const saved: Record<string, string | undefined> = {};
 
-/**
- * A server shaped like the real one: our route, then a pathless catch-all standing
- * in for serveStatic()'s SPA fallback. The catch-all is what made these URLs answer
- * 200-with-HTML, so every assertion below is only meaningful with it present.
- */
 async function start(): Promise<void> {
   const app = express();
   registerWellKnownRoutes(app);
@@ -69,7 +61,6 @@ describe("deep-link association documents — unconfigured", () => {
 
     expect(res.status).toBe(404);
     expect(res.headers.get("content-type")).toContain("application/json");
-    // The specific regression: a success status carrying HTML.
     const body = await res.text();
     expect(body).not.toContain("<!DOCTYPE html");
     expect(JSON.parse(body)).toHaveProperty("message");
@@ -96,8 +87,6 @@ describe("deep-link association documents — unconfigured", () => {
   });
 
   it("withholds the document when a value is present but malformed", async () => {
-    // Android caches a failed verification, so serving a wrong fingerprint is worse
-    // than serving none.
     process.env[ANDROID_VAR] = "not-a-fingerprint";
     process.env[APPLE_VAR] = "TOOLONG12345";
     await start();
@@ -131,7 +120,6 @@ describe("deep-link association documents — configured", () => {
       "delegate_permission/common.handle_all_urls",
     ]);
     expect(body[0].target.namespace).toBe("android_app");
-    // Must match android.package in artifacts/pulsepay-mobile/app.json.
     expect(body[0].target.package_name).toBe("ng.com.pulsepay.app");
     expect(body[0].target.sha256_cert_fingerprints).toEqual([VALID_FINGERPRINT]);
   });
@@ -165,7 +153,6 @@ describe("deep-link association documents — configured", () => {
 
     const res = await fetch(`${origin}/.well-known/apple-app-site-association`);
     expect(res.status).toBe(200);
-    // Apple requires application/json on a path with no .json extension.
     expect(res.headers.get("content-type")).toContain("application/json");
 
     const body = (await res.json()) as {
@@ -176,7 +163,6 @@ describe("deep-link association documents — configured", () => {
     expect(body.applinks.details[0].appIDs).toEqual([
       `${VALID_TEAM_ID}.ng.com.pulsepay.app`,
     ]);
-    // Matches pathPrefix "/app" in app.json's Android intent filter.
     expect(body.applinks.details[0].components).toEqual([{ "/": "/app/*" }]);
   });
 });
@@ -226,22 +212,9 @@ describe("existing behaviour is untouched", () => {
 });
 
 describe("registration order", () => {
-  /**
-   * The behavioural tests above build their own server, so they cannot notice if
-   * app.ts stops calling this before serveStatic. Below serveStatic the route is
-   * unreachable and the 200-with-HTML answer returns, silently.
-   */
   it("registers the route above serveStatic in app.ts", () => {
     const appSrc = readFileSync(join(__dirname, "..", "..", "app.ts"), "utf8");
 
-    /*
-     * Located by line rather than by stripping comments out of the whole file.
-     * The usual `replace(/\/\*[\s\S]*?\*\//g, "")` cannot be used here: app.ts
-     * contains the line comment "Unmatched /api/* must fail as JSON", and the
-     * `/*` inside `/api/*` opens a block comment as far as that regex is
-     * concerned, which swallows everything to the next `*​/` — including the
-     * serveStatic call this test is looking for.
-     */
     const lineOf = (statement: string): number =>
       appSrc
         .split("\n")

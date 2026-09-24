@@ -81,18 +81,6 @@ export const api = {
         network: z.enum(['MTN', 'Glo', 'Airtel', '9mobile']),
         phoneNumber: z.string().min(10),
         planId: z.string(),
-        /*
-         * Optional, and IGNORED by the server.
-         *
-         * It used to be required and the web client never sent it — so zod
-         * rejected every web data purchase before the handler ran. It was also
-         * the pricing hole: plan and amount were independent client values, so a
-         * caller could pick the 20GB bundle and name their own price.
-         *
-         * The price now comes from the provider's catalogue for the given number
-         * (dataPlans.ts). The field stays accepted so the mobile app, which does
-         * send it, keeps working without a coordinated release.
-         */
         amount: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
       }),
       responses: { 201: z.any(), 400: errorSchemas.validation },
@@ -142,15 +130,6 @@ export const api = {
         name: z.string(),
         amount: z.string(),
         frequency: z.string(),
-        /*
-         * Kept in step with the api-server contract, where the reasoning lives: this field
-         * decides whether the first cycle is billed immediately, so `z.any()` let a null — the
-         * Unix epoch once through `new Date()` — read as "charge me now".
-         *
-         * The web app does not create subscriptions today (this screen is display-only), but a
-         * client-side mirror that is laxer than the server is how the next caller written
-         * against it inherits the bug.
-         */
         nextPaymentDate: z
           .union([z.string().min(1), z.date()])
           .refine((v) => !Number.isNaN(new Date(v as string | Date).getTime()), {

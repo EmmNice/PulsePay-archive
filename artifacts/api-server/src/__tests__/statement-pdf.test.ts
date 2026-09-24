@@ -1,23 +1,3 @@
-/**
- * The rendered PDF, checked structurally.
- *
- * Text in the output is encoded against an embedded TrueType subset, so searching
- * the bytes for "₦1,600.00" would prove nothing — the string is not there as
- * characters. What CAN be verified from the buffer is the structure, and the
- * structure is where the bugs were:
- *
- *   - `bufferPages` was not set while the footer loop called `switchToPage()`, so
- *     "Page X of Y" only ever worked on a one-page statement. That is exactly the
- *     case anyone testing by hand would look at.
- *   - No font was embedded at all, because pdfkit's built-in Helvetica has no
- *     U+20A6 — which is why the statement printed bare numbers and declared the
- *     currency once in a header.
- *   - There was no QR code, no watermark and no verification panel.
- *
- * So: does it parse, how many pages, is a font embedded (`/FontFile2`), is an image
- * embedded, and does it survive the inputs that break renderers — no rows, no
- * balances, 2,000 rows, a name with a slash in it.
- */
 import { Writable } from "node:stream";
 
 import { describe, it, expect, beforeAll } from "vitest";
@@ -29,7 +9,6 @@ const { fontDir } = await import("../statement-format.js");
 
 type StatementData = Parameters<typeof renderStatementPdf>[0];
 
-/** Render to a buffer, the way the email route does. */
 async function render(data: StatementData): Promise<Buffer> {
   const chunks: Buffer[] = [];
   const sink = new Writable({
@@ -95,13 +74,6 @@ function statement(over: Partial<StatementData> = {}): StatementData {
   };
 }
 
-/**
- * Count pages, which is what the "of Y" in the footer has to agree with.
- *
- * Read from the page tree's own `/Count`, not by grepping for `/Type /Page` —
- * pdfkit emits that string in several contexts (the `/Pages` node, annotations),
- * so counting occurrences reported five pages for a one-page document.
- */
 function pageCount(pdf: Buffer): number {
   const text = pdf.toString("latin1");
   const pagesNode = /\/Type\s*\/Pages\b[\s\S]{0,400}?\/Count\s+(\d+)/.exec(text);
@@ -124,9 +96,6 @@ beforeAll(async () => {
 
 describe("the vendored font is actually present", () => {
   it("resolves relative to the module, not the working directory", async () => {
-    // The server is started from the repository root, so a cwd-relative path would
-    // look in the wrong place. Both `src/` and `dist/` sit one level under
-    // artifacts/api-server, so `../assets/fonts` is correct for each.
     const fs = await import("node:fs");
     const path = await import("node:path");
     expect(fs.existsSync(path.join(fontDir(), "Inter-Regular.ttf"))).toBe(true);
@@ -136,7 +105,6 @@ describe("the vendored font is actually present", () => {
   it("ships the font licence alongside it", async () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
-    // The OFL requires the notice travel with the font.
     const ofl = path.join(fontDir(), "OFL.txt");
     expect(fs.existsSync(ofl)).toBe(true);
     expect(fs.readFileSync(ofl, "utf8")).toContain("SIL Open Font License");
@@ -149,7 +117,6 @@ describe("the vendored font is actually present", () => {
     doc.registerFont("probe", path.join(fontDir(), "Inter-Regular.ttf"));
     doc.font("probe");
     const naira = doc.widthOfString("\u20A6");
-    // A private-use code point has no glyph, so its width is the notdef box.
     const notdef = doc.widthOfString("\uE000");
     expect(naira).toBeGreaterThan(0);
     expect(naira).not.toBe(notdef);
@@ -166,8 +133,6 @@ describe("the rendered document", () => {
 
   it("embeds a TrueType font, so amounts can carry the naira sign", async () => {
     const pdf = await render(statement());
-    // /FontFile2 is an embedded TrueType program. Helvetica alone would not produce
-    // one, and would not be able to print U+20A6.
     expect(pdf.toString("latin1")).toContain("/FontFile2");
   });
 
@@ -175,20 +140,16 @@ describe("the rendered document", () => {
     const pdf = await render(statement({ qrPng: realQr }));
     const text = pdf.toString("latin1");
     expect(text).toContain("/Subtype /Image");
-    // And it is meaningfully bigger than the same document without the image.
     const without = await render(statement({ qrPng: null }));
     expect(pdf.length).toBeGreaterThan(without.length);
   });
 
   it("records the verification reference in the document metadata", async () => {
     const pdf = await render(statement());
-    // Survives even if the QR is photocopied badly: the reference is in the file.
     expect(pdf.toString("latin1")).toContain("verification:");
   });
 
   it("still renders when verification was unavailable", async () => {
-    // recordStatementIssue returning null must not cost the customer their
-    // statement. The panel says so instead of showing a code.
     const pdf = await render(statement({ verificationReference: null, qrPng: null }));
     expect(pdf.subarray(0, 5).toString()).toBe("%PDF-");
     expect(pdf.length).toBeGreaterThan(2000);
@@ -202,8 +163,6 @@ describe("pagination — the bug bufferPages was hiding", () => {
   });
 
   it("paginates a long statement instead of throwing", async () => {
-    // Without `bufferPages: true`, the footer loop's switchToPage() cannot reach
-    // earlier pages — which is why this case was never right.
     const rows = Array.from({ length: 120 }, (_, i) =>
       row({ balance: 50000 - i * 10, reference: `ref-${i}` }),
     );
@@ -269,8 +228,6 @@ describe("inputs that break renderers", () => {
   });
 
   it("does not break on non-Latin characters in the customer's name", async () => {
-    // Inter covers these; the point is that an embedded subset does not throw on
-    // characters the built-in fonts could not encode.
     const pdf = await render(
       statement({
         customer: {

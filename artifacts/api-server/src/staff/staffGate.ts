@@ -1,21 +1,3 @@
-/**
- * The staff console gate — the one place staff authorization is decided.
- *
- * ## What it guarantees
- *
- *   - A request reaches a staff route ONLY with a valid staff session (the `pulse_staff_session`
- *     cookie) or a valid `X-Staff-Token` bearer. A customer session, a customer bearer, or an admin
- *     cookie carry nothing this gate accepts — they are different credentials with different
- *     purposes and are never sent to `/api/staff` in the first place. That is what stops a customer
- *     (however they are authenticated) from reaching the staff console.
- *   - The staff account is re-read from the database on EVERY request, so a suspension takes effect
- *     on the next call rather than on the next login.
- *   - Permissions come only from the account's `roles` array. There is no customer row in the
- *     decision and no privilege flag to inherit.
- *
- * `req.staff` is populated for downstream handlers. It is the ONLY identity a staff route should
- * read — deliberately not `req.user` / `getUserId`, which belong to the customer world.
- */
 import type { NextFunction, Request, Response } from "express";
 
 import { getClientIp } from "../securityTelemetry";
@@ -38,19 +20,12 @@ declare global {
   }
 }
 
-/** The `X-Staff-Token` bearer, for cross-origin calls where the cookie is dropped (Safari/iOS). */
 function staffBearer(req: Request): string | undefined {
   const header = req.headers["x-staff-token"];
   if (typeof header === "string" && header.trim()) return header.trim();
   return undefined;
 }
 
-/**
- * Resolve the staff account id proven by a COMPLETED second factor.
- *
- * Session cookie first (advances the idle window when present), then the signed session bearer.
- * Returns the id plus whether it came from the cookie (so the caller can touch it).
- */
 export function resolveStaffSession(
   req: Request,
 ): { staffAccountId: string; fromCookie: boolean; cookieClaim?: ReturnType<typeof readStaffSessionForRequest> } | null {
@@ -63,12 +38,6 @@ export function resolveStaffSession(
   return null;
 }
 
-/**
- * Resolve the subject of a second-factor STEP — the password factor already proven, the 2FA not yet.
- *
- * A completed session (cookie or bearer) counts, and so does the short-lived challenge token minted
- * at password login. Never a raw id from the body: that is the hole the admin OTP routes had.
- */
 export function resolveStaffAuthSubject(req: Request): string | null {
   const session = resolveStaffSession(req);
   if (session) return session.staffAccountId;
@@ -78,17 +47,9 @@ export function resolveStaffAuthSubject(req: Request): string | null {
   return claim?.staffAccountId ?? null;
 }
 
-/**
- * The base gate. Establishes a valid staff session, an ACTIVE account, and populates `req.staff`.
- *
- * Refuses with a code the console can act on. There is no customer surface to disguise here (the
- * cookie path already means only staff requests arrive), so the codes are explicit rather than a
- * uniform 404.
- */
 export async function staffGate(req: Request, res: Response, next: NextFunction): Promise<void> {
   const session = resolveStaffSession(req);
   if (!session) {
-    // Distinguish "session ended by binding change" so the console clears its stale cookie.
     const cookie = readStaffSessionForRequest(req);
     if (!cookie.ok && (cookie.reason === "ip_changed" || cookie.reason === "user_agent_changed")) {
       clearStaffSessionCookie(res);
@@ -111,7 +72,6 @@ export async function staffGate(req: Request, res: Response, next: NextFunction)
 
   const access = staffConsoleAccess(account);
   if (!access.ok) {
-    // A suspended/removed account: kill the cookie so the browser stops retrying.
     clearStaffSessionCookie(res);
     console.warn(
       `[StaffGate] refused ${session.staffAccountId} at ${req.path} from ${getClientIp(req)}: ${access.code}`,
@@ -122,19 +82,12 @@ export async function staffGate(req: Request, res: Response, next: NextFunction)
 
   req.staff = toStaffIdentity(account!);
 
-  // Real activity advances the idle window (cookie sessions only; a status poll must not).
   if (session.fromCookie && session.cookieClaim?.ok && session.cookieClaim.claim) {
     touchStaffSessionCookie(res, session.cookieClaim.claim);
   }
   next();
 }
 
-/**
- * Authorise by PERMISSION. Mount after `staffGate`.
- *
- * Reads `req.staff.roles` — the single source of authorization — and refuses if the permission is
- * not held. A super-admin holds everything by virtue of the role table.
- */
 export function requireStaffPermission(permission: StaffPermission) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const roles = normaliseRoles(req.staff?.roles);

@@ -1,21 +1,3 @@
-/**
- * Swerv webhook authentication and event identity.
- *
- * Two things are pinned here.
- *
- * **Authentication fails closed.** An unauthenticatable webhook endpoint that
- * accepts anyway is an unauthenticated write path into the card system, so a
- * missing secret must mean reject, never allow.
- *
- * **Deduplication is possible at all.** Standard Swerv events carry no event id and
- * no signature — only a static shared-secret header, which is replayable by
- * construction. The derived key is therefore the only thing standing between a
- * replayed delivery and a duplicated effect, and the most important case is that a
- * genuine `APPROVED` → `REVERSE` pair for one reference does NOT collide, because
- * suppressing a reversal is the worst outcome available: money moves and the ledger
- * never hears about it.
- */
-
 import { describe, it, expect } from "vitest";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -44,8 +26,6 @@ function derive(
   });
 }
 
-// ── Shared-secret authentication ─────────────────────────────────────────────
-
 describe("shared-secret authentication", () => {
   it("accepts a matching X-SWERV-SECRET", () => {
     expect(verifySharedSecret({ "x-swerv-secret": SECRET }, SECRET)).toEqual({
@@ -66,7 +46,6 @@ describe("shared-secret authentication", () => {
   });
 
   it("fails closed when no secret is configured", () => {
-    // The dangerous direction: "not configured" must never mean "allow".
     const result = verifySharedSecret({ "x-swerv-secret": "anything" }, "");
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.reason).toContain("not configured");
@@ -89,41 +68,21 @@ describe("constantTimeEquals", () => {
   });
 
   it("does not throw on differing lengths", () => {
-    // timingSafeEqual throws on a length mismatch, which would be both a crash
-    // and a timing signal; hashing first makes the comparison well-formed.
     expect(constantTimeEquals("short", "a much longer value")).toBe(false);
     expect(constantTimeEquals("", "x")).toBe(false);
   });
 
   it("actually compares in constant time, which only the source can show", () => {
-    /*
-     * A source assertion, and deliberately so — this is the one property in this file that no
-     * behavioural test can reach.
-     *
-     * A mutation test proved it: replacing the whole body with `return a === b` left every
-     * other test in this suite and all 73 webhook tests green, because `===` gives identical
-     * answers. The difference is purely the timing side-channel, and `expect` cannot observe
-     * how long a comparison took reliably enough to assert on.
-     *
-     * Swerv authenticate standard financial webhooks with a static shared secret, so this
-     * function is the only thing standing between an attacker and recovering that secret one
-     * byte at a time from response timings. That makes "how" it compares part of the contract,
-     * not an implementation detail.
-     */
     const source = readFileSync(new URL("../webhookEvents.ts", import.meta.url), "utf8");
     const body = source.slice(
       source.indexOf("export function constantTimeEquals"),
       source.indexOf("export type SwervWebhookAuthResult"),
     );
     expect(body).toContain("timingSafeEqual(");
-    // Hashed first, so a length mismatch cannot throw and cannot leak the length either.
     expect(body).toContain("createHash(\"sha256\")");
-    // And it must not have quietly become an ordinary comparison.
     expect(body).not.toMatch(/return\s+a\s*===\s*b/);
   });
 });
-
-// ── HMAC authentication (card.contactless.activation) ────────────────────────
 
 describe("HMAC authentication for the confidential event", () => {
   const body = JSON.stringify({
@@ -148,8 +107,6 @@ describe("HMAC authentication for the confidential event", () => {
   });
 
   it("signs over `<timestamp>.<rawBody>` exactly as documented", () => {
-    // Pins the message construction. Getting this wrong means never accepting a
-    // real delivery, which would look like a provider outage.
     const now = 1_700_000_000;
     const digest = createHmac("sha256", SIGNING_KEY).update(`${now}.${body}`).digest("hex");
     const result = verifyContactlessSignature(
@@ -202,8 +159,6 @@ describe("HMAC authentication for the confidential event", () => {
   });
 
   it("refuses when the raw body is unavailable instead of verifying an empty one", () => {
-    // `createHmac().update(undefined)` throws, and a verifier that treated "no
-    // body" as "nothing to check" would fail OPEN.
     const now = Math.floor(Date.now() / 1000);
     const result = verifyContactlessSignature(undefined, signedHeaders(now), SIGNING_KEY, now);
     expect(result.ok).toBe(false);
@@ -239,8 +194,6 @@ describe("HMAC authentication for the confidential event", () => {
 
 describe("scheme selection", () => {
   it("requires HMAC for the contactless event even if a shared secret is present", () => {
-    // Claiming to be the confidential event makes verification stricter, never
-    // looser — so reading the name from the body is safe.
     const result = verifySwervWebhook({
       headers: { "x-swerv-secret": SECRET },
       rawBody: "{}",
@@ -276,8 +229,6 @@ describe("scheme selection", () => {
     expect(result.ok).toBe(false);
   });
 });
-
-// ── Event identity / idempotency ─────────────────────────────────────────────
 
 describe("event key derivation", () => {
   it("prefers a real provider event id when Swerv sends one", () => {
@@ -353,8 +304,6 @@ describe("what must and must not collide", () => {
   });
 
   it("gives APPROVED and REVERSE for one reference DIFFERENT keys", () => {
-    // The single most important assertion in this file. Keying on reference alone
-    // would silently discard the reversal.
     const approved = derive({
       event: "card.transaction",
       data: { card_id: "card_1", reference: "ref_1", status: "APPROVED", amount: 1000 },
@@ -378,14 +327,6 @@ describe("what must and must not collide", () => {
     expect(a.eventKey).not.toBe(b.eventKey);
   });
 
-  /*
-   * Swerv specified the key on 2026-08-31: `event + transaction_id + status`.
-   *
-   * The two assertions below are about the DIRECTION of the error. A key built from more
-   * fields than that is more unique, so a redelivery that differs in any of them derives a
-   * new key, misses the duplicate check and is processed twice. For an event that credits
-   * a customer's wallet, under-deduplicating is the dangerous direction.
-   */
   it("keys a transaction on transaction_id, not on reference", () => {
     const a = derive({
       event: "card.transaction",
@@ -395,7 +336,6 @@ describe("what must and must not collide", () => {
       event: "card.transaction",
       data: { card_id: "c", transaction_id: "txn_1", reference: "ref_2", status: "COMPLETED" },
     });
-    // Same transaction, different reference — one event.
     expect(a.eventKey).toBe(b.eventKey);
   });
 
@@ -420,14 +360,10 @@ describe("what must and must not collide", () => {
         updated_at: "2026-08-31T11:30:00Z",
       },
     });
-    // Both are the same state change. An earlier version keyed on amount and updated_at
-    // too, so this pair derived two keys and the withdrawal would have been confirmed —
-    // and the customer credited — twice.
     expect(first.eventKey).toBe(redelivered.eventKey);
   });
 
   it("still separates PENDING from COMPLETED for one transaction", () => {
-    // A withdrawal legitimately reports twice as it settles. Both must be processed.
     const pending = derive({
       event: "card.transaction",
       data: { card_id: "c", transaction_id: "txn_1", status: "PENDING" },
@@ -464,8 +400,6 @@ describe("what must and must not collide", () => {
   });
 
   it("distinguishes two fundings that differ only by resulting balance", () => {
-    // card.updated fires on funding; updated_at has second granularity and can
-    // collide, so balance is part of the identity.
     const first = derive({
       event: "card.updated",
       data: { id: "card_1", balance: 1000, status: "ACTIVE", updated_at: "2026-08-31T10:00:00Z" },
@@ -536,15 +470,12 @@ describe("what must and must not collide", () => {
 
 describe("payload redaction before storage", () => {
   it("strips the contactless activation code", () => {
-    // It is a bearer credential for provisioning the card into a wallet, and
-    // Swerv keeps it out of their own webhook logs.
     const redacted = redactSwervPayload({
       event: "card.contactless.activation",
       data: { customer_id: "cus_1", email: "a@b.co", activation_code: "328893" },
     });
     expect(JSON.stringify(redacted)).not.toContain("328893");
     expect(JSON.stringify(redacted)).toContain("[redacted]");
-    // Non-secret context is preserved so the event stays useful for audit.
     expect(JSON.stringify(redacted)).toContain("cus_1");
   });
 
@@ -562,12 +493,8 @@ describe("payload redaction before storage", () => {
   });
 });
 
-
 describe("redaction is keyed on the field, not the event", () => {
   it("strips card credentials from an event type this code does not handle", () => {
-    // raw_payload is stored for EVERY authenticated delivery, including unknown
-    // event types. Redacting only card.contactless.activation depended on Swerv
-    // never putting card details in another event.
     const redacted = redactSwervPayload({
       event: "card.something.new",
       data: { card_id: "c", card_number: "5412750112345678", cvv: "123" },
@@ -636,28 +563,6 @@ describe("redaction is keyed on the field, not the event", () => {
   });
 });
 
-
-/**
- * ── The money-bearing events must use the key Swerv specified ──────────────────
- *
- * Swerv's instruction, restated twice now: "use `event + transaction_id + status` as your
- * idempotency key."
- *
- * `deriveSwervEventKey` used to prefer `X-SWERV-Event-Id`, then `envelope.id`, and only fall
- * back to that composite. Both of those preferences carry a risk that cannot be ruled out
- * without knowing their uniqueness guarantee, and the composite is the one the provider has
- * told us is correct:
- *
- *   · If `X-SWERV-Event-Id` were unique per DELIVERY rather than per state change, a
- *     redelivery of one event would derive a NEW key, miss the duplicate check, and be
- *     processed twice. On a WITHDRAW settlement that is a double credit to a customer.
- *   · If `envelope.id` were the TRANSACTION id — stable as the transaction advances PENDING →
- *     COMPLETED — then the settlement would collide with the earlier pending event and be
- *     discarded as a duplicate. Money moves and the ledger never hears about it.
- *
- * Two of three possibilities are harmful, one is neutral, and the provider has stated the
- * answer. So for `card.transaction` and `card.charges` the composite wins outright.
- */
 describe("idempotency key for the money-bearing events", () => {
   const txn = (over: Record<string, unknown> = {}) => ({
     event: "card.transaction",
@@ -672,7 +577,6 @@ describe("idempotency key for the money-bearing events", () => {
     const without = keyFor(txn());
 
     expect(withHeader.source).toBe("payload_fields");
-    // Same state change ⇒ same key, whether or not the header is present.
     expect(withHeader.eventKey).toBe(without.eventKey);
   });
 
@@ -683,17 +587,12 @@ describe("idempotency key for the money-bearing events", () => {
   });
 
   it("PENDING and COMPLETED for one transaction are DIFFERENT events", () => {
-    /*
-     * The failure this ordering prevents. If these collided, the settlement would be dropped
-     * as a duplicate of the pending notification and the withdrawal would never confirm.
-     */
     const pending = keyFor(txn({ status: "PENDING" }));
     const completed = keyFor(txn({ status: "COMPLETED" }));
     expect(pending.eventKey).not.toBe(completed.eventKey);
   });
 
   it("a redelivery of the SAME state change is the same key", () => {
-    // The other half: over-deduplicating is the safe direction, and it must still work.
     const first = keyFor(txn(), { "x-swerv-event-id": "delivery_1" });
     const second = keyFor(txn(), { "x-swerv-event-id": "delivery_2" });
     expect(first.eventKey).toBe(second.eventKey);
@@ -719,16 +618,11 @@ describe("idempotency key for the money-bearing events", () => {
   });
 
   it("falls back to the body hash, never to an id of unknown stability", () => {
-    // A card.transaction with no usable identifier must not silently borrow envelope.id.
     const k = keyFor({ event: "card.transaction", id: "txn_1", data: { card_id: "card_1" } });
     expect(k.source).toBe("body_hash");
   });
 
   it("the non-money events still prefer a provider event id", () => {
-    /*
-     * Scoped deliberately. Nothing in the card-state family credits a customer, and a real
-     * per-event id is a better dedupe key than a field composite where one exists.
-     */
     const k = keyFor(
       { event: "card.freezed", data: { id: "card_1", status: "FREEZE" } },
       { "x-swerv-event-id": "evt_freeze_1" },

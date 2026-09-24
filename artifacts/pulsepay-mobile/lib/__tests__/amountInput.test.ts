@@ -12,11 +12,6 @@ describe('sanitiseAmountInput', () => {
   });
 
   it('strips the separators it emits, so a grouped value round-trips', () => {
-    /*
-     * The load-bearing case. The field displays "100,000" and hands that string back on
-     * the next keystroke; without stripping commas the digits would be dropped one edit
-     * at a time.
-     */
     expect(sanitiseAmountInput('100,000')).toBe('100000');
     expect(sanitiseAmountInput('1,234,567.89')).toBe('1234567.89');
   });
@@ -27,28 +22,19 @@ describe('sanitiseAmountInput', () => {
   });
 
   it('clamps to two decimal places', () => {
-    // Naira has kobo and nothing finer; the server rejects more than two.
     expect(sanitiseAmountInput('100.567')).toBe('100.56');
   });
 
   it('keeps only the first dot and does not discard the digits after a second', () => {
-    /*
-     * "1.2.3" is a typo. Rejecting the whole entry would silently swallow a keystroke,
-     * which reads as a dead keyboard, so the extra separators are dropped and the digits
-     * are kept as decimals.
-     */
     expect(sanitiseAmountInput('1.2.3')).toBe('1.23');
   });
 
   it('preserves a trailing dot so decimals can still be typed', () => {
-    // Rewriting this to "100000" would delete the separator just pressed.
     expect(sanitiseAmountInput('100000.')).toBe('100000.');
   });
 
   it('strips leading zeros but keeps a lone zero', () => {
     expect(sanitiseAmountInput('007')).toBe('7');
-    // Without the lookahead guard this becomes "." and the field cannot start a
-    // sub-naira amount.
     expect(sanitiseAmountInput('0.5')).toBe('0.5');
     expect(sanitiseAmountInput('0')).toBe('0');
   });
@@ -64,7 +50,6 @@ describe('sanitiseAmountInput', () => {
 
 describe('groupAmountInput', () => {
   it('groups thousands so five zeros are distinguishable from six', () => {
-    // The entire reason live grouping exists.
     expect(groupAmountInput('100000')).toBe('100,000');
     expect(groupAmountInput('1000000')).toBe('1,000,000');
   });
@@ -75,10 +60,6 @@ describe('groupAmountInput', () => {
   });
 
   it('preserves a trailing dot and partial decimals exactly as typed', () => {
-    /*
-     * Both would otherwise move the caret: completing "100000.5" to "100,000.50" puts
-     * the next digit in the wrong place.
-     */
     expect(groupAmountInput('100000.')).toBe('100,000.');
     expect(groupAmountInput('100000.5')).toBe('100,000.5');
     expect(groupAmountInput('100000.50')).toBe('100,000.50');
@@ -97,11 +78,6 @@ describe('parseAmountInput', () => {
   });
 
   it('returns null rather than 0 or NaN for nothing usable', () => {
-    /*
-     * Both of the old failure modes: `if (!amt)` could not tell ₦0 from an empty field,
-     * and `NaN < 100` is false so a malformed amount slipped past the minimum check
-     * entirely.
-     */
     expect(parseAmountInput('')).toBeNull();
     expect(parseAmountInput('.')).toBeNull();
     expect(parseAmountInput('abc')).toBeNull();
@@ -116,7 +92,6 @@ describe('parseAmountInput', () => {
 
 describe('canonicalAmountLabel', () => {
   it('renders the settled figure with both decimals', () => {
-    // What the customer asked to see: typing 100000 confirms as ₦100,000.00.
     expect(canonicalAmountLabel('100000')).toBe('₦100,000.00');
     expect(canonicalAmountLabel('5000')).toBe('₦5,000.00');
     expect(canonicalAmountLabel('100000.5')).toBe('₦100,000.50');

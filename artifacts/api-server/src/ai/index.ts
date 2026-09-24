@@ -1,13 +1,3 @@
-/**
- * PulsePay AI layer.
- *
- * Import from here. Features must not reach into adapters, the factory or a
- * provider SDK — that is what keeps the provider replaceable.
- *
- *   PulsePay feature → AIService → IAIProvider adapter → Bedrock (today)
- *                                                      → PulseAssist (later)
- */
-
 export { AIService } from "./AIService.js";
 export type { AssistantReply } from "./AIService.js";
 export { aiConfig } from "./config/AIConfig.js";

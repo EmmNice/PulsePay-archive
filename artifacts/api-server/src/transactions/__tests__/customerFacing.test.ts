@@ -1,19 +1,5 @@
-/**
- * The server cleans a reversal's note and internal reference before it reaches a customer.
- *
- * A reversal row carries an operations note ("Refund (admin-approved) — …") and an internal
- * reconciliation reference ("XFER-REFUND-<id>"). Both were reported as showing on a receipt. The
- * mobile app sanitised them on render, but the WEB app renders the API response directly and the
- * server passed them through raw — so this pins the fix at the one serializer every customer
- * transaction read goes through, which also cleans every historical row (it runs on read).
- */
 import { describe, expect, it, vi } from "vitest";
 
-/*
- * A tripwire, matching counterparty.test.ts: a reversal row has no wallet counterparty and a
- * reference that is not `PP-XFER-*`, so `withCounterparties` resolves it WITHOUT touching the
- * database. If that ever changes, this throws rather than hiding a new query.
- */
 vi.mock("../../db.js", () => ({
   get db(): never {
     throw new Error("a reversal row must be cleaned without a database read");
@@ -74,9 +60,7 @@ describe("withCounterparties cleans a reversal row for the customer", () => {
 
   it("drops the internal reference and cleans the note", async () => {
     const [row] = await withCounterparties([reversal], 1);
-    // The internal XFER-REFUND-7 is gone; the client falls back to the wallet reference.
     expect(row.gatewayTransactionReference).toBeNull();
-    // The note no longer exposes internal wording.
     expect(row.note).toBe("Refund — transfer to FATAI GANIU (1100011303) failed.");
   });
 
@@ -97,19 +81,7 @@ describe("withCounterparties cleans a reversal row for the customer", () => {
   });
 });
 
-
 describe("withCounterparties adds a readable title for bill rows", () => {
-  /*
-   * ── Why a NEW field and not an overwrite ────────────────────────────────────────
-   *
-   * `note` is the audit text. The cleaner is lossy by design — it deletes the identifier clause —
-   * so writing it over `note` would destroy what the row actually recorded. `displayTitle` is
-   * additive, so an existing client that has never heard of it renders exactly what it does today
-   * and a new client reads `displayTitle ?? note`.
-   *
-   * Read-time, so every cable and electricity row already in the ledger is fixed with no
-   * migration and nothing stored is rewritten.
-   */
   const bill = (note: string, id = 300) => ({
     id,
     type: "bill",
@@ -125,9 +97,7 @@ describe("withCounterparties adds a readable title for bill rows", () => {
       1,
     );
     expect(row.displayTitle).toBe("DStv Padi");
-    // The raw audit text survives, in full.
     expect(row.note).toBe("DSTV (dstv-padi-n4-400) for IUC: 2488624255");
-    // And the provider reference is not disturbed.
     expect(row.gatewayTransactionReference).toBe("9PD000000000004242");
   });
 
@@ -137,29 +107,12 @@ describe("withCounterparties adds a readable title for bill rows", () => {
   });
 
   it("omits displayTitle when the note is already fit to read", async () => {
-    /*
-     * Omitted rather than duplicated, so the overwhelming majority of rows — transfers, which have
-     * nothing to clean — do not carry the same string twice.
-     */
     const [row] = await withCounterparties([bill("Transfer to Ada Obi")], 1);
     expect("displayTitle" in row).toBe(false);
     expect(row.note).toBe("Transfer to Ada Obi");
   });
 
   it("adds ONLY customerReference to a row with nothing else to change", async () => {
-    /*
-     * This used to assert `out` was the IDENTICAL object (`toBe(row)`), because the enrichment
-     * had a fast path that returned the row untouched when no counterparty, reference
-     * substitution, note edit or retitle applied.
-     *
-     * That fast path is deliberately gone: `customerReference` is emitted on every row, so a
-     * client never has to reimplement the fallback chain over three reference columns and the
-     * receipt can never disagree with the detail screen about which one to show.
-     *
-     * What the original assertion was really protecting is still worth protecting — that a
-     * plain row does not silently acquire a pile of fields — so it is now asserted precisely:
-     * exactly one key is added, and every original value is untouched.
-     */
     const row = {
       id: 400,
       type: "transfer",
@@ -175,7 +128,6 @@ describe("withCounterparties adds a readable title for bill rows", () => {
     for (const [k, v] of Object.entries(row)) {
       expect(out[k as keyof typeof out]).toBe(v);
     }
-    // Derived from the row's own id and date, because it has no provider reference.
     expect(out.customerReference).toBe("TXN-20260918-0400");
   });
 

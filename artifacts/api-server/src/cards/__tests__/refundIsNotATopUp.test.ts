@@ -1,21 +1,3 @@
-/**
- * A refund of a card charge is never shown to the customer as a top-up they funded.
- *
- * ## The defect these pin
- *
- * `cards/cardRefund.ts` records its credit with `provider_event_type = 'FUNDING'`, because that is
- * the channel the issuer credits a card through and the discriminator the partial identity index and
- * the funding webhook's dedupe are both keyed by. The customer label was then derived from that TYPE
- * before the row's description was ever read, so `customerCardOperationLabel` returned "Card Top-Up"
- * — and the mobile statement, whose own top-up pattern was tried before its refund pattern, kept it
- * that way. An administrator giving a duplicate charge back therefore appeared on the customer's
- * statement as money the customer had paid IN. It had resolved to "Refund to card" before this
- * branch.
- *
- * The fix is at the display layer only: the event type is unchanged, and the label is now derived
- * from what the operation WAS (`provider_category = 'CARD_REFUND'`, stated by the writer) with the
- * canonical refund description as the fallback for rows written before that.
- */
 import { describe, it, expect } from "vitest";
 
 import {
@@ -25,7 +7,6 @@ import {
   isCardRefundActivity,
 } from "../transactionActivity.js";
 
-/** The identified refund path's row: SUCCESS, issuer id present, funding channel. */
 const identifiedRefund = {
   providerName: "swerv",
   providerTransactionId: "swerv_txn_1",
@@ -35,7 +16,6 @@ const identifiedRefund = {
   description: "Refund of tx #41 to card: duplicate charge",
 };
 
-/** The settled-without-id path's row: PENDING, no issuer id, same funding channel. */
 const unidentifiedRefund = {
   providerName: "swerv",
   providerTransactionId: null,
@@ -45,7 +25,6 @@ const unidentifiedRefund = {
   description: "Refund of tx #41 to card: missing id",
 };
 
-/** A genuine customer top-up, for contrast. */
 const customerTopUp = {
   providerName: "swerv",
   providerTransactionId: "swerv_txn_2",
@@ -67,11 +46,6 @@ describe("a refund credit's customer label", () => {
   });
 
   it("is 'Refund to card' for a historical row that has only the canonical description", () => {
-    /*
-     * Rows written before the operation kind was recorded. The same predicate is already
-     * load-bearing in the schema: the funding identity index and its backfill both key their
-     * compatibility arm on `description LIKE 'Refund of tx #% to card:%'`.
-     */
     expect(
       customerCardOperationLabel({
         providerEventType: "FUNDING",
@@ -108,18 +82,12 @@ describe("a refund credit's customer label", () => {
     expect(customerCardOperationLabel({ providerEventType: "WITHDRAW" })).toBe("Wallet Withdrawal");
     expect(customerCardOperationLabel({ description: "Withdraw to wallet" })).toBe("Wallet Withdrawal");
     expect(customerCardOperationLabel({ description: "NETFLIX.COM" })).toBeNull();
-    // `\b` and not a prefix match: a refunded FEE is not the word "refund".
     expect(customerCardOperationLabel({ description: "Refunded fee adjustment" })).toBeNull();
   });
 });
 
 describe("the refund label changes nothing about funding IDENTITY", () => {
   it("a refund credit is still funding activity, so the webhook duplicate still collapses", () => {
-    /*
-     * This is the property the label must not have cost. A refund arrives on the funding channel and
-     * the issuer's webhook re-announces it; collapsing that duplicate is keyed on the exact provider
-     * transaction identity, and a refund must stay inside that mechanism.
-     */
     expect(isCardFundingActivity(identifiedRefund)).toBe(true);
     expect(isCardRefundActivity(identifiedRefund)).toBe(true);
 

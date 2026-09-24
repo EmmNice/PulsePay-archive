@@ -1,28 +1,3 @@
-/**
- * HMAC request signing for money-moving endpoints.
- *
- * See requestSigning.ts for the design. The short version: a device-bound
- * secret, issued at the same moment a device is bound (login, biometric login,
- * device reactivation), is used to sign the body of a transfer/card/vault
- * request. A session cookie alone is no longer sufficient to construct a valid
- * signed request — the signer also has to hold the secret, which never travels
- * over the wire itself.
- *
- * These tests prove:
- *   - the canonical string binds method + path + timestamp + body, so a
- *     signature for one endpoint cannot be replayed against another that
- *     happens to accept the same body shape;
- *   - verification is device-bound, time-windowed, and constant-time;
- *   - the middleware fails OPEN for an account with no secret enrolled (the
- *     phase-in guarantee), and REJECTS — never silently passes — a bad
- *     signature from an account that HAS enrolled one;
- *   - `biometricAuthorized`-style client-controlled bypass is impossible: the
- *     secret is looked up server-side by userId, never trusted from the
- *     request;
- *   - the secret is issued at all three device-binding sites and revoked
- *     wherever a device binding is cleared;
- *   - every money-moving route wires the middleware in BEFORE the handler.
- */
 import path from "path";
 
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
@@ -43,9 +18,6 @@ vi.mock("../db.js", () => ({
   },
   pool: {},
 }));
-// The middleware's rejection path fires a best-effort security-event log via a
-// dynamic import; this test's minimal schema has no security_events table, so
-// stub it out rather than letting an unrelated dependency print noise.
 vi.mock("../securityTelemetry.js", () => ({
   logSecurityEvent: async () => {},
   getClientIp: () => "unknown",
@@ -90,19 +62,6 @@ beforeEach(async () => {
   await client.query(`INSERT INTO users (id) VALUES ($1)`, [USER]);
 });
 
-/**
- * Sign the way a real client does: keyed on the 32 bytes the secret hex-ENCODES.
- *
- * This helper used to be `createHmac("sha256", secret)` — keyed on the 64 hex CHARACTERS —
- * which is what the implementation did too, so every assertion below passed while no real
- * signature ever verified. The mobile suite made the mirror-image mistake with the decoded
- * key. Two self-consistent suites, zero working signatures, and the customer-visible result
- * was "We could not verify this device" on every transfer and card funding.
- *
- * A local helper can only ever prove this file agrees with itself, so the cross-implementation
- * guarantee lives in `requestSigningVectors.test.ts`, against fixed digests in
- * `lib/api-spec/request-signing-vectors.json` that the mobile suite reads too.
- */
 function sign(secret: string, opts: { method: string; path: string; timestamp: string; bodyHash: string }): string {
   return createHmac("sha256", Buffer.from(secret, "hex"))
     .update(canonicalSigningString(opts), "utf8")
@@ -188,23 +147,6 @@ describe("issueSigningSecret / verifySignedRequest — the round trip", () => {
   });
 
   it("reports a MISSING device id separately from a mismatched one", async () => {
-    /*
-     * This asserted `device_mismatch` for both, and the conflation cost real time.
-     *
-     * A customer reported "We could not verify this device" on a card withdrawal. The one line in
-     * the log said `device_mismatch` at `high` severity, which reads as a signature arriving from
-     * somebody else's device — so it was triaged as a possible intrusion. It could equally have been
-     * our own client failing to attach the header: `getOrCreateDeviceId` reads secure storage and
-     * `apiFetch` swallows a failure there, sending the request bare.
-     *
-     * They are different problems with different owners, so they are now different reasons — and
-     * `missing_device_id` is logged at `medium`, because a header our client forgot to send is not an
-     * attacker's shape.
-     *
-     * (The real cause that time was neither: a diagnostic login run against production had rebound
-     * the account to `kiro-diagnostic-1` and issued the signing secret to it, so the customer's real
-     * handset mismatched every time.)
-     */
     await issueSigningSecret(USER, DEVICE);
     const result = await verifySignedRequest({
       userId: USER,
@@ -219,25 +161,7 @@ describe("issueSigningSecret / verifySignedRequest — the round trip", () => {
   });
 
   it("answers malformed_secret instead of THROWING when the stored secret cannot be decrypted", async () => {
-    /*
-     * `decryptPii` throws — it does not return a garbage string. A value that is not
-     * `iv:authTag:ciphertext` raises "Invalid PII ciphertext format", and a wrong key fails the GCM
-     * auth tag in `decipher.final()`.
-     *
-     * That call was unguarded, and nothing up the stack catches it: `requireSignedRequestIfEnrolled`
-     * awaits this function with no try/catch. So a row that cannot be decrypted answered every
-     * money-moving request with a 500 from the generic error handler — and three things followed:
-     *
-     *  1. It is not a 500. The request is well-formed; the broken value is in our database.
-     *  2. `malformed_secret` was UNREACHABLE. The reason is declared, logged at `medium`, and
-     *     documented as "the cause is ours, not the caller's" — and the one condition that produces
-     *     it in the wild threw before it could ever be returned. Telemetry therefore said this
-     *     failure never happened.
-     *  3. A PII key rotation without re-issuing these secrets would 500 every transfer and card
-     *     withdrawal for every enrolled account, with nothing in `security_events` explaining why.
-     */
     await issueSigningSecret(USER, DEVICE);
-    // Corrupt the stored ciphertext the way a wrong key or a bad write would.
     await client.query(`UPDATE users SET req_signing_secret_encrypted = $1 WHERE id = $2`, [
       "not-even-close-to-ciphertext",
       USER,
@@ -256,10 +180,6 @@ describe("issueSigningSecret / verifySignedRequest — the round trip", () => {
   });
 
   it("still answers malformed_secret when the ciphertext is well-formed but the key is wrong", async () => {
-    /*
-     * The other throw: correct `iv:authTag:body` shape, so it reaches the cipher and fails the auth
-     * tag. This is the shape a real key rotation leaves behind, which is the case worth covering.
-     */
     await issueSigningSecret(USER, DEVICE);
     const iv = "00".repeat(12);
     const tag = "11".repeat(16);
@@ -281,10 +201,6 @@ describe("issueSigningSecret / verifySignedRequest — the round trip", () => {
   });
 
   it("does not answer 500 for an undecryptable secret — the middleware sees a 401", async () => {
-    /*
-     * The consequence, at the layer the customer actually meets. Asserted through the middleware
-     * rather than the verifier, because the defect was that the throw escaped the verifier entirely.
-     */
     await issueSigningSecret(USER, DEVICE);
     await client.query(`UPDATE users SET req_signing_secret_encrypted = $1 WHERE id = $2`, [
       "not-even-close-to-ciphertext",
@@ -366,7 +282,6 @@ describe("issueSigningSecret / verifySignedRequest — the round trip", () => {
     const issued = await issueSigningSecret(USER, DEVICE);
     const timestamp = String(Date.now());
     const bodyHash = hashRequestBody(Buffer.from('{"amount":100}'));
-    // Signed for the transfer endpoint...
     const signature = sign(issued.secret, {
       method: "POST",
       path: "/api/transfers/internal",
@@ -374,8 +289,6 @@ describe("issueSigningSecret / verifySignedRequest — the round trip", () => {
       bodyHash,
     });
 
-    // ...presented against card funding, which happens to accept a similarly
-    // shaped body. Must not verify.
     const result = await verifySignedRequest({
       userId: USER,
       deviceId: DEVICE,
@@ -394,8 +307,6 @@ describe("issueSigningSecret / verifySignedRequest — the round trip", () => {
     const originalHash = hashRequestBody(Buffer.from('{"amount":100}'));
     const signature = sign(issued.secret, { method: "POST", path: "/x", timestamp, bodyHash: originalHash });
 
-    // The body was changed after signing (amount bumped from 100 to 100000);
-    // the hash computed by the server over the ACTUAL received bytes differs.
     const tamperedHash = hashRequestBody(Buffer.from('{"amount":100000}'));
     const result = await verifySignedRequest({
       userId: USER,
@@ -411,7 +322,7 @@ describe("issueSigningSecret / verifySignedRequest — the round trip", () => {
 
   it("re-issuing a secret invalidates the previous one immediately", async () => {
     const first = await issueSigningSecret(USER, DEVICE);
-    await issueSigningSecret(USER, DEVICE); // simulate a second login / re-bind
+    await issueSigningSecret(USER, DEVICE);
 
     const timestamp = String(Date.now());
     const bodyHash = hashRequestBody(Buffer.from("{}"));
@@ -574,7 +485,6 @@ describe("the secret is never trusted from the request — only looked up server
       src.indexOf("export async function verifySignedRequest"),
       src.indexOf("export function requireSignedRequestIfEnrolled"),
     );
-    // The only "secret" the function takes in is the SIGNATURE, never a secret.
     expect(fn).not.toMatch(/input\.secret/);
     expect(fn).toContain("decryptPii(row.secretEncrypted)");
   });
@@ -607,8 +517,6 @@ describe("issuance and revocation are wired into every device-binding site", () 
   it("both login routes return the raw secret to the client exactly once, under the same field name", () => {
     const localAuth = stripComments(read("localAuth.ts"));
     const occurrences = localAuth.match(/requestSigningSecret/g) ?? [];
-    // At least: login response, biometric-login response, reactivate response,
-    // plus the local variable declarations feeding them.
     expect(occurrences.length).toBeGreaterThanOrEqual(3);
   });
 });
@@ -616,14 +524,6 @@ describe("issuance and revocation are wired into every device-binding site", () 
 describe("every money-moving route is wired to the middleware, before checkSuspension", () => {
   const routes = stripComments(read("routes/routes.ts"));
 
-  /*
-   * Transfers and cards are signed: they can move money to a third party or onto a
-   * spendable card. Vault deposit/withdraw are NOT — they move money only between the
-   * customer's own wallet and their own savings vault, so the device-signature layer
-   * (which defends against a stolen session moving money OUT) protects nothing there,
-   * and enforcing it locked customers out of their own savings when a device failed to
-   * persist its secret. See the asserted absence below.
-   */
   const MONEY_ROUTES = [
     'app.post("/api/transfers/internal"',
     'app.post("/api/transfers/external"',

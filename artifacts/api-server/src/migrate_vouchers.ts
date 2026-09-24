@@ -1,39 +1,3 @@
-/**
- * The gift-card voucher table.
- *
- * ## WHY THIS IS A MIGRATION
- * ─────────────────────────────────────────────────────────────────────────────
- * Deploys do not run `drizzle-kit push`, so a table that exists only in the Drizzle schema does not
- * exist in production. Without this, the first voucher purchase would debit a customer's wallet, call
- * the provider, receive a real voucher code, and then fail to store it with "relation
- * voucher_orders does not exist" — money gone, gift card bought, code lost. That is the worst
- * possible shape for a missing table, which is why the column comments below say so in the database
- * itself rather than only here.
- *
- * ## WHY IT IS NOT FAIL-CLOSED AT BOOT
- * ─────────────────────────────────────────────────────────────────────────────
- * `runIdempotencyMigration` rethrows and refuses to serve, because no money route can be protected
- * without it. This one does not, and the difference is worth stating:
- *
- *   · vouchers are a single product surface behind `vouchers_enabled`, which ships FALSE. A
- *     deployment whose voucher table is missing simply cannot sell vouchers.
- *   · refusing to boot would take transfers, cards and bill payments down with it — trading a whole
- *     bank's availability for one disabled product is the wrong way round.
- *
- * The safety that fail-closed would have bought is bought instead at the point of use: the purchase
- * path must verify the table before it debits anybody. A boot that logs this error and carries on is
- * only acceptable because that check exists — if the purchase path is ever written to trust the
- * table's presence, this decision has to be revisited.
- *
- * ## WHY THE CHECK CONSTRAINTS ARE ADDED SEPARATELY
- * ─────────────────────────────────────────────────────────────────────────────
- * Postgres has no `ALTER TABLE … ADD CONSTRAINT IF NOT EXISTS`. Each is wrapped in a
- * `DO $$ … IF NOT EXISTS (SELECT 1 FROM pg_constraint …)` block rather than executed and having its
- * duplicate-object error swallowed, because swallowing that error would also swallow the case where
- * the constraint failed because existing data violates it — the one case somebody must hear about.
- *
- * Idempotent throughout: safe on a fresh database and on one already migrated.
- */
 import { pool } from "./db.js";
 
 const VOUCHER_ORDERS_SQL = [
@@ -70,11 +34,6 @@ const VOUCHER_ORDERS_SQL = [
   `,
   `COMMENT ON TABLE voucher_orders IS 'One gift-card voucher bought on a customer''s behalf. Separate from transactions because the debit is final while the voucher behind it can still be pending, arrive late, or be refunded.'`,
 
-  /*
-   * The comments below are written for whoever opens this table during an incident with no access to
-   * the source. The two that matter most are the encrypted pair: a reader who does not know these are
-   * bearer instruments is a reader who might select them into a support export.
-   */
   `COMMENT ON COLUMN voucher_orders.transaction_id IS 'The ledger row that paid for this voucher. UNIQUE: one debit must never yield two vouchers.'`,
   `COMMENT ON COLUMN voucher_orders.provider_reference IS 'OUR reference, minted once before the order call and never recomputed. UNIQUE. This is what the provider is requeried by.'`,
   `COMMENT ON COLUMN voucher_orders.provider_order_number IS 'The provider''s own order id. Operational only — never shown to a customer (white label).'`,
@@ -84,17 +43,6 @@ const VOUCHER_ORDERS_SQL = [
   `COMMENT ON COLUMN voucher_orders.face_value IS 'What the voucher is worth.'`,
   `COMMENT ON COLUMN voucher_orders.amount_paid IS 'What the customer was debited. Differs from face_value under a discount, fee or promotional price.'`,
 
-  /*
-   * ── COLUMNS ADDED AFTER THE TABLE SHIPPED ─────────────────────────────────
-   *
-   * `CREATE TABLE IF NOT EXISTS` above is a no-op against the already-deployed table, so new columns
-   * have to be added explicitly or they would exist only on databases created after this change —
-   * the schema would then differ between production and every fresh environment, and the difference
-   * would first show up as an insert failing in production only.
-   *
-   * `ADD COLUMN IF NOT EXISTS` is safe to re-run, and all three are nullable with no default, so
-   * this does not rewrite the table or take a long lock.
-   */
   `ALTER TABLE voucher_orders ADD COLUMN IF NOT EXISTS provider_amount_due numeric(12,2)`,
   `ALTER TABLE voucher_orders ADD COLUMN IF NOT EXISTS balance numeric(12,2)`,
   `ALTER TABLE voucher_orders ADD COLUMN IF NOT EXISTS balance_updated_at timestamp`,
@@ -103,20 +51,6 @@ const VOUCHER_ORDERS_SQL = [
   `COMMENT ON COLUMN voucher_orders.balance IS 'What is LEFT on the voucher. A provider-owned snapshot from the VOUCHER_UPDATED webhook or a status read — NEVER decremented locally, because redemption happens at a merchant till we do not see.'`,
   `COMMENT ON COLUMN voucher_orders.balance_updated_at IS 'When balance was last refreshed, so the UI can show staleness instead of implying the figure is live.'`,
 
-  /*
-   * ── THE WEBHOOK LEDGER ────────────────────────────────────────────────────
-   *
-   * Every inbound provider notification, stored before it is acted on.
-   *
-   * Two jobs in one table. The UNIQUE index on `idempotency_key` is the deduplication: the provider
-   * retries up to five times and counts a timeout as a failure, so the same event WILL arrive twice,
-   * including after we processed it successfully but answered too slowly. Making the insert the claim
-   * means the database decides who processes it — an in-process cache would let two workers both win.
-   *
-   * The rest is the audit trail. `payload` is REDACTED before it is written: a voucher code in a
-   * webhook log is the same leak as a voucher code in an application log, and this table is exactly
-   * the sort of thing that gets exported wholesale during an investigation.
-   */
   `
   CREATE TABLE IF NOT EXISTS voucher_webhook_events (
     id serial PRIMARY KEY,
@@ -140,25 +74,13 @@ const VOUCHER_ORDERS_SQL = [
   `COMMENT ON COLUMN voucher_orders.status IS 'PulsePay lifecycle: pending | issued | failed | refunded. NOT the provider''s vocabulary — see provider_status.'`,
   `COMMENT ON COLUMN voucher_orders.provider_status IS 'The provider''s last raw status string, kept for forensics. PARTIALLY_COMPLETED has no equivalent in status and must not be stored there.'`,
 
-  /* The double-charge guards. Both are the last line behind the idempotency middleware. */
   `CREATE UNIQUE INDEX IF NOT EXISTS voucher_orders_provider_reference_idx ON voucher_orders (provider_reference)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS voucher_orders_transaction_idx ON voucher_orders (transaction_id)`,
-  /* The customer's own list, newest first. */
   `CREATE INDEX IF NOT EXISTS voucher_orders_user_idx ON voucher_orders (user_id, created_at DESC)`,
-  /*
-   * The reconciler's sweep: unresolved rows, least-recently-requeried first. `NULLS FIRST` so a row
-   * that has never been requeried is picked up before one that has — otherwise a backlog would
-   * starve exactly the newest pending orders, which are the ones a customer is waiting on.
-   */
   `CREATE INDEX IF NOT EXISTS voucher_orders_sweep_idx ON voucher_orders (status, last_requery_at NULLS FIRST)`,
 ] as const;
 
 const VOUCHER_ORDERS_CONSTRAINTS_SQL = [
-  /*
-   * Status is constrained rather than left to the application. The reconciler, the purchase path and
-   * any future admin tool all write this column, and a typo'd status is a row no sweep will ever pick
-   * up again — a pending voucher that silently stops being reconciled.
-   */
   `
   DO $$
   BEGIN
@@ -169,12 +91,6 @@ const VOUCHER_ORDERS_CONSTRAINTS_SQL = [
     END IF;
   END $$;
   `,
-  /*
-   * Money must be positive. `storage.debitWallet` already refuses non-finite and non-positive
-   * amounts, so this cannot be reached through the purchase path — it is here for the paths that do
-   * not exist yet. A zero-value voucher row would be a gift card worth nothing that a customer paid
-   * for, and it is cheaper to make that unrepresentable than to remember to check it.
-   */
   `
   DO $$
   BEGIN
@@ -185,14 +101,6 @@ const VOUCHER_ORDERS_CONSTRAINTS_SQL = [
     END IF;
   END $$;
   `,
-  /*
-   * A voucher that is `issued` must actually carry a code.
-   *
-   * This is the constraint that makes the classifier's caution enforceable at rest: `COMPLETED with
-   * no voucher code` is treated as INDETERMINATE in `suregifts.ts`, and this makes it impossible to
-   * persist that contradiction even if some later code path decides to trust the status word. A
-   * customer whose voucher reads "issued" with nothing in it has been charged for an empty box.
-   */
   `
   DO $$
   BEGIN
@@ -203,16 +111,6 @@ const VOUCHER_ORDERS_CONSTRAINTS_SQL = [
     END IF;
   END $$;
   `,
-  /*
-   * The later money columns, which have different rules from `face_value` and `amount_paid`.
-   *
-   * `balance` may be ZERO — that is a fully-redeemed voucher, the normal end of a gift card's life —
-   * but it may never be negative, which would mean more was spent than the card ever held. It is
-   * excluded from `voucher_orders_amounts_chk` for exactly that reason rather than folded in.
-   *
-   * `provider_amount_due` must be positive when present: a zero cost to us would mean the provider
-   * gave us a voucher for free, which is a reconciliation bug wearing a plausible number.
-   */
   `
   DO $$
   BEGIN
@@ -228,14 +126,6 @@ const VOUCHER_ORDERS_CONSTRAINTS_SQL = [
   `,
 ] as const;
 
-/**
- * Every statement, in order, as text.
- *
- * Exported separately from the runner so the test suite can assert over the DDL without opening a
- * socket — the same split `migrate_bill_catalogue.ts` makes, and for the same reason: the property
- * worth testing is not "Postgres accepts this" but "this says what the Drizzle model says, and it is
- * safe to run on every boot against a database where it has already run".
- */
 export function voucherCommands(): readonly string[] {
   return [...VOUCHER_ORDERS_SQL, ...VOUCHER_ORDERS_CONSTRAINTS_SQL];
 }

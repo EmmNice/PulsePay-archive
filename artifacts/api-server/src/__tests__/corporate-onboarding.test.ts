@@ -1,27 +1,3 @@
-/**
- * 9PSB corporate onboarding tests.
- *
- * ## Why the wire format is the thing under test
- *
- * 9PSB's corporate submission is `multipart/form-data` with bracketed array field
- * names — `directors[0].firstName`, `accountSignatories[0].idCardFront`. Those are
- * WIRE field names, not a JSON structure. Sending a nested JSON object, or
- * flattening the indices differently, produces their generic
- * "Validation failed" with no field named, which is exactly the failure mode that
- * made the Tier 2 upgrade unusable before its idType was pinned down.
- *
- * So these tests assert the exact key strings, taken from 9PSB's own Postman
- * collection (`attached_assets/WALLET_AS_A_SERVICE_-_July2027.postman_collection`).
- *
- * ## The documentation inconsistency
- *
- * Their ID-type table lists `CEPARC`; their sample payload uses `CERPAC`. CERPAC
- * (Combined Expatriate Residence Permit and Aliens Card) is the real document, so
- * `CEPARC` is almost certainly a transposition — but a provider contract is not
- * somewhere to guess, so both are accepted and the value is passed through
- * unchanged for 9PSB to validate. This is raised with them in the PR.
- */
-
 import { describe, it, expect, vi } from "vitest";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
@@ -58,7 +34,6 @@ const params = (over: Record<string, unknown> = {}) => ({
   ...over,
 }) as any;
 
-/** FormData keys, in order, for readable assertions. */
 function keys(fd: FormData): string[] {
   return [...(fd as any).keys()];
 }
@@ -80,7 +55,6 @@ describe("the multipart body matches 9PSB's documented field names", () => {
     expect(k).toContain("directors[0].firstName");
     expect(k).toContain("directors[0].lastName");
     expect(k).toContain("directors[0].bankVerificationNumber");
-    // NOT a nested JSON object.
     expect(k).not.toContain("directors");
     expect(k.some((x) => x === "directors[0]")).toBe(false);
   });
@@ -102,8 +76,6 @@ describe("the multipart body matches 9PSB's documented field names", () => {
   });
 
   it("omits empty optional fields rather than sending blanks", () => {
-    // 9PSB answers unexpected or empty parameters with a generic error, so sending
-    // `webAddress: ""` is worse than not sending it.
     const k = keys(psb.buildCorporateFormData(params({ webAddress: "", postalAddress: undefined })));
     expect(k).not.toContain("webAddress");
     expect(k).not.toContain("postalAddress");
@@ -140,8 +112,6 @@ describe("the multipart body matches 9PSB's documented field names", () => {
   });
 
   it("accepts a Buffer as well as base64 text for a file field", () => {
-    // Documents arrive either way depending on whether they came from an upload or
-    // a stored base64 blob.
     const fd = psb.buildCorporateFormData(params({
       documents: { cacCertificate: Buffer.from("pretend-pdf") },
     }));
@@ -149,8 +119,6 @@ describe("the multipart body matches 9PSB's documented field names", () => {
   });
 
   it("sets no Content-Type itself, so the boundary is generated", () => {
-    // Setting it manually omits the boundary and the provider cannot parse the body
-    // — the same trap already documented on walletUpgradeFileUploadRaw.
     const fs = require("fs") as typeof import("fs");
     const path = require("path") as typeof import("path");
     const src = fs.readFileSync(path.join(__dirname, "..", "psb-waas.ts"), "utf8");
@@ -161,8 +129,6 @@ describe("the multipart body matches 9PSB's documented field names", () => {
 
 describe("ID types", () => {
   it("accepts both spellings of the residence-permit card", () => {
-    // Their table says CEPARC, their sample payload says CERPAC. We do not pick a
-    // winner on a provider contract.
     expect(psb.CORPORATE_ID_TYPES).toContain("CERPAC");
     expect(psb.CORPORATE_ID_TYPES).toContain("CEPARC");
   });
@@ -195,8 +161,6 @@ describe("the operations used are the documented ones", () => {
     const fs = await import("fs");
     const path = await import("path");
     const routes = fs.readFileSync(path.join(__dirname, "..", "routes", "routes.ts"), "utf8");
-    // Submission is refused without a TIN, because otherwise there is no way to
-    // ever ask 9PSB what happened to it.
     expect(routes).toContain("TIN_REQUIRED");
   });
 
@@ -218,8 +182,6 @@ describe("the operations used are the documented ones", () => {
 
 describe("status parsing", () => {
   it("surfaces declinedItems rather than swallowing them", async () => {
-    // declinedItems is the only thing that tells an operator WHICH document was
-    // refused. A generic "declined" is unactionable.
     const fs = await import("fs");
     const path = await import("path");
     const src = fs.readFileSync(path.join(__dirname, "..", "psb-waas.ts"), "utf8");
@@ -238,12 +200,6 @@ describe("provider submission is a separate, explicit step", () => {
   });
 
   it("is not fired implicitly by approval", async () => {
-    /*
-     * Deliberate. 9PSB's corporate submission is a large multipart payload and an
-     * incomplete bundle returns a generic validation failure. Firing it from the
-     * approval would mean an admin approves a business, sees success, and only
-     * discovers days later that the provider never accepted it.
-     */
     const fs = await import("fs");
     const path = await import("path");
     const routes = fs.readFileSync(path.join(__dirname, "..", "routes", "routes.ts"), "utf8");

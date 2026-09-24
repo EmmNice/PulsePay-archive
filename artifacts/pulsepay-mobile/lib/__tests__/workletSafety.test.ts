@@ -1,41 +1,3 @@
-/**
- * No worklet may call a function imported from another module.
- *
- * ## The crash
- *
- * `components/LaunchReveal.tsx` shipped this:
- *
- *     const lockupStyle = useAnimatedStyle(() => ({
- *       transform: [{ scale: interpolate(exit.value, [0, 1], [1, handoffScale()]) }],
- *     }));
- *
- * `handoffScale` is a plain function from `@workspace/launch-sequence`. The app died on
- * launch on every Android release build — Android's "PulsePay keeps stopping", with no
- * error screen, no crash report and no way in.
- *
- * The worklets Babel plugin workletizes the inline arrow, but it cannot workletize an
- * imported function, and a plain function cannot be cloned into the UI runtime — it
- * arrives as a non-callable stub, and invoking it aborts the UI thread.
- *
- * ## Why the whole toolchain missed it, which is the reason this file exists
- *
- * TypeScript: a number-returning function in a number position is correct, and "which
- * runtime does this call happen on" is not something types express. The bundler: produced
- * a perfectly valid Hermes bundle. Development: Reanimated raises a readable error in
- * `__DEV__`, and that check is compiled OUT of release — so the build that warns is not
- * the build you ship. And there are no component tests here at all, because React
- * Native's Flow-typed source defeats the Vitest transform.
- *
- * So the only gate that can catch it is a source check, and the cost of not having one was
- * an app that would not open.
- *
- * ## Why the detector is unit-tested before it is trusted
- *
- * A source-scanning test that silently matches nothing passes forever and protects
- * nothing. The first block below feeds it the EXACT code that crashed and requires it to
- * object, then feeds it the fix and requires it to stay quiet. Only then is it swept
- * across the app.
- */
 import { describe, expect, it } from 'vitest';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -48,7 +10,6 @@ import {
 const MOBILE = join(__dirname, '..', '..');
 
 describe('the detector catches the bug that actually shipped', () => {
-  /** Reduced from LaunchReveal.tsx as it was when the app crashed at launch. */
   const CRASHED = `
     import Animated, { interpolate, useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
     import { handoffScale, LAUNCH_MARK_SIZE } from '@/lib/launchSequence';
@@ -79,20 +40,13 @@ describe('the detector catches the bug that actually shipped', () => {
       'const handoffTo = handoffScale();\n      const lockupStyle = useAnimatedStyle',
     ).replace('[1, handoffScale()]', '[1, handoffTo]');
 
-    // Guard the fixture itself: an edit that failed to apply would make this assertion
-    // pass for the wrong reason. (It did, on the first attempt at writing this test —
-    // the detector caught the botched fix, which is the behaviour being relied on.)
     expect(FIXED).toContain('const handoffTo = handoffScale();');
-    // Anchored on the CALL, not the identifier — the first `useAnimatedStyle` in the file
-    // is in the import list, and slicing from there would include the hoisted line.
     expect(FIXED.slice(FIXED.indexOf('useAnimatedStyle('))).not.toContain('handoffScale()');
 
     expect(findWorkletViolations(FIXED)).toEqual([]);
   });
 
   it('does NOT flag interpolate(), which is a Reanimated worklet', () => {
-    // The distinction is the SOURCE of the identifier, not its name: everything
-    // react-native-reanimated exports for worklet use is itself workletized.
     const found = findWorkletViolations(CRASHED);
     expect(found.map((v) => v.callee)).not.toContain('interpolate');
   });
@@ -138,8 +92,6 @@ describe('the detector catches the bug that actually shipped', () => {
         return { opacity: interpolate(a, [0, 1], [0, 1]) };
       });
     `;
-    // `thing.helper(...)` is a method call — deliberately out of scope. Nothing else here
-    // is an imported bare call, so there is nothing to report.
     expect(findWorkletViolations(noisy)).toEqual([]);
   });
 
@@ -186,7 +138,6 @@ describe('no worklet in this app calls an imported function', () => {
   for (const root of ['app', 'components', 'hooks', 'lib', 'context']) walk(root);
 
   it('scanned a meaningful number of files (guards the guard)', () => {
-    // A walk that silently found nothing would make the sweep below pass vacuously.
     expect(files.length).toBeGreaterThan(60);
   });
 

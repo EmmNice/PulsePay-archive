@@ -1,25 +1,3 @@
-/**
- * The biller catalogue: prices come from the provider, and from nowhere else.
- *
- * ## What was wrong
- *
- * Cable packages and prices were hardcoded in each client, and the clients disagreed about
- * nearly every figure:
- *
- *   | Package            | mobile  | web     |
- *   |--------------------|---------|---------|
- *   | DSTV Premium       | ₦24,500 | ₦29,500 |
- *   | DSTV Compact       | ₦9,000  | ₦12,500 |
- *   | DSTV Yanga         | ₦2,950  | ₦4,200  |
- *   | Startimes Classic  | ₦2,250  | ₦4,500  |
- *
- * At least one client was wrong for every package, and since `POST /api/cable/pay` debited
- * the client's `amount` verbatim, the wrong price was also the charged price.
- *
- * These tests pin the parsing of the provider response — the layer most likely to break
- * when 9PSB changes a field — and the two properties that keep the fix honest: no hardcoded
- * fallback anywhere, and the server pricing the debit itself.
- */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -40,7 +18,6 @@ const SRC = join(import.meta.dirname, "..");
 beforeEach(() => resetCatalogueCache());
 
 describe("parsing a provider field list into packages", () => {
-  /** The shape 9PSB actually returns, from its Postman collection. */
   const cableFields = [
     { fieldName: "customerId", fieldDescription: "Enter Smartcard number", validation: "Y" as const },
     {
@@ -63,14 +40,12 @@ describe("parsing a provider field list into packages", () => {
   });
 
   it("sorts by price, because providers return an arbitrary order", () => {
-    // A price list that is not monotonic reads as unsorted rather than as a decision.
     const { packages } = packagesFromFields(cableFields);
     expect(packages.map((p) => p.label)).toEqual(["DSTV Padi", "DSTV Compact", "DSTV Premium"]);
   });
 
   it("keeps the provider's own label and item id", () => {
     const { packages } = packagesFromFields(cableFields);
-    // The itemId is what the biller resolves on vend; losing it would mean guessing.
     expect(packages[0]).toMatchObject({ itemId: "CB102", label: "DSTV Padi", planName: "dstv-padi" });
   });
 
@@ -79,11 +54,6 @@ describe("parsing a provider field list into packages", () => {
   });
 
   it("treats a biller with no priced items as amount-entered", () => {
-    /*
-     * Electricity: the select field carries meter TYPE (prepaid/postpaid) with no amount,
-     * and the customer types the figure. The clients branch on this rather than on the
-     * product kind, so a provider that starts returning packages needs no client change.
-     */
     const electricityFields = [
       { fieldName: "customerId", fieldDescription: "Enter Meter number", validation: "Y" as const },
       {
@@ -103,11 +73,6 @@ describe("parsing a provider field list into packages", () => {
   });
 
   it("skips an item with no amount rather than pricing it at zero", () => {
-    /*
-     * A ₦0 package would render as free and debit nothing. 9PSB omits `amount` on selection
-     * fields whose price the customer supplies, so an amount-less item is a category rather
-     * than a product.
-     */
     const mixed = [
       {
         fieldName: "packageId",
@@ -155,11 +120,6 @@ describe("parsing a provider field list into packages", () => {
 });
 
 describe("mapping provider biller names to the ids the clients already use", () => {
-  /*
-   * The clients, the `planName`s in the ledger, and the zod enum on `POST /api/cable/pay`
-   * all speak DSTV / GOTV / Startimes. The provider says "DSTV Subscription". Mapping keeps
-   * that contract stable, so this change needs no migration of historic descriptions.
-   */
   it("recognises the three cable billers however they are spelled", () => {
     expect(clientBillerId("cable", "DSTV Subscription")).toBe("DSTV");
     expect(clientBillerId("cable", "dstv")).toBe("DSTV");
@@ -178,50 +138,12 @@ describe("mapping provider biller names to the ids the clients already use", () 
   });
 
   it("never resolves one disco's abbreviation to a DIFFERENT disco", () => {
-    /*
-     * ── THE COLLISION THAT WAS SENDING MONEY TO THE WRONG DISTRIBUTOR ────────
-     *
-     * `aedc` is a substring of `KAEDCO`, Kaduna's own abbreviation, and the Abuja pattern was
-     * unbounded and tested first — so "KAEDCO" resolved to **AEDC**. `fetchFromProvider` keeps the
-     * first biller per client id, so whichever 9PSB returned first claimed the AEDC slot: with
-     * Kaduna first, every Abuja payment would have gone to 9PSB's Kaduna biller id. Real money, real
-     * meter, wrong distributor, unrecoverable.
-     *
-     * `bedc` is likewise inside `IBEDC` (Ibadan), and that one was masked purely by line order.
-     *
-     * Asserted as "no name may match two patterns" rather than as two examples, because the property
-     * is what was broken. Any future abbreviation that overlaps an existing one fails here rather
-     * than after somebody reorders the list.
-     */
-    /*
-     * ── THESE ARE THE NAMES 9PSB ACTUALLY SENDS ──────────────────────────────
-     *
-     * Measured 2026-09-14: `GET /billspayment/billers/1` names every disco by ABBREVIATION —
-     * "IKEDC", "EKEDC", "IEDC", "AEDC", "EEDC", "PHED", "KEDCO", "BEDC", "JEDC", "KEDC", "YEDC".
-     *
-     * `["EKEDC", null]` used to sit in this list. That was recording the BUG rather than a
-     * guarantee: EKEDC is Eko Electricity Distribution Company, and returning null for it meant
-     * 9PSB's Eko biller was dropped from the catalogue on every refresh. Ikeja and Ibadan were
-     * dropped the same way, so the three biggest discos we sell could only be served by the fallback
-     * provider — which is what made electricity a single-provider product and the 14 September
-     * outage possible.
-     *
-     * The property this test exists for is untouched: no name may resolve to a DIFFERENT disco. Its
-     * generic form — no two patterns matching one name — is asserted in the next test, and passes.
-     */
     const abbreviations = [
       ["IKEJA", "IKEJA"], ["IKEDC", "IKEJA"],
       ["EKO", "EKO"], ["EKEDC", "EKO"],
       ["AEDC", "AEDC"], ["PHED", "PHED"], ["KEDCO", "KANO"], ["EEDC", "ENUGU"],
       ["IBEDC", "IBEDC"], ["IEDC", "IBEDC"],
       ["BEDC", "BEDC"],
-      /*
-       * 9PSB publishes these; PulsePay does not sell them, so they resolve to nothing. Each is still
-       * NAMED in the map, so it starts working the day the disco is added to the shared DISCOS list.
-       *
-       * `KEDC` (Kaduna) against `KEDCO` (Kano) is the near-miss to keep an eye on: the trailing word
-       * boundary is the only thing separating them.
-       */
       ["JEDC", null], ["KAEDCO", null], ["KEDC", null], ["YEDC", null],
     ] as const;
 
@@ -233,11 +155,6 @@ describe("mapping provider biller names to the ids the clients already use", () 
   });
 
   it("has no two disco patterns that can match the same provider name", () => {
-    /*
-     * The generic form of the same property, read straight out of the source so it covers patterns
-     * this test does not know about. Every disco's own name and abbreviation is fed to every pattern;
-     * two hits on one input is the collision.
-     */
     const src = readFileSync(join(SRC, "billerCatalogue.ts"), "utf8");
     const table = src.slice(src.indexOf("const map: Array<[RegExp, string]> = ["));
     const body = table.slice(0, table.indexOf("];"));
@@ -266,16 +183,6 @@ describe("mapping provider biller names to the ids the clients already use", () 
   });
 
   it("drops a disco 9PSB publishes but this platform does not sell", () => {
-    /*
-     * Jos and Kaduna are real 9PSB billers and are NOT in `DISCO_ID_TUPLE`, so
-     * `POST /api/electricity/pay` refuses them with a 400. They were being returned like any other
-     * id, which contradicted this function's own stated reason for dropping unknown billers — the
-     * catalogue advertised two distributors to the apps that the purchase route would reject, so a
-     * customer in Jos could pick their own disco from the tiles and be told it was invalid.
-     *
-     * The patterns are deliberately still there: the day either is added to the shared DISCOS list,
-     * it starts resolving with no edit to `clientBillerId`.
-     */
     expect(clientBillerId("electricity", "Jos Electricity Distribution")).toBeNull();
     expect(clientBillerId("electricity", "JEDC")).toBeNull();
     expect(clientBillerId("electricity", "Kaduna Electric")).toBeNull();
@@ -283,14 +190,6 @@ describe("mapping provider biller names to the ids the clients already use", () 
   });
 
   it("only ever returns an id the payment route would accept", () => {
-    /*
-     * The general property, asserted against the same list the route's zod enum is built from. A
-     * mapping that resolves to an id the enum rejects is a dead end by construction, and this is the
-     * assertion that makes adding one impossible rather than merely discouraged.
-     *
-     * Names drawn from every disco in the shared list plus the two 9PSB extras, so the test exercises
-     * both branches — accepted and dropped — without hardcoding which is which.
-     */
     const providerNames = [
       "Ikeja Electric", "EKEDC - Eko", "Abuja Electricity Distribution", "Port Harcourt Electric",
       "Kano Electricity Distribution", "Enugu Electricity Distribution", "Ibadan Electricity (IBEDC)",
@@ -307,11 +206,6 @@ describe("mapping provider biller names to the ids the clients already use", () 
   });
 
   it("drops an unrecognised biller rather than inventing an id", () => {
-    /*
-     * Returning the provider's raw name would put an id on the wire that the purchase
-     * route's zod enum rejects. A missing biller is visible; a biller that 400s on payment
-     * is not.
-     */
     expect(clientBillerId("cable", "Some New TV Service")).toBeNull();
     expect(clientBillerId("electricity", "Unknown Power Co")).toBeNull();
   });
@@ -331,14 +225,9 @@ describe("plan name slugs", () => {
 });
 
 describe("there is no hardcoded price list anywhere", () => {
-  /*
-   * The point of the whole change. A "temporary" seed list would quietly become the thing
-   * everybody trusts again, which is how the clients came to disagree in the first place.
-   */
   it("the catalogue module contains no naira figures", () => {
     const src = readFileSync(join(SRC, "billerCatalogue.ts"), "utf8");
     const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
-    // The old lists were 4-5 digit literals: 2150, 9000, 12500, 29500.
     expect(code).not.toMatch(/\b(2150|2950|5300|9000|24500|12500|29500|4200|4500|2250)\b/);
   });
 
@@ -377,14 +266,6 @@ describe("there is no hardcoded price list anywhere", () => {
 
 describe("the server prices the cable debit, not the client", () => {
   const routes = readFileSync(join(SRC, "routes", "routes.ts"), "utf8");
-  /*
-   * Bounded by the next route registration rather than by a character budget.
-   *
-   * It was `+ 6000`, which silently stopped covering the end of the handler when the pricing block
-   * grew — the `addKobo` assertion below fell outside the window and failed for a reason that had
-   * nothing to do with the property. A slice that can quietly stop containing the thing under test
-   * is worse than a long one.
-   */
   const cable = (() => {
     const at = routes.indexOf("api.transactions.cable.path");
     const next = routes.indexOf("app.post(", at + 10);
@@ -392,64 +273,34 @@ describe("the server prices the cable debit, not the client", () => {
   })();
 
   it("resolves the price through the PulsePay catalogue's vend resolver", () => {
-    /*
-     * This asserted `resolveCataloguePrice("cable", ...)` — a bare price lookup. It has been replaced
-     * by `resolveVend`, which prices from the provider AND refuses a package an operator has
-     * disabled, resolves the mapped vend code, and compares against what the customer was shown.
-     * The property this test names is unchanged: the figure debited comes from the server.
-     */
     expect(cable).toContain("await resolveVend({");
     expect(cable).toContain('kind: "cable"');
     expect(cable).toContain("productPublicId: input.planName");
   });
 
   it("passes the client's figure only as something to compare against", () => {
-    /*
-     * `quotedAmount` is the client's number and the resolver never charges it — it exists so a stale
-     * client build can be DETECTED. The old handler's twenty-line docblock established the same rule
-     * by argument; it is now a parameter name.
-     */
     expect(cable).toMatch(/quotedAmount:\s*Number\.isFinite\(clientAmountRaw\)/);
     expect(cable).toContain("const amount = priced.amount;");
     expect(cable).not.toContain("priced ? priced.amount : clientAmount");
   });
 
   it("refuses, without debiting, when the price cannot be confirmed", () => {
-    /*
-     * The honest failure. billerCatalogue.ts's own rule: "a screen that says packages unavailable,
-     * try again is honest; a screen quoting ₦9,000 for a ₦12,500 bouquet is not."
-     */
     expect(cable).toMatch(/if\s*\(!vend\.ok\)/);
     expect(cable).toContain('vend.reason === "PRICE_UNAVAILABLE" ? 503 : 409');
     expect(cable.indexOf("if (!vend.ok)")).toBeLessThan(cable.indexOf("debitWallet"));
   });
 
   it("refuses a price CHANGE instead of charging the difference", () => {
-    /*
-     * The behaviour change, pinned so it cannot quietly revert. The old code logged
-     * `cable_price_mismatch` and charged the catalogue price, reasoning that a stale client build
-     * should not block a purchase. It should when the difference is real: the customer pressed
-     * Confirm against a figure, and debiting a different one without asking again is not theirs to
-     * consent to. A rounding-sized difference still passes — see PRICE_DRIFT_TOLERANCE_NGN.
-     */
     expect(cable).toContain('vend.reason === "PRICE_CHANGED"');
     expect(cable).toContain("currentAmount");
-    // Still recorded, because a persistent mismatch means a client is quoting a price it cannot charge.
     expect(cable).toContain('logSecurityEvent("cable_price_mismatch"');
   });
 
   it("hands the mapped vend code to the provider instead of relying on price-matching", () => {
-    /*
-     * `resolveBillsItemId` opens with "An explicit itemId from the caller always wins", and this is
-     * the caller finally having one. Without it both providers pick the bouquet by matching the
-     * debited amount against their own catalogue, which is why a purchase failed outright whenever
-     * the two catalogues disagreed. Safe only because resolveVend has already checked the live price.
-     */
     expect(cable).toContain("itemId: vend.providerProductCode ?? undefined");
   });
 
   it("still debits base + fee on top of the resolved price", () => {
-    // The resolver supplies the base. The convenience fee is added by the route, as before.
     expect(cable).toContain("addKobo(toKobo(amount), toKobo(cableConvFee))");
   });
 });
@@ -476,27 +327,7 @@ describe("the catalogue endpoint", () => {
   });
 });
 
-
-/**
- * Cable was priced from 9PSB and then declared unsellable by 9PSB.
- *
- * `resolveCataloguePrice` prices the debit from this catalogue, which is fetched from 9PSB and
- * carries `billerId` on every biller. `psb-bills.resolveBillerId` read only the admin product
- * map in `bank_controls`, keyed by the WHOLE product key — `cable["DSTV:compe36"]` — so it
- * needed one hand-written entry per bouquet before any cable payment could vend. None existed,
- * so every cable purchase priced correctly, debited the customer, and then answered
- * `unconfigured` as though 9PSB did not sell cable.
- *
- * Measured against the live 9PSB sandbox, 2026-09-07: category `4 = CABLE TV`, billers
- * `CW-DSTV` / `CW-GOTV` / `CW-STARTIMES`, 71 priced bouquets under DSTV. The vend path simply
- * could not see what the pricing path already had.
- *
- * Two cable purchases that day both ended `bill_provider = null, status = refunded` — null
- * because no provider ever wrote a reference, which is the signature of every provider
- * answering `unconfigured` rather than of a failed vend.
- */
 describe("the provider biller id comes from the catalogue that priced the purchase", () => {
-  /** The billers as 9PSB actually returns them, mapped to the ids the clients use. */
   const CABLE_BILLERS = [
     { id: "DSTV", billerId: "CW-DSTV" },
     { id: "GOTV", billerId: "CW-GOTV" },
@@ -504,17 +335,12 @@ describe("the provider biller id comes from the catalogue that priced the purcha
   ];
 
   it("resolves the biller from the provider half, ignoring the bouquet", () => {
-    /*
-     * The whole point. A biller id names the BILLER, so every DStv bouquet resolves to the same
-     * `CW-DSTV` and there is nothing per-package to hand-map.
-     */
     expect(billerIdFromCatalogue(CABLE_BILLERS, "DSTV:compe36")).toBe("CW-DSTV");
     expect(billerIdFromCatalogue(CABLE_BILLERS, "DSTV:comple36")).toBe("CW-DSTV");
     expect(billerIdFromCatalogue(CABLE_BILLERS, "DSTV:padi")).toBe("CW-DSTV");
   });
 
   it("matches the biller case-insensitively, because the clients disagree about case", () => {
-    // The catalogue holds "Startimes"; a client may send "STARTIMES" or "startimes".
     expect(billerIdFromCatalogue(CABLE_BILLERS, "STARTIMES:classic")).toBe("CW-STARTIMES");
     expect(billerIdFromCatalogue(CABLE_BILLERS, "startimes:classic")).toBe("CW-STARTIMES");
     expect(billerIdFromCatalogue(CABLE_BILLERS, "gotv:GOTVMAX")).toBe("CW-GOTV");
@@ -531,7 +357,6 @@ describe("the provider biller id comes from the catalogue that priced the purcha
   });
 
   it("is null for a biller the catalogue does not list", () => {
-    // Not an error — it reports `unconfigured`, so the chain moves on with no vend attempted.
     expect(billerIdFromCatalogue(CABLE_BILLERS, "TSTV:basic")).toBeNull();
   });
 
@@ -542,7 +367,6 @@ describe("the provider biller id comes from the catalogue that priced the purcha
   });
 
   it("treats a blank billerId in the catalogue as absent", () => {
-    // A provider row with no id is not a biller we can send money to.
     expect(billerIdFromCatalogue([{ id: "DSTV", billerId: "  " }], "DSTV:compe36")).toBeNull();
   });
 
@@ -553,25 +377,12 @@ describe("the provider biller id comes from the catalogue that priced the purcha
 
 describe("the admin product map still wins over the catalogue", () => {
   const psbBills = readFileSync(join(SRC, "psb-bills.ts"), "utf8");
-  /*
-   * Bounded by the function's own closing brace rather than by a character budget.
-   *
-   * It was `+ 1200`, which silently stopped covering the catch block as soon as the function grew —
-   * and it grew when the "catalogue answered, and has no such biller" case was given its own log
-   * line, so the `return null;` this suite asserts on fell outside the window. A slice that can
-   * quietly stop containing the thing under test is worse than a long one.
-   */
   const resolver = (() => {
     const at = psbBills.indexOf("async function resolveBillerId");
     return psbBills.slice(at, psbBills.indexOf("\n}", at));
   })();
 
   it("reads the map first and returns early when it has an entry", () => {
-    /*
-     * Order matters and is asserted on order, not just presence: an operator who has mapped a
-     * biller deliberately — to a different 9PSB id, or to work around a catalogue error — must
-     * not be silently overridden by the fallback.
-     */
     expect(resolver).toContain("const mapped = map[kind]?.[productKey];");
     expect(resolver.indexOf("mapped")).toBeLessThan(resolver.indexOf("catalogueBillerId"));
     expect(resolver).toMatch(/if \(mapped && String\(mapped\)\.trim\(\)\) return/);
@@ -582,11 +393,6 @@ describe("the admin product map still wins over the catalogue", () => {
   });
 
   it("treats a catalogue read failure as unconfigured, not as a definitive refusal", () => {
-    /*
-     * The catalogue is a network read. Throwing here would surface as a vend error; returning
-     * null reports `unconfigured`, so nothing is sent and the chain moves on — which is the
-     * direction that cannot double-spend.
-     */
     expect(resolver).toContain("catch");
     expect(resolver).toMatch(/return null;/);
   });

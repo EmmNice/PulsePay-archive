@@ -43,36 +43,6 @@ import {
 
 import { DocumentUpload } from "./DocumentUpload";
 
-/**
- * Tier 2 — the 9PSB wallet upgrade.
- *
- * ## What this replaces, and why
- *
- * This page used to ask for an 11-digit NIN and post `{ nin }`. That could never
- * succeed. There is no standalone NIN lookup at 9PSB — `PsbAdapter.verifyNin` is
- * UNSUPPORTED — so Tier 2 goes through `wallet_upgrade` (WaaS v3.1 §6a), and the
- * adapter refuses to call out unless the whole document bundle is present. The
- * request failed locally every time with "Missing required document fields", which
- * the customer saw as a bare "Verification failed".
- *
- * The field list, the per-step rules and the payload builder live in
- * `@workspace/kyc-tier2`, shared with the mobile app. Two copies of that list is
- * precisely how the clients drifted from the provider in the first place.
- *
- * ## Three steps, not five
- *
- * This was `document → photos → address → declaration → review`. A customer who came
- * to verify a NIN counted five screens and said so: *"NIN verification should be one
- * step not 4 … I thought it NIN other ID and Utility?"* The steps now follow that
- * framing — `identity`, `selfie`, `residence` — and the images travel with what they
- * are a photo of, so the ID scans sit under the ID number and the utility bill sits
- * under the address it proves.
- *
- * Nothing was removed from the payload; 9PSB rejects an incomplete §6a bundle, so it
- * could not be. The `review` screen is gone as a step but its summary is not: it is
- * rendered compactly above the submit button on `residence`, where the customer can
- * still check what is about to be sent without being charged a page number for it.
- */
 export function Tier2Wizard({
   idTypes,
   defaultIdType,
@@ -84,25 +54,8 @@ export function Tier2Wizard({
   idTypes: { code: string; label: string; requiresExpiry: boolean; hint: string }[];
   defaultIdType: string;
   onCancel: () => void;
-  /** Called with the server message; `pending` is a 202 the §9b webhook settles. */
   onSubmitted: (result: { pending: boolean; message?: string }) => void;
-  /** If the previous submission was declined, this carries the free-text reason from 9PSB. */
   rejectionReason?: string | null;
-  /**
-   * Where the wizard publishes its step-back handler, so the page's header
-   * chevron can drive it.
-   *
-   * The wizard used to draw its own "Back" button, which sat directly under the
-   * chevron the app shell already renders — two back controls a few pixels apart,
-   * which is what the customer reported on "Upgrade to Tier 2". Only one of them
-   * could be removed: the shell's chevron falls back to browser history, which
-   * leaves the page entirely instead of returning to the previous step.
-   *
-   * The step state has to stay here — it is one multi-step draft, not something the
-   * page should own — so the handler is passed up through a ref instead. The ref
-   * is written in an effect rather than during render so the value the page reads
-   * always matches the step that is actually on screen.
-   */
   backRef?: React.MutableRefObject<(() => void) | null>;
 }) {
   const queryClient = useQueryClient();
@@ -139,27 +92,17 @@ export function Tier2Wizard({
 
   const submit = useMutation({
     mutationFn: async () => {
-      // `apiRequest` throws an ApiError carrying the parsed body on non-2xx, so
-      // there is no ok-check here; the error path below reads `data.missing`.
       const res = await apiRequest("POST", "/api/kyc/nin", {
         idType: draft.idType,
         idNumber: draft.idNumber.trim(),
-        /*
-         * Always sent. 9PSB refuse the upgrade with `96 nin is required` when it is absent, whatever
-         * `idType` says, so this is not conditional on the document being a NIN. `ninForUpgrade`
-         * resolves it from `idNumber` for a type-1 submission and from the separate field otherwise.
-         */
         nin: ninForUpgrade(draft),
         ...(requiresExpiry(draft.idType) && draft.idExpiryDate
           ? { idExpiryDate: draft.idExpiryDate.trim() }
           : {}),
-        // Top-level, not inside `documents` — that object is relayed to 9PSB verbatim and
-        // 9PSB has no postcode field. See `buildTier2Documents`.
         postalCode: draft.postalCode.trim(),
         documents: buildTier2Documents(draft),
       });
       const data = await res.json().catch(() => ({}));
-      // 202 = accepted for review; the §9b account-upgrade webhook settles it.
       return {
         pending: res.status === 202 || data?.status === "PENDING_REVIEW",
         message: data?.message as string | undefined,
@@ -171,18 +114,11 @@ export function Tier2Wizard({
       onSubmitted(result);
     },
     onError: (e: any) => {
-      /*
-       * The adapter answers a short bundle with `missing: [...]`. Naming the fields
-       * is far more useful than "verification failed", and it is the most likely
-       * error here.
-       */
       const missing = (e as { data?: { missing?: unknown } })?.data?.missing;
       if (Array.isArray(missing) && missing.length) {
         setSubmitError(
           `We still need: ${missing.join(", ")}. Please check the earlier steps.`,
         );
-        // Stay on `residence` — it carries the submit button and the summary, so the
-        // customer reads the missing list next to the thing it is about.
         setStep("residence");
         setShowErrors(true);
         return;
@@ -219,13 +155,13 @@ export function Tier2Wizard({
 
   return (
     <div className="max-w-md mx-auto">
-      {/* No back button here: the page header's chevron calls goBack via backRef. */}
+      {}
       <h2 className="text-xl font-bold">Upgrade to Tier 2</h2>
       <p className="mt-1 text-sm text-muted-foreground">
         Step {stepNumber(step)} of {TIER2_STEPS.length} · {TIER2_STEP_LABELS[step]}
       </p>
 
-      {/* Step rail */}
+      {}
       <ol className="my-5 flex items-center" data-testid="tier2-rail">
         {TIER2_STEPS.map((s, i) => {
           const done = TIER2_STEPS.indexOf(step) > i;
@@ -252,7 +188,7 @@ export function Tier2Wizard({
         })}
       </ol>
 
-      {/* Rejection banner — shown when the user is resubmitting after a decline */}
+      {}
       {rejectionReason && (
         <div className="mb-4 rounded-xl border border-destructive/20 bg-destructive-surface p-3.5">
           <div className="flex items-start gap-2.5">
@@ -268,7 +204,7 @@ export function Tier2Wizard({
         </div>
       )}
 
-      {/* ── Step 1: identity — the ID's details AND its two scans ────────── */}
+      {}
       {step === "identity" && (
         <div className="space-y-4">
           <StepIntro
@@ -312,14 +248,7 @@ export function Tier2Wizard({
             />
           </Field>
 
-          {/*
-            The NIN, asked for whenever the document is NOT a NIN.
-
-            9PSB require it on every Tier 2 upgrade regardless of which document is uploaded —
-            measured, `96 nin is required` — so a customer who picked a driver's licence, voter's card
-            or passport was previously rejected by the provider after completing the whole wizard.
-            Asked here, on the screen where they chose the document, rather than discovered later.
-          */}
+          {}
           {requiresSeparateNin(draft.idType) && (
             <Field label="Your NIN" error={err("nin")}>
               <Input
@@ -364,12 +293,7 @@ export function Tier2Wizard({
             A NIN does not expire, so no expiry date is needed for it.
           </p>
 
-          {/*
-            The ID card scans, directly under the number they carry. These used to be
-            two of five uploads on a separate "Photos" screen, which meant the
-            customer typed a number here and photographed the card it came from two
-            screens later.
-          */}
+          {}
           <StepImages
             fields={TIER2_STEP_IMAGES.identity}
             draft={draft}
@@ -379,7 +303,7 @@ export function Tier2Wizard({
         </div>
       )}
 
-      {/* ── Step 2: selfie — the two pictures of the person ──────────────── */}
+      {}
       {step === "selfie" && (
         <div className="space-y-4">
           <StepIntro
@@ -395,7 +319,7 @@ export function Tier2Wizard({
         </div>
       )}
 
-      {/* ── Step 3: residence — address, utility bill, PEP, summary, submit ─ */}
+      {}
       {step === "residence" && (
         <div className="space-y-4">
           <StepIntro
@@ -443,8 +367,6 @@ export function Tier2Wizard({
               <Select
                 value={draft.state}
                 onValueChange={(next) =>
-                  // 9PSB validates the state/LGA pair, and some LGA names repeat
-                  // across states — so changing state clears the LGA.
                   setDraft((d) => ({ ...d, state: next, localGovernment: "" }))
                 }
               >
@@ -479,16 +401,7 @@ export function Tier2Wizard({
               </SelectContent>
             </Select>
           </Field>
-          {/*
-            Postcode — required, and asked here rather than later.
-
-            Both clients share `validateTier2Step`, so this field is not optional for web:
-            omitting the input while the shared validator requires the value would block
-            Continue with an error pointing at a field that does not exist on the page.
-
-            The helper line explains itself for the same reason it does on mobile — no
-            Nigerian bank asks for a postcode, so without a reason the field reads as a bug.
-          */}
+          {}
           <Field label="Postcode" error={err("postalCode")}>
             <Input
               className="h-11"
@@ -515,10 +428,7 @@ export function Tier2Wizard({
               data-testid="input-place-of-birth"
             />
           </Field>
-          {/*
-            The utility bill sits with the address it is evidence for, rather than
-            three screens away in a bundle of five unrelated uploads.
-          */}
+          {}
           <StepImages
             fields={TIER2_STEP_IMAGES.residence}
             draft={draft}
@@ -526,11 +436,7 @@ export function Tier2Wizard({
             error={err("images") ? errors.images : undefined}
           />
 
-          {/*
-            The PEP declaration. This had its own screen, which is hard to justify for
-            one radio group — and it is a question about the customer's standing, which
-            belongs with the rest of their circumstances rather than alone.
-          */}
+          {}
           <div className="space-y-2 pt-1">
             <p className="text-sm font-semibold text-foreground">
               Are you a politically exposed person?
@@ -575,16 +481,7 @@ export function Tier2Wizard({
             )}
           </div>
 
-          {/*
-            The summary, immediately above submit.
-
-            This is what the `review` step used to be. The check it offered was worth
-            keeping — a customer about to hand over an ID number and five photos should
-            see what is going — but a screen that collected nothing was the fifth of
-            five, and being counted through it is what the complaint was about. So it
-            is one card, not a page: a line per group, with Edit links back to the two
-            steps that are not on screen.
-          */}
+          {}
           <SubmitSummary
             draft={draft}
             idTypeLabel={selectedType?.label ?? draft.idType}
@@ -616,7 +513,7 @@ export function Tier2Wizard({
         </div>
       )}
 
-      {/* Nav — the last step submits; every other step continues. */}
+      {}
       <div className="mt-6 space-y-2">
         {step === TIER2_STEPS[TIER2_STEPS.length - 1] ? (
           <Button
@@ -682,17 +579,6 @@ function Field({
   );
 }
 
-/**
- * The image capture cards belonging to one step, plus that step's image error.
- *
- * Extracted because all three steps now render some images — the old wizard had a
- * single `photos` screen, so this loop existed once inline. Driven by the shared
- * `TIER2_STEP_IMAGES` map so a step cannot render a card for an image the shared
- * validator does not check on that step, or vice versa.
- *
- * The running total is the whole bundle's, not this step's: the budget 9PSB enforces
- * is on the request, so a per-step figure would understate what is being sent.
- */
 function StepImages({
   fields,
   draft,
@@ -727,17 +613,6 @@ function StepImages({
   );
 }
 
-/**
- * A compact "here is what we are about to send", rendered above the submit button.
- *
- * One line per group rather than the four expandable cards the `review` screen used,
- * because this has to fit above the submit button without pushing it off screen — the
- * point is that the customer can check the summary and submit in one view, instead of
- * being walked to a fifth page to do it.
- *
- * Only `identity` and `selfie` get Edit links. The address, bill and PEP answer are
- * on this screen already, a scroll away, so a link back to it would be a link to here.
- */
 function SubmitSummary({
   draft,
   idTypeLabel,
@@ -808,7 +683,6 @@ function SummaryRow({
   value: string;
   onEdit?: () => void;
 }) {
-  // "—" and "… missing" both mean the provider would reject this, so both are red.
   const missing = value === "—" || value.endsWith("missing");
   return (
     <div className="flex items-baseline justify-between gap-3 text-sm">

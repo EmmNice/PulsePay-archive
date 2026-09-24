@@ -1,32 +1,3 @@
-/**
- * A customer's account can only ever be their CURRENT provider's account.
- *
- * ## The incident
- *
- * A customer who had been migrated to 9PSB was still shown a Wema Bank account number
- * left behind by the retired Monnify integration — and two different customers were
- * shown the SAME number.
- *
- * Monnify issued *collection* accounts: one account number shared across many
- * customers, with the payer identified by a transaction reference rather than by the
- * account number. So a leftover row is not merely stale, it is not addressable to one
- * person at all, and money sent to it reaches an account this platform no longer
- * collects from.
- *
- * ## The root cause, and why these are database tests
- *
- * `virtual_accounts` had no provider column. Provider identity was inferred by
- * regexing the `bank_name` string — a provider-supplied display field, decorated per
- * environment ("Wema Bank (Dev)"), which several provisioning paths also defaulted to
- * `?? "9PSB"`. So a record the approved provider had never opened could be labelled as
- * though it had, and would then pass every check for the rest of its life.
- *
- * The fix is a real `provider` column plus provider-scoped reads. That is a data-layer
- * invariant, so asserting it against source text would prove nothing. These run the
- * actual queries against a real Postgres (PGlite) with legacy rows present.
- *
- * Covers the nine required cases; each `it` names which.
- */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -53,16 +24,11 @@ const {
   VIRTUAL_ACCOUNT_PROVIDER_LEGACY,
 } = schema;
 
-/** The customer from the incident: migrated to 9PSB, still holding a Monnify row. */
 const MIGRATED_USER = "user-migrated";
-/** A customer who only ever had the legacy integration. */
 const LEGACY_ONLY_USER = "user-legacy-only";
-/** A second customer sharing the legacy collection account — the isolation failure. */
 const OTHER_LEGACY_USER = "user-legacy-other";
-/** A customer provisioned entirely under 9PSB. */
 const CLEAN_USER = "user-clean";
 
-/** The shared Monnify/Wema collection account both legacy customers were shown. */
 const LEGACY_COLLECTION_ACCOUNT = "9098115792";
 const PSB_ACCOUNT_MIGRATED = "1100072516";
 const PSB_ACCOUNT_CLEAN = "1100040229";
@@ -135,7 +101,6 @@ beforeEach(async () => {
       ('${CLEAN_USER}',       'clean@example.com',    'Tolu',  'Ade',    1, 'PPCLEAN',                      '1995-07-08', 'male');
   `);
 
-  // The migrated customer holds BOTH: the leftover Monnify row and a real 9PSB wallet.
   await testDb.insert(virtualAccounts).values([
     {
       userId: MIGRATED_USER,
@@ -144,7 +109,6 @@ beforeEach(async () => {
       accountNumber: LEGACY_COLLECTION_ACCOUNT,
       bankName: "Wema Bank (Dev)",
       bankCode: "035",
-      // Monnify-only concept; its presence is itself evidence of a legacy row.
       contractCode: "MNFY_CONTRACT_1",
       provider: VIRTUAL_ACCOUNT_PROVIDER_LEGACY,
       isActive: true,
@@ -159,7 +123,6 @@ beforeEach(async () => {
       provider: VIRTUAL_ACCOUNT_PROVIDER_PSB,
       isActive: true,
     },
-    // Two customers holding the SAME legacy collection account — the reported defect.
     {
       userId: LEGACY_ONLY_USER,
       accountReference: "MONNIFY-REF-LEGACY-1",
@@ -193,13 +156,6 @@ beforeEach(async () => {
   ]);
 });
 
-/**
- * Read only the columns `buildOnboardingStatus` consults.
- *
- * `select()` without a projection asks for every column on the real `users` model,
- * which this file's deliberately-minimal DDL does not have — the failure then looks
- * like a provider bug rather than a fixture mismatch.
- */
 async function onboardingUser(userId: string) {
   const [row] = await testDb
     .select({
@@ -221,7 +177,6 @@ async function onboardingUser(userId: string) {
   return row;
 }
 
-// ── 1 & 3: migrated customer resolves to 9PSB only, with no Wema fallback ──────
 describe("(1,3) a customer who moved from Monnify to 9PSB gets ONLY the 9PSB account", () => {
   it("returns the 9PSB account, not the Wema one, even though both rows exist", async () => {
     const account = await storage.getVirtualAccount(MIGRATED_USER);
@@ -236,24 +191,13 @@ describe("(1,3) a customer who moved from Monnify to 9PSB gets ONLY the 9PSB acc
   });
 
   it("does not prefer the legacy row just because it was created first", async () => {
-    /*
-     * The legacy row is inserted first and therefore has the lower serial id. The old
-     * read was an unordered `const [va] = ...`, so "first row Postgres returns" was
-     * doing the choosing. Provider scoping is what makes the answer deterministic.
-     */
     const account = await storage.getVirtualAccount(MIGRATED_USER);
     expect(account?.accountReference).toBe("PP" + MIGRATED_USER);
   });
 });
 
-// ── 2: a legacy record in the database does not change the answer ──────────────
 describe("(2) a legacy Monnify/Wema record in the database is inert", () => {
   it("is still physically present — it is retained, not deleted", async () => {
-    /*
-     * Legacy rows are financial records: they are what a customer was shown and where
-     * money may have been sent, so reconciliation, disputes and any regulatory enquiry
-     * need them. Isolation is achieved by scoping the reads, not by destroying history.
-     */
     const rows = await testDb
       .select()
       .from(virtualAccounts)
@@ -268,7 +212,6 @@ describe("(2) a legacy Monnify/Wema record in the database is inert", () => {
   });
 
   it("cannot be resurrected by deactivating the 9PSB row", async () => {
-    // Even with no active 9PSB account left, the legacy row must not step in.
     await testDb
       .update(virtualAccounts)
       .set({ isActive: false })
@@ -283,7 +226,6 @@ describe("(2) a legacy Monnify/Wema record in the database is inert", () => {
   });
 });
 
-// ── 4: unavailable is an explicit state, never a substituted account ───────────
 describe("(4) when the 9PSB account is unavailable the answer is 'none', not a legacy account", () => {
   it("a customer with only a legacy row is reported as having no account", async () => {
     const account = await storage.getVirtualAccount(LEGACY_ONLY_USER);
@@ -291,12 +233,6 @@ describe("(4) when the 9PSB account is unavailable the answer is 'none', not a l
   });
 
   it("and is told to GENERATE one, not that they already have one", async () => {
-    /*
-     * `provisioned` used to be `!!user.walletAccountReference` — the retired provider's
-     * reference column, populated for every customer of that era. So these customers
-     * reported "you have an account" while holding a dead one, and the dashboard
-     * therefore never offered the button that would give them a real one. A dead end.
-     */
     const user = await onboardingUser(LEGACY_ONLY_USER);
     const status = buildOnboardingStatus(user, null);
     expect(status.account.provisioned).toBe(false);
@@ -311,23 +247,13 @@ describe("(4) when the 9PSB account is unavailable the answer is 'none', not a l
   });
 });
 
-// ── 5 & 6: fresh install and stale-cache install both resolve from the server ──
 describe("(5,6) the account is resolved from the backend, so install state cannot change it", () => {
   it("a fresh lookup with no prior state returns the 9PSB account", async () => {
-    // A fresh install holds nothing; the server answer IS the account.
     const account = await storage.getVirtualAccount(MIGRATED_USER);
     expect(account?.accountNumber).toBe(PSB_ACCOUNT_MIGRATED);
   });
 
   it("the server never returns a legacy account for a client to cache in the first place", async () => {
-    /*
-     * The client-side half of (6) — clearing the react-query cache at every auth
-     * boundary — is enforced in the mobile app and pinned by
-     * `provider-isolation-clients.test.ts`. This asserts the property that makes that
-     * sufficient: there is no response containing a legacy account for an old install
-     * to have cached, so synchronising can only ever replace stale data with correct
-     * data.
-     */
     for (const userId of [MIGRATED_USER, LEGACY_ONLY_USER, CLEAN_USER]) {
       const account = await storage.getVirtualAccount(userId);
       if (account) {
@@ -338,17 +264,14 @@ describe("(5,6) the account is resolved from the backend, so install state canno
   });
 });
 
-// ── 7: bank name and account number always come from one record ────────────────
 describe("(7) bank name and account number always belong to the same record", () => {
   it("returns them from a single row, so they cannot describe different accounts", async () => {
     const account = await storage.getVirtualAccount(MIGRATED_USER);
     expect(account).toBeDefined();
-    // Both fields, and the provider that vouches for them, come from one row.
     expect(account?.accountNumber).toBe(PSB_ACCOUNT_MIGRATED);
     expect(account?.bankName).toBe("9PSB");
     expect(account?.provider).toBe(VIRTUAL_ACCOUNT_PROVIDER_PSB);
 
-    // And that row is genuinely the one in the database, not an assembled view.
     const [row] = await testDb
       .select()
       .from(virtualAccounts)
@@ -364,7 +287,6 @@ describe("(7) bank name and account number always belong to the same record", ()
   });
 });
 
-// ── 8: no customer can receive another customer's account ─────────────────────
 describe("(8) a customer can never receive another customer's account", () => {
   it("each customer resolves to their own account only", async () => {
     const migrated = await storage.getVirtualAccount(MIGRATED_USER);
@@ -375,29 +297,16 @@ describe("(8) a customer can never receive another customer's account", () => {
   });
 
   it("a number shared by two customers attributes to NEITHER of them", async () => {
-    /*
-     * The heart of the incident. Two customers hold LEGACY_COLLECTION_ACCOUNT. Money
-     * arriving against it cannot be attributed, so `resolveAccountOwner` must return
-     * null and the credit must go to manual reconciliation. Guessing would credit one
-     * customer with another's deposit, which then has to be clawed back from somebody
-     * who did nothing wrong.
-     */
     const owner = await storage.resolveAccountOwner(LEGACY_COLLECTION_ACCOUNT);
     expect(owner).toBeNull();
   });
 
   it("attribution of a legitimate 9PSB number still works and names the right customer", async () => {
-    // Failing closed must not mean failing always.
     expect(await storage.resolveAccountOwner(PSB_ACCOUNT_MIGRATED)).toBe(MIGRATED_USER);
     expect(await storage.resolveAccountOwner(PSB_ACCOUNT_CLEAN)).toBe(CLEAN_USER);
   });
 
   it("attribution ignores legacy rows even when only ONE customer holds the number", async () => {
-    /*
-     * Not just an ambiguity guard. A legacy collection account is unattributable by
-     * nature — the payer was identified by a transaction reference, not the number — so
-     * even a uniquely-held legacy row must not receive money.
-     */
     await testDb
       .delete(virtualAccounts)
       .where(eq(virtualAccounts.accountReference, "MONNIFY-REF-LEGACY-2"));
@@ -405,7 +314,6 @@ describe("(8) a customer can never receive another customer's account", () => {
       .delete(virtualAccounts)
       .where(eq(virtualAccounts.accountReference, "MONNIFY-REF-MIGRATED"));
 
-    // Exactly one row now carries the number, and it is legacy.
     const rows = await testDb
       .select()
       .from(virtualAccounts)
@@ -416,7 +324,6 @@ describe("(8) a customer can never receive another customer's account", () => {
   });
 });
 
-// ── 9: a historical record cannot become active through fallback logic ─────────
 describe("(9) a historical provider record cannot become the active account", () => {
   it("is not promoted when the customer has no other account", async () => {
     const account = await storage.getVirtualAccount(OTHER_LEGACY_USER);
@@ -424,31 +331,14 @@ describe("(9) a historical provider record cannot become the active account", ()
   });
 
   it("is not promoted by the legacy wallet_account_reference column", async () => {
-    /*
-     * `users.wallet_account_reference` is the retired provider's reference renamed. An
-     * inbound-webhook path used to match an incoming ACCOUNT NUMBER against it — a
-     * provider reference compared against a NUBAN, two different kinds of identifier,
-     * on a non-unique column, read as `const [u] = ...`. It undid the ambiguity guard
-     * immediately above it and could credit real money to the wrong wallet. It has been
-     * removed with no replacement.
-     *
-     * Every seeded legacy customer has that column set to the collection account
-     * number, which is exactly the shape that fallback would have matched.
-     */
     const user = await onboardingUser(LEGACY_ONLY_USER);
     expect(user.walletAccountReference).toBe(LEGACY_COLLECTION_ACCOUNT);
 
-    // Despite that, nothing attributes the number to them.
     expect(await storage.resolveAccountOwner(LEGACY_COLLECTION_ACCOUNT)).toBeNull();
     expect(await storage.getVirtualAccount(LEGACY_ONLY_USER)).toBeUndefined();
   });
 
   it("cannot be relabelled into approval by editing its bank name", async () => {
-    /*
-     * The check used to be a regex over `bank_name`, so renaming a legacy row "9PSB"
-     * would have made it approved. Provider is now a separate stored fact, so a display
-     * string cannot confer approval.
-     */
     await testDb
       .update(virtualAccounts)
       .set({ bankName: "9PSB", bankCode: "120001" })
@@ -460,7 +350,6 @@ describe("(9) a historical provider record cannot become the active account", ()
   });
 });
 
-// ── The discriminator itself ───────────────────────────────────────────────────
 describe("isCurrentProviderAccount judges the stored provider, nothing else", () => {
   it.each([
     ["a 9PSB row", { provider: VIRTUAL_ACCOUNT_PROVIDER_PSB }, true],
@@ -476,28 +365,17 @@ describe("isCurrentProviderAccount judges the stored provider, nothing else", ()
   });
 
   it("is not fooled by a bank name", () => {
-    // The old implementation returned true for this.
     expect(isCurrentProviderAccount({ bankName: "9PSB" } as any)).toBe(false);
-    // And false for this, which is a real 9PSB account whose name 9PSB did not echo.
     expect(isCurrentProviderAccount({ provider: VIRTUAL_ACCOUNT_PROVIDER_PSB, bankName: null } as any)).toBe(true);
   });
 });
 
-// ── The database-level guarantee ───────────────────────────────────────────────
 describe("the database itself refuses two active rows on one account number", () => {
   it("rejects a second active row carrying an existing active number", async () => {
-    /*
-     * The application-level guards fail closed, but they are guards. This is the
-     * constraint that stops the state arising at all. Created by
-     * migrate_virtual_account_provider.ts as a PARTIAL unique index (active rows only),
-     * so retired rows may still duplicate a number that has since been reissued.
-     */
     await client.exec(`
       CREATE UNIQUE INDEX IF NOT EXISTS virtual_accounts_active_account_number_idx
         ON virtual_accounts (account_number) WHERE is_active;
     `).catch(() => {
-      // The seed intentionally contains active duplicates, so creating the index here
-      // can fail. Remove them first, then assert the constraint holds.
     });
 
     await testDb

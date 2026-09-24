@@ -20,50 +20,6 @@ import { api } from '@/lib/api';
 import { wantsHuman } from '@/lib/humanHandoffIntent';
 import { useLiveChat, type LiveChatMessage, type LiveChatSession } from '@/lib/liveChat';
 
-/**
- * PulsePay Support — one live conversation, kept.
- *
- * ## What changed, and why
- *
- * This screen used to hold the conversation in component state and POST each turn to
- * `/api/support/chat`. Three consequences, all reported:
- *
- *   1. Leaving the screen lost the thread. Nothing was stored, so "what did support tell me" had
- *      no answer.
- *   2. Asking for a person raised a form that opened a CASE and replied by email. A customer
- *      sitting in a chat was told to go and answer an email to carry on the same conversation.
- *   3. Nothing arrived on its own. An agent's reply appeared only if the customer happened to
- *      send something else.
- *
- * The conversation now lives on the server with a gapless `seq` per message, and a WebSocket
- * delivers additions as they happen. A human takes over IN PLACE: the assistant's turns, the
- * customer's, and an agent's are the same thread in the same order, and a takeover is a change of
- * author rather than a move to another surface.
- *
- * ## What the socket is and is not
- *
- * It only delivers. Every send is an ordinary authenticated POST, so a dropped socket costs the
- * customer immediacy and nothing else — they can still send, and anything missed arrives on the
- * next read. The previous live chat on this platform was removed for relaying messages over a
- * socket with nothing checked per message, and that must not come back.
- *
- * ## Closing is terminal
- *
- * When support closes a chat it stays closed: the composer goes away and the customer starts a new
- * one. A reopen would mean an agent who has finished and moved on is silently back on the hook for
- * a thread nobody is watching. The closed thread stays readable in the history list.
- */
-/**
- * Shown when a conversation has no turns yet.
- *
- * A plain string rather than JSX text, so the apostrophes are real apostrophes rather than
- * `&apos;` entities — `support-brand.test.ts` pins this wording, and the customer-facing name is
- * PulsePay Support rather than the engine behind it.
- *
- * It is NOT a stored message. The old screen seeded local state with a fake assistant turn, which
- * then had to be filtered out of every transcript and every history payload by id. The thread is
- * server-held now, so a greeting that nobody said stays out of it.
- */
 const GREETING =
   "Hi! You're chatting with PulsePay Support. Ask me anything and I'll do my best to help. " +
   "If I can't, I'll pass you to a member of our team.";
@@ -95,7 +51,6 @@ export default function SupportChatScreen() {
   const [showHistory, setShowHistory] = useState(false);
   const [escalating, setEscalating] = useState(false);
 
-  // Check assistant availability. Not gated on — see the banner note below.
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -115,28 +70,8 @@ export default function SupportChatScreen() {
     setInput('');
     try {
       await send(text);
-      /*
-       * A request for a person is answered by fetching a person.
-       *
-       * The message is sent FIRST so it is on the record either way, then the escalation is
-       * requested directly rather than being left to the model to notice. The old screen handed
-       * "I want to speak to a human" to the assistant and hoped it emitted a handover marker; when
-       * it did not, the customer got a list of support channels — one of which was this chat — and
-       * no person was ever told.
-       *
-       * `requestAgent` is idempotent server-side, so this is safe alongside the assistant deciding
-       * to escalate the same turn.
-       */
       if (wantsHuman(text)) await requestAgent();
     } catch {
-      /*
-       * Deliberately silent, and deliberately not a bubble.
-       *
-       * The thread is server-held now, so a failed send has not corrupted anything: the message
-       * either exists or it does not, and the next read settles it. Injecting a fake "something
-       * went wrong" turn would put a message in the transcript that no participant said, which an
-       * agent then has to read past.
-       */
     }
   }, [input, sending, closed, send, requestAgent]);
 
@@ -145,7 +80,6 @@ export default function SupportChatScreen() {
     try {
       await requestAgent();
     } catch {
-      /* The status strip reflects the real state on the next read. */
     } finally {
       setEscalating(false);
     }
@@ -166,11 +100,6 @@ export default function SupportChatScreen() {
     ({ item }: { item: LiveChatMessage }) => {
       const isCustomer = item.author === 'customer';
 
-      /*
-       * A system line is not somebody speaking — it is the thread reporting what happened to it
-       * ("connecting you to a person", "this chat was closed"). Centred and quiet so it reads as a
-       * state change rather than as a participant with an opinion.
-       */
       if (item.author === 'system') {
         return (
           <View style={styles.systemRow}>
@@ -197,17 +126,12 @@ export default function SupportChatScreen() {
               {isAgent ? (
                 <Feather name="user" size={13} color={colors.success} />
               ) : (
-                /* The drawn mark, not a stock speech bubble — see components/brand/AssistMark.tsx. */
                 <AssistMark size={13} color={colors.primary} strokeWidth={2} />
               )}
             </View>
           )}
           <View style={styles.bubbleColumn}>
-            {/*
-              Named only for an agent's turn. The assistant does not introduce itself on every
-              message, and the agent's REAL name is never sent to the client — the server masks it
-              to "PulsePay Support" so staff identities are not handed out.
-            */}
+            {}
             {isAgent && (
               <Text style={[styles.authorName, { color: colors.mutedForeground }]}>
                 {item.authorName ?? 'PulsePay Support'}
@@ -241,7 +165,6 @@ export default function SupportChatScreen() {
     [colors],
   );
 
-  /** One row in the history list. */
   const renderHistoryRow = useCallback(
     (s: LiveChatSession) => (
       <TouchableOpacity
@@ -275,10 +198,7 @@ export default function SupportChatScreen() {
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
-      {/*
-        The customer-facing name is PulsePay Support. PulseAssist is the engine behind it and is
-        credited in the subtitle — it is not a product the customer talks to.
-      */}
+      {}
       <ScreenHeader
         title="PulsePay Support"
         subtitle={withAgent ? 'A member of our team is on this chat' : 'Powered by PulseAssist'}
@@ -295,15 +215,7 @@ export default function SupportChatScreen() {
         }
       />
 
-      {/*
-        ── The status strip ──────────────────────────────────────────────────────
-        Honest about the connection, because the customer's next move depends on it. "Reconnecting"
-        while a person is typing is very different from a silent chat that looks fine — and the old
-        screen could not tell the difference because nothing arrived on its own at all.
-
-        Only shown once there is a live conversation; on a closed thread it would describe a socket
-        that is deliberately not connected.
-      */}
+      {}
       {!!session && !closed && (
         <View style={styles.statusStrip}>
           <View
@@ -321,11 +233,7 @@ export default function SupportChatScreen() {
                 : 'Live'
               : 'Reconnecting…'}
           </Text>
-          {/*
-            An explicit way to reach a person, offered only while the assistant is handling it.
-            A standing pill was reported as clutter on an assistant-first screen, so this sits in
-            the status line instead — present, not shouting, and gone the moment it is redundant.
-          */}
+          {}
           {withAssistant && (
             <TouchableOpacity
               onPress={onRequestAgent}
@@ -341,15 +249,7 @@ export default function SupportChatScreen() {
         </View>
       )}
 
-      {/*
-        The chat renders immediately. It is not gated on /api/ai/status.
-
-        It used to be: `aiAvailable === null` painted a full-screen spinner, so opening support meant
-        watching one until a network round trip finished before the composer even existed. On a slow
-        connection that is seconds of nothing on a screen somebody opened because they already have
-        a problem — and the probe is not load-bearing. Nothing about typing a question requires
-        knowing the model's health in advance, and reaching a person needs no model at all.
-      */}
+      {}
       {aiAvailable === false && !withAgent && !closed && (
         <View
           style={[
@@ -372,7 +272,7 @@ export default function SupportChatScreen() {
         </View>
       )}
 
-      {/* ── Previous chats ── */}
+      {}
       {showHistory && (
         <View style={[styles.historyPanel, { borderColor: colors.border }]} testID="chat-history-panel">
           <Text style={[styles.historyHeading, { color: colors.mutedForeground }]}>Previous chats</Text>
@@ -437,12 +337,7 @@ export default function SupportChatScreen() {
           />
         )}
 
-        {/*
-          ── Closed is closed ──────────────────────────────────────────────────────
-          No composer, and no way to type into a thread nobody is watching. Reopening would put an
-          agent who has finished back on the hook silently, so the customer starts a new chat and
-          this one stays readable in the history.
-        */}
+        {}
         {closed ? (
           <View
             style={[
@@ -490,11 +385,6 @@ export default function SupportChatScreen() {
                   color: colors.foreground,
                 },
               ]}
-              /*
-               * Stays editable while a send is in flight and while the socket is down. A disabled
-               * composer gives the customer nothing to do and no explanation, and sending does not
-               * depend on the socket — only receiving does.
-               */
               onSubmitEditing={onSend}
               returnKeyType="send"
               testID="input-chat-message"

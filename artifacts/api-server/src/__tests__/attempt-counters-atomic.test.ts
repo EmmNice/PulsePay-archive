@@ -1,32 +1,3 @@
-/**
- * Every credential-attempt counter has to be advanced by the database.
- *
- * ## The pattern this file exists to keep out
- *
- * Four places counted failed attempts like this:
- *
- *     const row = await db.select(...)          // reads attempts = 0
- *     await bcrypt.compare(secret, row.hash)    // ~300ms at cost 12
- *     await db.update(...).set({ attempts: row.attempts + 1 })
- *
- * bcrypt is slow on purpose, so the gap between the read and the write is huge.
- * Every guess arriving inside it reads the same number and writes the same number
- * back, and the counter never advances past one. The lockout that the whole
- * design leans on then never fires:
- *
- *   - `verifyTransferPin` — 4 attempts on a 4-digit transfer PIN (fixed
- *     separately, see pin-attempt-atomicity.test.ts)
- *   - `verifyCode` — 5 attempts on a 6-digit email/phone verification code. The
- *     code comment above the write already WARNED against reading the value
- *     first; the line underneath did it anyway, which is worse than no comment,
- *     because a reviewer trusts it.
- *   - `/api/auth/login` and `/api/auth/verify-password` — 5 attempts on the
- *     account password. The IP limiter still capped throughput, but the
- *     per-account block, which is the part that survives an attacker rotating
- *     IPs, did not exist under any concurrency.
- *   - `/api/cards/:cardId/pin/verify` — 3 attempts on a 4-digit card PIN, on a
- *     route with no rate limiter of its own at all.
- */
 import fs from "fs";
 import path from "path";
 
@@ -58,15 +29,6 @@ const { verifyCode, MAX_ATTEMPTS } = await import("../contactVerification.js");
 
 const SRC = path.resolve(__dirname, "..");
 
-/**
- * Source with comments removed.
- *
- * The fixes are explained in prose that quotes the very shapes these assertions
- * forbid, so matching raw source would match the explanation rather than the code.
- */
-// The `/*` must start a line: routes.ts contains a line comment mentioning the
-// route pattern "/api/admin/invites/*", and treating that as a comment opener
-// swallows 130 lines of real code.
 const read = (rel: string) =>
   fs
     .readFileSync(path.join(SRC, rel), "utf8")
@@ -95,8 +57,6 @@ beforeAll(async () => {
 beforeEach(async () => {
   delete process.env.SANDBOX_PHONE_OTP;
   await client.exec(`DELETE FROM contact_verifications;`);
-  // Cost 4, not the production 12: these tests are about the counter, and a dozen
-  // sequential cost-12 hashes would dominate the run.
   const hash = await bcrypt.hash(REAL_CODE, 4);
   await client.query(
     `INSERT INTO contact_verifications (user_id, channel, destination, code_hash, expires_at)
@@ -134,15 +94,12 @@ describe("verification codes — one guess at a time", () => {
   it("accepts the correct code while attempts remain", async () => {
     await guess("000000");
     expect(await guess(REAL_CODE)).toEqual({ ok: true });
-    // Consumed, so it cannot be replayed.
     expect((await guess(REAL_CODE)) as any).toMatchObject({ code: "NO_CODE" });
   });
 });
 
 describe("verification codes — all at once, the way a script would", () => {
   it("counts every concurrent guess", async () => {
-    // Before the fix, twenty simultaneous wrong codes all read attempts = 0 and
-    // wrote 1, so the 6-digit space stayed open indefinitely.
     await Promise.all(Array.from({ length: 20 }, () => guess("000000")));
     expect(await attempts()).toBeGreaterThanOrEqual(MAX_ATTEMPTS);
     expect((await guess(REAL_CODE)) as any).toMatchObject({ code: "TOO_MANY_ATTEMPTS" });
@@ -166,8 +123,6 @@ describe("the password counter is advanced in SQL", () => {
   it("has no read-then-add left on either password route", () => {
     expect(auth).not.toContain("(user.passwordAttempts ?? 0) + 1");
     const helper = auth.match(/countFailedPasswordAttempt\(/g) ?? [];
-    // One definition plus the two call sites: /api/auth/login and
-    // /api/auth/verify-password (the app-lock unlock).
     expect(helper.length).toBe(3);
   });
 
@@ -176,7 +131,6 @@ describe("the password counter is advanced in SQL", () => {
   });
 
   it("fails closed if the row is gone", () => {
-    // Returning 0 would mean "no attempts used" for an account we cannot see.
     expect(auth).toContain("return row?.passwordAttempts ?? LOGIN_ATTEMPT_LIMIT;");
   });
 });
@@ -192,16 +146,9 @@ describe("the card PIN counter, and the freeze it triggers", () => {
   });
 
   it("freezes through the lifecycle service, so the issuer blocks the card too", () => {
-    /*
-     * The bug: the branch that reached the third wrong PIN wrote
-     * `{ cardPinAttempts: newAttempts, status: "frozen" }` straight to our table
-     * and never called the issuer. Only the guard clause on a LATER request went
-     * through the lifecycle service — so an attacker who stopped after the third
-     * guess left the customer looking at a frozen card that was still spendable.
-     */
     expect(body).not.toMatch(/status:\s*"frozen"/);
     const freezes = body.match(/cardLifecycle\s*\n?\s*\.transition\(|cardLifecycle\.transition\(/g) ?? [];
-    expect(freezes.length).toBe(2); // the guard clause and the attempt that trips it
+    expect(freezes.length).toBe(2);
     expect(body).toContain('reason: "PIN_LOCKOUT"');
   });
 

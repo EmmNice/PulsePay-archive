@@ -1,16 +1,3 @@
-/**
- * Airtime and data reach 9PSB as an 11-digit Nigerian number, whatever the customer typed.
- * ─────────────────────────────────────────────────────────────────────────────
- * The recipient number for a top-up IS the product target, and 9PSB's topup endpoints want it as
- * `0XXXXXXXXXX`. The purchase route validated only "at least ten characters", so a customer writing
- * their own number as `+2348012345678` or `8012345678` — both ordinary — reached 9PSB unchanged and
- * could be rejected (`responseCode 300`) and refunded for a number that was never wrong.
- *
- * `deliverBill` now canonicalises the number with `normalizeNgPhone` before the 9PSB call, the same
- * function the electricity/cable path uses for `customerPhone`. This pins that the value SENT is the
- * normalized one, and that a value which cannot be normalized is passed through unchanged (no worse
- * than before).
- */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
@@ -89,7 +76,6 @@ describe("the recipient number is canonicalised before 9PSB sees it", () => {
   });
 
   it("passes an unnormalizable value through unchanged rather than blocking", async () => {
-    // Genuinely malformed: no worse than before, and 9PSB's own rejection is then a real one.
     await deliverBill(airtime("not-a-number"));
     expect(purchaseAirtime.mock.calls[0][0].phoneNumber).toBe("not-a-number");
   });

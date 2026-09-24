@@ -1,37 +1,3 @@
-/**
- * Forensic transaction trace.
- * ─────────────────────────────────────────────────────────────────────────────
- * Everything this platform knows about one ledger row, on one screen, so that answering
- * "where is my money?" does not require an engineer with a psql prompt joining six tables from
- * memory while a customer waits.
- *
- * ── THE ACTIONS COME FROM THE SERVER ─────────────────────────────────────────
- *
- * This component does not decide which endpoint can settle a transaction. It renders
- * `availableActions` exactly as the trace API returns it, and each entry names an EXISTING
- * audited endpoint:
- *
- *   Requery provider → POST /api/admin/transfers/:id/requery
- *                      Reads the provider, then hands the outcome to the transfer state machine.
- *                      It never credits a wallet.
- *   Approve refund   → POST /api/admin/transfers/:id/approve-refund
- *                      The single path that returns a failed transfer's money, once.
- *   Force reconcile  → PATCH /api/admin/users/:userId/balance
- *                      The existing dual-controlled adjustment. Answers 202 and waits for a
- *                      second administrator.
- *
- * Nothing here posts to a money endpoint of its own, and the button labels are not free to
- * imply otherwise: "Force Reconcile" opens a dual-control request, so it says so.
- *
- * ── WHY A 202 IS RENDERED AS A 202 ───────────────────────────────────────────
- *
- * The balance adjustment is behind four-eyes. Telling an operator "customer credited" when the
- * request is actually queued is how the same correction gets submitted twice by two people who
- * each believed the first attempt failed. `onDualControl` is the console's single helper for
- * that response and is passed in rather than re-implemented, so there is exactly one place that
- * knows what 202 means.
- */
-
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest, API_BASE } from "@/lib/queryClient";
@@ -80,7 +46,6 @@ export interface BillExceptionRow {
   detail: string;
 }
 
-/** The bill leg. Null for anything that is not airtime, data, electricity or cable. */
 export interface BillReconciliationData {
   provider: string | null;
   providerReference: string | null;
@@ -118,13 +83,6 @@ export interface TraceData {
   ledger: Record<string, any>;
   counterparties: { fromWallet: any; toWallet: any };
   idempotency: any[];
-  /**
-   * Which provider's systems hold this movement, and how strongly that is established.
-   *
-   * Optional, so a response from a server that predates this field renders without the panel rather
-   * than showing "Unknown" — "this build does not send it" and "the rail could not be established"
-   * are different statements and only the second one is about the money.
-   */
   providerAttribution?: {
     row: { rail: string; basis: string; confidence: string };
     reference: { rail: string; basis: string; confidence: string };
@@ -142,7 +100,6 @@ export interface TraceData {
   evidenceGaps: Array<{ field: string; reason: string }>;
 }
 
-/** Human labels for the five lifecycle stages, so the timeline reads the same as the brief. */
 export const STAGE_LABELS: Record<string, string> = {
   initiated: "User Initiated",
   ledger: "Local Ledger Debited",
@@ -151,14 +108,6 @@ export const STAGE_LABELS: Record<string, string> = {
   settled: "Final Status Settlement",
 };
 
-/**
- * Icon and colour per state.
- *
- * `unknown` is deliberately its own state with its own icon, not folded into `pending`. "We
- * cannot tell whether the provider was called" and "the provider has not answered yet" lead to
- * different decisions, and showing both as a grey clock is how somebody refunds a payment that
- * is still in flight.
- */
 export function stateAppearance(state: string): { Icon: typeof Circle; className: string; word: string } {
   switch (state) {
     case "done":
@@ -172,7 +121,6 @@ export function stateAppearance(state: string): { Icon: typeof Circle; className
   }
 }
 
-/** Values worth showing on the ledger card, in the order an investigator reads them. */
 const LEDGER_FIELDS: Array<[label: string, key: string]> = [
   ["Internal status", "status"],
   ["Type", "type"],
@@ -186,32 +134,6 @@ const LEDGER_FIELDS: Array<[label: string, key: string]> = [
   ["Created (WAT)", "createdAtWat"],
 ];
 
-/**
- * Whose system holds this money — named, with its provenance, right under the reference.
- *
- * ## What this replaces
- *
- * Nothing. That is the defect. "Provider reference" above renders a bare value with no provider
- * name for every kind of transaction, and the only field in this whole file that prints a provider
- * NAME reads `trace.billReconciliation.provider`, which is null unless the row is a bill.
- *
- * Meanwhile this screen sits inside a console whose tab is "9PSB Integration", whose inbound panel
- * prints the words "9PSB reference" in front of every row, and whose section copy says "checked
- * against 9PSB's own ledger". So an operator reading `ref_hdiVHC7gZAXNBBrWVihF` here concluded
- * 9PSB — and was being invited to. An unlabelled value inherits the label of the frame around it.
- *
- * ## Why the confidence is shown and not hidden
- *
- * It would look tidier to print "9PSB" and stop. But `proven` and `declared` are different facts:
- * one was read from a provider column on this row, the other is derived from how this build routes
- * that kind of movement — true today, silently wrong the day a second provider is added, with
- * nothing in the data to mark the old rows.
- *
- * On the one screen whose purpose is deciding whether to move money, that difference is the
- * difference between checking and assuming. So `declared` is rendered visibly weaker than `proven`,
- * `Unknown` is rendered as a real answer rather than a dash, and every case carries the sentence
- * explaining how it was reached.
- */
 function ProviderAttributionPanel({
   attribution,
 }: {
@@ -221,11 +143,6 @@ function ProviderAttributionPanel({
     conflict: string | null;
   };
 }) {
-  /*
-   * Absent on a response from an older server. The panel disappears rather than rendering
-   * "Unknown", because "this build does not send it" and "the rail could not be established" are
-   * different things and only one of them is about the money.
-   */
   if (!attribution) return null;
 
   const { row, reference, conflict } = attribution;
@@ -283,12 +200,7 @@ function ProviderAttributionPanel({
         </div>
       </div>
 
-      {/*
-        Shown only when the row and its reference disagree, and it is the reason this panel has two
-        columns instead of one. A card row carrying `ref_…` agrees and this stays silent; a row
-        attributed to a bank rail carrying an issuer-shaped reference does not — and that is exactly
-        the moment to read rather than press a refund button.
-      */}
+      {}
       {conflict && (
         <div
           className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2"
@@ -346,7 +258,6 @@ export default function TransactionTrace({
 }: {
   txId: number;
   onBack: () => void;
-  /** The console's single 202 handler. Returns true when the request was queued for approval. */
   onDualControl: (res: Response) => Promise<boolean>;
 }) {
   const { toast } = useToast();
@@ -365,11 +276,6 @@ export default function TransactionTrace({
       return res.json();
     },
     onSuccess: (data: any) => {
-      /*
-       * The provider's own words, not a reassuring paraphrase. "Still pending" has to survive
-       * to the screen intact — it is the answer that means DO NOT refund yet, because the money
-       * may be in flight.
-       */
       toast({ title: `Provider says: ${data?.outcome ?? "unknown"}`, description: data?.message });
       queryClient.invalidateQueries({ queryKey: [traceKey] });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/transfers/pending"] });
@@ -394,15 +300,6 @@ export default function TransactionTrace({
 
   const reconcileMut = useMutation({
     mutationFn: async ({ endpoint, amount, note }: { endpoint: string; amount: number; note: string }) => {
-      /*
-       * `sourceTransactionId` is what lets the server refuse a SECOND refund.
-       *
-       * This adjustment creates money from a typed amount, and until now it referenced nothing — so a
-       * reversal issued yesterday and a Force Reconcile today could not see each other, and the same
-       * case was paid twice. Naming the transaction being acted on is the whole guard; the server
-       * checks it against the existing reversal, the transfer's refund credit and any case already
-       * resolved with a refund. See admin/refundOnce.ts.
-       */
       const res = await apiRequest("PATCH", endpoint, { amount, note, sourceTransactionId: txId });
       const awaitingApproval = await onDualControl(res);
       if (!awaitingApproval && !res.ok) {
@@ -411,8 +308,6 @@ export default function TransactionTrace({
       return { awaitingApproval };
     },
     onSuccess: ({ awaitingApproval }) => {
-      // Clear either way: the figure is now on the draft, and leaving it in the box invites a
-      // second, duplicate submission by the same admin.
       setReconcileAmount("");
       setReconcileNote("");
       setShowReconcile(false);
@@ -467,7 +362,7 @@ export default function TransactionTrace({
         </div>
       </div>
 
-      {/* ── Lifecycle timeline ─────────────────────────────────────────────── */}
+      {}
       <Panel
         title="Audit trail"
         subtitle="Where this transaction reached, and where it stopped."
@@ -508,7 +403,7 @@ export default function TransactionTrace({
         </p>
       </Panel>
 
-      {/* ── Internal ledger ────────────────────────────────────────────────── */}
+      {}
       <Panel title="PulsePay ledger event" subtitle="What we recorded, in our own books." testId="trace-ledger">
         <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
           {LEDGER_FIELDS.map(([label, key]) => (
@@ -572,18 +467,14 @@ export default function TransactionTrace({
         </div>
       </Panel>
 
-      {/* ── Bill leg ───────────────────────────────────────────────────────── */}
+      {}
       {trace.billReconciliation && (
         <Panel
           title="Bill vend and reconciliation"
           subtitle="What we charged the customer, what the provider charged us, and whether the two agree."
           testId="trace-bill"
         >
-          {/*
-            Our status and the provider's, adjacent and labelled as different things. They are
-            produced by different parties and disagreeing is the whole point of this panel, so
-            putting them in one row is the layout doing the explaining.
-          */}
+          {}
           <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
             <Field label="PulsePay status" value={trace.billReconciliation.pulsepayStatus} />
             <Field label="Provider status (verbatim)" value={trace.billReconciliation.providerStatus} />
@@ -612,11 +503,7 @@ export default function TransactionTrace({
                 Awaiting reconciliation
               </p>
               <p className="text-sm break-words">{trace.billReconciliation.reconciliationNote}</p>
-              {/*
-                Said explicitly, because the instinct on seeing a held payment is to release it. The
-                row is not stuck by accident — it is held BECAUSE the outcome is unknown, and a vend
-                that may have been delivered must not be refunded on a guess.
-              */}
+              {}
               <p className="text-caption text-muted-foreground mt-1.5">
                 Confirm with the provider before refunding. This transaction was not settled
                 automatically because the provider never gave a definitive result, so the service may
@@ -625,13 +512,7 @@ export default function TransactionTrace({
             </div>
           )}
 
-          {/*
-            ── The electricity token ────────────────────────────────────────────
-            "Did the customer receive what they paid for" is the first question in an electricity
-            dispute, and the ledger status does not answer it: a row can be `completed` with no token,
-            which is a customer debited for nothing they can use. So the absence is stated rather than
-            being an empty space somebody has to interpret.
-          */}
+          {}
           {trace.billReconciliation.pulsepayStatus !== "refunded" &&
             (trace.billReconciliation.meterToken ? (
               <div
@@ -662,11 +543,7 @@ export default function TransactionTrace({
                   <p className="text-overline text-muted-foreground mb-1">
                     No meter token recorded
                   </p>
-                  {/*
-                    The distinction that decides what to do next. 9PSB's status endpoint returns no
-                    token at all, so a token for a vend that settled asynchronously can only ever
-                    arrive by their meterToken webhook — there is no requery that would recover it.
-                  */}
+                  {}
                   <p className="text-xs text-muted-foreground">
                     For a prepaid meter this means the customer has nothing to enter. 9PSB's status
                     endpoint never returns a token, so it can only arrive on their meterToken webhook —
@@ -677,7 +554,7 @@ export default function TransactionTrace({
               )
             ))}
 
-          {/* The two numbers a bill dispute turns on, side by side. */}
+          {}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-3 border-t border-border/60">
             <div>
               <p className="text-overline text-muted-foreground mb-1.5">
@@ -701,11 +578,6 @@ export default function TransactionTrace({
                   <Field label="Margin" value={trace.billReconciliation.providerCost.netMargin} />
                 </div>
               ) : (
-                /*
-                  Never a bare dash. An empty cost is not evidence our float was untouched — 9PSB
-                  simply never reports what a vend cost — and an operator who reads the blank as zero
-                  concludes nothing was spent and closes a real loss.
-                */
                 <p className="text-sm text-muted-foreground break-words" data-testid="trace-bill-no-cost">
                   Not recorded. {trace.billReconciliation.providerCostNote}
                 </p>
@@ -749,11 +621,7 @@ export default function TransactionTrace({
                   </li>
                 ))}
               </ul>
-              {/*
-                Stated on the screen that shows the discrepancy, not buried in a runbook. Every
-                remediation goes through the dual-controlled balance adjustment below; nothing on
-                this page moves money.
-              */}
+              {}
               <p className="text-caption text-muted-foreground mt-2">
                 This page reports only. Correcting a discrepancy goes through the dual-controlled
                 balance adjustment, which needs a second approver.
@@ -763,7 +631,7 @@ export default function TransactionTrace({
         </Panel>
       )}
 
-      {/* ── Provider side ──────────────────────────────────────────────────── */}
+      {}
       <Panel
         title="Provider trace"
         subtitle="The payout leg, the receipts we logged, and anything held in suspense."
@@ -854,7 +722,7 @@ export default function TransactionTrace({
         )}
       </Panel>
 
-      {/* ── What we do not hold ────────────────────────────────────────────── */}
+      {}
       <Panel
         title="Not captured"
         subtitle="Stated so an absence here is not mistaken for an absence at the provider."
@@ -870,7 +738,7 @@ export default function TransactionTrace({
         </ul>
       </Panel>
 
-      {/* ── Actions ────────────────────────────────────────────────────────── */}
+      {}
       <Panel
         title="Reconciliation"
         subtitle="Each action is an existing audited endpoint. This screen adds no new way to move money."
@@ -919,11 +787,7 @@ export default function TransactionTrace({
           </Button>
         </div>
 
-        {/*
-          Requery is offered only while the transfer is still pending, because that is the only
-          state the endpoint will act on — it returns "already <status>" otherwise. Disabled with
-          the reason shown, rather than hidden: a missing button looks like a broken page.
-        */}
+        {}
         {!requery && (
           <p className="text-caption text-muted-foreground">
             Requery is unavailable — it applies only to a bank transfer still marked pending.
@@ -994,11 +858,7 @@ export default function TransactionTrace({
               {reconcileMut.isPending && <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />}
               Send for approval
             </Button>
-            {/*
-              A reason is required, not optional. This string becomes the narration on the
-              customer's statement, and "System Adjustment" on a disputed correction is how a
-              second investigation starts from nothing.
-            */}
+            {}
             <p className="text-caption text-warning/80">
               A reason of at least four characters is required — it becomes the narration the
               customer sees.

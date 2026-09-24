@@ -12,13 +12,6 @@ import {
   truncateForPush,
 } from "../pushErrors";
 
-/**
- * One branch in here deletes rows. Getting its condition wrong empties the device
- * table, and a push token can only be reissued by the client — so every customer would
- * have to reopen the app before they could be reached again. That is why this file
- * enumerates rather than samples.
- */
-
 describe("a dead device", () => {
   it("is disabled on DeviceNotRegistered", () => {
     const disposition = dispositionForCode("DeviceNotRegistered");
@@ -29,12 +22,6 @@ describe("a dead device", () => {
 });
 
 describe("our own misconfiguration must not delete anybody's token", () => {
-  /*
-   * MismatchSenderId and InvalidCredentials are reported per message, exactly like
-   * DeviceNotRegistered, and mean the opposite: the credentials on OUR side are wrong.
-   * Every message in the batch carries one. Treating them as a dead device would clear
-   * the whole table on the first send after a bad deploy.
-   */
   it.each(["MismatchSenderId", "InvalidCredentials"])(
     "%s retries without disabling the token",
     (code) => {
@@ -48,7 +35,6 @@ describe("our own misconfiguration must not delete anybody's token", () => {
   it("says which variable is at fault, not just that something failed", () => {
     expect(dispositionForCode("MismatchSenderId").reason).toMatch(/sender id/i);
     expect(dispositionForCode("InvalidCredentials").reason).toMatch(/credential/i);
-    // Both must warn against the destructive reading.
     expect(dispositionForCode("MismatchSenderId").reason).toMatch(/do not clear/i);
     expect(dispositionForCode("InvalidCredentials").reason).toMatch(/do not clear/i);
   });
@@ -62,18 +48,12 @@ describe("transient and permanent failures are separated", () => {
   });
 
   it("abandons an oversized message rather than looping on it", () => {
-    // The same payload will be the same size on the next attempt.
     const disposition = dispositionForCode("MessageTooBig");
     expect(disposition.action).toBe("abandon");
     expect(shouldRetry(disposition)).toBe(false);
     expect(shouldDisableToken(disposition)).toBe(false);
   });
 
-  /*
-   * Expo adds error codes. The failure direction matters: retrying something permanent
-   * wastes five attempts, abandoning something transient loses a notification about
-   * money.
-   */
   it("retries an unrecognised code and names it", () => {
     const disposition = dispositionForCode("SomeFutureExpoError");
     expect(disposition.action).toBe("retry");
@@ -109,7 +89,6 @@ describe("HTTP status handling", () => {
   });
 
   it("does not retry a request that is simply wrong", () => {
-    // Repeating a malformed body or a bad access token cannot help.
     for (const status of [400, 401, 403, 404, 422]) {
       expect(shouldRetryHttpStatus(status), String(status)).toBe(false);
     }
@@ -125,20 +104,9 @@ describe("the retry schedule", () => {
       2 * 60 * 60_000,
       10 * 60 * 60_000,
     ]);
-    // One initial send plus a retry per step.
     expect(MAX_ATTEMPTS).toBe(6);
   });
 
-  /*
-   * Indexed by the FAILURE COUNT, which is what the worker passes and is never 0 once a
-   * failure has been recorded.
-   *
-   * The earlier version of this test asserted `nextAttemptDelayMs(0) === 60_000` and
-   * passed while the implementation was wrong: it indexed `BACKOFF_MS[attempts]`, so the
-   * first retry waited 5 minutes, the 1-minute step was unreachable, and the 10-hour step
-   * never ran. Testing an input production cannot produce is how that survived. Every
-   * case below is a real failure count.
-   */
   it("waits one minute after the first failure", () => {
     expect(nextAttemptDelayMs(1)).toBe(60_000);
   });
@@ -149,7 +117,6 @@ describe("the retry schedule", () => {
   });
 
   it("gives up after the last step", () => {
-    // null is how the worker is told to abandon rather than reschedule.
     expect(nextAttemptDelayMs(BACKOFF_MS.length + 1)).toBeNull();
     expect(nextAttemptDelayMs(MAX_ATTEMPTS)).toBeNull();
     expect(nextAttemptDelayMs(MAX_ATTEMPTS + 7)).toBeNull();
@@ -170,7 +137,6 @@ describe("payload truncation", () => {
   it("brings an overlong body within the limit, ellipsis included", () => {
     const long = "x".repeat(MAX_BODY_CHARS + 250);
     const result = truncateForPush(long, MAX_BODY_CHARS);
-    // The ellipsis must not push it back over the limit.
     expect(result.length).toBeLessThanOrEqual(MAX_BODY_CHARS);
     expect(result.endsWith("…")).toBe(true);
   });

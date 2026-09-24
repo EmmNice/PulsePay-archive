@@ -1,20 +1,3 @@
-/**
- * The email provider boundary.
- *
- * These tests exist to make one claim checkable: that switching EMAIL_PROVIDER is a
- * configuration change, and that nothing in the support case system depends on
- * Resend. Two things are asserted that no amount of reading proves —
- *
- *   1. the ticket/case business logic contains no Resend-specific symbol at all
- *      (a source-level assertion, because a reviewer cannot grep the future), and
- *   2. an unsupported provider fails SAFE rather than silently falling back.
- *
- * The signature vectors are computed with the same algorithm the adapter verifies,
- * from the scheme Resend documents (Svix / Standard Webhooks). A test that reused
- * the adapter's own code to build its expectation would pass even if the algorithm
- * were wrong, so the HMAC here is written out independently.
- */
-
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
@@ -48,7 +31,6 @@ afterEach(() => {
   process.env = { ...ORIGINAL_ENV };
 });
 
-/** Sign a payload exactly as the Svix scheme specifies, independently of the adapter. */
 function sign(payload: string, id: string, timestamp: string, secret = WEBHOOK_SECRET): string {
   const key = Buffer.from(secret.replace(/^whsec_/, ""), "base64");
   const digest = crypto.createHmac("sha256", key).update(`${id}.${timestamp}.${payload}`).digest("base64");
@@ -74,8 +56,6 @@ function inboundCtx(
   };
 }
 
-// ── 1. Configuration selects the provider ───────────────────────────────────
-
 describe("EMAIL_PROVIDER selects the provider", () => {
   it("defaults to resend when the variable is absent, so an existing deployment keeps working", () => {
     delete process.env.EMAIL_PROVIDER;
@@ -93,21 +73,15 @@ describe("EMAIL_PROVIDER selects the provider", () => {
   it("reads the environment on every access, so a change is observed without reimport", () => {
     expect(emailDeliverable()).toBe(true);
     delete process.env.RESEND_API_KEY;
-    // The old module-load `const emailConfigured = !!RESEND_API_KEY` could not do
-    // this — it reported the value captured at import time forever.
     expect(emailDeliverable()).toBe(false);
   });
 
   it("treats sending and receiving as separate capabilities", () => {
     delete process.env.RESEND_WEBHOOK_SECRET;
-    // An API key proves we can send. It cannot verify an inbound signature, and
-    // treating it as if it could would mean accepting unauthenticated mail.
     expect(emailDeliverable()).toBe(true);
     expect(inboundEmailEnabled()).toBe(false);
   });
 });
-
-// ── 2. An unsupported provider fails safe ───────────────────────────────────
 
 describe("an unsupported provider fails safe", () => {
   it("refuses to resolve a provider this build has no adapter for", () => {
@@ -119,11 +93,6 @@ describe("an unsupported provider fails safe", () => {
   it("does NOT silently fall back to resend", async () => {
     process.env.EMAIL_PROVIDER = "mailgun";
     const result = await sendEmail({ to: "a@b.com", subject: "s", html: "<p>h</p>" });
-    /*
-     * The important assertion in this file. A fallback would produce a deployment
-     * that believes it switched providers while still sending through the old one —
-     * invisible, and far worse than mail that plainly stops.
-     */
     expect(result.ok).toBe(false);
     expect(result.provider).not.toBe("resend");
     expect(result.skipped).toBe("unsupported_provider");
@@ -134,13 +103,10 @@ describe("an unsupported provider fails safe", () => {
     expect(activeEmailProvider()).toBeNull();
     const problem = activeEmailProviderProblem();
     expect(problem).toMatch(/announced but not implemented/i);
-    // Names the way out, rather than only stating the problem.
     expect(problem).toMatch(/EMAIL_PROVIDER=resend/);
   });
 
   it("lists pulseassist as announced but keeps it out of the supported set", () => {
-    // Documented as a destination without pretending an adapter exists — the brief
-    // is explicit that its API must not be invented.
     expect(ANNOUNCED_EMAIL_PROVIDERS).toContain("pulseassist");
     expect(SUPPORTED_EMAIL_PROVIDERS as readonly string[]).not.toContain("pulseassist");
     expect(listEmailProviders().map((p) => p.name)).not.toContain("pulseassist");
@@ -148,13 +114,9 @@ describe("an unsupported provider fails safe", () => {
 
   it("never throws on the send path, whatever the configuration", async () => {
     process.env.EMAIL_PROVIDER = "does-not-exist";
-    // Email is best-effort at ~30 call sites, several inside DB transactions. A
-    // misconfigured mailer must not surface as a failed transfer.
     await expect(sendEmail({ to: "a@b.com", subject: "s", html: "h" })).resolves.toBeDefined();
   });
 });
-
-// ── 3. Signature verification ───────────────────────────────────────────────
 
 describe("inbound signature verification", () => {
   const provider = new ResendProvider();
@@ -166,7 +128,6 @@ describe("inbound signature verification", () => {
 
   it("rejects a tampered body", () => {
     const ctx = inboundCtx(payload);
-    // Same signature, different bytes — the exact shape of a forgery attempt.
     ctx.rawBody = JSON.stringify({ ...payload, data: { email_id: "attacker" } });
     expect(provider.verifyInbound(ctx).valid).toBe(false);
   });
@@ -189,14 +150,11 @@ describe("inbound signature verification", () => {
   it("rejects a replayed request outside the timestamp tolerance", () => {
     const old = String(Math.floor(Date.now() / 1000) - 3600);
     const raw = JSON.stringify(payload);
-    // Correctly signed, but an hour old: a captured request being replayed.
     const ctx = inboundCtx(payload, { id: "msg_r", timestamp: old, signature: sign(raw, "msg_r", old) });
     expect(provider.verifyInbound(ctx).reason).toBe("timestamp_outside_tolerance");
   });
 
   it("refuses to verify when the raw body was not captured", () => {
-    // Re-serialising parsed JSON changes key order and whitespace, so a digest over
-    // it would never match. Refusing beats computing a signature known to be wrong.
     const verdict = provider.verifyInbound(inboundCtx(payload, { rawBody: null }));
     expect(verdict.valid).toBe(false);
     expect(verdict.reason).toBe("raw_body_unavailable");
@@ -219,12 +177,9 @@ describe("inbound signature verification", () => {
   });
 });
 
-// ── 4. Normalisation into PulsePay's format ─────────────────────────────────
-
 describe("normalising an inbound email", () => {
   const provider = new ResendProvider();
 
-  /** Resend's documented email.received payload. The body is NOT in it. */
   const received = {
     type: "email.received",
     created_at: "2026-02-22T23:41:12.126Z",
@@ -249,17 +204,16 @@ describe("normalising an inbound email", () => {
   };
 
   it("ignores events that are not inbound email", async () => {
-    // A delivery or bounce notification arrives on the same endpoint.
     const out = await provider.parseInbound(inboundCtx({ type: "email.delivered", data: {} }));
     expect(out).toBeNull();
   });
 
   it("produces PulsePay's shape, carrying no vendor field names", async () => {
-    delete process.env.RESEND_API_KEY; // body fetch unavailable; must still normalise
+    delete process.env.RESEND_API_KEY;
     const mail = await provider.parseInbound(inboundCtx(received));
     expect(mail).not.toBeNull();
     expect(mail!.provider).toBe("resend");
-    expect(mail!.providerEventId).toBe("msg_2abc"); // the svix delivery id
+    expect(mail!.providerEventId).toBe("msg_2abc");
     expect(mail!.providerMessageId).toBe("<abc-123@mail.example.com>");
     expect(mail!.providerEmailId).toBe(received.data.email_id);
     expect(mail!.from.email).toBe("customer@example.com");
@@ -270,7 +224,6 @@ describe("normalising an inbound email", () => {
       contentType: "image/png",
       sizeBytes: 4096,
     });
-    // Vendor keys must not survive into the normalised object.
     expect(Object.keys(mail!)).not.toContain("email_id");
     expect(Object.keys(mail!)).not.toContain("message_id");
   });
@@ -289,8 +242,6 @@ describe("normalising an inbound email", () => {
     expect(a!.providerEventId).not.toBe(b!.providerEventId);
   });
 });
-
-// ── 5. Address and header parsing ───────────────────────────────────────────
 
 describe("address and threading header parsing", () => {
   it("splits a display name from an address and lower-cases the address", () => {
@@ -312,8 +263,6 @@ describe("address and threading header parsing", () => {
   });
 });
 
-// ── 6. Quote stripping ──────────────────────────────────────────────────────
-
 describe("stripping the quoted reply trail", () => {
   it("keeps only what the customer wrote above a Gmail quote", () => {
     const body = [
@@ -324,12 +273,6 @@ describe("stripping the quoted reply trail", () => {
     ].join("\n");
     const out = stripQuotedReply(body);
     expect(out).toBe("The money still has not arrived.");
-    /*
-     * The reference must NOT survive into the customer's text. Our own emails carry
-     * it, so leaving the quoted trail in would let reference-matching find a
-     * reference the customer never typed and thread an unrelated new complaint onto
-     * an old case.
-     */
     expect(out).not.toContain("PP-102394");
   });
 
@@ -343,26 +286,19 @@ describe("stripping the quoted reply trail", () => {
   });
 
   it("returns the text whole when nothing is recognised", () => {
-    // Conservative on purpose: losing part of what a customer wrote about their
-    // money is far worse than showing an agent some redundant quoting.
     const plain = "I was charged twice for the same transfer.";
     expect(stripQuotedReply(plain)).toBe(plain);
   });
 
   it("never returns empty when the input had content", () => {
-    // A one-line reply typed underneath a trail would otherwise strip to nothing,
-    // producing a blank message on the case.
     const onlyQuoted = "> everything here looks like a quote";
     expect(stripQuotedReply(onlyQuoted).length).toBeGreaterThan(0);
   });
 });
 
-// ── 7. The case system contains no vendor knowledge ─────────────────────────
-
 describe("the ticket system is free of Resend-specific logic", () => {
   const supportDir = path.resolve(__dirname, "../../support");
 
-  /** Every source file in support/, excluding its own tests. */
   function supportSources(): string[] {
     return fs
       .readdirSync(supportDir)
@@ -371,22 +307,14 @@ describe("the ticket system is free of Resend-specific logic", () => {
   }
 
   it("has support source files to check", () => {
-    // Guard against the assertion below passing because the glob found nothing.
     expect(supportSources().length).toBeGreaterThan(5);
   });
 
   it("mentions no Resend symbol anywhere in the case business logic", () => {
-    /*
-     * A source-level assertion, because this is the property the brief actually
-     * asks for and no runtime test can express it. If someone later reaches for
-     * `process.env.RESEND_API_KEY` inside TicketService or a support route, this
-     * fails and says why.
-     */
     const offenders: string[] = [];
     for (const file of supportSources()) {
       const src = fs.readFileSync(file, "utf8");
       const stripped = src
-        // Comments legitimately discuss the history and the design.
         .replace(/\/\*[\s\S]*?\*\//g, "")
         .replace(/^\s*\/\/.*$/gm, "");
       if (/resend|RESEND_API_KEY|api\.resend\.com|whsec_|svix/i.test(stripped)) {
@@ -403,16 +331,8 @@ describe("the ticket system is free of Resend-specific logic", () => {
   });
 
   it("keeps ticket acknowledgement and reply copy in the domain, not on the provider port", () => {
-    /*
-     * Asserting the boundary points the right way. If `sendTicketAcknowledgement`
-     * were a provider method, every future provider would have to reimplement
-     * PulsePay's acknowledgement wording and two providers would word it
-     * differently — the same coupling, inverted.
-     */
     const port = fs
       .readFileSync(path.resolve(__dirname, "../types.ts"), "utf8")
-      // The doc comment explains at length why these are NOT methods, so the
-      // assertion must look at declarations, not prose.
       .replace(/\/\*[\s\S]*?\*\//g, "")
       .replace(/^\s*\/\/.*$/gm, "");
     expect(port).not.toMatch(/sendTicketAcknowledgement|sendTicketReply/);
@@ -420,8 +340,6 @@ describe("the ticket system is free of Resend-specific logic", () => {
     expect(notify).toMatch(/notifyTicketCreated/);
   });
 });
-
-// ── 8. Only the adapter knows the vendor ────────────────────────────────────
 
 describe("vendor knowledge is confined to the adapter", () => {
   it("keeps api.resend.com out of every file except the Resend adapter", () => {
@@ -438,8 +356,6 @@ describe("vendor knowledge is confined to the adapter", () => {
         }
         if (!entry.name.endsWith(".ts")) continue;
         if (full.includes("__tests__")) continue;
-        // config.ts holds the default base URL; that is configuration, and it is
-        // overridable by RESEND_BASE_URL.
         if (full.endsWith(path.join("email", "config.ts"))) continue;
         if (full.endsWith(path.join("providers", "ResendProvider.ts"))) continue;
 

@@ -1,15 +1,3 @@
-/**
- * Instant checkout discounts: the money math.
- *
- * The rule being implemented is "debit less than face value, deliver full face value".
- * That makes every bug here a money bug in one of two directions — the customer is
- * overcharged, or we vend something for less than it costs us — so the edges are
- * tested harder than the happy path.
- *
- * The clamps are the important cases. A discount that reaches or exceeds the face
- * value would produce a zero or NEGATIVE payable, and `debitWallet` treats a negative
- * debit as a credit: a fat-fingered admin value would pay customers to buy airtime.
- */
 import { describe, expect, it } from "vitest";
 import {
   parseDiscountRules,
@@ -26,7 +14,6 @@ const RULES: DiscountRules = {
 
 describe("airtime — percent per network", () => {
   it("applies the network's own rate and delivers the full face value", () => {
-    // The worked example from the spec.
     const q = quoteDiscount({ kind: "airtime", faceValue: 1000, biller: "MTN", rules: RULES });
     expect(q.faceValue).toBe(1000);
     expect(q.discount).toBe(20);
@@ -41,7 +28,6 @@ describe("airtime — percent per network", () => {
   });
 
   it("charges face value for a network with no rule", () => {
-    // Absence of a rule is "no discount", never an error.
     const q = quoteDiscount({ kind: "airtime", faceValue: 500, biller: "GLO", rules: RULES });
     expect(q.discount).toBe(0);
     expect(q.payable).toBe(500);
@@ -49,7 +35,6 @@ describe("airtime — percent per network", () => {
   });
 
   it("matches the network however it is cased or punctuated", () => {
-    // The same id arrives as MTN, mtn and Mtn from three different directions.
     for (const biller of ["MTN", "mtn", "Mtn", " mtn "]) {
       expect(quoteDiscount({ kind: "airtime", faceValue: 100, biller, rules: RULES }).discount, biller).toBe(2);
     }
@@ -62,7 +47,6 @@ describe("airtime — percent per network", () => {
   });
 
   it("sums back to the face value exactly, at awkward amounts", () => {
-    // The invariant that matters: discount + payable === faceValue, to the kobo.
     for (const amount of [50, 99, 101, 333, 777, 1234.56, 9999.99]) {
       const q = quoteDiscount({ kind: "airtime", faceValue: amount, biller: "AIRTEL", rules: RULES });
       expect(q.discount + q.payable, String(amount)).toBeCloseTo(q.faceValue, 2);
@@ -81,12 +65,10 @@ describe("data, cable and electricity — flat naira", () => {
     });
     expect(q.discount).toBe(20);
     expect(q.payable).toBe(1180);
-    // Flat rules have no percentage to report.
     expect(q.percent).toBeNull();
   });
 
   it("prefers a plan-specific rule over the biller-wide one", () => {
-    // So an operator can set one rate for all of DStv and override a single bouquet.
     const q = quoteDiscount({ kind: "cable", faceValue: 5000, biller: "DSTV", planId: "compact", rules: RULES });
     expect(q.discount).toBe(75);
   });
@@ -111,10 +93,6 @@ describe("data, cable and electricity — flat naira", () => {
 
 describe("the clamps — where a bad rule would cost real money", () => {
   it("never lets a flat discount reach the face value", () => {
-    /*
-     * A ₦20 rule against a ₦20 purchase would otherwise debit ₦0: a free top-up that
-     * still costs us the full vend. Capped one kobo short so it stays a real debit.
-     */
     const q = quoteDiscount({ kind: "electricity", faceValue: 10, biller: "IKEJA", rules: RULES });
     expect(q.payable).toBeGreaterThan(0);
     expect(q.discount).toBeLessThan(q.faceValue);
@@ -122,8 +100,6 @@ describe("the clamps — where a bad rule would cost real money", () => {
   });
 
   it("never produces a negative payable from an oversized flat rule", () => {
-    // debitWallet treats a negative debit as a CREDIT — this is the direction that
-    // would pay customers to transact.
     const q = quoteDiscount({
       kind: "data",
       faceValue: 5,
@@ -135,7 +111,6 @@ describe("the clamps — where a bad rule would cost real money", () => {
   });
 
   it("clamps a percentage above 100", () => {
-    // A fat-fingered "200" in the admin panel.
     const q = quoteDiscount({ kind: "airtime", faceValue: 1000, biller: "MTN", rules: { airtime: { MTN: 200 } } });
     expect(q.percent).toBe(100);
     expect(q.payable).toBeGreaterThan(0);
@@ -157,7 +132,6 @@ describe("the clamps — where a bad rule would cost real money", () => {
   });
 
   it("charges face value when there are no rules at all", () => {
-    // The pre-feature behaviour, which is what an unconfigured deployment must keep.
     const q = quoteDiscount({ kind: "airtime", faceValue: 1000, biller: "MTN" });
     expect(q.discount).toBe(0);
     expect(q.payable).toBe(1000);
@@ -182,7 +156,6 @@ describe("parsing the stored rules", () => {
   });
 
   it("treats anything malformed as no discounts rather than throwing", () => {
-    // A broken control row must not be able to fail every bill purchase.
     for (const raw of [null, undefined, "", "not json", "[]", '"string"', "42"]) {
       expect(parseDiscountRules(raw as string), String(raw)).toEqual({});
     }

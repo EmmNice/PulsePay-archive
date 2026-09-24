@@ -1,25 +1,3 @@
-/**
- * A gap in how the engine scores: every rule in engine.ts is a hard gate, so
- * nothing is scored for how close a value came to a threshold — only for
- * crossing it. Correct for each rule alone; "4 debits in 30 minutes" is
- * ordinary, and a rule that scored it partially would flag most customers most
- * days.
- *
- * The gap it leaves: a customer who deliberately keeps every signal just under
- * its own line scores exactly 0, no matter how suspicious the combination is.
- * 4 debits (velocity floor 5) totalling ₦199,999 in the window (floor
- * ₦200,000), the last one to a brand-new destination for ₦99,999 (floor
- * ₦100,000), from an account 2 days old (floor 3 days), passes every existing
- * rule untouched — despite sitting at the edge of four independent gates on the
- * same request.
- *
- * `NEAR_THRESHOLD_CLUSTER` does not lower any existing threshold — that would
- * raise the false-positive rate for ordinary customers, the opposite of what a
- * containment control is for. It adds one signal: how many of the independent
- * gates in engine.ts were hugging their own line (≥85% of it) at once. Three or
- * more simultaneously is the signal a customer with nothing to hide has no
- * reason to produce.
- */
 import { describe, it, expect, vi } from "vitest";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
@@ -54,15 +32,14 @@ function baseline(over: Partial<RiskContext> = {}): RiskContext {
   };
 }
 
-/** The find(): the exact evasion scenario the module docblock describes. */
 function structuredEvasion(): RiskContext {
   return baseline({
-    accountAgeDays: 2, // floor is 3 — hugs the new-account gate
-    amount: 99_999, // floor for new-beneficiary is 100_000 — hugs it
+    accountAgeDays: 2,
+    amount: 99_999,
     counterparty: "9988776655",
-    isKnownCounterparty: false, // required for the new-beneficiary signal to count
-    recentDebitCount: 4, // floor is 5 — hugs the velocity-count gate
-    recentDebitTotal: 100_000, // + amount = 199_999, floor 200_000 — hugs it
+    isKnownCounterparty: false,
+    recentDebitCount: 4,
+    recentDebitTotal: 100_000,
   });
 }
 
@@ -92,7 +69,6 @@ describe("a customer hugging every threshold at once", () => {
 
 describe("an ordinary customer never trips this rule by accident", () => {
   it("a single near-miss signal is not enough on its own", () => {
-    // Only the velocity count is close to its gate; everything else ordinary.
     const ctx = baseline({ recentDebitCount: 4 });
     expect(assess(ctx).fired.map((f) => f.code)).not.toContain("NEAR_THRESHOLD_CLUSTER");
   });
@@ -101,7 +77,7 @@ describe("an ordinary customer never trips this rule by accident", () => {
     const ctx = baseline({
       recentDebitCount: 4,
       accountAgeDays: 2,
-      amount: 100, // below the new-account amount floor, so that signal alone does not count
+      amount: 100,
     });
     expect(assess(ctx).fired.map((f) => f.code)).not.toContain("NEAR_THRESHOLD_CLUSTER");
   });
@@ -122,8 +98,6 @@ describe("crossing a threshold outright still fires that rule too, alongside the
 
 describe("the near-threshold ratio is configurable and the rule respects it exactly", () => {
   it("does not count a signal sitting comfortably below the near-threshold ratio", () => {
-    // 60% of the velocity floor, 60% of the new-account amount floor — nowhere
-    // near either the hard gate or the 85% near-miss ratio.
     const ctx = baseline({
       recentDebitCount: Math.floor(THRESHOLDS.velocityCount * 0.6),
       accountAgeDays: 2,

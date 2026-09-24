@@ -5,39 +5,12 @@ import { Feather } from '@expo/vector-icons';
 
 import { useColors } from '@/hooks/useColors';
 
-/**
- * An in-app dialog, replacing `Alert.alert`.
- *
- * ## Why not the native alert
- *
- * `Alert.alert` renders the OPERATING SYSTEM's dialog. On Android that is a grey
- * Material box with a bare title, blue capitalised buttons and no relationship to
- * anything else on screen — the customer reported one reading "Error / Please update the
- * PulsePay app to view your full card details / OK" and said, correctly, that it does not
- * look like part of the app. It also cannot carry a tone, an icon, or the app's own
- * typography, and it renders identically whether the message is a confirmation, a
- * warning or a failure.
- *
- * The rest of the app already surfaces failures inline, through `Banner` and
- * `ErrorState` in StateViews.tsx. This is the missing third case: something that needs
- * acknowledgement or a decision before the screen moves on, which an inline banner
- * cannot do because it can be scrolled past.
- *
- * ## Deliberately not a drop-in replacement
- *
- * `Alert.alert(title, message, buttons)` is fire-and-forget from anywhere, including
- * inside a `catch`. This takes props, so the calling screen has to hold the dialog in
- * state — which is the point: a dialog is part of what the screen is currently showing,
- * and treating it as such is what stops two of them racing each other.
- */
 export type DialogTone = 'info' | 'success' | 'warning' | 'error';
 
 export interface DialogAction {
   label: string;
   onPress?: () => void;
-  /** Draws the destructive treatment. The action still has to do the destroying. */
   destructive?: boolean;
-  /** Renders as the quiet option. Use for "Not now" / "Cancel". */
   quiet?: boolean;
 }
 
@@ -60,7 +33,6 @@ export function AppDialog({
   tone?: DialogTone;
   title: string;
   message?: string | null;
-  /** Defaults to a single "OK" that dismisses. */
   actions?: DialogAction[];
   onDismiss: () => void;
 }) {
@@ -80,10 +52,7 @@ export function AppDialog({
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onDismiss}>
-      {/*
-        The scrim dismisses only when there is a single acknowledging action. A dialog
-        offering a real choice must not be answerable by a stray tap outside it.
-      */}
+      {}
       <Pressable
         style={styles.scrim}
         onPress={resolved.length === 1 ? onDismiss : undefined}
@@ -123,8 +92,6 @@ export function AppDialog({
                   <TouchableOpacity
                     key={action.label}
                     onPress={() => {
-                      // Dismiss first, so a handler that navigates does not leave a
-                      // dialog mounted over the screen it navigated to.
                       onDismiss();
                       action.onPress?.();
                     }}

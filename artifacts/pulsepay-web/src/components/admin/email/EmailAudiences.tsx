@@ -1,24 +1,3 @@
-/**
- * Audiences — who receives each kind of email, and why everyone else does not.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## The number here IS the number that gets mailed
- *
- * This screen and the sender both call `resolveEmailAudience`. There is no second query computing "the
- * same idea", because two queries that agree today diverge the first time one is edited — and the
- * failure is never an error, it is a correct-looking number describing a different set of people than
- * the send used.
- *
- * ## Why the exclusions are chips rather than a table
- *
- * An operator scanning ten categories needs to see "10 of 56, and 42 of the gap is closed accounts" at
- * a glance. A closed account is not a problem to investigate; a suppression is. Splitting them into
- * separate labelled chips is what lets someone tell in one look whether a small audience is healthy or
- * broken — a single "46 excluded" cannot.
- *
- * `breakdownSumsToMatched` is DISPLAYED rather than assumed: if a future exclusion is added to the
- * resolver without a bucket, the parts stop summing and this screen says so instead of quietly
- * under-reporting.
- */
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -50,12 +29,6 @@ interface AudienceDetail extends AudienceRow {
   consentNote: string;
 }
 
-/**
- * The exclusion chips for one category.
- *
- * Zero-valued chips are omitted. A row of "0 Suspended · 0 Closed · 0 Unverified" is noise that hides
- * the one number that is not zero, and the total is already shown beside it.
- */
 function ExclusionChips({ breakdown }: { breakdown: Breakdown }) {
   const chips: { label: string; value: number; tone: string }[] = [
     { label: "Opted out", value: breakdown.optedOut, tone: "bg-warning/15 text-warning" },

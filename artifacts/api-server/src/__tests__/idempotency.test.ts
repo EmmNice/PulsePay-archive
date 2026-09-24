@@ -1,49 +1,13 @@
-/**
- * Payment idempotency tests.
- *
- * ## Why these run against a real database
- *
- * The guarantee under test IS a Postgres UNIQUE index. `withIdempotency` relies
- * on exactly one of N concurrent `INSERT ... ON CONFLICT DO NOTHING` statements
- * returning a row; everything else — replay, conflict, release — hangs off that
- * single fact. A mocked query builder would confirm only that we call the
- * function we already know we call. It could not catch the index being absent or
- * non-unique, which is the failure that matters, because that failure makes the
- * whole mechanism silently permissive under precisely the concurrent conditions
- * nobody reproduces by hand.
- *
- * PGlite is real Postgres compiled to WASM, running in-process, so the mutex is
- * enforced by an actual query planner with no external service.
- *
- * ## The two behaviours the brief calls out, stated as tests
- *
- *   "£1,000 to A then £1,000 to B must both succeed"
- *      → `allows the same amount to a different recipient`
- *      → and the negative control `the old amount-window heuristic would have
- *         blocked it`, which fails if we ever regress to a time window.
- *
- *   "a double-tap must not create two payments"
- *      → `collapses a repeated submission onto one payment`
- *      → `serialises two genuinely concurrent submissions`
- */
-
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 
-// @workspace/db throws at import unless DATABASE_URL is set, and constructs a
-// pg.Pool from it. The pool is lazy and never queried here — every statement in
-// this file goes through the PGlite handle below — but the variable must exist
-// before that module is evaluated, which is why the schema is imported
-// dynamically rather than at the top of the file.
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 const schema = await import("@workspace/db");
 
 const client = new PGlite();
 const testDb = drizzle(client, { schema });
 
-// db.ts throws at import unless DATABASE_URL is set, and would open a real pool
-// even then. The module under test is imported for real; only its handle is swapped.
 vi.mock("../db", () => ({
   get db() {
     return testDb;
@@ -65,9 +29,6 @@ const {
 const USER = "user-1";
 
 beforeAll(async () => {
-  // Mirrors migrate_idempotency.ts. Kept as literal DDL so a divergence between
-  // the migration and the model shows up as a failing test rather than a
-  // production 503.
   await client.exec(`
     CREATE TABLE idempotency_keys (
       id              serial PRIMARY KEY,
@@ -98,7 +59,6 @@ afterAll(async () => {
   await client.close();
 });
 
-/** A transfer handler that records how many times it actually moved money. */
 function spyHandler(body: unknown = { ok: true }) {
   const calls = { n: 0 };
   return {
@@ -148,9 +108,6 @@ describe("distinct payments are never conflated", () => {
   });
 
   it("allows a deliberate repeat to the SAME recipient for the same amount", async () => {
-    // The old 120-second window rejected this outright with a 429. Paying someone
-    // twice in two minutes is ordinary behaviour, not a defect to be defended
-    // against; only the client can say whether it meant it, and a fresh key says so.
     const first = spyHandler();
     const second = spyHandler();
 
@@ -170,10 +127,6 @@ describe("distinct payments are never conflated", () => {
   });
 
   it("negative control: the old amount+window heuristic WOULD have blocked both cases", async () => {
-    // Guards the two tests above. If someone reintroduces a time-window dedupe,
-    // the tests above would still pass while the product regressed, because they
-    // only assert the new path succeeds. This asserts the old predicate was the
-    // thing that made them fail, so the reason for the change stays legible.
     await client.exec(`
       CREATE TABLE IF NOT EXISTS legacy_tx (
         id serial PRIMARY KEY, from_wallet_id int, amount numeric,
@@ -188,8 +141,6 @@ describe("distinct payments are never conflated", () => {
          AND CAST(amount AS numeric) = CAST(1000.00 AS numeric)
          AND created_at > now() - interval '120 seconds'
     `);
-    // Same amount, same sender, different recipient — the old predicate did not
-    // consider the recipient at all for this shape, so it matched and rejected.
     expect(hit.rows[0]?.n).toBe(1);
   });
 
@@ -236,15 +187,11 @@ describe("retries of one payment collapse", () => {
     const second = await withIdempotency(args);
 
     expect(spy.calls.n).toBe(1);
-    // The retry must receive the ORIGINAL receipt, not a conflict: the payment
-    // did succeed, and the customer is entitled to its reference.
     expect(second.status).toBe(200);
     expect(second.body).toEqual(first.body);
   });
 
   it("serialises two genuinely concurrent submissions", async () => {
-    // The case the old unlocked SELECT could not handle: both reads returned
-    // "no duplicate" and both paid.
     let inFlight = 0;
     let maxConcurrent = 0;
     const handler = async () => {
@@ -272,8 +219,6 @@ describe("retries of one payment collapse", () => {
   });
 
   it("refuses a key reused for a materially different payment", async () => {
-    // Silently replaying the first response here would tell the customer their
-    // second, different payment succeeded when it never ran.
     const spy = spyHandler();
     await withIdempotency({
       userId: USER, scope: "transfer.external", clientKey: "reused",
@@ -310,8 +255,6 @@ describe("failure handling", () => {
   });
 
   it("parks the key when the provider outcome is unknown, and refuses to re-send", async () => {
-    // A timeout is not a failure. Re-running the handler is how a customer gets
-    // debited twice, so the key is deliberately NOT released.
     let attempts = 0;
     const handler = async () => {
       attempts++;
@@ -332,8 +275,6 @@ describe("failure handling", () => {
   });
 
   it("does not pin a customer to a rejected request", async () => {
-    // A 4xx is the request being refused, not a payment. Storing it would replay
-    // the rejection for the life of the key even after the cause was fixed.
     const args = (n: number) => ({
       userId: USER, scope: "bill.airtime", clientKey: "rejected",
       request: { phoneNumber: "08010000000", amount: "100.00" },
@@ -386,7 +327,7 @@ describe("server-derived keys, for clients that send none", () => {
     const second = await withIdempotency(args);
 
     expect(first.status).toBe(200);
-    expect(second.status).toBe(200); // replayed, not a second vend
+    expect(second.status).toBe(200);
     expect(spy.calls.n).toBe(1);
   });
 
@@ -397,8 +338,6 @@ describe("server-derived keys, for clients that send none", () => {
       request: { phoneNumber: "08010000000", amount: "500.00" }, handler: spy.handler,
     };
     await withIdempotency(args);
-    // Age the row past the 120s derived-key TTL. A client-supplied key is never
-    // aged out this way; only the stand-in for the old time window is.
     await client.exec(
       `UPDATE idempotency_keys SET created_at = now() - interval '200 seconds'`,
     );
@@ -431,8 +370,6 @@ describe("fingerprinting", () => {
   });
 
   it("treats an absent field and a null field as the same request", () => {
-    // Otherwise `{amount}` and `{amount, narration: null}` are different payments,
-    // and a client that starts sending an explicit null breaks every retry.
     expect(fingerprintRequest({ a: 1 })).toBe(fingerprintRequest({ a: 1, b: null }));
   });
 
@@ -453,12 +390,6 @@ describe("fingerprinting", () => {
   });
 
   it("ignores a field nobody named, so junk cannot mint a new key", () => {
-    /*
-     * The bill routes run on server-derived keys, and the 120-second window on
-     * that key is their only replay protection. The previous fingerprint took the
-     * whole body, so one extra field the handler never reads produced a different
-     * hash, a different key, and no dedupe at all.
-     */
     const fp = fingerprintOf({ body: ["network", "phoneNumber", "amount"] });
     const honest = fp({ body: { network: "MTN", phoneNumber: "08031234567", amount: "500" } });
     const padded = fp({
@@ -482,8 +413,6 @@ describe("fingerprinting", () => {
   });
 
   it("cannot be confused by a body field named like a param", () => {
-    // Body and param keys are namespaced, so `{ body: { cardId } }` cannot
-    // impersonate `{ params: { cardId } }`.
     const fp = fingerprintOf({ body: ["amount"], params: ["cardId"] });
     const real = fp({ body: { amount: "1" }, params: { cardId: "c1" } });
     const spoofed = fp({ body: { amount: "1", cardId: "c1" }, params: { cardId: "c2" } });
@@ -499,8 +428,6 @@ describe("reading the client key", () => {
   });
 
   it("rejects values too short to be unguessable", () => {
-    // A weak key is worse than none: another request could collide with it and be
-    // served someone else's stored response. Falling back to a derived key is safe.
     expect(readIdempotencyKey({ headers: { "idempotency-key": "abc" } })).toBeUndefined();
     expect(readIdempotencyKey({ headers: { "idempotency-key": "  " } })).toBeUndefined();
     expect(readIdempotencyKey({ headers: { "idempotency-key": "x".repeat(500) } })).toBeUndefined();
@@ -509,9 +436,6 @@ describe("reading the client key", () => {
 
 describe("inbound credit markers", () => {
   it("gives card funding one marker across both delivery paths", () => {
-    // The browser redirect and the webhook race on every card funding. They wrote
-    // `card_ref:` and `flutterwave_ref:` respectively, so the webhook never saw
-    // the credit the browser had already applied and credited a second time.
     const fromWebhook = creditNoteTag({ kind: "card_credit", provider: "flutterwave", reference: "PP-CARD-9" });
     const fromRedirect = creditNoteTag({ kind: "card_credit", provider: "flutterwave", reference: "PP-CARD-9" });
     expect(fromWebhook).toBe(fromRedirect);
@@ -519,8 +443,6 @@ describe("inbound credit markers", () => {
   });
 
   it("keeps bank credits namespaced per provider", () => {
-    // Two providers can legitimately issue the same reference string; collapsing
-    // those would drop a real credit.
     expect(creditNoteTag({ kind: "bank_credit", provider: "psb", reference: "R1" })).not.toBe(
       creditNoteTag({ kind: "bank_credit", provider: "flutterwave", reference: "R1" }),
     );
@@ -544,8 +466,6 @@ describe("retention", () => {
     const purged = await purgeExpiredIdempotencyKeys();
 
     expect(purged).toBe(1);
-    // Each surviving row is an unresolved payment. Deleting it would both lose the
-    // record and re-open the double-spend the state exists to prevent.
     expect(await countIndeterminateKeys()).toBe(1);
   });
 });

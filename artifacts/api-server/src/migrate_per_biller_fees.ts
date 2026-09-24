@@ -1,45 +1,9 @@
-/**
- * Carry the single flat utility fee into the per-biller table, once.
- *
- * ## Why
- *
- * `utility_convenience_fee` was ONE figure applied to electricity and cable alike, because
- * `computeUtilityConvenienceFee()` took no arguments and both routes called it identically.
- * "₦200 on DSTV, ₦100 on Startimes, nothing on electricity" was not expressible.
- * `vas_convenience_fees` replaces it with a per-biller map.
- *
- * ## What this does, and the one judgement in it
- *
- * If the old flat fee was ENABLED and non-zero, its value is copied to every cable biller
- * AND every disco — so the deployment keeps charging exactly what it charged the day before.
- * A migration of a pricing control must not change any price; an operator narrows it
- * afterwards, deliberately, in the admin panel.
- *
- * If it was DISABLED, nothing is written. Seeding figures behind a switch that is off would
- * mean that flipping the master switch later starts charging fees for billers nobody chose —
- * which is the opposite of the explicitness this whole change is for.
- *
- * Idempotent: it only writes when `vas_convenience_fees` is absent or empty, so a second
- * boot leaves an operator's edits alone. That guard is what makes it safe to run forever.
- *
- * Not fatal. If it fails, `vas_convenience_fees` stays empty, `feeForBiller` finds no entry,
- * and no fee is charged. Charging nothing is the safe direction for a failed pricing
- * migration; charging a guess is not.
- */
 import { pool } from "./db.js";
 
 const FEES_KEY = "vas_convenience_fees";
 const LEGACY_FEE_KEY = "utility_convenience_fee";
 const LEGACY_ENABLED_KEY = "vas_convenience_fee_enabled";
 
-/**
- * The billers the legacy flat fee would have applied to.
- *
- * Hardcoded deliberately, and only here: this is a one-time translation of a historic
- * setting, not a catalogue. The live biller list comes from the provider
- * (billerCatalogue.ts). If a disco is missing from this list it simply gets no fee, which
- * is the safe direction — and the operator can add it in the panel.
- */
 const CABLE_BILLERS = ["DSTV", "GOTV", "Startimes"];
 const DISCOS = ["IKEJA", "EKO", "AEDC", "PHED", "KANO", "ENUGU", "IBEDC", "BEDC", "JOS", "KADUNA"];
 
@@ -58,13 +22,6 @@ export async function runPerBillerFeesMigration(): Promise<void> {
     return;
   }
 
-  /*
-   * Already populated? Leave it completely alone.
-   *
-   * This is the idempotency guard AND the safety guard: once an operator has set per-biller
-   * fees, re-running must never overwrite them with a translation of a legacy value they
-   * have deliberately moved away from.
-   */
   const existing = await readControl(FEES_KEY);
   if (existing) {
     try {
@@ -73,13 +30,8 @@ export async function runPerBillerFeesMigration(): Promise<void> {
         const table = parsed?.[kind];
         return !!table && typeof table === "object" && Object.keys(table as object).length > 0;
       });
-      if (hasEntries) return; // Operator-configured. Done.
+      if (hasEntries) return;
     } catch {
-      /*
-       * Unparseable. Left as found rather than replaced: `parseUtilityFees` already treats
-       * it as "no fees", so it is inert, and overwriting would destroy whatever an operator
-       * meant to type in order to tidy up something that is charging nothing anyway.
-       */
       console.error(
         `[Migration] ${FEES_KEY} is not valid JSON — left untouched. No fee is being charged ` +
           `while it stays this way; fix it in the admin panel.`,
@@ -91,11 +43,6 @@ export async function runPerBillerFeesMigration(): Promise<void> {
   const enabledRaw = (await readControl(LEGACY_ENABLED_KEY)) ?? "false";
   const enabled = enabledRaw.trim().toLowerCase() === "true";
   if (!enabled) {
-    /*
-     * The switch is off, so nothing was being charged and nothing should be seeded. Writing
-     * figures now would mean that turning the master switch on later starts charging fees
-     * for billers nobody selected.
-     */
     console.log(
       "[Migration] utility fee is disabled — leaving vas_convenience_fees empty so no " +
         "biller carries a fee until one is set deliberately",

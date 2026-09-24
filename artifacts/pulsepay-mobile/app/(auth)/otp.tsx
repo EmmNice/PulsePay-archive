@@ -20,20 +20,6 @@ import {
   type VerificationChannel,
 } from '@/lib/verification';
 
-/**
- * Contact verification, for both the email and the phone code.
- *
- * One screen for both channels because the server treats them as one mechanism —
- * same code format, same TTL, same attempt budget — and because a customer moves
- * straight from one to the other. What differs is handled explicitly rather than
- * by duplicating the screen: see `lib/verification.ts`.
- *
- * The previous version was email-only, and its "Resend code" was a `<Text>` with
- * no `onPress` at all. So a customer whose email was slow had no way to ask for
- * another code, and there was no phone step in the app — which meant onboarding
- * could not be completed on Android at all, since the server requires the phone to
- * be verified before it will advance past VERIFY.
- */
 export default function OtpScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -47,11 +33,6 @@ export default function OtpScreen() {
     undeliverable?: string;
   }>();
 
-  /*
-   * The code is in the customer's inbox or SMS, so finishing this screen means
-   * leaving the app and returning. The lock must not engage in between — see
-   * lib/lockSuppression.ts.
-   */
   useSuppressAppLock();
 
   const email = params.email || '';
@@ -67,7 +48,6 @@ export default function OtpScreen() {
   const [sandboxCode, setSandboxCode] = useState(params.sandboxCode ?? '');
   const [undeliverable, setUndeliverable] = useState(params.undeliverable === '1');
 
-  // Restart the clock whenever a new code is issued.
   const [issuedAt, setIssuedAt] = useState(() => Date.now());
   const [now, setNow] = useState(() => Date.now());
 
@@ -97,8 +77,6 @@ export default function OtpScreen() {
     try {
       if (channel === 'phone') {
         const result = await verifyPhone(email, code.trim());
-        // `alreadyVerified` is a success, not an error — it happens when a customer
-        // taps twice or comes back to a screen they had already completed.
         router.replace(
           result.onboardingStep === 'COMPLETE' ? '/(tabs)' : '/onboarding/profile',
         );
@@ -112,8 +90,6 @@ export default function OtpScreen() {
       });
 
       if (next === 'phone') {
-        // Ask the server for a phone code now, so the next screen has the masked
-        // number and, in a sandbox, the test code to display.
         try {
           const issued = await resendOtp(email, 'phone');
           router.replace({
@@ -127,7 +103,6 @@ export default function OtpScreen() {
             },
           });
         } catch {
-          // The email IS verified at this point, so do not strand them here.
           router.replace({
             pathname: '/(auth)/otp',
             params: { email, channel: 'phone' },
@@ -163,7 +138,6 @@ export default function OtpScreen() {
           setCode('');
           break;
         case 'already-verified':
-          // Nothing to do here; send them where they were going.
           router.replace(channel === 'phone' ? '/(tabs)' : '/(auth)/login');
           return;
         default:
@@ -236,11 +210,7 @@ export default function OtpScreen() {
           </Text>
         </View>
 
-        {/*
-          The sandbox code is printed on purpose. The server returns it only when no
-          SMS provider is configured, and it is absent in production — without
-          showing it, a test build cannot get past this screen at all.
-        */}
+        {}
         {sandboxCode ? (
           <Banner
             tone="warning"

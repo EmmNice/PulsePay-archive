@@ -31,30 +31,6 @@ import {
   type ReferralInfo,
 } from '@/lib/referralsLogic';
 
-/**
- * Refer & Earn — the same screen the web app has.
- *
- * ## Why this grew back
- *
- * It had been reduced to a code and a Copy button, on the reasoning that reading or
- * sending the code is the only thing a customer opens this screen to do. The product
- * owner has since asked for parity with web, and on looking at the two side by side the
- * argument for parity is the stronger one: web's version explains the offer, and a
- * customer who does not know what they get for sharing a code has no reason to share it.
- * A referral screen that only shows a code assumes the customer already knows the deal.
- *
- * ## Nothing here is duplicated from web
- *
- * Every string and figure comes from `lib/referralsLogic` — `rewardHeadline`,
- * `qualifyingCriteria`, `paidTotalLabel`, `reviewNotice`, `payoutExplainer`,
- * `howItWorksSteps`, `referralShareMessage` — which is the same module web's `Rewards.tsx`
- * and `ReferralCard.tsx` use. So the two screens cannot state different reward amounts or
- * different qualifying rules, and when an admin changes the reward on the server both
- * follow it. That is the whole reason the logic lives there rather than in either UI.
- *
- * The amounts are read from the API rather than hardcoded for the same reason: the page
- * must not promise a figure the server will not pay.
- */
 function ReferralsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -86,10 +62,6 @@ function ReferralsScreen() {
         message: referralShareMessage(info.code, link, info.rewardPerSideNgn),
       });
     } catch {
-      /*
-       * A dismissed share sheet throws on some Android builds. It is not an error the
-       * customer needs told about — they closed it deliberately.
-       */
     }
   };
 
@@ -118,7 +90,7 @@ function ReferralsScreen() {
           <Text style={[styles.noCode, { color: colors.mutedForeground }]}>No referral code found.</Text>
         ) : (
           <>
-            {/* ── Refer & Earn card ─────────────────────────────────────────── */}
+            {}
             <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
               <View style={styles.cardHead}>
                 <View style={[styles.giftIcon, { backgroundColor: `${colors.primary}18` }]}>
@@ -126,13 +98,7 @@ function ReferralsScreen() {
                 </View>
                 <View style={styles.flexShrink}>
                   <Text style={[styles.cardTitle, { color: colors.foreground }]}>Refer &amp; Earn</Text>
-                  {/*
-                    The paused state is stated where the offer is made, not buried lower
-                    down. A customer who shares a code during a pause has done the work and
-                    will not be paid for it, so this has to be visible before the Share
-                    button — and `programmeEnabled` treats an older server as ON, so this
-                    never claims a pause that is not real.
-                  */}
+                  {}
                   <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
                     {info.programmeEnabled
                       ? rewardHeadline(info.rewardPerSideNgn)
@@ -169,11 +135,7 @@ function ReferralsScreen() {
               </Text>
             </View>
 
-            {/*
-              Awaiting-review reassurance, shown only when there IS something in review.
-              `reviewNotice` returns null otherwise, so there is no empty row — a customer
-              with no pending rewards should not be told about a queue.
-            */}
+            {}
             {notice && (
               <View style={[styles.noticeBox, { backgroundColor: `${colors.primary}12`, borderColor: `${colors.primary}33` }]}>
                 <Feather name="clock" size={14} color={colors.primary} />
@@ -185,7 +147,7 @@ function ReferralsScreen() {
               {payoutExplainer(info.rewardPerSideNgn, info.fundingThresholdNgn)}
             </Text>
 
-            {/* ── How it works ─────────────────────────────────────────────── */}
+            {}
             <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
               <Text style={[styles.sectionTitle, { color: colors.foreground }]}>How it works</Text>
               {steps.map((step, i) => (
@@ -236,8 +198,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  // Letter-spaced because the code is read aloud and typed by hand as often as it is
-  // copied, and eight unspaced characters are easy to misread.
   code: { fontFamily: 'Outfit_700Bold', fontSize: 24, letterSpacing: 3 },
 
   paidRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
@@ -261,17 +221,6 @@ const styles = StyleSheet.create({
   retry: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14 },
 });
 
-/*
- * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
- *
- * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
- * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
- * with no leftover error, no half-filled form, no open sheet and no stale spinner.
- *
- * A remount rather than a reset function, because a reset function is a hand-maintained list of
- * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
- * hook's docblock for why the trigger is route departure and not blur.
- */
 export default function ReferralsScreenRoute() {
   return <ReferralsScreen key={useScreenInstance('/referrals')} />;
 }

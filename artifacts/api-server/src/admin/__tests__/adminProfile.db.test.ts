@@ -1,27 +1,3 @@
-/**
- * Issuing staff IDs against a real database.
- * ─────────────────────────────────────────────────────────────────────────────
- * `staffId.test.ts` covers the format. This covers the part that needs a database and cannot be
- * reasoned about from the format alone: two admins created at the same instant must not end up
- * sharing an identity in an immutable audit trail.
- *
- * Allocation deliberately does not lock. It draws an id that is not already taken, inserts, and lets
- * `admin_profiles_staff_id_idx` reject a loser who then draws again. The alternative — serialising
- * every admin creation — buys nothing, because the failure being prevented is not slowness, it is two
- * officers whose actions become indistinguishable for ever.
- *
- * ## Ids are random now, so the tests assert PROPERTIES rather than values
- *
- * They used to be a per-year sequence, and these tests read `expect(id).toBe("PP-2026-0001")`. A
- * random id has no expected value, so what is asserted instead is what actually matters: that ids are
- * distinct, well-formed, carry no date, and — the important one — that an id recorded in the
- * append-only audit trail is never handed to somebody else.
- *
- * That last property cannot be tested by drawing once and hoping: a collision against a handful of
- * taken ids in a space of 10,000 essentially never happens by chance, so a naive test would pass even
- * if allocation ignored the trail completely. It is tested by CROWDING the space — filling it so only
- * a known free id remains — which makes the draw deterministic and the assertion decisive.
- */
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { beforeAll, afterAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -54,12 +30,6 @@ const {
 
 const { STAFF_ID_SPACE, formatStaffId, isCurrentStaffId } = await import("../staffId.js");
 
-/**
- * Only the columns these tests touch.
- *
- * `users` here is a stand-in, not the real schema — this suite is about `admin_profiles`, and
- * mirroring every customer column would make it fail whenever an unrelated one is added.
- */
 beforeAll(async () => {
   await client.exec(`
     CREATE TABLE users (
@@ -161,11 +131,6 @@ describe("issuing a staff ID", () => {
   });
 
   it("gives every admin a distinct id, with no ordering between them", async () => {
-    /*
-     * Distinctness is the requirement. Order is deliberately NOT one: it was the sequence's ordering
-     * that leaked hire dates and let two ids be compared to count the people onboarded between them,
-     * which is why the format changed.
-     */
     for (const id of ["u1", "u2", "u3"]) await makeUser(id);
     const ids: string[] = [];
     for (const id of ["u1", "u2", "u3"]) {
@@ -176,14 +141,6 @@ describe("issuing a staff ID", () => {
   });
 
   it("is idempotent per admin — a second call returns the same id, not a new one", async () => {
-    /*
-     * The invite-accept and role-grant paths can both reach this for the same person. A second
-     * identity for one officer would split their actions across two ids in the trail.
-     *
-     * This matters MORE with random ids than it did with a sequence: a repeat call now produces a
-     * completely unrelated id rather than an obviously-adjacent one, so the mistake would be harder
-     * to spot afterwards.
-     */
     await makeUser("u1");
     const first = await issueAdminProfile({ ...base, userId: "u1" });
     const second = await issueAdminProfile({ ...base, userId: "u1", fullName: "Someone Else" });
@@ -194,25 +151,11 @@ describe("issuing a staff ID", () => {
   });
 
   it("never reuses the id of an officer who has acted, even if their profile is deleted", async () => {
-    /*
-     * THE rule allocation exists to protect, and the reason the audit trail is consulted.
-     *
-     * Reading only `admin_profiles` cannot survive a deleted row — the id goes with it and can be
-     * handed to somebody else, so an append-only table ends up containing two different officers'
-     * actions under one identity, unfixably. Nothing in the design deletes a profile, but rows get
-     * removed by hand during incidents and by partial restores, and `admin_audit_logs` is
-     * UPDATE/DELETE-blocked by a trigger — so it is the one record of an issued id that cannot be lost.
-     *
-     * This case is the cheap smoke check — with 10,000 ids free, a draw avoids the vacated one by luck
-     * alone, so on its own it would pass even if the trail were never read. The test immediately below
-     * is the decisive one: it crowds the space so luck is not available.
-     */
     for (const id of ["u1", "u2"]) await makeUser(id);
     await issueAdminProfile({ ...base, userId: "u1" });
     const second = await issueAdminProfile({ ...base, userId: "u2" });
     const vacated = second.staffId;
 
-    // u2 acted. That is what makes their id permanently theirs.
     await client.query(
       `INSERT INTO admin_audit_logs (admin_id, admin_staff_id, admin_email, admin_role, action, category)
        VALUES ('u2', $1, 'u2@pulsepay.com.ng', 'COMPLIANCE', 'KYC_APPROVED', 'KYC')`,
@@ -226,11 +169,6 @@ describe("issuing a staff ID", () => {
   });
 
   it("cannot draw a vacated id even when it is the only alternative", async () => {
-    /*
-     * The decisive version of the test above. The space is crowded so that exactly two ids are free:
-     * the one a departed officer used (recorded in the trail) and one other. Allocation must pick the
-     * other, every time — not by luck, because there is no luck left.
-     */
     for (const id of ["u1", "u2"]) await makeUser(id);
     const departing = await issueAdminProfile({ ...base, userId: "u2" });
     const vacated = departing.staffId;
@@ -241,7 +179,6 @@ describe("issuing a staff ID", () => {
     );
     await client.query(`DELETE FROM admin_profiles WHERE user_id = 'u2'`);
 
-    // Pick the survivor, then write every OTHER id into the trail.
     const survivor = formatStaffId(vacated === formatStaffId(0) ? 1 : 0);
     const blocked = [...Array(STAFF_ID_SPACE).keys()]
       .map((n) => formatStaffId(n))
@@ -259,13 +196,6 @@ describe("issuing a staff ID", () => {
   }, 60_000);
 
   it("may reuse the id of a deleted profile that never acted, which is harmless", async () => {
-    /*
-     * Stated rather than left ambiguous. If no audit line names an id, reissuing it cannot make two
-     * officers indistinguishable — there is nothing to be indistinguishable in. Pretending otherwise
-     * would mean carrying a separate table of retired ids for no benefit.
-     *
-     * Asserted by crowding again: the vacated id is the ONLY one free, so it must be the draw.
-     */
     for (const id of ["u1", "u2"]) await makeUser(id);
     const departing = await issueAdminProfile({ ...base, userId: "u2" });
     const vacated = departing.staffId;
@@ -286,14 +216,6 @@ describe("issuing a staff ID", () => {
   }, 60_000);
 
   it("never reuses an id a profile has RETIRED, even with nothing in the trail", async () => {
-    /*
-     * The `previous_staff_ids` column. The format change renumbered two live officers, and their old
-     * ids are in the audit trail — but an officer who was renumbered before ever acting would have no
-     * trail entry, and their old id would be free to hand to a colleague. If that officer's history is
-     * later restored, the two become ambiguous.
-     *
-     * Crowded so the retired id is the only alternative to one survivor.
-     */
     await makeUser("u1");
     const p = await issueAdminProfile({ ...base, userId: "u1" });
     const retired = p.staffId === formatStaffId(7) ? formatStaffId(8) : formatStaffId(7);
@@ -322,10 +244,6 @@ describe("issuing a staff ID", () => {
   }, 60_000);
 
   it("gives concurrent creations distinct ids", async () => {
-    /*
-     * The race the unique index settles. Six admins created together must produce six different ids —
-     * one of them retrying is fine, two of them sharing an id is not.
-     */
     const ids = ["c1", "c2", "c3", "c4", "c5", "c6"];
     for (const id of ids) await makeUser(id);
 
@@ -338,11 +256,6 @@ describe("issuing a staff ID", () => {
   });
 
   it("ignores the clock completely", async () => {
-    /*
-     * The id used to embed the onboarding year, so allocation read a clock. It no longer does — and
-     * that is the point of the change, because a dated id tells anybody who sees it when the officer
-     * joined. Two admins created five years apart must be indistinguishable by id shape.
-     */
     for (const id of ["u1", "u2"]) await makeUser(id);
     const a = await issueAdminProfile({ ...base, userId: "u1", now: new Date(Date.UTC(2026, 0, 2)) });
     const b = await issueAdminProfile({ ...base, userId: "u2", now: new Date(Date.UTC(2031, 0, 2)) });
@@ -383,15 +296,10 @@ describe("looking one up", () => {
     expect(await profileForUser("nobody")).toBeNull();
     expect(await profileForUser("")).toBeNull();
     expect(await profileForStaffId("PP9999")).toBeNull();
-    // A legacy id is still a well-formed id, so this is a miss rather than a rejection.
     expect(await profileForStaffId("PP-2026-9999")).toBeNull();
   });
 
   it("resolves many users in one query, for queues", async () => {
-    /*
-     * A per-row lookup in a review queue is the N+1 that turned the security queue into a timeout
-     * once already.
-     */
     for (const id of ["u1", "u2", "u3"]) await makeUser(id);
     const one = await issueAdminProfile({ ...base, userId: "u1" });
     const three = await issueAdminProfile({ ...base, userId: "u3" });
@@ -399,7 +307,6 @@ describe("looking one up", () => {
     const map = await staffIdsForUsers(["u1", "u2", "u3", "u1", ""]);
     expect(map.get("u1")).toBe(one.staffId);
     expect(map.get("u3")).toBe(three.staffId);
-    // u2 has no profile — absent rather than a fabricated id.
     expect(map.has("u2")).toBe(false);
   });
 
@@ -421,18 +328,10 @@ describe("ensureAdminProfile", () => {
     });
     expect(isCurrentStaffId(profile!.staffId)).toBe(true);
     expect(profile?.fullName).toBe("Chidi Nwosu");
-    /*
-     * `UNASSIGNED`, honestly. Nobody was asked for a department on this path, and inventing one would
-     * put a fabricated fact into a staffing record — the console shows this as needing completion.
-     */
     expect(profile?.department).toBe("UNASSIGNED");
   });
 
   it("falls back to the email local part rather than a placeholder", async () => {
-    /*
-     * A column full of "Admin" satisfies NOT NULL without the field ever being filled in, and a staff
-     * ID that resolves to "Admin" resolves to nobody.
-     */
     await makeUser("u1", { first_name: null, last_name: null, email: "ops.lead@pulsepay.com.ng" });
     const profile = await ensureAdminProfile({
       id: "u1",
@@ -443,7 +342,6 @@ describe("ensureAdminProfile", () => {
   });
 
   it("gives nothing to a non-admin", async () => {
-    // A staff ID is for officers. Issuing one to a customer would put them on the compliance roll.
     await makeUser("u1", { is_admin: false });
     expect(await ensureAdminProfile({ id: "u1", isAdmin: false, isSuperAdmin: false })).toBeNull();
     expect(await profileForUser("u1")).toBeNull();
@@ -475,10 +373,6 @@ describe("status and role", () => {
   });
 
   it("keeps the recorded role in step without becoming a second source of authority", async () => {
-    /*
-     * `roleId` is a staffing snapshot. The permission check reads the booleans on `users` every
-     * request — two sources of truth is how somebody keeps access after being demoted.
-     */
     await makeUser("u1");
     await issueAdminProfile({ ...base, userId: "u1" });
     await refreshProfileRole("u1", "FINANCE");
@@ -493,7 +387,6 @@ describe("status and role", () => {
     expect(roleIdForFlags({ isCardAdmin: true, isAdmin: true })).toBe("CARD");
     expect(roleIdForFlags({ isAdmin: true })).toBe("ADMIN");
     expect(roleIdForFlags(null)).toBe("UNKNOWN");
-    // A super-admin who also holds finance reads as SUPER_ADMIN, the higher authority.
     expect(roleIdForFlags({ isSuperAdmin: true, isFinanceAdmin: true })).toBe("SUPER_ADMIN");
   });
 });
@@ -518,10 +411,6 @@ describe("editing a record", () => {
 
 describe("the staff roll", () => {
   it("reports live privilege separately from staffing status", async () => {
-    /*
-     * The two legitimately disagree: a profile is kept after a demotion so old audit lines still
-     * resolve. A screen showing only `status` would present a demoted admin as ACTIVE.
-     */
     await makeUser("still", { is_admin: true });
     await makeUser("demoted", { is_admin: false });
     await issueAdminProfile({ ...base, userId: "still" });
@@ -531,7 +420,6 @@ describe("the staff roll", () => {
     const byUser = new Map(roll.map((r) => [r.userId, r]));
     expect(byUser.get("still")?.isAdminNow).toBe(true);
     expect(byUser.get("demoted")?.isAdminNow).toBe(false);
-    // Still ACTIVE as a staffing record — the privilege is what went away.
     expect(byUser.get("demoted")?.status).toBe("ACTIVE");
   });
 

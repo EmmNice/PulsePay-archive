@@ -1,27 +1,3 @@
-/**
- * The stale-balance guard has to be ARMED, not merely present.
- *
- * ## The near-miss this pins
- *
- * `handleCardTransaction` and `handleCardUpdated` both write a balance only when the incoming
- * event is not older than the one already stored:
- *
- *     WHERE balance_synced_at IS NULL OR balance_synced_at <= <event time>
- *
- * `IS NULL` means "anything is newer", which is right for a card whose balance has never been
- * synced. But it also means the guard is OFF for every card that existed before
- * `balance_synced_at` was added — those cards have a synced balance and a NULL column until
- * their next `card.updated` arrives.
- *
- * MEASURED IN PRODUCTION 2026-09-10, minutes after the column shipped: all three live cards had
- * `balance_synced_at = NULL` and a populated `status_synced_at`. Replaying the USD card's dropped
- * creation event — inbox row 18, `card_balance: 1`, event time 2026-09-07T17:19:35Z — would have
- * written $1.00 over a real balance of $2.34. A $1.00 bookkeeping gap would have become $1.34 of
- * destroyed customer balance, by the very mechanism added to prevent that.
- *
- * The migration therefore seeds the column from `status_synced_at`. These tests assert the seed
- * exists and that a stale event is refused once it has run.
- */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
@@ -29,7 +5,6 @@ import { PGlite } from "@electric-sql/pglite";
 
 const DDL_FILE = path.resolve(__dirname, "../../migrate_card_reconciliation.ts");
 
-/** Comments describe the rule; only code can break it. */
 const codeOnly = (s: string): string =>
   s.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/^\s*\/\/.*$/gm, " ");
 
@@ -55,8 +30,6 @@ describe("the migration arms the guard rather than only adding the column", () =
   });
 });
 
-// ── And the behaviour the seed buys, against a real database ─────────────────
-
 const client = new PGlite();
 
 beforeEach(async () => {
@@ -74,7 +47,6 @@ beforeEach(async () => {
   vi.spyOn(console, "log").mockImplementation(() => {});
 });
 
-/** The guard, exactly as both handlers express it. */
 const applyBalance = async (cardId: string, balance: string, eventAt: string) =>
   client.query(
     `UPDATE virtual_cards SET balance = $2, balance_synced_at = $3
@@ -90,10 +62,6 @@ const balanceOf = async (): Promise<number> => {
 
 describe("a stale event against an UNSEEDED card", () => {
   it("would overwrite a real balance — which is why the seed exists", async () => {
-    /*
-     * This is the near-miss reproduced. It asserts the DANGEROUS behaviour on purpose, so that
-     * the value of the seed below is visible rather than asserted.
-     */
     await applyBalance("card_usd", "1.00", "2026-09-07T17:19:35Z");
     expect(await balanceOf()).toBe(1);
   });
@@ -101,7 +69,6 @@ describe("a stale event against an UNSEEDED card", () => {
 
 describe("a stale event against a SEEDED card", () => {
   beforeEach(async () => {
-    // The migration's seed.
     await client.exec(
       `UPDATE virtual_cards SET balance_synced_at = status_synced_at
        WHERE balance_synced_at IS NULL AND status_synced_at IS NOT NULL`,

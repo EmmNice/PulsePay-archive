@@ -1,48 +1,17 @@
 import { FIN_IDENTITY, buildFinVoiceStandard } from "./finVoice.js";
 
-/**
- * Fin — PulsePay's financial intelligence assistant.
- *
- * Separate from PulseAssist because the two have opposite jobs: PulseAssist
- * explains the product and is told it cannot see the customer's money, while Fin
- * sees a prepared summary of that money and must never speak outside it.
- *
- * The structured context is built by the application (AIService.analyzeFinancialData)
- * from the customer's own records. Fin is an analysis layer: it cannot move money,
- * change a balance or write to any record, and nothing it returns is interpreted
- * as an instruction.
- */
-
-/** Exact totals for one named period, computed by PulsePay, not by the model. */
 export interface PeriodTotals {
-  /** How Fin should name it: "this week", "last month (July 2026)". */
   label: string;
   from: string;
   to: string;
   income: number;
   expenses: number;
   transactionCount: number;
-  /**
-   * Whether the period has finished.
-   *
-   * A part-way month compared against a whole one is how an assistant cheerfully
-   * reports that spending is down on the 3rd of the month.
-   */
   complete: boolean;
-  /**
-   * Largest spend categories inside this period, already totalled.
-   *
-   * `category` is the stable key; `label` is what a customer calls it. Both are carried
-   * because the prompt's rules are written against keys while its prose must use labels —
-   * printing the key is how `utility_convenience_fee` reached a customer as though it were
-   * a word.
-   */
   categories: Array<{ category: string; label: string; total: number }>;
-  /** Who the money went to inside this period, already totalled. */
   merchants: Array<{ name: string; total: number }>;
 }
 
-/** The prepared financial picture handed to Fin. All figures come from our DB. */
 export interface FinancialContext {
   currency: string;
   balance: number;
@@ -51,38 +20,7 @@ export interface FinancialContext {
   totalIncome: number;
   totalExpenses: number;
   spendingByCategory: Array<{ category: string; label: string; total: number; count: number }>;
-  /**
-   * Who the money went to, largest first.
-   *
-   * The category says "airtime"; this says "MTN". Reported by the product owner: Fin should
-   * know what the customer pays for airtime, who they transferred money to, and what they
-   * did with their money. A category breakdown alone cannot answer any of the second kind
-   * of question.
-   *
-   * Only counterparties that are actually recorded or unambiguously parseable appear here.
-   * There is no "Unknown" bucket: a large total attributed to nobody looks like an answer
-   * and is not one.
-   */
   spendingByMerchant: Array<{ name: string; total: number; count: number }>;
-  /**
-   * What the balance was at the end of each recent day.
-   *
-   * ## Why this had to exist
-   *
-   * A customer said "as of yesterday I don't even have up to 20k" and Fin replied that it could
-   * not see yesterday's closing balance and they should ask Support. That answer was true of the
-   * context it had been given and false about PulsePay: every ledger row carries
-   * `available_balance_after`, the statement already reconstructs opening and closing balances
-   * from it, and the figure was one query away. Fin was made to look blind by an omission here,
-   * and sending somebody to Support for a number we hold is the worst version of that.
-   *
-   * Closed days only — today is deliberately absent, because a "closing balance" for a day still
-   * in progress is not a closing balance, and `balance` above already says what it is now.
-   *
-   * A day on which nothing moved has no row of its own. That is honest rather than lossy: the
-   * balance did not change, so the most recent earlier day still describes it, and the prompt
-   * says so.
-   */
   dailyBalances?: Array<{ date: string; closing: number }>;
   largestTransaction?: {
     amount: number;
@@ -90,67 +28,21 @@ export interface FinancialContext {
     label: string;
     description: string;
     counterparty: string;
-    /**
-     * Which way it went.
-     *
-     * The largest transaction is very often the customer's salary, and without this the line
-     * sits under the spending breakdown looking like their biggest expense.
-     */
     direction: "in" | "out";
   };
-  /** Most recent transactions, already reduced to non-sensitive fields. */
   recentTransactions: Array<{
     type: string;
-    /** The sayable name for `type`, e.g. "Cable TV" rather than `cable`. */
     label: string;
     amount: number;
     direction: "in" | "out";
     note: string;
     status: string;
     date: string;
-    /**
-     * Who the money went to or came from — a display name, optionally with the
-     * institution. Empty when not applicable or not recorded.
-     *
-     * See the long note on `TransactionLike.counterparty` in finContext.ts for what is
-     * permitted here. In short: a name and a bank, both of which the customer already
-     * sees on their own receipt. Never an account number, phone, email or user id.
-     */
     counterparty: string;
   }>;
-  /**
-   * When "now" is.
-   *
-   * Fin had no clock. Asked "how much did I spend this week?" the deployed
-   * assistant replied "I don't know today's exact date, so I can't precisely
-   * define 'this week'" — while the UI was offering that exact question as a
-   * suggested prompt. A financial assistant that cannot place itself in time
-   * cannot answer most of what it will be asked.
-   */
   asOf: { iso: string; date: string; human: string };
-  /** Pre-computed named periods, so the model never does date arithmetic. */
   periods: PeriodTotals[];
 
-  /* ── The planning layer ──────────────────────────────────────────────────── */
-  /*
-   * Everything below is OPTIONAL, and that is deliberate rather than incidental.
-   *
-   * `buildFinancialContext` can produce a complete, honest context from a wallet balance
-   * and a list of transactions alone, which is what every existing test and the degraded
-   * fallback path rely on. The planning blocks need extra queries — subscriptions, vaults —
-   * and a caller that cannot make them should get a context without these keys rather than
-   * a context with empty ones. An empty array reads as "you have no scheduled payments";
-   * an absent key reads as "this was not looked up", and those are different statements to
-   * make to somebody about their money.
-   */
-
-  /**
-   * Standing instructions PulsePay will actually collect. Facts, not predictions.
-   *
-   * Kept strictly separate from `recurring` below. Adding an inferred pattern into a
-   * commitment total is how an assistant tells somebody they owe ₦65,000 next month when
-   * ₦40,000 of it was a guess.
-   */
   commitments?: Array<{
     name: string;
     amount: number;
@@ -160,35 +52,16 @@ export interface FinancialContext {
     status: string;
   }>;
 
-  /** Patterns INFERRED from the ledger. Must be described as patterns, never as bills. */
   recurring?: Array<{
     payee: string;
     categoryLabel: string;
     typicalAmount: number;
     occurrences: number;
     cadence: string;
-    /** Measured average gap, so an irregular rhythm can still be described usefully. */
     averageIntervalDays: number;
     expectedNext: string | null;
   }>;
 
-  /**
-   * Categories spending materially more this month than last.
-   *
-   * ## Why this is in the chat context at all
-   *
-   * The comparison existed only inside the hourly proactive sweep, and that sweep only
-   * considers customers who have already set a budget or a goal. So a customer whose food
-   * spending had doubled could ask "what should I cut back on" and Fin had nothing measured to
-   * say — the one piece of code that knew was reachable only from a push they were not
-   * eligible for.
-   *
-   * Same thresholds as the alert rule, from the same function (`categorySpikes`), so a push and
-   * a conversation cannot disagree about the same month.
-   *
-   * An empty array means the comparison ran and found nothing, which is a usable answer.
-   * Absence of the key means it was not run.
-   */
   unusualSpending?: Array<{
     label: string;
     thisMonth: number;
@@ -196,40 +69,17 @@ export interface FinancialContext {
     percent: number;
   }>;
 
-  /** Measured run rate and the month-end projection built from it. */
   cashFlow?: {
     committed: number;
     daysLeftInMonth: number;
-    /**
-     * Average daily spending across everything that left the wallet. `null` when there is
-     * too little history to measure one.
-     *
-     * The all-in figure, deliberately. A trimmed rate excluded rent and the electricity bill
-     * and produced a month-end projection ₦57,000 too high — and an over-optimistic
-     * projection is the direction that costs a customer money.
-     */
     dailyRunRate: number | null;
-    /** What an ordinary day costs, excluding one-offs. Never used to project a balance. */
     everydayRunRate: number | null;
     runRateUnavailableReason?: string;
-    /** `null` whenever the run rate is null — a projection needs a rate. */
     projectedMonthEnd: number | null;
   };
 
-  /**
-   * Whether a specific amount the customer is weighing up leaves them somewhere sensible.
-   *
-   * Present only when the customer named an amount AND was deliberating about it — see
-   * `spendAmountInQuestion` in fin/actions.ts. Absent on most turns, and absence is not a
-   * verdict: it means no amount was under consideration, not that the answer is no.
-   *
-   * Every figure behind the verdict travels with it so Fin can show the reasoning. The
-   * verdict deliberately names a situation rather than answering yes or no, because the
-   * customer knows things about their month that the ledger does not.
-   */
   affordability?: {
     amount: number;
-    /** comfortable | tight | not-without-going-short | insufficient-balance | unknown */
     verdict: string;
     balance: number;
     committedBeforeMonthEnd: number;
@@ -238,20 +88,6 @@ export interface FinancialContext {
     weeklyYardstick: number | null;
   };
 
-  /**
-   * Transactions found by searching every narration on the account.
-   *
-   * Present only when this turn's message asked Fin to look for one — see
-   * `searchTermInQuestion` in fin/transactionSearch.ts. Absent on most turns.
-   *
-   * `matches: []` is a REAL and different answer from an absent key: it means the ledger was
-   * searched and nothing carried those words. Both must be sayable, because "I searched and
-   * found nothing" and "I did not search" are different things to tell somebody who is looking
-   * for their money.
-   *
-   * These rows are the one place Fin sees UNSETTLED transactions, and they are never part of
-   * any total. See `SEARCH_SPANS_ALL_STATUSES`.
-   */
   noteSearch?: {
     term: string;
     matches: Array<{
@@ -263,41 +99,18 @@ export interface FinancialContext {
       note: string;
       counterparty: string;
     }>;
-    /** The ledger held more matches than were fetched. */
     truncated: boolean;
   };
 
-  /** PulsePay's own health indicator. Never a credit score; the disclosure travels with it. */
   health?: {
     overall: number | null;
     band: string;
     dimensions: Array<{ label: string; score: number; explanation: string }>;
     notMeasured: Array<{ label: string; reason: string }>;
     disclosure: string;
-    /**
-     * The lowest-scoring measured dimension, named rather than left to be found.
-     *
-     * `weakestDimension` in fin/health.ts has existed since the indicator was written — its
-     * own docblock calls it "what Fin should talk about instead of the total" — and had no
-     * caller. The prompt asked the model to "name the weakest dimension", which meant asking
-     * it to compare five scores and pick the minimum. That is small arithmetic and it is still
-     * arithmetic, and this file's whole approach is that PulsePay does the arithmetic.
-     *
-     * It also matters beyond the indicator itself: "What should I cut back on?" and "How can I
-     * save more money?" are answerable from this, and neither question mentions health.
-     *
-     * `null` when nothing could be measured.
-     */
     weakest?: { label: string; score: number; explanation: string } | null;
   };
 
-  /**
-   * Budgets the customer set, with this month's spending against them.
-   *
-   * Facts in both directions: the limit is one the customer chose, and the spend is measured
-   * by the same categoriser as every other figure here, so Fin may state plainly that a
-   * budget has been exceeded.
-   */
   budgets?: Array<{
     label: string;
     limit: number;
@@ -308,12 +121,6 @@ export interface FinancialContext {
     daysLeftInMonth: number;
   }>;
 
-  /**
-   * Savings goals.
-   *
-   * `saved` is `null` when nothing is tracking the goal — which is NOT the same as having
-   * saved nothing, and the prompt is required to say so. See the docblock in fin/goals.ts.
-   */
   goals?: Array<{
     name: string;
     target: number;
@@ -321,48 +128,19 @@ export interface FinancialContext {
     saved: number | null;
     monthsRemaining: number | null;
     perMonth: number | null;
-    /** Whether the measured surplus covers the monthly amount. `null` when unmeasured. */
     achievable: boolean | null;
     shortfallPerMonth: number | null;
     linkBroken: boolean;
     achieved: boolean;
   }>;
 
-  /**
-   * Extra instruction blocks for THIS turn only.
-   *
-   * Everything else in this object describes the customer's money and is the same whatever
-   * they asked. These depend on the message: a confirmable action to describe, or a refusal
-   * because the message reads as an instruction to move money.
-   *
-   * Appended last, after the data, because they are about the reply rather than about the
-   * figures — and because a rule that only applies to one turn must not sit above the rules
-   * that apply to every turn.
-   */
   turnInstructions?: string[];
 
-  /**
-   * Things the customer told Fin, as opposed to things the records show.
-   *
-   * Held apart from every other block in this object because it has a different epistemic
-   * status: nothing here is verified. The prompt says so at the point of use, because a model
-   * handed "monthly income ₦800,000" alongside a wallet that received ₦200,000 will otherwise
-   * present the first as fact.
-   */
   memory?: Array<{ label: string; value: string }>;
 }
 
 function formatMoney(amount: number, currency: string): string {
   const symbol = currency === "NGN" ? "₦" : `${currency} `;
-  /*
-   * The sign goes before the symbol.
-   *
-   * `toLocaleString` puts it after — a net flow of minus thirty-eight thousand five hundred
-   * rendered as `₦-38,500.00`, which nobody writes and which reads for a moment as though
-   * the currency itself were negative. Found by rendering an actual prompt and reading it;
-   * the figure appears both in the prompt and, on the degraded path, verbatim to the
-   * customer.
-   */
   const sign = amount < 0 ? "-" : "";
   const magnitude = Math.abs(amount).toLocaleString("en-NG", {
     minimumFractionDigits: 2,
@@ -371,21 +149,7 @@ function formatMoney(amount: number, currency: string): string {
   return `${sign}${symbol}${magnitude}`;
 }
 
-/**
- * Render the context as the figure block both the prompt and the fallback use.
- *
- * One renderer on purpose: when the model is unreachable, Fin answers with these
- * same numbers directly, and a second formatter would eventually disagree with
- * the first about the customer's money.
- */
 export function formatFinancialContext(ctx: FinancialContext): string {
-  /*
-   * Labels, not keys.
-   *
-   * This block is rendered into the prompt AND, when no model is reachable, shown to the
-   * customer verbatim as the fallback reply. So `utility_convenience_fee: ₦150.00` was not
-   * merely untidy input for a model — on a bad day it was literally what the customer read.
-   */
   const categories = ctx.spendingByCategory.length
     ? ctx.spendingByCategory
         .map(
@@ -406,11 +170,6 @@ export function formatFinancialContext(ctx: FinancialContext): string {
   ];
 
   if (ctx.dailyBalances?.length) {
-    /*
-     * Newest first, matching the transaction list, so "yesterday" is the first line rather than
-     * something to count down to. The explanatory clause is inside the block because the block
-     * is also shown to the customer verbatim in the no-model fallback.
-     */
     lines.push(
       `Balance at the end of each day (most recent first; a day with no movement is not ` +
         `listed, because the balance did not change):\n${ctx.dailyBalances
@@ -436,22 +195,7 @@ export function formatFinancialContext(ctx: FinancialContext): string {
     const who = t.counterparty
       ? `, ${t.direction === "in" ? "from" : "to"} ${t.counterparty}`
       : "";
-    /*
-     * The direction is stated, because the largest transaction is frequently a SALARY.
-     *
-     * Rendering a realistic prompt showed `Largest Transaction: ₦620,000.00 (Money in)` sitting
-     * directly under the spending breakdown, which invites exactly one misreading: that it was
-     * the customer's biggest expense. Saying "money in" or "money out" in words costs four
-     * characters and removes the ambiguity.
-     *
-     * No dash before the note: this block is shown verbatim to the customer on the degraded
-     * path, and the voice standard bans dashes from anything Fin says.
-     */
     const verb = t.direction === "in" ? "received" : "spent";
-    /*
-     * The label is omitted when it merely repeats the direction. Income's label IS "Money in",
-     * so the first attempt at this line rendered `₦620,000.00, money in (Money in)`.
-     */
     const kind = t.label.toLowerCase() === `money ${t.direction}` ? "" : ` (${t.label})`;
     lines.push(
       `Largest Transaction: ${formatMoney(t.amount, ctx.currency)} ${verb}${kind}${who}` +
@@ -467,16 +211,6 @@ function formatRecentTransactions(ctx: FinancialContext): string {
   return ctx.recentTransactions
     .map(
       (t) =>
-        /*
-         * The counterparty is rendered as "to NAME" / "from NAME" rather than as a bare
-         * column, so the model does not have to infer which end of the transfer it
-         * describes. Asked "who did I send to", it can now read the answer out instead
-         * of reporting that nothing was recorded.
-         *
-         * Omitted entirely when blank — an empty column invites the model to explain the
-         * absence, which is how "no recipient name is stored against that transaction"
-         * got said to a customer whose recipient name was stored all along.
-         */
         `- ${t.date} | ${t.direction === "in" ? "+" : "-"}${formatMoney(t.amount, ctx.currency)} | ${t.label}` +
         `${t.counterparty ? ` | ${t.direction === "in" ? "from" : "to"} ${t.counterparty}` : ""}` +
         ` | ${t.note || "no note"} | ${t.status}`,
@@ -484,14 +218,6 @@ function formatRecentTransactions(ctx: FinancialContext): string {
     .join("\n");
 }
 
-/**
- * The named-period table.
- *
- * Rendered as finished figures rather than as raw dated rows because a model asked
- * to sum a list by date will sometimes get it wrong, and a wrong number about
- * someone's money is worse than no number. Incomplete periods are marked so a
- * comparison cannot be made carelessly.
- */
 function formatPeriods(ctx: FinancialContext): string {
   if (!ctx.periods.length) return "No period breakdown available.";
   return ctx.periods
@@ -508,7 +234,6 @@ function formatPeriods(ctx: FinancialContext): string {
         `- ${p.label} (${p.from} to ${p.to}): ` +
         `spent ${formatMoney(p.expenses, ctx.currency)}, ` +
         `received ${formatMoney(p.income, ctx.currency)}, ` +
-        // formatMoney supplies the minus; only the plus has to be added here.
         `net ${net >= 0 ? "+" : ""}${formatMoney(net, ctx.currency)}, ` +
         `${p.transactionCount} transaction${p.transactionCount === 1 ? "" : "s"}${partial}${breakdown}${who}`
       );
@@ -516,16 +241,6 @@ function formatPeriods(ctx: FinancialContext): string {
     .join("\n");
 }
 
-/**
- * The planning blocks, rendered only when the caller supplied them.
- *
- * Each section states what KIND of claim its figures support, next to the figures
- * themselves. That is the whole design: a model given "₦65,000 upcoming" will say the
- * customer owes ₦65,000, and it has no way to know that ₦40,000 of it was inferred from a
- * pattern unless the distinction is in front of it at the point of use. Putting the
- * caveat in a general rule three sections earlier does not work — that is the mistake the
- * voice standard's own docblock describes.
- */
 function formatPlanning(ctx: FinancialContext): string {
   const blocks: string[] = [];
 
@@ -554,8 +269,6 @@ function formatPlanning(ctx: FinancialContext): string {
             .map(
               (r) =>
                 `- ${r.payee} (${r.categoryLabel}): about ${formatMoney(r.typicalAmount, ctx.currency)},` +
-                // "irregular" on its own is a shrug. "irregular, roughly every 4 days" is the
-                // observation the customer would actually recognise, and it is measured.
                 ` ${r.cadence}${r.cadence === "irregular" ? `, roughly every ${r.averageIntervalDays} days` : ""},` +
                 ` seen ${r.occurrences} times` +
                 `${r.expectedNext ? `, would next fall around ${r.expectedNext}` : ""}`,
@@ -617,17 +330,6 @@ function formatPlanning(ctx: FinancialContext): string {
     const s = ctx.noteSearch;
 
     if (s.matches.length === 0) {
-      /*
-       * The empty result is stated as a completed search, not as an absence of data.
-       *
-       * The distinction is the whole point of the feature. Before this block existed, a
-       * customer asking about a payment older than the 40 listed rows got a reply that read
-       * like "that payment does not exist" — because Fin genuinely could not see it and had no
-       * way to say why. Now the search really did cover the whole account, so "nothing carries
-       * those words" is a fact Fin can state. What it must NOT do is upgrade that to "you
-       * never made that payment": the customer may have written something different from what
-       * they remember writing.
-       */
       blocks.push(
         `## NARRATION SEARCH: "${s.term}" — SEARCHED, NO MATCHES\n` +
           `Every transaction on this account was searched for "${s.term}", across all dates and` +
@@ -638,14 +340,6 @@ function formatPlanning(ctx: FinancialContext): string {
           ` different words, or with a date or an amount instead.`,
       );
     } else {
-      /*
-       * Statuses are carried and must be repeated, not interpreted.
-       *
-       * This is the only block where Fin sees anything other than settled rows, and it exists
-       * because "what happened to the payment I marked 'school fees'?" is usually asked
-       * BECAUSE something went wrong with it. A search that hid the failed row would answer
-       * that the payment was never made.
-       */
       const lines = s.matches
         .map(
           (m) =>
@@ -679,13 +373,6 @@ function formatPlanning(ctx: FinancialContext): string {
     const a = ctx.affordability;
     const money = (n: number | null) => (n === null ? null : formatMoney(n, ctx.currency));
 
-    /*
-     * The workings, then the verdict, then what to do with it.
-     *
-     * Given as separate lines rather than a sentence because Fin has to be able to quote any
-     * one of them. "You'd have ₦12,000 left after your bills and normal spending" is the
-     * answer a customer can act on; "you can afford it" is not.
-     */
     const workings = [
       `Amount being considered: ${formatMoney(a.amount, ctx.currency)}.`,
       `Balance now: ${money(a.balance)}.`,
@@ -703,13 +390,6 @@ function formatPlanning(ctx: FinancialContext): string {
       .filter(Boolean)
       .join("\n");
 
-    /*
-     * One reading per verdict, written out rather than left to the model.
-     *
-     * The verdicts are not synonyms and the difference between them is the whole value of the
-     * assessment. `unknown` in particular must not be rounded up to "yes": the money is there
-     * and the consequences are unmeasured, and those are different claims.
-     */
     const reading: Record<string, string> = {
       comfortable:
         `This amount fits with room to spare. Say so plainly and give the figure that would be` +
@@ -795,14 +475,6 @@ function formatPlanning(ctx: FinancialContext): string {
                   ? ""
                   : ` Reaching it needs ${formatMoney(g.perMonth, ctx.currency)} a month for` +
                     ` ${g.monthsRemaining} months.` +
-                    /*
-                     * The gap sentence is driven by the SHORTFALL, not by the boolean.
-                     *
-                     * Keying it off `achievable === false` produced "That is ₦0.00 a month more
-                     * than their recent surplus" whenever the two disagreed, which is a sentence
-                     * that means nothing. A shortfall of zero is not a shortfall, however the
-                     * flag was set.
-                     */
                     (g.achievable === null
                       ? ` Whether that is affordable has not been measured.`
                       : (g.shortfallPerMonth ?? 0) > 0
@@ -861,26 +533,11 @@ function formatPlanning(ctx: FinancialContext): string {
   return blocks.join("\n\n");
 }
 
-/** The planning blocks with their surrounding blank lines, or nothing at all. */
 function planningSection(ctx: FinancialContext): string {
   const body = formatPlanning(ctx);
   return body ? `\n${body}\n` : "";
 }
 
-/**
- * The system prompt.
- *
- * Composed from three concerns kept apart on purpose:
- *
- *   1. WHO Fin is and HOW it communicates — finVoice.ts, the governing standard.
- *   2. WHAT it can see — the context block below, rebuilt from the ledger each turn.
- *   3. HOW to read that data — the narrow, data-specific rules that only make sense
- *      next to the data itself.
- *
- * The voice standard is not appended at the end where it would compete with
- * everything above it; it comes before the data, because it governs how the data is
- * discussed. See the docblock in finVoice.ts for why that ordering matters.
- */
 export function buildFinSystemPrompt(ctx: FinancialContext): string {
   return `${FIN_IDENTITY}
 
@@ -962,23 +619,7 @@ You cannot see anything older than the records above. Say so plainly if asked.${
   }`;
 }
 
-/**
- * What Fin says when no model is reachable.
- *
- * Not an apology and not an error: the figures are computed by PulsePay, not by
- * the model, so the customer still gets the answer they came for. Only the
- * natural-language layer is missing.
- */
 export function buildFinFallbackReply(ctx: FinancialContext): string {
-  /*
-   * No apology, and no mention of what failed.
-   *
-   * The figures are computed by PulsePay, not by the model, so the customer still
-   * gets the answer they came for — only the natural-language layer is missing. The
-   * previous wording named the internal component ("could not reach its language
-   * model"), which is exactly what the confidentiality rule forbids: the customer
-   * has no use for it and it describes our implementation.
-   */
   return [
     "Here are your current figures.",
     "",

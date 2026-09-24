@@ -1,26 +1,3 @@
-/**
- * Subscribers — consent state per category, and the suppression list.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## What this screen deliberately does NOT show: a "subscriber count"
- *
- * There is no row in `email_preferences` for a customer who has never made a choice, because no row
- * MEANS subscribed. So the number of subscribers is the user base minus the opt-outs — and counting
- * preference rows would report a brand-new product as having zero subscribers when in fact it has all of
- * them.
- *
- * That is the whole reason the table is shaped that way, and a screen that displayed a row count as a
- * subscriber count would undo it in the one place operators actually look. So this screen reports
- * DECISIONS: how many people opted out, how many explicitly opted back in, and how many addresses are
- * suppressed. The receiving figure lives on Audiences, where it is computed by the same function the
- * sender uses.
- *
- * ## Why un-suppressing is presented as consequential
- *
- * Removing a suppression is a privileged action with a cost borne by OTHER customers: mailing an address
- * that genuinely rejects us degrades the sending domain's reputation, and that reputation is what
- * delivers everybody's OTPs and debit alerts. The confirmation says so rather than treating it as an
- * undo.
- */
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -54,7 +31,6 @@ const REASON_TONE: Record<string, string> = {
   manual: "bg-info/15 text-info",
 };
 
-/** Why an address is suppressed, in words an operator can act on. */
 const REASON_MEANING: Record<string, string> = {
   bounce: "The mailbox rejected us permanently. Nothing will reach this address.",
   complaint: "Marked as spam. Continuing to send damages deliverability for everyone.",
@@ -117,13 +93,6 @@ export function EmailSubscribers() {
     queryFn: async () => (await apiRequest("GET", "/api/admin/email/suppressions")).json(),
   });
 
-  /**
-   * Per-person lookup.
-   *
-   * `enabled` on two characters, matching the server, so the first keystroke does not fire a request
-   * that answers nothing. `keepPreviousData` is deliberately NOT set: showing a previous customer's
-   * consent state under a new search term is how somebody reads the wrong person's answer.
-   */
   const peopleQuery = useQuery<{ rows: SubscriberRow[]; query: string; hint: string | null }>({
     queryKey: ["/api/admin/email/subscribers/search", personQuery],
     queryFn: async () =>
@@ -139,11 +108,6 @@ export function EmailSubscribers() {
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ["/api/admin/email/suppressions"] });
     void queryClient.invalidateQueries({ queryKey: ["/api/admin/email/subscribers"] });
-    /*
-     * Audiences too. Suppressing an address changes who a campaign will reach, and leaving that screen
-     * cached would show a recipient count that no longer matches what a send would do — the exact
-     * mismatch the single-resolver design exists to prevent.
-     */
     void queryClient.invalidateQueries({ queryKey: ["/api/admin/email/audiences"] });
   };
 
@@ -198,7 +162,7 @@ export function EmailSubscribers() {
         </p>
       </div>
 
-      {/* ── Consent decisions ─────────────────────────────────────────────── */}
+      {}
       <div className="overflow-hidden rounded-2xl border border-border/60 bg-card shadow-e1">
         <header className="flex items-center gap-2 border-b border-border/60 px-5 py-4">
           <UserCheck className="h-4 w-4 text-admin-muted-foreground" aria-hidden />
@@ -227,10 +191,7 @@ export function EmailSubscribers() {
                     />
                   ))}
                 </div>
-                {/*
-                 * The server's own note, rendered verbatim. It is the sentence that stops somebody
-                 * reading these as a subscriber count — see the file header.
-                 */}
+                {}
                 <p className="rounded-lg bg-admin-muted/50 px-3 py-2 text-xs text-admin-muted-foreground">
                   {summary.note} These are opt-out counts per category, not the size of your list.
                 </p>
@@ -240,7 +201,7 @@ export function EmailSubscribers() {
         </div>
       </div>
 
-      {/* ── Per-person lookup ─────────────────────────────────────────────── */}
+      {}
       <div className="overflow-hidden rounded-2xl border border-border/60 bg-card shadow-e1">
         <header className="flex flex-wrap items-center gap-2 border-b border-border/60 px-5 py-4">
           <UserSearch className="h-4 w-4 text-admin-muted-foreground" aria-hidden />
@@ -262,11 +223,6 @@ export function EmailSubscribers() {
 
         <div className="p-5">
           {personQuery.trim().length < 2 ? (
-            /*
-             * A prompt, not an empty state. Nothing has been asked for yet, so reporting "no
-             * subscribers" would be false — an empty screen with no explanation is a bug, and so is an
-             * empty screen with the WRONG explanation.
-             */
             <div className="rounded-xl border border-dashed border-border/60 p-8 text-center">
               <UserSearch className="mx-auto mb-3 h-6 w-6 text-admin-muted-foreground" aria-hidden />
               <p className="text-sm font-medium text-admin-content-foreground">
@@ -324,11 +280,7 @@ export function EmailSubscribers() {
                       </div>
                     </div>
 
-                    {/*
-                     * The blocking reason stated once, at the top, rather than repeated on all ten
-                     * category rows. A suppressed address stops everything, and saying so ten times
-                     * buries the fact that it is ONE cause.
-                     */}
+                    {}
                     {!person.deliverable && person.undeliverableReason && (
                       <p className="mb-3 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
                         {UNDELIVERABLE_REASON[person.undeliverableReason]}
@@ -360,11 +312,7 @@ export function EmailSubscribers() {
                           ) : (
                             <X className="h-3.5 w-3.5 shrink-0 text-destructive" aria-hidden />
                           )}
-                          {/*
-                            * The lock marks a contractual category. Wrapped in a <span> with the
-                            * title, because lucide icons do not accept one — and the label needs to be
-                            * reachable by a mouse, so it cannot live only in `aria-hidden` markup.
-                            */}
+                          {}
                           {!c.optional && (
                             <span title="Contractual — cannot be unsubscribed from" className="flex">
                               <Lock
@@ -400,7 +348,7 @@ export function EmailSubscribers() {
         </div>
       </div>
 
-      {/* ── Suppression list ──────────────────────────────────────────────── */}
+      {}
       <div className="overflow-hidden rounded-2xl border border-border/60 bg-card shadow-e1">
         <header className="flex flex-wrap items-center gap-2 border-b border-border/60 px-5 py-4">
           <ShieldOff className="h-4 w-4 text-admin-muted-foreground" aria-hidden />

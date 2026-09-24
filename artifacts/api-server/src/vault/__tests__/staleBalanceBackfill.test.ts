@@ -1,40 +1,8 @@
-/**
- * The half of the zeroing fix that was missing.
- *
- * ## What was reported
- *
- * A customer withdrew ₦1,000 from a vault on 3 September. The money reached their wallet — there is
- * a `vault_withdrawal` credit for it — and the vault went on displaying "₦1,000.00 of ₦5,000.00".
- * They reported it as the bug not being fixed, and they were right.
- *
- * `storage.withdrawFromVault` had been corrected to zero `saved_amount` in the claim. But a fix on
- * the write path only governs FUTURE withdrawals, and `saved_amount` is a STORED column, so every
- * vault emptied before that deploy kept its pre-withdrawal figure and every reader believed it.
- * Fixing the writer and leaving the bad rows is half a fix.
- *
- * ## The property that matters most here is the REFUSAL
- *
- * `is_broken = true` is not sufficient authority to erase a balance. If a vault was marked broken
- * but the credit never landed — the exact failure the old two-statement sweep could produce, and
- * the reason it was made atomic — then that balance is the ONLY surviving record that the customer
- * is owed the money. Clearing it would turn a visible display bug into a silent, permanent loss of
- * someone's savings.
- *
- * So the backfill requires evidence, and the test below that proves it refuses is more important
- * than the one that proves it corrects.
- */
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 
 const client = new PGlite();
 
-/**
- * The migration's UPDATE, verbatim from `migrate_vault_stale_balances.ts`.
- *
- * Copied rather than imported because that module binds to the app's `pg` pool at import time and
- * this runs against PGlite. The SQL is the thing under test, so it is kept character-identical —
- * and `sqlMatchesMigration` below fails if the two drift, which is what makes the copy safe.
- */
 const BACKFILL = `
     UPDATE vault_savings v
        SET saved_amount = '0.00'
@@ -118,7 +86,6 @@ async function balanceOf(id: number): Promise<number> {
 
 describe("it corrects the row that was reported", () => {
   it("zeroes a withdrawn vault whose payout is evidenced", async () => {
-    // The exact reported shape: broken, still showing ₦1,000, with a matching credit on record.
     const id = await seedVault("tent", 1000, true);
     await credit("tent", 1000);
 
@@ -128,7 +95,6 @@ describe("it corrects the row that was reported", () => {
   });
 
   it("also accepts a maturity payout as evidence", async () => {
-    // The cron path credits `vault_maturity`, not `vault_withdrawal`.
     const id = await seedVault("rent", 2500, true);
     await credit("rent", 2500, "vault_maturity");
     await client.query(BACKFILL);
@@ -146,19 +112,12 @@ describe("it corrects the row that was reported", () => {
 
 describe("it REFUSES to erase a balance it cannot account for", () => {
   it("leaves a broken vault with NO credit on record completely alone", async () => {
-    /*
-     * The most important test in this file. A vault marked withdrawn with no credit means either
-     * the customer is owed the money or the payout was never recorded. That balance is the only
-     * evidence of the debt — clearing it would turn a display bug into a silent, permanent loss.
-     */
     const id = await seedVault("orphan", 7500, true);
-    // No credit inserted.
     await client.query(BACKFILL);
     expect(await balanceOf(id)).toBe(7500);
   });
 
   it("does not accept a FAILED credit as evidence", async () => {
-    // A reversed or failed transaction did not pay anybody.
     const id = await seedVault("tent", 1000, true);
     await credit("tent", 1000, "vault_withdrawal", "failed");
     await client.query(BACKFILL);
@@ -166,11 +125,6 @@ describe("it REFUSES to erase a balance it cannot account for", () => {
   });
 
   it("does not accept another customer's credit as evidence", async () => {
-    /*
-     * The evidence lookup joins through `wallets.user_id`. Matching on the note alone would let
-     * one customer's payout justify zeroing another's vault of the same name — and "Savings" is
-     * not an unusual name.
-     */
     await client.exec(`
       INSERT INTO users (id) VALUES ('u2');
       INSERT INTO wallets (id, user_id, balance) VALUES (2, 'u2', 0);
@@ -183,11 +137,6 @@ describe("it REFUSES to erase a balance it cannot account for", () => {
   });
 
   it("leaves a vault with a payout still in flight to the hold", async () => {
-    /*
-     * A pending payout owns that row: cancelling it restores the principal from
-     * `vault_payouts.gross_amount`, and the vault is supposed to read zero meanwhile. Clearing it
-     * here would be harmless today but would race the settlement job for no reason.
-     */
     const id = await seedVault("holding", 3000, true);
     await credit("holding", 3000);
     await client.query(`INSERT INTO vault_payouts (vault_id, status) VALUES (${id}, 'pending')`);
@@ -196,7 +145,6 @@ describe("it REFUSES to erase a balance it cannot account for", () => {
   });
 
   it("never touches a vault that is not broken", async () => {
-    // An open vault's balance is real money. This migration must be incapable of clearing one.
     const id = await seedVault("live", 4000, false);
     await credit("live", 4000);
     await client.query(BACKFILL);
@@ -206,12 +154,6 @@ describe("it REFUSES to erase a balance it cannot account for", () => {
 
 describe("the SQL under test is the SQL that ships", () => {
   it("matches migrate_vault_stale_balances.ts character for character", async () => {
-    /*
-     * The statement is duplicated into this file because the migration module binds to the app's
-     * `pg` pool at import time. That duplication is only safe if it cannot drift — otherwise these
-     * tests would go on passing against a statement nobody runs, which is the worst outcome
-     * available to a test.
-     */
     const { readFileSync } = await import("node:fs");
     const { join } = await import("node:path");
     const src = readFileSync(join(__dirname, "..", "..", "migrate_vault_stale_balances.ts"), "utf8");

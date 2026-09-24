@@ -5,24 +5,6 @@ import { useColors } from '@/hooks/useColors';
 import { formatDate } from '@/lib/api';
 import { ticketStatusTone, type SupportTicket } from '@/lib/supportLogic';
 
-/**
- * One support case, as a row.
- *
- * Extracted from the support home screen when "My feedback" stopped being an inline preview and
- * became a single row opening a full list. Both surfaces render a case the same way, and a case is
- * exactly the sort of thing that drifts into two slightly different layouts when it is written twice
- * — one showing the reference, one not; one with a badge, one with a dot.
- *
- * The composition is unchanged from the original, and the reasoning behind it is worth keeping:
- *
- *   - The REFERENCE comes first. It is what a customer quotes to an agent and what they scan the
- *     list for, and it was once not rendered at all, so two cases about the same subject were
- *     indistinguishable.
- *   - The status is a filled, colour-toned BADGE rather than a dot plus a word buried in the grey
- *     meta line, where "Resolved" and "Under review" looked identical at a glance.
- *   - The tone is built from the palette's own `success` / `warning` / `primary` at 1F/47 alpha
- *     rather than fixed hexes, so it stays legible on both themes.
- */
 export function SupportTicketRow({
   ticket,
   onPress,

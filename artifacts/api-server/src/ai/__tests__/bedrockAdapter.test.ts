@@ -1,15 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
-/**
- * What we actually send to Bedrock.
- *
- * Real credentials are an owner action, so these tests intercept the AWS SDK
- * client and assert the request we hand it. That is the part that can be wrong in
- * our code: a misshaped ConverseCommand fails identically whether or not
- * credentials exist, and without this the first evidence would be a production
- * ValidationException.
- */
-
 const send = vi.fn();
 const clientConstructor = vi.fn();
 
@@ -20,7 +10,6 @@ vi.mock("@aws-sdk/client-bedrock-runtime", () => ({
     }
     send = send;
   },
-  // Keep the command's input where the test can read it.
   ConverseCommand: class {
     constructor(public readonly input: any) {}
   },
@@ -160,8 +149,6 @@ describe("BedrockAdapter", () => {
       messages: [{ role: "user", text: "a" }],
     });
 
-    // Omitted, not undefined: passing `credentials: undefined` disables the SDK's
-    // default chain, which is how a task role or instance profile resolves.
     const config = clientConstructor.mock.calls[0][0];
     expect("credentials" in config).toBe(false);
     expect(config.region).toBe("us-east-1");

@@ -105,52 +105,26 @@ describe('conversationGroup / groupConversations', () => {
 
 describe('trendPresentation', () => {
   it('treats rising spend as a warning and falling spend as success, with a direction arrow', () => {
-    // The arrow makes direction legible without relying on colour alone.
     expect(trendPresentation({ changePercent: 12, direction: 'up', hasPrevious: true })).toEqual({ label: '↑ 12%', tone: 'warning' });
     expect(trendPresentation({ changePercent: -8, direction: 'down', hasPrevious: true })).toEqual({ label: '↓ 8%', tone: 'success' });
   });
 
   it('says "New" when there is no prior period to compare — not a cryptic dash', () => {
-    // This is the reported case: a fresh account with one month of data.
     expect(trendPresentation(undefined)).toEqual({ label: 'New', tone: 'muted' });
     expect(trendPresentation({ changePercent: 0, direction: 'same', hasPrevious: false })).toEqual({ label: 'New', tone: 'muted' });
   });
 
   it('says "Flat" when a prior period existed and spending did not move', () => {
-    // Distinct from "New": there IS history, it just did not change.
     expect(trendPresentation({ changePercent: 0, direction: 'same', hasPrevious: true })).toEqual({ label: 'Flat', tone: 'muted' });
   });
 
   it('treats a missing hasPrevious (older API) as "New" rather than alarming', () => {
-    // Backward compatibility: a zero change with no hasPrevious field falls back safely.
     expect(trendPresentation({ changePercent: 0, direction: 'same' })).toEqual({ label: 'New', tone: 'muted' });
   });
 });
 
-
-/**
- * The suggested prompts are a promise the screen makes on Fin's behalf.
- *
- * Two of the original four asked about "this week" and "last month" while the backend had no
- * clock and a rolling 30-day window, so the screen was advertising questions Fin then had to
- * decline. That is worse than offering fewer prompts: the customer's first experience of the
- * assistant is it failing at something the app suggested.
- *
- * So these assertions are about the promise, not the copy. Each group has to correspond to
- * something the context actually carries, and the two clients have to offer the same list.
- */
 describe('the suggested prompts', () => {
   it('covers every distinct job, not several ways of asking one question', () => {
-    /*
-     * The four this replaced were variations on "what did I spend" — accurate, and collectively
-     * an advertisement that describing the past was the whole of what Fin does. Somebody wanting
-     * help deciding whether they could afford something had no reason to think to ask.
-     *
-     * `Find` is the fifth, added when Fin gained narration search across the whole account. It
-     * is the capability nobody guesses at: the other four are things you might assume a money
-     * assistant does, while "ask it to find the transaction you wrote 'school fees' on" has to
-     * be offered or it is never used.
-     */
     expect(FIN_OPENER_GROUPS.map((g) => g.title)).toEqual([
       'Understand',
       'Plan',
@@ -161,16 +135,6 @@ describe('the suggested prompts', () => {
   });
 
   it('keeps the Find prompts free of a search term', () => {
-    /*
-     * These are sent verbatim as the customer's message. An opener naming a term — "Find a
-     * transaction by its remark" — would have the server search for the phrase "by its remark"
-     * and report, accurately and uselessly, that nothing matches.
-     *
-     * Term-free openers parse to null, which is what makes Fin ASK what the remark said; the
-     * customer's reply is the message that triggers the search. The server pins the parser side
-     * of this contract in fin/__tests__/finOpenerSearchIntent.test.ts, against these exact
-     * strings read out of this file.
-     */
     const find = FIN_OPENER_GROUPS.find((g) => g.title === 'Find');
     expect(find).toBeDefined();
     expect(find!.prompts).toEqual([
@@ -186,7 +150,6 @@ describe('the suggested prompts', () => {
   });
 
   it('keeps the flat list derived, so the two renderings cannot drift', () => {
-    // The composer's empty state has room for chips but not for headings.
     expect(FIN_OPENERS).toEqual(FIN_OPENER_GROUPS.flatMap((g) => g.prompts));
   });
 
@@ -202,10 +165,6 @@ describe('the suggested prompts', () => {
   });
 
   it('writes naira amounts in full, the way the voice standard requires', () => {
-    /*
-     * "Help me save ₦500k" would be the app itself breaking the rule Fin is held to —
-     * amounts in full, with separators. The prompt is also what gets sent verbatim.
-     */
     for (const prompt of FIN_OPENERS) {
       expect(/₦\d+k/i.test(prompt), prompt).toBe(false);
       if (prompt.includes('₦')) {
@@ -215,11 +174,6 @@ describe('the suggested prompts', () => {
   });
 
   it('offers the same prompts as the web client', () => {
-    /*
-     * There is no shared package between the clients, so the list exists twice. A customer
-     * who uses both should not find that one of them offers to help plan a savings goal and
-     * the other does not.
-     */
     const webFile = join(
       import.meta.dirname,
       '..', '..', '..',

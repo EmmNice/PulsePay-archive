@@ -1,13 +1,3 @@
-/**
- * QR acceptance logic, kept out of the screens so it can be tested.
- *
- * Everything here is pure. No react-native imports — this file is reachable from
- * vitest, which is the whole point: the decisions that matter (is this thing even
- * a payment code, can this person be paid, what does this amount mean) are the
- * ones worth pinning, and they are invisible inside a component tree.
- */
-
-/** What the server reports about a customer's readiness to accept QR payments. */
 export interface QrEligibility {
   businessApproved: boolean;
   hasTin: boolean;
@@ -28,43 +18,14 @@ export interface QrCodeSummary {
   createdAt?: string;
 }
 
-/**
- * The EMVCo payload format indicator.
- *
- * Every EMVCo merchant-presented QR starts with tag "00", length "02", value
- * "01" — literally the characters "000201". 9PSB's own sample codes do, and the
- * spec requires it to be the first data object.
- */
 const EMVCO_PREFIX = '000201';
 
-/**
- * Does this scanned string even claim to be a payment code?
- *
- * Checked on the device BEFORE asking the server to decode it, for two reasons.
- * A camera will happily read the wifi sticker next to the till, and a URL QR
- * would otherwise cost a network round trip and a slice of the account-lookup
- * rate limit to be told what we could already see. More importantly the customer
- * gets an instant, specific answer instead of a spinner followed by a vague
- * failure.
- *
- * Deliberately a prefix and length check only. Validating the CRC or parsing the
- * TLV tree here would be reimplementing the decoder that `qr/properties` already
- * is, and a second implementation that disagreed with 9PSB's would reject codes
- * that actually work.
- */
 export function isLikelyPaymentQr(raw: string | null | undefined): boolean {
   const value = String(raw ?? '').trim();
   if (value.length < 20) return false;
   return value.startsWith(EMVCO_PREFIX);
 }
 
-/**
- * The one thing blocking this customer from accepting QR payments, or null.
- *
- * Returns a SINGLE next step rather than a list, because the steps are strictly
- * ordered — there is no point telling somebody to chase a missing TIN when they
- * have not been approved as a business yet. Ordered by what has to happen first.
- */
 export function qrBlocker(
   e: QrEligibility,
 ): { code: string; title: string; detail: string; action: 'kyb' | 'support' | 'wait' } | null {
@@ -97,14 +58,6 @@ export function qrBlocker(
   return null;
 }
 
-/**
- * How to describe a code in a list.
- *
- * `amount === null` is "the payer types the amount", which is a genuinely
- * different product from a code that asks for a set figure — so it gets its own
- * words rather than a formatted zero. A screen that printed ₦0.00 here would be
- * telling the customer their code asks for nothing.
- */
 export function describeQrCode(code: QrCodeSummary): {
   title: string;
   subtitle: string;
@@ -119,19 +72,11 @@ export function describeQrCode(code: QrCodeSummary): {
   return { title, subtitle, isRequest };
 }
 
-/**
- * Naira for QR surfaces.
- *
- * Local rather than reusing `formatNaira` because this module must stay free of
- * react-native imports to remain testable, and because null here means "no
- * amount set" — a distinction `formatNaira` has no reason to know about.
- */
 export function formatQrAmount(amount: number | null | undefined): string {
   if (amount === null || amount === undefined || !Number.isFinite(amount)) return '—';
   return `₦${amount.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-/** What the server said about a scanned code. */
 export interface QrDecodeResult {
   payable: 'internal' | 'unsupported';
   reason?: string;
@@ -144,15 +89,6 @@ export interface QrDecodeResult {
   message?: string;
 }
 
-/**
- * Turn a decode response into what the scan screen should show and offer.
- *
- * The honest part is `canPay: false` for a valid code we cannot settle. 9PSB
- * expose no endpoint that pays an arbitrary NIBSS QR, so a scanned third-party
- * merchant code is readable but not payable. Saying so plainly beats a Pay button
- * that fails, and beats pretending the code was invalid when it was not — the
- * customer would go and complain to the merchant about a working code.
- */
 export function interpretDecode(result: QrDecodeResult): {
   canPay: boolean;
   heading: string;
