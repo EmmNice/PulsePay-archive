@@ -1031,8 +1031,8 @@ function ProductPanel({
                         onChange={(e) => setProvider(e.target.value)}
                         className="rounded-md border border-border bg-background px-2 py-1 text-xs text-admin-content-foreground"
                       >
+                        {/* 9PSB + Flutterwave: the live chain. VTpass was decommissioned. */}
                         <option value="psb">psb</option>
-                        <option value="vtpass">vtpass</option>
                         <option value="flutterwave">flutterwave</option>
                       </select>
                       <Input
@@ -1161,8 +1161,8 @@ function BillerIdRow({
           onChange={(e) => setProvider(e.target.value)}
           className="rounded-md border border-border bg-background px-2 py-1 text-xs text-admin-content-foreground"
         >
+          {/* 9PSB + Flutterwave: the live chain. VTpass was decommissioned. */}
           <option value="psb">psb</option>
-          <option value="vtpass">vtpass</option>
           <option value="flutterwave">flutterwave</option>
         </select>
         <Input
