@@ -294,105 +294,6 @@ function StaffPasswordCard() {
   );
 }
 
-function AdminProfilePanel({ user }: { user: any }) {
-  const { toast } = useToast();
-  const [editing, setEditing] = useState(false);
-  const [firstName, setFirstName] = useState(user?.firstName || "");
-  const [lastName, setLastName] = useState(user?.lastName || "");
-  const [phone, setPhone] = useState(user?.phone || "");
-  const [saving, setSaving] = useState(false);
-
-  const roleLabel = user?.isSuperAdmin ? "Super Admin" : user?.isFinanceAdmin ? "Finance Admin" : user?.isComplianceAdmin ? "Compliance Admin" : user?.isSupportAdmin ? "Support Admin" : user?.isCardAdmin ? "Card Admin" : "Admin";
-  const initials = ((user?.firstName?.[0] || "") + (user?.lastName?.[0] || "") || user?.email?.[0] || "?").toUpperCase();
-  const fullName = [user?.firstName, user?.lastName].filter(Boolean).join(" ") || "—";
-
-  const handleSave = async () => {
-    if (!firstName.trim()) { toast({ title: "First name is required", variant: "destructive" }); return; }
-    setSaving(true);
-    try {
-      const r = await apiRequest("PATCH", "/api/auth/profile", { firstName: firstName.trim(), lastName: lastName.trim(), phone: phone.trim() || undefined });
-      if (!r.ok) { const e = await r.json(); throw new Error(e.message); }
-      toast({ title: "Profile updated" });
-      queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
-      setEditing(false);
-    } catch (e: any) {
-      toast({ title: "Error", description: e.message, variant: "destructive" });
-    } finally { setSaving(false); }
-  };
-
-  return (
-    <div className="bg-card border border-border rounded-2xl overflow-hidden shadow-sm" data-testid="admin-profile-panel">
-      {/* Header row */}
-      <div className="px-5 py-4 flex items-center gap-3 border-b border-border">
-        <div className="w-10 h-10 rounded-full bg-primary-fill flex items-center justify-center text-primary-foreground font-bold text-sm shrink-0">
-          {initials}
-        </div>
-        <div className="flex-1 min-w-0">
-          <p className="font-semibold text-foreground text-sm leading-tight">{fullName}</p>
-          <p className="text-xs text-muted-foreground truncate">{user?.email}</p>
-        </div>
-        <span className="shrink-0 text-caption font-semibold px-2.5 py-1 rounded-full bg-primary/10 text-primary border border-primary/20">
-          {roleLabel}
-        </span>
-        <button
-          onClick={() => { setEditing(v => !v); setFirstName(user?.firstName || ""); setLastName(user?.lastName || ""); setPhone(user?.phone || ""); }}
-          className="shrink-0 ml-1 text-xs font-medium text-muted-foreground hover:text-foreground underline underline-offset-2 transition-colors"
-          data-testid="btn-toggle-edit-profile"
-        >
-          {editing ? "Cancel" : "Edit"}
-        </button>
-      </div>
-
-      {/* Inline edit form — only visible when editing */}
-      {editing && (
-        <div className="px-5 py-4 space-y-3 bg-muted/40">
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-muted-foreground">First Name</label>
-              <input
-                value={firstName}
-                onChange={e => setFirstName(e.target.value)}
-                placeholder="First name"
-                className="w-full px-3 py-2 rounded-lg border border-border bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
-                data-testid="input-admin-firstname"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-muted-foreground">Last Name</label>
-              <input
-                value={lastName}
-                onChange={e => setLastName(e.target.value)}
-                placeholder="Last name"
-                className="w-full px-3 py-2 rounded-lg border border-border bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
-                data-testid="input-admin-lastname"
-              />
-            </div>
-            <div className="col-span-2 space-y-1">
-              <label className="text-xs font-medium text-muted-foreground">Phone (optional)</label>
-              <input
-                value={phone}
-                onChange={e => setPhone(e.target.value)}
-                placeholder="+2348012345678"
-                className="w-full px-3 py-2 rounded-lg border border-border bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
-                data-testid="input-admin-phone"
-              />
-            </div>
-          </div>
-          <button
-            onClick={handleSave}
-            disabled={saving}
-            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-white text-sm font-semibold hover:bg-primary/90 disabled:opacity-50 transition-colors"
-            data-testid="btn-save-admin-profile"
-          >
-            {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserCheck className="w-3.5 h-3.5" />}
-            {saving ? "Saving…" : "Save"}
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
 // ── Gateway Inflow Tracking Panel ────────────────────────────────────────────
 function GatewayInflowPanel() {
   const [days, setDays] = useState(30);
@@ -5760,8 +5661,14 @@ export default function Admin() {
         {tab === "admin-members" && (
           isSuperAdmin ? (
             <div className="space-y-4">
-              {/* Admin Profile Settings — available to all admins */}
-              <AdminProfilePanel user={user} />
+              {/*
+                The signed-in officer's own staff identity — read-only, sourced from /api/staff/me.
+                This replaced an editable profile card wired to the OIDC user (empty on this
+                deployment, so it rendered "?"/"—"/blank/"Admin") whose Save hit PATCH
+                /api/auth/profile — a route that answers STAFF_NAME_LOCKED for any admin. A name is
+                an assignment the organisation makes; a super admin edits it on the staff roll below.
+              */}
+              <MyStaffProfile active={tab === "admin-members"} />
 
               {/*
                 ── The staffing roll ─────────────────────────────────────────────
@@ -5920,8 +5827,8 @@ export default function Admin() {
             </div>
           ) : (
             <div className="space-y-4">
-              {/* Non-super-admins can still manage their own profile */}
-              <AdminProfilePanel user={user} />
+              {/* Your own staff identity, read-only (see MyStaffProfile). */}
+              <MyStaffProfile active={tab === "admin-members"} />
               <div className="bg-muted/40 border border-border/50 rounded-2xl p-5 flex items-start gap-4">
                 <div className="w-10 h-10 rounded-xl bg-warning-surface flex items-center justify-center shrink-0">
                   <Shield className="w-5 h-5 text-warning" />
