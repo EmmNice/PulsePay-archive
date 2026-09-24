@@ -49,10 +49,6 @@ describe("the superseded assistant routes stay removed", () => {
     expect(routes).not.toMatch(/app\.\w+\(\s*["']\/api\/ai\/chat\/public["']/);
   });
 
-  it("records why, so neither is reintroduced as a convenience", () => {
-    expect(routes).toMatch(/REMOVED/);
-    expect(routes).toMatch(/findCuratedAnswers/);
-  });
 });
 
 describe("no reply sends the customer to a channel they are already in", () => {

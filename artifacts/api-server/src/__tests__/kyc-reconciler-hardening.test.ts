@@ -69,7 +69,7 @@ describe("the stuck-upgrade alert does not bury itself", () => {
 describe("the reconciler never completes an upgrade itself", () => {
   it("has no local grant path left in it at all", () => {
     const code = reconciler
-      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, " ")
       .replace(/^\s*\/\/.*$/gm, " ");
     expect(code).not.toContain("autocompleteTier2InSandbox");
     expect(code).not.toContain("SIMULATED");
@@ -103,7 +103,7 @@ describe("an upgrade that concludes stops being polled", () => {
 
   it("sets the pending clock when an upgrade is submitted", () => {
     const routes = fs.readFileSync(path.join(SRC, "routes/routes.ts"), "utf8");
-    const tier2Submit = routes.indexOf("PENDING — accepted for review");
+    const tier2Submit = routes.indexOf("recordUpgradeRequest({ accountNumber: upgradeVa.accountNumber");
     expect(tier2Submit, "the Tier 2 submit branch moved").toBeGreaterThan(-1);
     const block = routes.slice(tier2Submit, tier2Submit + 2000);
     expect(block).toMatch(/identityStatus: "PENDING"/);
@@ -112,7 +112,7 @@ describe("an upgrade that concludes stops being polled", () => {
 
   it("grants nothing at submit time, and records that the provider was asked", () => {
     const routes = fs.readFileSync(path.join(SRC, "routes/routes.ts"), "utf8");
-    const tier2Submit = routes.indexOf("PENDING — accepted for review");
+    const tier2Submit = routes.indexOf("recordUpgradeRequest({ accountNumber: upgradeVa.accountNumber");
     const block = routes.slice(tier2Submit, tier2Submit + 3000);
     expect(block).not.toMatch(/autocompleteTier2InSandbox\(/);
     expect(block).not.toMatch(/simulated: true/);
