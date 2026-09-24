@@ -32,6 +32,7 @@ import {
   vendBill,
   getBillStatus,
   getBillCategories,
+  isIndeterminateFlwError,
   FLW_ELECTRICITY_BILLERS,
 } from "./flutterwave";
 
@@ -304,21 +305,35 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
     await markTx(opts.transactionId, "processing", reference);
     return { status: "pending", providerRef: reference };
   } catch (err: any) {
-    // The vend threw. It may never have reached Flutterwave (safe to refund) or
-    // it may have been accepted (unsafe). Requery by our own reference to decide.
+    /*
+     * A DEFINITIVE rejection — Flutterwave answered with a 4xx error, so it received the request and
+     * refused it and NO vend happened. The commonest here is "Please enable IP Whitelisting", but
+     * also a bad amount or an unknown item. Refund immediately rather than parking it as `processing`
+     * for a reconciler that will only ever get the same 4xx and leave the money stranded — which is
+     * exactly the stuck-pending a customer reported. The customer sees calm, provider-neutral copy;
+     * the real reason is kept on the row for support.
+     */
+    if (!isIndeterminateFlwError(err)) {
+      return doRefund(
+        "This payment could not be completed. Your wallet has been refunded.",
+        `vend rejected (HTTP ${err?.httpStatus ?? "?"})` + (err?.message ? ` — ${err.message}` : ""),
+      );
+    }
+    // INDETERMINATE (network/timeout/5xx): the vend may have been accepted, so it is NEVER refunded
+    // here. Requery by our own reference, and if still unknown persist for the reconciler.
     const final = await pollBillStatus(reference, 2, 1500);
     if (final === "SUCCESS") {
       await markTx(opts.transactionId, "completed", reference);
       return { status: "delivered", providerRef: reference };
     }
-    if (final === "PENDING") {
-      await markTx(opts.transactionId, "processing", reference);
-      return { status: "pending", providerRef: reference };
+    if (final === "FAILED") {
+      return doRefund(
+        "This payment did not go through. Your wallet has been refunded.",
+        `vend threw (indeterminate) and requery returned ${final}`,
+      );
     }
-    return doRefund(
-      err?.message || "Bill payment could not be completed",
-      `vend threw and requery returned ${final}` + (err?.message ? ` — ${err.message}` : ""),
-    );
+    await markTx(opts.transactionId, "processing", reference);
+    return { status: "pending", providerRef: reference };
   }
 }
 
