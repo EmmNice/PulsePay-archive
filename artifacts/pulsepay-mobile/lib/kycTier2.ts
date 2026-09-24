@@ -1,16 +1,3 @@
-/**
- * Tier 2 (9PSB `wallet_upgrade`) logic — re-exported from the shared workspace
- * package.
- *
- * The implementation lives in `@workspace/kyc-tier2` because BOTH clients have to
- * send the same §6a document bundle, and the original defect was exactly that
- * they did not: the web app sent `{ nin }` while the provider adapter required
- * fourteen fields and five images. Two copies of that field list is how the bug
- * happened, so there is now one copy and both apps import it.
- *
- * Re-exported through `@/lib/kycTier2` so screens keep a single, local import
- * path — the same convention `lib/kyc.ts` uses for `lib/kycLogic.ts`.
- */
 export {
   TIER2_IMAGE_FIELDS,
   TIER2_IMAGE_SPEC,

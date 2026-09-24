@@ -24,13 +24,6 @@ export default function SignupScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { signup } = useAuth();
-  // `pulsepay://signup?ref=CODE` (or a universal link the OS routes to this
-  // screen) — Expo Router surfaces the query string here. Every referral share
-  // link (see lib/referralsLogic.ts's referralShareLink) points at
-  // `/signup?ref=CODE`, exactly mirroring web's `?ref=` handling in
-  // Signup.tsx — but this screen was never reading it, so a friend who
-  // followed a link still had to know to type the code in by hand, and if
-  // they didn't, neither side got paid.
   const { ref } = useLocalSearchParams<{ ref?: string }>();
 
   const [firstName, setFirstName] = useState('');
@@ -45,8 +38,6 @@ export default function SignupScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  // Prefill from the link, same normalisation web applies — stays editable,
-  // so the customer can still clear or change it.
   useEffect(() => {
     if (!ref) return;
     const normalised = ref.trim().toUpperCase().slice(0, 20);
@@ -58,8 +49,6 @@ export default function SignupScreen() {
       setError('Please fill in all required fields.');
       return;
     }
-    // Mirrors normalizeNgPhone() on the server. Checked here so the customer is
-    // told immediately rather than after a round trip.
     if (!/^(0[789]\d{9}|234[789]\d{9}|[789]\d{9})$/.test(phone.replace(/\D/g, ''))) {
       setError('Enter a valid Nigerian phone number.');
       return;
@@ -68,9 +57,6 @@ export default function SignupScreen() {
       setError('Password must be at least 8 characters.');
       return;
     }
-    // The server requires both a letter and a digit, and rejects the signup with a
-    // bare message and no code. Checking here means the customer is told which
-    // rule they missed instead of just "invalid".
     if (!/[a-zA-Z]/.test(password) || !/[0-9]/.test(password)) {
       setError('Password must include at least one letter and one number.');
       return;
@@ -94,19 +80,10 @@ export default function SignupScreen() {
         email: normalisedEmail,
         phone: phone.trim(),
         password,
-        // Sent, not discarded. The web client stripped this before posting, so no
-        // record of consent existed for any customer on either platform.
         termsAccepted,
         ...(referralCode.trim() ? { referralCode: referralCode.trim() } : {}),
       });
 
-      /*
-       * Carry the server's verification state to the OTP screen. Email is always
-       * first — it is the only channel whose delivery failure aborts signup — and
-       * the phone details are handed over so that when the email step completes,
-       * the phone step already knows which number to name and, in a sandbox
-       * without an SMS provider, which test code to display.
-       */
       router.replace({
         pathname: '/(auth)/otp',
         params: {
@@ -139,7 +116,7 @@ export default function SignupScreen() {
           <Feather name="arrow-left" size={22} color={colors.foreground} />
         </TouchableOpacity>
 
-        {/* Settles in as the launch reveal lifts — see components/LaunchEmergence.tsx. */}
+        {}
         <LaunchEmergence style={styles.header}>
           <Logo size="sm" />
           <Text style={[styles.title, { color: colors.foreground }]}>Create account</Text>
@@ -219,7 +196,7 @@ export default function SignupScreen() {
             leftIcon={<Feather name="gift" size={16} color={colors.mutedForeground} />}
           />
 
-          {/* Terms & Privacy checkbox */}
+          {}
           <TouchableOpacity
             style={styles.termsRow}
             onPress={() => setTermsAccepted((v) => !v)}

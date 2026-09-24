@@ -1,22 +1,3 @@
-/**
- * QR logic on the device.
- *
- * Three things here are worth more than they look:
- *
- * 1. **`amount === null` is not zero.** A fixed code with no amount baked in means
- *    "the payer types what they owe". 9PSB return `null` for it. A screen that
- *    formatted that as ₦0.00 would tell a customer the code is asking for nothing,
- *    and a merchant that their code is broken.
- *
- * 2. **The blocker is ONE step, not a list.** The prerequisites are strictly
- *    ordered, so telling somebody to chase a missing TIN when they have not been
- *    approved as a business yet is noise that makes the real next action harder to
- *    find.
- *
- * 3. **A valid code we cannot pay is reported as unsupported, not invalid.** 9PSB
- *    expose no endpoint that settles a scanned third-party NIBSS code. Calling it
- *    invalid would send the customer to argue with a merchant whose code works.
- */
 import { describe, it, expect } from 'vitest';
 import {
   describeQrCode,
@@ -27,7 +8,6 @@ import {
   type QrCodeSummary,
 } from '../qrCode';
 
-/** A real 9PSB fixed code. Note the space inside the merchant name. */
 const REAL_CODE =
   '0002010102111531**999166**999166****M000003380026370018NG.COM.NIBSSPLC.QR0111S0000104133' +
   '5204000053035665802NG5916Indaboski Agency6007Nigeria63041F92';
@@ -51,11 +31,6 @@ describe('is this even a payment code', () => {
   });
 
   it('rejects the things a camera actually picks up by accident', () => {
-    /*
-     * Checked on-device so the customer gets an instant, specific answer instead
-     * of spending a network round trip and a slice of the lookup rate limit to be
-     * told what was already visible.
-     */
     for (const junk of [
       'https://pulsepay.com.ng',
       'WIFI:S=CafeGuest;T=WPA;P=hunter2;;',
@@ -93,8 +68,6 @@ describe('what is blocking this merchant', () => {
   });
 
   it('asks for business verification first, even when nothing else is present either', () => {
-    // The ordering assertion: all three are missing, and the answer is the one
-    // that has to happen first — not a list of three.
     const blocker = qrBlocker({
       businessApproved: false,
       hasTin: false,
@@ -106,11 +79,6 @@ describe('what is blocking this merchant', () => {
   });
 
   it('sends the customer to support for a missing TIN, not round the KYB loop again', () => {
-    /*
-     * An approved application with no TIN is a real state, and it is not something
-     * the customer can fix by reapplying — the column is nullable and older
-     * applications predate anyone asking for one. Only support can add it.
-     */
     const blocker = qrBlocker({ ...eligible, hasTin: false });
     expect(blocker?.code).toBe('TIN_REQUIRED');
     expect(blocker?.action).toBe('support');
@@ -125,7 +93,6 @@ describe('what is blocking this merchant', () => {
 
 describe('describing a code in a list', () => {
   it('says the customer enters the amount when none is set', () => {
-    // NOT "₦0.00". See note 1 in the header.
     const described = describeQrCode(code({ amount: null }));
     expect(described.subtitle).toBe('Customer enters the amount');
     expect(described.subtitle).not.toContain('0.00');
@@ -157,7 +124,6 @@ describe('formatting an amount', () => {
   });
 
   it('does render a genuine zero as zero', () => {
-    // Zero is a real figure if something actually says zero; only null means unset.
     expect(formatQrAmount(0)).toBe('₦0.00');
   });
 });
@@ -185,11 +151,6 @@ describe('interpreting a scan', () => {
   });
 
   it('reports a foreign code as unsupported, never as invalid', () => {
-    /*
-     * The honest branch. There is no 9PSB endpoint that pays a scanned NIBSS code,
-     * so this is a working code we cannot settle — and saying "invalid" would send
-     * the customer to complain to the merchant.
-     */
     const out = interpretDecode({
       payable: 'unsupported',
       reason: 'not_found',
@@ -205,13 +166,10 @@ describe('interpreting a scan', () => {
     const out = interpretDecode({ payable: 'unsupported', reason: 'disabled' });
     expect(out.canPay).toBe(false);
     expect(out.heading).toMatch(/switched off/i);
-    // Actionable: the customer should ask the merchant for a new code, which is a
-    // different instruction from "we cannot pay this bank".
     expect(out.body).toMatch(/new one/i);
   });
 
   it('never offers to pay when the server did not say internal', () => {
-    // The single property that keeps a Pay button off a code we cannot settle.
     for (const reason of ['not_found', 'ambiguous', 'disabled', undefined]) {
       expect(interpretDecode({ payable: 'unsupported', reason }).canPay).toBe(false);
     }

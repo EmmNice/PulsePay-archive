@@ -5,18 +5,6 @@ import {
   TAB_BAR_ROW_IOS,
 } from '../layout';
 
-/**
- * The regression this guards is a hardcoded 83 in the tab bar, which is 49 + 34 —
- * one iPhone's content row plus its home indicator. That sum is right on the device
- * it was measured on and wrong on every other: too tall where there is no home
- * indicator, and too short on Android where the navigation bar reserves more than
- * an iPhone's does.
- *
- * So the property under test is not any particular number. It is that the fixed row
- * and the device inset stay separate terms and are added per device.
- */
-
-/** Real inset values for the shapes that behave differently. */
 const IPHONE_WITH_INDICATOR = { top: 59, bottom: 34 };
 const IPHONE_NO_INDICATOR = { top: 20, bottom: 0 };
 const ANDROID_GESTURE_NAV = { top: 24, bottom: 24 };
@@ -42,8 +30,6 @@ describe('tab bar height', () => {
   });
 
   it('still reproduces 83 on the device the old constant was measured on', () => {
-    // Not a coincidence to preserve — evidence that replacing the constant did not
-    // move the layout on the hardware where it was already correct.
     expect(computeScreenLayout('ios', IPHONE_WITH_INDICATOR).tabBarHeight).toBe(83);
   });
 
@@ -53,7 +39,6 @@ describe('tab bar height', () => {
   });
 
   it('exceeds 83 where the navigation bar is deeper than a home indicator', () => {
-    // The case the old constant got backwards: 83 was clipping these labels.
     expect(
       computeScreenLayout('android', ANDROID_THREE_BUTTON).tabBarHeight,
     ).toBeGreaterThan(83);
@@ -70,11 +55,6 @@ describe('tab bar height', () => {
 });
 
 describe('scroll clearance for tab screens', () => {
-  /*
-   * The tab bar is absolutely positioned, so it overlays content rather than
-   * displacing it. Clearance smaller than the bar leaves the last row unreachable,
-   * which is how the previous `insets.bottom + 80` failed against a bar of 83.
-   */
   it('always leaves more room than the bar occupies', () => {
     const cases = [
       ['ios', IPHONE_WITH_INDICATOR],
@@ -112,11 +92,6 @@ describe('top padding', () => {
 });
 
 describe('web, which has no system insets', () => {
-  /*
-   * react-native-web reports zero insets, so deriving from them would put the
-   * content under the web chrome. Web takes fixed values instead, and must not
-   * accidentally inherit a native measurement.
-   */
   it('ignores whatever insets it is handed', () => {
     const a = computeScreenLayout('web', { top: 0, bottom: 0 });
     const b = computeScreenLayout('web', { top: 99, bottom: 99 });

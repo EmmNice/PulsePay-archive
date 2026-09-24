@@ -19,60 +19,16 @@ export default function ReactivateScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { reactivate } = useAuth();
-  // Login passes userId (from 202 body) and maskedEmail so we can display it
   const params = useLocalSearchParams<{ userId: string; maskedEmail?: string; cbnCeiling?: string }>();
 
-  /*
-   * Whether verifying will actually apply the CBN ₦20,000 / 24-hour limit.
-   *
-   * This screen previously said nothing about it at all, while the server applied the cap
-   * on every completion. So a mobile customer whose device really had changed was limited
-   * to ₦20,000 for a day with no warning anywhere — the web screen carried a notice and
-   * this one did not, and the cap is applied server-side regardless of which client asked.
-   * They discovered it by having a transfer refused.
-   *
-   * REQUIRES an explicit 'true'. This was `!== 'false'`, which shows the notice for any
-   * other value — including a missing param.
-   *
-   * The old reasoning was that under-warning is worse than over-warning, and that is true
-   * in the abstract. It was the wrong call here, for two reasons. First, `AuthContext` had
-   * already been corrected the opposite way — it computes `cbnCeiling: body.cbnCeiling === true`
-   * precisely so a response without the field does not announce a downgrade — so the two
-   * layers contradicted each other and the screen's default won. Second, a false regulatory
-   * notice is not a mild inconvenience: it tells a customer, citing the CBN, that their
-   * account has been restricted when it has not. That erodes trust in every future notice
-   * we show, including the real ones.
-   *
-   * The server sends this on both the 202 and 200 reactivation paths, computed from
-   * `accountState === "PENDING_REACTIVATION" || bindingStepUp` — so an absent value means
-   * "we were not told", and the honest response to that is to say nothing about limits.
-   * A genuine device change still carries the flag and still shows the warning.
-   */
   const cbnCeiling = params.cbnCeiling === 'true';
 
-  /*
-   * Hold the app lock open for this screen.
-   *
-   * The code is in the customer's email, so completing this screen REQUIRES
-   * leaving the app and coming back — and the lock's default is to engage the
-   * moment you leave. They returned to an unlock screen on top of a half-filled
-   * form, and on a handset with no biometrics enrolled unlocking wants the account
-   * password, which is circular during the one flow whose purpose is proving this
-   * device. See lib/lockSuppression.ts.
-   */
   useSuppressAppLock();
 
   const [otp, setOtp] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  /*
-   * `submitted` is passed explicitly by the auto-submit path.
-   *
-   * Reading `otp` from state there would race: the sixth digit arrives in the same
-   * React batch that schedules this call, so state can still hold five digits and
-   * the auto-submit would reject the customer's own complete code as incomplete.
-   */
   const handleReactivate = async (submitted?: string) => {
     const code = (submitted ?? otp).trim();
     if (code.length < OTP_LENGTH) {
@@ -82,13 +38,9 @@ export default function ReactivateScreen() {
     setError('');
     setLoading(true);
     try {
-      // Backend: POST /api/auth/reactivate { otp, deviceId }
       await reactivate(params.userId || '', code);
       router.replace('/(tabs)');
     } catch (err: any) {
-      // The server identifies the account from the session created when the
-      // password was accepted, not from anything we send. If that session is gone
-      // the code is irrelevant — send the customer back to sign in for a new one.
       if (err?.data?.code === 'REACTIVATION_NOT_STARTED') {
         setOtp('');
         router.replace('/(auth)/login');
@@ -126,14 +78,7 @@ export default function ReactivateScreen() {
           </Text>
         </View>
 
-        {/*
-          The shared OtpInput, rather than the bespoke copy this screen used to
-          carry. That copy drew its own boxes over a 0×0 `opacity: 0` TextInput,
-          which is unreliable to focus on Android and had no way at all to restore
-          focus after the app was switched away from — so once the keyboard went,
-          it stayed gone. OtpInput refocuses on foreground and on screen focus, and
-          stretches the real input across the row so a tap cannot miss it.
-        */}
+        {}
         <OtpInput
           value={otp}
           onChange={(next) => {

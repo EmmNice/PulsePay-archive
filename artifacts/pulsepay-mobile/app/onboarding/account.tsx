@@ -12,19 +12,6 @@ import { toUserMessage } from '@/lib/errors';
 import { useMoneyError } from '@/hooks/useMoneyError';
 import { onboardingApi } from '@/lib/onboarding';
 
-/**
- * The last onboarding step: getting a real NUBAN account number.
- *
- * The server decides what is needed next and reports it as `account.nextAction`.
- * This screen renders that decision rather than recomputing it — the priority
- * order between "finish your profile", "verify your identity", "generate the
- * account" and "retry provisioning" already exists server-side, and a second
- * implementation here would eventually disagree with it.
- *
- * `RETRY_PROVISIONING` is a state worth naming: the customer is fully verified and
- * the account creation call to 9PSB failed. Nothing they did is wrong and nothing
- * needs resubmitting, so it must not read as a rejection.
- */
 export default function OnboardingAccountScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -70,8 +57,6 @@ export default function OnboardingAccountScreen() {
   const status = statusQ.data!;
   const { nextAction, provisioned, provisioningError } = status.account;
 
-  // The generate call can fail with a restriction that has a proper destination
-  // (KYC, or back to the profile form), so route it through the shared classifier.
   const failure = generate.error ? describeError(generate.error) : null;
 
   return (

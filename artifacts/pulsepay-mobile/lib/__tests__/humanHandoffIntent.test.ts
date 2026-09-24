@@ -1,19 +1,9 @@
-/**
- * The complaint that produced this file: a customer typed "I want to speak to a human" and
- * the assistant replied with a list of support channels — one of which was "in-app live
- * chat", the conversation they were already having — and no person was ever told.
- *
- * The negative cases below matter more than the positive ones. A missed request costs one
- * extra message. A false positive interrupts a perfectly good answer with a form demanding an
- * account number, which reads as the assistant refusing to help.
- */
 import { describe, expect, it } from "vitest";
 
 import { wantsHuman } from "../humanHandoffIntent";
 
 describe("recognises an explicit request for a person", () => {
   const REQUESTS = [
-    // The exact sentence from the complaint.
     "I want to speak to a human",
     "i want to talk to a human",
     "Can I speak to a human?",
@@ -33,14 +23,11 @@ describe("recognises an explicit request for a person", () => {
     "can i chat with someone real",
     "speak to your supervisor",
     "I would prefer to speak to a person",
-    // Standalone phrases that carry the intent on their own.
     "live agent",
     "human agent",
     "customer service representative",
-    // Shouting, which is how this usually arrives.
     "I WANT TO SPEAK TO A HUMAN!!!",
     "HUMAN AGENT NOW",
-    // Nigerian Pidgin.
     "abeg i wan talk to person",
     "make i talk to somebody",
     "i wan talk to agent",
@@ -54,11 +41,6 @@ describe("recognises an explicit request for a person", () => {
 });
 
 describe("does not fire on questions about the assistant itself", () => {
-  /*
-   * These are the highest-risk false positives, because several contain both the verb and the
-   * noun the request patterns look for. "Am I talking to a human?" is structurally identical
-   * to "Can I talk to a human?" and means the opposite.
-   */
   const ABOUT_THE_BOT = [
     "are you a human?",
     "Are you a real person?",
@@ -114,17 +96,12 @@ describe("input handling", () => {
   });
 
   it("does not throw on non-string input", () => {
-    // The caller passes a TextInput value, which is always a string — but a crash in the
-    // send path would lose the customer's message, so this must never be the thing that
-    // throws.
     expect(wantsHuman(undefined as unknown as string)).toBe(false);
     expect(wantsHuman(null as unknown as string)).toBe(false);
     expect(wantsHuman(12345 as unknown as string)).toBe(false);
   });
 
   it("is not fooled by the word human alone", () => {
-    // The single most important negative: bare mentions must not escalate, or every
-    // conversation about verification turns into a queue entry.
     expect(wantsHuman("human")).toBe(false);
     expect(wantsHuman("that is very human of you")).toBe(false);
   });

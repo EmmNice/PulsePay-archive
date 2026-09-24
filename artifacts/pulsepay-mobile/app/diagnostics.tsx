@@ -23,28 +23,6 @@ import {
   type Verdict,
 } from '@/lib/diagnosticsLogic';
 
-/**
- * Connection diagnostics — what this build is, and what it can actually reach.
- *
- * ## Why a screen, and why it is reachable from the error states
- *
- * Three builds were shipped chasing a failure the app could see and we could not. Every
- * round cost a 15-minute build, a 66 MB download on mobile data, an uninstall and a
- * reinstall, and produced one screenshot reading "Network request failed" — a message that
- * covers no signal, DNS, a rejected certificate, a wrong API host and a dead server
- * equally. One of those rounds was spent not knowing whether the handset was even running
- * the build containing the fix, because nothing in the app displayed its own version.
- *
- * This screen answers all of it in a form a customer can photograph. No laptop, no cable,
- * no `adb logcat` — none of which a customer has.
- *
- * ## Why `useSystemColors`
- *
- * It is reachable from `ConnectionRetry`, which renders above `ThemeProvider` on a failed
- * session check. `useColors` throws without that provider, and a diagnostics screen that
- * crashes when opened from an error state is worse than not having one — that exact mistake
- * once killed this app at launch (see components/DeviceIntegrityGate.tsx).
- */
 function Diagnostics() {
   const colors = useSystemColors();
   const [info, setInfo] = useState<BuildInfo | null>(null);
@@ -60,10 +38,6 @@ function Diagnostics() {
       setInfo(i);
       setProbes(p);
     } catch {
-      /*
-       * Swallowed. This screen exists to explain a failure; it must not become one. A
-       * partial result still shows the build number, which is the field most often needed.
-       */
     } finally {
       setRunning(false);
     }
@@ -93,7 +67,6 @@ function Diagnostics() {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      /* Clipboard unavailable — the text is on screen regardless. */
     }
   };
 
@@ -128,16 +101,7 @@ function Diagnostics() {
             </Text>
           </View>
 
-          {/*
-            ── WHICH JAVASCRIPT IS RUNNING ────────────────────────────────────
-            First, above everything else, because it is the question that was unanswerable for days
-            while a healthy backend was blamed. Backend deploys were verified from outside; provider
-            vends were verified directly against VTpass and all succeeded; the app still failed. The
-            phone was running JavaScript published the previous evening and nothing could say so.
-
-            `App version` below cannot answer this — it comes from the update manifest, so an OTA
-            replaces it. Only the publish date and the channel can.
-          */}
+          {}
           <Text style={[styles.h2, { color: colors.foreground }]}>Running code</Text>
           {info ? (
             (() => {
@@ -275,17 +239,6 @@ const styles = StyleSheet.create({
   note: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 17, textAlign: 'center', marginTop: 6 },
 });
 
-/*
- * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
- *
- * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
- * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
- * with no leftover error, no half-filled form, no open sheet and no stale spinner.
- *
- * A remount rather than a reset function, because a reset function is a hand-maintained list of
- * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
- * hook's docblock for why the trigger is route departure and not blur.
- */
 export default function DiagnosticsRoute() {
   return <Diagnostics key={useScreenInstance('/diagnostics')} />;
 }

@@ -26,10 +26,6 @@ describe('push state', () => {
     });
   });
 
-  /*
-   * The trap settings.tsx warns about, in its sharper form. Permission alone means
-   * the OS would display a notification the server has no way to send.
-   */
   it('is not on when permission was granted but no token was issued', () => {
     const state = derivePushState({ ...base, token: null });
     expect(state.enabled).toBe(false);
@@ -60,10 +56,6 @@ describe('push state', () => {
     ).toMatchObject({ reason: 'undetermined', canAskAgain: true });
   });
 
-  /*
-   * The distinction that decides whether the UI offers a retry or sends someone to
-   * system settings. Offering a retry against a block is a tap that cannot work.
-   */
   it('separates a refusal that can be retried from one that cannot', () => {
     expect(
       derivePushState({
@@ -101,7 +93,6 @@ describe('push state', () => {
         canAskAgain: false,
       });
       expect(text.length, reason).toBeGreaterThan(0);
-      // Nothing that is off may read as on.
       expect(text, reason).not.toBe(on);
     }
   });
@@ -109,7 +100,6 @@ describe('push state', () => {
 
 describe('notification tap target', () => {
   it('maps the paths the server already sends', () => {
-    // The card-spend notification sends url: "/cards".
     expect(resolveNotificationRoute({ url: '/cards' })).toBe('/(tabs)/cards');
     expect(resolveNotificationRoute({ url: '/settings' })).toBe('/settings');
   });
@@ -119,11 +109,6 @@ describe('notification tap target', () => {
     expect(resolveNotificationRoute({ url: '/cards/' })).toBe('/(tabs)/cards');
   });
 
-  /*
-   * The allowlist's reason for existing. A payload arrives over the network through
-   * a third-party push service and lands on a screen behind the app lock, so it is
-   * not trusted input and must not be able to choose a destination.
-   */
   it('sends anything unrecognised to the fallback rather than following it', () => {
     for (const url of [
       '/admin',
@@ -145,11 +130,6 @@ describe('notification tap target', () => {
     }
   });
 
-  /*
-   * lib/__tests__/routes.test.ts checks router.push call sites against the file
-   * tree, but it scans app/ and cannot see this table. A route here that does not
-   * exist is the same runtime crash, reached by tapping a notification.
-   */
   it('every allowlisted destination is a real file route', () => {
     const APP_DIR = join(__dirname, '..', '..', 'app');
 
@@ -184,11 +164,6 @@ describe('notification tap target', () => {
 });
 
 describe('android channels', () => {
-  /*
-   * A channel's importance is fixed when it is created and cannot be raised
-   * afterwards, so the only fix for a channel created too quiet is a new id. That
-   * makes these values worth pinning.
-   */
   it('gives money its own channel at the highest importance', () => {
     const transactions = ANDROID_CHANNELS.find(
       (c) => c.id === TRANSACTION_CHANNEL_ID,

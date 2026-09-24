@@ -6,33 +6,9 @@ import { useColors } from '@/hooks/useColors';
 import { Button } from '@/components/Button';
 import { cadencePhrase, type AutoRenewFrequency } from '@/lib/autoRenew';
 
-/**
- * "It's scheduled, and you were not charged."
- *
- * ## Why this is not `PurchaseResult`
- *
- * Nothing was bought. There is no vend, no provider outcome, no meter token, no ledger row and no
- * debit — the wallet is untouched. `PurchaseResult` exists to report what happened to a payment,
- * and every part of it would be either empty or a lie here. Reusing it would also have to answer
- * "how much did this cost" with ₦0, which reads as a failed payment rather than a successful
- * arrangement.
- *
- * ## Why it states the amount and the date this loudly
- *
- * This screen is the entire receipt for a standing instruction. The customer has just granted
- * permission to take money on a date they will not be present for, and the only proof they get
- * that it was recorded correctly is this. The confirmation therefore repeats the figure, the date
- * and the cadence rather than saying "Done".
- *
- * And it says "nothing was charged today" explicitly, because the flow it belongs to exists
- * precisely because customers were being charged when they did not expect to be. Leaving that
- * unstated would rebuild the ambiguity the option was added to remove.
- */
 export function ScheduleResult({
-  /** What was scheduled — "DStv Padi on 12121213333". */
   summary,
   amount,
-  /** When the first debit lands — "8 October". */
   firstPayment,
   cadence,
 }: {
@@ -56,20 +32,14 @@ export function ScheduleResult({
 
         <Text style={[styles.title, { color: colors.foreground }]}>Scheduled</Text>
 
-        {/*
-          The commitment, in one sentence, with all three variables in it. Nothing here is
-          decoration — it is the only record the customer sees of what they just authorised.
-        */}
+        {}
         <Text style={[styles.body, { color: colors.mutedForeground }]}>
           We'll pay {money} for {summary} on{' '}
           <Text style={{ color: colors.foreground }}>{firstPayment}</Text>, and{' '}
           {cadencePhrase(cadence)} after that.
         </Text>
 
-        {/*
-          The reason this option exists, said out loud. Customers reached it because they were
-          being charged at a moment they had not chosen.
-        */}
+        {}
         <View
           style={[
             styles.note,
@@ -89,10 +59,7 @@ export function ScheduleResult({
             size="lg"
             onPress={() => router.replace('/subscriptions')}
           />
-          {/*
-            The escape hatch, because cancelling is the thing somebody who scheduled by mistake
-            needs next and it lives on that screen.
-          */}
+          {}
           <Button title="Done" variant="ghost" size="lg" onPress={() => router.replace('/(tabs)')} />
         </View>
       </View>

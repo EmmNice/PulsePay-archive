@@ -4,16 +4,6 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { Button } from '@/components/Button';
 
-/**
- * The three states every data-backed screen has, in one place.
- *
- * Screens were each inventing their own: a bare `ActivityIndicator` here, a grey
- * rectangle there, and in several places no error branch at all — a failed query
- * rendered as a permanently empty screen, which reads as "you have nothing"
- * rather than "we could not load this". Those are opposite messages, and getting
- * them confused on a balance or a transaction list is not a cosmetic problem.
- */
-
 export function LoadingState({ label }: { label?: string }) {
   const colors = useColors();
   return (
@@ -28,12 +18,6 @@ export function LoadingState({ label }: { label?: string }) {
   );
 }
 
-/**
- * A skeleton block, for when the shape of the content is known in advance.
- *
- * Preferred over a spinner for lists and cards: it keeps the layout from jumping
- * when the data lands, which is what makes a screen feel slow even when it isn't.
- */
 export function Skeleton({
   height = 72,
   style,
@@ -126,10 +110,6 @@ export function EmptyState({
   );
 }
 
-/**
- * An inline notice. `tone` maps to the semantic tokens rather than raw colours so
- * it stays correct in dark mode.
- */
 export function Banner({
   tone = 'info',
   title,

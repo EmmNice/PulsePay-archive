@@ -10,22 +10,6 @@ import { ScreenHeader } from '@/components/ScreenHeader';
 import { Button } from '@/components/Button';
 import { interpretDecode, isLikelyPaymentQr, type QrDecodeResult } from '@/lib/qrCode';
 
-/**
- * Scan a payment QR code.
- *
- * ── WHAT THIS CAN AND CANNOT DO, AND WHY ──────────────────────────────────────
- * 9PSB's WAAS integration exposes six QR endpoints and every one of them creates
- * or describes a code. None of them PAY one. So a third-party merchant's NIBSS
- * code can be read and identified here, but PulsePay cannot settle it — and this
- * screen says exactly that rather than offering a Pay button that fails.
- *
- * A code we issued ourselves is different: both sides are PulsePay wallets, so it
- * settles on our own internal rails. That is the `canPay` branch.
- *
- * Being straight about the limit matters more than it looks. If we told the
- * customer the code was invalid, they would go and argue with a merchant whose
- * code is perfectly fine.
- */
 export default function QrScanScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -34,12 +18,6 @@ export default function QrScanScreen() {
   const [result, setResult] = useState<QrDecodeResult | null>(null);
   const [localError, setLocalError] = useState('');
 
-  /*
-   * A camera fires the scan callback continuously while a code is in frame — many
-   * times a second. Without this latch each frame would start its own decode
-   * request, which would burn the account-lookup rate limit on a single scan and
-   * race several responses into the same state.
-   */
   const handled = useRef(false);
 
   const onScanned = useCallback(
@@ -47,10 +25,6 @@ export default function QrScanScreen() {
       if (handled.current || busy) return;
 
       if (!isLikelyPaymentQr(data)) {
-        /*
-         * Not latched: a wifi sticker or a poster URL in frame should not lock the
-         * scanner. The customer just needs to move the camera.
-         */
         setLocalError('That is not a payment code. Point the camera at a QR code for payments.');
         return;
       }
@@ -132,12 +106,6 @@ export default function QrScanScreen() {
                 title="Continue to pay"
                 size="sm"
                 onPress={() =>
-                  /*
-                   * Hands off to the existing internal-transfer screen, which
-                   * already carries the PIN step-up, the limit checks and the
-                   * fraud controls. Settling money here instead would be a second
-                   * payment path with its own copy of all of that.
-                   */
                   router.push({
                     pathname: '/send-internal',
                     params: {
@@ -160,8 +128,7 @@ export default function QrScanScreen() {
               barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
               onBarcodeScanned={onScanned}
             />
-            {/* A frame to aim with. Purely an affordance — the scanner reads the
-                whole frame, but people line codes up with corners. */}
+            {}
             <View style={styles.reticle} pointerEvents="none">
               <View style={[styles.corner, styles.tl, { borderColor: colors.primary }]} />
               <View style={[styles.corner, styles.tr, { borderColor: colors.primary }]} />

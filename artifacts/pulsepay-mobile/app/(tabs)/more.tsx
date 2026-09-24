@@ -15,24 +15,6 @@ export default function MoreScreen() {
   const { user, logout } = useAuth();
   const { topPad, tabBarClearance } = useScreenLayout();
 
-  /*
-   * The rows come from `lib/homeActions.ts`, which also owns the Home grid.
-   *
-   * Both lists live in one module because they are now defined against each other: this
-   * tab is "what Home does not already offer". Airtime, Data, Electricity, Cable TV and
-   * Subscriptions were all here as well — five of nine rows repeating the Home tiles one
-   * tap away — which made Services read as a second dashboard rather than somewhere to
-   * find something else.
-   *
-   * The comment that used to sit here defended that duplication as matching web. Web can
-   * afford it: its Services hub is a page you navigate to, not a tab you land on beside
-   * the dashboard. Here the two screens are siblings in the same bar.
-   *
-   * `action` and `color` are gone from the row type: every remaining row is a plain
-   * navigation to a route, and Sign out — the only `action` there ever was — is rendered
-   * separately below. Colour was `colors.primary` on all nine, which is what the icon
-   * would have been anyway.
-   */
   const settings = SERVICE_ROWS;
 
   const handleLogout = async () => {
@@ -46,12 +28,7 @@ export default function MoreScreen() {
       contentContainerStyle={[styles.content, { paddingTop: topPad + 20 }]}
       showsVerticalScrollIndicator={false}
     >
-      {/*
-        Profile chip — opens the account hub (My account), the same
-        destination as tapping the avatar on the Home header. Personal
-        details, verification, security and app preferences all live there
-        now; this chip is an entry point to it, not a duplicate of it.
-      */}
+      {}
       <TouchableOpacity
         style={[styles.profileCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}
         onPress={() => router.push('/account')}
@@ -69,14 +46,7 @@ export default function MoreScreen() {
           </Text>
           <View style={[styles.tierBadge, { backgroundColor: `${colors.primary}18` }]}>
             <Text style={[styles.tierText, { color: colors.primary }]}>
-              {/*
-                Prefer the server's grant-aware label. This badge showed "Premium" to a customer
-                whose Ultimate grant was already applied — the limit-upgrade screen and the account
-                screen both correctly read "Ultimate" from `effectiveLimits`, and this one alone
-                mapped `kycTier` straight to the tier table, which cannot know about a grant. Falls
-                back to the local table for an older response that predates `effectiveLimits`.
-                Matches app/account.tsx and app/profile.tsx.
-              */}
+              {}
               {accountStanding(user).label}
             </Text>
           </View>
@@ -84,26 +54,9 @@ export default function MoreScreen() {
         <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
       </TouchableOpacity>
 
-      {/*
-        ── NO INLINE VAULT LIST ────────────────────────────────────────────────
-        Pulse Vault is one row in the Services list below, pointing at `/vault`.
+      {}
 
-        Every vault used to be rendered here as a card. Two things were wrong with that, and
-        neither was cosmetic:
-
-          - the section grew as the customer saved, so it was capped at `.slice(0, 2)` to keep
-            this screen a sensible height. Withdrawn vaults are never deleted (they cannot be —
-            `vault_payouts.vault_id` references them for the audit trail), so those two slots
-            filled with dead "₦0.00 · Closed" rows and HID the vaults being actively saved into.
-            Truncating a list is the wrong fix for a list that does not belong on the screen.
-          - it made Services structurally inconsistent with itself: Airtime is a row you tap,
-            while the vault list was a whole feature embedded in a menu.
-
-        The queries that fed it are gone with it. This screen no longer fetches `/api/vault` or
-        `/api/vault/payouts` at all, so opening Services costs two fewer requests.
-      */}
-
-      {/* Services rows */}
+      {}
       <View style={styles.section}>
         <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Services</Text>
         <View style={[styles.settingsCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
@@ -116,8 +69,7 @@ export default function MoreScreen() {
               ]}
               onPress={() => router.push(s.route as any)}
             >
-              {/* Brand tint for every row. It already was on all of them; carrying a
-                  per-row `color` that never varied only invited one to diverge. */}
+              {}
               <View style={[styles.settingIcon, { backgroundColor: `${colors.primary}15`, borderRadius: 10 }]}>
                 <Feather name={s.icon as keyof typeof Feather.glyphMap} size={18} color={colors.primary} />
               </View>
@@ -128,7 +80,7 @@ export default function MoreScreen() {
         </View>
       </View>
 
-      {/* Logout */}
+      {}
       <TouchableOpacity
         style={[styles.logoutBtn, { backgroundColor: `${colors.destructive}12`, borderRadius: colors.radius }]}
         onPress={handleLogout}

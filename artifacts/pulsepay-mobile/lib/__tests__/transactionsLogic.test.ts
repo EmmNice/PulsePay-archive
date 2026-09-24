@@ -244,13 +244,6 @@ describe('txDescription', () => {
   });
 
   it('is no longer what titles a list row', () => {
-    /*
-     * It still exists, and still means "what the customer called this" — the receipt builder and the
-     * detail header both want exactly that. What changed is that it is not the TITLE any more.
-     *
-     * Asserted as a contrast so the two cannot be quietly re-merged: given the same row, the
-     * description is the narration and the title is the counterparty.
-     */
     const row = tx({ note: 'carry buy airtime', counterpartyName: 'Ada Obi' });
     expect(txDescription(row)).toBe('carry buy airtime');
     expect(txTitle(row)).toBe('Transfer to Ada Obi');
@@ -261,25 +254,11 @@ describe('txNarration', () => {
   it('returns what the customer typed, or null', () => {
     expect(txNarration(tx({ transferNote: 'for lunch', note: 'x' }))).toBe('for lunch');
     expect(txNarration(tx({ transferNote: null, note: 'groceries' }))).toBe('groceries');
-    // Null, not '', so a caller can tell "wrote nothing" from "wrote whitespace".
     expect(txNarration(tx({ note: null, transferNote: null }))).toBeNull();
     expect(txNarration(tx({ note: '   ', transferNote: null }))).toBeNull();
   });
 });
 
-/**
- * The primary title of a ledger row.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## The bug
- *
- * The title was the customer's own narration. So a transfer to a colleague was titled "carry buy
- * airtime" — the note the sender typed, promoted to the position a statement uses to say who was
- * paid. A history screen full of those reads like a list of half-remembered errands, and the one
- * fact a customer scans for is the one fact missing.
- *
- * The narration is not lost; it moves to the detail view. These tests pin the direction words, the
- * fallback when no name is available, and the deliberate refusal to fall back to narration.
- */
 describe('txTitle', () => {
   it('names the recipient on a debit and the sender on a credit', () => {
     expect(txTitle(tx({ type: 'transfer_out', counterpartyName: 'Ada Obi' }))).toBe('Transfer to Ada Obi');
@@ -295,10 +274,6 @@ describe('txTitle', () => {
   });
 
   it('ignores the narration entirely, even a long one', () => {
-    /*
-     * THE fix. The reported row was titled "carry buy airtime"; the note must have no influence on
-     * the title at all, not merely lower precedence.
-     */
     expect(
       txTitle(tx({ type: 'transfer_out', note: 'carry buy airtime', counterpartyName: 'Ada Obi' })),
     ).toBe('Transfer to Ada Obi');
@@ -308,12 +283,6 @@ describe('txTitle', () => {
   });
 
   it('falls back to the type label when no name could be resolved', () => {
-    /*
-     * A closed account, or a row that predates the resolution. Never blank — a row with no title
-     * looks broken — and deliberately NOT the narration, which would make the fix intermittent:
-     * most rows titled by name, some still titled "carry buy airtime", with no way for a customer
-     * to tell which rule applied to which row.
-     */
     expect(txTitle(tx({ type: 'transfer_out', note: 'carry buy airtime' }))).toBe('Transfer sent');
     expect(txTitle(tx({ type: 'transfer_in', note: 'from mum' }))).toBe('Transfer received');
     expect(txTitle(tx({ type: 'transfer_out', counterpartyName: '   ' }))).toBe('Transfer sent');
@@ -321,16 +290,11 @@ describe('txTitle', () => {
   });
 
   it('leaves non-transfer rows titled by their type', () => {
-    // A bill has no counterparty to name, and "Transfer to MTN" would be wrong about what happened.
     expect(txTitle(tx({ type: 'airtime', note: 'top up' }))).toBe('Airtime');
     expect(txTitle(tx({ type: 'funding', note: 'salary' }))).toBe('Money added');
   });
 
   it('does not say "Transfer" for a named counterparty on a non-transfer row', () => {
-    /*
-     * There are none today. If a future product adds one, the name is still worth showing — but
-     * prefixing it with a verb the row did not perform would be a lie about the transaction.
-     */
     const title = txTitle(tx({ type: 'airtime', counterpartyName: 'Ada Obi' }));
     expect(title).toBe('Ada Obi');
     expect(title).not.toMatch(/transfer/i);
@@ -346,50 +310,20 @@ describe('txTitle', () => {
 
 describe('txSubtitle', () => {
   it('is the date and the category, in words', () => {
-    /*
-     * The category tag is new. The subtitle was the date alone, so a row's kind was conveyed only by
-     * a small coloured icon — legible to somebody who already knows the icon set and nothing at all
-     * to anybody else.
-     */
     expect(txSubtitle(tx({ type: 'transfer_out' }), '10 Aug')).toBe('10 Aug · Transfers');
     expect(txSubtitle(tx({ type: 'airtime' }), '10 Aug')).toBe('10 Aug · Airtime');
   });
 
   it('takes the formatted date from the caller rather than formatting one', () => {
-    /*
-     * Locale and relative-date formatting live in lib/api. Duplicating them here would give two
-     * date formats in the same list depending on which function rendered the row.
-     */
     expect(txSubtitle(tx({}), 'Yesterday')).toContain('Yesterday');
   });
 });
 
-
-/**
- * The progress strip on the transaction detail screen.
- *
- * ## The bug
- *
- * The screen derived the steps from the TONE:
- *
- *     { label: 'Processing', done: status.tone !== 'pending' }
- *
- * `statusPresentation` maps both `pending` and `processing` to tone `'pending'`, so
- * a transaction whose status was literally `processing` showed "Processing" as
- * not-started. A customer looking at a real in-flight airtime purchase saw
- * something that appeared stuck at "Created" and untouched — which is exactly what
- * got reported as "stuck on Pending indefinitely".
- *
- * The two states are genuinely different and this strip is the one place that has
- * to distinguish them: `pending` is "we have it, not yet with the provider";
- * `processing` is "the provider has it and has not answered".
- */
 describe('transactionTimeline', () => {
   it('marks Processing as reached — and active — while the provider holds it', () => {
     const steps = transactionTimeline('processing');
     expect(steps[1].done).toBe(true);
     expect(steps[1].active).toBe(true);
-    // Not settled yet, so the final step stays open.
     expect(steps[2].done).toBe(false);
   });
 
@@ -400,7 +334,6 @@ describe('transactionTimeline', () => {
   });
 
   it('distinguishes pending from processing at all', () => {
-    // The regression in one line: these two must not render identically.
     expect(transactionTimeline('pending')[1].done).not.toBe(
       transactionTimeline('processing')[1].done,
     );
@@ -412,17 +345,11 @@ describe('transactionTimeline', () => {
       const steps = transactionTimeline(status);
       expect(steps.every((s) => s.done)).toBe(true);
       expect(steps[2].label).toBe('Completed');
-      // Nothing is in progress once it has settled.
       expect(steps[1].active).toBe(false);
     },
   );
 
   it.each(['failed', 'reversed'])('shows %s as a reached failure, not a gap', (status) => {
-    /*
-     * A failure has been through processing — it did not skip it. Leaving the
-     * middle step empty would suggest the provider never saw it, which changes what
-     * a support agent would do about it.
-     */
     const steps = transactionTimeline(status);
     expect(steps[1].done).toBe(true);
     expect(steps[2].done).toBe(true);
@@ -430,15 +357,12 @@ describe('transactionTimeline', () => {
   });
 
   it('names a refund as a refund rather than as completed', () => {
-    // The money came back. Calling that "Completed" tells the customer their
-    // purchase went through.
     const steps = transactionTimeline('refunded');
     expect(steps[2].label).toBe('Refunded');
     expect(steps.every((s) => s.done)).toBe(true);
   });
 
   it('never claims progress for an unknown status', () => {
-    // Fails closed: only Created, which is the one thing we know happened.
     for (const status of ['', null, undefined, 'something_new']) {
       const steps = transactionTimeline(status as any);
       expect(steps[0].done).toBe(true);
@@ -456,18 +380,8 @@ describe('transactionTimeline', () => {
   });
 });
 
-
-/*
- * ─── Category micro-icons ───────────────────────────────────────────────────
- *
- * The value goes straight into `<Feather name={…}>`, which draws NOTHING for a key it does
- * not recognise. So an absent or misspelled glyph is not a crash — it is a blank gap in the
- * spending breakdown that looks like a broken image, which is precisely the kind of defect
- * that ships. Hence: every category, every glyph, checked.
- */
 describe('categoryVisual', () => {
   it('gives every category its own icon and tone', () => {
-    // FILTERABLE_CATEGORIES is the full presentation set the UI can render.
     for (const category of FILTERABLE_CATEGORIES) {
       const visual = categoryVisual(category);
       expect(visual, `no visual for ${category}`).toBeTruthy();
@@ -478,11 +392,6 @@ describe('categoryVisual', () => {
   });
 
   it('uses the noun for the category, not a direction arrow', () => {
-    /*
-     * The reason this does not read out of `TX_META`: that map is keyed by transaction TYPE
-     * and its icons describe an individual movement, so a category heading would inherit
-     * "arrow-up-right" — a direction — instead of the thing being paid for.
-     */
     expect(categoryVisual('airtime').icon).toBe('smartphone');
     expect(categoryVisual('data').icon).toBe('wifi');
     expect(categoryVisual('electricity').icon).toBe('zap');
@@ -491,29 +400,17 @@ describe('categoryVisual', () => {
   });
 
   it('does not paint every row the same colour', () => {
-    /*
-     * Twelve identical coral circles would be decoration — visual weight with no added
-     * information, which is worse than no icon. The point of the tone is that a row is
-     * identifiable before its label is read.
-     */
     const tones = new Set(FILTERABLE_CATEGORIES.map((c) => categoryVisual(c).tone));
     expect(tones.size).toBeGreaterThan(1);
   });
 
   it('marks money coming back differently from money going out', () => {
-    // Neither a refund nor a funding is a cost, even though both sit beside spending.
     expect(categoryVisual('refund').tone).toBe('success');
     expect(categoryVisual('funding').tone).toBe('success');
-    // A fee is a cost the customer did not choose, so it is marked rather than blended in.
     expect(categoryVisual('fees').tone).toBe('warning');
   });
 
   it('falls back rather than returning undefined for an unknown category', () => {
-    /*
-     * The backend can add a category before the app is updated. `Record` lookups do not
-     * throw on a miss — they return undefined, and `visual.icon` on undefined would crash
-     * the whole Money screen rather than degrade one row.
-     */
     const unknown = categoryVisual('some_category_added_next_year');
     expect(unknown).toEqual(categoryVisual('other'));
     expect(unknown.icon).toBe('more-horizontal');

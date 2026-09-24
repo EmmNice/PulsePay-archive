@@ -23,15 +23,6 @@ import {
   type MilestoneState,
 } from '@/lib/kyc';
 
-/**
- * The KYC hub: where a customer sees what is verified, what is next, and what
- * each step is worth to them.
- *
- * Mirrors the web checklist so the two clients describe the same progress the same
- * way. The tier ceilings are shown next to each step because "verify your
- * identity" on its own is an instruction without a reason; "verify to send up to
- * ₦50,000 a day" is a reason.
- */
 export default function KycHubScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -39,8 +30,6 @@ export default function KycHubScreen() {
   const statusQ = useQuery({
     queryKey: ['kyc-status'],
     queryFn: kycApi.status,
-    // This endpoint self-heals tier drift server-side, so a fresh read after
-    // returning from any step is what makes the checklist correct.
     staleTime: 0,
   });
 
@@ -74,7 +63,7 @@ export default function KycHubScreen() {
           />
         ) : (
           <>
-            {/* Progress + what the current tier allows */}
+            {}
             <View
               style={[
                 styles.progressCard,
@@ -164,12 +153,7 @@ export default function KycHubScreen() {
                 description="Confirms who you are and unlocks transfers."
                 onPress={() => router.push('/kyc/bvn')}
               />
-              {/*
-                The description names what to have ready. Tier 2 is a 9PSB wallet
-                upgrade that needs five photos and an address, and discovering that
-                on step 2 of 5 — with a utility bill in another room — is how a
-                customer abandons verification half-finished.
-              */}
+              {}
               <Milestone
                 state={identity}
                 index={2}
@@ -237,8 +221,6 @@ function Milestone({
   };
   const { icon, tint, caption } = config[state];
 
-  // A locked step is not tappable: the backend rejects out-of-order submissions,
-  // so letting it through would produce a guaranteed error instead of guidance.
   const interactive = state === 'action' || state === 'rejected';
 
   return (

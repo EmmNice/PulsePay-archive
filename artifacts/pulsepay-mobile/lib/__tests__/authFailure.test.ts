@@ -1,14 +1,3 @@
-/**
- * Two credential-destroying bugs live here:
- *
- *   - a cold start with no network signed the customer out, because `initAuth`
- *     cleared the session from a bare `catch`;
- *   - a 429 or a 500 on the biometric login route deleted the stored token, so
- *     quick sign-in silently un-enrolled itself and never worked again.
- *
- * Both reduce to one question — has the server actually refused this credential? —
- * so that is what is tested.
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -21,7 +10,6 @@ import {
   transientFailureMessage,
 } from '../authFailure';
 
-/** Stands in for `ApiError`, which carries `status` and `code`. */
 const apiError = (status: number, code?: string) => ({ status, code, message: 'x' });
 
 describe('deciding whether the session is really gone', () => {
@@ -31,8 +19,6 @@ describe('deciding whether the session is really gone', () => {
   });
 
   it('keeps the session when the request never got an answer', () => {
-    // The cold-start-on-the-underground case. A thrown TypeError from fetch has no
-    // status at all, and the old bare catch treated it as a sign-out.
     expect(shouldClearStoredSession(new TypeError('Network request failed'))).toBe(false);
     expect(shouldClearStoredSession(undefined)).toBe(false);
     expect(shouldClearStoredSession(null)).toBe(false);
@@ -50,8 +36,6 @@ describe('deciding whether the session is really gone', () => {
   });
 
   it('keeps the session on a 403, which is about permission and not identity', () => {
-    // A suspension, a KYC tier or a step-up requirement. Dropping the customer at
-    // the login screen for any of these would be wrong — they ARE signed in.
     expect(shouldClearStoredSession(apiError(403, 'ACCOUNT_SUSPENDED'))).toBe(false);
     expect(shouldClearStoredSession(apiError(403, 'STEP_UP_REQUIRED'))).toBe(false);
   });
@@ -64,8 +48,6 @@ describe('deciding whether the session is really gone', () => {
 
 describe('deciding whether to forget the biometric credential', () => {
   it('forgets it when the server refuses it', () => {
-    // Single-use and rotated on redemption: a refusal means this copy is spent or
-    // was revoked by a credential change.
     expect(shouldForgetBiometricCredential(apiError(401))).toBe(true);
     expect(shouldForgetBiometricCredential(apiError(403))).toBe(true);
     expect(shouldForgetBiometricCredentialForStatus(401)).toBe(true);
@@ -73,8 +55,6 @@ describe('deciding whether to forget the biometric credential', () => {
   });
 
   it('keeps it through a rate limit', () => {
-    // The route is behind the auth limiter. Un-enrolling a device for trying twice
-    // is the reported "biometric stopped working" bug.
     expect(shouldForgetBiometricCredential(apiError(429))).toBe(false);
     expect(shouldForgetBiometricCredentialForStatus(429)).toBe(false);
   });

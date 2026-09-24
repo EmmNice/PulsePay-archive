@@ -1,12 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { spendByCategory, summariseMoney, type RawTransaction } from '../transactionsLogic';
 
-/**
- * These two functions back the Money tab's headline figures, so the properties
- * that matter most are the EXCLUSIONS — an unsettled or internal row counted as
- * spending tells the customer they spent money they still have.
- */
-
 const MY_WALLET = 1;
 
 function tx(over: Partial<RawTransaction>): RawTransaction {
@@ -45,7 +39,6 @@ describe('summariseMoney', () => {
       [tx({ amount: '1000' }), tx({ amount: '9999', status: 'pending' }), tx({ amount: '5555', status: 'failed' })],
       MY_WALLET,
     );
-    // Only the settled ₦1,000 counts — a pending or failed debit has not moved.
     expect(s.moneyOut).toBe(1000);
     expect(s.unsettledCount).toBe(2);
   });

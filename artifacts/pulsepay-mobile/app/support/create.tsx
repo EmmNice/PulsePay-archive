@@ -30,12 +30,6 @@ export default function CreateTicketScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const qc = useQueryClient();
-  /*
-   * `category` and `issue` arrive from the help screen's topic grid and search results, so a
-   * customer who tapped "Transfer failed but I was debited" lands on the description field with
-   * both already chosen. Without them every case started as an unclassified blank form, and the
-   * quickest path through it was to leave the category as whatever was first.
-   */
   const { transactionId, category: presetCategory, issue: presetIssue } =
     useLocalSearchParams<{ transactionId?: string; category?: string; issue?: string }>();
 
@@ -50,11 +44,6 @@ export default function CreateTicketScreen() {
   });
 
   const taxonomyQ = useQuery({
-    /*
-     * The same spec the help screen reads, so both share one cache entry and one allowlist key.
-     * See lib/dashboardQueries.ts — a hardcoded key that drifted would silently stop this
-     * persisting to disk, and the only symptom would be a slower screen.
-     */
     queryKey: [...SUPPORT_CATEGORIES.key],
     queryFn: () => api.get<{ categories: SupportCategory[] }>(SUPPORT_CATEGORIES.path),
     staleTime: SUPPORT_CATEGORIES.staleTime,
@@ -62,11 +51,6 @@ export default function CreateTicketScreen() {
   });
   const categories = useMemo(() => taxonomyQ.data?.categories ?? [], [taxonomyQ.data]);
 
-  /*
-   * An explicit choice from the help screen wins over the transaction guess: the customer
-   * picked that topic, whereas 'transfer' is only what a transaction complaint usually is.
-   * Either way the chips below stay editable.
-   */
   const [categoryId, setCategoryId] = useState(
     presetCategory || (hasTransaction ? 'transfer' : ''),
   );
@@ -74,14 +58,6 @@ export default function CreateTicketScreen() {
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
   const [error, setError] = useState<string | null>(null);
-  /*
-   * When the customer arrived having already tapped a category on the support
-   * centre's topic grid, DON'T make them pick it again — that re-showing of the
-   * whole grid with their choice highlighted was reported as a pointless
-   * duplicate step. Start with the picker collapsed and jump straight to the
-   * issues, with a "Change" affordance for the rare re-pick. With no preset (e.g.
-   * the "More" tile) the picker opens as before.
-   */
   const [pickingCategory, setPickingCategory] = useState(!presetCategory);
 
   const category = categories.find((c) => c.id === categoryId);
@@ -100,7 +76,6 @@ export default function CreateTicketScreen() {
       }),
     onSuccess: (ticket) => {
       qc.invalidateQueries({ queryKey: ['support', 'tickets'] });
-      // Replace so back does not return to the form of a case already opened.
       router.replace({ pathname: '/support/[reference]', params: { reference: ticket.reference } });
     },
     onError: (e) => {
@@ -123,7 +98,7 @@ export default function CreateTicketScreen() {
             Tell us what happened and we'll open a case you can track.
           </Text>
 
-          {/* Attached transaction */}
+          {}
           {hasTransaction && (
             <View style={[styles.attached, { backgroundColor: colors.card, borderColor: colors.border }]}>
               {txQ.isLoading ? (
@@ -156,7 +131,7 @@ export default function CreateTicketScreen() {
             </View>
           )}
 
-          {/* Category */}
+          {}
           {taxonomyQ.isLoading ? (
             <ActivityIndicator style={{ marginVertical: 12 }} color={colors.primary} />
           ) : pickingCategory || !category ? (
@@ -171,7 +146,6 @@ export default function CreateTicketScreen() {
                       onPress={() => {
                         setCategoryId(c.id);
                         setIssueId('');
-                        // Chosen — collapse straight to the issues, no confirm step.
                         setPickingCategory(false);
                       }}
                       style={[
@@ -201,7 +175,6 @@ export default function CreateTicketScreen() {
               </View>
             </>
           ) : (
-            /* Collapsed: the category is already chosen, so just name it with a way back. */
             <View style={[styles.selectedCategory, { backgroundColor: colors.card, borderColor: colors.border }]}>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.selectedCategoryLabel, { color: colors.mutedForeground }]}>About</Text>
@@ -220,7 +193,7 @@ export default function CreateTicketScreen() {
             <Text style={[styles.hint, { color: colors.mutedForeground }]}>{category.hint}</Text>
           )}
 
-          {/* Issue */}
+          {}
           {category && (
             <>
               <Text style={[styles.fieldLabel, { color: colors.foreground, marginTop: 6 }]}>
@@ -262,28 +235,18 @@ export default function CreateTicketScreen() {
             </>
           )}
 
-          {/* Sensitive notice */}
+          {}
           {issueId !== '' && sensitive && (
             <View style={[styles.sensitive, { borderColor: `${colors.primary}40`, backgroundColor: `${colors.primary}10` }]}>
               <Feather name="shield" size={16} color={colors.primary} />
               <Text style={[styles.sensitiveText, { color: colors.foreground }]}>
-                {/*
-                  Short, on request: "remove, just say your ticket has been passed to support.
-                  Simple, no long talk."
-
-                  Present tense rather than the past tense asked for, and that is the one liberty
-                  taken: this banner is on the FORM, before anything has been submitted. "Your
-                  ticket has been passed to support" here would be telling the customer something
-                  had happened when they have not yet typed their problem. The past-tense line is
-                  the right sentence in the wrong place — so it now appears on the confirmation
-                  after submit, where it is true.
-                */}
+                {}
                 This goes straight to our support team.
               </Text>
             </View>
           )}
 
-          {/* Subject + description */}
+          {}
           {issueId !== '' && (
             <>
               <Text style={[styles.fieldLabel, { color: colors.foreground, marginTop: 6 }]}>

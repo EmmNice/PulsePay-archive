@@ -1,20 +1,5 @@
-/**
- * Network detection from a Nigerian mobile number.
- *
- * The bug: the mobile Buy Data screen showed the chip "MTN" selected while the plan
- * list header read "GLO · live prices" for 09154800783 — because the chip was an
- * untouched default and the header came from the provider's own lookup. The chip is
- * what gets posted and forwarded to the telecoms partner, so that mismatch buys on the
- * wrong network.
- */
 import { describe, expect, it } from "vitest";
 
-/*
- * Imported through the package rather than by relative path on purpose: this is the
- * module both clients and the server consume, and this suite is one that actually runs
- * (nothing includes `lib/*​/src/__tests__`, so a test placed beside the source there
- * would have been dead the day it was written).
- */
 import {
   KNOWN_PREFIXES,
   NETWORK_IDS,
@@ -48,7 +33,6 @@ describe("reducing what a customer typed to a prefix", () => {
 
 describe("detecting the network", () => {
   it("identifies the number from the report", () => {
-    // 0915 is Glo. The screen was defaulting to MTN and posting MTN.
     expect(detectNetwork("09154800783")).toBe("Glo");
   });
 
@@ -60,8 +44,6 @@ describe("detecting the network", () => {
   });
 
   it("knows the prefixes the old web-only table was missing", () => {
-    // These four were absent from the duplicated copies in the web pages, so a
-    // customer on any of them got no detection at all.
     expect(detectNetwork("08101234567")).toBe("MTN");
     expect(detectNetwork("08141234567")).toBe("MTN");
     expect(detectNetwork("08111234567")).toBe("Glo");
@@ -74,7 +56,6 @@ describe("detecting the network", () => {
   });
 
   it("returns null rather than guessing on an unknown prefix", () => {
-    // Being confidently wrong is the bug this replaces.
     expect(detectNetwork("07041234567")).toBeNull();
     expect(detectNetwork("01234567890")).toBeNull();
     expect(detectNetwork("09991234567")).toBeNull();
@@ -86,7 +67,6 @@ describe("detecting the network", () => {
   });
 
   it("assigns every known prefix to exactly one network", () => {
-    // A prefix in two lists would make detection depend on iteration order.
     expect(new Set(KNOWN_PREFIXES).size).toBe(KNOWN_PREFIXES.length);
   });
 
@@ -100,7 +80,6 @@ describe("detecting the network", () => {
 
 describe("matching a network name from the provider", () => {
   it("accepts the provider's own casing", () => {
-    // This is the comparison that was impossible before: "GLO" vs the chip id "Glo".
     expect(normaliseNetworkName("GLO")).toBe("Glo");
     expect(normaliseNetworkName("MTN")).toBe("MTN");
     expect(normaliseNetworkName("AIRTEL")).toBe("Airtel");

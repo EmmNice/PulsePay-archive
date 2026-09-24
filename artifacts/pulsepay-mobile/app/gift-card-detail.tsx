@@ -1,23 +1,3 @@
-/**
- * One gift card, and the code inside it.
- * ─────────────────────────────────────────────────────────────────────────────
- *
- * ## This screen holds a bearer instrument
- *
- * A voucher code plus its PIN is spendable by whoever has them — the same property a card number plus
- * CVV has. So this screen is modelled on `card-detail.tsx`'s reveal rather than on a normal detail
- * page, and it copies the three decisions that matter:
- *
- *   1. The code is behind a PIN step-up every time. Not once per session — every time.
- *   2. Hiding DISCARDS it from state, so showing it again re-authorises. `freshScreenState.test.ts`
- *      records that holding a decrypted PAN in component state was a bug class in this app; the same
- *      applies here.
- *   3. The code is displayed grouped for reading and copied ungrouped, because a code pasted into a
- *      merchant's checkout with spaces in it fails and the customer cannot tell why.
- *
- * The warning text comes from the server's own `warning` field rather than being written here, so the
- * sentence a customer reads is the one the server decided to say.
- */
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
@@ -77,16 +57,6 @@ function GiftCardDetailScreen() {
   const state = voucherStatusLabel(voucher?.status);
   const revealable = canRevealVoucher(voucher?.status);
 
-  /*
-   * Fetch the LIVE remaining balance when the card is opened.
-   *
-   * A gift card is spent at a merchant till we never see, so the stored balance goes stale the moment
-   * the customer uses it elsewhere — "make sure it's fetching the current amount anytime users use
-   * their gift card". This asks the server (which asks the provider) once per open, for an issued card
-   * only, then refreshes the row so the "₦X left" line is current. Fire-and-forget: the endpoint
-   * degrades to the last-known figure, so a provider hiccup never blocks the screen, and the guard ref
-   * stops it re-firing on every re-render or query refetch.
-   */
   const balanceRefreshedFor = useRef<string | null>(null);
   useEffect(() => {
     if (!id || voucher?.status !== 'issued') return;
@@ -97,7 +67,6 @@ function GiftCardDetailScreen() {
         await api.post(`/api/vouchers/${id}/refresh-balance`, {});
         void queryClient.invalidateQueries({ queryKey: ['voucher', id] });
       } catch {
-        /* Last-known balance already shows; a refresh failure is not worth surfacing. */
       }
     })();
   }, [id, voucher?.status, queryClient]);
@@ -112,7 +81,6 @@ function GiftCardDetailScreen() {
       });
       setReveal(res);
       setMode('detail');
-      /* The server stamps `revealedAt` / `revealCount`, so the row is now stale. */
       void queryClient.invalidateQueries({ queryKey: ['voucher', id] });
     } catch (err: any) {
       setPinError(toUserMessage(err, 'bill'));
@@ -169,12 +137,6 @@ function GiftCardDetailScreen() {
               <Text style={[styles.heroValue, { color: colors.foreground }]}>{formatNaira(voucher.faceValue)}</Text>
 
               {shouldShowBalance(voucher) && (
-                /*
-                 * A gift card is not spend-once — the provider supports partial redemption, so what is
-                 * LEFT is a different number from what it was worth. Shown with when we last checked,
-                 * because this is a stored snapshot of a figure the provider owns and implying it is
-                 * live would be a wrong number presented as a right one.
-                 */
                 <View style={styles.balanceRow}>
                   <Text style={[styles.balanceValue, { color: colors.foreground }]}>
                     {formatNaira(voucher.balance)} left
@@ -196,7 +158,6 @@ function GiftCardDetailScreen() {
               <TouchableOpacity
                 style={[styles.revealToggle, { backgroundColor: colors.card, borderColor: colors.border }]}
                 onPress={() => {
-                  /* Hiding discards. Re-showing therefore re-authorises — the card-detail rule. */
                   if (reveal) {
                     setReveal(null);
                     return;
@@ -225,11 +186,6 @@ function GiftCardDetailScreen() {
 
             <View style={[styles.meta, { borderColor: colors.border }]}>
               {voucher.voucherSerial && !reveal && (
-                /*
-                 * The serial is shown unrevealed on purpose: it identifies the card to support without
-                 * being spendable, which is the same trade a card's last four makes. It means a customer
-                 * raising a ticket has something safe to quote.
-                 */
                 <MetaRow label="Serial" value={voucher.voucherSerial} />
               )}
               {voucher.createdAt && (
@@ -246,7 +202,6 @@ function GiftCardDetailScreen() {
   );
 }
 
-/** A copyable revealed value. `copyValue` exists because a code is shown grouped and copied bare. */
 function RevealRow({ label, value, copyValue }: { label: string; value: string; copyValue?: string }) {
   const colors = useColors();
   const [copied, setCopied] = useState(false);

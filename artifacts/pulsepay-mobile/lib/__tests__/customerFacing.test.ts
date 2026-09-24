@@ -5,15 +5,8 @@ import {
   sanitizeCustomerNote,
 } from '../customerFacing';
 
-/**
- * Two leaks of internal machinery onto a customer's receipt, both reported directly:
- * "why will customer be seeing admin refund" and "why the reference still showing". The server is
- * fixed at the source, but a receipt is built from the row that already exists, so these run on
- * READ and fix history too.
- */
 describe('sanitizeCustomerNote strips internal operations wording', () => {
   it('removes "(admin-approved)" and tidies the separator it leaves behind', () => {
-    // The exact reported note.
     expect(
       sanitizeCustomerNote('Refund (admin-approved) — transfer to FATAI GANIU (1100011303) failed.'),
     ).toBe('Refund — transfer to FATAI GANIU (1100011303) failed.');
@@ -49,7 +42,7 @@ describe('sanitizeCustomerNote strips internal operations wording', () => {
 
 describe('isInternalReference hides PulsePay\'s own reconciliation keys', () => {
   it('flags the refund and auto-fund schemes', () => {
-    expect(isInternalReference('XFER-REFUND-7')).toBe(true); // the reported one
+    expect(isInternalReference('XFER-REFUND-7')).toBe(true);
     expect(isInternalReference('REFUND-1234')).toBe(true);
     expect(isInternalReference('VAULT-AF-9-2026-09-01')).toBe(true);
   });

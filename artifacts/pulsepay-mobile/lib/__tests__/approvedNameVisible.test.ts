@@ -1,22 +1,3 @@
-/**
- * "user can't even edit they name if they are granted".
- *
- * The request → approve → apply chain was already complete: the customer submits a
- * correction request, an administrator approves it, and the SERVER writes users.firstName.
- * The customer never applies it themselves, deliberately — nobody should be able to type a
- * name nobody approved.
- *
- * What was broken is that the approval happens out of band and neither client was told.
- * Both invalidated only the change-request list, so the cached auth user kept the old name
- * and the profile screen rendered:
- *
- *     Approved — This change has been applied
- *     Full name: <the old name>
- *
- * The change HAD been applied, in the database. The app was showing a stale copy while
- * asserting success directly above the evidence against it — which reads exactly like the
- * feature not working.
- */
 import { describe, expect, it } from "vitest";
 
 import {
@@ -81,11 +62,6 @@ describe("detects the stale screen", () => {
 
 describe("does not refresh when there is nothing to pull through", () => {
   it("returns null once the displayed name matches the approved one", () => {
-    /*
-     * The load-bearing case. This is what stops the refresh repeating: after the auth user
-     * is re-read, the comparison must go quiet. If it did not, the screen would refetch the
-     * profile on every render for as long as an approved request existed in the history.
-     */
     const stale = approvedChangeNotYetVisible(
       [approved([{ field: "lastName", label: "Last name", from: "Nwosu", to: "Obi" }])],
       CURRENT,
@@ -94,8 +70,6 @@ describe("does not refresh when there is nothing to pull through", () => {
   });
 
   it("treats a cleared middle name and an empty one as the same absence", () => {
-    // `null` in the user object versus `""` in the approved change is not a mismatch. This
-    // exact pair would otherwise be a permanent, unresolvable refresh loop.
     expect(
       approvedChangeNotYetVisible(
         [approved([{ field: "middleName", label: "Middle name", from: "Ngozi", to: "" }])],
@@ -120,7 +94,6 @@ describe("does not refresh when there is nothing to pull through", () => {
   });
 
   it("ignores a field this build does not know how to display", () => {
-    // Guessing an unknown field is stale would refresh for ever with no way to satisfy it.
     expect(
       approvedChangeNotYetVisible(
         [approved([{ field: "someFutureField", label: "?", from: "a", to: "b" }])],
@@ -130,9 +103,6 @@ describe("does not refresh when there is nothing to pull through", () => {
   });
 
   it("ignores requests that are not approved", () => {
-    // A PENDING request describes a change that has NOT been applied. Refreshing on it
-    // would be pointless, and treating its target values as "what should be shown" would be
-    // actively wrong.
     for (const status of ["PENDING", "REJECTED", "WITHDRAWN"]) {
       expect(
         approvedChangeNotYetVisible(
@@ -152,10 +122,6 @@ describe("does not refresh when there is nothing to pull through", () => {
 
 describe("both screens actually act on it", () => {
   it("the mobile name-change screen refreshes the user, once per approval", async () => {
-    /*
-     * Reads name-change.tsx, which is where this flow now lives. The assertion is unchanged: the
-     * pull-through belongs with the screen that shows the approval, and it moved with it.
-     */
     const fs = await import("node:fs");
     const path = await import("node:path");
     const src = fs.readFileSync(
@@ -164,7 +130,6 @@ describe("both screens actually act on it", () => {
     );
     expect(src).toContain("approvedChangeNotYetVisible");
     expect(src).toMatch(/refreshUser\(\)/);
-    // The id guard is what prevents an unsatisfiable mismatch becoming an endless refetch.
     expect(src).toMatch(/refreshedForRequest/);
   });
 
@@ -180,10 +145,6 @@ describe("both screens actually act on it", () => {
       "utf8",
     );
     expect(src).toContain("approvedChangeNotYetVisible");
-    /*
-     * The shared key, not a local setState: every consumer of ["/api/auth/user"] re-reads
-     * together, so the header, the profile fields and this card cannot end up disagreeing.
-     */
     expect(src).toMatch(/invalidateQueries\(\{\s*queryKey:\s*\["\/api\/auth\/user"\]/);
     expect(src).toMatch(/refreshedForRequest/);
   });

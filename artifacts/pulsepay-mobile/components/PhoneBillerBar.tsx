@@ -7,35 +7,6 @@ import { OptionSheet, type SheetOption } from '@/components/OptionSheet';
 import { formatNgPhone } from '@/lib/recentRecipients';
 import type { BillerKind } from '@/lib/providerBrands';
 
-/**
- * One bar for "who is this for": the biller, the number, and the recent ones.
- *
- * ## What this replaces
- *
- * Three separate blocks stacked down the screen — a phone field, a wrapped grid of
- * recent-number pills, and a row of network cards — which between them took most of the
- * first viewport before the customer could see a single price. They also asked the same
- * question twice: the network was auto-detected from the number typed above, and then
- * offered again as four tiles.
- *
- * So it is one bar. The detected biller sits on the left as its own mark (recognisable
- * at a glance, and tappable to override when detection is wrong or the line has been
- * ported), the number is in the middle, and the recents live behind the chevron on the
- * right rather than occupying rows of their own.
- *
- * ## Why the override is a sheet and not an inline row of tiles
- *
- * Tiles are the layout being removed: four of them is a row, and a row is the thing
- * that pushed the plans off screen. A sheet costs one tap in the rare case detection is
- * wrong, and nothing at all in the common case where it is right.
- *
- * ## What is deliberately absent
- *
- * A contact-book button. `expo-contacts` is a NATIVE dependency, so adding it cannot
- * ship over the air — it needs a new binary. The right-hand affordance is the recents
- * chevron until then, and `onPickContact` is here so the button can be added in one
- * place when a native build is next cut.
- */
 export function PhoneBillerBar({
   value,
   onChangeText,
@@ -52,26 +23,15 @@ export function PhoneBillerBar({
 }: {
   value: string;
   onChangeText: (text: string) => void;
-  /** The detected or chosen biller. Null renders a neutral placeholder mark. */
   billerId?: string | null;
   billerLabel?: string | null;
   billerKind?: BillerKind;
-  /** What the override sheet offers. Omit to make the mark non-interactive. */
   billerOptions?: { id: string; label: string }[];
   onSelectBiller?: (id: string) => void;
-  /** Previously used numbers, newest first. Omit to hide the chevron. */
   recents?: string[];
-  /** True when the biller came from the number rather than from a tap. */
   detected?: boolean;
   placeholder?: string;
   label?: string;
-  /**
-   * Enables the contact-book button.
-   *
-   * Called with the chosen number already normalised to the 11-digit local form. Omit it
-   * and no button is rendered — a screen that has no use for contacts should not be
-   * asking for the permission.
-   */
   onPickContact?: (phone: string, name: string) => void;
 }) {
   const colors = useColors();
@@ -79,13 +39,6 @@ export function PhoneBillerBar({
   const [recentsOpen, setRecentsOpen] = useState(false);
   const [contactNote, setContactNote] = useState<string | null>(null);
 
-  /*
-   * The contact picker.
-   *
-   * Every non-success outcome leaves the field exactly as it was and says at most one
-   * short line: a denied permission and a cancelled picker are ordinary choices, not
-   * errors, and the customer can still type the number. See lib/contactPicker.ts.
-   */
   const chooseContact = async () => {
     setContactNote(null);
     const { pickContactPhone } = await import('@/lib/contactPicker');
@@ -102,7 +55,6 @@ export function PhoneBillerBar({
     if (outcome.status === 'unavailable') {
       setContactNote('Contacts are unavailable on this device.');
     }
-    // 'cancelled' says nothing at all.
   };
 
   const canOverride = !!billerOptions?.length && !!onSelectBiller;
@@ -127,7 +79,7 @@ export function PhoneBillerBar({
       {label ? <Text style={[styles.label, { color: colors.mutedForeground }]}>{label}</Text> : null}
 
       <View style={[styles.bar, { backgroundColor: colors.card, borderColor: colors.border }]}>
-        {/* Left: the biller, tappable to override. */}
+        {}
         <Pressable
           onPress={canOverride ? () => setBillerOpen(true) : undefined}
           style={styles.billerBtn}
@@ -153,7 +105,7 @@ export function PhoneBillerBar({
 
         <View style={[styles.divider, { backgroundColor: colors.border }]} />
 
-        {/* Centre: the number. */}
+        {}
         <TextInput
           value={value}
           onChangeText={onChangeText}
@@ -166,7 +118,7 @@ export function PhoneBillerBar({
           testID="phonebar-input"
         />
 
-        {/* Right: recents, and the contact book once a native build allows it. */}
+        {}
         <View style={styles.rightActions}>
           {value.length > 0 ? (
             <Pressable
@@ -204,14 +156,8 @@ export function PhoneBillerBar({
         </View>
       </View>
 
-      {/*
-        Says WHERE the biller came from, in one line under the bar.
-        
-        Detection is a guess made from a prefix, and a ported line makes it a wrong one.
-        Naming it as detected — with the override one tap away on the mark — is what lets
-        a customer notice and correct it before they pay.
-      */}
-      {/* Who the chosen contact was, or why the picker gave nothing. One line, never a modal. */}
+      {}
+      {}
       {contactNote ? (
         <Text style={[styles.hint, { color: colors.mutedForeground }]} testID="phonebar-contact-note">
           {contactNote}

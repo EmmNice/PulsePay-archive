@@ -15,45 +15,6 @@ import {
   type CapturedImage,
 } from '@/lib/kycTier2';
 
-/**
- * Capture one KYC document as base64.
- *
- * ## Why base64 and not a file upload
- *
- * 9PSB's `wallet_upgrade` (§6a) takes the images inline as base64 strings — see
- * `WalletUpgradeParams` in the api-server, where `userPhoto`, `idCardFront`,
- * `idCardBack`, `customerSignature` and `utilityBill` are each marked `// base64`.
- * So the app asks `expo-image-picker` for base64 directly (`base64: true`) rather
- * than holding a file handle it would then have to read and encode itself. That
- * also avoids adding a filesystem module purely to do what the picker already
- * does.
- *
- * ## The size limit is 9PSB's, and the picker alone cannot meet it
- *
- * 9PSB: *"if you are using Base64 to pass the image, the character length should not
- * exceed 100,000 characters."* That is ~75 KB per field.
- *
- * This screen used to ask the picker for `quality: 0.5` and reject anything over a
- * locally-invented 1.6 MB ceiling — about 21x the provider's real limit, so oversized
- * images were accepted here and would have been rejected by 9PSB. `expo-image-picker`
- * can set JPEG quality but cannot resize, and quality alone does not bound output
- * size: it controls how much detail is discarded, and the resulting byte count depends
- * on the photo. A 12 MP capture at quality 0.5 is still far too large.
- *
- * So the picker is now asked for the largest available source (`quality: 1`, no
- * base64), and `expo-image-manipulator` downscales and re-encodes down the shared
- * ladder until the measured character count fits. Most documents clear the first rung.
- *
- * Base64 is generated at save time rather than by the picker, because the string that
- * matters is the one produced by the *final* encode, not the original capture.
- */
-
-/**
- * Downscale and re-encode until the base64 fits 9PSB's per-image character limit.
- *
- * Returns `null` when even the smallest rung overflows, so the caller can say so
- * instead of sending a request the provider will reject.
- */
 async function compressToProviderLimit(
   uri: string,
   width: number,
@@ -66,9 +27,6 @@ async function compressToProviderLimit(
     const step = TIER2_COMPRESSION_LADDER[i]!;
     const target = scaledDimensions(width, height, step.maxEdge);
 
-    // Reset to the original before each attempt, so resizes never compound — a
-    // 440px image produced by resizing an already-720px one is visibly worse than
-    // one resized from the source.
     context.reset().resize(target);
     const rendered = await context.renderAsync();
     const saved = await rendered.saveAsync({
@@ -101,7 +59,6 @@ export function DocumentCapture({
   help: string;
   value?: CapturedImage;
   onChange: (image: CapturedImage | undefined) => void;
-  /** Opens the front camera, for the customer's own photo. */
   selfie?: boolean;
   error?: string;
 }) {
@@ -155,9 +112,6 @@ export function DocumentCapture({
     setBusy(true);
     try {
       const result = await ImagePicker.launchCameraAsync({
-        // No base64 and no compression here: the manipulator produces the final
-        // encode, so this wants the best available source to downscale from.
-        // Asking the picker to compress first would discard detail twice.
         quality: 1,
         ...(selfie ? { cameraType: ImagePicker.CameraType.front } : {}),
       });
@@ -181,7 +135,6 @@ export function DocumentCapture({
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
-        // See the camera path: the manipulator does the compression.
         quality: 1,
         allowsMultipleSelection: false,
       });

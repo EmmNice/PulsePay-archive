@@ -7,12 +7,6 @@ describe('panGroups', () => {
   });
 
   it('ignores whatever spacing the value arrived with', () => {
-    /*
-     * The three sources disagree: a revealed PAN is bare digits, `masked_number`
-     * comes from the issuer with its own spacing, and the local placeholder uses
-     * double spaces. All three must group identically or the number jumps when a
-     * customer reveals the card.
-     */
     expect(panGroups('4242 4242 4242 4242')).toEqual(['4242', '4242', '4242', '4242']);
     expect(panGroups('••••  ••••  ••••  5647')).toEqual(['••••', '••••', '••••', '5647']);
   });
@@ -23,13 +17,8 @@ describe('panGroups', () => {
   });
 
   it('refuses anything that is not sixteen characters', () => {
-    /*
-     * Null is a real answer: the caller renders the raw string instead. A 15-digit
-     * Amex groups 4-6-5, not 4-4-4-4, and forcing it into four blocks would state
-     * something false about the number's shape.
-     */
-    expect(panGroups('378282246310005')).toBeNull(); // Amex, 15
-    expect(panGroups('4242424242424242424')).toBeNull(); // 19
+    expect(panGroups('378282246310005')).toBeNull();
+    expect(panGroups('4242424242424242424')).toBeNull();
     expect(panGroups('4242')).toBeNull();
   });
 
@@ -41,7 +30,6 @@ describe('panGroups', () => {
   });
 
   it('loses no characters and invents none', () => {
-    // The grouping is presentational; it must not alter the number itself.
     const pan = '5061234567890123';
     expect(panGroups(pan)!.join('')).toBe(pan);
   });

@@ -5,20 +5,6 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { Button } from '@/components/Button';
 
-/**
- * Selfie capture for identity verification.
- *
- * Deliberately camera-only — `launchCameraAsync`, never the photo library. The
- * whole value of a selfie check is that the photo was taken now, by the person
- * holding the phone; allowing a gallery pick would let anyone submit a saved
- * photograph of somebody else and defeat the check entirely.
- *
- * The image is requested as base64 because both consuming endpoints take it inside
- * a JSON body rather than as multipart. Quality is capped at 0.6 and the longest
- * edge is bounded by the camera preset: an uncompressed modern phone photo is
- * several megabytes, and base64 inflates it by a third again, which is a slow
- * upload on Nigerian mobile data for no gain in match accuracy.
- */
 export function SelfieCapture({
   value,
   onCapture,
@@ -26,7 +12,6 @@ export function SelfieCapture({
   label = 'Take a selfie',
   hint,
 }: {
-  /** The captured image as a base64 string, without a data URI prefix. */
   value: string | null;
   onCapture: (base64: string, uri: string) => void;
   onClear: () => void;
@@ -53,7 +38,6 @@ export function SelfieCapture({
         cameraType: ImagePicker.CameraType.front,
         quality: 0.6,
         base64: true,
-        // No cropping UI: a cropped selfie loses the face margin the matcher needs.
         allowsEditing: false,
       });
 

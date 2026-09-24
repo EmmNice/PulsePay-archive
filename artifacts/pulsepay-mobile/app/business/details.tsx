@@ -11,16 +11,6 @@ import { DateField } from '@/components/DateField';
 import { BUSINESS_TYPES, INDUSTRIAL_SECTORS, validateCompanyDetails } from '@/lib/business';
 import { useBusinessDraft } from './_layout';
 
-/**
- * Step 1 — the company.
- *
- * Every field here is one 9PSB mark mandatory on `corporates/submit`, except the
- * registration date. They used to be read from the ADMIN's request body at
- * submission time with `?? ""` fallbacks, so an admin who did not retype them sent
- * empty strings for mandatory fields — and 9PSB answer that with a generic
- * "Validation failed" naming nothing. Asking the business owner, who is the only
- * person who actually knows their own switchboard number and sector, is the fix.
- */
 export default function BusinessDetailsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();

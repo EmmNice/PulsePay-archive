@@ -33,52 +33,24 @@ import {
 
 type Step = 'form' | 'otp' | 'recovering';
 
-/**
- * Tier 1: BVN verification.
- *
- * The awkward part of this screen is that it is not a form with a submit button —
- * it is a client for a **durable server-side state machine**, and the server can
- * be mid-flight when the screen mounts. A customer can start verification, get
- * the SMS, kill the app, and come back; or tap Verify twice; or lose signal while
- * the provider is deciding. Each of those leaves state on the server that this
- * screen has to discover rather than assume.
- *
- * Hence three things that would look like over-engineering in a normal form:
- *
- *  • `GET /api/kyc/identity-session` on mount, to rehydrate an in-flight session
- *    instead of asking for a BVN the server already holds.
- *  • `{ resume: true }`, so continuing never re-sends the BVN, date of birth or
- *    phone from the device. That PII is not kept locally at all.
- *  • A recovery panel with a countdown, because the server answers "a check is
- *    already running, come back in N seconds" and a retry before then just earns
- *    the same answer.
- */
 export default function BvnScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
 
   const [step, setStep] = useState<Step>('form');
-  /*
-   * The BVN OTP arrives by SMS from the identity provider, so the customer has to
-   * leave for their messages app. Suppress the privacy lock only while the OTP
-   * step is actually on screen — see lib/lockSuppression.ts.
-   */
   useSuppressAppLock(step === 'otp');
   const [bvn, setBvn] = useState('');
   const [dob, setDob] = useState('');
   const [phone, setPhone] = useState('');
   const [gender, setGender] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
-  /** Base64 selfie. Present means the FACIAL path; absent means the OTP path. */
   const [selfie, setSelfie] = useState<string | null>(null);
 
   const [session, setSession] = useState<IdentitySession | null>(null);
   const [otp, setOtp] = useState('');
   const [otpError, setOtpError] = useState<string | null>(null);
 
-  // Ticks once a second purely so the countdown re-renders. Storing the clock
-  // rather than the remaining seconds keeps the source of truth as `retryAt`.
   const [clock, setClock] = useState(() => Date.now());
 
   const sessionQ = useQuery({
@@ -87,7 +59,6 @@ export default function BvnScreen() {
     staleTime: 0,
   });
 
-  /** Adopt whatever the server says the live session is. */
   const adopt = useCallback((next: IdentitySession | null) => {
     setSession(next);
     if (!next || next.status === 'NONE') {
@@ -98,7 +69,6 @@ export default function BvnScreen() {
       setStep('otp');
       return;
     }
-    // VERIFYING_OTP and RECOVERING both mean "the server is busy with this".
     setStep('recovering');
   }, []);
 
@@ -113,8 +83,6 @@ export default function BvnScreen() {
     return () => clearInterval(id);
   }, [needsClock]);
 
-  // Once the session's own expiry passes there is nothing left to resume, so drop
-  // the panel rather than leaving a dead "Continue" button on screen.
   useEffect(() => {
     if (step === 'recovering' && hasExpired(session?.expiresAt, clock)) {
       adopt(null);
@@ -142,12 +110,9 @@ export default function BvnScreen() {
         adopt(data);
         return;
       }
-      // No session status means the provider settled it synchronously — the
-      // FACIAL path and the sandbox both do this, with no OTP step at all.
       finish();
     },
     onError: (error) => {
-      // "Already running" is progress, not failure.
       if (isVerificationInProgress(error as never)) {
         adopt({
           status: 'RECOVERING',
@@ -169,8 +134,6 @@ export default function BvnScreen() {
     onMutate: () => setOtpError(null),
     onSuccess: (data) => {
       if (data.accountProvisioningError) {
-        // They ARE verified. Say so, and be honest that the account number is
-        // still being created rather than letting them hunt for it.
         finish(
           'Identity verified. Your account number is still being created — it will appear shortly.',
         );
@@ -213,12 +176,6 @@ export default function BvnScreen() {
       setFormError('Your BVN is 11 digits.');
       return;
     }
-    /*
-     * The date is typed as YYYY/MM/DD and converted here, so the guard checks the
-     * PARSE rather than a shape. The old regex only proved the string looked like a
-     * date — `9999-99-99` passed it — and it also asked the customer for a format
-     * nobody in Nigeria writes.
-     */
     const parsedDob = parseDateInput(dob, DATE_OF_BIRTH_RULE);
     if (!parsedDob.ok) {
       setFormError(parsedDob.error);
@@ -228,20 +185,7 @@ export default function BvnScreen() {
       setFormError('Enter the phone number registered to your BVN.');
       return;
     }
-    /*
-      Blocking, in the same style as the three checks above, rather than only
-      disabling the button — the button is reachable by keyboard submit and this
-      screen has a separate selfie path into the same mutation.
-
-      Without a gender 9PSB refuse the wallet outright ("Gender can not be null"),
-      and our own provisioning correctly declines to guess one. Catching it here
-      means the customer fixes it in a form they are already looking at, instead of
-      completing verification and discovering days later that they have no account
-      number.
-    */
     if (!gender) {
-      // First person. The customer is opening an account with PulsePay; whose API
-      // requires the field is our problem, not theirs. See no-vendor-names-in-ui.test.ts.
       setFormError('Select your gender — we need it to open your account.');
       return;
     }
@@ -299,11 +243,7 @@ export default function BvnScreen() {
               maxLength={11}
             />
 
-            {/*
-              Typed, with the slashes inserted as the digits arrive — see
-              `@workspace/date-input`. `number-pad` because the separators are not
-              the customer's job.
-            */}
+            {}
             <FormInput
               label="Date of birth"
               placeholder={DATE_INPUT_PLACEHOLDER}
@@ -321,19 +261,7 @@ export default function BvnScreen() {
               keyboardType="phone-pad"
             />
 
-            {/*
-              REQUIRED, and it used to be optional with a "Prefer not to say"
-              placeholder. That is what stranded customers.
-
-              9PSB refuse to open a wallet without a gender — verbatim from their
-              sandbox: `"message": "Gender can not be null"`. It was optional on the
-              reasoning that the value is normally present on the verified BVN
-              record, but when it was not, our code correctly refused to guess and
-              the customer ended up verified with no account number.
-
-              The BVN record still wins where it carries a gender. This guarantees
-              there is always something to fall back to.
-            */}
+            {}
             <SelectField
               label="Gender"
               placeholder="Select your gender"
@@ -345,13 +273,7 @@ export default function BvnScreen() {
               ]}
             />
 
-            {/*
-              A selfie switches the provider to its FACIAL check, which settles in
-              one call — no SMS, no code to wait for and retype. It is offered
-              rather than required because the OTP route must stay available: a
-              customer on a cracked screen, in bad light, or wearing something they
-              will not remove for a camera still has to be able to verify.
-            */}
+            {}
             <View style={styles.selfieBlock}>
               <Text style={[styles.selfieTitle, { color: colors.foreground }]}>
                 Verify instantly with a selfie
@@ -457,11 +379,7 @@ export default function BvnScreen() {
               size="lg"
             />
 
-            {/*
-              The SMS sometimes arrives while the server is still settling the
-              provider call. Without this, a customer holding a valid code has no
-              way to use it and waits out a countdown for nothing.
-            */}
+            {}
             {session?.transactionRef ? (
               <Button
                 title="I already have a code"

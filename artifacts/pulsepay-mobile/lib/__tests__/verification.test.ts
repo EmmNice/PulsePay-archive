@@ -14,11 +14,6 @@ describe('code length by channel', () => {
     expect(isCodeSubmittable('email', '1234')).toBe(false);
   });
 
-  /*
-   * The phone channel must accept 4 digits. When no SMS provider is configured the
-   * server issues a 4-digit sandbox code, so a box that insists on 6 can never be
-   * satisfied and the mandatory phone step becomes impassable.
-   */
   it('accepts a 4-digit sandbox code on the phone channel', () => {
     expect(isCodeSubmittable('phone', '1234')).toBe(true);
     expect(isCodeSubmittable('phone', '123456')).toBe(true);
@@ -32,11 +27,6 @@ describe('code length by channel', () => {
 });
 
 describe('failure classification across both channels', () => {
-  /*
-   * The two endpoints disagree on vocabulary: verify-otp remaps NO_CODE and
-   * EXPIRED to OTP_EXPIRED, verify-phone returns them raw. Both must be understood
-   * or an expired phone code is reported as an unknown error.
-   */
   it('treats every flavour of "no live code" as expired', () => {
     for (const code of ['OTP_EXPIRED', 'EXPIRED', 'NO_CODE']) {
       expect(classifyCodeFailure({ code }).failure, code).toBe('expired');
@@ -75,17 +65,10 @@ describe('failure classification across both channels', () => {
 });
 
 describe('routing after a verification step', () => {
-  /*
-   * The old screen went straight to the dashboard after the email code. Because
-   * phone verification is mandatory server-side, the customer arrived at a
-   * working-looking home screen where every action failed with
-   * VERIFY_CONTACTS_FIRST.
-   */
   it('goes to the phone step whenever the server still requires it', () => {
     expect(
       nextRouteAfterVerification({ step: 'VERIFY', phoneVerificationRequired: true }),
     ).toBe('phone');
-    // Even if the step already advanced, an outstanding phone comes first.
     expect(
       nextRouteAfterVerification({ step: 'PROFILE', phoneVerificationRequired: true }),
     ).toBe('phone');

@@ -1,19 +1,3 @@
-/**
- * Writing the query cache to disk — the rules that make it safe.
- *
- * ## Why this file is mostly about refusing
- *
- * `lib/queryClient.ts` documents a real cross-customer leak: the QueryClient is a module
- * singleton that outlives sign-out, so without an explicit wipe customer A's account number
- * could render to customer B on a shared handset. Persisting to disk makes that class of
- * mistake survive a process restart, which is strictly worse — the JS context can no longer be
- * killed to fix it.
- *
- * So the snapshot is defended twice and both are tested here: it records the user id it was
- * written for and is refused for anyone else, and it carries a maximum age. The DELETION at the
- * auth boundary is the other half, and lives in `dashboardWiring.test.ts` because it is a
- * wiring fact rather than a pure one.
- */
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -58,11 +42,6 @@ describe('only allowlisted keys are written', () => {
   });
 
   it('refuses keys whose staleness would mislead', () => {
-    /*
-     * Banners and the unread count are deliberately excluded. A campaign that ended overnight
-     * must not paint from yesterday's disk snapshot, and a stale badge count is worse than a
-     * late one — both are cheap to refetch and expensive to get wrong.
-     */
     const kept = selectPersistableEntries([
       entry(['active-banners', 'home'], [{ id: 1 }]),
       entry(['notifications-unread-count'], { count: 4 }),
@@ -71,18 +50,10 @@ describe('only allowlisted keys are written', () => {
   });
 
   it('refuses anything not named at all', () => {
-    // The default is NO. A new query becomes persistable by a deliberate edit, never by existing.
     expect(selectPersistableEntries([entry(['cards']), entry(['fin-conversation'])])).toEqual([]);
   });
 
   it('drops an entry with no data rather than storing a hole', () => {
-    /*
-     * An `undefined` payload would hydrate as a successful empty response — which is exactly
-     * how a balance card comes to render ₦0.00 as fact.
-     *
-     * Constructed literally rather than through `entry()`: passing `undefined` to a parameter
-     * with a default gets the DEFAULT, so the helper would quietly test the opposite thing.
-     */
     expect(
       selectPersistableEntries([{ key: ['wallet'], data: undefined, dataUpdatedAt: NOW }]),
     ).toEqual([]);
@@ -92,7 +63,6 @@ describe('only allowlisted keys are written', () => {
   });
 
   it('drops an entry with no usable timestamp', () => {
-    // Without it the age check has nothing to work with and the entry would never expire.
     expect(selectPersistableEntries([entry(['wallet'], {}, 0)])).toEqual([]);
     expect(selectPersistableEntries([entry(['wallet'], {}, NaN)])).toEqual([]);
   });
@@ -100,11 +70,6 @@ describe('only allowlisted keys are written', () => {
 
 describe('serialising', () => {
   it('returns null when there is nothing worth writing', () => {
-    /*
-     * Null and not an empty snapshot, so the caller skips the write — an empty snapshot
-     * overwriting a useful one in the instant after a cache clear would turn the feature
-     * against itself.
-     */
     expect(serialiseSnapshot({ userId: 'u1', savedAt: NOW, entries: [] })).toBeNull();
     expect(
       serialiseSnapshot({ userId: 'u1', savedAt: NOW, entries: [entry(['cards'])] }),
@@ -112,7 +77,6 @@ describe('serialising', () => {
   });
 
   it('refuses to write without an owner', () => {
-    // An unowned snapshot is one the ownership check cannot defend.
     expect(serialiseSnapshot({ userId: '', savedAt: NOW, entries: [entry(['wallet'])] })).toBeNull();
   });
 
@@ -136,12 +100,6 @@ describe('serialising', () => {
   });
 
   it('preserves the original fetch time, not the save time', () => {
-    /*
-     * Load-bearing. Hydrating with the original `dataUpdatedAt` is what makes the entry
-     * correctly STALE on arrival, so React Query refetches immediately and the card can say it
-     * is confirming. Stamping it fresh would suppress the refetch and leave this morning's
-     * balance sitting there looking live.
-     */
     const fetchedAt = NOW - 5 * 60_000;
     const raw = serialiseSnapshot({
       userId: 'u1',
@@ -155,10 +113,6 @@ describe('serialising', () => {
 
 describe('a snapshot belonging to someone else is refused', () => {
   it('rejects a different user', () => {
-    /*
-     * THE assertion in this file. This is the defence that turns a missed wipe from a
-     * cross-customer data leak into a slower launch.
-     */
     const result = readSnapshot(snapshotFor('customer-a'), { userId: 'customer-b', now: NOW });
     expect(result.ok).toBe(false);
     expect(result.ok === false && result.reason).toBe('different-user');
@@ -169,7 +123,6 @@ describe('a snapshot belonging to someone else is refused', () => {
   });
 
   it('compares exactly, with no coercion', () => {
-    // "3" and 3 must not be treated as the same customer by an accident of ==.
     expect(readSnapshot(snapshotFor('3'), { userId: '30', now: NOW }).ok).toBe(false);
   });
 });
@@ -187,10 +140,6 @@ describe('age', () => {
   });
 
   it('refuses one from the future', () => {
-    /*
-     * A device clock that moved backwards. Trusting it would produce an entry that never
-     * expires, which is the one thing an age ceiling exists to prevent.
-     */
     const raw = snapshotFor('u1', { savedAt: NOW + 60_000 });
     const result = readSnapshot(raw, { userId: 'u1', now: NOW });
     expect(result.ok === false && result.reason).toBe('too-old');
@@ -199,7 +148,6 @@ describe('age', () => {
   it('reports the age for disclosure, and null for nothing', () => {
     expect(snapshotAgeMs({ savedAt: NOW - 60_000 }, NOW)).toBe(60_000);
     expect(snapshotAgeMs(null, NOW)).toBeNull();
-    // A future timestamp yields no claim rather than a negative age.
     expect(snapshotAgeMs({ savedAt: NOW + 1 }, NOW)).toBeNull();
   });
 });
@@ -238,10 +186,6 @@ describe('corrupt or foreign input is a miss, never a crash', () => {
   });
 
   it('re-checks the allowlist on READ, not only on write', () => {
-    /*
-     * The allowlist can SHRINK between releases. A key an older build put on disk must not
-     * hydrate just because it was persistable when it was written.
-     */
     const raw = JSON.stringify({
       version: 1,
       userId: 'u1',
@@ -272,10 +216,6 @@ describe('corrupt or foreign input is a miss, never a crash', () => {
 
 describe('the storage key', () => {
   it('is versioned and namespaced', () => {
-    /*
-     * A storage key is a compatibility surface — changing it orphans every device's cache, so
-     * it carries its own version rather than being changed in place.
-     */
     expect(QUERY_SNAPSHOT_KEY).toMatch(/^@pulsepay_/);
     expect(QUERY_SNAPSHOT_KEY).toMatch(/_v\d+$/);
   });

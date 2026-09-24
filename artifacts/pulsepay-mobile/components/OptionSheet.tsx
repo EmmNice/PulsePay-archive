@@ -5,51 +5,11 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 
-/**
- * ─────────────────────────────────────────────────────────────────────────────
- * A branded bottom sheet for "which one?".
- * ─────────────────────────────────────────────────────────────────────────────
- *
- * ## Why this exists
- *
- * `Alert.alert` with three buttons is the platform's dialog, not PulsePay's. On Android it
- * renders a grey slab with system-teal capitalised text — `CANCEL`, `IMAGE (PNG)`,
- * `PDF DOCUMENT` — in a typeface and colour the app never uses anywhere else. It was the
- * receipt format chooser, and on the screen where somebody is saving proof of a payment it
- * looked like a different application had taken over.
- *
- * The specific criticism was right: it does not look like PulsePay. A dialog is not a detail —
- * it is a full-width interruption, and on a banking app an interruption that looks foreign is
- * exactly where confidence leaks.
- *
- * ## Why a primitive rather than one bespoke sheet
- *
- * There are seven `Alert.alert` calls in the app that present a real choice. Writing a
- * one-off for the receipt would fix the screen that was complained about and leave six
- * others to be discovered one at a time. This is the shape all seven need: a title, an
- * optional line of context, and options that can each carry an icon and a description
- * because "PDF document" alone does not tell anybody which one to pick.
- *
- * Only the receipt is migrated in this change. A primitive nobody is forced to adopt is
- * still better than six more bespoke sheets, and migrating the rest is a separate,
- * reviewable step rather than a sprawling one.
- *
- * ## Behaviour worth stating
- *
- * Options close the sheet BEFORE running their action. On iOS a `Modal` presented from
- * inside a dismissing `Modal` is dropped silently, and the receipt options open the OS share
- * sheet — so running the action first would produce a tap that visibly did nothing. The
- * dismissal is handed to the caller and the action runs after it.
- */
-
 export interface SheetOption {
-  /** Stable key, also used as the testID suffix. */
   key: string;
   icon: keyof typeof Feather.glyphMap;
   label: string;
-  /** One line saying what picking this actually gets you. */
   description?: string;
-  /** Renders in the destructive colour, for an option that removes something. */
   destructive?: boolean;
   onPress: () => void;
 }
@@ -75,14 +35,6 @@ export function OptionSheet({
   const { bottomPad } = useScreenLayout();
 
   const choose = (option: SheetOption) => {
-    /*
-     * Dismiss first, then act, on the next tick.
-     *
-     * Several of these actions open another modal — the OS share sheet for a receipt, a
-     * confirmation elsewhere. iOS silently drops a modal presented while another is still
-     * dismissing, which shows up as a button that does nothing at all. Deferring by a frame
-     * is what makes "tap PDF and the share sheet appears" reliable.
-     */
     onDismiss();
     setTimeout(() => option.onPress(), 220);
   };
@@ -90,7 +42,7 @@ export function OptionSheet({
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onDismiss}>
       <View style={styles.overlay}>
-        {/* Tapping the dimmed area closes it, which is the gesture people try first. */}
+        {}
         <Pressable style={styles.overlayFill} onPress={onDismiss} accessibilityLabel="Close" />
 
         <View

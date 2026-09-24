@@ -19,7 +19,7 @@ const BILL_OPTIONS: BillOption[] = [
     title: 'Airtime',
     subtitle: 'Buy airtime for any network',
     route: '/airtime',
-    color: '#D86552', // Pulse Coral — brand leads the category palette
+    color: '#D86552',
   },
   {
     icon: 'wifi',
@@ -78,7 +78,7 @@ export default function BillsScreen() {
         ))}
       </View>
 
-      {/* Recurring payments live alongside one-off bills. */}
+      {}
       <TouchableOpacity
         style={[styles.manageRow, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}
         onPress={() => router.push('/subscriptions')}

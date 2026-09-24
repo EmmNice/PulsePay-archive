@@ -27,8 +27,6 @@ export default function ForgotPasswordScreen() {
   const [devLink, setDevLink] = useState<string | null>(null);
 
   const mutation = useMutation({
-    // The endpoint always returns the same response (no account enumeration), so
-    // success here means "we accepted your request", not "an account exists".
     mutationFn: () => api.post<{ dev_link?: string }>('/api/auth/forgot-password', { email: email.trim().toLowerCase() }),
     onSuccess: (data) => {
       setSent(true);
@@ -43,11 +41,7 @@ export default function ForgotPasswordScreen() {
       style={[styles.flex, { backgroundColor: colors.background }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      {/*
-        `insets.top` was used and `insets.bottom` was not, so the submit button at the end of
-        this form ran flush into the Android navigation bar. Explicit flex on the container for
-        the same reason as everywhere else — see lib/__tests__/transferLayout.test.ts.
-      */}
+      {}
       <ScrollView
         style={styles.flex}
         contentContainerStyle={[

@@ -27,62 +27,13 @@ import { checkAffordability } from '@/lib/affordability';
 import { quoteDiscount, type BillKind as DiscountKind } from '@/lib/discountLogic';
 import type { BillerKind } from '@/lib/providerBrands';
 
-/*
- * Re-exported from the keypad rather than declared, because it WAS declared — `= 4` here and `= 4`
- * in `PinKeypad`. The boxes drawn by one and the completion test applied by the other would have
- * diverged the moment either changed, and this file is the one that historically diverged.
- */
 const PIN_LENGTH = SHARED_PIN_LENGTH;
-
-/**
- * Checkout: review → PIN → processing, all in ONE bottom sheet.
- *
- * ## Why the PIN lives here and not on its own screen
- *
- * Tapping "Confirm & Pay" used to dismiss the sheet and push a full-screen PIN
- * route. That is two navigations for one decision, and it threw away the context the
- * sheet had just established — the customer left a screen showing the amount, the
- * recipient and the source, and arrived at a near-empty page repeating a sentence of
- * it. The sheet now switches modes in place, so authorising is a continuation of the
- * same gesture rather than a trip somewhere else.
- *
- * ## Why the PIN step is deliberately bare
- *
- * No summary card, no reassurance copy, no second heading. The customer read all of
- * that one tap ago and confirmed it; repeating it is noise at the moment they need to
- * concentrate on four digits. Just the boxes and the keypad.
- *
- * ## Why a DRAWN keypad here specifically
- *
- * `PinPad` uses the phone's own number keyboard, which is correct for a full-screen
- * PIN and is unchanged. It cannot be used inside a sheet: the system keyboard would
- * cover the sheet it is meant to be typing into, and its height varies per device and
- * per keyboard app, so the sheet could not be laid out to a fixed height. A sheet
- * needs its keypad drawn — that is why every app that puts a PIN in a sheet draws
- * one. Haptics per digit are ours to control as a result.
- *
- * ## What this component cannot do
- *
- * It does not verify or submit anything. `onAuthorize` hands the PIN to the screen,
- * which owns the request, the idempotency key and the outcome. Dismissal is blocked
- * only while `processing` is true, because that is the one window in which something
- * really is in flight.
- */
 
 export interface CheckoutRow {
   label: string;
   value: string;
-  /** Renders in the success colour — for a discount or a reward. */
   positive?: boolean;
-  /** Muted, for a zero fee. */
   muted?: boolean;
-  /**
-   * Emphasised, for the one row that states what leaves the wallet.
-   *
-   * Used by the utility total. In a list where every row looks the same weight, the total
-   * is just another line — and the total is the only figure the customer is actually
-   * agreeing to.
-   */
   strong?: boolean;
 }
 
@@ -113,7 +64,6 @@ export function CheckoutSheet({
 }: {
   visible: boolean;
   onClose: () => void;
-  /** Called with the 4-digit PIN once entry completes. The screen owns the request. */
   onAuthorize: (pin: string) => void;
   title?: string;
   amount: number;
@@ -124,62 +74,16 @@ export function CheckoutSheet({
   sourceLabel?: string;
   sourceBalance?: number;
   confirmLabel?: string;
-  /** True while the payment request is in flight — drives the in-sheet animation. */
   processing?: boolean;
-  /** A rejected PIN. Clears the boxes and returns the customer to entry. */
   error?: string;
-  /**
-   * Which action a biometric grant would authorise. Set it to offer Face ID /
-   * fingerprint on the PIN step; omit it and the step is keypad-only, exactly as
-   * before.
-   */
   biometricScope?: TxnBiometricScope;
-  /**
-   * Called with the single-use grant nonce on a successful biometric approval,
-   * INSTEAD of `onAuthorize`. Send it as `biometricAuthorization` on the same request
-   * the PIN would have gone on — the server accepts either.
-   */
   onBiometricAuthorized?: (nonce: string) => void;
-  /**
-   * Which discount table applies. Omit it and no saving line is shown at all — the
-   * sheet behaves exactly as it did before discounts existed.
-   */
   discountKind?: DiscountKind;
-  /** The network / biller / disco the rule is keyed on. Defaults to `brandId`. */
   discountBiller?: string | null;
-  /** The plan id, for the flat per-plan rules (data, cable bouquets). */
   discountPlanId?: string | null;
-  /**
-   * The convenience fee the server will ADD to `amount`, for utility bills.
-   *
-   * Mutually exclusive with `discountKind` in practice: cable and electricity carry a fee
-   * and no discount, airtime and data carry a discount and no fee. That is not a style
-   * choice — the server applies exactly one of the two per product, and the reason this
-   * component previously showed a saving on a cable package is that it was given a
-   * discount kind for a product that only ever has a fee.
-   *
-   * `undefined` means this caller has no fee concept (airtime, data, transfers) and the
-   * sheet behaves exactly as it did before. A number — including 0 — means itemise.
-   */
   utilityFee?: number;
-  /**
-   * The fee could not be read, so no total can be stated.
-   *
-   * Blocks the confirm button. That is deliberate and it is the whole point: the server
-   * will add the fee whether or not this client managed to fetch it, so quoting `amount`
-   * as the total would understate the debit. A payment screen that cannot state the price
-   * must not take the money.
-   */
   utilityFeeUnavailable?: boolean;
-  /** Retry the fee read, offered alongside the blocked confirm button. */
   onRetryUtilityFee?: () => void;
-  /**
-   * What to call the three itemised money rows. Defaults to the utility-bill wording.
-   *
-   * A transfer is not a package purchase, and the labels were hardcoded for bills — so the only way
-   * `send-external` could state a fee was to write its own rows, which then disagreed with this
-   * component's headline. See `breakdownRows`.
-   */
   feeLabels?: { base: string; fee?: string; total?: string };
 }) {
   const colors = useColors();
@@ -187,30 +91,8 @@ export function CheckoutSheet({
 
   const [mode, setMode] = useState<'review' | 'pin'>('review');
 
-  /*
-   * The digits, and the rule about clearing them on a rejected attempt.
-   *
-   * That rule used to be written out here at length — this sheet is where the "second wrong PIN
-   * freezes the keypad" bug was first found and fixed. It was then found again, verbatim, in
-   * `PinStepUp`, and a third time in `PinSheet`. It lives in `usePinDigits` now, which carries the
-   * history and the reasoning; keeping a fourth copy is what kept re-creating the defect.
-   *
-   * Still load-bearing for the feedback, not just tidy-up: `PinKeypad` recognises a rejection as a
-   * full PIN collapsing to an empty one while an error shows, so the clear is what triggers the
-   * shake and the error buzz.
-   */
   const { pin, setPin, reset } = usePinDigits({ busy: processing, error });
 
-  /*
-   * The instant discount, for DISPLAY.
-   *
-   * The server quotes and applies the real discount inside the purchase route from the
-   * same stored rules — this only decides what the sheet says. See lib/discountLogic.ts
-   * for why the two are deliberately separate.
-   *
-   * `discountKind` omitted means the caller does not participate in discounts, and the
-   * sheet renders exactly as it did before: one amount, no saving line.
-   */
   const rules = useDiscountRules();
   const quote = discountKind
     ? quoteDiscount({
@@ -224,59 +106,17 @@ export function CheckoutSheet({
   const discount = quote?.discount ?? 0;
   const percent = quote?.percent ?? null;
 
-  /*
-   * The utility convenience fee, ADDED — the opposite direction to the discount above.
-   *
-   * A product has one or the other, never both: the server applies a discount to airtime
-   * and data, and a fee to cable and electricity. Keeping the two arithmetics visibly
-   * separate here is deliberate, because collapsing them into one signed "adjustment" is
-   * how a fee came to be rendered as a saving in the first place.
-   */
   const hasUtilityFee = typeof utilityFee === 'number';
   const charge = hasUtilityFee ? utilityCharge(amount, utilityFee) : null;
 
-  /** What actually leaves the wallet. The headline, and the figure on the CTA. */
   const payable = charge ? charge.total : quote ? quote.payable : amount;
 
-  /*
-   * Can this wallet cover it?
-   *
-   * Checked against `payable` — the total, fee included — not `amount`. A ₦20,750 package
-   * with a ₦200 convenience fee needs ₦20,950, and a customer holding ₦20,800 is short even
-   * though the package "fits".
-   *
-   * An unknown balance never blocks. See lib/affordability.ts for why that is a separate
-   * state rather than a zero, and why the comparison is done in kobo.
-   */
   const affordability = checkAffordability(payable, sourceBalance);
   const cannotAfford = !affordability.affordable;
 
-  /*
-   * With a discount, the money lines are inserted after the caller's own rows so the
-   * card reads: what it is, where it goes, then original → discount. The total is the
-   * headline and the CTA, not a third row here.
-   */
-  /*
-   * The itemised money lines, after the caller's own rows.
-   *
-   * For a utility bill: package price, service fee, total payable — always all three,
-   * even when the fee is zero. The old sheet hardcoded a single `Fee: Free` row, which
-   * was true only while the fee was switched off and became a lie the moment it was
-   * switched on. A row that is always present and always true teaches the customer where
-   * the fee appears, so its absence means something.
-   */
   const breakdownRows: CheckoutRow[] = charge
     ? [
         ...rows,
-        /*
-         * Labels are the caller's, defaulting to the bill wording.
-         *
-         * They were hardcoded to "Package price / Service fee / Total payable", which is right for a
-         * cable bouquet and wrong for a bank transfer — nobody sends a package to a beneficiary. A
-         * transfer passes "Transfer amount / Fee / Total to be debited". The alternative was for
-         * `send-external` to build its own fee rows by hand, which is exactly what it was doing and
-         * is why its headline disagreed with them.
-         */
         ...utilityFeeRows(charge, feeLabels ?? {
           base: 'Package price',
           fee: 'Service fee',
@@ -296,7 +136,6 @@ export function CheckoutSheet({
       : rows;
 
   const anim = useRef(new Animated.Value(0)).current;
-  /** Drives the processing ring's rotation. Separate from the sheet's entrance. */
   const spin = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
@@ -308,34 +147,13 @@ export function CheckoutSheet({
     }).start();
   }, [visible, anim]);
 
-  /*
-   * Reset to review whenever the sheet is reopened. Without this a sheet dismissed on
-   * the PIN step would reopen straight back onto a keypad, with no chance to check the
-   * amount — for a DIFFERENT purchase than the one those digits were meant for.
-   */
   useEffect(() => {
     if (!visible) {
       setMode('review');
-      /*
-       * `reset` rather than `setPin('')`: it also re-arms the rejection guard, because otherwise a
-       * failure handled just before dismissal would suppress the reaction to the next one.
-       */
       reset();
     }
   }, [visible, reset]);
 
-  /*
-   * Leave the keypad if the payment stops being affordable while it is open.
-   *
-   * Guarding the button that opens the keypad covers the reported case, but not this one: the
-   * balance and the fee both arrive from queries that can settle AFTER the sheet has been
-   * confirmed, and a concurrent debit elsewhere can move the balance under a customer who is
-   * mid-PIN. Any of those leaves someone entering digits to authorise a debit that cannot
-   * complete.
-   *
-   * Sending them back to review rather than closing the sheet: the summary is where the
-   * shortfall and the top-up button are, and closing outright would look like a crash.
-   */
   useEffect(() => {
     if (cannotAfford && mode === 'pin') {
       setMode('review');
@@ -359,33 +177,6 @@ export function CheckoutSheet({
     loop.start();
     return () => loop.stop();
   }, [processing, spin]);
-
-  /*
-   * ── `handleKey` IS GONE, AND SO IS THE KEYPAD IT DROVE ──────────────────────────
-   *
-   * This file used to carry a private `Keypad` component and a `handleKey` reducer that appended a
-   * digit, fired a haptic, and called `onAuthorize` on the fourth. `PinKeypad` does all three, and
-   * had done for some time — the two implementations were byte-identical in behaviour, which is
-   * precisely why nobody noticed they were two.
-   *
-   * The cost of that duplication was seven "the PIN still differs" reports. Each round moved one of
-   * the copies and left the other, so the parts that matched kept matching and the parts nobody
-   * thought to compare kept drifting: hollow circles here versus rounded boxes there, then a shield
-   * card here versus a plain header there.
-   *
-   * What survives from the old comment, because it is a real decision rather than a mechanism:
-   *
-   *   NO SUCCESS HAPTIC ON THE FOURTH KEYSTROKE. There was one, and it fired before the request was
-   *   sent, before the PIN was checked, before anything was known. A wrong PIN and a completed
-   *   payment produced the identical confirming buzz, so the one channel that reaches a customer who
-   *   is not looking at the screen was telling them their money had moved when it had not. Success is
-   *   signalled by the screens from the provider's actual verdict (`shouldCelebrate` in
-   *   lib/purchaseOutcome.ts); rejection by the keypad's own error shake. Both know something. The
-   *   fourth keystroke does not.
-   *
-   * `PinKeypad` fires an Impact per key and a Notification/Error only when `error` changes, so that
-   * property is preserved by construction rather than by remembering.
-   */
 
   const translateY = anim.interpolate({ inputRange: [0, 1], outputRange: [460, 0] });
   const rotate = spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
@@ -413,21 +204,6 @@ export function CheckoutSheet({
             styles.sheet,
             {
               backgroundColor: colors.background,
-              /*
-               * `SHEET_BOTTOM_BREATHING_ROOM`, not the 16 that was here.
-               *
-               * The number itself barely moves — 20 rather than 16 above the system inset. The point
-               * is that it is now the SAME expression `PinStepUp`'s sheet uses in a payment context,
-               * so the last keypad row sits at an identical height whether the PIN is asked inside
-               * this checkout or on the schedule screen. "cant my payment keyboard just be
-               * consistent" was reported after four rounds of near-parity, and a 4pt difference
-               * nobody can name is exactly how near-parity survives a fix.
-               *
-               * `insets.bottom` rather than `bottomPad` because this IS a Modal: it covers the tab
-               * bar, so the only thing below it is the system navigation. `PinStepUp`'s gate context
-               * has to reserve `tabBarClearance` instead, and that remains the one value that must
-               * legitimately differ.
-               */
               paddingBottom: insets.bottom + SHEET_BOTTOM_BREATHING_ROOM,
               transform: [{ translateY }],
             },
@@ -435,7 +211,7 @@ export function CheckoutSheet({
         >
           <View style={[styles.grabber, { backgroundColor: colors.border }]} />
 
-          {/* ── Processing: takes over the sheet entirely ────────────────────── */}
+          {}
           {processing ? (
             <View style={styles.processing}>
               <Animated.View
@@ -444,11 +220,7 @@ export function CheckoutSheet({
                   { borderColor: `${colors.primary}26`, borderTopColor: colors.primary, transform: [{ rotate }] },
                 ]}
               />
-              {/*
-                `payable`, not `amount`. This line is read while the money is actually moving, and it
-                said "Paying ₦100.00" on a ₦150 debit — the last and worst place to state the
-                pre-fee figure, because by then it is a description of something already happening.
-              */}
+              {}
               <Text style={[styles.processingTitle, { color: colors.foreground }]}>
                 Paying {formatNaira(payable)}
               </Text>
@@ -457,12 +229,6 @@ export function CheckoutSheet({
               </Text>
             </View>
           ) : mode === 'pin' ? (
-            /*
-              Its own component so the biometric attempt fires when the PIN STEP
-              appears, not when the sheet opens. `useTxnBiometricStepUp` prompts once
-              on mount; called from `CheckoutSheet` itself it would throw an OS Face ID
-              sheet at the customer while they were still reading the summary.
-            */
             <PinStep
               pin={pin}
               error={error}
@@ -475,12 +241,10 @@ export function CheckoutSheet({
                 setMode('review');
               }}
               biometricScope={biometricScope}
-              /* `payable` for the same reason as the spinner — the OS sheet is an authorisation. */
               biometricPrompt={confirmLabel ?? `Pay ${formatNaira(payable)}`}
               onBiometricAuthorized={onBiometricAuthorized}
             />
           ) : (
-            /* ── Review ────────────────────────────────────────────────────── */
             <>
               <View style={styles.header}>
                 <Text style={[styles.title, { color: colors.mutedForeground }]}>{title}</Text>
@@ -500,11 +264,7 @@ export function CheckoutSheet({
                 showsVerticalScrollIndicator={false}
                 bounces={false}
               >
-                {/*
-                  The headline is what LEAVES the wallet. With a discount the face value
-                  is shown struck through above it, so the saving is visible at the
-                  moment of the decision rather than discovered on the receipt.
-                */}
+                {}
                 {discount > 0 ? (
                   <Text style={[styles.faceValue, { color: colors.mutedForeground }]}>
                     {formatNaira(amount)}
@@ -555,7 +315,6 @@ export function CheckoutSheet({
                                   ? colors.mutedForeground
                                   : colors.foreground,
                             },
-                            // The total carries more weight than the lines it sums.
                             row.strong && styles.rowValueStrong,
                           ]}
                           numberOfLines={1}
@@ -583,11 +342,6 @@ export function CheckoutSheet({
                       <Text
                         style={[
                           styles.sourceBalance,
-                          /*
-                            Red when it is the reason the payment cannot proceed. The balance
-                            and the total were already both on screen; what was missing was
-                            any indication that they were in conflict.
-                          */
                           { color: cannotAfford ? colors.destructive : colors.mutedForeground },
                         ]}
                         testID="checkout-source-balance"
@@ -600,15 +354,7 @@ export function CheckoutSheet({
               </ScrollView>
 
               <View style={styles.footer}>
-                {/*
-                  A total we cannot state is a payment we must not take.
-
-                  The server adds the convenience fee whether or not this client managed
-                  to read it, so offering "Confirm & Pay ₦2,150" for a debit of ₦2,350
-                  would be the original defect wearing a different hat. Blocked with a
-                  retry instead — the fee endpoint is a cached scalar, so this is a rare
-                  state, and refusing is the only honest thing to do in it.
-                */}
+                {}
                 {utilityFeeUnavailable ? (
                   <>
                     <View style={styles.feeErrorRow}>
@@ -626,25 +372,6 @@ export function CheckoutSheet({
                     />
                   </>
                 ) : cannotAfford ? (
-                  /*
-                    Short of the total, and we KNOW it — so the keypad never opens.
-
-                    The old behaviour was to render an ordinary enabled "Confirm & Pay
-                    ₦20,750.00" against a ₦7,310 balance, collect four PIN digits and a
-                    fingerprint, and let the server refuse it. That is not merely a wasted
-                    tap: every attempt spends a PIN entry against the customer's lockout
-                    counter, raises a fraud-control event, and leaves a failed row in their
-                    history — for a debit that was arithmetically impossible before they
-                    were asked to authorise it.
-
-                    Ordered AFTER `utilityFeeUnavailable` on purpose. If the fee could not be
-                    read there is no total, and a shortfall against an unknown total is not a
-                    fact — that branch has to win.
-
-                    The shortfall is named. "Insufficient balance" tells a customer to go
-                    and work out the difference themselves; "You need ₦13,440.00 more" is
-                    the number they are about to type into the top-up screen.
-                  */
                   <>
                     <View style={styles.feeErrorRow}>
                       <Feather name="alert-circle" size={14} color={colors.destructive} />
@@ -659,10 +386,6 @@ export function CheckoutSheet({
                     <Button
                       title="Top up your wallet"
                       onPress={() => {
-                        /*
-                          Close first, then navigate. Pushing a route from underneath an open
-                          Modal leaves the modal mounted over the destination on Android.
-                        */
                         onClose();
                         router.push('/add-money');
                       }}
@@ -672,7 +395,6 @@ export function CheckoutSheet({
                   </>
                 ) : (
                   <Button
-                    // Names the amount that will actually be debited, not the face value.
                     title={confirmLabel ?? `Confirm & Pay ${formatNaira(payable)}`}
                     onPress={() => setMode('pin')}
                     size="lg"
@@ -688,18 +410,6 @@ export function CheckoutSheet({
   );
 }
 
-/**
- * The PIN step: four boxes, the keypad, and biometrics offered above them.
- *
- * Separate from `CheckoutSheet` so that mounting it IS the trigger for the biometric
- * attempt — `useTxnBiometricStepUp` prompts once when it mounts, which is exactly the
- * moment the customer arrives on this step and never while they are still reading the
- * summary.
- *
- * Biometrics are additive: whatever the outcome, the keypad below is always usable. An
- * account with nothing enrolled sees no biometric chrome at all rather than a control
- * that can only fail.
- */
 function PinStep({
   pin,
   error,
@@ -723,11 +433,6 @@ function PinStep({
   biometricPrompt: string;
   onBiometricAuthorized?: (nonce: string) => void;
 }) {
-  /*
-   * Called unconditionally — hooks cannot be conditional — but harmless without a
-   * scope: `enabled` is false, so it settles straight to `unavailable` and renders
-   * nothing. 'transfer' is only a placeholder to satisfy the signature in that case.
-   */
   const biometric = useTxnBiometricStepUp(
     biometricScope ?? 'transfer',
     biometricPrompt,
@@ -740,21 +445,10 @@ function PinStep({
 
   return (
     <View style={styles.pinWrap}>
-      {/*
-        The header, from the keypad's module. It was drawn inline here, and `PinStepUp` drew its own
-        version — same three children, different style names, and the difference between them was
-        the last report. `onBack` returns to the review step, which is the case the arrow exists for.
-      */}
+      {}
       <PinPromptHeader onBack={onBack} testID="checkout-pin-back" />
 
-      {/*
-        Biometric status, above the keypad. While the OS sheet is up this says so; if it failed or
-        was cancelled it becomes a "try again" the customer can press. `unavailable` renders nothing.
-
-        It sits between the header and the boxes now rather than between the boxes and the keys,
-        because the boxes and the keys are one component and cannot be parted — which is the point.
-        `PinStepUp` already ordered it this way, so the two prompts now agree on this too.
-      */}
+      {}
       {showBiometric && busy ? (
         <View style={styles.bioRow} testID="checkout-biometric-busy">
           <ActivityIndicator size="small" color={colors.primary} />
@@ -776,10 +470,7 @@ function PinStep({
         </Pressable>
       ) : null}
 
-      {/*
-        The boxes, the error line and the keys — one control, shared with every other PIN prompt in
-        the app. `testIDPrefix="checkout"` keeps the existing `checkout-key-*` handles working.
-      */}
+      {}
       <PinKeypad
         value={pin}
         onChange={onChangePin}
@@ -857,20 +548,6 @@ const styles = StyleSheet.create({
   sourceBalance: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
   footer: { paddingTop: 14 },
 
-  // ── PIN mode ──────────────────────────────────────────────────────────────
-  /*
-   * TEN STYLE BLOCKS WERE DELETED HERE, and the deletion is the fix rather than tidying up after it.
-   *
-   * `pinHeader`, `boxes`, `box`, `boxDot`, `pinError`, `keypad`, `keyRow`, `key`, `keySpacer` and
-   * `keyText` all described a PIN control this file no longer draws. Every one of them had a
-   * counterpart in `PinKeypad` that it was supposed to match, and matching them by hand is what the
-   * previous six rounds of this bug consisted of — `box` agreed (54×60, radius 14), `key` did not
-   * (92×56 here against a circle there), and nothing in the codebase could tell the difference.
-   *
-   * Left behind, they would have been the next divergence already written: an unused `key: { ... }`
-   * in the file that historically diverged is an invitation for someone to render it again.
-   * `pinPromptsAreIdentical.test.ts` now fails if any component other than `PinKeypad` declares one.
-   */
   pinWrap: { paddingBottom: 4 },
   bioRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9, marginTop: 12 },
   bioText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
@@ -888,7 +565,6 @@ const styles = StyleSheet.create({
   },
   bioRetryText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5 },
 
-  // ── Processing ────────────────────────────────────────────────────────────
   processing: { alignItems: 'center', justifyContent: 'center', paddingVertical: 54, gap: 14 },
   spinner: { width: 52, height: 52, borderRadius: 26, borderWidth: 3 },
   processingTitle:{ fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17, marginTop: 6 },

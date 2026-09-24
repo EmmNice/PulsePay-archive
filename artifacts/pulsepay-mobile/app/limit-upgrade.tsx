@@ -1,28 +1,3 @@
-/**
- * Request Limit Upgrade — Premium VIP.
- * ─────────────────────────────────────────────────────────────────────────────
- * Services → Request limit upgrade → proof of address, income, volume, address → submit.
- *
- * ## Why the server decides eligibility, not this screen
- *
- * The gate is `kycTier >= 3`, and the obvious implementation reads the tier off the cached
- * `user` object from `AuthContext`. That object is populated at sign-in and can be hours
- * stale — so a customer whose tier changed would either be shown a form the server will
- * refuse, or blocked from one they now qualify for.
- *
- * `GET /api/limit-upgrade/eligibility` answers the whole question in one call: whether they
- * may apply, the sentence to show if not, whether they already have a grant, and the state of
- * any previous request. The dropdown options come from the same response, so the ids this
- * screen posts cannot drift from the ones the server validates.
- *
- * ## Why the steps are gated rather than validated at the end
- *
- * Four things are collected and none of them is optional. Validating on submit means a
- * customer who missed the document scrolls back through three answered questions to find out
- * which one was wrong. Each step here refuses to advance until it is satisfied, so the error
- * is always about the thing on screen.
- */
-
 import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -38,7 +13,6 @@ import {
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
-// The one place the grant's customer-facing name lives, so this screen cannot drift from the others.
 import { ULTIMATE_LABEL } from '@/lib/accountStanding';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
@@ -56,11 +30,6 @@ interface Option {
 
 interface Eligibility {
   eligible: boolean;
-  /**
-   * An approved grant that is not currently in effect, because the account is below the tier a grant
-   * may be held at. Distinct from `granted` (in effect) and from never having applied — the three
-   * need different words. Optional so an older payload without it behaves as before.
-   */
   grantDormant?: boolean;
   kycTier: number;
   minTier: number;
@@ -79,20 +48,12 @@ interface Eligibility {
   volumeBands: Option[];
 }
 
-/** A picked file, in the shape `api.uploadForm` needs. */
 interface PickedDoc {
   uri: string;
   name: string;
   type: string;
 }
 
-/**
- * The extension, from the uri.
- *
- * Mirrors the server's multer filter (`.jpg .jpeg .png .pdf .webp`) so a file the picker
- * allows is one the server will accept — the alternative is a customer discovering the
- * restriction only after the upload fails.
- */
 function guessExtension(uri: string): string {
   return uri.match(/\.(jpe?g|png|webp|pdf)(\?|$)/i)?.[1]?.toLowerCase() ?? 'jpg';
 }
@@ -121,12 +82,6 @@ function LimitUpgradeScreen() {
 
   const submit = useMutation({
     mutationFn: async () => {
-      /*
-       * One multipart request carrying the file AND the metadata, using `api.uploadForm`
-       * rather than `api.upload` for exactly that reason. Two requests would risk a stored
-       * document belonging to no request, or a request with no document — and a customer who
-       * believes they have applied in both cases.
-       */
       const form = new FormData();
       form.append('document', {
         uri: doc!.uri,
@@ -215,7 +170,6 @@ function LimitUpgradeScreen() {
     </View>
   );
 
-  // ── Loading ────────────────────────────────────────────────────────────────
   if (eligibilityQ.isLoading) {
     return (
       <View style={[styles.flex, { backgroundColor: colors.background }]}>
@@ -241,7 +195,6 @@ function LimitUpgradeScreen() {
     );
   }
 
-  // ── Already granted ────────────────────────────────────────────────────────
   if (data.granted) {
     return (
       <View style={[styles.flex, { backgroundColor: colors.background }]}>
@@ -258,7 +211,6 @@ function LimitUpgradeScreen() {
     );
   }
 
-  // ── Pending review ─────────────────────────────────────────────────────────
   if (data.request?.status === 'PENDING_VIP_REVIEW' || submit.isSuccess) {
     return (
       <View style={[styles.flex, { backgroundColor: colors.background }]}>
@@ -276,24 +228,13 @@ function LimitUpgradeScreen() {
     );
   }
 
-  // ── Not eligible ───────────────────────────────────────────────────────────
   if (!data.eligible) {
     return (
       <View style={[styles.flex, { backgroundColor: colors.background }]}>
         {header}
         <View style={styles.body}>
-          {/*
-            The exact sentence the server supplies, rather than one written here. One message,
-            one source — and a blocked customer is given the next step rather than only the
-            refusal, which is the difference between a dead end and a route forward.
-          */}
-          {/*
-            The title follows the state, because these are two different customers.
-            "Tier 3 verification required" reads as "you have never had this" — which is wrong, and
-            confusing, for somebody whose upgrade IS approved and is dormant only because their tier
-            was reduced. They would reasonably wonder why they are being told to apply for something
-            they already hold. The body sentence comes from the server either way.
-          */}
+          {}
+          {}
           <Notice
             tone="warning"
             title={data.grantDormant ? `Your ${ULTIMATE_LABEL} limits are paused` : 'Tier 3 verification required'}
@@ -318,7 +259,7 @@ function LimitUpgradeScreen() {
     >
       {header}
 
-      {/* Progress, so a multi-step form says how long it is. */}
+      {}
       <View style={styles.progressRow}>
         {STEP_ORDER.map((s, i) => (
           <View
@@ -352,7 +293,7 @@ function LimitUpgradeScreen() {
 
             {doc ? (
               <View style={[styles.docCard, { backgroundColor: colors.card, borderColor: colors.primary, borderRadius: colors.radius }]}>
-                {/* A PDF has no preview; the tile shows the filename instead of a broken image. */}
+                {}
                 {doc.name.endsWith('.pdf') ? (
                   <View style={[styles.pdfBox, { backgroundColor: `${colors.primary}18` }]}>
                     <Feather name="file-text" size={28} color={colors.primary} />
@@ -476,11 +417,6 @@ function LimitUpgradeScreen() {
             testID="limit-upgrade-submit"
           />
         ) : (
-          /*
-            Disabled until the step is satisfied, with the reason in the label. Validating
-            everything at the end would send a customer back through three answered questions
-            to discover which one was incomplete.
-          */
           <Button
             title={
               step === 'document'
@@ -667,17 +603,6 @@ const styles = StyleSheet.create({
   error: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
 });
 
-/*
- * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
- *
- * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
- * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
- * with no leftover error, no half-filled form, no open sheet and no stale spinner.
- *
- * A remount rather than a reset function, because a reset function is a hand-maintained list of
- * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
- * hook's docblock for why the trigger is route departure and not blur.
- */
 export default function LimitUpgradeScreenRoute() {
   return <LimitUpgradeScreen key={useScreenInstance('/limit-upgrade')} />;
 }

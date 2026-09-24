@@ -15,32 +15,6 @@ import {
   monthTitle,
 } from '@/lib/vaultLogic';
 
-/**
- * Pick the day a vault unlocks.
- *
- * ## Why this is drawn rather than the platform picker
- *
- * `@react-native-community/datetimepicker` is a native module, and native modules cannot arrive
- * over the air: the JS bundle would reference something the installed APK does not contain, so the
- * screen would crash rather than degrade. OTA is this app's only delivery channel at the moment, so
- * a native dependency would make the feature undeliverable by the mechanism meant to deliver it.
- *
- * It is the same decision the PIN keypad and the brand marks already made, and it buys the same
- * things: one geometry on both platforms, and no asset or configuration work when iOS ships.
- *
- * ## What it refuses, and why that is not a limitation
- *
- * Only days between tomorrow and a year out are selectable, and the month arrows stop rather than
- * paging into a grid where nothing responds. The server enforces the same ceiling and would refuse
- * a longer period — the point of matching it here is that the customer never picks a date and only
- * then learns it was not allowed.
- *
- * Today is deliberately not selectable. A lock expiring today is not a lock, and creating one would
- * silently produce a Flexible vault while the customer believed they had committed.
- *
- * All the arithmetic is in `lib/vaultLogic.ts` so it is tested without a renderer. Off-by-one
- * errors in a month grid are invisible in review and obvious to whoever taps the wrong day.
- */
 export function LockDatePicker({
   visible,
   onClose,
@@ -51,7 +25,6 @@ export function LockDatePicker({
 }: {
   visible: boolean;
   onClose: () => void;
-  /** The chosen day and the whole days until it, so the caller never recomputes the period. */
   onConfirm: (date: Date, days: number) => void;
   min: Date;
   max: Date;
@@ -60,10 +33,6 @@ export function LockDatePicker({
   const colors = useColors();
 
   const [selected, setSelected] = useState<Date | null>(initial ?? null);
-  /*
-   * The month on screen. Opens on the selected day's month when there is one, so reopening the
-   * picker to adjust a choice does not start the customer back at today.
-   */
   const [cursor, setCursor] = useState(() => {
     const from = initial ?? min;
     return { year: from.getFullYear(), month: from.getMonth() };
@@ -94,7 +63,7 @@ export function LockDatePicker({
             </Pressable>
           </View>
 
-          {/* ── Month navigation ─────────────────────────────────────────── */}
+          {}
           <View style={styles.monthRow}>
             <Pressable
               onPress={() => canGoBack && step(-1)}
@@ -139,7 +108,7 @@ export function LockDatePicker({
             ))}
           </View>
 
-          {/* ── The grid ─────────────────────────────────────────────────── */}
+          {}
           {weeks.map((week, wi) => (
             <View key={wi} style={styles.weekRow}>
               {week.map((date, di) => {
@@ -167,11 +136,7 @@ export function LockDatePicker({
                             ? colors.primaryForeground
                             : selectable
                               ? colors.foreground
-                              : /*
-                                 * Dimmed rather than hidden. A blank cell where a date should be
-                                 * reads as a rendering fault; a greyed one reads as unavailable,
-                                 * which is what it is.
-                                 */
+                              :
                                 colors.border,
                         },
                       ]}
@@ -184,11 +149,7 @@ export function LockDatePicker({
             </View>
           ))}
 
-          {/*
-            The chosen date restated as a period, because `lockDays` is what gets sent and the
-            penalty is described in days everywhere else. Seeing both is what stops "the 14th"
-            from turning out to be nine months away.
-          */}
+          {}
           <Text style={[styles.summary, { color: selected ? colors.foreground : colors.mutedForeground }]}>
             {selected
               ? `${formatLockDate(selected)} · ${days} ${days === 1 ? 'day' : 'days'}`

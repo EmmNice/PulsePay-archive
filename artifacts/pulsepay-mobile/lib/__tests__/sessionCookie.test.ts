@@ -1,9 +1,3 @@
-/**
- * The bug these exist for: the client looked for `connect.sid` while the server
- * issued `pulse_user_session`, so the session was never persisted and customers
- * were signed out at apparently random times — whenever the platform cookie jar
- * happened to drop the value.
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -32,7 +26,6 @@ describe('extracting the session cookie', () => {
   });
 
   it('handles several cookies joined into one header, as React Native does', () => {
-    // RN concatenates repeated Set-Cookie headers with ", ".
     const header =
       'pulse_admin_session=admin.value; Path=/api/admin; HttpOnly, pulse_user_session=user.value; Path=/; HttpOnly';
     expect(extractSessionCookie(header)).toBe('pulse_user_session=user.value');
@@ -49,12 +42,10 @@ describe('extracting the session cookie', () => {
   });
 
   it('is not fooled by a name that merely ends with a known one', () => {
-    // `not_pulse_user_session=` must not match: the boundary is required.
     expect(extractSessionCookie('not_pulse_user_session=nope; Path=/')).toBeNull();
   });
 
   it('treats the dot in connect.sid as a literal', () => {
-    // An unescaped `.` in the pattern would match `connectXsid`.
     expect(extractSessionCookie('connectXsid=nope; Path=/')).toBeNull();
   });
 
@@ -74,8 +65,6 @@ describe('recognising a stored cookie', () => {
   });
 
   it('rejects an empty or unknown stored value', () => {
-    // A value left by an older build under a dead name would look like a live
-    // session while authenticating nobody.
     expect(isKnownSessionCookie(null)).toBe(false);
     expect(isKnownSessionCookie('')).toBe(false);
     expect(isKnownSessionCookie('sid=value')).toBe(false);

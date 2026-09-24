@@ -1,17 +1,3 @@
-/**
- * The launch sequence: timings, phase overlap, reduced motion, and the hand-off rule.
- *
- * The hand-off is the part worth testing hardest. It decides when the brand animation
- * gives way to the app, and it has two failure directions that are both bad and both
- * invisible in a screenshot:
- *
- *   - hand off too early and the customer sees a loading state, which is the entire
- *     flicker chain this feature exists to remove;
- *   - hand off too late — or wait forever on a hung `/api/auth/me` — and a launch
- *     animation has become the slowest part of the app.
- *
- * Everything here is pure, so it is tested by calling it rather than by reading source.
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -42,9 +28,6 @@ import {
 
 describe('the sequence is short enough to feel premium rather than slow', () => {
   it('runs under two seconds end to end', () => {
-    // A launch animation that outstays its welcome stops reading as polish and starts
-    // reading as a load screen. Two seconds is the outer limit for this to feel like a
-    // flourish rather than a wait.
     expect(launchDurationMs('full')).toBeLessThanOrEqual(2000);
   });
 
@@ -58,8 +41,6 @@ describe('phases overlap, so it reads as one motion and not a queue of tricks', 
   const t = launchTimeline('full');
 
   it('the light rake starts while the last plane is still arriving', () => {
-    // If the rake waited for the mark to finish, the light would look like a separate
-    // effect applied afterwards instead of catching the mark as it folds.
     const lastPlaneEnds = planeStartMs('full', MARK_PLANE_COUNT - 1) + t.planes.duration;
     expect(t.rake).not.toBeNull();
     expect(t.rake!.start).toBeLessThan(lastPlaneEnds);
@@ -80,11 +61,6 @@ describe('the settle is real stillness, not padding', () => {
   const t = launchTimeline('full');
 
   it('nothing is still animating when the settle begins', () => {
-    /*
-     * The brief asked for the logo to be "crisp and completely stable before
-     * transitioning". That is only true if every phase has finished by the time settle
-     * starts — otherwise the hand-off begins over a mark that is still moving.
-     */
     const ends = [
       t.field.start + t.field.duration,
       planeStartMs('full', MARK_PLANE_COUNT - 1) + t.planes.duration,
@@ -107,8 +83,6 @@ describe('the settle is real stillness, not padding', () => {
 
 describe('the planes fold deepest-first', () => {
   it('orders bowl, face, descender', () => {
-    // The depth read depends on this: the shadowed plane must establish the fold before
-    // the lit one arrives, or the mark looks like two flat shapes stacking.
     expect(MARK_PLANES).toEqual(['bowl', 'face', 'descender']);
     expect(MARK_PLANE_COUNT).toBe(MARK_PLANES.length);
   });
@@ -135,19 +109,12 @@ describe('reduced motion shows the destination, not the journey', () => {
   });
 
   it('places everything at its final value immediately', () => {
-    // Zero-duration phases mean every interpolator reads 1 from the first frame, so
-    // nothing translates, scales or folds.
     expect(phaseProgress(t.field, 0)).toBe(1);
     expect(phaseProgress(t.planes, 0)).toBe(1);
     expect(phaseProgress(t.wordmark, 0)).toBe(1);
   });
 
   it('still gives the brand a moment rather than cutting straight to login', () => {
-    /*
-     * Someone who asked their OS for less motion has not asked to be shown less of the
-     * product. Cutting instantly would make the accessibility setting feel like a
-     * downgrade — and an instant cut between two screens is itself a jarring motion.
-     */
     expect(t.settle.duration).toBeGreaterThan(0);
     expect(t.handoff.duration).toBeGreaterThan(0);
   });
@@ -186,8 +153,6 @@ describe('the hand-off waits for the session check, but not forever', () => {
   const full = handoffStartMs('full');
 
   it('does not hand off before the brand moment is complete', () => {
-    // Even with auth already resolved, the sequence gets its full run — otherwise a
-    // warm start would flash a quarter of a logo and cut away.
     expect(shouldHandOff({ variant: 'full', elapsedMs: 0, authResolved: true })).toBe(false);
     expect(shouldHandOff({ variant: 'full', elapsedMs: full - 1, authResolved: true })).toBe(false);
   });
@@ -197,11 +162,6 @@ describe('the hand-off waits for the session check, but not forever', () => {
   });
 
   it('holds on the settled logo while the session check is still running', () => {
-    /*
-     * This is the behaviour that removes the flicker chain: rather than dissolving into
-     * a spinner, the reveal simply stays on its final, still frame. A customer on slow
-     * signal sees a stable logo, which looks intentional, instead of a loading state.
-     */
     expect(shouldHandOff({ variant: 'full', elapsedMs: full, authResolved: false })).toBe(false);
     expect(shouldHandOff({ variant: 'full', elapsedMs: full + 500, authResolved: false })).toBe(
       false,
@@ -209,12 +169,6 @@ describe('the hand-off waits for the session check, but not forever', () => {
   });
 
   it('gives up on a hung session check at the ceiling', () => {
-    /*
-     * `isLoading` is gated on a real network round trip. Without a ceiling, a dead
-     * connection would trap the customer behind a brand animation indefinitely — the
-     * launch experience becoming the slowest part of the app, which is the one thing it
-     * must never be.
-     */
     expect(
       shouldHandOff({
         variant: 'full',
@@ -263,25 +217,16 @@ describe('isLaunchComplete', () => {
 
 describe('the hand-off lands on the size the auth screen already uses', () => {
   it('scales the lock-up down to Logo size="md"', () => {
-    /*
-     * `login.tsx` renders `<Logo size="md" />`, whose mark is 36px. The reveal ends at
-     * exactly that size so the two read as one object being set down rather than a big
-     * logo being replaced by a small one. Derived, not hardcoded — change either size
-     * and the hand-off stays correct.
-     */
     expect(LAUNCH_MARK_HANDOFF_SIZE).toBe(36);
     expect(handoffScale()).toBeCloseTo(36 / LAUNCH_MARK_SIZE);
   });
 
   it('reveals the mark larger than any in-app usage', () => {
-    // This is the one moment the mark is the whole subject; `Logo` tops out at 48.
     expect(LAUNCH_MARK_SIZE).toBeGreaterThan(48);
     expect(handoffScale()).toBeLessThan(1);
   });
 
   it('contracts the wordmark INTO the brand tracking rather than out of it', () => {
-    // Arriving at the logo's real letter-spacing is the point; ending anywhere else
-    // would mean the animation settles on something that is not the logo.
     expect(WORDMARK_TRACKING_TO).toBe(-0.5);
     expect(WORDMARK_TRACKING_FROM).toBeGreaterThan(WORDMARK_TRACKING_TO);
   });
@@ -295,8 +240,6 @@ describe('easing curves are shared with the web CSS', () => {
   });
 
   it('the entrance curve is front-loaded — fast off the mark, long settle', () => {
-    // This is what makes motion read as expensive rather than mechanical. A large y1
-    // against a small x1 is the signature of that shape.
     const [x1, y1] = EASE_ENTRANCE;
     expect(y1).toBeGreaterThan(x1 * 3);
   });
@@ -318,13 +261,11 @@ describe('easing curves are shared with the web CSS', () => {
 
 describe('restraint', () => {
   it('uses few enough motes to read as depth rather than as particles', () => {
-    // "Avoid random particles" was explicit. Six deterministic drifts, not a storm.
     expect(FIELD_MOTE_COUNT).toBeLessThanOrEqual(8);
     expect(FIELD_MOTE_COUNT).toBeGreaterThan(0);
   });
 
   it('rakes the light across the mark exactly once', () => {
-    // One pass. A repeating shimmer is the thing that makes a splash screen look cheap.
     const t = launchTimeline('full');
     expect(t.rake).not.toBeNull();
     expect(t.rake!.duration).toBeGreaterThan(0);
@@ -334,22 +275,6 @@ describe('restraint', () => {
 
 describe('the launch surface matches the native splash exactly', () => {
   it('carries the same background colours the splash config uses', () => {
-    /*
-     * If these drift from `app.json`'s splash `backgroundColor` and from `--background`,
-     * the hand-off from the OS splash to the reveal shows a step change — which is
-     * precisely the flash this feature exists to remove. `launch-surface.test.ts` on the
-     * web side and the app.json assertion below keep all three honest.
-     */
-    /*
-     * Deliberately hardcoded, even though the next test derives the same thing from `app.json`.
-     * This one is the ANCHOR: changing the launch surface should require editing a test, so it
-     * cannot happen as a side effect of a palette tweak. The agreement check below is what stops
-     * the two drifting once a change is intended.
-     *
-     * `dark` moved from `#0F1115` to `#000000` when the dark palette adopted a true-black
-     * background per the Tier-1 brief. Both `app.json` and `--background` moved with it — this
-     * test failing is exactly how that coupling was caught.
-     */
     expect(LAUNCH_SURFACE.light).toBe('#FFF6F5');
     expect(LAUNCH_SURFACE.dark).toBe('#000000');
   });

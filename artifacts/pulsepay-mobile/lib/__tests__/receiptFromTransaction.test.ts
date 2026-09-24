@@ -1,20 +1,3 @@
-/**
- * One receipt, wherever it was shared from.
- * ─────────────────────────────────────────────────────────────────────────────
- * Before this module there was exactly one screen in the product that could produce a receipt —
- * `transaction-detail` — and it built the description inline. Every success screen ended in a tick,
- * a sentence and a Done button: no amount, no reference, no date, nothing to keep, and no way to
- * send anybody proof of the payment just made.
- *
- * The tempting fix is a share button per success screen, and that is how a product ends up with
- * five receipts that disagree. A customer holding two PulsePay documents for one payment cannot
- * tell which is authoritative, and the answer "both, they were rendered by different screens" is
- * not one a bank gets to give.
- *
- * So the description is built here, once, and these tests pin the fields that make it usable as
- * evidence: the amount, the sign, the recipient, the reference, and the refusal to invent any of
- * them.
- */
 import { describe, it, expect } from 'vitest';
 
 import { buildTransactionReceipt, buildTransferReceipt } from '../receiptFromTransaction';
@@ -37,10 +20,6 @@ describe('a receipt built from a ledger row', () => {
   };
 
   it('names who was paid, not what kind of transaction it was', () => {
-    /*
-     * The title was `meta.label` once, so an exported receipt read "Transfer sent" with the
-     * recipient's name nowhere on a document whose entire purpose is to prove who was paid.
-     */
     expect(buildTransactionReceipt(bankTransfer, owner).title).toBe('Transfer to ADAEZE OKONKWO');
   });
 
@@ -53,21 +32,6 @@ describe('a receipt built from a ledger row', () => {
   });
 
   it('carries the destination bank and the destination account IN FULL', () => {
-    /*
-     * This asserted the opposite until now — that `0123456789` appeared NOWHERE on the receipt,
-     * structured field or note. The reasoning was that a shared receipt should not publish the
-     * beneficiary's account and that their name already proves who was paid.
-     *
-     * It gets the audience backwards. The person a transfer receipt is shared WITH is the
-     * beneficiary, and the document's whole job is to prove the money reached THEIR account.
-     * `•••• 6789` cannot prove it, and they already know their own number. A name proves who was
-     * INTENDED; only the number proves where it went — which is exactly what is in dispute when
-     * somebody says they were not paid.
-     *
-     * The masking that remains is by SURFACE: the transaction detail row still masks (see
-     * `maskAccountsInTransferNote`), because that screen is glanced at and screenshotted
-     * incidentally. Opening the full receipt is a deliberate act by the account holder.
-     */
     const rows = buildTransactionReceipt(bankTransfer, owner).rows;
     expect(rows).toEqual(
       expect.arrayContaining([
@@ -78,7 +42,6 @@ describe('a receipt built from a ledger row', () => {
   });
 
   it('states the customer as the sender, with their own account masked', () => {
-    // Not on the row — the ledger records which wallet moved, not who owns it — so it is passed in.
     const receipt = buildTransactionReceipt(bankTransfer, owner);
     expect(receipt.accountName).toBe('GODSON CHUKWUEMEKA');
     expect(receipt.accountNumber).toBe('\u2022\u2022\u2022\u2022 0640');
@@ -86,15 +49,6 @@ describe('a receipt built from a ledger row', () => {
   });
 
   it('never carries the wallet balance, whether the row records one or not', () => {
-    /*
-     * This test used to assert the OPPOSITE — that a receipt prints "Balance after
-     * ₦19,000.00" when the ledger row has the snapshot, and omits it when it does not.
-     *
-     * The omit-rather-than-guess half was right and is no longer the question. A receipt is
-     * built to be forwarded, so printing the balance disclosed what the sender had left to
-     * whoever they sent it to. It is off every receipt now, and `balanceAfter` was deleted
-     * from `ReceiptData` so no surface can reintroduce it — which is what this now checks.
-     */
     const built = buildTransactionReceipt(bankTransfer, owner) as unknown as Record<string, unknown>;
     expect('balanceAfter' in built).toBe(false);
     expect(JSON.stringify(built)).not.toContain('19,000.00');
@@ -106,11 +60,6 @@ describe('a receipt built from a ledger row', () => {
   });
 
   it('breaks a bill narration into fields a customer can read', () => {
-    /*
-     * A data receipt used to carry one row: `Note: Data bundle (GLO 1GB · 30 days) for
-     * 08012345678`. Every fact present, none of it usable, and the number that was topped up the
-     * least prominent thing on the page.
-     */
     const rows = buildTransactionReceipt(
       {
         amount: '1000',
@@ -127,13 +76,6 @@ describe('a receipt built from a ledger row', () => {
     expect(rows.length).toBeGreaterThan(0);
   });
 
-  /*
-   * ── Reported from a real electricity receipt ──────────────────────────────
-   *
-   * "Account 1100090640" printed on a ₦700 electricity bill — the customer's OWN wallet number, on
-   * a document they might forward as proof of payment. A bill payment does not need the payer's
-   * account number, so it carries none.
-   */
   it('puts no account number on a bill receipt', () => {
     const receipt = buildTransactionReceipt(
       {
@@ -149,9 +91,7 @@ describe('a receipt built from a ledger row', () => {
     );
     expect(receipt.accountNumber).toBeNull();
     expect(receipt.accountName).toBeNull();
-    // And the wallet number appears nowhere on the document.
     expect(JSON.stringify(receipt)).not.toContain('1100090640');
-    // The token still shows — the fix is about the account number, not the token.
     expect(receipt.rows).toEqual(
       expect.arrayContaining([{ label: 'Token', value: '26362054405982757802' }]),
     );
@@ -175,7 +115,6 @@ describe('a receipt built from a ledger row', () => {
   });
 
   it('reports the real status, never a friendlier one', () => {
-    // A receipt for a pending transfer must not look like a receipt for a completed one.
     expect(buildTransactionReceipt({ ...bankTransfer, status: 'processing' }, owner).statusTone).toBe(
       'pending',
     );
@@ -205,11 +144,6 @@ describe("a receipt built from the transfer route's own receipt block", () => {
   };
 
   it('reads the reference the screen was throwing away', () => {
-    /*
-     * Both transfer routes have always answered with this block. Both screens called
-     * `await api.post(...)` without capturing it, so the reference for the transfer the customer
-     * had just made was in a response nobody read.
-     */
     expect(buildTransferReceipt(external, owner).reference).toBe('PP-XFER-4821');
   });
 
@@ -224,7 +158,6 @@ describe("a receipt built from the transfer route's own receipt block", () => {
   });
 
   it('shows no fee row for a free transfer', () => {
-    // "Fee: ₦0.00" invites the question of why it is there.
     const rows = buildTransferReceipt({ ...external, fee: 0 }, owner).rows;
     expect(rows.map((r) => r.label)).not.toContain('Fee');
   });
@@ -238,22 +171,12 @@ describe("a receipt built from the transfer route's own receipt block", () => {
   });
 
   it('keeps a pending external transfer pending', () => {
-    /*
-     * The direction that matters. `processing` means the money has left the wallet and PulsePay is
-     * still confirming it with the receiving bank; rendering that as completed would be a receipt
-     * claiming an arrival that has not happened.
-     */
     expect(buildTransferReceipt({ ...external, status: 'processing' }, owner).statusTone).toBe(
       'pending',
     );
   });
 
   it('treats an internal transfer with no status as settled', () => {
-    /*
-     * Only the internal route omits the status, and it omits it because there is nothing to wait
-     * for: an internal transfer is a double entry that has already settled by the time the response
-     * is written.
-     */
     const internal = {
       reference: 'PP-INT-77',
       type: 'PulsePay Transfer',
@@ -279,27 +202,11 @@ describe("a receipt built from the transfer route's own receipt block", () => {
   });
 
   it('is always money leaving', () => {
-    // A transfer receipt is produced by the sender. There is no incoming case on this path.
     expect(buildTransferReceipt(external, owner).incoming).toBe(false);
   });
 });
 
-
 describe('one identifier per identifier', () => {
-  /*
-   * Reported twice, in one message: "I am seeing gateway reference and reference as same number,
-   * can you just keep one reference instead of duplicate" and "the full receipt doesn't have
-   * transaction ID, please add them, don't fabricate".
-   *
-   * A transaction can carry three identifiers and the receipt was resolving them in two places —
-   * `reference` and the row list — with no comparison between the two. So the same string printed
-   * under two labels on the rails where the provider echoes the reference we sent it, which is most
-   * bill and airtime traffic. Two labels over one value reads as two identifiers, and somebody then
-   * quotes "the gateway reference" to support for something that does not independently exist.
-   *
-   * Nothing here is invented, which was the explicit instruction. Every value asserted is a field
-   * already on the transaction; the change is which of them print, and under what name.
-   */
   const base = {
     amount: '1000.00',
     status: 'completed',
@@ -324,11 +231,6 @@ describe('one identifier per identifier', () => {
   });
 
   it('does NOT repeat the transaction id when it is already the reference', () => {
-    /*
-     * The fallback case: with no server-derived customer reference, `reference` IS the wallet
-     * reference. Printing it again as "Transaction ID" would be the same duplication in a new
-     * costume.
-     */
     const receipt = buildTransactionReceipt({
       ...base,
       walletTransactionReference: 'a1b2c3d4-e5f6',
@@ -338,7 +240,6 @@ describe('one identifier per identifier', () => {
   });
 
   it('drops the gateway reference when it is the same number as the reference', () => {
-    // The reported duplicate, exactly: one value, two labels.
     const receipt = buildTransactionReceipt({
       ...base,
       customerReference: 'TXN-20260905-0164',
@@ -351,8 +252,6 @@ describe('one identifier per identifier', () => {
   });
 
   it('keeps the gateway reference when it is genuinely the provider’s own', () => {
-    // The whole point of the row. A distinct provider reference is the one thing a customer can
-    // quote to the network, and dropping it wholesale would have been the lazy fix.
     const receipt = buildTransactionReceipt({
       ...base,
       customerReference: 'TXN-20260905-0164',
@@ -364,7 +263,6 @@ describe('one identifier per identifier', () => {
   });
 
   it('still hides an internal reconciliation key', () => {
-    // Unchanged and re-pinned: `XFER-REFUND-<id>` is PulsePay's refund plumbing, not a reference.
     const receipt = buildTransactionReceipt({
       ...base,
       type: 'reversal',
@@ -376,7 +274,6 @@ describe('one identifier per identifier', () => {
   });
 
   it('treats a trailing space as the same identifier, not a different one', () => {
-    // An untrimmed comparison would print the duplicate this exists to suppress.
     const receipt = buildTransactionReceipt({
       ...base,
       customerReference: 'TXN-20260905-0164',

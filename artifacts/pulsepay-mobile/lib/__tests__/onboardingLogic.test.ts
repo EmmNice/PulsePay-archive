@@ -10,12 +10,6 @@ import {
 } from '../onboardingLogic';
 
 describe('step normalisation', () => {
-  /*
-   * PERSONAL and ADDRESS were merged into PROFILE, and the server's status endpoint
-   * returns the raw column without normalising it. A customer who signed up before
-   * the merge still reports the old name, and the old endpoints now answer 409, so
-   * failing to fold these leaves those customers on a step with no screen.
-   */
   it('folds the retired step names into PROFILE', () => {
     expect(normaliseStep('PERSONAL')).toBe('PROFILE');
     expect(normaliseStep('ADDRESS')).toBe('PROFILE');
@@ -36,13 +30,12 @@ describe('step normalisation', () => {
     expect(stepIndex('ACCOUNT')).toBeLessThan(stepIndex('VERIFY'));
     expect(stepIndex('VERIFY')).toBeLessThan(stepIndex('PROFILE'));
     expect(stepIndex('PROFILE')).toBeLessThan(stepIndex('COMPLETE'));
-    // A legacy value must sort as the step it became.
     expect(stepIndex('PERSONAL')).toBe(stepIndex('PROFILE'));
   });
 });
 
 describe('age', () => {
-  const asOf = new Date(Date.UTC(2026, 7, 15)); // 15 August 2026
+  const asOf = new Date(Date.UTC(2026, 7, 15));
 
   it('does not count a birthday that has not happened yet this year', () => {
     expect(ageOn('2008-08-14', asOf)).toBe(18);
@@ -50,8 +43,6 @@ describe('age', () => {
     expect(ageOn('2008-08-16', asOf)).toBe(17);
   });
 
-  // A calendar-invalid date silently rolls over in JS Date; that must not become
-  // a valid age.
   it('rejects a date the calendar does not have', () => {
     expect(ageOn('2000-02-31', asOf)).toBeNull();
     expect(ageOn('2000-13-01', asOf)).toBeNull();
@@ -66,11 +57,6 @@ describe('age', () => {
 describe('date of birth validation', () => {
   const asOf = new Date(Date.UTC(2026, 7, 15));
 
-  /*
-   * The server rejects under-18 with code DOB_INVALID, which tells the customer
-   * nothing. Catching it here is the difference between a usable message and a
-   * mystery.
-   */
   it('explains the age requirement rather than just rejecting', () => {
     expect(validateDateOfBirth('2010-01-01', asOf)).toMatch(/at least 18/);
   });
@@ -113,8 +99,6 @@ describe('profile completeness', () => {
     expect(isProfileComplete(valid)).toBe(true);
   });
 
-  // City is optional server-side; requiring it would block customers whose
-  // address has no city line.
   it('does not require a city', () => {
     expect(isProfileComplete({ ...valid })).toBe(true);
   });
@@ -129,10 +113,6 @@ describe('profile completeness', () => {
 });
 
 describe('next-action routing', () => {
-  /*
-   * The server computes the priority order between these; this only maps its answer
-   * to a route. Recomputing the decision client-side is how the two drift.
-   */
   it('maps each server action to its screen', () => {
     expect(routeForNextAction('COMPLETE_ONBOARDING')).toBe('/onboarding/profile');
     expect(routeForNextAction('VERIFY_IDENTITY')).toBe('/kyc');

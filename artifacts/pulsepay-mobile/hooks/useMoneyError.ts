@@ -7,30 +7,12 @@ export interface MoneyErrorView {
   action: RestrictionAction;
   title: string;
   message: string;
-  /** Label for the primary button, or null when there is nothing useful to offer. */
   ctaLabel: string | null;
   onCta: (() => void) | null;
-  /** Whether a plain "Try again" is safe to show alongside. */
   canRetry: boolean;
-  /** Whether to warn that money may already have left. */
   mayHaveMoved: boolean;
 }
 
-/**
- * Turns a failed money request into a screen state with the right next step.
- *
- * Every money screen was doing `setError(err?.message)`, which collapses a dozen
- * materially different outcomes into one. The two that matter most are actively
- * dangerous when flattened:
- *
- *   • an unconfirmed outcome rendered as "Transfer failed" with the form still
- *     populated invites the customer to send the same money a second time;
- *   • a `DUPLICATE_TRANSACTION` rendered as a failure makes them chase a transfer
- *     that already succeeded, and often try again after that.
- *
- * So the hook returns a call to action rather than only a string: send them to
- * KYC, to PIN setup, to their transaction history, or nowhere at all.
- */
 export function useMoneyError(context: ErrorContext = 'transfer') {
   return useCallback(
     (error: unknown): MoneyErrorView => {
@@ -79,17 +61,6 @@ export function useMoneyError(context: ErrorContext = 'transfer') {
             action,
             title: 'This is not available right now',
             message,
-            /*
-             * No retry, and no call to action yet. Retrying a risk or compliance
-             * hold is counter-productive — repeated attempts are themselves a
-             * signal and can harden a temporary restriction into a longer one.
-             *
-             * A "Contact support" button belongs here and will be added when the
-             * in-app support screens land. Pointing it at a route that does not
-             * exist would crash the navigator, which is worse than not offering
-             * the button, and the backend messages for these codes already say
-             * what the customer should do.
-             */
             ctaLabel: null,
             onCta: null,
             canRetry: false,
@@ -134,23 +105,9 @@ export function useMoneyError(context: ErrorContext = 'transfer') {
           return {
             action,
             title: 'This did not go through',
-            /*
-             * The server's own words, not a substitute sentence: it is the only party
-             * that knows the money did not leave and that the amount is being
-             * returned, and it says both. The `unconfirmed` case below replaces the
-             * message precisely because there the server cannot know — here it can.
-             */
             message,
             ctaLabel: 'View my transactions',
             onCta: () => router.replace('/(tabs)'),
-            /*
-             * No retry affordance. Not because retrying is unsafe — nothing moved, so
-             * it is the one failure where a second attempt cannot double-pay — but
-             * because a retry on this screen reuses the idempotency key, and the
-             * backend would correctly replay this same refusal for ever. A genuine
-             * second attempt is a new payment, started from the beginning with a new
-             * key.
-             */
             canRetry: false,
             mayHaveMoved: false,
           };

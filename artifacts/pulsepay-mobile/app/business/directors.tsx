@@ -25,26 +25,6 @@ const emptyDirector = (): DirectorDraft => ({
   role: '',
 });
 
-/**
- * Step 2 — directors.
- *
- * ## Why each director needs this much
- *
- * 9PSB's `CorporateMember` marks firstName, lastName, address, gender,
- * dateOfBirth, email, phoneNo and bankVerificationNumber all mandatory. Their
- * rejection for a missing one is a generic "Validation failed" that names no
- * field, so collecting less here does not save the customer anything — it moves
- * the failure to a point where nobody can explain it.
- *
- * ## About the BVN
- *
- * A director's BVN is as sensitive as the account holder's, and the director never
- * signed up here — they cannot consent through us. It is held in memory only while
- * this form is open, sent once, and encrypted server-side with the same AES-256-GCM
- * helper that protects the account holder's own BVN. It is never written to this
- * phone's storage, and every screen that reads an application back shows only the
- * last four digits.
- */
 export default function BusinessDirectorsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -70,9 +50,6 @@ export default function BusinessDirectorsScreen() {
       (d, i) => i !== editIndex && d.bankVerificationNumber.replace(/\D/g, '') === bvn,
     );
     if (clash > -1) {
-      // A BVN identifies one human, so this is nearly always a copy-paste while
-      // filling in the second director. 9PSB would reject the whole bundle for it
-      // without saying which two collided.
       setError({
         field: 'bankVerificationNumber',
         message: `This BVN is already used by ${directorName(draft.directors[clash]) || `director ${clash + 1}`}.`,
@@ -216,7 +193,6 @@ export default function BusinessDirectorsScreen() {
             <FormInput
               label="BVN"
               value={editing.bankVerificationNumber}
-              // Digits only at the source, same as the individual KYC BVN field.
               onChangeText={(v) => patch({ bankVerificationNumber: v.replace(/\D/g, '').slice(0, 11) })}
               keyboardType="number-pad"
               maxLength={11}

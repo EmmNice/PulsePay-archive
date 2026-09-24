@@ -54,18 +54,8 @@ import {
 } from '@/lib/vaultLogic';
 
 type Mode = 'detail' | 'deposit' | 'withdraw' | 'auto-fund';
-/**
- * The PIN is a SECOND step, not a field on the amount form.
- *
- * The screen used to render the amount input and the PIN pad together, so the pad
- * sat there asking for a PIN before the customer had entered — let alone confirmed
- * — an amount. A PIN must be the thing that authorises an action the customer has
- * already decided on, which means it comes AFTER "Continue", never beside the
- * amount. `step` is what enforces that ordering.
- */
 type Step = 'amount' | 'pin';
 
-/** What `GET /api/vault/:id/withdraw-preview` returns. Every figure is the server's. */
 interface WithdrawQuote {
   saved: number;
   penalty: number;
@@ -94,58 +84,25 @@ function VaultDetailScreen() {
   const [loading, setLoading] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [notice, setNotice] = useState('');
-  /*
-   * One idempotency key per deposit/withdraw INTENT.
-   *
-   * Vault was the only money flow on this client that sent none, so it fell back to
-   * the server's fingerprint dedupe — hashed from {amount, vaultId} with a 120-second
-   * window. That made a second ₦1,000 deposit into the same vault look identical to a
-   * retry of the first, so the server replayed the earlier response and moved no money:
-   * "it goes but nothing is debited". A fresh key per intent makes each save a distinct
-   * operation, while a network retry of the SAME intent still reuses the key and cannot
-   * double-debit. Minted when the customer commits (Continue), matching send-internal.
-   */
   const [idemKey, setIdemKey] = useState<string | null>(null);
 
-  /** The auto-fund form's working copy. Never the server's row — see `startAutoFund`. */
   const [draft, setDraft] = useState<AutoFundDraft>(emptyDraft);
   const [draftError, setDraftError] = useState('');
-  /** True while a pause/resume/stop is in flight, so the buttons cannot be double-tapped. */
   const [autoFundBusy, setAutoFundBusy] = useState(false);
-  /** Confirmation and result dialogs — closing a vault is irreversible, so it is confirmed. */
   const [dialog, setDialog] = useState<{
     tone?: DialogTone;
     title: string;
     message?: string;
     actions?: DialogAction[];
   } | null>(null);
-  /** True while the close request is in flight, so the option cannot be tapped twice. */
   const [closing, setClosing] = useState(false);
 
   const vaultQ = useQuery({
     queryKey: ['vault', params.id],
-    /*
-     * Normalised at the boundary. The API sends the raw row — `savedAmount` /
-     * `targetAmount` as strings — and this screen reads `balance` / `target`, so
-     * without `toVault` every figure here rendered ₦0.00 over a real balance. See
-     * lib/vaultLogic.ts.
-     */
     queryFn: async () => toVault(await api.get<RawVault>(`/api/vault/${params.id}`)),
     enabled: !!params.id,
   });
 
-  /*
-   * Withdrawals in flight.
-   *
-   * NOT optional decoration. A withdrawal is now held for thirty minutes before it is
-   * credited, and during that window the vault legitimately reads ₦0.00 with nothing in the
-   * wallet to account for it. Without this query the screen shows an empty vault and a
-   * missing balance and explains neither — the same "where is my money" as the stale-balance
-   * bug, arrived at from the opposite direction.
-   *
-   * Refetched every 30s while the screen is open so the countdown moves without the customer
-   * pulling to refresh, and so the banner disappears on its own when the money lands.
-   */
   const payoutsQ = useQuery({
     queryKey: ['vault-payouts'],
     queryFn: async () => toVaultPayouts(await api.get<unknown>('/api/vault/payouts')),
@@ -155,19 +112,10 @@ function VaultDetailScreen() {
   const payouts = payoutsQ.data ?? [];
   const vaultId = Number(params.id);
   const pending = pendingPayoutFor(payouts, vaultId);
-  // 'withdrawing' rather than 'broken' while a payout is in flight — two very different things.
   const vault = vaultQ.data
     ? withPendingPayouts([vaultQ.data], payouts)[0]
     : undefined;
 
-  /**
-   * The authoritative cost of withdrawing this vault.
-   *
-   * Fetched, never computed. The penalty is a figure the customer is about to agree to, and a
-   * client that derives it for itself is a second definition of the fee free to disagree with
-   * the one that charges. Web has worked this way since the preview endpoint existed; mobile
-   * did not, which is half of why the two apps disagreed about vaults.
-   */
   const quoteQ = useQuery<WithdrawQuote>({
     queryKey: ['vault', params.id, 'withdraw-preview'],
     queryFn: () => api.get<WithdrawQuote>(`/api/vault/${params.id}/withdraw-preview`),
@@ -177,13 +125,6 @@ function VaultDetailScreen() {
   const quote = quoteQ.data;
   const holdMinutes = quote?.holdMinutes ?? 30;
 
-  /**
-   * The auto-fund schedule for this vault, and what it has actually done.
-   *
-   * One request for both, because they are read together and a customer looking at "next funding on
-   * the 1st" needs last month's outcome beside it — a schedule that says it is active while every
-   * recent occurrence says "your wallet was short" is telling half a story.
-   */
   const autoFundQ = useQuery({
     queryKey: ['vault', params.id, 'auto-fund'],
     queryFn: async () => {
@@ -194,12 +135,6 @@ function VaultDetailScreen() {
       }>(`/api/vault/${params.id}/auto-fund`);
       return {
         schedule: toAutoFundSchedule(res?.schedule ?? null),
-        /*
-         * The schedule that ENDED, and only sent when there is no live one. See the route's own
-         * comment for why: a cancelled schedule used to be filtered out of the response entirely,
-         * so this screen showed "Move a set amount into this vault on a schedule" — the never-set-up
-         * copy — over a standing instruction the platform itself had stopped.
-         */
         stoppedSchedule: toStoppedAutoFund(res?.stoppedSchedule ?? null),
         occurrences: toAutoFundOccurrences(res?.occurrences),
       };
@@ -210,41 +145,22 @@ function VaultDetailScreen() {
   const stoppedSchedule = autoFundQ.data?.stoppedSchedule ?? null;
   const occurrences = autoFundQ.data?.occurrences ?? [];
 
-  /**
-   * The server's own rules for the form.
-   *
-   * Fetched, not hardcoded. The 1–28 cap has a reason (a date that exists in February) and a client
-   * that bakes in 28 will not know when the server's rule changes — the same argument as the fee
-   * preview above. `staleTime: Infinity` because these do not change within a session.
-   */
   const limitsQ = useQuery({
     queryKey: ['vault-auto-fund-limits'],
     queryFn: () => api.get<{ maxMonthlyDay: number }>('/api/vault/auto-fund/limits'),
     staleTime: Infinity,
   });
-  /*
-   * 28 as the fallback and not 31. If the limits request fails the form still has to work, and the
-   * safe direction is the value that every month has — offering the 31st and letting the server
-   * refuse it would make the failure the customer's problem.
-   */
   const maxMonthlyDay = limitsQ.data?.maxMonthlyDay ?? 28;
 
-  /** Everything a vault movement can change. Refetching one query left the rest stale. */
   const invalidateAll = () => {
     void queryClient.invalidateQueries({ queryKey: ['vault', params.id] });
     void queryClient.invalidateQueries({ queryKey: ['vaults'] });
     void queryClient.invalidateQueries({ queryKey: ['vault-payouts'] });
     void queryClient.invalidateQueries({ queryKey: ['wallet'] });
     void queryClient.invalidateQueries({ queryKey: ['transactions'] });
-    /*
-     * Included because closing a vault CANCELS its schedule server-side, in the same transaction as
-     * the withdrawal. Leaving this query stale would show an active schedule on a vault that has just
-     * been closed — the exact inconsistency the server-side deactivation exists to prevent.
-     */
     void queryClient.invalidateQueries({ queryKey: ['vault', params.id, 'auto-fund'] });
   };
 
-  /** Open a flow at its first step, with nothing carried over from a previous one. */
   const startFlow = (next: 'deposit' | 'withdraw') => {
     setPinError('');
     setNotice('');
@@ -254,17 +170,6 @@ function VaultDetailScreen() {
     setMode(next);
   };
 
-  /**
-   * Close an empty vault, after confirming.
-   *
-   * Confirmed because it cannot be undone — there is no reopen, and the vault leaves the list the
-   * moment this succeeds. Not PIN-gated, because an empty vault holds no money and the server
-   * proves it is empty as a compare-and-set rather than trusting this screen; a money-grade prompt
-   * in front of an action with no money in it teaches customers to type their PIN on request.
-   *
-   * `closing` guards the double tap: a second request would arrive after the vault had gone and
-   * answer "not found", which reads as a failure on an action that had just worked.
-   */
   const closeVault = () => {
     setDialog({
       tone: 'warning',
@@ -282,10 +187,6 @@ function VaultDetailScreen() {
             try {
               await api.post(`/api/vault/${params.id}/close`, {});
               invalidateAll();
-              /*
-               * Back to the list rather than staying here. This screen's whole subject has just
-               * ceased to exist, and every control on it would answer "not found".
-               */
               router.back();
             } catch (e) {
               setDialog({
@@ -302,20 +203,12 @@ function VaultDetailScreen() {
     });
   };
 
-  /** Commit an amount and move to the PIN step, minting the key for this intent. */
   const confirmAmount = () => {
     setPinError('');
     setIdemKey(newIdempotencyKey());
     setStep('pin');
   };
 
-  /**
-   * Open the auto-fund form, seeded from the existing schedule if there is one.
-   *
-   * Seeded, not blank. Editing a schedule from an empty form means every field the customer is not
-   * changing has to be retyped from memory, and a mistyped one they did not mean to touch becomes a
-   * different standing instruction.
-   */
   const startAutoFund = () => {
     setPinError('');
     setNotice('');
@@ -326,7 +219,6 @@ function VaultDetailScreen() {
     setMode('auto-fund');
   };
 
-  /** Validate locally, then move to the PIN. The server validates again — see `checkDraft`. */
   const confirmAutoFund = () => {
     const check = checkDraft(draft, maxMonthlyDay);
     if (!check.ok) {
@@ -339,16 +231,6 @@ function VaultDetailScreen() {
     setStep('pin');
   };
 
-  /**
-   * Create or replace the schedule.
-   *
-   * PIN-authorised, because setting one up IS the authorisation — a mandate for an indefinite series
-   * of debits, which is a bigger decision than any single transfer. Every occurrence afterwards runs
-   * on this one approval.
-   *
-   * `PATCH` when a schedule already exists rather than POST: the server holds at most one live
-   * schedule per vault behind a unique index, so a second POST is a 409 and not a replacement.
-   */
   const handleAutoFundSave = async (pin: string) => {
     const check = checkDraft(draft, maxMonthlyDay);
     if (!check.ok) {
@@ -387,16 +269,6 @@ function VaultDetailScreen() {
     }
   };
 
-  /**
-   * Pause, resume or stop.
-   *
-   * No PIN, matching the routes. Pausing and stopping move no money — putting friction in front of
-   * STOPPING a debit is the one place it is actively harmful. Resuming restarts an instruction the
-   * customer already PIN-authorised, into their own vault.
-   *
-   * The error is shown in place rather than thrown away: "that vault is closed, so its funding cannot
-   * be resumed" is a state the customer has to be told about, not a silent no-op.
-   */
   const handleAutoFundAction = async (action: 'pause' | 'resume' | 'cancel') => {
     if (!schedule || autoFundBusy) return;
     setAutoFundBusy(true);
@@ -420,17 +292,6 @@ function VaultDetailScreen() {
     }
   };
 
-  /**
-   * Confirm before stopping automatic funding, because stopping it cannot be undone.
-   *
-   * `cancelled` is terminal on the server — the edit route, the pause route and the resume route all
-   * refuse a cancelled schedule, and the one reinstatement path applies only to a schedule killed by a
-   * vault withdrawal. So the dialog states the two things a customer needs to weigh: the money already
-   * saved is untouched, and the schedule itself is not coming back.
-   *
-   * "Keep saving" rather than "Cancel" as the dismissive label: on a dialog about stopping something,
-   * a button reading "Cancel" is genuinely ambiguous about which thing it cancels.
-   */
   const confirmStopAutoFund = () => {
     if (!schedule || autoFundBusy) return;
     setDialog({
@@ -446,11 +307,9 @@ function VaultDetailScreen() {
     });
   };
 
-  /** The one back handler for the header, aware of which step we are on. */
   const goBack = () => {
     if (mode === 'detail') return router.back();
     if (step === 'pin') {
-      // Back out of the PIN, not out of the flow — the amount is still what they typed.
       setPinError('');
       setStep('amount');
       return;
@@ -458,8 +317,6 @@ function VaultDetailScreen() {
     setMode('detail');
   };
 
-  // Parsed amount, and whether it is a sane value to move on with. Gating "Continue" on this is
-  // what stops a ₦0.00 deposit ever reaching a PIN prompt.
   const depositValue = parseFloat(depositAmount);
   const depositValid = Number.isFinite(depositValue) && depositValue > 0;
 
@@ -489,23 +346,6 @@ function VaultDetailScreen() {
     }
   };
 
-  /**
-   * Withdraw the whole vault.
-   *
-   * ## The amount field that used to be here is gone
-   *
-   * This screen asked the customer how much to withdraw and sent `{ amount }`. The server has
-   * never read it: `POST /api/vault/:id/withdraw` breaks the vault and pays out the entire
-   * principal. So somebody withdrawing ₦500 from a ₦10,000 vault got all ₦10,000, their vault
-   * closed, and — if it was locked — a penalty on the full ₦10,000 rather than on the ₦500 they
-   * asked for. The screen was promising a product that does not exist.
-   *
-   * Partial withdrawal is not the fix here. The early-break penalty is defined on the whole
-   * principal and `is_broken` is a per-vault flag, so slicing a vault would need a new penalty
-   * model and a new notion of a partially-open vault — considerably more ways to lose money than
-   * this bug had. Web already shows a full-withdrawal confirmation quoted by the server, so
-   * mobile now matches it, and the customer sees the real figures before agreeing to them.
-   */
   const handleWithdraw = async (pin: string) => {
     const pinCheck = await verifyPin(pin);
     if (!pinCheck.valid) {
@@ -521,8 +361,6 @@ function VaultDetailScreen() {
       );
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       invalidateAll();
-      // The server's own words about the hold. Fabricating this copy locally would be one more
-      // place able to state a different number of minutes than the job that settles it.
       setNotice(
         res?.settlement?.message ??
           `Your money will reach your wallet in about ${holdMinutes} minutes. You can cancel before then.`,
@@ -537,15 +375,6 @@ function VaultDetailScreen() {
     }
   };
 
-  /**
-   * Stop a withdrawal that has not settled.
-   *
-   * No PIN, deliberately, matching the route. Cancelling moves no money outward — it returns the
-   * customer's own principal to their own vault — so the worst outcome of an unauthorised cancel
-   * is a withdrawal that did not happen. Demanding a PIN would block the one person who most
-   * needs this button: somebody who has just been emailed about a withdrawal they did not make,
-   * by whoever also changed their PIN.
-   */
   const handleCancel = async () => {
     if (!pending) return;
     setCancelling(true);
@@ -556,8 +385,6 @@ function VaultDetailScreen() {
       invalidateAll();
       setNotice(res?.message ?? `${formatNaira(pending.gross)} is back in your vault.`);
     } catch (err: any) {
-      // Shown in place, not swallowed: "the window has closed" is a state the customer must be
-      // told about, because the money is arriving whether they wanted it to or not.
       setNotice(toUserMessage(err, 'generic'));
       invalidateAll();
     } finally {
@@ -575,40 +402,17 @@ function VaultDetailScreen() {
         <View style={{ width: 32 }} />
       </View>
 
-      {/*
-        Explicit flex, a real bottom inset, and `flexGrow: 1` on the content. The header used
-        `insets.top` and the bottom of the screen used nothing, so the scroll content ran flush
-        into the Android navigation bar — and the actions at the end of this screen include
-        breaking a locked vault. See lib/__tests__/transferLayout.test.ts.
-      */}
+      {}
       <ScrollView
         style={styles.flex}
         contentContainerStyle={[
           styles.content,
           { paddingBottom: Math.max(insets.bottom, 12) + 16 },
-          /*
-            The PIN steps get the whole viewport. `PinStepUp` is a bottom-anchored sheet and pushes
-            its panel down with `flexGrow`, which needs a parent that has height — a ScrollView's
-            content container collapses to its children, so without this the panel would sit
-            mid-screen. The page padding is dropped so the panel reaches both edges and owns its own
-            bottom clearance. Same reasoning, and the same style, as `app/card-detail.tsx`.
-          */
           step === 'pin' && styles.pinStepContent,
         ]}
         showsVerticalScrollIndicator={false}
       >
-        {/*
-          Loading and failure are RENDERED now.
-
-          This screen had one guard — `{vault && mode === 'detail' && …}` — and no branch
-          for pending or error. So while the query was in flight, and for ever after it
-          failed, the ScrollView had zero children and the customer saw a correct header
-          above an empty black screen with nothing to read and nothing to tap. It was
-          failing permanently, because `GET /api/vault/:id` did not exist on the server.
-
-          The missing route is fixed too, but the screen must not depend on that: a screen
-          that renders nothing on error cannot tell anybody what went wrong.
-        */}
+        {}
         {vaultQ.isLoading && !vault ? (
           <View style={styles.stateWrap}>
             <ActivityIndicator color={colors.primary} />
@@ -637,14 +441,7 @@ function VaultDetailScreen() {
           <>
             <VaultItem vault={vault} />
 
-            {/*
-              WHERE THE MONEY IS.
-
-              The single most important thing on this screen while a withdrawal is in flight.
-              The vault reads ₦0.00 and the wallet has not moved, and without this panel that
-              is indistinguishable from money having gone missing — which is the exact
-              complaint that produced the hold in the first place, only inverted.
-            */}
+            {}
             {pending && (
               <View
                 style={[
@@ -713,30 +510,12 @@ function VaultDetailScreen() {
               </View>
             </View>
 
-            {/*
-              Actions are hidden once the vault is closed or a payout is in flight. They used to
-              show regardless, so a withdrawn vault offered "Deposit" and "Withdraw" buttons that
-              could only ever return "Vault not found or already withdrawn".
-            */}
+            {}
             {vault.status === 'broken' ? (
               <Text style={[styles.closedNote, { color: colors.mutedForeground }]}>
                 This vault has been closed.
               </Text>
             ) : pending ? null : vault.balance <= 0 ? (
-              /*
-                ── AN EMPTY VAULT: DEPOSIT, OR CLOSE IT ────────────────────────────
-                
-                No Withdraw button, by the same argument the comment above makes about a closed
-                vault: it could only ever return "there is nothing to withdraw". Before this it was
-                offered, it was tappable, and it went through — retiring the vault, cancelling its
-                auto-funding and emailing a receipt for ₦0.00.
-                
-                And "Close this vault", which is the missing exit. A vault created by mistake had no
-                removal path at all: no close endpoint, no delete control, and the only way out was
-                the ₦0.00 withdrawal that is now correctly refused. Offered ONLY at a zero balance —
-                a funded vault has to be withdrawn from first, so that closing can never be a second
-                way to move money out of one.
-              */
               <>
                 <View style={styles.actionRow}>
                   <Button title="Deposit" style={styles.fullBtn} onPress={() => startFlow('deposit')} />
@@ -760,18 +539,7 @@ function VaultDetailScreen() {
               </View>
             )}
 
-            {/*
-              ── AUTOMATIC FUNDING ──────────────────────────────────────────────
-              
-              Hidden on a closed vault. A closed vault's schedule is already cancelled server-side, in
-              the same transaction as the withdrawal, so offering to set one up here would be offering
-              a control whose only possible answer is "vault not found or already closed" — the same
-              mistake the Deposit and Withdraw buttons above used to make.
-              
-              A withdrawal in flight is DIFFERENT and the panel stays visible: that withdrawal is
-              cancellable for thirty minutes, and cancelling it brings the schedule back paused. A
-              customer deciding whether to cancel needs to see what they are getting back.
-            */}
+            {}
             {vault.status !== 'broken' ? (
               <View
                 style={[
@@ -794,12 +562,6 @@ function VaultDetailScreen() {
                       <Text style={[styles.pillText, { color: colors.primary }]}>On</Text>
                     </View>
                   ) : stoppedSchedule ? (
-                    /*
-                      "Stopped", not "Off" and not blank. The state this card was in before is what
-                      the report was about: no pill at all, over copy that read as *never set up*.
-                      A neutral pill rather than a red one — the schedule ending is not an error, and
-                      the sentence below it carries the cause.
-                    */
                     <View style={[styles.pill, { backgroundColor: `${colors.mutedForeground}1F` }]}>
                       <Text style={[styles.pillText, { color: colors.mutedForeground }]}>Stopped</Text>
                     </View>
@@ -813,10 +575,7 @@ function VaultDetailScreen() {
                     <Text style={[styles.autoFundLine, { color: colors.foreground }]}>
                       {scheduleSentence(schedule, formatNaira)}
                     </Text>
-                    {/*
-                      The next date, and only when it is actually going to happen. Showing one on a
-                      paused schedule would state a debit that is not coming.
-                    */}
+                    {}
                     {schedule.status === 'active' && schedule.nextRunAt ? (
                       <Text style={[styles.autoFundNext, { color: colors.mutedForeground }]}>
                         Next on {formatReadableDate(schedule.nextRunAt)}
@@ -859,25 +618,7 @@ function VaultDetailScreen() {
                         onPress={startAutoFund}
                         testID="button-autofund-edit"
                       />
-                      {/*
-                        ── STOP IS IRREVERSIBLE, SO IT ASKS ──────────────────────
-                        
-                        Reported: *"please, some sensitive thing, make sure there is a warning — right
-                        for vault, if mistakenly touch Stop."* The same correction already applied to
-                        freezing a card ("it should not be automatic because I mistakenly tap there"),
-                        and it matters more here, because a cancelled schedule is TERMINAL.
-                        
-                        There is no undo. `cancelled` is a terminal status: the edit route refuses a
-                        cancelled row, the pause/resume route refuses it, and the only reinstatement
-                        path in the server runs when a vault WITHDRAWAL is cancelled — it does not
-                        apply to a schedule the customer stopped. So one mistaken tap on a `ghost`
-                        button, sitting between "Change" and nothing, ends an automatic saving habit
-                        that then has to be set up again from memory.
-                        
-                        Pause is deliberately left un-confirmed: it is reversible in one tap and
-                        confirming everything is how customers learn to dismiss dialogs without
-                        reading them.
-                      */}
+                      {}
                       <Button
                         title="Cancel"
                         variant="ghost"
@@ -891,27 +632,6 @@ function VaultDetailScreen() {
                     </View>
                   </>
                 ) : stoppedSchedule ? (
-                  /*
-                    ── A SCHEDULE THAT ENDED IS NOT A SCHEDULE THAT NEVER EXISTED ────
-                    
-                    Reported: *"the Vault screen shows a cancelled Auto-Fund schedule as 'Never set
-                    up'"*. This branch is the fix's visible half. Before it, `schedule === null` had
-                    exactly one rendering — the invitation to set one up — and that same invitation
-                    was shown to a customer whose standing instruction the platform had ended by
-                    itself when their vault closed. The screen was not being vague, it was stating
-                    something untrue.
-                    
-                    Three things, in the order a customer asks them: what it was doing, why it
-                    stopped, and when. The cadence is past tense ("Was moving ₦5,000 every day at
-                    9am") so nothing here can be misread as a debit still coming.
-                    
-                    The set-up button stays, unchanged, because it is still the only thing that can
-                    be done from here — `cancelled` is terminal, so there is no resume to offer and
-                    pretending otherwise would be a button that can only return a 409. The stopped
-                    card REPLACES the empty state rather than sitting above it: two blocks both
-                    talking about automatic funding, one in the past and one in the imperative, is
-                    how the "Recent funding" list ended up needing its own explanation.
-                  */
                   <>
                     <Text style={[styles.autoFundLine, { color: colors.foreground }]}>
                       {stoppedCadenceSentence(stoppedSchedule, formatNaira)}
@@ -946,17 +666,7 @@ function VaultDetailScreen() {
                   </>
                 )}
 
-                {/*
-                  ── WHAT IT HAS ACTUALLY DONE ──────────────────────────────────
-                  
-                  Shown even when there is no live schedule, because these rows are the record of real
-                  debits. Hiding them behind the schedule's existence would make past money disappear
-                  from the screen that explains it.
-                  
-                  A skipped occurrence is not hidden either. Silence is indistinguishable from success
-                  here, and "your wallet had ₦300" is the whole reason the customer's vault is lower
-                  than they expected.
-                */}
+                {}
                 {occurrences.length > 0 ? (
                   <View style={styles.occList}>
                     <Text style={[styles.occHeading, { color: colors.mutedForeground }]}>
@@ -1003,10 +713,7 @@ function VaultDetailScreen() {
           </>
         )}
 
-        {/*
-          Auto-fund is two steps, exactly like a deposit: configure, then authorise. The PIN never
-          appears beside an unconfirmed form.
-        */}
+        {}
         {mode === 'auto-fund' && step === 'amount' && (
           <>
             <Text style={[styles.autoFundIntro, { color: colors.mutedForeground }]}>
@@ -1021,12 +728,6 @@ function VaultDetailScreen() {
             <Button
               title="Continue"
               onPress={confirmAutoFund}
-              /*
-                Gated on the amount only. The rest of the form always holds a valid value — the
-                frequency chips cannot be unset and `setFrequency` fixes the day — so disabling on a
-                full validation pass would leave the button dead with nothing on screen explaining
-                why. Everything else is reported by `confirmAutoFund` as a sentence.
-              */
               disabled={!draft.amount || Number.parseFloat(draft.amount) <= 0}
               testID="button-autofund-continue"
             />
@@ -1036,11 +737,6 @@ function VaultDetailScreen() {
         {mode === 'auto-fund' && step === 'pin' && (
           <>
             <PinStepUp
-              /*
-                The summary is the SAME sentence the form previewed and the card will show. What is
-                approved has to be what was displayed — a confirmation that paraphrases the thing it
-                is confirming is how a customer authorises a schedule they did not read.
-              */
               title="Confirm your automatic funding"
               summary={`${formatNaira(Number.parseFloat(draft.amount) || 0)} into ${
                 vault?.name ?? 'this vault'
@@ -1058,14 +754,10 @@ function VaultDetailScreen() {
           </>
         )}
 
-        {/*
-          Deposit is two steps. Step one is the amount and a Continue button; the PIN
-          pad only appears at step two, once there is a valid amount to authorise. The
-          PIN is never shown beside an empty or unconfirmed amount.
-        */}
+        {}
         {mode === 'deposit' && step === 'amount' && (
           <>
-            {/* The shared amount field — see components/CurrencyInput.tsx. */}
+            {}
             <View style={styles.field}>
               <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>
                 Amount to deposit (₦)
@@ -1088,35 +780,20 @@ function VaultDetailScreen() {
 
         {mode === 'deposit' && step === 'pin' && (
           <>
-            {/*
-              The bottom sheet a transfer asks in, not a bare `PinPad` in the page.
-
-              This was `<PinPad label="Enter PIN to deposit">` inside an amount card, mid-scroll —
-              the fourth distinct appearance of the transaction PIN in the app, and it was
-              authorising a real debit. "use the one thats on transfer for all pin on the platform"
-              includes this one; a vault deposit moves money exactly as a transfer does.
-
-              The amount card above it is gone because `PinStepUp` renders its own summary. Keeping
-              both would state the figure twice on one screen.
-            */}
+            {}
             <PinStepUp
               summary={`Move ${formatNaira(depositValue)} from your wallet into this vault.`}
               onComplete={handleDeposit}
-              /* Back to the amount, not out of the flow — `goBack` keeps what they typed. */
               onBack={goBack}
               error={pinError}
               loading={loading}
             />
-            {/* Feedback while the debit is in flight, so the screen never looks frozen. */}
+            {}
             <ProcessingOverlay visible={loading} summary={`Saving ${formatNaira(depositValue)} to ${vault?.name ?? 'your vault'}`} />
           </>
         )}
 
-        {/*
-          Withdrawal step one is a CONFIRMATION, not an amount form. The amount field that used
-          to be here promised partial withdrawals the server does not implement — see
-          handleWithdraw. Every figure below is quoted by the server.
-        */}
+        {}
         {mode === 'withdraw' && step === 'amount' && (
           <>
             {quoteQ.isLoading && !quote ? (
@@ -1160,11 +837,7 @@ function VaultDetailScreen() {
                   </View>
                 </View>
 
-                {/*
-                  The hold, stated before they agree to it. A customer confirming a withdrawal is
-                  agreeing to both the amount AND when it arrives, and the second used to be
-                  "immediately" without anybody having to say so.
-                */}
+                {}
                 <View style={[styles.warnCard, { backgroundColor: `${colors.warning}14`, borderColor: `${colors.warning}55`, borderRadius: colors.radius }]}>
                   <View style={styles.pendingHead}>
                     <Feather name="shield" size={15} color={colors.warning} />
@@ -1187,23 +860,7 @@ function VaultDetailScreen() {
               </>
             ) : null}
 
-            {/*
-              Confirmation is blocked until the server has quoted the cost. Letting the customer
-              confirm against a placeholder would be agreeing to a charge they were never shown.
-
-              ── AND blocked when there is nothing to withdraw ─────────────────────
-              This gate read `!quote || quoteQ.isLoading`, which tests whether a quote ARRIVED and
-              never what it says. An empty vault is quoted honestly as `payout: 0`, so the screen
-              offered a live "Withdraw ₦0.00" button — and tapping it really did retire the vault,
-              cancel its auto-funding and email a receipt for nothing. See `withdrawFromVault`,
-              which now refuses this on the server; this is the half that stops the customer being
-              shown the option at all.
-
-              The deposit button on this same screen has always been gated `depositValue > 0`. Only
-              withdraw was missing it, because deposit takes an amount from the customer and
-              withdraw takes one from the server — and a figure from our own API reads as
-              trustworthy in a way a typed one does not.
-            */}
+            {}
             <Button
               title={
                 quote && quote.payout <= 0
@@ -1226,11 +883,7 @@ function VaultDetailScreen() {
 
         {mode === 'withdraw' && step === 'pin' && (
           <>
-            {/*
-              Same sheet as the deposit above and as a transfer. The hold window moves into `note`
-              rather than being dropped: "cancellable until then" is the one thing that makes this
-              different from every other debit, and the PIN step is the last place to say it.
-            */}
+            {}
             <PinStepUp
               summary={`Move ${formatNaira(quote?.payout ?? 0)} from this vault to your wallet.`}
               note={`Arrives in about ${holdMinutes} minutes — cancellable until then.`}
@@ -1247,10 +900,7 @@ function VaultDetailScreen() {
         )}
       </ScrollView>
 
-      {/*
-        Outside the ScrollView so the dialog is not scrolled with the content behind it, and last so
-        it renders above everything. Same placement and same component as the card screens.
-      */}
+      {}
       <AppDialog
         visible={!!dialog}
         tone={dialog?.tone}
@@ -1264,8 +914,6 @@ function VaultDetailScreen() {
 }
 
 const styles = StyleSheet.create({
-  // Loading / error states. Centred with room to breathe, because this is the whole
-  // screen when it shows — not a strip at the top of populated content.
   stateWrap: { paddingVertical: 40, alignItems: 'center', gap: 10 },
   stateTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   stateBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, textAlign: 'center', lineHeight: 18 },
@@ -1276,12 +924,7 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
-  /* `paddingBottom` comes from the safe-area inset at the call site, not a constant here. */
   content: { paddingHorizontal: 20, paddingTop: 20, gap: 16, flexGrow: 1 },
-  /*
-   * The PIN steps, where the sheet needs the screen edges and its own bottom clearance. `flexGrow`
-   * is already on `content` here, so this only has to clear the padding and the gap.
-   */
   pinStepContent: { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0, gap: 0 },
   statsRow: { flexDirection: 'row', padding: 16, borderWidth: StyleSheet.hairlineWidth },
   stat: { flex: 1, alignItems: 'center', gap: 4 },
@@ -1291,11 +934,6 @@ const styles = StyleSheet.create({
   actionRow: { flexDirection: 'row', gap: 12 },
   halfBtn: { flex: 1 },
   fullBtn: { flex: 1 },
-  /*
-   * A quiet destructive control: an icon and muted text rather than a filled button. Closing an
-   * empty vault is a tidy-up, not a decision the screen should be pushing the customer toward, and
-   * a prominent red button next to Deposit would read as the primary action on the screen.
-   */
   closeVaultBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1335,20 +973,10 @@ const styles = StyleSheet.create({
   occText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 18 },
   occDate: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5 },
   closedNote: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, textAlign: 'center' },
-  /* `FormInput`'s wrapper and label, reproduced so the field reads identically to before. */
   field: { gap: 6 },
   fieldLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, letterSpacing: 0.2 },
-  /*
-   * `amountSummary`, `summaryLabel`, `summaryValue` and `summaryFine` were removed here.
-   *
-   * They styled the "Depositing / ₦5,000" card that sat above the bare `PinPad` on the two PIN
-   * steps. `PinStepUp` renders its own summary, so the card would have stated the figure twice —
-   * and four unused styles left behind is how the next reader concludes the old card is still
-   * wanted somewhere.
-   */
   inlineHint: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5, lineHeight: 18, marginTop: -4 },
 
-  // Pending payout panel — the "where is my money" answer.
   pendingCard: { padding: 16, borderWidth: StyleSheet.hairlineWidth, gap: 10 },
   pendingHead: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   pendingTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
@@ -1357,7 +985,6 @@ const styles = StyleSheet.create({
   pendingFine: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 17 },
   notice: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5, lineHeight: 18, padding: 14, borderWidth: StyleSheet.hairlineWidth },
 
-  // Server-quoted withdrawal confirmation.
   quoteCard: { padding: 16, borderWidth: StyleSheet.hairlineWidth, gap: 12 },
   quoteRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   quoteLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, flex: 1 },
@@ -1370,17 +997,6 @@ const styles = StyleSheet.create({
   warnText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18 },
 });
 
-/*
- * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
- *
- * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
- * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
- * with no leftover error, no half-filled form, no open sheet and no stale spinner.
- *
- * A remount rather than a reset function, because a reset function is a hand-maintained list of
- * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
- * hook's docblock for why the trigger is route departure and not blur.
- */
 export default function VaultDetailScreenRoute() {
   return <VaultDetailScreen key={useScreenInstance('/vault-detail')} />;
 }

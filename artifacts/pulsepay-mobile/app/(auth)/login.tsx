@@ -38,15 +38,6 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  /*
-   * Quick sign-in state.
-   *
-   * `quick` is checked WITHOUT reading the stored token, so mounting this screen
-   * never raises a Face ID prompt on its own. An unprompted system dialog is how
-   * customers learn to dismiss them without reading, and it would be actively wrong
-   * here: somebody arriving at this screen may well intend to sign into a different
-   * account.
-   */
   const [quick, setQuick] = useState<BiometricLoginAvailability | null>(null);
   const [quickBusy, setQuickBusy] = useState(false);
 
@@ -60,15 +51,7 @@ export default function LoginScreen() {
     };
   }, []);
 
-  /**
-   * Ask once, after a password login, whether to enable quick sign-in.
-   *
-   * Resolves when the customer answers, so the caller can navigate afterwards.
-   * Never rejects: this is an optional convenience and a failure to set it up must
-   * not turn a successful sign-in into an error.
-   */
   const offerQuickSignIn = useCallback(async (): Promise<void> => {
-    // Already set up on this device, or the hardware cannot do it — nothing to ask.
     const availability = await biometricLoginAvailability();
     if (availability.available) return;
     if (
@@ -96,19 +79,12 @@ export default function LoginScreen() {
               try {
                 const outcome = await enableBiometricLogin();
                 if (!outcome.enrolled && outcome.reason === 'keystore_refused') {
-                  /*
-                   * The only failure worth interrupting for. It means the device has
-                   * no secure lock screen, which the customer can fix — and we
-                   * refused to store the token unprotected rather than silently
-                   * leaving a readable password-equivalent behind.
-                   */
                   Alert.alert(
                     'Could not set up quick sign-in',
                     'Your device would not store the sign-in key securely. Add a screen lock in your device settings, then enable it from PulsePay Settings.',
                   );
                 }
               } catch {
-                // Silent: they are signed in, which is what they came to do.
               } finally {
                 resolve();
               }
@@ -130,20 +106,10 @@ export default function LoginScreen() {
         return;
       }
       if (result.type === 'password_required') {
-        /*
-         * The server refused the token and it has been discarded. Stop offering the
-         * button — leaving it would invite the customer to try a credential we
-         * already know is dead.
-         */
         setQuick({ available: false, reason: 'not_enrolled_here' });
         setError(result.message);
         return;
       }
-      /*
-       * `unavailable` covers a cancelled or failed OS prompt. Deliberately silent:
-       * the customer dismissed a dialog they raised, and an error message for that
-       * reads as a malfunction. The password form is already on screen.
-       */
     } catch (err) {
       setError(toUserMessage(err, 'auth'));
     } finally {
@@ -161,45 +127,24 @@ export default function LoginScreen() {
     try {
       const result = await login(email.trim().toLowerCase(), password);
       if (result.type === 'success') {
-        /*
-         * Offer quick sign-in, once, right after a password login.
-         *
-         * This is the only moment it can be offered honestly: enrolment mints a
-         * password-equivalent credential, so the server requires a recently
-         * authenticated session (`requireRecentActivity`) — and the customer has
-         * just demonstrated they know the password, which is what makes it
-         * legitimate to replace it with a biometric on this device.
-         *
-         * Asked rather than assumed. Provisioning a credential on someone's handset
-         * without telling them is not a favour, and the answer is genuinely
-         * personal: a shared phone is a good reason to decline.
-         *
-         * Deliberately does NOT block navigation. `offerQuickSignIn` resolves as
-         * soon as the customer answers, and declining or any failure just proceeds.
-         */
         await offerQuickSignIn();
         router.replace('/(tabs)');
       } else if (result.type === 'otp_required') {
         router.push({ pathname: '/(auth)/otp', params: { email: email.trim() } });
       } else if (result.type === 'device_conflict') {
-        // Pass userId (from 202 body) and maskedEmail to the OTP-based reactivation screen
         router.push({
           pathname: '/(auth)/reactivate',
           params: {
             userId: result.userId,
             maskedEmail: result.maskedEmail ?? email.trim(),
-            // Route params are strings, so this is read back as 'true'/'false'.
             cbnCeiling: result.cbnCeiling ? 'true' : 'false',
           },
         });
       } else if (result.type === 'email_unverified') {
-        // The password was right; only the email confirmation is outstanding. Ask
-        // for a fresh code rather than making them hunt for an old one.
         const normalised = email.trim().toLowerCase();
         try {
           await resendOtp(normalised, 'email');
         } catch {
-          // Non-fatal: the screen has its own resend.
         }
         router.push({
           pathname: '/(auth)/otp',
@@ -231,15 +176,7 @@ export default function LoginScreen() {
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        {/*
-          The receiving end of the launch reveal.
-
-          `LaunchReveal` hands off by easing its lock-up down to exactly this size
-          (`Logo size="md"`, 36px — see LAUNCH_MARK_HANDOFF_SIZE) while fading out, so
-          this logo and that one read as the same object being set down. The rise below
-          overlaps that fade, which is what makes the two feel like one settling motion
-          rather than one layer being deleted to reveal another.
-        */}
+        {}
         <LaunchEmergence>
           <Logo size="md" />
         </LaunchEmergence>
@@ -251,21 +188,7 @@ export default function LoginScreen() {
           </Text>
         </LaunchEmergence>
 
-        {/*
-          QUICK SIGN-IN — the primary action when this device is enrolled.
-
-          Placed ABOVE the password form and given the filled treatment, because for
-          an enrolled customer it is the thing they came here to press; burying it
-          under the form would mean typing a password anyway. The password form stays
-          fully visible underneath rather than behind a "use password instead"
-          toggle: the biometric can fail for reasons nothing on this screen controls,
-          and the fallback must never be a thing to go looking for.
-
-          The address is shown masked. It confirms WHICH account is about to be
-          signed into — necessary, because a shared or handed-on handset is exactly
-          where signing into the wrong account matters — without printing a full
-          email address on a screen somebody may be looking over.
-        */}
+        {}
         {quick?.available && (
           <View style={styles.quickWrap}>
             <TouchableOpacity
@@ -345,18 +268,7 @@ export default function LoginScreen() {
             </View>
           ) : null}
 
-          {/*
-            Offered ONLY for a transport failure, and that condition is the point.
-            
-            "Network request failed" is React Native's message for any failure below HTTP,
-            and it is the same string whether the phone has no signal, DNS failed, or the app
-            is refusing the server's certificate. The last of those actually happened here
-            and cost three build-and-reinstall cycles to identify, because from this screen
-            it is indistinguishable from bad signal.
-            
-            A wrong password or a locked account produces a real message from the server, and
-            a diagnostics link under those would just be noise — so it is not shown.
-          */}
+          {}
           {error && /network request failed|could not reach|timed? out/i.test(error) ? (
             <TouchableOpacity
               onPress={() => router.push('/diagnostics')}

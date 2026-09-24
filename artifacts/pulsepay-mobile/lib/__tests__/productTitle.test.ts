@@ -1,15 +1,3 @@
-/**
- * The mobile mirror of the api-server's `src/bills/productTitle.ts`.
- *
- * The two are duplicated rather than shared, because there is no shared runtime package between
- * the mobile app and the api-server — the same reason `lib/customerFacing.ts` mirrors
- * `transactions/customerFacing.ts`, and the same reason the brand mark is duplicated.
- *
- * Duplication without a pin is drift, and drift here is visible: a subscription row would read one
- * way from the server's `displayTarget` and another way from the local fallback, on the same
- * screen, for the same subscription. So the CASES BELOW ARE DELIBERATELY THE SAME CASES as
- * `api-server/src/bills/__tests__/productTitle.test.ts`. If you change one file, change both.
- */
 import { describe, expect, it } from 'vitest';
 import {
   describeSubscriptionBiller,
@@ -199,13 +187,11 @@ describe('describeSubscriptionBiller no longer shows a customer machine text', (
       planName: 'dstv-padi-n4-400',
       smartcardNumber: '2488624255',
     });
-    // Was: "DSTV dstv-padi-n4-400 on 2488624255".
     expect(line).toBe('DStv Padi · Smartcard 2488 6242 55');
     expect(line).not.toContain('dstv-padi-n4-400');
   });
 
   it('describes an electricity renewal with a readable meter', () => {
-    // Was: "Ikeja (prepaid) · meter 0121567890".
     expect(
       describeSubscriptionBiller('electricity', {
         provider: 'Ikeja',
@@ -216,11 +202,6 @@ describe('describeSubscriptionBiller no longer shows a customer machine text', (
   });
 
   it('matches the api-server serialiser for the same row', () => {
-    /*
-     * The drift pin. `subscriptions/displaySerialiser.ts::subscriptionDisplayTarget` builds this
-     * same line server-side, and the screens prefer the server's value with this as the fallback.
-     * If the two disagree, a subscription changes its description depending on which one answered.
-     */
     expect(
       describeSubscriptionBiller('cable', {
         provider: 'dstv',
@@ -231,10 +212,6 @@ describe('describeSubscriptionBiller no longer shows a customer machine text', (
   });
 
   it('leaves the airtime and data wording alone', () => {
-    /*
-     * Unchanged deliberately: neither carries a slug, and `formatNgPhone` already groups the
-     * number. Only the two kinds that were reported were touched.
-     */
     expect(describeSubscriptionBiller('airtime', { network: 'MTN', phoneNumber: '08031234567' })).toBe(
       'MTN airtime to 0803 123 4567',
     );

@@ -18,13 +18,6 @@ export interface SelectOption {
   hint?: string;
 }
 
-/**
- * A picker rendered as a bottom sheet.
- *
- * React Native has no cross-platform `<select>`, and the community picker renders
- * as a Material dropdown on Android that ignores our type tokens. A sheet also
- * scales to the 36-entry state list, which a dropdown does not.
- */
 export function SelectField({
   label,
   placeholder = 'Select',
@@ -92,7 +85,7 @@ export function SelectField({
         animationType="slide"
         onRequestClose={() => setOpen(false)}
       >
-        {/* Tapping the scrim dismisses — Android users expect this alongside back. */}
+        {}
         <Pressable style={styles.scrim} onPress={() => setOpen(false)} />
         <View
           style={[

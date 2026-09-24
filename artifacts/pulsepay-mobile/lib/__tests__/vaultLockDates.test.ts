@@ -1,25 +1,3 @@
-/**
- * The vault lock periods, and the calendar behind the custom one.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## Why the arithmetic is here and not in the component
- *
- * The custom picker is drawn rather than native: `@react-native-community/datetimepicker` is a
- * native module, and a native module cannot arrive over the air — the bundle would reference
- * something the installed APK does not contain and the screen would crash. OTA is this app's only
- * delivery channel, so a native dependency would make the feature undeliverable by the mechanism
- * meant to deliver it.
- *
- * Drawing it means owning the month grid, and off-by-one errors in a month grid are invisible in
- * review and obvious to whoever taps the wrong day. So the arithmetic is pure and tested here, and
- * `components/LockDatePicker.tsx` only renders it.
- *
- * ## The one that actually matters
- *
- * `lockDaysUntil` floors both ends to local midnight. Subtracting raw timestamps makes the answer
- * depend on the time of day the picker happens to be open — choosing tomorrow at 09:00 gives 0.6
- * days, which floors to 0, and 0 means Flexible. A customer asking for a one-day lock would have
- * silently got no lock at all.
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -38,8 +16,7 @@ import {
   monthTitle,
 } from '../vaultLogic';
 
-/** A fixed afternoon, so nothing here depends on when the suite runs. */
-const NOW = new Date(2026, 8, 5, 14, 30); // 5 September 2026, 14:30 local
+const NOW = new Date(2026, 8, 5, 14, 30);
 
 describe('the offered periods', () => {
   it('includes the short end the product was missing', () => {
@@ -48,15 +25,10 @@ describe('the offered periods', () => {
   });
 
   it('keeps Flexible as a real choice rather than the absence of one', () => {
-    // An unlocked vault still separates savings from spendable balance; it just carries no penalty.
     expect(LOCK_OPTIONS[0]).toMatchObject({ days: 0, short: 'Flexible' });
   });
 
   it('offers nothing beyond what the server accepts', () => {
-    /*
-     * Mirrors VAULT_MAX_LOCK_DAYS in api-server/src/vault/policy.ts. The server is authoritative;
-     * this exists so a customer is never offered a period that is refused after they pick it.
-     */
     for (const opt of LOCK_OPTIONS) {
       expect(opt.days, opt.short).toBeLessThanOrEqual(VAULT_MAX_LOCK_DAYS);
     }
@@ -71,24 +43,16 @@ describe('the offered periods', () => {
 
 describe('lockDaysUntil counts whole days, not elapsed time', () => {
   it('calls tomorrow one day, whatever the time of day now is', () => {
-    /*
-     * THE bug this prevents. At 14:30, tomorrow is 9.5 hours away — 0.4 of a day. A timestamp
-     * subtraction floors that to 0, and 0 is Flexible: the customer's one-day commitment silently
-     * becomes no commitment.
-     */
     const tomorrow = new Date(2026, 8, 6);
     expect(lockDaysUntil(tomorrow, NOW)).toBe(1);
-    // And the same answer just before midnight, which is when the naive version is most wrong.
     expect(lockDaysUntil(tomorrow, new Date(2026, 8, 5, 23, 59))).toBe(1);
   });
 
   it('counts across a month boundary', () => {
-    // 5 September to 5 October 2026 is 30 days.
     expect(lockDaysUntil(new Date(2026, 9, 5), NOW)).toBe(30);
   });
 
   it('counts across a leap day', () => {
-    // 28 February to 1 March 2028 is 2 days: 2028 is a leap year.
     expect(lockDaysUntil(new Date(2028, 2, 1), new Date(2028, 1, 28, 8, 0))).toBe(2);
   });
 
@@ -99,10 +63,6 @@ describe('lockDaysUntil counts whole days, not elapsed time', () => {
   });
 
   it('survives a daylight-saving-style short day without losing one', () => {
-    /*
-     * Nigeria has no DST, but a customer's device can be set to a zone that does, and `Math.round`
-     * rather than `Math.floor` is what keeps a 23-hour day from reading as 0.96 and flooring away.
-     */
     expect(lockDaysUntil(new Date(2026, 2, 30), new Date(2026, 2, 29, 12, 0))).toBe(1);
   });
 });
@@ -132,10 +92,6 @@ describe('the selectable window', () => {
   });
 
   it('compares days, so a mid-afternoon `min` does not disqualify its own day', () => {
-    /*
-     * `min` and `max` are built at local midnight, but a caller could pass a `Date` carrying a
-     * time. A raw `>=` would then reject the whole morning of the first allowed day.
-     */
     const min = new Date(2026, 8, 6, 17, 45);
     const max = new Date(2026, 8, 20, 3, 15);
     expect(isSelectableLockDate(new Date(2026, 8, 6), min, max)).toBe(true);
@@ -152,7 +108,7 @@ describe('the month grid', () => {
     for (const [year, month] of [
       [2026, 8],
       [2026, 1],
-      [2028, 1], // February in a leap year
+      [2028, 1],
       [2026, 10],
     ] as const) {
       const weeks = monthGrid(year, month);
@@ -161,7 +117,6 @@ describe('the month grid', () => {
   });
 
   it('pads the first row to the correct weekday', () => {
-    // 1 September 2026 is a Tuesday, so two leading blanks (Sunday, Monday).
     const first = monthGrid(2026, 8)[0];
     expect(first[0]).toBeNull();
     expect(first[1]).toBeNull();
@@ -171,10 +126,10 @@ describe('the month grid', () => {
 
   it('contains every day of the month exactly once, and no day of another', () => {
     for (const [year, month, expected] of [
-      [2026, 8, 30], // September
-      [2026, 0, 31], // January
-      [2028, 1, 29], // February, leap
-      [2026, 1, 28], // February, common
+      [2026, 8, 30],
+      [2026, 0, 31],
+      [2028, 1, 29],
+      [2026, 1, 28],
     ] as const) {
       const dates = monthGrid(year, month).flat().filter(Boolean) as Date[];
       expect(dates, `${year}-${month}`).toHaveLength(expected);
@@ -184,7 +139,6 @@ describe('the month grid', () => {
   });
 
   it('starts a month that begins on Sunday with no padding at all', () => {
-    // 1 November 2026 is a Sunday.
     expect(new Date(2026, 10, 1).getDay()).toBe(0);
     expect(monthGrid(2026, 10)[0][0]?.getDate()).toBe(1);
   });
@@ -198,18 +152,14 @@ describe('month navigation stops where the window does', () => {
   const [min, max] = [minLockDate(NOW), maxLockDate(NOW)];
 
   it('allows the months that contain a selectable day', () => {
-    expect(monthHasSelectableDay(2026, 8, min, max)).toBe(true); // this month
-    expect(monthHasSelectableDay(2026, 9, min, max)).toBe(true); // next
-    expect(monthHasSelectableDay(2027, 7, min, max)).toBe(true); // inside the year
+    expect(monthHasSelectableDay(2026, 8, min, max)).toBe(true);
+    expect(monthHasSelectableDay(2026, 9, min, max)).toBe(true);
+    expect(monthHasSelectableDay(2027, 7, min, max)).toBe(true);
   });
 
   it('refuses the months that contain none', () => {
-    /*
-     * Without this the customer can page to March 2031 and find a grid where nothing responds,
-     * with no indication that they have gone past the end.
-     */
-    expect(monthHasSelectableDay(2026, 7, min, max)).toBe(false); // wholly past
-    expect(monthHasSelectableDay(2031, 2, min, max)).toBe(false); // wholly future
+    expect(monthHasSelectableDay(2026, 7, min, max)).toBe(false);
+    expect(monthHasSelectableDay(2031, 2, min, max)).toBe(false);
   });
 });
 
@@ -226,11 +176,6 @@ describe('what the customer is shown', () => {
   });
 
   it('names the month and the day in a form a person reads', () => {
-    /*
-     * Loose assertions on purpose: the exact punctuation is the locale's business. What must hold
-     * is that the day, the month name and the year are all present — a date missing the year is
-     * ambiguous at the far end of a 365-day window.
-     */
     const shown = formatLockDate(new Date(2026, 11, 4));
     expect(shown).toBe('4 Dec 2026');
 
@@ -240,10 +185,6 @@ describe('what the customer is shown', () => {
   });
 
   it('agrees with itself: a chosen date restates as the period sent to the API', () => {
-    /*
-     * The picker hands the screen both values so neither is recomputed. This is the invariant that
-     * makes that safe — the date shown and the `lockDays` posted describe the same day.
-     */
     for (const days of [1, 7, 45, 200, VAULT_MAX_LOCK_DAYS]) {
       const date = lockUnlockDate(days, NOW)!;
       expect(lockDaysUntil(date, NOW), String(days)).toBe(days);
