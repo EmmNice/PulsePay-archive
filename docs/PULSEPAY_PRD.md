@@ -1,428 +1,650 @@
-# PulsePay — Product Requirements Document
+# PulsePay — Product & Technical Specification
 
-**Status:** Living document, describing the platform as it is actually implemented in this repository.
-**Audience:** Engineers and stakeholders who need to understand PulsePay's scope, behaviour and readiness.
-**Scope note:** This document was produced by auditing the codebase (backend routes and services, the two
-web build targets, the mobile app, the database schema, provider integrations and the existing `docs/`).
-Every feature is labelled with its implementation status. Where the code could not settle a question, it is
-marked **Needs clarification** rather than guessed.
+Reference for engineers working on this repository. Describes implemented behaviour, the invariants the
+code enforces, and the work still outstanding before production.
 
-Status labels used throughout:
+Last reviewed: 2026-09-24 against `main`.
 
-- **Implemented** — present, wired end to end, and covered by tests or verified behaviour.
-- **Partial** — present but incomplete, gated, or missing a surface (e.g. an admin UI).
-- **Not implemented** — referenced or planned, but absent.
-- **Needs verification** — implemented in code but not confirmable without a live provider/production run.
-
-A recurring, important distinction: **sandbox vs live**. Several provider flows are correct in code but
-cannot be exercised in 9PSB's sandbox, so they are marked *Needs verification* rather than *Implemented*.
+Conventions in this document: file paths are relative to the repo root. Naira amounts are the values
+compiled into `artifacts/api-server/src/limits.ts` unless a runtime override is noted. "Sandbox" means a
+provider's test environment, which for 9PSB cannot exercise several flows at all (see §16).
 
 ---
 
-## 1. What PulsePay is and its purpose
+## 1. System overview
 
-PulsePay is a **regulated Nigerian digital wallet** (naira) with value-added services: bank transfers,
-airtime, data, electricity, cable TV, broadband, USD virtual cards, and a savings vault. It is a mobile app
-(iOS and Android) plus a customer web app and a separate admin console.
+Nigerian naira wallet with value-added services: bank transfers, airtime, data, electricity, cable,
+broadband, USD virtual cards, a savings vault, and gift vouchers (PulseGifts). Delivered as an Expo/React
+Native mobile app, a React customer web app, and a separate admin console built from the same web codebase.
 
-PulsePay does **not** hold a banking licence itself. Customer funds sit in a deposit account at **9PSB
-(9 Payment Service Bank)**, a licensed Payment Service Bank, which also provides each customer's dedicated
-account number and powers transfers and VAS. USD virtual cards are issued by a card programme provider
-(Swerv). This arrangement is a load-bearing business constraint, not an implementation detail: customer-facing
-copy attributes deposit protection (NDIC) to 9PSB, not to PulsePay.
+PulsePay holds no banking licence. Customer deposits sit with **9PSB** (9 Payment Service Bank), which also
+issues each customer's dedicated NUBAN and powers transfers and VAS. USD cards are issued by **Swerv**.
+Deposit protection (NDIC) is attributed to 9PSB in customer copy, never to PulsePay.
 
-**Business rule:** customer-facing surfaces must never name the banks/processors/providers behind PulsePay;
-to the customer, PulsePay is the bank. (Enforced in the support assistant's prompt and reflected across UI copy.)
+Stack: pnpm workspace monorepo, TypeScript throughout, Node 22.
 
----
+| Package | Role | Key tech |
+|---|---|---|
+| `artifacts/api-server` | HTTP API, schedulers, provider adapters | Express 5, Drizzle ORM, PostgreSQL (RDS), esbuild bundle |
+| `artifacts/pulsepay-web` | Customer web + admin console (`APP_TARGET=customer\|admin`) | React 19, Vite, Wouter, TanStack Query, Tailwind |
+| `artifacts/pulsepay-mobile` | Primary customer client | Expo SDK 54, React Native 0.81, Expo Router, Hermes |
+| `lib/*` | Shared schema and contracts | `lib/db` (Drizzle schema), API types, KYC Tier 2 model |
 
-## 2. User registration and KYC — **Implemented**
-
-**Registration.** Sign up with first/last name, email, phone and a password of **at least 8 characters**
-(the only enforced complexity rule). Email and phone are then verified with one-time codes.
-
-**One-time codes.** TTL **10 minutes**, **5 attempts** per code, single-use, bcrypt-hashed at rest; the newest
-request supersedes older codes. Phone verification is **mandatory** — the account is not fully usable until it
-is done. (Sandbox has a fixed-code bypass for testing.)
-
-**KYC / identity** is provider-verified through 9PSB; there is **no third-party KYC vendor** in the codebase.
-The controlling rule (stated in code): *only the provider may raise a KYC tier* — the app never infers a tier
-from a form submission (the Tier 3 admin-review step and the Ultimate grant are the deliberate exceptions).
-
-- **BVN (Tier 1):** `9PSB /identity/initiate` with OTP (or FACIAL when a selfie is supplied). Sandbox OTP is
-  always `123456`; production OTP goes to the phone tied to the BVN. **Implemented.**
-- **NIN + identity document (Tier 2):** `9PSB wallet_upgrade` (WaaS §6a). Four accepted ID types — National ID
-  (NIN), Driver's Licence, Voter's Card, International Passport — but **the NIN is required in every case**
-  (measured: 9PSB rejects a non-NIN document with `responseCode 96 "nin is required"`). Requires a full
-  document bundle (photo, ID front/back, utility bill, address, PEP declaration, etc.). **Implemented in code;
-  see §20 for the sandbox blocker.**
-- **Address + document (Tier 3):** always reviewed by an admin (no auto-approval). **Implemented.**
-- **Business/KYB:** separate flow, see §13 and §22.
-
-**KYC statuses observed:** `kycStatus` (e.g. `PENDING_REVIEW`, `APPROVED`), `identity_status`
-(`VERIFIED`, and `SIMULATED` for sandbox-granted Tier 2 — see §20). Name/date-of-birth must match the identity
-record; a mismatch fails the check.
+Backend deploys to Railway. `/api/health` reports the running commit. Mobile ships via EAS with OTA updates
+for JS-only changes.
 
 ---
 
-## 3. Account tiers and limits — **Implemented** (enforced in `api-server/src/limits.ts`)
+## 2. Money invariants
 
-Three caps per tier: **per-transaction**, **daily** (rolling 24 hours, not calendar day), and **balance cap**
-(the most the wallet may ever hold). Only debits with status `completed` count toward the daily total.
+These are enforced in code and covered by tests. Treat them as non-negotiable when changing anything in the
+payment path.
 
-| Tier | Name | Per transaction | Daily (rolling 24h) | Max balance |
-|-----:|------|----------------:|--------------------:|------------:|
+- **Double-entry ledger.** Balances are never written directly. All movement goes through the journal.
+- **Refund only on a confirmed failure.** An indeterminate outcome (network error, 5xx, timeout, provider
+  `pending`) is never refunded inline. It is persisted and re-queried by a reconciler. This prevents a
+  customer receiving both the service and a refund.
+- **Exactly-once refunds.** Refund credits use the deterministic reference `REFUND-<txId>`, backed by a
+  partial unique index (`uniq_bill_refund_ref`). A duplicate refund is a database-level impossibility.
+- **Idempotency on provider calls.** A repeated attempt returns the original result. Where the first
+  outcome is genuinely unknown the retry is refused with `409 IDEMPOTENCY_INDETERMINATE`.
+- **Balance cap enforced atomically.** The crediting UPDATE refuses to exceed the tier cap in the same
+  locked statement. No partial credit.
+- **Inbound money that cannot be credited is quarantined.** Over-cap, unattributable, or destined for a
+  Post-No-Debit account: held in the suspense register for a human decision, never part-credited, never
+  dropped.
+- **No surface may assert money movement without authoritative data.** Applies to the support assistant,
+  notifications, and receipts.
+
+The overspend invariant (two concurrent requests cannot spend the same balance) is proven by
+`scripts/ledger-adversarial.cjs` and the `*.db.test.ts` concurrency suites, which require a real
+multi-connection PostgreSQL. See §15.
+
+---
+
+## 3. Registration, KYC and tiers
+
+### Registration
+First/last name, email, phone, password (minimum 8 characters, the only complexity rule). Email and phone
+verified by one-time code. Phone verification is mandatory before the account is fully usable.
+
+One-time codes: 10-minute TTL, 5 attempts, single-use, bcrypt-hashed at rest, newest request supersedes
+older codes. Sandbox has a fixed-code bypass controlled by `SANDBOX_PHONE_OTP`.
+
+### KYC
+Identity is verified by 9PSB. There is no third-party KYC vendor. **Only the provider raises a tier.** The
+app never infers a tier from a form submission. The two deliberate exceptions are the Tier 3 admin review
+and the Ultimate limits grant.
+
+| Tier | Mechanism | Notes |
+|---|---|---|
+| 1 | `9PSB /identity/initiate` with BVN + OTP (or FACIAL with a selfie) | Sandbox OTP is `123456`; production OTP goes to the phone on the BVN record |
+| 2 | `9PSB wallet_upgrade` (WaaS §6a) | Four accepted ID types (NIN, Driver's Licence, Voter's Card, Passport) but **the NIN is required in every case**: 9PSB rejects a non-NIN document with `responseCode 96 "nin is required"`. Requires the full document bundle (photo, ID front/back, utility bill, address, PEP declaration) |
+| 3 | Address + document, always admin-reviewed | No auto-approval |
+
+Name and date of birth must match the identity record; a mismatch fails the check.
+
+Tier 2 document/validation rules are shared between both clients via `lib/kyc-tier2/`.
+
+### Limits
+
+Three caps per tier, enforced in `artifacts/api-server/src/limits.ts` (`TIER_LIMITS`): per-transaction,
+daily (rolling 24 hours, not calendar day), and balance cap. Only debits with status `completed` count
+toward the daily total.
+
+| Tier | Label | Per transaction | Daily (rolling 24h) | Balance cap |
+|---:|---|---:|---:|---:|
 | 0 | Basic | ₦3,000 | ₦3,000 | ₦20,000 |
 | 1 | Standard | ₦50,000 | ₦50,000 | ₦300,000 |
 | 2 | Pro | ₦100,000 | ₦200,000 | ₦500,000 |
 | 3 | Premium | ₦2,000,000 | ₦2,000,000 | ₦5,000,000 |
-| — | **Ultimate** (grant on Tier 3) | ₦5,000,000 | ₦5,000,000 | No limit |
-| — | **Business** (verified) | Unlimited | Unlimited | Unlimited |
+| — | Ultimate (grant on Tier 3) | ₦5,000,000 | ₦5,000,000 | uncapped |
+| — | Business (verified) | unlimited | unlimited | unlimited |
 
-Additional enforced controls:
+Additional controls:
 
-- **Velocity caps** per tier (payments per hour, amount per hour, payments per day).
-- **Device-change ceiling:** a flat **₦20,000/24h** for 24 hours after an account is used on a new device.
-- **Configurability:** per-transaction and daily limits are operator-configurable at runtime via
-  `card_settings` keys (`tier_{0..3}_{per_txn|daily}_limit_ngn`), **clamped to regulatory ceilings**
-  (Tier 3 ceiling is ₦5,000,000). The **balance cap is deliberately not configurable**. Verified against
-  production: no override rows exist, so the table above is what is in force.
+- Velocity caps per tier (payments/hour, amount/hour, payments/day).
+- Device-change ceiling: flat ₦20,000 per 24h for 24 hours after first use on a new device.
+- Per-transaction and daily limits are operator-configurable at runtime via `card_settings` keys
+  `tier_{0..3}_{per_txn|daily}_limit_ngn`, clamped by `REGULATORY_TIER_CEILINGS`. `validateTierLimit()`
+  rejects anything above the ceiling with an explicit message. The balance cap is intentionally not
+  configurable.
 
-**Ultimate today is a per-customer limits *grant* on top of Tier 3, applied by admin review** — not a distinct
-tier. It raises daily to ₦5,000,000 and uncaps the balance, applies only at Tier 3, and is revoked on demotion.
-A requested change to make Ultimate a standalone tier for confirmed-volume small businesses is documented in
-§21 as outstanding work (it is a fraud-sensitive limits change and is intentionally not yet implemented).
-
-**Business rule / rationale (from code + owner):** Tier 3 is deliberately ₦2,000,000/day even though 9PSB's
-tier 3 permits ₦5,000,000, to reduce fraud; the ₦5,000,000 ceiling is reserved for customers whose volume has
-been confirmed, via the Ultimate grant.
+**Tier 3 is capped at ₦2,000,000/day by policy** although 9PSB's tier 3 permits ₦5,000,000. The higher
+ceiling is released per-customer through the Ultimate grant after volume is confirmed. Ultimate is a
+limits grant applied at Tier 3 by admin review, not a distinct tier; it is revoked on demotion. Making it
+a standalone tier is outstanding (§17).
 
 ---
 
-## 4. NGN wallet and virtual accounts — **Implemented**
+## 4. Wallet and virtual accounts
 
-- **One naira wallet per user** (`wallets.userId` unique), balance `numeric(10,2)`, currency `NGN`. There is
-  **no USD wallet** — USD value lives on cards at the issuer.
-- **Balance cap enforced atomically on inbound credit**: the crediting SQL update refuses to exceed the tier
-  cap in the same locked statement (no partial credit).
-- **Dedicated virtual account (NUBAN) per customer**, provisioned via 9PSB `open_wallet` and confirmed as
-  one-account-per-customer. Created as part of reaching Tier 1. The customer funds by bank transfer to this
-  account.
-- **Inbound-credit safety (quarantine register):** money that would breach the balance cap, cannot be
-  attributed to an owner, or arrives for a Post-No-Debit account is **held for a human decision, never
-  part-credited and never silently dropped.**
-
-**Needs clarification:** the exact signup call site that first inserts the wallet row (the one-per-user
-constraint and creation-at-Tier-1 are confirmed; the precise insertion point was not pinned).
+- One NGN wallet per user (`wallets.userId` unique), `numeric(10,2)`. There is no USD wallet; USD value
+  lives on cards at the issuer.
+- Dedicated NUBAN per customer, provisioned through 9PSB `open_wallet` at Tier 1, verified
+  one-account-per-customer by a unique index plus `scripts/verify-account-uniqueness.ts`.
+- Customers fund by bank transfer to that NUBAN, or by card through Flutterwave hosted checkout.
+- Inbound credits arrive by 9PSB webhook and are reconciled by `InboundFundingReconciliation`.
 
 ---
 
-## 5. Bank transfers — **Implemented** (live external payout **Needs verification**)
+## 5. Bank transfers
 
-Flow: pick bank → enter account number → **name enquiry** returns the account holder's name to confirm →
-enter amount → review fee → authorise with **transaction PIN**. Minimum transfer **₦100**.
+Flow: select bank, enter account number, name enquiry confirms the account holder, enter amount, review
+fee, authorise with transaction PIN. Minimum ₦100.
 
-- **Fees** are computed by the pricing engine (`pricing.ts`, `admin_pricing_tiers` / brackets), shown before
-  confirmation and on the receipt; they are operator-configurable, so no fixed figure is quoted to customers.
-- **Name enquiry:** 9PSB `wallet_enquiry` for 9PSB accounts (bank code `120001`), `other_banks_enquiry` for
-  other banks. The other-bank name path is **not reliably returning a name** (see §20).
-- **States a customer sees:** `completed`, `pending`/`processing` (outcome unknown; auto-re-checked), `failed`,
-  `refunded`, `reversed`.
-- **No customer-initiated reversal.** A reversal is a claim a person investigates; the app cannot pull back a
-  sent transfer.
-- **Credential-change cool-off:** after a password/PIN/email/phone change, outgoing transfers pause for a few
-  hours (inbound, bills and airtime still work).
-- Sandbox is 9PSB-to-9PSB only, so **payouts to other banks cannot be verified until production IP
-  whitelisting.**
+- Fees come from the pricing engine (`pricing.ts`, `admin_pricing_tiers`), shown before confirmation and on
+  the receipt. Operator-configurable, so no fixed figure is quoted in customer copy.
+- Name enquiry: `wallet_enquiry` for 9PSB accounts (bank code `120001`), `other_banks_enquiry` for others.
+- Customer-visible states: `completed`, `pending`/`processing`, `failed`, `refunded`, `reversed`.
+- No customer-initiated reversal. A reversal is a claim a person investigates.
+- Credential-change cool-off: after a password/PIN/email/phone change, outgoing transfers pause for a few
+  hours. Inbound, bills and airtime continue.
+
+9PSB sandbox is 9PSB-to-9PSB only, so non-9PSB payouts and the other-bank name path are unverified (§16).
 
 ---
 
-## 6. Airtime and data — **Implemented** (live vend **Needs verification** in 9PSB sandbox)
+## 6. Bills: airtime, data, electricity, cable, broadband
 
-- **Airtime:** choose network, phone number, amount; delivered in seconds on the happy path.
-- **Data:** choose network then plan (plans sourced from the provider catalogue), enter number, pay.
-- **Provider chain:** 9PSB → VTpass → Flutterwave (last resort).
-- **Refund rule:** a **confirmed** failure auto-refunds the wallet; an **unconfirmed/indeterminate** outcome is
-  deliberately **not** refunded (it is re-queried until resolved) — the system never tells a customer a slow
-  purchase failed.
-- **Convenience fee** may apply, configured per biller type; taken as a single debit with the purchase.
-- **Recurring:** airtime/data are routable for existing subscriptions but are **no longer creatable** as new
-  recurring items (only cable and electricity are creatable — see §11).
+Orchestration is in `src/bills.ts` (`dispatchBill`, `BILL_RECONCILERS`). Per-provider implementations are
+`src/psb-bills.ts`, `src/flutterwave-bills.ts`, `src/vtpass-bills.ts`.
 
-**Known gap (see §20):** the airtime/data recipient phone is the correct field but is **not normalised** before
-being sent to 9PSB (validated only as ≥10 chars), a latent silent-rejection risk for non-canonical input.
+**Contract, identical across providers:** the caller debits the wallet first, then calls `deliverBill()`.
+A confirmed provider failure refunds atomically and marks the debit `refunded`. An indeterminate outcome is
+marked `processing` and left to the reconciler (10-minute sweep). Reference namespaces are disjoint per
+provider (`9P<KIND><txId>`, `FW<KIND><txId>`) so a mixed-mode migration window cannot collide.
 
----
+### Provider chain
+`DEFAULTS.bills` in `src/payment/config/ProviderCapabilities.ts` is **`["psb", "flutterwave"]`**. 9PSB is
+primary, Flutterwave is the fallback. Overridable with `PROVIDER_BILLS`.
 
-## 7. Electricity — **Implemented** (live vend **Needs verification**)
+VTpass was removed from the default chain (Sept 2026) to avoid maintaining float with a third bills
+provider. `src/vtpass-bills.ts`, its adapter and its reconciler are retained because historical rows carry
+VTpass references and must stay reconcilable and attributable. `vtpass` remains in `KNOWN_PROVIDERS`, so
+setting `PROVIDER_BILLS=vtpass` re-enables it; nothing routes to it by default and it is absent from all
+admin dropdowns.
 
-Choose disco → prepaid/postpaid → meter number → **meter validation** returns the customer name to confirm →
-amount → pay. For prepaid, the **token** is returned after the vend and shown on the transaction and in the
-confirmation email; there is no token while a purchase is pending (the app shows none rather than inventing one).
-
-- The account holder's **real phone is sent (normalised) as `customerPhone`, never the meter number** (a fixed
-  defect). If there is no usable phone, 9PSB is skipped so the chain can fall through.
-- 9PSB's sandbox has **no test meter data** (every meter returns `Invalid Account number`), so electricity
-  currently completes via **VTpass** in sandbox. **Needs verification** against live 9PSB.
-
----
-
-## 8. Cable / DStv — **Implemented** (live vend **Needs verification**)
-
-Choose provider → smartcard/IUC → **validation** → select package → pay. The bouquet is chosen from an explicit
-per-provider mapping; the system **refuses to infer a package from the price**.
-
-- Same phone-handling fix as electricity (customer phone, never the smartcard).
-- **Bill catalogue pricing rule:** a package is purchasable only once it has a **retail price** set; an unpriced
-  product is deliberately **not purchasable** (protects against charging a guessed amount). At least one product
-  (GOtv Smallie) is currently unpriced and therefore not purchasable (see §20).
+### Per-service notes
+- **Electricity:** disco, prepaid/postpaid, meter validation returns the customer name to confirm, then
+  amount. The customer enters the amount (`amount_is_user_entered = true` on disco billers). Prepaid tokens
+  are returned after the vend and surfaced as their own field on the transaction and confirmation email. No
+  token is shown while a purchase is pending.
+- **Cable:** smartcard/IUC validation, then a fixed-price bouquet chosen from the catalogue
+  (`amount_is_user_entered = false`). See §6.1, which is the part most likely to confuse a new engineer.
+- **Broadband:** account id (the thing topped up) and the customer's contact phone are separate fields.
+  9PSB is bypassed. This path was served by VTpass, so with VTpass out of the default chain it needs
+  re-verification (§16).
+- The customer's real phone is sent (normalised) as `customerPhone` for electricity and cable, never the
+  meter or smartcard number. If no usable phone exists, 9PSB returns `unconfigured` before any HTTP call so
+  the chain can fall through (`psb-bills.ts:966-980`).
+- A convenience fee may apply per biller type (`UtilityFeeSettings` in admin), added on top of retail and
+  taken as a single debit with the purchase.
+- Airtime and data are routable for existing subscriptions but no longer creatable as new recurring items.
 
 ---
 
-## 9. Broadband services — **Implemented** (live vend **Needs verification**)
+## 6.1 Bill catalogue: how cable/TV packages are configured and priced
 
-Smile/Spectranet-style broadband via VTpass. The broadband **account id** (the thing topped up) and the
-customer's **contact phone** are correctly kept as separate fields so confirmation reaches a person. 9PSB is
-bypassed for broadband.
+This is the most commonly misread part of the system. **Two independent settings** control a cable package,
+and both must be right before a customer can buy it.
+
+| Setting | Stored in | Answers | If missing |
+|---|---|---|---|
+| **Retail price** | `bill_catalogue_products.retail_amount` | What the customer pays | Package is hidden from customers and refuses at vend (`RETAIL_PRICE_UNSET`) |
+| **Provider mapping** | `bill_catalogue_provider_mappings` | Which provider code vends it | Vend returns `unconfigured`, chain falls through, wallet auto-refunded |
+
+**The provider's price is a cost, never a charge.** Providers disagree on price (measured: DStv Compact is
+₦19,000 on 9PSB and ₦7,900 on VTpass), so PulsePay sets its own retail figure and reports the provider's as
+cost only. `retail_amount = NULL` means *not for sale*; it never means *fall back to the provider's price*.
+`retailPriceOf()` (`src/billCatalogue/resolve.ts:24-28`) also treats `0` and negatives as unpriced.
+
+### Data model (`lib/db/src/schema/schema.ts:5084-5298`)
+Four PulsePay-owned tables:
+
+- `bill_catalogue_categories` (`:5084`) — `cable`, `electricity`.
+- `bill_catalogue_billers` (`:5110`) — DStv, GOtv, Startimes. `public_id` is wire-critical: the cable route's
+  zod enum pins `DSTV | GOTV | Startimes`. Carries `customer_id_label` ("Smartcard / IUC number") and
+  `amount_is_user_entered`.
+- `bill_catalogue_products` (`:5170`) — the bouquet. `public_id` is the wire `planName` slug.
+  `retail_amount numeric(12,2)` nullable is the purchasability switch.
+- `bill_catalogue_provider_mappings` (`:5249`) — one active mapping per (provider, target), enforced by two
+  partial unique indexes. Holds `provider_biller_id` (9PSB `CW-DSTV`, VTpass `dstv`) and
+  `provider_product_code` (9PSB `itemId` e.g. `ng_dstv_compe36`, VTpass `variation_code`), plus `priority`
+  (lower wins). Contains no price.
+
+The 9PSB catalogue (`src/billerCatalogue.ts`) is a live read-only provider feed, 6-hour cached, that
+supplies cost, product existence and a fallback `itemId`. It never supplies the customer price.
+
+### Admin UI
+`artifacts/pulsepay-web/src/components/admin/billCatalogue/BillCatalogue.tsx`, mounted on the
+**Bill catalogue** tab (`Admin.tsx`, tab key `bill-catalogue`). Per package an admin can:
+
+- Set or clear the **retail price** (`RetailPriceEditor`). Clearing it shows "Price removed — this package is
+  no longer on sale."
+- Set the **provider code** per provider, and the biller-level provider id.
+- Toggle active, archive, reorder, and adopt a provider package as a PulsePay product (adoption leaves the
+  price unset).
+- Read **cost and margin**: "Customer pays ₦X · charges us ₦Y · you keep ₦(X−Y)", or a red
+  "₦… LOSS — it will refuse to sell". Cost is read-only and never stored.
+- See warnings: "No provider mapping", "No 9PSB link", "No Flutterwave backup", and
+  "Not on sale. Give it a price and customers can buy it."
+
+The **Biller Pricing** tab is unrelated to cable prices: it holds airtime/data commission percentages and
+the utility convenience fee. Cable and electricity discounts are rejected server-side by
+`PUT /api/admin/billers/discounts`. Brand logos live on the separate **Brand Logos** tab.
+
+### Admin endpoints (`src/billCatalogue/adminRoutes.ts`)
+All gated by `bills.catalogue.read` or `bills.catalogue.manage` permissions and fully audited with
+before/after values.
+
+| Method + path | Purpose |
+|---|---|
+| `GET /api/admin/bill-catalogue/categories` | Category list |
+| `GET .../billers?category=cable` | Billers with product and mapping counts |
+| `POST` / `PATCH .../billers[/:id]` | Create or edit a biller |
+| `GET .../billers/:id/products` | Packages enriched with `providerAmount`, `margin`, `purchasable`, `withdrawn` |
+| `POST .../products` | Create a package (auto-adopts a single matching 9PSB mapping) |
+| **`PATCH .../products/:id`** | **The retail-price write.** Validated positive, ≤ 10,000,000, nullable |
+| `POST .../products/:id/archive` | Archive and deactivate its mappings |
+| `POST .../billers/:id/reorder` | Reorder packages |
+| **`PUT .../mappings`** | **Upsert a provider mapping.** Supersedes the old row rather than overwriting |
+| `DELETE .../mappings/:id` | Soft-deactivate |
+| `GET .../preview?category=cable` | Runs the same resolver the customer route uses |
+| `GET .../legacy-mappings`, `GET .../search` | Legacy control-key view, search |
+
+A separate pre-catalogue surface still exists and is **super-admin only**:
+`GET`/`PUT /api/admin/bills/mapping?provider=psb|flutterwave|vtpass`, writing the
+`bills_product_map_9psb` / `bills_product_map_flw` / `bills_product_map_vtpass` control keys. Flutterwave
+depends on this one (see the gap below), plus
+`GET /api/admin/bills/catalog?provider=flutterwave` for code discovery.
+
+### Purchase-time resolution
+`POST /api/cable/pay` never trusts the client's amount. It calls
+`resolveVend({ kind: "cable", billerPublicId, productPublicId, quotedAmount })`
+(`src/billCatalogue/resolve.ts:197-299`), which refuses in this order:
+
+1. `PRODUCT_DISABLED`
+2. `RETAIL_PRICE_UNSET` (`resolve.ts:251`) — logs which package needs a price
+3. `PRICE_UNAVAILABLE` — provider catalogue unreachable, returned as HTTP 503
+4. `PRODUCT_WITHDRAWN` — package no longer in the provider feed
+5. `PRICE_CHANGED` — client quote differs from retail by more than
+   `PRICE_DRIFT_TOLERANCE_NGN = 1`; responds with `currentAmount` and logs `cable_price_mismatch`
+
+A refusal is HTTP 409 (503 for `PRICE_UNAVAILABLE`) and **nothing is debited**. On success the wallet is
+debited `vend.amount` (retail) plus the convenience fee, then `deliverBill()` runs with the resolved
+`providerProductCode` per provider. `bills.ts:138-139` scopes the item id per provider attempt, and only an
+`unconfigured` result may fall through to the next provider.
+
+9PSB refuses to guess a bouquet: `resolveBillsItemId()` (`psb-bills.ts:392-432`) returns null for cable
+without an explicit mapped `itemId`, logs which package is unmapped, and the caller converts that to
+`unconfigured` before any HTTP call. Selecting a bouquet by matching the retail price against the provider
+catalogue would be meaningless because the two figures are unrelated.
+
+### Clients
+Both clients read `GET /api/bills/catalogue?kind=cable` (authenticated, 5-minute cache). `wire.ts:43`
+**drops any package whose amount is null**, and `wirePackage` always sends `itemId: ""`, so no provider code
+ever reaches a customer device.
+
+- **Mobile:** `artifacts/pulsepay-mobile/app/cable.tsx` with `hooks/useBillerCatalogue.ts`; validates the
+  smartcard, then posts `/api/cable/pay`.
+- **Web:** `artifacts/pulsepay-web/src/pages/CableTV.tsx`; same endpoint, same 5-minute cache, same request
+  body.
+
+Parity is functional: identical endpoints, identical request shape, both hide unpriced bouquets. Two minor
+differences: the mobile `CatalogueBiller`/`CataloguePackage` interfaces do not yet model the newer
+`purchasable` / `unavailableReason` / `productsAll` fields, and **neither client consumes `productsAll`**, so
+the "why is this unavailable" data the server sends is currently only visible in the admin preview.
+
+### Current state
+
+**Working.** The catalogue model, admin CRUD, audit trail, retail-vs-cost separation, price-drift
+protection, server-side price resolution, smartcard validation, 9PSB mapping and vend, and the
+refuse-then-refund path. Covered by `src/billCatalogue/__tests__/billCatalogue.db.test.ts`,
+`adminSurface.test.ts`, and `src/__tests__/no-client-supplied-prices.test.ts`.
+
+**Not working: no cable package is currently on sale.** On 2026-09-13 an ops script mapped the fourteen
+previously unmapped cable bouquets (DStv Confam/Compact/Compact Plus, GOtv Jinja/Smallie/Jolli/Max/Supa/
+Supa Plus, four StarTimes items) to 9PSB at priority 100 and VTpass at 200. **No `retail_amount` was
+written, so all fourteen remain not purchasable by design.** Provenance, including how each pairing was
+verified, is in `artifacts/api-server/docs/cable-provider-mappings-2026-09-13.md`. Those rows were written
+outside the console and therefore have no audit entry; they carry
+`created_by = 'ops-script:cable-mapping-2026-09-11'`.
+
+**Needs fixing.**
+1. **Set retail prices for the fourteen cable packages.** Until then cable sells nothing. Admin →
+   Bill catalogue → cable biller → set a price per bouquet. The screen shows the provider cost, so price
+   above it; a price below cost is flagged as a loss and refuses to sell.
+2. **Cable has no working Flutterwave failover.** The Flutterwave adapter reads only the
+   `bills_product_map_flw` control key and ignores `bill_catalogue_provider_mappings` entirely, so a
+   `flutterwave` row in the catalogue table has no effect on delivery even though the admin screen warns
+   "No Flutterwave backup". Either seed `bills_product_map_flw` with cable codes or teach
+   `flutterwave-bills.ts` to read the catalogue mappings. The latter is the better fix and removes the
+   dual-source-of-truth.
+3. **GOtv Supa has no VTpass code** (9PSB only, no failover) and **all StarTimes VTpass codes are
+   deliberately unmapped** because identity is unconfirmed. 9PSB's StarTimes ids also contradict their
+   amounts (`S130-Daily` is the ₦700 pack), which needs confirming with the provider.
+4. **Wire `productsAll` into both clients** so a customer sees why a bouquet is unavailable instead of it
+   silently vanishing from the list.
+- The customer's real phone is sent (normalised) as `customerPhone` for electricity and cable, never the
+  meter or smartcard number. If no usable phone exists, 9PSB is skipped so the chain can fall through.
+- A convenience fee may apply per biller type, taken as a single debit with the purchase.
+- Airtime and data are routable for existing subscriptions but no longer creatable as new recurring items.
 
 ---
 
-## 10. USD virtual cards and card management — **Implemented** (issuer live behaviour **Needs verification**)
+## 7. USD virtual cards
 
-Issued by the card programme provider (Swerv). **Eligibility: Tier 2 (full KYC).**
+Issued by Swerv. Eligibility is Tier 2.
 
-- **Statuses:** card `status` (active/frozen/terminated + pending/provisioning states) and a separate
+- **State:** card `status` (active/frozen/terminated plus pending/provisioning states) and a separate
   `syncStatus` (`CONFIRMED`/`PENDING`/`FAILED`/`UNKNOWN`) expressing confidence that our record matches the
-  issuer. `UNKNOWN` is the card-side "we do not know yet".
-- **Funding/withdrawal:** move money wallet → card (a dollar conversion applies, shown before confirming; card
-  funding counts against the wallet's daily allowance) and card → wallet. An **indeterminate** issuer response
-  (`ISSUER_INDETERMINATE`) is held and reconciled rather than guessed.
-- **Freeze / unfreeze / terminate:** freeze/unfreeze are self-service; **termination is permanent and
-  irreversible**, and a terminated card's balance is not spendable (move funds off first). Some freezes (risk
-  review, reported lost/compromised device, account block) are not liftable from the app and require support.
-- **Decline reasons** are enumerated with customer-facing guidance (insufficient card balance, wrong details,
-  expired, unsupported merchant, over limit, timeout — timeout explicitly means "not charged").
-- **Fees** (creation, maintenance, FX margin, some declines) are configured in `card_settings` and shown at the
-  point of action; no fixed figures are quoted.
+  issuer.
+- **Funding and withdrawal:** wallet → card (FX conversion shown before confirming; counts against the
+  wallet's daily allowance) and card → wallet. An `ISSUER_INDETERMINATE` response is held and reconciled.
+- **Freeze/unfreeze** are self-service. **Termination is irreversible** and a terminated card's balance is
+  not spendable, so funds must be moved off first. Freezes from risk review, a reported lost device, or an
+  account block are not liftable in-app.
+- **Decline reasons** are enumerated with customer-facing guidance. A timeout explicitly states the card was
+  not charged.
+- **Fees** (creation, maintenance, FX margin, some declines) live in `card_settings` and are shown at the
+  point of action.
+- **Activation:** the wallet-activation code is delivered by SMS (Termii), email and in-app simultaneously.
+- **Tap to pay:** guided manual enrolment into Apple Pay / Google Pay. USD cards only, because the issuer
+  confirmed Verve is not contactless-capable. Gated by the `wallet_provisioning_enabled` control
+  (`src/controls.ts`, default true) and exposed in the admin Kill Switch panel. Swerv exposes no push
+  provisioning API, so this is a guided manual flow rather than an in-app "Add to Wallet" button.
 
 ---
 
-## 11. Savings / Vault — **Implemented**
+## 8. Savings vault
 
-- **Create / deposit / withdraw** are atomic wallet operations (locked row + conditional balance update). A
-  withdrawal creates a **pending payout with a 30-minute cancellable hold**, then settles.
-- **Early-break penalty: 2.5%** of principal when breaking a locked vault before its target date, computed from
-  a single source of truth so the preview, the charge and the settlement cannot diverge. Running a lock to
-  maturity costs nothing.
-- **Locked vs flexible:** locked vaults **auto-pay to the wallet on maturity** via an hourly sweep (no hold);
-  flexible vaults are withdrawn manually.
-- **Schedulers run in production** (started during route registration at boot): payout settlement every ~60s,
-  maturity sweep hourly.
-- Vault balance is **not** counted toward KYC limits or the balance cap.
-- **Notes:** a `vault_savings.interest_rate` column is stored (`7.00`) but **unused** — vaults pay no interest;
-  an unused `depositToVault` storage method exists (no callers). Gated by a `vault_enabled` flag (default on).
+- Create, deposit and withdraw are atomic wallet operations (locked row plus conditional balance update).
+  A withdrawal creates a pending payout with a 30-minute cancellable hold, then settles.
+- Early-break penalty is 2.5% of principal when breaking a locked vault before its target date, computed
+  from one source of truth so preview, charge and settlement cannot diverge. Running to maturity is free.
+- Locked vaults auto-pay to the wallet on maturity via an hourly sweep. Flexible vaults are withdrawn
+  manually.
+- Schedulers start during route registration at boot: payout settlement every ~60s, maturity sweep hourly.
+- Vault balances do not count toward KYC limits or the balance cap.
+- `vault_savings.interest_rate` is stored (`7.00`) but unused; vaults pay no interest. Gated by
+  `vault_enabled` (default on).
 
 ---
 
-## 12. Transactions, receipts and notifications — **Implemented**
+## 9. PulseGifts (gift vouchers)
 
-- **History** lists every wallet movement with amount, date, purpose, a reference, and balance before/after.
-- **Receipts:** shareable PDF/HTML, rendered offline from one shared builder so every surface agrees. Recent
-  privacy hardening: bill receipts no longer print the payer's wallet number, transfer account numbers are
-  **masked to the last four digits** on customer-facing receipts (admin keeps full numbers), and the prepaid
-  electricity token is its own field rather than concatenated into the description.
-- **References:** a full UUID is stored; a short, grouped form is shown to customers. Internal reconciliation
-  references are hidden from receipts.
-- **Notifications:** dual-channel in-app + email for transactions, security events and subscription events;
-  push for renewals/dunning.
+Implementation in `artifacts/api-server/src/vouchers/` (`catalogue.ts`, `store.ts`, `settle.ts`,
+`float.ts`, `reconcile.ts`, `routes.ts`, `webhookRoute.ts`, `brand.ts`).
+
+Customers buy branded gift vouchers from the wallet, reveal the code in-app, and see the live remaining
+balance on open. Spend notifications are delivered. There is a float account, a reconciliation path, and a
+provider webhook. Shipped behind a flag, with the provider layer built against the full provider API docs.
+Web and mobile both have screens.
 
 ---
 
-## 13. Admin panel — **Implemented** (with gaps)
+## 10. Subscriptions and recurring payments
 
-Separate admin build target (`APP_TARGET=admin`). Role-gated: super-admin, compliance-admin, support-admin,
-with audit logging on sensitive actions.
-
-- **Implemented:** tier-limit configuration; support AI centre (knowledge base training + match preview),
-  human-handoff queue (claim/resolve), account lookup, and a password-confirmed contact reveal that writes a
-  security event; transaction trace; fraud/compliance controls.
-- **Partial:** the **business/KYB review console has no web UI** — the approve/reject/submit-to-provider
-  endpoints exist and are role-gated, but can currently only be driven by direct API calls.
+Cable and electricity are creatable as recurring items. Airtime and data are routable for existing
+subscriptions but cannot be created as new ones. A dunning ladder handles failed renewals, with push
+notifications for renewals and dunning.
 
 ---
 
-## 14. Provider integrations and primary/fallback routing — **Implemented** (routing) / **Needs verification** (live)
+## 11. Transactions, receipts, notifications
 
-- **9PSB (WaaS + VAS):** wallets, dedicated NUBAN, name enquiry, transfers/payouts, airtime, data, bills,
-  inbound-credit webhook, KYC (BVN/NIN), corporate onboarding.
-- **VTpass:** bills fallback and the electricity/cable price catalogue.
-- **Swerv:** USD card issuance and management.
-- **Flutterwave:** card funding and last-resort bill fallback.
-- **Bill routing chain:** `9PSB → VTpass → Flutterwave`. A `pending`/validation failure at one provider is
-  reported `unconfigured` so the chain can try the next, **without ever double-vending**.
-- **Environment:** `PROVIDER_ENV` unset defaults every provider to **sandbox**; `VTPASS_BASE_URL` unset defaults
-  to the VTpass sandbox. Going live is a deliberate configuration change (see §21).
-
----
-
-## 15. Transaction states — pending / timeout / failed / success — **Implemented**
-
-- **Authoritative "money moved" set:** `completed/complete/success/successful/delivered/settled`. A row with no
-  status is treated as **not** settled.
-- **Indeterminate handling:** `pending` + an indeterminate marker (or a provider timeout) means **"do not
-  refund yet"**. These are re-queried on a **backoff that widens from ~2 minutes to a ~6-hour cap**.
-- **Reconcilers** resolve uncertainty on a schedule: bills (~10-minute sweep), card funding/withdrawal, inbound
-  funding, idempotency, and KYC-upgrade. On the ticket side, `AWAITING_PROVIDER` is the honest "the ball is with
-  the partner" state.
-- **Idempotency:** a repeated attempt returns the original result; where the first outcome is genuinely unknown,
-  the retry is refused (`409 IDEMPOTENCY_INDETERMINATE`) rather than risking a second charge.
+- History lists every wallet movement with amount, date, purpose, reference, and balance before/after.
+- Receipts render as shareable PDF/HTML from one shared builder so every surface agrees. Customer-facing
+  receipts mask account numbers to the last four digits (admin keeps full numbers), never print the payer's
+  wallet number or balance, and carry the prepaid token as its own field.
+- A full UUID reference is stored; customers see a short grouped form (`PP-` prefixed on card funding).
+  Internal reconciliation references are not printed.
+- Notifications are dual-channel in-app plus email for transactions, security events and subscription
+  events, with push for renewals and dunning.
 
 ---
 
-## 16. Refunds, reversals, reconciliation and financial safety — **Implemented**
+## 12. Admin console
 
-- **Automatic refund** on a **confirmed** failure (bill or transfer), returning the full debit including any
-  fee, guarded by a duplicate-refund unique index so the same failure cannot be refunded twice.
-- **No automatic refund on an indeterminate outcome** — the design's core safety rule, so a customer never gets
-  both the service and their money back.
-- **Money-in-flight binding** after a debit prevents a retry from charging twice.
-- **Quarantine/suspense register** for inbound money a human must decide on.
-- The assistant and support surfaces are prohibited from claiming money was sent/received/refunded/reversed
-  unless authoritative system data supports it.
+Built from the web codebase with `APP_TARGET=admin`. Roles: super-admin, finance, compliance, support,
+card admin. Sensitive actions write audit entries attributed to the acting officer's staff id.
 
----
+Staff identities are standalone records (`/api/staff/*`), separate from customer accounts. Names,
+departments and roles are assigned by a super-admin on the staff roll; a staff member cannot rename
+themselves (`PATCH /api/auth/profile` answers `STAFF_NAME_LOCKED` for admins).
 
-## 17. Authentication, PIN, biometrics and security — **Implemented**
+Implemented surfaces: tier-limit configuration, kill switches, bill catalogue and biller pricing, bill and
+card reconciliation queues, inbound funding reconciliation, fraud and risk panels, KYC/limit upgrade
+queues, customer 360 and account controls, transaction trace, support centre (tickets, live chat, AI centre
+with knowledge-base training and match preview, human handoff), email broadcast and campaigns, brand logos,
+security event log, staff roll and invitations.
 
-- **Password:** minimum 8 characters; reset via emailed code (10-minute TTL).
-- **Login lockout:** **5 failed attempts → 24-hour** sign-in lock (self-clearing).
-- **Transaction PIN:** required for money-out; **4 wrong attempts → 24-hour** money-out pause (sign-in, balance
-  and history still available). Set/change/reset are identity-confirmed; a change triggers the transfer cool-off.
-- **Biometrics:** biometric login supported on mobile.
-- **Device binding / step-up:** new-device use imposes the ₦20,000/24h ceiling; some actions re-confirm identity
-  even when signed in.
-- **PND (Post-No-Debit):** outgoing payments held during a review (with a specific customer message).
-- **Security events** are logged and surfaced; customers are told PulsePay never asks for PIN/OTP/password.
+**Bill catalogue** is the surface that decides what customers can buy and at what price. Cable/TV
+configuration is documented in full in §6.1, including the retail-price-versus-provider-cost model, the
+admin endpoints, and why no cable package is currently on sale. Read that section before touching bill
+pricing or provider mappings.
 
-**Needs verification:** whether full 2FA (beyond biometric login and step-up re-auth) is offered — not confirmed
-in this audit.
+Dual control (`src/fourEyes.ts`) covers sensitive actions with an approver role resolved from one table.
+`PATCH /api/admin/users/:userId/balance` is **deliberately exempt for launch** and carries a `PRE-LAUNCH /
+RESTORE BEFORE GO-LIVE` note at the route. It is still fully audited. Restoring it is on the go-live
+checklist (§17).
 
----
+Diagnostics (admin-gated, mounted at both `/api/diag/*` and `/api/admin/diag/*` because the admin cookie is
+scoped to `/api/admin`): `swerv`, `psb`, `kyc-provider`, `egress-ip`, storage and email self-tests, PSB
+payload probes, webhook credential generator.
 
-## 18. Features that are completed — **Implemented**
+`egress-ip` reports the server's outbound address from two independent echo services, which is what
+provider IP allowlists need. It flags when the observed address is unstable (Railway hands out dynamic
+egress IPs, see §17).
 
-Registration & OTP; BVN (Tier 1) and the tier/limit engine with velocity and device-change controls; NGN wallet
-+ dedicated NUBAN; inbound-credit quarantine; bank transfers with name enquiry, PIN and fee preview; airtime,
-data, electricity, cable and broadband purchase flows with the provider fallback chain and confirmed-vs-
-indeterminate refund handling; bill catalogue with retail pricing; USD virtual cards (create/fund/withdraw/
-freeze/unfreeze/terminate) gated at Tier 2; savings vault with early-break penalty, maturity sweep and payout
-settlement; subscriptions/recurring cable & electricity with a dunning ladder; shareable receipts with privacy
-masking; transaction history and notifications; support AI with a database-backed knowledge base and human
-handoff; role-based admin with audit logging and configurable tier limits.
+Gap: the business/KYB review console has no web UI. The approve/reject/submit endpoints exist and are
+role-gated but can only be driven by direct API calls.
 
 ---
 
-## 19. Features that are partially implemented — **Partial**
+## 13. Provider integrations
 
-- **Business / CAC (KYB):** customer application (mobile) + API + admin decision endpoints + 9PSB corporate
-  payload builder exist, but: **no admin web console**, **customer-uploaded documents are not auto-attached to
-  the 9PSB corporate payload**, and **the RC/CAC number is not verified** against any registry. No web
-  customer-facing business flow.
-- **Ultimate as a standalone tier:** currently a Tier-3 limits grant, not a distinct tier (see §21).
-- **Subscriptions:** cable/electricity are creatable; airtime/data are routable but not creatable as new
-  recurring items.
+| Provider | Scope | Environment |
+|---|---|---|
+| 9PSB (WaaS + VAS) | Wallets, NUBAN, name enquiry, transfers, airtime/data/bills, inbound webhook, KYC, corporate onboarding | Sandbox |
+| Flutterwave | Card funding (hosted checkout), bills fallback | **Test keys** (`FLWSECK_TEST-…`) |
+| Swerv | USD card issuance and management | Sandbox |
+| Termii | SMS (OTP, alerts) | — |
 
----
+`PROVIDER_ENV` unset defaults every provider to sandbox. Capability routing and overrides live in
+`src/payment/config/ProviderCapabilities.ts`; per-capability env overrides are `PROVIDER_BILLS`,
+`PROVIDER_CARD_FUNDING`, `PROVIDER_DISBURSEMENT`, `PROVIDER_CARD_ISSUING_USD`, etc.
 
-## 20. Known bugs / issues
-
-- **Tier 2 does not complete in 9PSB's sandbox.** A correct `wallet_upgrade` is accepted and parks at `Pending`
-  indefinitely; `wallet_enquiry` still reports tier 1. No `account_upgrade` webhook has ever arrived, and the
-  `approvalStatus` field is inert. **This is a 9PSB sandbox limitation, not an integration fault** — the payload
-  and field-reads are correct. It blocks card UAT (cards need Tier 2).
-- **A sandbox Tier-2 auto-complete workaround exists** (double-gated: refuses against a live host, and off unless
-  explicitly enabled), which marks affected accounts `identity_status = SIMULATED`. Two such accounts exist in
-  production data and should be cleaned up before go-live.
-- **Tier drift:** at least one real customer is Tier 3 (with an Ultimate grant) in PulsePay while 9PSB still
-  holds the wallet at tier 1. Our limits are enforced correctly, but the two records disagree.
-- **Airtime/data phone not normalised** before 9PSB — correct field, but not canonicalised to 11 digits; a
-  silent-rejection risk for `+234…`/`234…`/10-digit input.
-- **`other_banks_enquiry` name path** does not reliably return a beneficiary name for non-9PSB banks, and the
-  **bank-code choice** (`bankCode` vs `nibssBankCode`) for other banks is unconfirmed — both can cause silent
-  provider errors. So **Tier 2 is not the only unverified 9PSB flow.**
-- **Provider environment defaults to sandbox** (`PROVIDER_ENV` unset, `VTPASS_BASE_URL` unset). Live traffic
-  would run against sandbox until these are set.
-- **GOtv Smallie** has no retail price and is therefore not purchasable.
-- **Documented reference data:** verified sandbox test meter/smartcard values live in
-  `docs/bill-sandbox-test-data.md`.
+Customer-facing surfaces must never name a provider. Enforced for UI copy by
+`no-vendor-names-in-ui.test.ts`; admin surfaces are exempt by design.
 
 ---
 
-## 21. Outstanding work required before production
+## 14. Transaction states and reconciliation
 
-- **Rotate credentials** that have been handled during development (provider tokens, database password, any
-  mobile-build access token).
-- **Flip to live providers:** set `PROVIDER_ENV=live`, set explicit live base URLs (notably `VTPASS_BASE_URL`),
-  complete 9PSB **production IP whitelisting**, and provide live credentials.
-- **Resolve 9PSB Tier 2** in a real environment (who approves a `Pending` upgrade, whether `account_upgrade`
-  webhooks are enabled for our client, whether a designated test NIN/BVN auto-approves) — and verify the other
-  open 9PSB flows (other-bank name enquiry, non-9PSB payouts, live VAS vend).
-- **Ultimate as a standalone tier (requested):** make Ultimate a distinct tier positioned for confirmed-volume
-  small businesses transacting above ₦2,000,000/day, with an explicit **2–3 business-day review/approval**
-  (volume confirmation), keeping Tier 3 at ₦2,000,000/day for fraud control. This is a fraud-sensitive limits
-  and workflow change touching the tier model, enforcement, labels and the approval SLA, and should be
-  implemented deliberately with tests before it changes any production limit.
-- **Build the admin KYB web console** and **wire customer-uploaded documents into the 9PSB corporate payload**;
-  confirm CAC alignment with 9PSB corporate onboarding in a real environment.
-- **Normalise the airtime/data phone** before sending to 9PSB.
-- **Clean up the SIMULATED Tier-2 accounts** and reconcile any tier drift with 9PSB.
-- **Confirm the NDIC deposit-protection claim** (attributed to 9PSB) and its limit before relying on it in
-  customer copy.
-- **Mobile builds:** the EAS free build tier is exhausted monthly; a paid plan or a maintained local build path
-  is required for reliable release builds.
+- Settled set: `completed`/`complete`/`success`/`successful`/`delivered`/`settled`. A row with no status is
+  treated as not settled.
+- `pending` plus an indeterminate marker, or a provider timeout, means do not refund. Re-queried on a
+  backoff widening from ~2 minutes to a ~6-hour cap.
+- Reconcilers: bills (~10 min), card funding, card withdrawal, inbound funding, idempotency, KYC upgrade.
+  On the support side `AWAITING_PROVIDER` is the state for "the ball is with the partner".
+- Flutterwave error classification is centralised in `isIndeterminateFlwError()` (`src/flutterwave.ts`): a
+  4xx is definitive and refunds immediately; only `httpStatus === 0` (transport) or `>= 500` stays pending.
+  `getBillStatus()` maps a definitive "Transaction not found" requery to `FAILED` so a vend that never
+  registered self-heals instead of hanging.
 
 ---
 
-## 22. Important business rules and constraints already established in the codebase
+## 15. Build, test and CI
 
-- **Only the provider raises a KYC tier.** The app never grants a tier from a form; the exceptions are the Tier 3
-  admin review and the Ultimate limits grant.
-- **Never assert money movement without authoritative data.** No surface may claim money was sent, received,
-  refunded, reversed, credited or restored unless the system record supports it.
-- **Confirmed vs indeterminate refunds:** auto-refund only on a confirmed failure; never refund an unknown
-  outcome (re-query instead).
-- **Unpriced products are not purchasable**, and a bill package's identity is never inferred from its price.
-- **Never expose provider identities to customers** — PulsePay is the bank to the customer.
-- **One wallet per user; dedicated NUBAN per customer**; inbound money over the cap or unattributable is
-  quarantined, never part-credited.
-- **The NIN is required for every Tier 2 upgrade**, whichever ID document is chosen.
-- **Tier 3 is ₦2,000,000/day by policy** (below 9PSB's ₦5,000,000 ceiling) to reduce fraud; the higher ceiling is
-  reserved for confirmed-volume customers via Ultimate.
-- **Card termination is irreversible**; move funds off first.
-- **Receipts are shareable artifacts**, so they mask account numbers and never disclose the wallet balance.
+`pnpm run verify` (`scripts/verify.sh`) is the single gate and runs, in order:
+
+1. Lockfile matches every `package.json` (`--frozen-lockfile --lockfile-only`; Railway builds frozen).
+2. Typecheck, libraries first (project references).
+3. Production dependency audit at critical severity.
+4. Tests, one workspace package at a time (`--workspace-concurrency=1`; parallel runs made the PG-backed
+   suites flake).
+5. Ledger and float invariants under real concurrency. **Skipped unless `LEDGER_TEST_DATABASE_URL` is set**,
+   and it skips loudly.
+6. Web production builds for both targets, API bundle-boot check, Metro + Hermes mobile compile.
+
+Current counts: api-server ~10,574 tests, web ~1,551, mobile ~3,659.
+
+**GitHub Actions has never executed on this repository** (every run fails at `startup_failure`; see
+`docs/ci-not-running.md`). `verify.sh` is therefore the only gate. Run it before pushing.
+
+A large number of tests read source files and assert on structure. When editing those, strip comments with
+the line-anchored form `/^[ \t]*\/\*[\s\S]*?\*\//gm`; an unanchored pattern matches the `/*` inside strings
+such as `accept="image/*"` and silently deletes the rest of the file.
 
 ---
 
-## Appendix A — Repository map (for a new engineer)
+## 16. Known issues
 
-- **Backend API:** `artifacts/api-server/` — `src/routes/routes.ts` (HTTP surface and the vault/subscription
-  schedulers), `src/limits.ts` (tiers), `src/psb-waas.ts` + `src/psb-vas.ts` + `src/psb-bills.ts` (9PSB),
-  `src/vtpass-bills.ts`, `src/bills.ts` (routing), `src/vault/`, `src/subscriptions/`, `src/support/` (assistant
-  + KB + handoff), `src/business/` (KYB), `src/webhooks/`.
-- **Database schema:** `lib/db/src/schema/` (Drizzle), with boot migrations in `artifacts/api-server/src/migrate_*.ts`.
-- **Web (customer + admin, one codebase, two build targets):** `artifacts/pulsepay-web/` — build with
-  `APP_TARGET=customer` or `APP_TARGET=admin`.
-- **Mobile:** `artifacts/pulsepay-mobile/` (Expo/React Native).
-- **Shared packages:** `lib/` (e.g. `lib/kyc-tier2/` holds the Tier 2 document/validation model shared by both
-  clients).
-- **Deeper references:** the `docs/` folder contains provider specs, integration audits, incident write-ups and
-  the verified sandbox test data.
+**9PSB Tier 2 does not complete in sandbox.** A correct `wallet_upgrade` is accepted and parks at `Pending`
+indefinitely; `wallet_enquiry` still reports tier 1; no `account_upgrade` webhook has ever arrived and
+`approvalStatus` is inert. The payload and field reads were verified correct against the provider
+collection, so this is a sandbox limitation. It blocks card UAT because cards require Tier 2. The former
+sandbox auto-complete workaround and its `identity_status = SIMULATED` marker have been **removed**;
+`tier-is-never-simulated.test.ts` asserts the module and the marker cannot return.
 
-## Appendix B — What could not be determined from the codebase (Needs clarification)
+**Flutterwave bill vends are rejected.** `POST /v3/billers/{code}/items/{code}/payment` returns
+`HTTP 400 "Please enable IP Whitelisting to access this service"`. Reads (`/v3/bill-categories`) succeed on
+the same key, and the error reproduces from an address already present in the dashboard allowlist, so the
+remaining blocker is account-level activation of the Bills service (and possibly a funded source balance,
+which Flutterwave lists as a prerequisite). The app handles this correctly: the 4xx is definitive, the
+wallet is refunded immediately, and nothing hangs. 9PSB is doing the work in the meantime.
 
-- Live/production success of any 9PSB VAS vend, external (non-9PSB) payout, and the other-bank name enquiry —
-  all unobservable in sandbox.
-- The production value of runtime service flags (e.g. `vault_enabled`) and configured tier-limit overrides.
-- The exact wallet-row creation call site at signup.
-- Whether full 2FA (beyond biometric login and step-up re-auth) is offered.
-- Whether the NDIC deposit-protection claim (via 9PSB) holds, and at what limit.
+**Tier drift.** At least one customer is Tier 3 with an Ultimate grant in PulsePay while 9PSB still holds
+the wallet at tier 1. Our enforcement is correct; the two records disagree.
+
+**Airtime/data recipient phone is not normalised** before being sent to 9PSB. The correct field is used and
+it is validated as ≥10 characters, but `+234…`/`234…`/10-digit input is not canonicalised, which risks
+silent provider rejection.
+
+**`other_banks_enquiry` does not reliably return a beneficiary name** for non-9PSB banks, and the bank-code
+choice (`bankCode` vs `nibssBankCode`) for other banks is unconfirmed. Both can produce silent provider
+errors.
+
+**Broadband needs re-verification.** It was served by VTpass, which is no longer in the default chain.
+
+**No cable package is currently on sale.** All fourteen cable bouquets are mapped to providers but none has
+a `retail_amount`, so the storefront hides them and `resolveVend` refuses `RETAIL_PRICE_UNSET`. This is the
+designed behaviour of an unpriced product, not a bug, but it means cable sells nothing until prices are set.
+See §6.1.
+
+**Cable has no Flutterwave failover.** The Flutterwave adapter resolves products only from the
+`bills_product_map_flw` control key and never reads `bill_catalogue_provider_mappings`, so catalogue-level
+Flutterwave rows do not affect delivery. The admin screen's "No Flutterwave backup" warning is therefore
+accurate for a different reason than it appears.
+
+Verified sandbox meter/smartcard test values are in `docs/bill-sandbox-test-data.md`.
+
+---
+
+## 17. Outstanding work
+
+### Blocking go-live
+- **Rotate every credential handled during development**: provider keys, database password, Railway API
+  token, EAS/mobile build token.
+- **Flip providers to live**: set `PROVIDER_ENV=live`, supply live base URLs and credentials, replace the
+  Flutterwave test key, complete 9PSB production IP whitelisting.
+- **Static egress IP.** Provider allowlists need a stable source address. The Railway project is on the
+  Hobby plan, where egress IPs are dynamic; Static Outbound IPs is a Pro-plan feature that yields a small
+  fixed set (currently three) to allowlist. Whitelisting a Hobby-plan address will break on redeploy. Use
+  `GET /api/admin/diag/egress-ip` to read the current address and whether it looks stable.
+- **Get the Flutterwave Bills service activated** on the merchant account and confirm whether a funded
+  source balance is required.
+- **Restore dual control on `PATCH /api/admin/users/:userId/balance`** and re-apply
+  `isFinanceAdminMiddleware`. Tracked in `docs/go-live-checklist.md`; the route carries a `PRE-LAUNCH` note.
+- **Resolve 9PSB Tier 2 in a real environment**: who approves a `Pending` upgrade, whether
+  `account_upgrade` webhooks are enabled for our client, whether a designated test NIN/BVN auto-approves.
+- **Verify the remaining 9PSB flows** that sandbox cannot exercise: non-9PSB payouts, other-bank name
+  enquiry, live VAS vends.
+- **Reconcile tier drift** with 9PSB.
+- **Confirm the NDIC deposit-protection claim** and its limit before relying on it in customer copy.
+
+### Functional gaps
+- **Set retail prices for the fourteen mapped cable packages** (§6.1). This is what stands between cable
+  being fully wired and cable being sellable. Nothing else is missing on the 9PSB path.
+- **Seed the Flutterwave product map** for data, electricity and cable (`bills_product_map_flw`). Airtime
+  already works with no configuration. Until then those three refund as `unconfigured` when the chain falls
+  through to Flutterwave. Preferred fix: teach `flutterwave-bills.ts` to read
+  `bill_catalogue_provider_mappings` so there is one source of truth for provider codes instead of two.
+- **Confirm the StarTimes product identities with 9PSB** (their ids contradict their amounts) and decide
+  whether GOtv Supa stays 9PSB-only.
+- **Normalise the airtime/data recipient phone** to canonical 11-digit form before dispatch.
+- **Build the admin KYB web console.** Endpoints exist and are role-gated; there is no UI.
+- **Attach customer-uploaded documents to the 9PSB corporate payload**, and verify the RC/CAC number
+  against a registry (currently unverified).
+- **Ultimate as a standalone tier.** Requested for confirmed-volume small businesses transacting above
+  ₦2,000,000/day, with an explicit 2–3 business-day volume review, keeping Tier 3 at ₦2,000,000/day for
+  fraud control. This touches the tier model, enforcement, labels and an approval SLA. Implement
+  deliberately, with tests, before it changes any production limit.
+- **Surface `unavailableReason` in both clients** so an unavailable bouquet explains itself instead of
+  disappearing from the list. The server already sends `productsAll`; neither client reads it.
+
+### Operational
+- **Wire up the ledger concurrency gate.** Set `LEDGER_TEST_DATABASE_URL` to a throwaway PostgreSQL so
+  `verify` stops skipping the overspend and float-uniqueness proofs, or run
+  `artifacts/api-server/scripts/run-ledger-adversarial.sh`, which starts its own container.
+- **Unblock GitHub Actions**, or keep treating `verify.sh` as the only gate.
+- **Mobile release builds:** the EAS free tier is exhausted monthly. A paid plan or a maintained local
+  build path is needed for reliable releases.
+
+---
+
+## 18. Repository map
+
+```
+artifacts/api-server/src/
+  routes/routes.ts        HTTP surface; vault + subscription schedulers start here
+  limits.ts               TIER_LIMITS, regulatory ceilings, daily/velocity enforcement
+  bills.ts                provider chain, dispatch, reconciler registry
+  billCatalogue/          retail pricing + provider mappings (resolve.ts is the price authority,
+                          adminRoutes.ts the admin API, wire.ts the customer shape)
+  billerCatalogue.ts      live read-only 9PSB product feed (cost and existence, never price)
+  psb-waas.ts psb-vas.ts psb-bills.ts psb-transfers.ts    9PSB
+  flutterwave.ts flutterwave-bills.ts                     Flutterwave
+  vtpass-bills.ts                                         retained for historical rows only
+  payment/                adapters, PaymentConfig, ProviderCapabilities (routing)
+  cards/                  issuance, fees, fx, reconciliation
+  vault/ subscriptions/ vouchers/                         savings, recurring, PulseGifts
+  staff/ fourEyes.ts audit-suite.ts                       admin identity, dual control, audit
+  webhooks/               inbound provider callbacks
+  kyc/ kycUpgradeReconciler.ts                            tier flow
+  controls.ts             kill switches and feature flags
+  migrate_*.ts            boot migrations
+
+lib/db/src/schema/        Drizzle schema (source of truth for the data model)
+lib/kyc-tier2/            Tier 2 document + validation model shared by both clients
+
+artifacts/pulsepay-web/src/
+  pages/Admin.tsx         admin console shell and tab routing
+  components/admin/       one component per admin surface
+  pages/                  customer web screens
+
+artifacts/pulsepay-mobile/
+  app/                    Expo Router screens
+  lib/                    api client, auth, biometrics, receipts
+
+docs/                     provider specs, integration audits, incident write-ups, go-live checklist
+scripts/verify.sh         the gate
+```
+
+Suggested orientation path: read `lib/db/src/schema/`, then follow one flow end to end. For a bill payment
+that is mobile screen → `routes.ts` handler → `bills.ts` dispatch → provider adapter → ledger.
+
+---
+
+## 19. Open questions
+
+Items the code cannot settle:
+
+- Live behaviour of any 9PSB VAS vend, non-9PSB payout, or other-bank name enquiry. Unobservable in sandbox.
+- Whether Flutterwave requires a funded source balance for bill vends in test mode, or only in live.
+- Production values of runtime flags (`vault_enabled`, `wallet_provisioning_enabled`) and any tier-limit
+  override rows.
+- Whether full 2FA beyond biometric login and step-up re-auth is intended.
+- Whether the NDIC claim via 9PSB holds, and at what limit.
