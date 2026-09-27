@@ -29,26 +29,24 @@
 // system's own machinery, under a mandate the customer confirmed. It cannot move any money now,
 // and it cannot move money at all.
 //
-// ## A future-dated subscription is configuration; a subscription starting now is not
+// ## Recurring BILLS are not Fin's, even future-dated ones
 //
-// `POST /api/subscriptions` can move money, but only on one branch. It computes
-// `startsNow = nextPaymentDate <= Date.now()`, and ONLY when that is true does it lock the wallet,
-// check the balance and call `billSubscription()` for the first cycle. When the first payment is
-// dated in the future, none of that runs: the handler inserts the subscription row and returns.
+// A future-dated DStv or electricity subscription was briefly on this list. Technically it qualified:
+// `POST /api/subscriptions` only bills immediately when `nextPaymentDate <= now`, so a future date
+// inserts the mandate and moves nothing, and the executor enforced a margin against that.
 //
-// So a DStv or electricity subscription whose first charge is a future date is a mandate and
-// nothing more — the same shape as an Auto Fund schedule, collected later by the biller worker
-// through the existing secured path. That is admissible for Fin, and it is what customers actually
-// ask for ("take my DStv on the 1st").
+// It is out by product decision, not by technical necessity. Fin's write surface is deliberately the
+// smallest one that answers what customers actually ask it: change how much I save, change when, and
+// start a plan. A recurring bill is a standing instruction to pay a third party, its safety depended
+// on one date comparison holding under clock skew, and it was the widest of the PIN-gated actions.
+// Narrowing to three is worth more than the convenience of the fourth.
 //
-// The safety of it rests entirely on that date, so the date is not trusted from the proposal:
-// `MIN_FUTURE_DEBIT_MS` below is enforced inside the executor against the clock at execution time,
-// and a first payment that is not comfortably in the future is REFUSED rather than quietly billed.
-// The executor also never imports `billSubscription`, which is asserted by test, so the immediate
-// branch is unreachable from Fin even if the date check were somehow wrong.
+// Setting up a bill remains available on the Subscriptions screen, with its own full stack of
+// guards — `requireKycVerified`, `enforceKycLimits`, `enforceComplianceLimits`,
+// `enforceFraudControls`, an idempotency key and the PIN gate — none of which Fin reproduced.
 //
-// Airtime and data are excluded by the product itself (`SUBSCRIPTION_CREATABLE_KINDS` is cable and
-// electricity only), and the executor reuses that same predicate rather than restating it.
+// `billSubscription` stays in MONEY_MOVEMENT_IDENTIFIERS below, so if a subscription path is ever
+// reintroduced into Fin's action modules the test fails rather than the capability appearing quietly.
 //
 // ## Creating a Vault moves nothing either
 //
@@ -79,27 +77,38 @@ export const SAFE_FIN_ACTIONS = Object.freeze([
   "remember_income",
   "create_auto_fund",
   "update_auto_fund",
-  "create_subscription",
   "create_vault",
 ] as const);
 
+/**
+ * Fields a Fin edit may touch on an existing Auto Fund schedule.
+ *
+ * The AMOUNT and the DATE, and nothing else.
+ *
+ * `vault/autoFundConfig.ts` can change more than this — an end date, an execution hour — because the
+ * Vault screen legitimately needs to. Fin does not get that reach. Narrowing here rather than in the
+ * service is deliberate: the restriction belongs at Fin's boundary, so the Vault screen keeps its
+ * full capability and Fin's smaller surface is enforced independently of it.
+ *
+ * The practical reason is that an edit is a change to a standing instruction that takes money. The
+ * two things a customer actually asks Fin to change are how much and when; every additional field is
+ * one more thing that could be altered by a confirmation the customer skim-read.
+ */
+export const FIN_EDITABLE_AUTOFUND_FIELDS = Object.freeze([
+  "amount",
+  "frequency",
+  "executionDay",
+] as const);
+
+export type FinEditableAutoFundField = (typeof FIN_EDITABLE_AUTOFUND_FIELDS)[number];
+
+export function isFinEditableAutoFundField(field: string): field is FinEditableAutoFundField {
+  return (FIN_EDITABLE_AUTOFUND_FIELDS as readonly string[]).includes(field);
+}
+
 export type SafeFinAction = (typeof SAFE_FIN_ACTIONS)[number];
 
-/**
- * How far into the future a Fin-created first payment must fall: 6 hours.
- *
- * This is the number that keeps `create_subscription` on the configuration side of the line. The
- * product bills the first cycle immediately when `nextPaymentDate <= now`, so anything at or near
- * the present is a debit. Six hours is not a guess at a sensible user experience — a customer picks
- * a date, not an hour — it is a margin wide enough that clock skew between instances, a queued
- * request, and the biller's own 15-minute sweep cannot conspire to make a "future" date current by
- * the time it is written.
- *
- * Enforced in the executor against the clock at execution time, never against the clock at
- * proposal time: a proposal can sit in the table until it expires, and a date that was safely
- * future when proposed is not necessarily future when confirmed.
- */
-export const MIN_FUTURE_DEBIT_MS = 6 * 60 * 60 * 1000;
+
 
 /**
  * Capabilities Fin must never hold, named so the prohibition is greppable and testable.

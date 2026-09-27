@@ -32,7 +32,7 @@ const {
   SAFE_FIN_ACTIONS,
   FORBIDDEN_FIN_CAPABILITIES,
   MONEY_MOVEMENT_IDENTIFIERS,
-  MIN_FUTURE_DEBIT_MS,
+  FIN_EDITABLE_AUTOFUND_FIELDS,
   isSafeFinAction,
   assertSafeFinAction,
   ForbiddenFinActionError,
@@ -86,7 +86,6 @@ describe("the allowlist is the control", () => {
       "remember_income",
       "create_auto_fund",
       "update_auto_fund",
-      "create_subscription",
       // A Vault is created empty — `savedAmount: "0.00"` — and funding it is a separate PIN-gated
       // route Fin does not call. Creating one moves nothing.
       "create_vault",
@@ -113,6 +112,9 @@ describe("the allowlist is the control", () => {
       "buy_airtime",
       "create_transfer",
       "approve_payout",
+      // Removed from the allowlist by product decision. A recurring bill belongs on the
+      // Subscriptions screen, behind guards Fin does not reproduce.
+      "create_subscription",
       "",
       null,
       undefined,
@@ -196,7 +198,9 @@ describe("no module in Fin's action path references a money-movement primitive",
       "fin_memory",
       "vault_auto_fund_schedules",
       "vault_auto_fund_config_versions",
-      "subscriptions",
+      // A Vault row, created empty. `subscriptions` is deliberately gone: recurring bills left
+      // Fin's surface.
+      "vault_savings",
     ]);
     // The tables money moves through are absent, and that is the point.
     for (const table of [
@@ -289,7 +293,6 @@ describe("creating an Auto Fund arranges a future debit without performing one",
   it("requires the product's PIN gate, like every other mandate", () => {
     expect(requiresPin("create_auto_fund")).toBe(true);
     expect(requiresPin("update_auto_fund")).toBe(true);
-    expect(requiresPin("create_subscription")).toBe(true);
     // Planning records touch no mandate and need no step-up.
     expect(requiresPin("create_budget")).toBe(false);
     expect(requiresPin("create_goal")).toBe(false);
@@ -299,7 +302,6 @@ describe("creating an Auto Fund arranges a future debit without performing one",
   it("gates every action that creates a debit mandate", () => {
     expect([...PIN_REQUIRED_ACTIONS].sort()).toEqual([
       "create_auto_fund",
-      "create_subscription",
       "update_auto_fund",
     ]);
   });
@@ -323,39 +325,57 @@ describe("creating an Auto Fund arranges a future debit without performing one",
   });
 });
 
-describe("a future-dated bill is configuration; a bill due now is not", () => {
+describe("recurring bills are not part of Fin's surface", () => {
   const executor = stripComments(read("fin/actionExecutor.ts"));
 
-  it("never imports the biller that charges a subscription", () => {
+  it("has no subscription executor at all", () => {
+    expect(isSafeFinAction("create_subscription")).toBe(false);
+    expect(executor).not.toContain("execCreateSubscription");
+    expect(executor).not.toContain("insert(subscriptions)");
+  });
+
+  it("never imports the biller or the subscription policy", () => {
     expect(executor).not.toContain("billSubscription");
     expect(executor).not.toContain("subscriptions/engine");
-    // It DOES import billerTarget, which only validates a meter or smartcard number. Asserted so
-    // the distinction is deliberate rather than accidental.
-    expect(executor).toContain("subscriptions/billerTarget.js");
+    expect(executor).not.toContain("subscriptions/billerTarget");
   });
 
-  it("enforces a future-dated first payment against the execution clock", () => {
-    expect(executor).toContain("MIN_FUTURE_DEBIT_MS");
-    // Compared against ctx.now, not against the proposal time: an offer can sit pending for
-    // half an hour, and a date that was future when proposed may not be when confirmed.
-    expect(executor).toMatch(/firstPayment\.getTime\(\)\s*-\s*now\.getTime\(\)\s*<\s*MIN_FUTURE_DEBIT_MS/);
+  it("does not write the subscriptions table", () => {
+    expect(FIN_WRITABLE_TABLES as readonly string[]).not.toContain("subscriptions");
+  });
+});
+
+describe("an edit may change the amount and the date, and nothing else", () => {
+  const executor = stripComments(read("fin/actionExecutor.ts"));
+
+  it("allows exactly those fields", () => {
+    expect([...FIN_EDITABLE_AUTOFUND_FIELDS]).toEqual(["amount", "frequency", "executionDay"]);
   });
 
-  it("uses a margin wide enough to survive clock skew and the biller's sweep", () => {
-    // The product bills immediately when nextPaymentDate <= now, so "greater than now" would be
-    // too tight: a few seconds of skew between instances would be enough to cross it.
-    expect(MIN_FUTURE_DEBIT_MS).toBeGreaterThanOrEqual(60 * 60 * 1000);
+  it("does not let Fin touch an end date or an execution time", () => {
+    for (const field of ["endDate", "executionHour", "executionMinute", "startDate", "status"]) {
+      expect(FIN_EDITABLE_AUTOFUND_FIELDS as readonly string[], field).not.toContain(field);
+    }
   });
 
-  it("refuses rather than silently moving the date forward", () => {
-    // A customer who asked for the 1st and got the 2nd has been given something they did not agree
-    // to, so the executor rejects instead of adjusting.
-    expect(executor).toMatch(/has to start at a future date/i);
-    expect(executor).not.toMatch(/nextPaymentDate\s*=\s*new Date\(now/);
+  it("refuses an unexpected field rather than filtering it out", () => {
+    // Silently dropping part of a payload means the confirmation the customer read and the change
+    // that happened were different things, and afterwards nobody can see the difference.
+    const fn = executor.slice(executor.indexOf("async function execUpdateAutoFund"));
+    expect(fn).toContain("FIN_EDITABLE_AUTOFUND_FIELDS");
+    expect(fn).toMatch(/disallowed/);
+    expect(fn).toMatch(/return fail\(/);
   });
 
-  it("restricts the kinds to what the product allows to recur", () => {
-    expect(executor).toContain("isCreatableSubscriptionKind");
+  it("passes no field beyond the allowed ones to the service", () => {
+    const fn = executor.slice(
+      executor.indexOf("async function execUpdateAutoFund"),
+      executor.indexOf("async function execCreateVault"),
+    );
+    // The service can change these; Fin must never supply them.
+    expect(fn).not.toMatch(/endDate:/);
+    expect(fn).not.toMatch(/executionHour:/);
+    expect(fn).not.toMatch(/executionMinute:/);
   });
 });
 
