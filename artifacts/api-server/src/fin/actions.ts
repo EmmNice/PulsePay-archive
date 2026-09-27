@@ -5,16 +5,45 @@ import {
 } from "./categorise.js";
 import type { BudgetSuggestion } from "./budgets.js";
 
-export type ActionKind = "create_budget" | "create_goal" | "remember_income";
+import { SAFE_FIN_ACTIONS, type SafeFinAction } from "./actionSafety.js";
 
+export type ActionKind = SafeFinAction;
+
+/**
+ * Something the customer can confirm.
+ *
+ * ## Why `payload` replaced a client-chosen endpoint
+ *
+ * This used to carry `endpoint`, `method` and `body`, and the client called whatever it was given.
+ * It was safe only because this function happened to emit three fixed paths — a property of one
+ * function, not of the design. An action is now identified by `id`, and the server alone decides
+ * what that id means (see actionExecutor.ts). The client cannot name a route, least of all one that
+ * moves money.
+ *
+ * `endpoint`, `method` and `body` are still populated, but they now ALWAYS point at the confirm
+ * endpoint for this action's id. That is deliberate backwards compatibility: an app build already in
+ * customers' hands calls `endpoint` blindly, and pointing it at the confirm route means those builds
+ * start executing through the audited, idempotent path without needing to update. They cannot be
+ * pointed anywhere else, because this is the only value this function ever writes.
+ */
 export interface ProposedAction {
+  /** Server-issued, unguessable. The only thing the confirm request needs. */
+  id: string;
   kind: ActionKind;
   label: string;
   summary: string;
+  /** True when the product's PIN gate must pass before this executes. */
+  requiresPin: boolean;
+  /** What the executor will act on. Never contains a credential. */
+  payload: Record<string, unknown>;
+  /** Legacy shape for older clients — always the confirm endpoint for `id`. */
   endpoint: string;
   method: "PUT" | "POST";
   body: Record<string, unknown>;
 }
+
+/** Every action kind this proposer may emit, so the two lists cannot drift apart. */
+export const PROPOSABLE_ACTIONS: readonly SafeFinAction[] = SAFE_FIN_ACTIONS;
 
 const MONEY_MOVING_INTENT =
   /\b(send|transfer|pay|top\s*up|topup|buy|purchase|recharge|withdraw|fund|deposit|move)\b/i;
@@ -130,12 +159,82 @@ function money(amount: number): string {
   return `₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
+/* ── Saving cadence ─────────────────────────────────────────────────────────────────────────── */
+
+const ISO_DAY_BY_NAME: Readonly<Record<string, number>> = {
+  monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6, sunday: 7,
+};
+
+export interface ParsedCadence {
+  frequency: "daily" | "weekly" | "monthly";
+  executionDay: number | null;
+  /** How the customer said it, echoed back in the confirmation so they recognise their own words. */
+  phrase: string;
+}
+
+/**
+ * Read a saving cadence out of "every week", "every Friday", "monthly", "each day".
+ *
+ * Returns null rather than a default when nothing is stated. A default here would be a guess about
+ * how often to take somebody's money, and the confirmation would then show a schedule they never
+ * asked for — which they might well approve without noticing. If the cadence is absent, Fin asks.
+ *
+ * A named weekday is checked before the bare "week", because "every Friday" contains both and the
+ * day is the more specific fact.
+ */
+export function parseSavingCadence(text: string): ParsedCadence | null {
+  const s = String(text ?? "").toLowerCase();
+
+  for (const [name, iso] of Object.entries(ISO_DAY_BY_NAME)) {
+    if (new RegExp(`\\b(?:every|each|on)\\s+${name}s?\\b`).test(s)) {
+      return { frequency: "weekly", executionDay: iso, phrase: `every ${name}` };
+    }
+  }
+
+  if (/\b(?:every|each)\s+day\b|\bdaily\b/.test(s)) {
+    return { frequency: "daily", executionDay: null, phrase: "every day" };
+  }
+  if (/\b(?:every|each)\s+week\b|\bweekly\b|\ba\s+week\b|\bper\s+week\b/.test(s)) {
+    // No day named: Monday, stated plainly in the confirmation so it is the customer's choice to
+    // accept rather than an assumption buried in a payload.
+    return { frequency: "weekly", executionDay: 1, phrase: "every week, on a Monday" };
+  }
+
+  const monthDay = /\b(?:on\s+the\s+)?(\d{1,2})(?:st|nd|rd|th)\s+of\s+(?:every|each)\s+month\b/.exec(s);
+  if (monthDay) {
+    const day = Number(monthDay[1]);
+    if (day >= 1 && day <= 28) {
+      return { frequency: "monthly", executionDay: day, phrase: `on the ${day}th of every month` };
+    }
+  }
+  if (/\b(?:every|each)\s+month\b|\bmonthly\b|\ba\s+month\b|\bper\s+month\b/.test(s)) {
+    return { frequency: "monthly", executionDay: 1, phrase: "every month, on the 1st" };
+  }
+
+  return null;
+}
+
+/** Intent to arrange automatic saving, as opposed to setting a savings target. */
+const AUTO_SAVE_INTENT =
+  /\b(save|saving|put\s+aside|set\s+aside|auto\s*-?\s*fund|autofund|automatic(?:ally)?)\b/i;
+
+export interface EligibleVault {
+  id: number;
+  name: string;
+  /** The live schedule on this vault, when there is one — an edit rather than a creation. */
+  scheduleId?: number | null;
+}
+
 export interface ProposalInput {
   message: string;
   existingBudgetCategories?: readonly string[];
   suggestions?: readonly BudgetSuggestion[];
   hasStatedIncome?: boolean;
   now?: Date;
+  /** Vaults that could take an Auto Fund. Omitted means the caller could not load them. */
+  eligibleVaults?: readonly EligibleVault[];
+  /** Mints the id for each action. Injected so tests can make ids deterministic. */
+  makeId?: () => string;
 }
 
 export function proposeActions(input: ProposalInput): ProposedAction[] {
@@ -144,25 +243,122 @@ export function proposeActions(input: ProposalInput): ProposedAction[] {
   const lower = message.toLowerCase();
   const out: ProposedAction[] = [];
 
+  let seq = 0;
+  const nextId = () => (input.makeId ? input.makeId() : `fa_local_${now.getTime()}_${seq++}`);
+
+  /**
+   * Assemble one action.
+   *
+   * `endpoint` is written here and only here, and it is always the confirm route for this id. That
+   * is what makes it impossible for a proposal to name a money-moving endpoint: there is no
+   * parameter through which a different path could be supplied.
+   */
+  const action = (a: {
+    kind: ActionKind;
+    label: string;
+    summary: string;
+    requiresPin: boolean;
+    payload: Record<string, unknown>;
+  }): ProposedAction => {
+    const id = nextId();
+    return {
+      id,
+      kind: a.kind,
+      label: a.label,
+      summary: a.summary,
+      requiresPin: a.requiresPin,
+      payload: a.payload,
+      endpoint: `/api/fin/actions/${id}/confirm`,
+      method: "POST",
+      body: {},
+    };
+  };
+
   const amount = parseAmount(message);
   const months = parseMonths(message, now);
+  const cadence = parseSavingCadence(message);
 
+  /*
+   * Automatic saving, checked before the savings-goal branch below.
+   *
+   * "I want to save ₦20,000 every week" is a request to arrange a recurring contribution, not to
+   * record a target — and it used to fall through to `create_goal`, which set a target and arranged
+   * nothing. A stated cadence is what separates the two, so it is what this branch requires.
+   *
+   * Creating the schedule moves no money: it writes a mandate the existing worker collects later.
+   * It is PIN-gated all the same, because that is what the Vault screen already requires for the
+   * same record and Fin gets no relaxation.
+   */
+  if (AUTO_SAVE_INTENT.test(lower) && amount !== null && cadence !== null) {
+    const vaults = input.eligibleVaults ?? [];
+    // Exactly one vault, or none. With several, which one to fund is the customer's decision and
+    // guessing it would arrange a debit against a pot they did not name.
+    if (vaults.length === 1) {
+      const vault = vaults[0]!;
+      const existing = vault.scheduleId ?? null;
+      if (existing) {
+        out.push(
+          action({
+            kind: "update_auto_fund",
+            label: "Change automatic saving",
+            summary:
+              `Change the automatic saving on ${vault.name} to ${money(amount)} ${cadence.phrase}. ` +
+              `Nothing is taken now — the first contribution follows the schedule.`,
+            requiresPin: true,
+            payload: {
+              scheduleId: existing,
+              amount,
+              frequency: cadence.frequency,
+              executionDay: cadence.executionDay,
+            },
+          }),
+        );
+      } else {
+        out.push(
+          action({
+            kind: "create_auto_fund",
+            label: "Set up automatic saving",
+            summary:
+              `Save ${money(amount)} ${cadence.phrase} into ${vault.name}, automatically. ` +
+              `Nothing is taken now — the first contribution follows the schedule.`,
+            requiresPin: true,
+            payload: {
+              vaultId: vault.id,
+              amount,
+              frequency: cadence.frequency,
+              executionDay: cadence.executionDay,
+              executionHour: 9,
+              executionMinute: 0,
+            },
+          }),
+        );
+      }
+    }
+  }
+
+  // A savings GOAL is a target with no mechanism. Skipped when a cadence was stated and an Auto
+  // Fund was offered above, because the customer asked for the mechanism and offering both would
+  // present two buttons for one request.
+  const alreadyOfferedAutoFund = out.some(
+    (a) => a.kind === "create_auto_fund" || a.kind === "update_auto_fund",
+  );
   const wantsGoal = /\b(save|saving|save up|goal|target|put aside|set aside)\b/.test(lower);
-  if (wantsGoal && amount !== null) {
+  if (wantsGoal && amount !== null && !alreadyOfferedAutoFund) {
     const targetDate = months
       ? new Date(now.getTime() + months * 30.44 * 86_400_000).toISOString().slice(0, 10)
       : null;
-    out.push({
-      kind: "create_goal",
-      label: "Set up this goal",
-      summary: months
-        ? `A savings goal of ${money(amount)} over ${months} month${months === 1 ? "" : "s"}, ` +
-          `which works out at ${money(amount / months)} a month.`
-        : `A savings goal of ${money(amount)}, with no date set.`,
-      endpoint: "/api/fin/goals",
-      method: "POST",
-      body: { name: "Savings goal", target: amount, targetDate },
-    });
+    out.push(
+      action({
+        kind: "create_goal",
+        label: "Set up this goal",
+        summary: months
+          ? `A savings goal of ${money(amount)} over ${months} month${months === 1 ? "" : "s"}, ` +
+            `which works out at ${money(amount / months)} a month.`
+          : `A savings goal of ${money(amount)}, with no date set.`,
+        requiresPin: false,
+        payload: { name: "Savings goal", target: amount, targetDate },
+      }),
+    );
   }
 
   const wantsBudget = /\b(budget|limit|cap|spend no more|stick to)\b/.test(lower);
@@ -171,41 +367,44 @@ export function proposeActions(input: ProposalInput): ProposedAction[] {
     if (category && amount !== null && isBudgetableCategory(category)) {
       const existing = input.existingBudgetCategories ?? [];
       const isChange = existing.includes(category);
-      out.push({
-        kind: "create_budget",
-        label: isChange ? "Update this budget" : "Set this budget",
-        summary: `${isChange ? "Change" : "Set"} the ${categoryLabel(category)} budget to ` +
-          `${money(amount)} a month.`,
-        endpoint: `/api/fin/budgets/${category}`,
-        method: "PUT",
-        body: { limit: amount },
-      });
+      out.push(
+        action({
+          kind: "create_budget",
+          label: isChange ? "Update this budget" : "Set this budget",
+          summary: `${isChange ? "Change" : "Set"} the ${categoryLabel(category)} budget to ` +
+            `${money(amount)} a month.`,
+          requiresPin: false,
+          payload: { category, limit: amount },
+        }),
+      );
     } else if (!category && input.suggestions?.length) {
       for (const s of input.suggestions.slice(0, 3)) {
-        out.push({
-          kind: "create_budget",
-          label: `Budget ${money(s.suggested)} for ${s.label}`,
-          summary: `Set the ${s.label} budget to ${money(s.suggested)} a month. You have averaged ` +
-            `${money(s.observedMonthlyAverage)} a month over the last ${s.monthsObserved} months.`,
-          endpoint: `/api/fin/budgets/${s.category}`,
-          method: "PUT",
-          body: { limit: s.suggested },
-        });
+        out.push(
+          action({
+            kind: "create_budget",
+            label: `Budget ${money(s.suggested)} for ${s.label}`,
+            summary: `Set the ${s.label} budget to ${money(s.suggested)} a month. You have averaged ` +
+              `${money(s.observedMonthlyAverage)} a month over the last ${s.monthsObserved} months.`,
+            requiresPin: false,
+            payload: { category: s.category, limit: s.suggested },
+          }),
+        );
       }
     }
   }
 
   const statesIncome = /\b(i earn|i make|my salary|my income|i am paid|i get paid)\b/.test(lower);
   if (statesIncome && amount !== null && !input.hasStatedIncome) {
-    out.push({
-      kind: "remember_income",
-      label: "Remember this",
-      summary: `Remember that your monthly income is ${money(amount)}, so plans and the health ` +
-        `check use it instead of only what arrives in this wallet.`,
-      endpoint: "/api/fin/memory/monthly_income",
-      method: "PUT",
-      body: { value: amount },
-    });
+    out.push(
+      action({
+        kind: "remember_income",
+        label: "Remember this",
+        summary: `Remember that your monthly income is ${money(amount)}, so plans and the health ` +
+          `check use it instead of only what arrives in this wallet.`,
+        requiresPin: false,
+        payload: { value: amount },
+      }),
+    );
   }
 
   return out.slice(0, 3);
@@ -214,13 +413,21 @@ export function proposeActions(input: ProposalInput): ProposedAction[] {
 export function buildActionInstruction(actions: readonly ProposedAction[]): string {
   if (!actions.length) return "";
   const list = actions.map((a) => `- ${a.label}: ${a.summary}`).join("\n");
+  const anyPin = actions.some((a) => a.requiresPin);
+
   return `## SOMETHING THE CUSTOMER CAN CONFIRM
 Alongside your reply, the app is showing the customer a button for each of these:
 ${list}
 
 Mention in one short sentence that they can confirm it, and say what it would do in their own terms.
 
-NEVER say you have done it. Nothing has been created, changed or saved. It happens only when the customer taps the button. Do not write "I have set your budget", "your goal is created", "noted" or anything else implying the record now exists.
+NEVER say you have done it. At the moment you are writing, nothing has been created, changed or saved — it happens only when the customer taps the button, and you will be told separately once it has. Do not write "I have set your budget", "your goal is created", "noted" or anything else implying the record now exists.
+
+That cuts both ways. When something HAS been confirmed, it appears earlier in this conversation as a plain statement of what was done, written after the system actually did it. Those statements are true. Do not contradict one, do not repeat it back as though it were still pending, and if the customer asks whether it went through, read the answer from there rather than saying you cannot tell.${
+    anyPin
+      ? `\n\nOne of these needs their transaction PIN, which the app will ask for on its own screen. Never ask for the PIN yourself and never accept one typed into this conversation.`
+      : ""
+  }
 
 Do not repeat the figures more than once, and do not list the buttons — the customer can see them.`;
 }

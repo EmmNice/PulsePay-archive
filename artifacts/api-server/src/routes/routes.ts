@@ -106,8 +106,37 @@ import {
   getRecurringPayments,
   getCounterpartyNames,
 } from "../fin/dataAccess";
+// Fin's action system. The executor is the ONLY thing that turns a confirmed action into a change,
+// and `actionSafety` is the allowlist it checks first — see fin/actionSafety.ts for why the
+// money-movement prohibition lives there rather than in the prompt.
+import { executeFinAction, requiresPin } from "../fin/actionExecutor";
+import { isSafeFinAction, ForbiddenFinActionError } from "../fin/actionSafety";
+import {
+  loadAction,
+  claimForExecution,
+  markExecuted,
+  markFailed,
+  releaseClaim,
+  recordProposedActions,
+  newActionId,
+} from "../fin/pendingActions";
+import {
+  auditFinActionExecuted,
+  auditFinActionFailed,
+  auditFinActionForbidden,
+  auditFinDataAccess,
+} from "../fin/audit";
 import { buildFeeWindow, buildTransferFeeWindow, type FeeContext } from "../fin/fees";
 import { buildVaultsContext, type VaultsContext } from "../fin/vaultContext";
+// The history-preserving Auto Fund service. Both the Vault screen's routes and Fin's action
+// executor go through it, so an edit records what it replaced no matter where it came from.
+import {
+  createAutoFundSchedule,
+  updateAutoFundSchedule,
+  setAutoFundStatus,
+  listConfigHistory,
+  AutoFundConfigError,
+} from "../vault/autoFundConfig";
 import { buildSubscriptionsContext, type SubscriptionsContext } from "../fin/subscriptionContext";
 import {
   buildBalanceReconciliation,
@@ -179,6 +208,7 @@ import {
   listConversations,
   loadActiveConversation,
   loadConversationById,
+  noteActionOutcome,
   reopenConversation,
   startNewConversation,
   titleIfUnset,
@@ -369,6 +399,7 @@ import {
   isUniqueViolation,
 } from "../idempotency";
 import rateLimit from "express-rate-limit";
+import { sharedRateLimitStore } from "../rateLimitStore";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { adminAuditTrail } from "../adminAudit";
 import { adminIpAllowlist } from "../adminIpAllowlist";
@@ -10647,43 +10678,25 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           return;
         }
 
-        const created = await db.transaction(async (tx) => {
-          const [vault] = await tx
-            .select()
-            .from(vaultSavings)
-            .where(and(
-              eq(vaultSavings.id, vaultId),
-              eq(vaultSavings.userId, userId),
-              eq(vaultSavings.isBroken, false),
-            ));
-          if (!vault) throw new Error("Vault not found or already closed");
-          if (vault.isCompleted) {
-            throw new Error("This vault has reached its target. Raise the target to keep funding it.");
-          }
-
-          const wallet = await getOrCreateWallet(userId);
-
-          const anchor = startDate.getTime() > now.getTime() ? startDate : now;
-          const nextRunAt = firstOccurrenceAtOrAfter(cadence.cadence, anchor);
-
-          const [row] = await tx
-            .insert(vaultAutoFundSchedules)
-            .values({
-              vaultId,
-              userId,
-              walletId: wallet.id,
-              amountKobo,
-              frequency: cadence.cadence.frequency,
-              executionDay: cadence.cadence.executionDay ?? null,
-              executionHour: cadence.cadence.executionHour,
-              executionMinute: cadence.cadence.executionMinute,
-              startDate,
-              endDate,
-              status: AUTOFUND_ACTIVE,
-              nextRunAt,
-            })
-            .returning();
-          return row;
+        // Delegated to the service so that the Vault screen and Fin take the SAME path: identical
+        // validation, identical constraints, and identical configuration history. A second
+        // implementation for Fin would drift, and the first thing to drift would be a validation rule.
+        const wallet = await getOrCreateWallet(userId);
+        const created = await createAutoFundSchedule({
+          userId,
+          vaultId,
+          walletId: wallet.id,
+          amountKobo,
+          cadence: {
+            frequency: String(req.body?.frequency ?? ""),
+            executionDay: req.body?.executionDay ?? null,
+            executionHour: req.body?.executionHour ?? null,
+            executionMinute: req.body?.executionMinute ?? 0,
+          },
+          startDate,
+          endDate,
+          changedBy: "customer",
+          now,
         });
 
         res.status(201).json({ schedule: created });
@@ -10719,64 +10732,23 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         const scheduleId = parseInt(String(req.params.id), 10);
         if (!Number.isFinite(scheduleId)) { res.status(400).json({ message: "Invalid schedule id" }); return; }
 
-        const updated = await db.transaction(async (tx) => {
-          const [existing] = await tx
-            .select()
-            .from(vaultAutoFundSchedules)
-            .where(and(
-              eq(vaultAutoFundSchedules.id, scheduleId),
-              eq(vaultAutoFundSchedules.userId, userId),
-            ))
-            .for("update");
-          if (!existing) throw new Error("Funding schedule not found");
-          if (existing.status === AUTOFUND_CANCELLED) {
-            throw new Error("This schedule has been cancelled. Set up a new one instead.");
-          }
-
-          const amountKobo =
-            req.body?.amount === undefined ? existing.amountKobo : tryToKobo(req.body.amount);
-          if (amountKobo === null || amountKobo <= 0) {
-            throw new Error("Enter an amount greater than zero.");
-          }
-
-          const cadence = validateCadence({
-            frequency: String(req.body?.frequency ?? existing.frequency),
-            executionDay:
-              req.body?.executionDay === undefined ? existing.executionDay : req.body.executionDay,
-            executionHour:
-              req.body?.executionHour === undefined ? existing.executionHour : req.body.executionHour,
-            executionMinute:
-              req.body?.executionMinute === undefined
-                ? existing.executionMinute
-                : req.body.executionMinute,
-          });
-          if (!cadence.ok) throw new Error(cadence.message);
-
-          let endDate = existing.endDate;
-          if (req.body?.endDate !== undefined) {
-            endDate = req.body.endDate === null ? null : new Date(String(req.body.endDate));
-            if (endDate && Number.isNaN(endDate.getTime())) {
-              throw new Error("End date is not a valid date.");
-            }
-          }
-
-          const nextRunAt = firstOccurrenceAtOrAfter(cadence.cadence, new Date());
-
-          const [row] = await tx
-            .update(vaultAutoFundSchedules)
-            .set({
-              amountKobo,
-              frequency: cadence.cadence.frequency,
-              executionDay: cadence.cadence.executionDay ?? null,
-              executionHour: cadence.cadence.executionHour,
-              executionMinute: cadence.cadence.executionMinute,
-              endDate,
-              nextRunAt,
-              updatedAt: new Date(),
-            })
-            .where(eq(vaultAutoFundSchedules.id, scheduleId))
-            .returning();
-          return row;
+        // Same service as the create path, for the same reason — and this is the call that makes an
+        // edit preserve what it replaced instead of overwriting it.
+        const updated = await updateAutoFundSchedule({
+          userId,
+          scheduleId,
+          amountKobo: req.body?.amount === undefined ? undefined : tryToKobo(req.body.amount),
+          frequency: req.body?.frequency === undefined ? undefined : String(req.body.frequency),
+          executionDay: req.body?.executionDay,
+          executionHour: req.body?.executionHour,
+          executionMinute: req.body?.executionMinute,
+          endDate:
+            req.body?.endDate === undefined
+              ? undefined
+              : req.body.endDate === null
+                ? null
+                : new Date(String(req.body.endDate)),
+          changedBy: "customer",
         });
 
         res.json({ schedule: updated });
@@ -10803,65 +10775,15 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           return;
         }
 
-        const updated = await db.transaction(async (tx) => {
-          const [existing] = await tx
-            .select()
-            .from(vaultAutoFundSchedules)
-            .where(and(
-              eq(vaultAutoFundSchedules.id, scheduleId),
-              eq(vaultAutoFundSchedules.userId, userId),
-            ))
-            .for("update");
-          if (!existing) throw new Error("Funding schedule not found");
-          if (existing.status === AUTOFUND_CANCELLED) {
-            throw new Error("This schedule has already been cancelled");
-          }
-
-          if (action === "cancel") {
-            const [row] = await tx
-              .update(vaultAutoFundSchedules)
-              .set({
-                status: AUTOFUND_CANCELLED,
-                cancelledReason: "customer",
-                updatedAt: new Date(),
-              })
-              .where(eq(vaultAutoFundSchedules.id, scheduleId))
-              .returning();
-            return row;
-          }
-
-          if (action === "pause") {
-            const [row] = await tx
-              .update(vaultAutoFundSchedules)
-              .set({ status: AUTOFUND_PAUSED, updatedAt: new Date() })
-              .where(eq(vaultAutoFundSchedules.id, scheduleId))
-              .returning();
-            return row;
-          }
-
-          const [vault] = await tx
-            .select()
-            .from(vaultSavings)
-            .where(eq(vaultSavings.id, existing.vaultId));
-          if (!vault || vault.isBroken) {
-            throw new Error("That vault is closed, so its funding cannot be resumed");
-          }
-
-          const nextRunAt = firstOccurrenceAtOrAfter(
-            {
-              frequency: existing.frequency as "daily" | "weekly" | "monthly",
-              executionDay: existing.executionDay,
-              executionHour: existing.executionHour,
-              executionMinute: existing.executionMinute,
-            },
-            new Date(),
-          );
-          const [row] = await tx
-            .update(vaultAutoFundSchedules)
-            .set({ status: AUTOFUND_ACTIVE, nextRunAt, updatedAt: new Date() })
-            .where(eq(vaultAutoFundSchedules.id, scheduleId))
-            .returning();
-          return row;
+        // Delegated so a pause, resume or cancel records a configuration version too. A status
+        // change alters no field a diff would reveal, so without a version written at the moment it
+        // happens, "when did I pause this" is unanswerable.
+        const updated = await setAutoFundStatus({
+          userId,
+          scheduleId,
+          action,
+          cancelledReason: action === "cancel" ? "customer" : null,
+          changedBy: "customer",
         });
 
         res.json({ schedule: updated });
@@ -13541,7 +13463,68 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   );
 
 
-  const aiChatLimiter = rateLimit({ windowMs: 60 * 1000, max: 15, message: { reply: "Too many requests. Please wait a moment." } });
+  /*
+   * ── Fin's rate limits ──────────────────────────────────────────────────────────────────────
+   *
+   * All three use `sharedRateLimitStore`, the Postgres-backed counter, NOT the default in-process
+   * memory store. `aiChatLimiter` used to use the default, which meant the "15 a minute" it
+   * advertised was 15 per PROCESS: running two instances silently made it 30, and the way to defeat
+   * it was to scale the service up. A limit that loosens as you add capacity is not a limit, and it
+   * is worse than none because it reads as protection in code review.
+   *
+   * Keyed by user id rather than IP. These routes are all behind `isAuthenticated`, the cost being
+   * bounded is per-account (model tokens, database reads, configuration writes), and an IP key
+   * would punish everyone sharing a mobile carrier NAT.
+   *
+   * The buckets are separate so one cannot exhaust another: a customer working through several
+   * budget edits should not lose the ability to ask Fin a question.
+   */
+  const finLimitKey = (req: any) =>
+    req.session?.userId ?? req.localUser?.id ?? req.user?.claims?.sub ?? "unauthenticated";
+
+  const aiChatLimiter = rateLimit({
+    store: sharedRateLimitStore("fin-chat"),
+    windowMs: 60 * 1000,
+    max: 15,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: finLimitKey,
+    message: { reply: "Too many requests. Please wait a moment." },
+  });
+
+  /**
+   * Fin's planning CRUD — budgets, goals and memory. 30 a minute.
+   *
+   * Higher than the chat limit because these are cheap writes a customer may legitimately make in
+   * a burst while tidying up budgets, and lower than the general API limit because each one is a
+   * write to their own configuration.
+   */
+  const finWriteLimiter = rateLimit({
+    store: sharedRateLimitStore("fin-write"),
+    windowMs: 60 * 1000,
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: finLimitKey,
+    message: { message: "Too many changes at once. Please wait a moment and try again." },
+  });
+
+  /**
+   * Confirming a proposed action. 10 a minute — the same allowance as `financialLimiter`.
+   *
+   * Tighter than the write limiter on purpose: these are the requests that create mandates, and one
+   * of them carries a PIN. A tight bucket here also bounds PIN-guessing against this route,
+   * independently of the account lockout that the PIN gate applies.
+   */
+  const finActionLimiter = rateLimit({
+    store: sharedRateLimitStore("fin-action"),
+    windowMs: 60 * 1000,
+    max: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: finLimitKey,
+    message: { message: "Too many confirmations at once. Please wait a moment." },
+  });
 
   app.get("/api/ai/fin/conversation", isAuthenticated, async (req: any, res) => {
     try {
@@ -13670,7 +13653,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.put("/api/fin/budgets/:category", isAuthenticated, async (req: any, res) => {
+  app.put("/api/fin/budgets/:category", isAuthenticated, finWriteLimiter, async (req: any, res) => {
     try {
       const limit = Number(req.body?.limit);
       const budget = await setBudget(getUserId(req), String(req.params.category), limit);
@@ -13681,7 +13664,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.delete("/api/fin/budgets/:category", isAuthenticated, async (req: any, res) => {
+  app.delete("/api/fin/budgets/:category", isAuthenticated, finWriteLimiter, async (req: any, res) => {
     try {
       const removed = await deleteBudget(getUserId(req), String(req.params.category));
       if (!removed) { res.status(404).json({ message: "No budget set for that category" }); return; }
@@ -13733,7 +13716,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.post("/api/fin/goals", isAuthenticated, async (req: any, res) => {
+  app.post("/api/fin/goals", isAuthenticated, finWriteLimiter, async (req: any, res) => {
     try {
       const goal = await createGoal(getUserId(req), {
         name: String(req.body?.name ?? ""),
@@ -13750,7 +13733,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.patch("/api/fin/goals/:id", isAuthenticated, async (req: any, res) => {
+  app.patch("/api/fin/goals/:id", isAuthenticated, finWriteLimiter, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       if (!Number.isInteger(id) || id <= 0) { res.status(400).json({ message: "Invalid goal" }); return; }
@@ -13770,7 +13753,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.delete("/api/fin/goals/:id", isAuthenticated, async (req: any, res) => {
+  app.delete("/api/fin/goals/:id", isAuthenticated, finWriteLimiter, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       if (!Number.isInteger(id) || id <= 0) { res.status(400).json({ message: "Invalid goal" }); return; }
@@ -13797,7 +13780,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.put("/api/fin/memory/:kind", isAuthenticated, async (req: any, res) => {
+  app.put("/api/fin/memory/:kind", isAuthenticated, finWriteLimiter, async (req: any, res) => {
     try {
       const entry = await setMemory(getUserId(req), String(req.params.kind), req.body?.value);
       res.json({ entry });
@@ -13807,7 +13790,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.delete("/api/fin/memory/:kind", isAuthenticated, async (req: any, res) => {
+  app.delete("/api/fin/memory/:kind", isAuthenticated, finWriteLimiter, async (req: any, res) => {
     try {
       const removed = await forgetMemory(getUserId(req), String(req.params.kind));
       if (!removed) { res.status(404).json({ message: "Fin was not keeping that" }); return; }
@@ -13818,7 +13801,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.delete("/api/fin/memory", isAuthenticated, async (req: any, res) => {
+  app.delete("/api/fin/memory", isAuthenticated, finWriteLimiter, async (req: any, res) => {
     try {
       const removed = await forgetMemory(getUserId(req));
       res.json({ success: true, removed });
@@ -13826,6 +13809,162 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       internalError(res, e, "Could not clear what Fin remembers");
     }
   });
+
+  /*
+   * ── Confirming a Fin action ────────────────────────────────────────────────────────────────
+   *
+   * This is what makes a Fin action real. Before it, Fin handed the CLIENT an endpoint, a method
+   * and a body; the client called it and rendered its own success message. Nothing on the server
+   * recorded that the action had been offered, and nothing ever told Fin whether it worked — so it
+   * could not confirm a success and could not report a failure.
+   *
+   * The request now names only an ID. The server looks up what it offered, decides what that id
+   * means, executes it through the product's own service, and writes the real outcome back into the
+   * conversation. Fin says "done" because the backend said so, and says "that failed" otherwise.
+   *
+   * ## Why the body no longer carries an endpoint
+   *
+   * A client-supplied endpoint is a request to proxy an arbitrary call through Fin's confirmation
+   * UI. It happened to be safe because `proposeActions` only ever emitted three fixed paths, but
+   * that was a property of one function rather than of the design. An id whose meaning is resolved
+   * server-side against an allowlist cannot name a route at all — least of all one that moves money.
+   *
+   * ## PIN
+   *
+   * Actions that create a debit mandate (Auto Fund, a future-dated bill) pass through the product's
+   * existing PIN gate, unchanged, because that is what the Vault and subscription screens already
+   * require for the same records. Fin gets no relaxation. The PIN is read by the gate from the
+   * request body and is never written to `fin_pending_actions` or to the audit trail.
+   */
+  app.post(
+    "/api/fin/actions/:id/confirm",
+    isAuthenticated,
+    finActionLimiter,
+    checkSuspension,
+    requireNoLockout,
+    async (req: any, res) => {
+      const userId = getUserId(req);
+      const ip = getClientIp(req);
+      const actionId = String(req.params.id ?? "");
+
+      try {
+        const existing = await loadAction(userId, actionId);
+        // 404 rather than 403, matching the conversation routes: a 403 would confirm that an action
+        // with this id exists and belongs to somebody else.
+        if (!existing) { res.status(404).json({ message: "That action is no longer available." }); return; }
+
+        // Replay: return what happened rather than doing it twice. A double tap on a slow
+        // connection must not create two budgets.
+        if (existing.status === "executed" && existing.result) {
+          res.json({
+            success: true,
+            alreadyExecuted: true,
+            message: String(existing.result.message ?? "That was already done."),
+            action: { id: existing.id, kind: existing.kind },
+          });
+          return;
+        }
+
+        if (existing.expiresAt.getTime() <= Date.now()) {
+          res.status(410).json({
+            message: "That suggestion has expired. Ask Fin again and it will offer it afresh.",
+          });
+          return;
+        }
+
+        if (!isSafeFinAction(existing.kind)) {
+          await auditFinActionForbidden({ userId, ipAddress: ip, kind: String(existing.kind), actionId });
+          res.status(400).json({ message: "Fin cannot perform that action." });
+          return;
+        }
+
+        // The PIN gate runs BEFORE the row is claimed, so a wrong PIN leaves the action pending and
+        // retryable instead of consuming it.
+        let pinVerified = false;
+        if (requiresPin(existing.kind)) {
+          const outcome = await checkPinForDebit(userId, req.body?.pin, {
+            biometricAuthorized: consumeBiometricAuthorization(req, "transfer"),
+            webauthnAuthorized: consumeWebauthnAuthorization(req, "transfer"),
+          });
+          if (!outcome.ok) { res.status(outcome.status).json(outcome.body); return; }
+          if (req.session) req.session.stepUpVerifiedAt = Date.now();
+          pinVerified = true;
+        }
+
+        // Claiming is the idempotency guarantee: an UPDATE ... WHERE status = 'pending' that two
+        // concurrent requests race for in the database, so exactly one proceeds.
+        const claimed = await claimForExecution(userId, actionId);
+        if (!claimed) {
+          const latest = await loadAction(userId, actionId);
+          if (latest?.status === "executed" && latest.result) {
+            res.json({
+              success: true,
+              alreadyExecuted: true,
+              message: String(latest.result.message ?? "That was already done."),
+              action: { id: latest.id, kind: latest.kind },
+            });
+            return;
+          }
+          res.status(409).json({ message: "That action is already being processed." });
+          return;
+        }
+
+        const outcome = await executeFinAction({
+          kind: claimed.kind,
+          payload: claimed.payload,
+          ctx: { userId, pinVerified, now: new Date() },
+        });
+
+        if (!outcome.ok) {
+          await markFailed({ userId, id: actionId, reason: outcome.message.slice(0, 300) });
+          await auditFinActionFailed({
+            userId,
+            ipAddress: ip,
+            kind: claimed.kind,
+            actionId,
+            // A short code, not the customer-facing message: an error string can carry a balance.
+            reason: outcome.status === 401 ? "pin_required" : `rejected_${outcome.status}`,
+          });
+          // Recorded in the conversation so Fin cannot later imply it succeeded.
+          await noteActionOutcome(
+            userId,
+            claimed.conversationId,
+            `That did not go through. ${outcome.message}`,
+          );
+          res.status(outcome.status).json({ success: false, message: outcome.message });
+          return;
+        }
+
+        await markExecuted({ userId, id: actionId, result: { message: outcome.message, ...(outcome.record ?? {}) } });
+        await auditFinActionExecuted({
+          userId,
+          ipAddress: ip,
+          kind: claimed.kind,
+          actionId,
+          recordId: (outcome.record?.id as string | number | undefined) ?? null,
+          recordType: claimed.kind,
+        });
+        await noteActionOutcome(userId, claimed.conversationId, outcome.message);
+
+        res.json({
+          success: true,
+          message: outcome.message,
+          action: { id: claimed.id, kind: claimed.kind },
+          record: outcome.record ?? null,
+        });
+      } catch (e: any) {
+        if (e instanceof ForbiddenFinActionError) {
+          await auditFinActionForbidden({ userId, ipAddress: ip, kind: e.kind, actionId });
+          res.status(400).json({ message: "Fin cannot perform that action." });
+          return;
+        }
+        // Release the claim so a transient fault does not strand the customer's button forever.
+        await releaseClaim(userId, actionId);
+        console.error("[Fin] action confirm failed:", e?.message ?? e);
+        res.status(500).json({ success: false, message: "That could not be completed. Please try again." });
+      }
+    },
+  );
 
   app.post("/api/ai/money-chat", isAuthenticated, aiChatLimiter, async (req: any, res) => {
     try {
@@ -13897,6 +14036,17 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       let commitments: Commitment[] | undefined;
       let vaultBalance = 0;
       let vaultsContext: VaultsContext | undefined;
+      /**
+       * Vaults that could take an Auto Fund, carrying the live schedule id where one exists.
+       *
+       * Built from the raw rows rather than from `vaultsContext`, which deliberately does not expose
+       * primary keys — the prompt has no use for an id, and putting one in the model's context so
+       * that a route could read it back out would be the wrong reason to widen it.
+       *
+       * Only vaults still saving qualify: a completed or broken vault cannot be funded, and offering
+       * to fund one would produce a confirmation that always fails.
+       */
+      let eligibleVaults: Array<{ id: number; name: string; scheduleId: number | null }> = [];
       let recurringPayments: SubscriptionsContext | undefined;
       let budgetsWithProgress: BudgetProgress[] | undefined;
       let goalsWithProgress: GoalProgress[] | undefined;
@@ -13934,14 +14084,18 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       //    must not be lost to a failure anywhere else in this handler.
       try {
         const vaultRows = await getVaults(scope);
-        const [autoFundSchedules, autoFundOccurrences] = await Promise.all([
+        const [autoFundSchedules, autoFundOccurrences, configVersions] = await Promise.all([
           getAutoFundSchedules(scope),
           getAutoFundOccurrences(scope),
+          // The authoritative answer to "what was my Auto Fund before". Passed in so the prompt can
+          // read a recorded configuration instead of deducing one from past contributions.
+          listConfigHistory(userId),
         ]);
         vaultsContext = buildVaultsContext({
           vaults: vaultRows,
           schedules: autoFundSchedules,
           occurrences: autoFundOccurrences,
+          configVersions,
           now,
         });
 
@@ -13951,10 +14105,32 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         vaultBalance = vaultRows
           .filter((v) => !v.isCompleted && !v.isBroken)
           .reduce((sum, v) => sum + (Number(v.savedAmount) || 0), 0);
+
+        // A vault keeps at most one live schedule, so the first active-or-paused row is the one an
+        // edit would target. A cancelled row is ignored: the customer would be creating afresh.
+        const liveScheduleByVault = new Map<number, number>();
+        for (const s of autoFundSchedules) {
+          const status = String(s.status ?? "").trim().toLowerCase();
+          if (status !== "active" && status !== "paused") continue;
+          if (typeof s.vaultId === "number" && !liveScheduleByVault.has(s.vaultId)) {
+            liveScheduleByVault.set(s.vaultId, s.id);
+          }
+        }
+
+        eligibleVaults = vaultRows
+          .filter((v) => !v.isCompleted && !v.isBroken && typeof v.id === "number")
+          .map((v) => ({
+            id: v.id as number,
+            name: String(v.name ?? "").trim() || "Vault",
+            scheduleId: liveScheduleByVault.get(v.id as number) ?? null,
+          }));
       } catch (e: any) {
         console.error(`[Fin] vault data unavailable (${e?.message}) — answering without it.`);
         vaultsContext = undefined;
         vaultBalance = 0;
+        // Left empty so no Auto Fund is offered against vaults that could not be read. An offer
+        // built on a failed read would be a confirmation that cannot succeed.
+        eligibleVaults = [];
       }
 
       // 3. The planning store: what the customer set up themselves.
@@ -14130,6 +14306,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         suggestions: budgetSuggestions,
         hasStatedIncome: memory ? statedMonthlyIncome(memory) !== null : false,
         now,
+        eligibleVaults,
+        makeId: newActionId,
       });
 
       const turnInstructions: string[] = [];
@@ -14140,6 +14318,53 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const conversationId = await getOrCreateActiveConversation(userId);
       const existing = await loadActiveConversation(userId);
       const priorTurns = existing ? historyForModel(existing.turns) : [];
+
+      /*
+       * Persist what was offered, so confirming it later is a lookup rather than a client-supplied
+       * instruction. Best-effort: if this write fails the customer still gets their answer, and the
+       * buttons simply will not confirm — which is the safe direction to fail in.
+       */
+      if (proposedActions.length) {
+        try {
+          await recordProposedActions({
+            userId,
+            conversationId,
+            actions: proposedActions.map((a) => ({
+              id: a.id,
+              kind: a.kind,
+              label: a.label,
+              summary: a.summary,
+              payload: a.payload,
+              requiresPin: a.requiresPin,
+            })),
+            now,
+          });
+        } catch (e: any) {
+          console.error(`[Fin] could not record proposed actions (${e?.message}).`);
+        }
+      }
+
+      /*
+       * One audit line per turn naming the CATEGORIES read, never the figures.
+       *
+       * Fire-and-forget: an audit write must not delay or fail a customer's answer. Per turn rather
+       * than per query, because a dozen rows per question produces a table nobody inspects — which
+       * is the appearance of oversight rather than the substance of it.
+       */
+      void auditFinDataAccess({
+        userId,
+        ipAddress: getClientIp(req),
+        categories: [
+          "balance",
+          "transactions",
+          ...(fees ? ["fees"] : []),
+          ...(vaultsContext ? ["vaults", "auto_fund"] : []),
+          ...(recurringPayments ? ["subscriptions"] : []),
+          ...(budgetsWithProgress ? ["budgets"] : []),
+          ...(goalsWithProgress ? ["goals"] : []),
+          ...(noteSearch ? ["narration_search"] : []),
+        ],
+      }).catch(() => {});
 
       await appendTurn(userId, conversationId, { role: "user", text: String(message).slice(0, 4000) });
       await titleIfUnset(userId, conversationId, String(message));

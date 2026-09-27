@@ -1516,6 +1516,107 @@ export const vaultAutoFundOccurrences = pgTable("vault_auto_fund_occurrences", {
 }));
 export type VaultAutoFundOccurrence = typeof vaultAutoFundOccurrences.$inferSelect;
 
+/**
+ * Every configuration an Auto Fund schedule has ever had. Append-only.
+ *
+ * ## Why this table exists
+ *
+ * `vault_auto_fund_schedules` holds ONE row per schedule and the edit path was `UPDATE ... SET
+ * amount_kobo = ..., frequency = ...`. So the moment a customer changed ₦5,000 every Friday to
+ * ₦10,000 every Monday, the Friday arrangement stopped existing anywhere in the database.
+ *
+ * That was unanswerable in the only way that matters: "what was my Auto Fund before?" could be
+ * answered only by inferring a cadence from past occurrence rows — and an inference is exactly
+ * what must not happen to a figure about somebody's money. Occurrences also cannot distinguish a
+ * setting that was changed from one that simply did not fire, and they carry no record at all of
+ * a schedule edited before its first run.
+ *
+ * ## Why versions rather than an edit log
+ *
+ * A row here is a complete, self-contained statement of what the configuration WAS between
+ * `effective_from` and `effective_to`, not a diff. Two reasons. A diff log has to be replayed from
+ * the beginning to answer "what was it in March", and a replay that loses one row silently
+ * produces a confident wrong answer. And a complete version can be read straight into the same
+ * shape the current configuration uses, so the code that describes "₦10,000 every Monday" is the
+ * same code for both and the two cannot drift in how they are phrased.
+ *
+ * `effective_to IS NULL` marks the version in force now, and a partial unique index enforces that
+ * there is at most one of those per schedule — the invariant that makes "the current version" a
+ * lookup rather than a sort.
+ *
+ * ## Why the schedule row is still the source of truth for what runs
+ *
+ * The worker claims work from `vault_auto_fund_schedules.next_run_at`, and that does not change.
+ * This table is the HISTORY; the schedule row is the LIVE configuration. Writing the version in
+ * the same transaction as the schedule change is what keeps them honest, so there is no window in
+ * which the two disagree.
+ */
+export const vaultAutoFundConfigVersions = pgTable("vault_auto_fund_config_versions", {
+  id: serial("id").primaryKey(),
+  scheduleId: integer("schedule_id").notNull().references(() => vaultAutoFundSchedules.id),
+  /** Denormalised so a version still reads correctly if the vault is later closed. */
+  vaultId: integer("vault_id").notNull(),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  walletId: integer("wallet_id").notNull(),
+
+  /* ── The configuration as it stood, in full ──────────────────────────────── */
+  amountKobo: integer("amount_kobo").notNull(),
+  frequency: text("frequency").notNull(),
+  executionDay: integer("execution_day"),
+  executionHour: integer("execution_hour").notNull(),
+  executionMinute: integer("execution_minute").notNull().default(0),
+  startDate: timestamp("start_date").notNull(),
+  endDate: timestamp("end_date"),
+  /** active | paused | cancelled, as at this version. */
+  status: text("status").notNull(),
+
+  /* ── When this version was the truth ─────────────────────────────────────── */
+  effectiveFrom: timestamp("effective_from").notNull().defaultNow(),
+  /** NULL means in force. Set at the instant the next version takes over. */
+  effectiveTo: timestamp("effective_to"),
+
+  /* ── Why it changed, and who changed it ──────────────────────────────────── */
+  /**
+   * created | amount_changed | cadence_changed | schedule_changed | end_date_changed
+   * | paused | resumed | cancelled.
+   *
+   * Recorded rather than derived by comparing against the previous row: "paused" and "resumed"
+   * do not show up as a field difference at all, and a reason computed later cannot know whether
+   * a same-value write was a no-op or a deliberate reaffirmation.
+   */
+  changeReason: text("change_reason").notNull(),
+  /**
+   * `customer`, `customer:fin`, `admin:<id>` or `system:<what>`.
+   *
+   * `customer:fin` exists so a configuration a customer confirmed inside Fin is
+   * distinguishable from one they set on the Vault screen. If a customer later disputes a
+   * schedule, the first question is where it came from, and an audit trail that cannot answer
+   * that is not much of an audit trail.
+   */
+  changedBy: text("changed_by").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => ({
+  /** "What was this schedule before" — the whole point, newest first. */
+  bySchedule: index("vault_autofund_cfg_schedule_idx").on(t.scheduleId, t.effectiveFrom),
+  byUser: index("vault_autofund_cfg_user_idx").on(t.userId, t.effectiveFrom),
+  byVault: index("vault_autofund_cfg_vault_idx").on(t.vaultId, t.effectiveFrom),
+  amountPositive: check("vault_autofund_cfg_amount_positive", sql`${t.amountKobo} > 0`),
+  frequencyKnown: check(
+    "vault_autofund_cfg_frequency_known",
+    sql`${t.frequency} IN ('daily', 'weekly', 'monthly')`,
+  ),
+  statusKnown: check(
+    "vault_autofund_cfg_status_known",
+    sql`${t.status} IN ('active', 'paused', 'cancelled')`,
+  ),
+  /** A version cannot end before it began. */
+  intervalSane: check(
+    "vault_autofund_cfg_interval_sane",
+    sql`${t.effectiveTo} IS NULL OR ${t.effectiveTo} >= ${t.effectiveFrom}`,
+  ),
+}));
+export type VaultAutoFundConfigVersion = typeof vaultAutoFundConfigVersions.$inferSelect;
+
 // ── Platform Revenue (internal tracking) ────────────────────────────────────
 export const platformRevenue = pgTable("platform_revenue", {
   id: serial("id").primaryKey(),

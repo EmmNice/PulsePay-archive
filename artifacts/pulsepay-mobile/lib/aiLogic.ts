@@ -24,14 +24,20 @@ export interface FinConversationSummary {
 }
 
 export interface FinAction {
+  /** Server-issued action id. The confirmation needs nothing else. */
+  id?: string;
   kind: string;
   label: string;
   summary: string;
   endpoint: string;
   method: 'PUT' | 'POST';
   body: Record<string, unknown>;
-  status?: 'running' | 'done' | 'failed';
+  /** True when the transaction PIN is required, as for any other debit mandate. */
+  requiresPin?: boolean;
+  status?: 'idle' | 'running' | 'done' | 'failed';
   error?: string;
+  /** What the backend reported. Shown instead of a generic success line. */
+  result?: string;
 }
 
 export function queryKeyForFinAction(endpoint: string): string | null {
@@ -39,6 +45,32 @@ export function queryKeyForFinAction(endpoint: string): string | null {
   if (endpoint.startsWith('/api/fin/budgets')) return '/api/fin/budgets';
   if (endpoint.startsWith('/api/fin/memory')) return '/api/fin/memory';
   return null;
+}
+
+/**
+ * Which cached list to refresh after an action, resolved from its KIND.
+ *
+ * The endpoint used to name the record type, so it could be read from the URL. It no longer can:
+ * every action now confirms against `/api/fin/actions/<id>/confirm`, which is the whole point —
+ * the client does not choose what an action does. The kind is what remains, and it is the more
+ * honest thing to switch on anyway.
+ */
+export function queryKeyForFinActionKind(kind: string): string | null {
+  switch (kind) {
+    case 'create_goal':
+      return '/api/fin/goals';
+    case 'create_budget':
+      return '/api/fin/budgets';
+    case 'remember_income':
+      return '/api/fin/memory';
+    case 'create_auto_fund':
+    case 'update_auto_fund':
+      return '/api/vault';
+    case 'create_subscription':
+      return '/api/subscriptions';
+    default:
+      return null;
+  }
 }
 
 export interface FinMessageModel {

@@ -760,9 +760,33 @@ function formatVaults(ctx: FinancialContext): string {
     ` amount or day to another has old contributions that disagree with the current schedule, and` +
     ` reading the pattern instead of the schedule would confidently describe the arrangement they` +
     ` just replaced. The contributions answer what has happened; the schedule answers what is set.\n` +
-    `If they ask what the schedule used to be, say what the contributions show happened on those` +
-    ` dates, and be clear that is what ran rather than a former setting — the previous setting` +
-    ` itself is not in your records.\n` +
+    (v.autoFundHistory === undefined
+      ? `If they ask what the schedule used to be, say what the contributions show happened on those` +
+        ` dates, and be clear that is what ran rather than a former setting — the previous setting` +
+        ` itself is not in your records.\n`
+      : v.autoFundHistory.length === 0
+        ? `## PREVIOUS AUTO FUND SETTINGS\nNone. The configuration history was checked and this` +
+          ` schedule has not been changed since it was set up, so its current settings are also its` +
+          ` original ones. If they ask what it used to be, say it has not been changed.\n`
+        : `## PREVIOUS AUTO FUND SETTINGS — the authoritative record, newest first\n` +
+          v.autoFundHistory
+            .map(
+              (h) =>
+                `- ${money(h.amount)} ${h.cadence || h.frequency}, status ${h.status}.` +
+                ` In force from ${h.effectiveFrom} until ${h.effectiveTo ?? "unknown"}.` +
+                ` Changed because: ${h.changeReason}.` +
+                (h.viaFin ? ` Set up here, in this assistant.` : "") +
+                (h.backfilled
+                  ? ` NOTE: this entry records the settings correctly but was reconstructed when` +
+                    ` history keeping began, so it is not evidence of what was chosen originally.`
+                  : ""),
+            )
+            .join("\n") +
+          `\nTHIS IS WHERE "what was my Auto Fund before" IS ANSWERED. These are recorded` +
+          ` configurations with the dates they were in force, not deductions. Use them, and never` +
+          ` work a former setting out from the contribution history when a line above covers it.\n` +
+          `If they ask about a period older than the earliest entry, say the configuration for that` +
+          ` time is not recorded. Do not extend the oldest entry backwards to cover it.\n`) +
     `Interest: where a rate is shown it is the rate on record. You cannot project what a Vault will` +
     ` be worth at maturity, so do not produce a figure for it.`
   );

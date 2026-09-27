@@ -27,6 +27,7 @@ import {
   groupConversations,
   parseFinBlocks,
   queryKeyForFinAction,
+  queryKeyForFinActionKind,
   splitBold,
   trendPresentation,
   turnsToMessages,
@@ -40,6 +41,7 @@ import {
 import { onFinThreadReset } from '@/lib/finThreadReset';
 import type { Wallet } from '@/lib/types';
 import { FinMark } from '@/components/brand/FinMark';
+import { PinSheet } from '@/components/PinSheet';
 
 const AT_BOTTOM_THRESHOLD_PX = 96;
 
@@ -70,6 +72,17 @@ export default function MoneyAIScreen() {
   const [sending, setSending] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
+  /**
+   * Which action is waiting on a PIN, if any.
+   *
+   * Held here rather than on the action itself so the sheet is a single instance: two actions in one
+   * reply must not be able to raise two PIN prompts at once.
+   */
+  const [pinFor, setPinFor] = useState<
+    { messageIndex: number; actionIndex: number; label: string } | null
+  >(null);
+  const [pinError, setPinError] = useState<string | undefined>(undefined);
+  const [pinBusy, setPinBusy] = useState(false);
 
   const walletQ = useQuery({
     queryKey: ['wallet'],
@@ -170,25 +183,75 @@ export default function MoneyAIScreen() {
         ),
       );
 
+    // An action that creates a debit mandate — automatic saving, or a future-dated bill — needs the
+    // transaction PIN, exactly as it does on the Vault and Subscriptions screens. Fin gets no
+    // relaxation of that, so the sheet is raised here and the PIN is sent with the confirmation.
+    // It is never typed into the conversation and never stored with the action.
+    if (action.requiresPin) {
+      setPinFor({ messageIndex, actionIndex, label: action.label });
+      return;
+    }
+
+    await runAction(messageIndex, actionIndex, patch);
+  };
+
+  /**
+   * Send the confirmation and report what the backend actually did.
+   *
+   * `done` is set only on a 2xx, which the server returns only after the write succeeded. A failure
+   * carries the server's own message so the customer is told the real reason rather than a generic
+   * one — and never told it worked when it did not.
+   */
+  const runAction = async (
+    messageIndex: number,
+    actionIndex: number,
+    patch: (next: Partial<FinAction>) => void,
+    pin?: string,
+  ) => {
+    const action = messages[messageIndex]?.actions?.[actionIndex];
+    if (!action) return;
+
     patch({ status: 'running', error: undefined });
 
     try {
-      if (action.method === 'PUT') await api.put(action.endpoint, action.body);
-      else await api.post(action.endpoint, action.body);
-      patch({ status: 'done', error: undefined });
+      const body = pin ? { ...action.body, pin } : action.body;
+      const result: any =
+        action.method === 'PUT'
+          ? await api.put(action.endpoint, body)
+          : await api.post(action.endpoint, body);
 
-      const key = queryKeyForFinAction(action.endpoint);
-      if (key) qc.invalidateQueries({ queryKey: [key] });
-    } catch (e) {
       patch({
-        status: 'failed',
-        error:
-          e instanceof ApiError
-            ? e.status === 429
-              ? 'Too many requests just now. Wait a moment and try again.'
-              : e.message
-            : 'That did not save. Please try again.',
+        status: 'done',
+        error: undefined,
+        // The server's own words, so the button reflects what was really recorded.
+        result: typeof result?.message === 'string' ? result.message : undefined,
       });
+      setPinFor(null);
+      setPinError(undefined);
+
+      const key = queryKeyForFinActionKind(action.kind) ?? queryKeyForFinAction(action.endpoint);
+      if (key) qc.invalidateQueries({ queryKey: [key] });
+      // The outcome is appended to the thread server-side, so refresh it rather than inventing a
+      // local message that could disagree with what Fin now knows.
+      qc.invalidateQueries({ queryKey: CONVERSATION_KEY });
+    } catch (e) {
+      const message =
+        e instanceof ApiError
+          ? e.status === 429
+            ? 'Too many requests just now. Wait a moment and try again.'
+            : e.message
+          : 'That did not save. Please try again.';
+
+      // A rejected PIN keeps the sheet open so it can be retried; the action is still pending
+      // server-side because the PIN is checked before the action is claimed.
+      if (pin && e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+        setPinError(message);
+        patch({ status: 'idle', error: undefined });
+        return;
+      }
+
+      setPinFor(null);
+      patch({ status: 'failed', error: message });
     }
   };
 
@@ -389,6 +452,52 @@ export default function MoneyAIScreen() {
         onSelect={(id) => openConversation.mutate(id)}
         onNewChat={() => newChat.mutate()}
         busy={newChat.isPending || openConversation.isPending}
+      />
+
+      {/*
+        The same PIN sheet the Vault and Subscription screens use, for the same reason: an action
+        that authorises future debits is a mandate, and Fin does not get a weaker gate than the rest
+        of the app. The PIN goes straight out with the confirmation — it is never typed into the
+        conversation, never stored with the action, and never logged.
+      */}
+      <PinSheet
+        visible={pinFor !== null}
+        onDismiss={() => {
+          setPinFor(null);
+          setPinError(undefined);
+        }}
+        onComplete={async (pin) => {
+          if (!pinFor) return;
+          const { messageIndex, actionIndex } = pinFor;
+          setPinBusy(true);
+          setPinError(undefined);
+          try {
+            await runAction(
+              messageIndex,
+              actionIndex,
+              (next) =>
+                setMessages((prev) =>
+                  prev.map((m, mi) =>
+                    mi !== messageIndex || !m.actions
+                      ? m
+                      : {
+                          ...m,
+                          actions: m.actions.map((a, ai) =>
+                            ai === actionIndex ? { ...a, ...next } : a,
+                          ),
+                        },
+                  ),
+                ),
+              pin,
+            );
+          } finally {
+            setPinBusy(false);
+          }
+        }}
+        label="Enter your PIN"
+        subtitle={pinFor?.label}
+        error={pinError}
+        loading={pinBusy}
       />
     </View>
   );

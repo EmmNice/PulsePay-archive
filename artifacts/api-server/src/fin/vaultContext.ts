@@ -216,11 +216,41 @@ export interface VaultContext {
   missedContributionCount: number;
 }
 
+/**
+ * A configuration this schedule used to have, from the authoritative version history.
+ *
+ * This is what makes "what was my Auto Fund before?" answerable without inference. Before the
+ * history table existed the only available evidence was past occurrences, and reading a cadence out
+ * of those cannot distinguish a setting that was changed from one that simply did not fire.
+ */
+export interface AutoFundHistoryEntry {
+  amount: number;
+  frequency: string;
+  /** "every Friday at 09:00", or "" when the stored columns do not establish one. */
+  cadence: string;
+  status: string;
+  /** When this configuration took effect, and when it stopped being the truth. */
+  effectiveFrom: string;
+  effectiveTo: string | null;
+  /** created | amount_changed | cadence_changed | paused | resumed | cancelled | … */
+  changeReason: string;
+  /** True when this version was reconstructed by the migration rather than observed. */
+  backfilled: boolean;
+  /** True when this version was set up inside Fin. */
+  viaFin: boolean;
+}
+
 export interface VaultsContext {
   vaults: VaultContext[];
   totalSaved: number;
   /** Set when the customer has no vault at all, so the prompt can say so positively. */
   none: boolean;
+  /**
+   * Superseded configurations, newest first. Present but empty means the history table was read and
+   * holds nothing earlier — which is a different statement from "not available", and the prompt
+   * distinguishes them.
+   */
+  autoFundHistory?: AutoFundHistoryEntry[];
 }
 
 function vaultState(v: VaultRecord): VaultContext["state"] {
@@ -279,10 +309,59 @@ function buildAutoFund(
  * and a cancelled row is used only when it is all there is — that is still the honest answer
  * to "is anything scheduled?", and it carries the reason it stopped.
  */
+export interface AutoFundConfigVersionRecord {
+  amountKobo: unknown;
+  frequency?: string | null;
+  executionDay?: number | null;
+  executionHour?: number | null;
+  executionMinute?: number | null;
+  status?: string | null;
+  effectiveFrom?: Date | string | null;
+  effectiveTo?: Date | string | null;
+  changeReason?: string | null;
+  changedBy?: string | null;
+}
+
+/**
+ * Turn version rows into superseded configurations.
+ *
+ * Only CLOSED versions are returned (`effectiveTo` set). The open one is the current configuration
+ * and is already described by `autoFund` — including it here would give the model two descriptions
+ * of the same arrangement, one of them labelled "before".
+ */
+export function buildAutoFundHistory(
+  rows: readonly AutoFundConfigVersionRecord[],
+  maxEntries = 6,
+): AutoFundHistoryEntry[] {
+  return rows
+    .filter((r) => toDate(r.effectiveTo) !== null)
+    .map((r) => {
+      const from = toDate(r.effectiveFrom);
+      const to = toDate(r.effectiveTo);
+      const changedBy = String(r.changedBy ?? "");
+      return {
+        amount: koboToNaira(r.amountKobo),
+        frequency: String(r.frequency ?? "").trim().toLowerCase(),
+        cadence: describeCadence(r),
+        status: String(r.status ?? "").trim().toLowerCase() || "unknown",
+        effectiveFrom: from ? isoDay(from) : "unknown date",
+        effectiveTo: to ? isoDay(to) : null,
+        changeReason: String(r.changeReason ?? "").trim() || "unknown",
+        // A backfilled version states the settings correctly but was not observed being created, so
+        // it must not be presented as "what you originally chose".
+        backfilled: changedBy === "system:backfill",
+        viaFin: changedBy === "customer:fin",
+      };
+    })
+    .sort((a, b) => (a.effectiveTo ?? "") < (b.effectiveTo ?? "") ? 1 : -1)
+    .slice(0, maxEntries);
+}
+
 export function buildVaultsContext(params: {
   vaults: readonly VaultRecord[];
   schedules?: readonly AutoFundScheduleRecord[];
   occurrences?: readonly AutoFundOccurrenceRecord[];
+  configVersions?: readonly AutoFundConfigVersionRecord[];
   now?: Date;
   maxContributions?: number;
 }): VaultsContext {
@@ -375,5 +454,12 @@ export function buildVaultsContext(params: {
   // Largest first: the vault holding the most money is the one a bare "my vault" means.
   vaults.sort((a, b) => b.saved - a.saved);
 
-  return { vaults, totalSaved: round2(totalSaved), none: vaults.length === 0 };
+  return {
+    vaults,
+    totalSaved: round2(totalSaved),
+    none: vaults.length === 0,
+    ...(params.configVersions
+      ? { autoFundHistory: buildAutoFundHistory(params.configVersions) }
+      : {}),
+  };
 }
