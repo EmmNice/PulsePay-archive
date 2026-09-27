@@ -29,6 +29,33 @@
 // system's own machinery, under a mandate the customer confirmed. It cannot move any money now,
 // and it cannot move money at all.
 //
+// ## A goal is only ever created ATTACHED to a Vault, and can now be deleted
+//
+// `create_goal` is gone as a standalone action. Not because goals are worthless — because the only
+// kind Fin could create was.
+//
+// A goal earns its keep in exactly two ways, and both need a Vault:
+//
+//   - PROGRESS. `goalProgress` reads `saved` from the linked Vault's balance
+//     (`vaultBalances.get(goal.vaultId)`). With no link, `saved` is null.
+//   - COMPLETION. `alertRules` skips any goal where `saved === null`, so an unlinked goal can never
+//     fire the "your goal is fully funded" notification. Not later, not ever.
+//
+// Fin passed `vaultId: null` every time, so every goal it created was the inert kind: no progress, no
+// notification, invisible in the app, and impossible to delete because no screen has ever called
+// `DELETE /api/fin/goals/:id`. A customer asked for help saving ₦500,000 four times, tapped the
+// button four times, was told "Done" four times, and finished with four records they could neither
+// see nor remove.
+//
+// What a goal adds OVER a Vault is worth keeping though: a Vault has a target but no target DATE, and
+// no completion alert. So a goal is now created as part of `create_vault`, linked to the Vault it is
+// about, where both of its functions actually work.
+//
+// `delete_goal` exists because the inert rows are already out there and Fin is the only part of the
+// product that knows about them. It removes one planning row belonging to the authenticated user — no
+// money, no schedule, no Vault. It is the smallest write in this module and the only way a customer
+// currently has to undo something Fin created.
+//
 // ## Recurring BILLS are not Fin's, even future-dated ones
 //
 // A future-dated DStv or electricity subscription was briefly on this list. Technically it qualified:
@@ -73,11 +100,11 @@
  */
 export const SAFE_FIN_ACTIONS = Object.freeze([
   "create_budget",
-  "create_goal",
   "remember_income",
   "create_auto_fund",
   "update_auto_fund",
   "create_vault",
+  "delete_goal",
 ] as const);
 
 /**

@@ -503,23 +503,54 @@ export function proposeActions(input: ProposalInput): ProposedAction[] {
         payload: {
           name: vaultNameFromMessage(message),
           targetAmount: amount,
+          // Attach the goal they already wrote down, so it starts tracking.
           ...(goalNeedingAVault ? { linkGoalId: goalNeedingAVault.id } : {}),
+          /*
+           * A goal is created only alongside the Vault, and only with a deadline.
+           *
+           * Its two functions — progress, and the "fully funded" notification — both read the linked
+           * Vault, so an unlinked goal does neither. A date is the one thing it adds that a Vault has
+           * no field for, so with no date there is nothing to add and none is created.
+           */
+          ...(!alreadyRecorded && !goalNeedingAVault && months ? { goal: { targetDate } } : {}),
         },
       }),
     );
+  }
 
-    // The bare goal is offered only when there is nothing recorded yet AND a date was given, which
-    // is the one case where a target with a deadline is worth writing down on its own.
-    if (!alreadyRecorded && months) {
+  /*
+   * Removing a savings goal.
+   *
+   * Offered because Fin created goals that nothing in the app can list or delete — a customer ended
+   * up with four identical ₦500,000 records and no way to clear them. One button per goal, never a
+   * bulk delete, so nothing is removed that the customer did not look at.
+   */
+  const wantsGoalRemoved =
+    /\b(delete|remove|clear|cancel|get\s+rid\s+of|take\s+off|drop)\b/i.test(lower) &&
+    /\b(goal|goals|target|targets)\b/i.test(lower);
+
+  if (wantsGoalRemoved) {
+    const candidates = (input.existingGoals ?? []).filter(
+      (g) => amount === null || Math.abs(g.target - amount) < 0.01,
+    );
+    // Duplicates first: they are the ones a customer is most likely clearing.
+    const ordered = [...candidates].sort((a, b) => {
+      const dupA = candidates.filter((g) => Math.abs(g.target - a.target) < 0.01).length;
+      const dupB = candidates.filter((g) => Math.abs(g.target - b.target) < 0.01).length;
+      return dupB - dupA;
+    });
+
+    for (const goal of ordered.slice(0, 3)) {
       out.push(
         action({
-          kind: "create_goal",
-          label: "Record this goal too",
+          kind: "delete_goal",
+          label: `Remove the ${money(goal.target)} goal`,
           summary:
-            `Also record a savings goal of ${money(amount)} over ${months} month${months === 1 ? "" : "s"}, ` +
-            `which works out at ${money(amount / months)} a month.`,
+            `Remove the savings goal of ${money(goal.target)}` +
+            (goal.targetDate ? ` set for ${goal.targetDate}` : ` with no date set`) +
+            `. Nothing else changes — no Vault is closed and no money moves.`,
           requiresPin: false,
-          payload: { name: "Savings goal", target: amount, targetDate },
+          payload: { goalId: goal.id },
         }),
       );
     }
