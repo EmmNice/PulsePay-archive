@@ -216,7 +216,45 @@ export function parseSavingCadence(text: string): ParsedCadence | null {
 
 /** Intent to arrange automatic saving, as opposed to setting a savings target. */
 const AUTO_SAVE_INTENT =
-  /\b(save|saving|put\s+aside|set\s+aside|auto\s*-?\s*fund|autofund|automatic(?:ally)?)\b/i;
+  /\b(save|saving|savings|vault|put\s+aside|set\s+aside|auto\s*-?\s*fund|autofund|automatic(?:ally)?)\b/i;
+
+/**
+ * The customer is asking to ALTER the arrangement they already have.
+ *
+ * This has to be stated, not inferred. "Save ₦5,000 every week" against an account that already has
+ * a schedule is ambiguous between changing that one and starting another, and a customer who meant
+ * the second and was offered the first is one tap away from having their existing arrangement
+ * rewritten. So an edit is proposed only when the words ask for one.
+ */
+const CHANGE_INTENT =
+  /\b(change|update|edit|adjust|increase|reduce|raise|lower|reset|modify|instead|make\s+(?:it|my|the)|move\s+it\s+to|switch\s+it\s+to)\b/i;
+
+/** The customer is asking for a separate arrangement, not an edit to an existing one. */
+const NEW_INTENT =
+  /\b(new|another|separate|different|additional|extra|second|start\s+a|open\s+a|create\s+a|set\s+up\s+a)\b/i;
+
+/** Occurrences in a year, for describing what a cadence adds up to. */
+const PER_YEAR: Readonly<Record<string, number>> = { daily: 365, weekly: 52, monthly: 12 };
+
+/**
+ * A name for a Vault, taken from the customer's own words where they gave one.
+ *
+ * "save 5000 weekly for school fees" becomes School fees. Nothing is invented from an amount or a
+ * date — with no stated purpose the vault is simply called Savings, which is honest and editable.
+ */
+export function vaultNameFromMessage(text: string): string {
+  const m = /\b(?:for|towards|toward|to\s+buy|for\s+my)\s+(?:my\s+|a\s+|an\s+|the\s+)?([a-z][a-z\s'-]{1,40})/i.exec(
+    String(text ?? ""),
+  );
+  if (!m) return "Savings";
+  const cleaned = m[1]!
+    .replace(/\b(every|each|per)\s+(day|week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b.*$/i, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  if (!cleaned || cleaned.length < 2) return "Savings";
+  const name = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+  return name.length > 60 ? name.slice(0, 60) : name;
+}
 
 export interface EligibleVault {
   id: number;
@@ -291,48 +329,100 @@ export function proposeActions(input: ProposalInput): ProposedAction[] {
    */
   if (AUTO_SAVE_INTENT.test(lower) && amount !== null && cadence !== null) {
     const vaults = input.eligibleVaults ?? [];
-    // Exactly one vault, or none. With several, which one to fund is the customer's decision and
-    // guessing it would arrange a debit against a pot they did not name.
-    if (vaults.length === 1) {
-      const vault = vaults[0]!;
-      const existing = vault.scheduleId ?? null;
-      if (existing) {
-        out.push(
-          action({
-            kind: "update_auto_fund",
-            label: "Change automatic saving",
-            summary:
-              `Change the automatic saving on ${vault.name} to ${money(amount)} ${cadence.phrase}. ` +
-              `Nothing is taken now — the first contribution follows the schedule.`,
-            requiresPin: true,
-            payload: {
-              scheduleId: existing,
-              amount,
-              frequency: cadence.frequency,
-              executionDay: cadence.executionDay,
-            },
-          }),
-        );
-      } else {
-        out.push(
-          action({
-            kind: "create_auto_fund",
-            label: "Set up automatic saving",
-            summary:
-              `Save ${money(amount)} ${cadence.phrase} into ${vault.name}, automatically. ` +
-              `Nothing is taken now — the first contribution follows the schedule.`,
-            requiresPin: true,
-            payload: {
-              vaultId: vault.id,
+    const withSchedule = vaults.filter((v) => v.scheduleId);
+    const wantsChange = CHANGE_INTENT.test(lower);
+    const wantsNew = NEW_INTENT.test(lower);
+
+    /** A new Vault, funded automatically. The target is disclosed, never hidden in a payload. */
+    const proposeNewVault = () => {
+      const perYear = PER_YEAR[cadence.frequency] ?? 12;
+      const target = amount * perYear;
+      const name = vaultNameFromMessage(message);
+      out.push(
+        action({
+          kind: "create_vault",
+          label: "Create this Vault",
+          summary:
+            `Open a new Vault called ${name}, saving ${money(amount)} ${cadence.phrase} ` +
+            `automatically, with a ${money(target)} target — that is a year at this rate. ` +
+            `It starts empty and nothing is taken today.`,
+          requiresPin: true,
+          payload: {
+            name,
+            targetAmount: target,
+            autoFund: {
               amount,
               frequency: cadence.frequency,
               executionDay: cadence.executionDay,
               executionHour: 9,
               executionMinute: 0,
             },
-          }),
-        );
-      }
+          },
+        }),
+      );
+    };
+
+    const proposeIntoExisting = (vault: EligibleVault) =>
+      out.push(
+        action({
+          kind: "create_auto_fund",
+          label: `Save into ${vault.name}`,
+          summary:
+            `Save ${money(amount)} ${cadence.phrase} into ${vault.name}, automatically. ` +
+            `Nothing is taken now — the first contribution follows the schedule.`,
+          requiresPin: true,
+          payload: {
+            vaultId: vault.id,
+            amount,
+            frequency: cadence.frequency,
+            executionDay: cadence.executionDay,
+            executionHour: 9,
+            executionMinute: 0,
+          },
+        }),
+      );
+
+    const proposeChange = (vault: EligibleVault) =>
+      out.push(
+        action({
+          kind: "update_auto_fund",
+          label: `Change saving on ${vault.name}`,
+          summary:
+            `Change the automatic saving on ${vault.name} to ${money(amount)} ${cadence.phrase}. ` +
+            `Nothing is taken now — the first contribution follows the schedule.`,
+          requiresPin: true,
+          payload: {
+            scheduleId: vault.scheduleId,
+            amount,
+            frequency: cadence.frequency,
+            executionDay: cadence.executionDay,
+          },
+        }),
+      );
+
+    if (wantsNew || vaults.length === 0) {
+      // They said "new", or they have nowhere to save yet. Both unambiguous.
+      proposeNewVault();
+    } else if (wantsChange) {
+      // An edit only ever targets a schedule the words point at. One live schedule is unambiguous;
+      // none or several is not, and Fin asks rather than picking one.
+      if (withSchedule.length === 1) proposeChange(withSchedule[0]!);
+      else if (vaults.length === 1) proposeIntoExisting(vaults[0]!);
+    } else if (vaults.length === 1 && !vaults[0]!.scheduleId) {
+      // One vault with nothing scheduled: adding a schedule overwrites nothing.
+      proposeIntoExisting(vaults[0]!);
+    } else {
+      /*
+       * Genuinely ambiguous: they already save automatically and have not said whether this is a
+       * change or a new arrangement.
+       *
+       * The previous version guessed "change", and guessed wrong — somebody asking to start saving
+       * 5,000 a week was offered a button that would have rewritten the schedule on their rent
+       * Vault. Offering BOTH is the honest resolution: the customer chooses, which is what a
+       * confirmation is for, and nothing is decided on their behalf.
+       */
+      proposeNewVault();
+      if (withSchedule.length === 1) proposeChange(withSchedule[0]!);
     }
   }
 
@@ -340,7 +430,10 @@ export function proposeActions(input: ProposalInput): ProposedAction[] {
   // Fund was offered above, because the customer asked for the mechanism and offering both would
   // present two buttons for one request.
   const alreadyOfferedAutoFund = out.some(
-    (a) => a.kind === "create_auto_fund" || a.kind === "update_auto_fund",
+    (a) =>
+      a.kind === "create_auto_fund" ||
+      a.kind === "update_auto_fund" ||
+      a.kind === "create_vault",
   );
   const wantsGoal = /\b(save|saving|save up|goal|target|put aside|set aside)\b/.test(lower);
   if (wantsGoal && amount !== null && !alreadyOfferedAutoFund) {
@@ -429,7 +522,11 @@ That cuts both ways. When something HAS been confirmed, it appears earlier in th
       : ""
   }
 
-Do not repeat the figures more than once, and do not list the buttons — the customer can see them.`;
+Do not repeat the figures more than once, and do not list the buttons — the customer can see them.
+
+WHERE TWO BUTTONS ARE SHOWN, THEY ARE THE CHOICE. Two options mean the request was genuinely ambiguous — usually between changing what they already save and starting something new — and the customer decides, not you. Name the difference in one short sentence and stop. Do not recommend one, and do not describe the change to an existing arrangement as though they had asked for it.
+
+NEVER SEND THEM TO ANOTHER SCREEN FOR SOMETHING A BUTTON ABOVE DOES. A Vault, a saving schedule, a budget, a goal and a future-dated bill are all set up from here once they confirm. Telling a customer to go and find the Vaults section, when the button to do it is next to your reply, is the failure this was built to remove.`;
 }
 
 export const MONEY_MOVEMENT_REFUSAL = `## THIS MESSAGE LOOKS LIKE AN INSTRUCTION TO MOVE MONEY

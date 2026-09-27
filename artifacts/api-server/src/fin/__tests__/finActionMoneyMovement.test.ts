@@ -87,6 +87,9 @@ describe("the allowlist is the control", () => {
       "create_auto_fund",
       "update_auto_fund",
       "create_subscription",
+      // A Vault is created empty — `savedAmount: "0.00"` — and funding it is a separate PIN-gated
+      // route Fin does not call. Creating one moves nothing.
+      "create_vault",
     ]);
   });
 

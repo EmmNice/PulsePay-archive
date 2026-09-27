@@ -549,6 +549,138 @@ describe("a future-dated bill is scheduled; one due now is refused", () => {
   });
 });
 
+describe("creating a Vault writes a real Vault and moves nothing", () => {
+  const payload = {
+    name: "School fees",
+    targetAmount: 260_000,
+    autoFund: { amount: 5_000, frequency: "weekly", executionDay: 1, executionHour: 9 },
+  };
+
+  it("creates the Vault empty, with the target given", async () => {
+    const before = await scalar<{ balance: string }>(
+      sql`SELECT balance FROM wallets WHERE id = ${aliceWallet}`,
+    );
+
+    const outcome = await executor.executeFinAction({
+      kind: "create_vault",
+      payload,
+      ctx: ctx(),
+    });
+    expect(outcome.ok).toBe(true);
+
+    const vault = await scalar<{ name: string; target_amount: string; saved_amount: string }>(sql`
+      SELECT name, target_amount, saved_amount FROM vault_savings
+      WHERE user_id = ${ALICE} AND name = 'School fees'
+    `);
+    expect(vault.name).toBe("School fees");
+    expect(Number(vault.target_amount)).toBe(260_000);
+    // Empty. Creating a Vault is not funding one.
+    expect(Number(vault.saved_amount)).toBe(0);
+
+    const after = await scalar<{ balance: string }>(
+      sql`SELECT balance FROM wallets WHERE id = ${aliceWallet}`,
+    );
+    expect(after.balance).toBe(before.balance);
+  });
+
+  it("attaches the Auto Fund in the same confirmation", async () => {
+    await executor.executeFinAction({ kind: "create_vault", payload, ctx: ctx() });
+    const schedule = await scalar<{ amount_kobo: number; frequency: string; execution_day: number }>(sql`
+      SELECT amount_kobo, frequency, execution_day FROM vault_auto_fund_schedules
+      WHERE user_id = ${ALICE}
+    `);
+    expect(Number(schedule.amount_kobo)).toBe(500_000);
+    expect(schedule.frequency).toBe("weekly");
+    expect(Number(schedule.execution_day)).toBe(1);
+  });
+
+  it("records the schedule's opening history version, attributed to Fin", async () => {
+    await executor.executeFinAction({ kind: "create_vault", payload, ctx: ctx() });
+    const version = await scalar<{ change_reason: string; changed_by: string }>(sql`
+      SELECT change_reason, changed_by FROM vault_auto_fund_config_versions WHERE user_id = ${ALICE}
+    `);
+    expect(version.change_reason).toBe("created");
+    expect(version.changed_by).toBe("customer:fin");
+  });
+
+  it("refuses without the PIN gate when it carries an Auto Fund, and writes no Vault", async () => {
+    const outcome = await executor.executeFinAction({
+      kind: "create_vault",
+      payload,
+      ctx: ctx({ pinVerified: false }),
+    });
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.status).toBe(401);
+    const { count } = await scalar<{ count: string }>(
+      sql`SELECT COUNT(*)::int AS count FROM vault_savings WHERE name = 'School fees'`,
+    );
+    expect(Number(count)).toBe(0);
+  });
+
+  it("allows a bare Vault without a PIN, matching the product's own route", async () => {
+    const outcome = await executor.executeFinAction({
+      kind: "create_vault",
+      payload: { name: "Rainy day", targetAmount: 50_000 },
+      ctx: ctx({ pinVerified: false }),
+    });
+    expect(outcome.ok).toBe(true);
+    if (outcome.ok) expect(outcome.message).toMatch(/starts empty/i);
+  });
+
+  it("refuses a missing or excessive name, and a non-positive target", async () => {
+    for (const bad of [
+      { name: "", targetAmount: 1_000 },
+      { name: "x".repeat(61), targetAmount: 1_000 },
+      { name: "Fine", targetAmount: 0 },
+      { name: "Fine", targetAmount: -5 },
+    ]) {
+      const outcome = await executor.executeFinAction({
+        kind: "create_vault",
+        payload: bad,
+        ctx: ctx({ pinVerified: false }),
+      });
+      expect(outcome.ok, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it("keeps the Vault when only the Auto Fund fails, and says so", async () => {
+    // Day 31 is not a valid monthly cadence. The customer still gets somewhere to save, and is told
+    // plainly that the automatic part did not attach — rather than losing both.
+    const outcome = await executor.executeFinAction({
+      kind: "create_vault",
+      payload: {
+        name: "Half done",
+        targetAmount: 100_000,
+        autoFund: { amount: 5_000, frequency: "monthly", executionDay: 31 },
+      },
+      ctx: ctx(),
+    });
+    expect(outcome.ok).toBe(true);
+    if (outcome.ok) expect(outcome.message).toMatch(/not set up/i);
+
+    const vault = await scalar<{ name: string }>(
+      sql`SELECT name FROM vault_savings WHERE name = 'Half done'`,
+    );
+    expect(vault.name).toBe("Half done");
+    const { count } = await scalar<{ count: string }>(
+      sql`SELECT COUNT(*)::int AS count FROM vault_auto_fund_schedules WHERE user_id = ${ALICE}`,
+    );
+    expect(Number(count)).toBe(0);
+  });
+
+  it("creates the Vault for the caller and nobody else", async () => {
+    await executor.executeFinAction({
+      kind: "create_vault",
+      payload: { name: "Mine", targetAmount: 10_000 },
+      ctx: ctx({ pinVerified: false }),
+    });
+    const row = await scalar<{ user_id: string }>(
+      sql`SELECT user_id FROM vault_savings WHERE name = 'Mine'`,
+    );
+    expect(row.user_id).toBe(ALICE);
+  });
+});
+
 describe("an action outside the allowlist cannot execute", () => {
   it.each(["transfer_money", "withdraw", "break_vault", "fund_card", "pay_bill"])(
     "throws for %s",
