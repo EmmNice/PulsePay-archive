@@ -119,6 +119,7 @@ export function buildFinancialContext(params: {
   recurringPayments?: SubscriptionsContext;
   balanceChange?: BalanceReconciliation;
   dailyChanges?: DailyBalanceChange[];
+  completedActions?: Array<{ kind: string; message: string; at: string }>;
 }): FinancialContext {
   const currency = params.currency ?? "NGN";
   const balance = Number(params.balance) || 0;
@@ -266,6 +267,7 @@ export function buildFinancialContext(params: {
     ...(params.recurringPayments ? { recurringPayments: params.recurringPayments } : {}),
     ...(params.balanceChange ? { balanceChange: params.balanceChange } : {}),
     ...(params.dailyChanges?.length ? { dailyChanges: params.dailyChanges } : {}),
+    ...(params.completedActions?.length ? { completedActions: params.completedActions } : {}),
   };
 }
 

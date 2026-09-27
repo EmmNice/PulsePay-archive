@@ -118,6 +118,7 @@ import {
   markFailed,
   releaseClaim,
   recordProposedActions,
+  recentlyExecuted,
   newActionId,
 } from "../fin/pendingActions";
 import {
@@ -195,6 +196,7 @@ import {
 import { namedPeriods } from "../ai/finPeriods";
 import {
   lagosDateString,
+  lagosHumanTimestamp,
   lagosMonthName,
   startOfLagosDay,
   startOfNextLagosMonth,
@@ -14258,6 +14260,27 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // own narrower column set, and tying this to the ledger read would quietly require the
       // search to carry balance columns it has no use for.
       type NarrationRows = Awaited<ReturnType<typeof searchTransactionNarration>>;
+      /*
+       * What the customer has actually confirmed recently, with the words the backend reported.
+       *
+       * Without this Fin has no memory of what it helped them do. Somebody deleted three goals,
+       * watched three buttons turn to Done, asked "is my goal deleted?", and was told "neither is
+       * deleted" — true of the two that remained, and no answer to the question.
+       */
+      let completedActions: Array<{ kind: string; message: string; at: string }> | undefined;
+      try {
+        const done = await recentlyExecuted(userId);
+        if (done.length) {
+          completedActions = done.map((a) => ({
+            kind: a.kind,
+            message: String(a.result?.message ?? "Completed."),
+            at: a.executedAt ? lagosHumanTimestamp(a.executedAt) : "recently",
+          }));
+        }
+      } catch (e: any) {
+        console.error(`[Fin] could not read completed actions (${e?.message}).`);
+      }
+
       let noteSearch: { term: string; rows: NarrationRows; truncated: boolean } | undefined;
       const searchTerm = searchTermInQuestion(message);
       if (searchTerm) {
@@ -14301,6 +14324,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         recurringPayments,
         balanceChange,
         dailyChanges,
+        completedActions,
       });
 
       const proposedActions = proposeActions({
