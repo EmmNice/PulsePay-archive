@@ -13880,8 +13880,11 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
         // The PIN gate runs BEFORE the row is claimed, so a wrong PIN leaves the action pending and
         // retryable instead of consuming it.
+        // The kind-based set is a FLOOR that a proposal cannot lower; the stored flag can raise it.
+        // `create_vault` is the case that needs both: a bare Vault needs no PIN, but one carrying an
+        // Auto Fund does, and only the stored proposal knows which this is.
         let pinVerified = false;
-        if (requiresPin(existing.kind)) {
+        if (requiresPin(existing.kind) || existing.requiresPin) {
           const outcome = await checkPinForDebit(userId, req.body?.pin, {
             biometricAuthorized: consumeBiometricAuthorization(req, "transfer"),
             webauthnAuthorized: consumeWebauthnAuthorization(req, "transfer"),

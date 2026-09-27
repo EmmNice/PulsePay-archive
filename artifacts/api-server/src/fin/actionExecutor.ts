@@ -39,6 +39,7 @@ import {
   SUBSCRIPTION_CREATABLE_KINDS,
 } from "../subscriptions/billerTarget.js";
 import { isSupportedFrequency, SUPPORTED_FREQUENCIES } from "../subscriptions/policy.js";
+import { readLockDays } from "../vault/policy.js";
 import {
   createAutoFundSchedule,
   updateAutoFundSchedule,
@@ -380,6 +381,132 @@ async function execCreateSubscription(
   };
 }
 
+/**
+ * Create a Vault, optionally with an Auto Fund schedule on it.
+ *
+ * ## Why this moves no money
+ *
+ * `createVaultSaving` writes `savedAmount: "0.00"`. Funding a vault is a different route entirely
+ * (`POST /api/vault/:id/deposit`), which this module does not call and does not import. So the vault
+ * arrives empty and the customer's balance is untouched.
+ *
+ * ## Why the Auto Fund is part of the same action
+ *
+ * Because "I want to save ₦5,000 every week" is one request. Splitting it into "confirm a vault" and
+ * then "confirm a schedule" would make the customer approve two things to get the one they asked for,
+ * and the state between the two confirmations is a vault that does nothing.
+ *
+ * The schedule is created after the vault in the same call. If the schedule fails the vault survives
+ * — which is the right way round: the customer has somewhere to save and is told the automatic part
+ * did not attach, rather than losing both.
+ */
+async function execCreateVault(
+  ctx: ExecuteContext,
+  payload: Record<string, unknown>,
+): Promise<ActionOutcome> {
+  const autoFund =
+    payload.autoFund && typeof payload.autoFund === "object" && !Array.isArray(payload.autoFund)
+      ? (payload.autoFund as Record<string, unknown>)
+      : null;
+
+  // A schedule is a debit mandate, so it needs the same gate as any other. A bare vault does not —
+  // matching the product's own create route, which has no PIN either.
+  if (autoFund && !ctx.pinVerified) {
+    return fail("Confirm with your transaction PIN to set up automatic saving.", 401);
+  }
+
+  const name = String(payload.name ?? "").trim();
+  if (!name || name.length > 60) {
+    return fail("Give this Vault a name of up to 60 characters.");
+  }
+
+  const target = num(payload.targetAmount);
+  if (!Number.isFinite(target) || target <= 0) {
+    return fail("A Vault needs a savings target greater than zero.");
+  }
+
+  const lock = readLockDays(payload.lockDays ?? null);
+  if ("error" in lock) return fail(lock.error);
+
+  const wallet = await storage.getWallet(ctx.userId);
+  if (!wallet) return fail("Wallet not found.", 404);
+
+  const vault = await storage.createVaultSaving({
+    userId: ctx.userId,
+    walletId: wallet.id,
+    name,
+    targetAmount: target,
+    lockUntil: lock.days > 0 ? new Date(Date.now() + lock.days * 86_400_000) : undefined,
+    isLocked: lock.days > 0,
+  });
+
+  if (!autoFund) {
+    return {
+      ok: true,
+      message: `Your Vault ${vault.name} is open, with a ${money(target)} target. It starts empty — nothing has been moved into it.`,
+      record: { id: vault.id, name: vault.name, target },
+    };
+  }
+
+  const amount = num(autoFund.amount);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return {
+      ok: true,
+      message:
+        `Your Vault ${vault.name} is open, with a ${money(target)} target. The automatic saving ` +
+        `could not be set up because the amount was not valid — you can add it from the Vault.`,
+      record: { id: vault.id, name: vault.name, target },
+    };
+  }
+
+  try {
+    const schedule = await createAutoFundSchedule({
+      userId: ctx.userId,
+      vaultId: vault.id,
+      walletId: wallet.id,
+      amountKobo: toKobo(amount),
+      cadence: {
+        frequency: String(autoFund.frequency ?? ""),
+        executionDay:
+          autoFund.executionDay === null || autoFund.executionDay === undefined
+            ? null
+            : Number(autoFund.executionDay),
+        executionHour: autoFund.executionHour === undefined ? 9 : Number(autoFund.executionHour),
+        executionMinute:
+          autoFund.executionMinute === undefined ? 0 : Number(autoFund.executionMinute),
+      },
+      changedBy: "customer:fin",
+      now: ctx.now,
+    });
+
+    return {
+      ok: true,
+      message:
+        `Your Vault ${vault.name} is open with a ${money(target)} target, and ${money(amount)} will ` +
+        `go in automatically, starting ${schedule.nextRunAt.toISOString().slice(0, 10)}. ` +
+        `Nothing has been taken today.`,
+      record: {
+        id: vault.id,
+        name: vault.name,
+        target,
+        scheduleId: schedule.id,
+        nextRunAt: schedule.nextRunAt.toISOString(),
+      },
+    };
+  } catch (e: any) {
+    // The vault exists and is usable; only the schedule failed. Say exactly that rather than
+    // reporting a total failure the customer would then try to repeat.
+    const reason = e instanceof AutoFundConfigError ? e.message : "it could not be set up";
+    return {
+      ok: true,
+      message:
+        `Your Vault ${vault.name} is open, with a ${money(target)} target. The automatic saving was ` +
+        `not set up: ${reason} You can add it from the Vault.`,
+      record: { id: vault.id, name: vault.name, target },
+    };
+  }
+}
+
 /* ── The registry ───────────────────────────────────────────────────────────────────────────── */
 
 /**
@@ -398,6 +525,7 @@ const EXECUTORS: Record<
   create_auto_fund: execCreateAutoFund,
   update_auto_fund: execUpdateAutoFund,
   create_subscription: execCreateSubscription,
+  create_vault: execCreateVault,
 };
 
 /** Which kinds may not proceed without the product's PIN/biometric gate. */
