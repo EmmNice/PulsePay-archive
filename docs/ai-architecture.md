@@ -160,6 +160,21 @@ model, so an outage costs the phrasing and not the answer.
   records, and every accessor is called with one scope and checked to return
   nothing belonging to the other — transactions, balance, vaults, Auto Fund, fees
   and recurring payments.
+- Finding a payment by the words written on it — "the transfer I described as food
+  stuff" — reads two columns, because the customer's text is stored twice.
+  `transactions.note` is a sentence PulsePay composed around it;
+  `bank_transfers.narration` is the text itself, written by a second code path that
+  composes no ledger note at all. `searchTransactionNarration` and
+  `searchTransferNarration` cover both, `transfersMissingFromLedger` reduces the
+  second set to what the first missed so one payment is never listed twice, and
+  `fin/counterparties.ts` attaches the recipient's name and bank to the result.
+  The account number is not selected by either search: a name and a bank identify
+  who was paid, and the number is the part that matters if it leaks.
+- `fin/counterparties.ts` holds that join once, for both lists of transactions Fin
+  reads. It used to be inline in the money-chat handler and applied to the recent
+  ledger only, so search results had no counterparty at all and the bank could
+  never be reported — a list enriched in one place and not the other is a bug you
+  fix once per list, forever.
 - `ai/finContext.ts` is the single decision point for what leaves PulsePay. It
   takes structurally typed input rather than database rows, so a schema change
   cannot silently widen it, and a test asserts each transaction carries exactly

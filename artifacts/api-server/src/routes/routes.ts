@@ -68,7 +68,7 @@ import { getStaffAccountById, staffConsoleAccess } from "../staff/staffAccounts"
 import { describeStaffAuthority, normaliseRoles as normaliseStaffRoles } from "../staff/staffPermissions";
 import { AIService } from "../ai";
 import { aiConfig } from "../ai/config/AIConfig";
-import { buildFinancialContext, dailyClosingBalances } from "../ai/finContext";
+import { buildFinancialContext, dailyClosingBalances, type TransactionLike } from "../ai/finContext";
 
 const BALANCE_HISTORY_DAYS = 14;
 
@@ -76,7 +76,15 @@ const MAX_INLINE_CARD_RECONCILES = 3;
 import { upcomingCommitments, type Commitment } from "../fin/recurring";
 import { listBudgets, budgetProgress, setBudget, deleteBudget, BudgetInputError, suggestBudgets, type BudgetProgress, type BudgetSuggestion } from "../fin/budgets";
 import { proposeActions, buildActionInstruction, looksLikeMoneyMovement, spendAmountInQuestion, MONEY_MOVEMENT_REFUSAL } from "../fin/actions";
-import { searchTermInQuestion, escapeLikeTerm, MAX_NOTE_SEARCH_RESULTS } from "../fin/transactionSearch";
+import {
+  searchTermCandidates,
+  transfersMissingFromLedger,
+  escapeLikeTerm,
+  MAX_NOTE_SEARCH_RESULTS,
+} from "../fin/transactionSearch";
+// The counterparty join, in one place. It used to be inline here and was applied to the recent-ledger
+// list only, which is why the narration search could never name a bank — see fin/counterparties.ts.
+import { enrichCounterparties } from "../fin/counterparties";
 import { listGoals, createGoal, updateGoal, deleteGoal, goalProgress, vaultBalancesFor, GoalInputError, type GoalProgress } from "../fin/goals";
 import { getMemory, setMemory, forgetMemory, statedMonthlyIncome, MemoryInputError, MEMORY_KINDS, type MemoryEntry } from "../fin/memory";
 import {
@@ -99,13 +107,12 @@ import {
   getBalanceSnapshots,
   getMonthlyAggregateRows,
   searchTransactionNarration,
-  getTransferRecords,
+  searchTransferNarration,
   getTransferFees,
   getVaults,
   getAutoFundSchedules,
   getAutoFundOccurrences,
   getRecurringPayments,
-  getCounterpartyNames,
 } from "../fin/dataAccess";
 // Fin's action system. The executor is the ONLY thing that turns a confirmed action into a change,
 // and `actionSafety` is the allowlist it checks first — see fin/actionSafety.ts for why the
@@ -14011,40 +14018,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         console.error(`[Fin] balance history unavailable (${e?.message}) — answering without it.`);
       }
 
-      const counterpartyByRef = new Map<string, string>();
-      const xferIds = [
-        ...new Set(
-          recentTxs
-            .map((t) => t.gatewayTransactionReference?.match(/^PP-XFER-(\d+)$/)?.[1])
-            .filter((v): v is string => Boolean(v)),
-        ),
-      ];
-      if (xferIds.length > 0) {
-        const rows = await getTransferRecords(scope, { ids: xferIds.map(Number) });
-        for (const r of rows) {
-          const label = [r.name, r.bank].filter(Boolean).join(" · ");
-          if (label) counterpartyByRef.set(`PP-XFER-${r.id}`, label);
-        }
-      }
-
-      const otherWalletIds = recentTxs
-        .flatMap((t) => [t.fromWalletId, t.toWalletId])
-        .filter((id): id is number => typeof id === "number");
-      const nameByWalletId = new Map<number, string>();
-      for (const r of await getCounterpartyNames(scope, { walletIds: otherWalletIds })) {
-        const label = [r.firstName, r.lastName].filter(Boolean).join(" ");
-        if (label) nameByWalletId.set(r.walletId, label);
-      }
-
-      const txsWithCounterparty = recentTxs.map((t) => {
-        const ref = t.gatewayTransactionReference ?? "";
-        const external = counterpartyByRef.get(ref);
-        if (external) return { ...t, counterparty: external };
-        const otherWallet = t.fromWalletId === scope.walletId ? t.toWalletId : t.fromWalletId;
-        const internal =
-          typeof otherWallet === "number" ? nameByWalletId.get(otherWallet) : undefined;
-        return { ...t, counterparty: internal ?? null };
-      });
+      const txsWithCounterparty = await enrichCounterparties(scope, recentTxs);
 
       let commitments: Commitment[] | undefined;
       let vaultBalance = 0;
@@ -14264,10 +14238,15 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         dailyChanges = undefined;
       }
 
-      // Typed from the accessor rather than from `recentTxs`: the narration search projects its
-      // own narrower column set, and tying this to the ledger read would quietly require the
-      // search to carry balance columns it has no use for.
-      type NarrationRows = Awaited<ReturnType<typeof searchTransactionNarration>>;
+      /*
+       * A row in the narration search result set.
+       *
+       * Built from `TransactionLike` rather than from the accessor's return type because the set is
+       * now a union of two searches: ledger rows, and transfers whose narration matched but whose
+       * ledger note did not. Typing it from one of the two would make the other unassignable, and
+       * `TransactionLike` is exactly the shape `buildFinancialContext` consumes.
+       */
+      type NarrationRow = TransactionLike & { gatewayTransactionReference?: string | null };
       /*
        * What the customer has actually confirmed recently, with the words the backend reported.
        *
@@ -14310,26 +14289,78 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         console.error(`[Fin] monthly history unavailable (${e?.message}) — answering without it.`);
       }
 
-      let noteSearch: { term: string; rows: NarrationRows; truncated: boolean } | undefined;
-      const searchTerm = searchTermInQuestion(message);
-      if (searchTerm) {
+      /*
+       * "Find the receipt where I wrote food stuff."
+       *
+       * Two columns hold that text. `transactions.note` is a sentence PulsePay composed around the
+       * customer's words; `bank_transfers.narration` is the words themselves, and it is the only one
+       * of the two that sits beside the recipient's name and bank. Both are searched, the transfer
+       * results are reduced to what the ledger search missed, and the union is enriched through the
+       * same counterparty join the recent-ledger list uses — which is the whole point: the answer to
+       * this question is a name, a bank and a time, and none of the three is on a ledger row.
+       *
+       * Its own failure boundary, like every other optional read: a customer who cannot be told who
+       * they paid must still be told their balance.
+       */
+      let noteSearch: { term: string; rows: NarrationRow[]; truncated: boolean } | undefined;
+      const searchTerms = searchTermCandidates(message);
+      // Merging two result sets means re-establishing "newest first", which each query guaranteed
+      // only within itself. A row with no usable timestamp sorts last rather than throwing.
+      const recordedAt = (value: Date | string | null | undefined): number => {
+        if (!value) return 0;
+        const at = value instanceof Date ? value : new Date(value);
+        return Number.isNaN(at.getTime()) ? 0 : at.getTime();
+      };
+      for (const searchTerm of searchTerms) {
         try {
           const pattern = `%${escapeLikeTerm(searchTerm)}%`;
-          const found = await searchTransactionNarration(scope, {
-            pattern,
-            limit: MAX_NOTE_SEARCH_RESULTS + 1,
-          });
+
+          const [ledgerHits, transferHits] = await Promise.all([
+            searchTransactionNarration(scope, { pattern, limit: MAX_NOTE_SEARCH_RESULTS + 1 }),
+            searchTransferNarration(scope, { pattern, limit: MAX_NOTE_SEARCH_RESULTS + 1 }),
+          ]);
+
+          const extraTransfers: NarrationRow[] = transfersMissingFromLedger(
+            ledgerHits,
+            transferHits,
+          ).map((t) => ({
+            amount: t.amount,
+            type: "bank_transfer",
+            direction: "DEBIT",
+            status: t.status,
+            createdAt: t.createdAt,
+            note: t.narration,
+            counterparty: [t.name, t.bank].filter(Boolean).join(" · ") || null,
+            counterpartyName: t.name ?? null,
+            counterpartyBank: t.bank ?? null,
+            // Null on purpose, and not passed through `enrichCounterparties`: these are the transfers
+            // with NO matching ledger row, so there is no reference to join on and the name and bank
+            // above already came from the authoritative columns.
+            gatewayTransactionReference: null,
+          }));
+
+          const enrichedLedger = await enrichCounterparties(scope, ledgerHits);
+
+          const found: NarrationRow[] = [...enrichedLedger, ...extraTransfers].sort(
+            (a, b) => recordedAt(b.createdAt) - recordedAt(a.createdAt),
+          );
 
           noteSearch = {
             term: searchTerm,
             rows: found.slice(0, MAX_NOTE_SEARCH_RESULTS),
             truncated: found.length > MAX_NOTE_SEARCH_RESULTS,
           };
+
+          // A narrower fallback term exists precisely for the case where the first one matched
+          // nothing. Stop as soon as something is found, so the widest term that hits is the one
+          // reported — "rent for August" in preference to every row containing "rent".
+          if (found.length > 0) break;
         } catch (e: any) {
           console.error(
             `[Fin] narration search failed (${e?.message}) — answering without it.`,
           );
           noteSearch = undefined;
+          break;
         }
       }
 

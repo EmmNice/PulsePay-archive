@@ -70,6 +70,23 @@ export function lagosHumanTimestamp(instant: Date): string {
   return `${weekday}, ${l.getUTCDate()} ${month} ${l.getUTCFullYear()} at ${hh}:${mm} (WAT)`;
 }
 
+/**
+ * Just the time of day, in Lagos wall-clock: "14:35 (WAT)".
+ *
+ * `lagosHumanTimestamp` already renders a full sentence, which is right for "you set this up on
+ * Tuesday, 4 March at 14:35" but wrong beside a column of dates — it repeats the date the line has
+ * already given. This is the other half, for lists where the date is its own field.
+ *
+ * The zone is spelled out because a customer reading "14:35" wants to know it is their own clock and
+ * not the server's.
+ */
+export function lagosTimeOfDay(instant: Date): string {
+  const l = toLagos(instant);
+  const hh = String(l.getUTCHours()).padStart(2, "0");
+  const mm = String(l.getUTCMinutes()).padStart(2, "0");
+  return `${hh}:${mm} (WAT)`;
+}
+
 export function lagosMonthName(instant: Date): string {
   const l = toLagos(instant);
   return `${MONTHS[l.getUTCMonth()]} ${l.getUTCFullYear()}`;

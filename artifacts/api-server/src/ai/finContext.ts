@@ -1,6 +1,7 @@
 import {
   lagosDateString,
   lagosHumanTimestamp,
+  lagosTimeOfDay,
   namedPeriods,
   type PeriodWindow,
 } from "./finPeriods.js";
@@ -20,6 +21,35 @@ export interface TransactionLike {
   status?: string | null;
   createdAt?: Date | string | null;
   counterparty?: string | null;
+  /**
+   * The other party's name and bank as separate fields, set by `fin/counterparties.ts`.
+   *
+   * `counterparty` is the combined "NAME · BANK" label the transaction lines render. These two exist
+   * because "which bank did it go to?" cannot be answered by splitting that label on a separator
+   * that a company name is also allowed to contain.
+   *
+   * Optional, and absent is meaningful: a row that never went through the counterparty join has no
+   * name to report, which is different from a row that went through it and had no counterparty.
+   */
+  counterpartyName?: string | null;
+  counterpartyBank?: string | null;
+}
+
+/**
+ * The recipient's bank, narrowed the same way a name is.
+ *
+ * Bank names are short, public and not identifying on their own, so this is lighter than
+ * `sanitiseCounterparty` — but it still refuses digit runs and anything email-shaped, because the
+ * column is free text populated from a provider's bank list and this is the last point before it
+ * reaches the model.
+ */
+export function sanitiseBank(raw: string | null | undefined): string {
+  const value = String(raw ?? "").trim();
+  if (!value) return "";
+  if (value.includes("@")) return "";
+  const cleaned = value.replace(/\d{4,}/g, "").replace(/\s{2,}/g, " ").trim();
+  if (!cleaned) return "";
+  return cleaned.length > 60 ? `${cleaned.slice(0, 60)}…` : cleaned;
 }
 
 export function sanitiseCounterparty(raw: string | null | undefined): string {
@@ -66,6 +96,14 @@ function formatDate(value: Date | string | null | undefined): string {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return "unknown date";
   return date.toISOString().slice(0, 10);
+}
+
+/** Time of day for a row, or an honest blank when the row has no usable timestamp. */
+function formatTimeOfDay(value: Date | string | null | undefined): string {
+  if (!value) return "";
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return lagosTimeOfDay(date);
 }
 
 export function dailyClosingBalances(
@@ -198,8 +236,22 @@ export function buildFinancialContext(params: {
             label: humaniseType(tx.type),
             status: String(tx.status ?? "unknown").trim().toLowerCase() || "unknown",
             date: formatDate(tx.createdAt),
+            timeOfDay: formatTimeOfDay(tx.createdAt),
             note: safeNote(tx),
-            counterparty: sanitiseCounterparty(tx.counterparty) || extractMerchant(tx) || "",
+            /*
+             * The name on its own when the counterparty join supplied one, and the combined label
+             * only as a fallback.
+             *
+             * Preferring `counterpartyName` is what stops the bank being printed twice — once inside
+             * "ADAEZE OKONKWO · GTBank" and again in the bank field beside it. `extractMerchant` is
+             * the last resort and scrapes the name back out of the composed note; it can never
+             * recover a bank, which is why the join above exists.
+             */
+            counterparty:
+              sanitiseCounterparty(tx.counterpartyName ?? tx.counterparty) ||
+              extractMerchant(tx) ||
+              "",
+            bank: sanitiseBank(tx.counterpartyBank),
           })),
         },
       }

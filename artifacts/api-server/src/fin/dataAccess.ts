@@ -258,6 +258,49 @@ export async function searchTransactionNarration(
 }
 
 /**
+ * The same search, run against the column the customer actually typed into.
+ *
+ * `transactions.note` for an outgoing transfer is a sentence PulsePay composed — "Bank transfer to
+ * NAME (account) — <what the customer wrote>". Searching it finds the customer's words embedded in
+ * our wording, which works until the composed note changes shape. `bank_transfers.narration` is the
+ * customer's own text stored verbatim, and it is written by a second code path
+ * (`storage.createBankTransfer`) that composes no ledger note at all — so there are transfers whose
+ * narration exists only here.
+ *
+ * It also carries what a ledger row structurally cannot: WHO was paid and at WHICH BANK.
+ * `transactions` has no counterparty columns, only wallet ids, so a customer asking "find the
+ * transfer I described as food and tell me who got it" cannot be answered from the ledger alone.
+ * That is the reason this is a second search rather than a wider version of the first.
+ *
+ * The account number is NOT selected, for the same reason `getTransferRecords` omits it: a name and
+ * a bank are enough to identify who was paid, and the number is the part that matters if it leaks.
+ */
+export async function searchTransferNarration(
+  scope: FinScope,
+  params: { pattern: string; limit: number },
+) {
+  return db
+    .select({
+      id: bankTransfers.id,
+      name: bankTransfers.recipientAccountName,
+      bank: bankTransfers.recipientBankName,
+      narration: bankTransfers.narration,
+      amount: bankTransfers.amount,
+      status: bankTransfers.status,
+      createdAt: bankTransfers.createdAt,
+    })
+    .from(bankTransfers)
+    .where(
+      and(
+        eq(bankTransfers.userId, scope.userId),
+        sql`${bankTransfers.narration} ILIKE ${params.pattern}`,
+      ),
+    )
+    .orderBy(desc(bankTransfers.createdAt))
+    .limit(Math.min(params.limit, MAX_TRANSFER_RECORDS));
+}
+
+/**
  * Recipient name and bank for external transfers, plus the fee actually charged.
  *
  * The fee is the reason this returns more than a label: `applyTransferFee` folds the margin into
