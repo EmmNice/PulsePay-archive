@@ -71,6 +71,12 @@ export interface FinScope {
 
 /** Ceilings, so a pathological account cannot turn one chat turn into an unbounded read. */
 export const MAX_LEDGER_ROWS = 400;
+/**
+ * Rows for the monthly aggregate. Higher than the ledger cap because these are five columns rather
+ * than a dozen, and because a total computed from a truncated month would be quietly wrong — the
+ * point of the ceiling is to bound a pathological account, not to trim a normal one.
+ */
+export const MAX_MONTHLY_ROWS = 4_000;
 export const MAX_VAULTS = 25;
 export const MAX_AUTOFUND_OCCURRENCES = 60;
 export const MAX_SUBSCRIPTIONS = 50;
@@ -155,6 +161,43 @@ export async function getTransactionHistory(
     )
     .orderBy(desc(transactions.createdAt))
     .limit(Math.min(params.limit ?? MAX_LEDGER_ROWS, MAX_LEDGER_ROWS));
+}
+
+/**
+ * A narrow, wider-reaching read for month-by-month totals.
+ *
+ * Fin's main ledger read starts at the beginning of last month, which gave it about eight weeks of
+ * history — so every answer was anchored to "this month" and "last month", and a customer asking about
+ * three months ago got nothing.
+ *
+ * This goes back further and carries only the five columns the monthly arithmetic needs. That is the
+ * trade that makes the longer window affordable: no notes, no references, no counterparties, no
+ * balance columns. Six months of a busy account is a few thousand narrow rows rather than a few
+ * thousand full ones, and none of it reaches the prompt as individual transactions — it is bucketed
+ * into monthly totals first.
+ */
+export async function getMonthlyAggregateRows(
+  scope: FinScope,
+  params: { since: Date; limit?: number },
+) {
+  return db
+    .select({
+      amount: transactions.amount,
+      type: transactions.type,
+      direction: transactions.direction,
+      status: transactions.status,
+      createdAt: transactions.createdAt,
+    })
+    .from(transactions)
+    .where(
+      and(
+        storage.walletStatementScope(scope.walletId),
+        gte(transactions.createdAt, params.since),
+        inArray(transactions.status, SETTLED_TRANSACTION_STATUS_LIST),
+      ),
+    )
+    .orderBy(desc(transactions.createdAt))
+    .limit(Math.min(params.limit ?? MAX_MONTHLY_ROWS, MAX_MONTHLY_ROWS));
 }
 
 /** End-of-day balance snapshots: the rows that carry a running balance, newest first. */

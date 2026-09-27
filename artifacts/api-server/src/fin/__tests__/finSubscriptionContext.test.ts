@@ -10,7 +10,7 @@ const MONTH_END = new Date("2026-10-01T00:00:00.000Z");
 
 function sub(over: Record<string, unknown> = {}) {
   return {
-    name: "Netflix",
+    name: "DStv",
     amount: "7500.00",
     frequency: "monthly",
     nextPaymentDate: new Date("2026-09-29T00:00:00.000Z"),
@@ -129,7 +129,7 @@ describe("billing is derived from the state, not from isActive alone", () => {
 describe("what is scheduled for the rest of the month", () => {
   it("sums the billing subscriptions due before the month ends", () => {
     const ctx = build([
-      sub({ name: "Netflix", amount: "7500.00" }),
+      sub({ name: "DStv", amount: "7500.00" }),
       sub({ name: "Spotify", amount: "2500.00" }),
     ]);
     expect(ctx.scheduledRestOfMonth).toBe(10_000);
@@ -138,7 +138,7 @@ describe("what is scheduled for the rest of the month", () => {
 
   it("excludes a payment falling after the month ends", () => {
     const ctx = build([
-      sub({ name: "Netflix", amount: "7500.00" }),
+      sub({ name: "DStv", amount: "7500.00" }),
       sub({ name: "Gym", amount: "20000.00", nextPaymentDate: new Date("2026-10-15") }),
     ]);
     expect(ctx.scheduledRestOfMonth).toBe(7_500);
@@ -147,7 +147,7 @@ describe("what is scheduled for the rest of the month", () => {
 
   it("excludes anything that has stopped billing", () => {
     const ctx = build([
-      sub({ name: "Netflix", amount: "7500.00" }),
+      sub({ name: "DStv", amount: "7500.00" }),
       sub({ name: "Old", amount: "5000.00", status: "CANCELLED", isActive: false }),
       sub({ name: "Paused", amount: "3000.00", status: "PAUSED", isActive: false }),
     ]);

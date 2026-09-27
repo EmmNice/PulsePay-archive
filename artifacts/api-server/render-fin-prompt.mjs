@@ -11,7 +11,7 @@
  *   pnpm --filter @workspace/api-server run preview:fin-prompt
  *
  * The data is invented and no database is read. It is shaped to look like a real Nigerian
- * customer's month — a salary in, rent out, airtime to MTN, a DStv renewal, a Netflix
+ * customer's month — a salary in, rent out, airtime to MTN, a DStv renewal, a DStv
  * standing order — so that what comes out is comparable with what a customer would see.
  */
 process.env.DATABASE_URL ??= 'postgres://unused:unused@127.0.0.1:5432/unused';
@@ -72,7 +72,7 @@ const transactions = [
 
 const commitments = upcomingCommitments(
   [
-    { name: 'Netflix', amount: '7500', frequency: 'monthly', nextPaymentDate: ahead(3), status: 'ACTIVE' },
+    { name: 'DStv', amount: '7500', frequency: 'monthly', nextPaymentDate: ahead(3), status: 'ACTIVE' },
     { name: 'Gym membership', amount: '25000', frequency: 'monthly', nextPaymentDate: ahead(-2), status: 'PAST_DUE' },
     { name: 'Old streaming', amount: '4000', frequency: 'monthly', nextPaymentDate: ahead(9), status: 'CANCELLED' },
   ],
@@ -178,7 +178,7 @@ const vaults = buildVaultsContext({
 
 const recurringPayments = buildSubscriptionsContext({
   subscriptions: [
-    { name: 'Netflix', amount: '7500', frequency: 'monthly', nextPaymentDate: ahead(3), status: 'ACTIVE', isActive: true, createdAt: ago(200) },
+    { name: 'DStv', amount: '7500', frequency: 'monthly', nextPaymentDate: ahead(3), status: 'ACTIVE', isActive: true, createdAt: ago(200) },
     { name: 'Gym membership', amount: '25000', frequency: 'monthly', nextPaymentDate: ago(2), status: 'PAST_DUE', isActive: true, createdAt: ago(300) },
     { name: 'Old streaming', amount: '4000', frequency: 'monthly', nextPaymentDate: ahead(9), status: 'CANCELLED', isActive: false, createdAt: ago(400) },
     { name: 'Meal kit', amount: '18000', frequency: 'weekly', nextPaymentDate: ahead(1), status: 'PAUSED', isActive: false, pausedAt: ago(12), createdAt: ago(150) },

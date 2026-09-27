@@ -279,7 +279,7 @@ describe("'what subscriptions do I have?'", () => {
   const recurringPayments = buildSubscriptionsContext({
     subscriptions: [
       {
-        name: "Netflix",
+        name: "DStv",
         amount: "7500.00",
         frequency: "monthly",
         nextPaymentDate: new Date("2026-09-29T00:00:00.000Z"),
@@ -311,7 +311,7 @@ describe("'what subscriptions do I have?'", () => {
   it("lists every subscription with the state it is in", () => {
     const p = prompt({ recurringPayments });
     expect(p).toContain("## SUBSCRIPTIONS AND RECURRING PAYMENTS");
-    expect(p).toMatch(/Netflix: ₦7,500\.00 monthly\. ACTIVE, billing normally/);
+    expect(p).toMatch(/DStv: ₦7,500\.00 monthly\. ACTIVE, billing normally/);
     expect(p).toMatch(/Gym: ₦15,000\.00 monthly\. PAUSED by the customer, intact and resumable/);
     expect(p).toMatch(/Magazine: ₦2,000\.00 monthly\. SUSPENDED/);
   });

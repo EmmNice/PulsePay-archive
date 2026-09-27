@@ -309,15 +309,18 @@ describe("conversation lifecycle", () => {
 
 describe("what is replayed to the model", () => {
   it("sends the most recent turns, oldest first", () => {
-    const turns = Array.from({ length: 30 }, (_, i) => ({
+    // Deliberately more turns than the window, derived from the constant rather than hardcoded —
+    // the window grew from 12 to 40 and a fixed 30 silently stopped exercising the trim.
+    const total = fin.MODEL_HISTORY_TURNS + 10;
+    const turns = Array.from({ length: total }, (_, i) => ({
       role: (i % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
       text: `turn ${i}`,
       createdAt: new Date().toISOString(),
     }));
     const forModel = fin.historyForModel(turns);
     expect(forModel.length).toBe(fin.MODEL_HISTORY_TURNS);
-    expect(forModel[0].text).toBe(`turn ${30 - fin.MODEL_HISTORY_TURNS}`);
-    expect(forModel[forModel.length - 1].text).toBe("turn 29");
+    expect(forModel[0].text).toBe(`turn ${total - fin.MODEL_HISTORY_TURNS}`);
+    expect(forModel[forModel.length - 1].text).toBe(`turn ${total - 1}`);
   });
 
   it("drops the storage-only fields", () => {
