@@ -14313,11 +14313,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         makeId: newActionId,
       });
 
-      const turnInstructions: string[] = [];
-      if (proposedActions.length) turnInstructions.push(buildActionInstruction(proposedActions));
-      if (looksLikeMoneyMovement(message)) turnInstructions.push(MONEY_MOVEMENT_REFUSAL);
-      if (turnInstructions.length) context.turnInstructions = turnInstructions;
-
       const conversationId = await getOrCreateActiveConversation(userId);
       const existing = await loadActiveConversation(userId);
       const priorTurns = existing ? historyForModel(existing.turns) : [];
@@ -14327,6 +14322,17 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        * instruction. Best-effort: if this write fails the customer still gets their answer, and the
        * buttons simply will not confirm — which is the safe direction to fail in.
        */
+      /*
+       * An action is only OFFERED if it was successfully recorded.
+       *
+       * This used to log a failure and carry on, which produced the worst outcome available: a
+       * button whose id does not exist server-side. Tapping it answers 404, and a customer who has
+       * just been told they can confirm something is told it is "no longer available".
+       *
+       * So a failed write withdraws the buttons instead. Fin's reply still arrives, the customer is
+       * simply not offered something that cannot happen, and they can ask again.
+       */
+      let offeredActions: typeof proposedActions = [];
       if (proposedActions.length) {
         try {
           await recordProposedActions({
@@ -14342,10 +14348,26 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
             })),
             now,
           });
+          offeredActions = proposedActions;
         } catch (e: any) {
-          console.error(`[Fin] could not record proposed actions (${e?.message}).`);
+          console.error(
+            `[Fin] could not record proposed actions (${e?.message}) — offering none, ` +
+              `because a button that cannot be confirmed is worse than no button.`,
+          );
         }
       }
+
+      /*
+       * The instruction is built from what was actually OFFERED, not from what was proposed.
+       *
+       * Built before persistence, it could describe a button the customer never received — Fin would
+       * say "you can confirm this" next to nothing. Telling a customer they can do something they
+       * cannot is the failure this ordering exists to prevent.
+       */
+      const turnInstructions: string[] = [];
+      if (offeredActions.length) turnInstructions.push(buildActionInstruction(offeredActions));
+      if (looksLikeMoneyMovement(message)) turnInstructions.push(MONEY_MOVEMENT_REFUSAL);
+      if (turnInstructions.length) context.turnInstructions = turnInstructions;
 
       /*
        * One audit line per turn naming the CATEGORIES read, never the figures.
@@ -14388,7 +14410,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       res.json({
         reply: result.reply,
         ...(result.degraded ? { degraded: true, reason: result.reason } : {}),
-        ...(proposedActions.length ? { actions: proposedActions } : {}),
+        // Only what was recorded. An id the confirm route cannot find is not an offer.
+        ...(offeredActions.length ? { actions: offeredActions } : {}),
       });
     } catch (e: any) {
       console.error("[Fin] money-chat failed before analysis:", e?.message ?? e);

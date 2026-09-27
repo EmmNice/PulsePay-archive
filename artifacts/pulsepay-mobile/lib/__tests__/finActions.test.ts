@@ -106,10 +106,23 @@ describe('a confirmed action cannot be confirmed twice', () => {
 });
 
 describe('the request is the server\'s, not the client\'s', () => {
-  it('posts the endpoint and body it was given', () => {
+  it('posts the endpoint it was given, and adds nothing but the PIN', () => {
     expect(webPage).toMatch(/apiRequest\(action\.method, action\.endpoint, action\.body\)/);
-    expect(finTab).toMatch(/api\.put\(action\.endpoint, action\.body\)/);
-    expect(finTab).toMatch(/api\.post\(action\.endpoint, action\.body\)/);
+    // Mobile sends `body`, which is the server's `action.body` plus the transaction PIN when the
+    // action needs one. The PIN is the single thing the client contributes, because it is typed by
+    // the customer and must never travel from the server or be stored with the action.
+    expect(finTab).toMatch(/api\.put\(action\.endpoint, body\)/);
+    expect(finTab).toMatch(/api\.post\(action\.endpoint, body\)/);
+    expect(finTab).toMatch(/const body = pin \? \{ \.\.\.action\.body, pin \} : action\.body/);
+  });
+
+  it('never invents an endpoint of its own', () => {
+    // The endpoint is always the one the server issued. A client-chosen path would be a request to
+    // proxy an arbitrary call through Fin's confirmation UI.
+    for (const source of [webPage, finTab]) {
+      expect(source).not.toMatch(/api\.(post|put)\(['"]\/api\/fin\/(budgets|goals|memory)/);
+      expect(source).not.toMatch(/api\.(post|put)\(['"]\/api\/vault/);
+    }
   });
 
   it('mobile has a put helper, since two of the three proposals are PUTs', () => {

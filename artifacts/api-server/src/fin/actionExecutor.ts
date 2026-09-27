@@ -23,22 +23,21 @@
 // money-movement identifier in the codebase against it. The test is what keeps the property true as
 // the code changes, because a comment cannot.
 //
-// The one case that needs care is `create_subscription`, because the product's subscription create
-// path DOES bill immediately when the first payment is dated now or in the past. It is handled by
-// refusing any date inside `MIN_FUTURE_DEBIT_MS` — checked against the clock at EXECUTION time, not
-// proposal time — and by never importing the biller. Both halves are asserted.
-
-import { subscriptions } from "@workspace/db";
+// ## The surface is deliberately three things
+//
+// On the Vault side Fin may change the AMOUNT, change the DATE, and CREATE a plan. That is the whole
+// of it. An edit is field-restricted by `FIN_EDITABLE_AUTOFUND_FIELDS` and refuses anything else
+// rather than filtering it out — a confirmation the customer read and a change that happened must be
+// the same thing.
+//
+// Recurring BILLS are not here. A future-dated subscription technically moved no money, but it is a
+// standing instruction to pay a third party whose safety rested on one date comparison, and it stays
+// on the Subscriptions screen with the full stack of KYC, compliance and fraud guards that Fin does
+// not reproduce. See fin/actionSafety.ts.
 
 import { db } from "../db.js";
 import { storage } from "../storage.js";
 import { toKobo } from "../money.js";
-import {
-  isCreatableSubscriptionKind,
-  resolveBillerTarget,
-  SUBSCRIPTION_CREATABLE_KINDS,
-} from "../subscriptions/billerTarget.js";
-import { isSupportedFrequency, SUPPORTED_FREQUENCIES } from "../subscriptions/policy.js";
 import { readLockDays } from "../vault/policy.js";
 import {
   createAutoFundSchedule,
@@ -50,7 +49,7 @@ import { createGoal } from "./goals.js";
 import { setMemory } from "./memory.js";
 import {
   assertSafeFinAction,
-  MIN_FUTURE_DEBIT_MS,
+  FIN_EDITABLE_AUTOFUND_FIELDS,
   type SafeFinAction,
 } from "./actionSafety.js";
 
@@ -237,6 +236,22 @@ async function execUpdateAutoFund(
     return fail("That saving schedule could not be identified.");
   }
 
+  /*
+   * Allowed-field validation, and it is a REFUSAL rather than a filter.
+   *
+   * Fin may change the amount and the date, and nothing else. An unexpected field is rejected
+   * outright instead of being silently dropped: quietly ignoring part of a payload means the
+   * confirmation the customer read and the change that happened were different things, and the
+   * difference is invisible to everyone afterwards.
+   */
+  const offered = Object.keys(payload).filter((k) => k !== "scheduleId");
+  const disallowed = offered.filter((k) => !(FIN_EDITABLE_AUTOFUND_FIELDS as readonly string[]).includes(k));
+  if (disallowed.length > 0) {
+    return fail(
+      "Automatic saving can be changed here by amount and by date. Anything else is set on the Vault itself.",
+    );
+  }
+
   const amount = payload.amount === undefined ? undefined : num(payload.amount);
   if (amount !== undefined && (!Number.isFinite(amount) || amount <= 0)) {
     return fail("Enter an amount greater than zero.");
@@ -247,6 +262,8 @@ async function execUpdateAutoFund(
       userId: ctx.userId,
       scheduleId,
       amountKobo: amount === undefined ? undefined : toKobo(amount),
+      // Only the amount and the date are passed through. The service accepts an end date and an
+      // execution time as well, for the Vault screen — Fin never supplies them.
       frequency: payload.frequency === undefined ? undefined : String(payload.frequency),
       executionDay:
         payload.executionDay === undefined
@@ -254,10 +271,6 @@ async function execUpdateAutoFund(
           : payload.executionDay === null
             ? null
             : Number(payload.executionDay),
-      executionHour:
-        payload.executionHour === undefined ? undefined : Number(payload.executionHour),
-      executionMinute:
-        payload.executionMinute === undefined ? undefined : Number(payload.executionMinute),
       changedBy: "customer:fin",
       now: ctx.now,
     });
@@ -278,107 +291,6 @@ async function execUpdateAutoFund(
     if (e instanceof AutoFundConfigError) return fail(e.message, e.status);
     throw e;
   }
-}
-
-/**
- * Create a FUTURE-DATED recurring bill: DStv, or electricity.
- *
- * ## Why this is configuration and not a payment
- *
- * The product's own create path bills the first cycle only when `nextPaymentDate <= now`. Dated in
- * the future, it inserts the mandate and stops — no balance read, no charge. The biller worker
- * collects it later through the secured path.
- *
- * ## Why the date is re-checked here
- *
- * An offer can sit in `fin_pending_actions` for up to half an hour, so a date that was safely in
- * the future when proposed is not necessarily in the future when confirmed. The check therefore
- * runs against `ctx.now`, and the margin is `MIN_FUTURE_DEBIT_MS` rather than "greater than now" so
- * that clock skew between instances and the biller's own sweep interval cannot close the gap.
- *
- * A date inside the margin is REFUSED. It is never silently moved forward, because a customer who
- * asked for the 1st and got the 2nd has been given something they did not agree to.
- */
-async function execCreateSubscription(
-  ctx: ExecuteContext,
-  payload: Record<string, unknown>,
-): Promise<ActionOutcome> {
-  if (!ctx.pinVerified) {
-    return fail("Confirm with your transaction PIN to schedule this payment.", 401);
-  }
-
-  const now = ctx.now ?? new Date();
-
-  const billerKind = String(payload.billerKind ?? "").trim();
-  if (!isCreatableSubscriptionKind(billerKind)) {
-    return fail(
-      `Only ${SUBSCRIPTION_CREATABLE_KINDS.join(" and ")} can be set up as a recurring payment. ` +
-        `Airtime and data are pay-as-you-go.`,
-    );
-  }
-
-  const amount = num(payload.amount);
-  if (!Number.isFinite(amount) || amount <= 0) return fail("Enter an amount greater than zero.");
-  if (amount > 1_000_000) return fail("The most a recurring payment can be is ₦1,000,000.00.");
-
-  const frequency = String(payload.frequency ?? "monthly");
-  if (!isSupportedFrequency(frequency)) {
-    return fail(`Choose one of: ${SUPPORTED_FREQUENCIES.join(", ")}.`);
-  }
-
-  const firstPayment = parseDate(payload.nextPaymentDate);
-  if (!firstPayment) return fail("That first payment date is not a valid date.");
-
-  // THE GUARANTEE. Inside this margin the product would bill immediately, which Fin may not do.
-  if (firstPayment.getTime() - now.getTime() < MIN_FUTURE_DEBIT_MS) {
-    return fail(
-      "A recurring payment set up here has to start at a future date, so nothing is taken now. " +
-        "Pick a later date, or make this payment from the Services screen instead.",
-    );
-  }
-
-  const target = resolveBillerTarget(billerKind, payload.billerParams);
-  if (!target.ok) return fail(target.reason);
-
-  const wallet = await storage.getWallet(ctx.userId);
-  if (!wallet) return fail("Wallet not found.", 404);
-
-  const name = String(payload.name ?? "").trim() || `${billerKind} payment`;
-
-  // Only the mandate is written. There is no branch here that charges it.
-  const [created] = await db
-    .insert(subscriptions)
-    .values({
-      walletId: wallet.id,
-      name,
-      amount: amount.toFixed(2),
-      frequency,
-      nextPaymentDate: firstPayment,
-      isActive: true,
-      status: "ACTIVE",
-      billerKind,
-      billerParams: (payload.billerParams ?? {}) as Record<string, unknown>,
-      authorisedAt: now,
-      authorisationMethod: "fin_pin",
-      authorisedMaxAmount: amount.toFixed(2),
-    } as any)
-    .returning();
-
-  if (!created) return fail("Could not schedule that payment.", 500);
-
-  return {
-    ok: true,
-    message:
-      `${name} is scheduled: ${money(amount)} ${frequency.replace(/_/g, " ")}, ` +
-      `starting ${firstPayment.toISOString().slice(0, 10)}. Nothing has been taken today.`,
-    record: {
-      id: created.id,
-      name: created.name,
-      amount: created.amount,
-      frequency: created.frequency,
-      nextPaymentDate: firstPayment.toISOString(),
-    },
-  };
 }
 
 /**
@@ -524,7 +436,6 @@ const EXECUTORS: Record<
   remember_income: execRememberIncome,
   create_auto_fund: execCreateAutoFund,
   update_auto_fund: execUpdateAutoFund,
-  create_subscription: execCreateSubscription,
   create_vault: execCreateVault,
 };
 
@@ -532,7 +443,6 @@ const EXECUTORS: Record<
 export const PIN_REQUIRED_ACTIONS: ReadonlySet<SafeFinAction> = new Set<SafeFinAction>([
   "create_auto_fund",
   "update_auto_fund",
-  "create_subscription",
 ]);
 
 export function requiresPin(kind: SafeFinAction): boolean {
@@ -583,5 +493,5 @@ export const FIN_WRITABLE_TABLES = Object.freeze([
   "fin_memory",
   "vault_auto_fund_schedules",
   "vault_auto_fund_config_versions",
-  "subscriptions",
+  "vault_savings",
 ] as const);

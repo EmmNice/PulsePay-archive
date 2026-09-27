@@ -220,6 +220,31 @@ export default function MoneyAIScreen() {
           ? await api.put(action.endpoint, body)
           : await api.post(action.endpoint, body);
 
+      /*
+       * "Done" requires the server to have SAID it is done.
+       *
+       * A resolved request is not the same thing. This used to mark the button done on any 2xx,
+       * which meant anything that answered without throwing — a changed response shape, a proxy
+       * page, a future endpoint that accepts and queues — would read as success. A customer told
+       * their money is arranged when it is not has been lied to, and they will not find out until
+       * the contribution does not happen.
+       *
+       * So the confirmation is explicit: `success: true`, or `alreadyExecuted` for a replayed tap.
+       * Anything else is a failure, and says so.
+       */
+      const confirmed = result?.success === true || result?.alreadyExecuted === true;
+      if (!confirmed) {
+        setPinFor(null);
+        patch({
+          status: 'failed',
+          error:
+            typeof result?.message === 'string'
+              ? result.message
+              : 'That did not go through. Please try again.',
+        });
+        return;
+      }
+
       patch({
         status: 'done',
         error: undefined,

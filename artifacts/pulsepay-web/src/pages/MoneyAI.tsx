@@ -263,7 +263,25 @@ export default function MoneyAI() {
     patch({ status: "running", error: undefined });
 
     try {
-      await apiRequest(action.method, action.endpoint, action.body);
+      const result: any = await apiRequest(action.method, action.endpoint, action.body);
+
+      /*
+       * "Done" requires the server to have SAID it is done — `success: true`, or `alreadyExecuted`
+       * for a replayed tap. A request that merely resolved is not a confirmation, and marking the
+       * button done on one tells a customer their money is arranged when it may not be.
+       */
+      const confirmed = result?.success === true || result?.alreadyExecuted === true;
+      if (!confirmed) {
+        patch({
+          status: "failed",
+          error:
+            typeof result?.message === "string"
+              ? result.message
+              : "That did not go through. Please try again.",
+        });
+        return;
+      }
+
       patch({ status: "done", error: undefined });
 
       const key = queryKeyForAction(action.endpoint);

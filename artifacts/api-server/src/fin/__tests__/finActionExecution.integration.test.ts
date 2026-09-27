@@ -477,79 +477,118 @@ describe("Auto Fund history survives an edit", () => {
   });
 });
 
-describe("a future-dated bill is scheduled; one due now is refused", () => {
-  const base = {
-    billerKind: "cable",
-    name: "DStv",
-    amount: 9_500,
-    frequency: "monthly",
-    billerParams: { provider: "DSTV", planName: "Compact Plus", smartcardNumber: "7012345678" },
-  };
-
-  it("creates the mandate for a future date and takes nothing", async () => {
-    const before = await scalar<{ balance: string }>(
-      sql`SELECT balance FROM wallets WHERE id = ${aliceWallet}`,
-    );
-
-    const outcome = await executor.executeFinAction({
-      kind: "create_subscription",
-      payload: { ...base, nextPaymentDate: "2026-10-05T09:00:00.000Z" },
-      ctx: ctx(),
-    });
-
-    expect(outcome.ok).toBe(true);
-    if (outcome.ok) expect(outcome.message).toMatch(/Nothing has been taken today/i);
-
-    const row = await scalar<{ amount: string; status: string }>(
-      sql`SELECT amount, status FROM subscriptions WHERE wallet_id = ${aliceWallet}`,
-    );
-    expect(Number(row.amount)).toBe(9_500);
-    expect(row.status).toBe("ACTIVE");
-
-    const after = await scalar<{ balance: string }>(
-      sql`SELECT balance FROM wallets WHERE id = ${aliceWallet}`,
-    );
-    expect(after.balance).toBe(before.balance);
+describe("recurring bills are refused outright", () => {
+  // Removed from the allowlist by product decision: a standing instruction to pay a third party
+  // belongs on the Subscriptions screen, behind KYC, compliance and fraud guards Fin does not
+  // reproduce. The refusal is the allowlist doing its job, not a validation error.
+  it("cannot be executed at all", async () => {
+    await expect(
+      executor.executeFinAction({
+        kind: "create_subscription",
+        payload: {
+          billerKind: "cable",
+          name: "DStv",
+          amount: 9_500,
+          frequency: "monthly",
+          nextPaymentDate: "2026-10-05T09:00:00.000Z",
+        },
+        ctx: ctx(),
+      }),
+    ).rejects.toThrow(/cannot perform/i);
   });
 
-  it("refuses a first payment dated now, which the product would bill immediately", async () => {
-    for (const when of [NOW, new Date(NOW.getTime() - 86_400_000), new Date(NOW.getTime() + 60_000)]) {
-      const outcome = await executor.executeFinAction({
-        kind: "create_subscription",
-        payload: { ...base, nextPaymentDate: when.toISOString() },
-        ctx: ctx(),
-      });
-      expect(outcome.ok, when.toISOString()).toBe(false);
-    }
+  it("writes no subscription row", async () => {
     const { count } = await scalar<{ count: string }>(
       sql`SELECT COUNT(*)::int AS count FROM subscriptions`,
     );
     expect(Number(count)).toBe(0);
   });
+});
 
-  it("refuses airtime and data, which the product does not allow to recur", async () => {
-    for (const billerKind of ["airtime", "data"]) {
+describe("an edit is restricted to the amount and the date", () => {
+  async function scheduleForAlice() {
+    await executor.executeFinAction({
+      kind: "create_auto_fund",
+      payload: { vaultId: aliceVault, amount: 5_000, frequency: "weekly", executionDay: 5, executionHour: 9 },
+      ctx: ctx(),
+    });
+    return Number(
+      (await scalar<{ id: number }>(sql`SELECT id FROM vault_auto_fund_schedules WHERE user_id = ${ALICE}`)).id,
+    );
+  }
+
+  it("changes the amount", async () => {
+    const scheduleId = await scheduleForAlice();
+    const outcome = await executor.executeFinAction({
+      kind: "update_auto_fund",
+      payload: { scheduleId, amount: 12_000 },
+      ctx: ctx({ now: new Date(NOW.getTime() + 86_400_000) }),
+    });
+    expect(outcome.ok).toBe(true);
+    const row = await scalar<{ amount_kobo: number }>(
+      sql`SELECT amount_kobo FROM vault_auto_fund_schedules WHERE id = ${scheduleId}`,
+    );
+    expect(Number(row.amount_kobo)).toBe(1_200_000);
+  });
+
+  it("changes the date", async () => {
+    const scheduleId = await scheduleForAlice();
+    const outcome = await executor.executeFinAction({
+      kind: "update_auto_fund",
+      payload: { scheduleId, frequency: "weekly", executionDay: 1 },
+      ctx: ctx({ now: new Date(NOW.getTime() + 86_400_000) }),
+    });
+    expect(outcome.ok).toBe(true);
+    const row = await scalar<{ execution_day: number }>(
+      sql`SELECT execution_day FROM vault_auto_fund_schedules WHERE id = ${scheduleId}`,
+    );
+    expect(Number(row.execution_day)).toBe(1);
+  });
+
+  it("refuses an end date, and changes nothing", async () => {
+    const scheduleId = await scheduleForAlice();
+    const outcome = await executor.executeFinAction({
+      kind: "update_auto_fund",
+      payload: { scheduleId, amount: 9_000, endDate: "2027-01-01T00:00:00.000Z" },
+      ctx: ctx({ now: new Date(NOW.getTime() + 86_400_000) }),
+    });
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.message).toMatch(/amount and by date/i);
+    // The allowed part of the payload must not have been applied either — a partial application
+    // would mean the customer got something other than what they confirmed.
+    const row = await scalar<{ amount_kobo: number }>(
+      sql`SELECT amount_kobo FROM vault_auto_fund_schedules WHERE id = ${scheduleId}`,
+    );
+    expect(Number(row.amount_kobo)).toBe(500_000);
+  });
+
+  it("refuses an execution time", async () => {
+    const scheduleId = await scheduleForAlice();
+    for (const extra of [{ executionHour: 23 }, { executionMinute: 45 }, { status: "cancelled" }]) {
       const outcome = await executor.executeFinAction({
-        kind: "create_subscription",
-        payload: { ...base, billerKind, nextPaymentDate: "2026-10-05T09:00:00.000Z" },
-        ctx: ctx(),
+        kind: "update_auto_fund",
+        payload: { scheduleId, amount: 9_000, ...extra },
+        ctx: ctx({ now: new Date(NOW.getTime() + 86_400_000) }),
       });
-      expect(outcome.ok, billerKind).toBe(false);
+      expect(outcome.ok, JSON.stringify(extra)).toBe(false);
     }
   });
 
-  it("refuses without the PIN gate", async () => {
-    const outcome = await executor.executeFinAction({
-      kind: "create_subscription",
-      payload: { ...base, nextPaymentDate: "2026-10-05T09:00:00.000Z" },
-      ctx: ctx({ pinVerified: false }),
+  it("still records history for an allowed edit", async () => {
+    const scheduleId = await scheduleForAlice();
+    await executor.executeFinAction({
+      kind: "update_auto_fund",
+      payload: { scheduleId, amount: 12_000 },
+      ctx: ctx({ now: new Date(NOW.getTime() + 86_400_000) }),
     });
-    expect(outcome.ok).toBe(false);
-    if (!outcome.ok) expect(outcome.status).toBe(401);
+    const { count } = await scalar<{ count: string }>(sql`
+      SELECT COUNT(*)::int AS count FROM vault_auto_fund_config_versions WHERE schedule_id = ${scheduleId}
+    `);
+    expect(Number(count)).toBe(2);
   });
 });
 
-describe("creating a Vault writes a real Vault and moves nothing", () => {
+describe("creating a plan writes a real Vault and moves nothing", () => {
   const payload = {
     name: "School fees",
     targetAmount: 260_000,
@@ -561,11 +600,7 @@ describe("creating a Vault writes a real Vault and moves nothing", () => {
       sql`SELECT balance FROM wallets WHERE id = ${aliceWallet}`,
     );
 
-    const outcome = await executor.executeFinAction({
-      kind: "create_vault",
-      payload,
-      ctx: ctx(),
-    });
+    const outcome = await executor.executeFinAction({ kind: "create_vault", payload, ctx: ctx() });
     expect(outcome.ok).toBe(true);
 
     const vault = await scalar<{ name: string; target_amount: string; saved_amount: string }>(sql`
@@ -574,7 +609,7 @@ describe("creating a Vault writes a real Vault and moves nothing", () => {
     `);
     expect(vault.name).toBe("School fees");
     expect(Number(vault.target_amount)).toBe(260_000);
-    // Empty. Creating a Vault is not funding one.
+    // Empty. Creating a plan is not funding one.
     expect(Number(vault.saved_amount)).toBe(0);
 
     const after = await scalar<{ balance: string }>(
@@ -594,7 +629,7 @@ describe("creating a Vault writes a real Vault and moves nothing", () => {
     expect(Number(schedule.execution_day)).toBe(1);
   });
 
-  it("records the schedule's opening history version, attributed to Fin", async () => {
+  it("records the opening history version, attributed to Fin", async () => {
     await executor.executeFinAction({ kind: "create_vault", payload, ctx: ctx() });
     const version = await scalar<{ change_reason: string; changed_by: string }>(sql`
       SELECT change_reason, changed_by FROM vault_auto_fund_config_versions WHERE user_id = ${ALICE}
@@ -603,7 +638,7 @@ describe("creating a Vault writes a real Vault and moves nothing", () => {
     expect(version.changed_by).toBe("customer:fin");
   });
 
-  it("refuses without the PIN gate when it carries an Auto Fund, and writes no Vault", async () => {
+  it("refuses without the PIN gate when it carries a schedule, and writes no Vault", async () => {
     const outcome = await executor.executeFinAction({
       kind: "create_vault",
       payload,
@@ -644,7 +679,7 @@ describe("creating a Vault writes a real Vault and moves nothing", () => {
   });
 
   it("keeps the Vault when only the Auto Fund fails, and says so", async () => {
-    // Day 31 is not a valid monthly cadence. The customer still gets somewhere to save, and is told
+    // Day 31 is not a valid monthly cadence. The customer still gets somewhere to save and is told
     // plainly that the automatic part did not attach — rather than losing both.
     const outcome = await executor.executeFinAction({
       kind: "create_vault",
