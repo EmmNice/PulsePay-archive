@@ -9,6 +9,7 @@ import {
   buildActionInstruction,
   MONEY_MOVEMENT_REFUSAL,
 } from "../actions.js";
+import { SAFE_FIN_ACTIONS } from "../actionSafety.js";
 
 const NOW = new Date("2026-08-20T12:00:00Z");
 
@@ -93,9 +94,12 @@ describe("a savings goal", () => {
     const actions = proposeActions({ message: "help me save 500k in 6 months", now: NOW });
     expect(actions).toHaveLength(1);
     expect(actions[0]!.kind).toBe("create_goal");
-    expect(actions[0]!.body.target).toBe(500_000);
-    expect(actions[0]!.endpoint).toBe("/api/fin/goals");
+    expect(actions[0]!.payload.target).toBe(500_000);
+    // The endpoint is no longer chosen per action: it is always this action's confirm route, so a
+    // proposal cannot name a path at all. See fin/actions.ts.
+    expect(actions[0]!.endpoint).toBe(`/api/fin/actions/${actions[0]!.id}/confirm`);
     expect(actions[0]!.method).toBe("POST");
+    expect(actions[0]!.requiresPin).toBe(false);
   });
 
   it("states the monthly cost in the summary, in full", () => {
@@ -106,13 +110,13 @@ describe("a savings goal", () => {
 
   it("works without a date", () => {
     const actions = proposeActions({ message: "I want to save 2m", now: NOW });
-    expect(actions[0]!.body.targetDate).toBeNull();
+    expect(actions[0]!.payload.targetDate).toBeNull();
     expect(actions[0]!.summary).toContain("no date set");
   });
 
   it("does not invent a name from the message", () => {
     const actions = proposeActions({ message: "save 500k for my sister's wedding", now: NOW });
-    expect(actions[0]!.body.name).toBe("Savings goal");
+    expect(actions[0]!.payload.name).toBe("Savings goal");
   });
 
   it("is not proposed for a question about saving", () => {
@@ -124,9 +128,10 @@ describe("a budget", () => {
   it("is proposed when a category and an amount are both named", () => {
     const actions = proposeActions({ message: "set my airtime budget to 8000", now: NOW });
     expect(actions).toHaveLength(1);
-    expect(actions[0]!.endpoint).toBe("/api/fin/budgets/airtime");
-    expect(actions[0]!.method).toBe("PUT");
-    expect(actions[0]!.body).toEqual({ limit: 8_000 });
+    expect(actions[0]!.kind).toBe("create_budget");
+    expect(actions[0]!.payload).toEqual({ category: "airtime", limit: 8_000 });
+    expect(actions[0]!.endpoint).toBe(`/api/fin/actions/${actions[0]!.id}/confirm`);
+    expect(actions[0]!.requiresPin).toBe(false);
   });
 
   it("is phrased as a change when one already exists", () => {
@@ -174,8 +179,8 @@ describe("remembering an income figure", () => {
     const actions = proposeActions({ message: "I earn 900k a month", now: NOW });
     expect(actions).toHaveLength(1);
     expect(actions[0]!.kind).toBe("remember_income");
-    expect(actions[0]!.endpoint).toBe("/api/fin/memory/monthly_income");
-    expect(actions[0]!.body).toEqual({ value: 900_000 });
+    expect(actions[0]!.payload).toEqual({ value: 900_000 });
+    expect(actions[0]!.endpoint).toBe(`/api/fin/actions/${actions[0]!.id}/confirm`);
   });
 
   it("is not proposed again when one is already remembered", () => {
@@ -213,13 +218,13 @@ describe("nothing that moves money is ever proposable", () => {
       const actions = proposeActions({ message, now: NOW });
       expect(actions.every((a) => a.kind !== "create_goal" || !/send|pay|buy/i.test(a.summary))).toBe(true);
       for (const a of actions) {
-        expect(a.endpoint.startsWith("/api/fin/")).toBe(true);
-        expect(["create_budget", "create_goal", "remember_income"]).toContain(a.kind);
+        expect(a.endpoint).toBe(`/api/fin/actions/${a.id}/confirm`);
+        expect(SAFE_FIN_ACTIONS as readonly string[]).toContain(a.kind);
       }
     }
   });
 
-  it("never proposes an endpoint outside the planning routes", () => {
+  it("never proposes anything but a confirm route for its own id", () => {
     const messages = [
       "send 500k to 0123456789",
       "save 500k in 6 months",
@@ -229,7 +234,10 @@ describe("nothing that moves money is ever proposable", () => {
     ];
     for (const message of messages) {
       for (const a of proposeActions({ message, now: NOW })) {
-        expect(a.endpoint).toMatch(/^\/api\/fin\/(budgets|goals|memory)/);
+        // The ONLY endpoint a proposal can carry. There is no parameter through which a
+        // money-moving path could be supplied — the value is written in one place in actions.ts.
+        expect(a.endpoint).toBe(`/api/fin/actions/${a.id}/confirm`);
+        expect(SAFE_FIN_ACTIONS as readonly string[]).toContain(a.kind);
       }
     }
   });
@@ -247,8 +255,19 @@ describe("the instruction given to Fin about a proposal", () => {
       proposeActions({ message: "set my airtime budget to 8000", now: NOW }),
     );
     expect(instruction).toMatch(/NEVER say you have done it/);
-    expect(instruction).toMatch(/Nothing has been created, changed or saved/);
+    expect(instruction).toMatch(/nothing has been created, changed or saved/i);
     expect(instruction).toMatch(/I have set your budget/);
+  });
+
+  it("also tells Fin not to contradict an outcome that really happened", () => {
+    // The other half of the rule. Actions now execute for real and the outcome is written into the
+    // conversation, so an instruction that only ever said "never claim it happened" would make Fin
+    // deny something it had just helped the customer do.
+    const instruction = buildActionInstruction(
+      proposeActions({ message: "set my airtime budget to 8000", now: NOW }),
+    );
+    expect(instruction).toMatch(/Those statements are true/);
+    expect(instruction).toMatch(/Do not contradict one/);
   });
 
   it("is empty when there is nothing to confirm", () => {

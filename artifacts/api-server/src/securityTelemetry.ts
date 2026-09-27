@@ -1028,7 +1028,37 @@ export type SecurityEventType =
    * shared email quota. It is also listed in NEVER_EMAIL so that stays true even if a
    * caller passes an explicit severity.
    */
-  | "client_error";
+  | "client_error"
+  /**
+   * A customer confirmed an action inside Fin and it was carried out.
+   *
+   * Fin's actions write configuration — a budget, a goal, an Auto Fund schedule, a future-dated
+   * bill — and until now nothing recorded that they had happened at Fin's suggestion. That is the
+   * gap this closes: if a customer disputes a schedule, the first question is where it came from,
+   * and "they confirmed it in Fin at this time" is the answer.
+   *
+   * `low`, because the ordinary case is a customer doing something entirely normal. It is recorded
+   * for the trail, not for an alert, and the financial detail lives in the record's own table
+   * (`vault_auto_fund_config_versions` for a schedule) rather than being duplicated into `details`.
+   */
+  | "fin_action_executed"
+  /**
+   * A confirmed Fin action did not complete.
+   *
+   * Separated from the success case so a run of failures is visible on its own — a customer
+   * repeatedly failing to set something up is a product problem, and it is invisible if it shares
+   * an event type with every success.
+   */
+  | "fin_action_failed"
+  /**
+   * An action kind that is not on Fin's allowlist was submitted for execution.
+   *
+   * This should be unreachable through the app: the client confirms an id, and the id's kind was
+   * written by the server when the action was offered. So a hit here means a crafted request or a
+   * bug that invented a kind, and `high` is right for both — it is the signal that something tried
+   * to make Fin do something it is not permitted to do.
+   */
+  | "fin_action_forbidden";
 
 export type Severity = "low" | "medium" | "high" | "critical";
 
@@ -1326,6 +1356,17 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   step_up_idle_reauth_required: "low",
   // See the note on the union member: low is what keeps this off the email channel.
   client_error: "low",
+  /*
+   * Fin's own actions. The two ordinary outcomes are `low` — a customer setting up a budget is
+   * not an incident, and these are recorded for the audit trail rather than for an alert.
+   *
+   * `fin_action_forbidden` is `high` because it should be unreachable: the client confirms an
+   * action id whose kind the server itself wrote, so a disallowed kind arriving for execution
+   * means a crafted request or a bug that invented one. Either is worth waking someone for.
+   */
+  fin_action_executed: "low",
+  fin_action_failed: "low",
+  fin_action_forbidden: "high",
   admin_force_reset_blocked: "high",
   /*
    * High: while this is true, every event the provider sends is being rejected, so card
@@ -1496,6 +1537,16 @@ const NEVER_EMAIL: ReadonlySet<SecurityEventType> = new Set([
    * never the right channel for a browser error anyway.
    */
   "client_error",
+  /*
+   * Fin's routine action outcomes. A customer can confirm several in a sitting, and each one is
+   * an ordinary use of the product — mailing them would bury a real incident under a log of
+   * people setting budgets. They are queryable in `security_events`, which is the right channel.
+   *
+   * `fin_action_forbidden` is deliberately NOT here: that one should never fire, and if it does
+   * somebody needs to know.
+   */
+  "fin_action_executed",
+  "fin_action_failed",
 ]);
 
 /** Severities in order, so a threshold can be compared numerically. */

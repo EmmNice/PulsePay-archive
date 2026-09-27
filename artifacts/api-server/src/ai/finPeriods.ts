@@ -35,6 +35,18 @@ export function startOfPreviousLagosMonth(instant: Date): Date {
   return fromLagos(new Date(Date.UTC(l.getUTCFullYear(), l.getUTCMonth() - 1, 1, 0, 0, 0, 0)));
 }
 
+/**
+ * The exclusive end of the current Lagos month.
+ *
+ * `namedPeriods().thisMonth.to` is `now`, because that window measures the month SO FAR. Deciding
+ * whether a scheduled payment still falls inside the month needs the month's actual end, which is
+ * a different instant, and conflating the two would drop every payment due later this month.
+ */
+export function startOfNextLagosMonth(instant: Date): Date {
+  const l = toLagos(instant);
+  return fromLagos(new Date(Date.UTC(l.getUTCFullYear(), l.getUTCMonth() + 1, 1, 0, 0, 0, 0)));
+}
+
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const MONTHS = [
   "January", "February", "March", "April", "May", "June",

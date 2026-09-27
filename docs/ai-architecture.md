@@ -146,10 +146,31 @@ model, so an outage costs the phrasing and not the answer.
 
 ## Data safety
 
+- `fin/dataAccess.ts` is the only module that turns an authenticated user into
+  financial data. Every accessor takes a `FinScope`, and a `FinScope` can only be
+  built by `resolveFinScope(userId)` with a session-derived id — no accessor takes
+  a user id, wallet id or any other selector, so there is no argument that could
+  aim one at another customer's money. The module contains no INSERT, UPDATE or
+  DELETE, and `finDataAccessSurface.test.ts` asserts it stays that way: Fin cannot
+  move money because the capability is absent, not because a prompt forbids it.
+  Column lists are explicit for the same reason the context type is structural —
+  `select()` with no projection would admit whatever the table gains next.
+- `finDataAccessIsolation.integration.test.ts` proves the isolation against a real
+  database rather than asserting it: two customers are given full financial
+  records, and every accessor is called with one scope and checked to return
+  nothing belonging to the other — transactions, balance, vaults, Auto Fund, fees
+  and recurring payments.
 - `ai/finContext.ts` is the single decision point for what leaves PulsePay. It
   takes structurally typed input rather than database rows, so a schema change
   cannot silently widen it, and a test asserts each transaction carries exactly
   `type`, `amount`, `direction`, `note`, `status`, `date`.
+- The figures in the prompt are computed in Node and SQL, never by the model:
+  fee totals (`fin/fees.ts`), Vault progress and Auto Fund cadence
+  (`fin/vaultContext.ts`), subscription state (`fin/subscriptionContext.ts`) and
+  balance reconciliation (`fin/balanceChange.ts`). Where a figure cannot be
+  established the context says so explicitly — an unlinked fee charge, a cadence
+  the columns do not determine, an unexplained remainder in a balance change —
+  and the prompt turns each of those into an admission rather than a guess.
 - `AIService` redacts every outbound prompt centrally: card numbers, account
   numbers, BVNs, NINs, PINs, CVVs and bearer tokens. Amounts, dates, percentages
   and last-four digits survive, because Fin is useless without them.
@@ -158,3 +179,21 @@ model, so an outage costs the phrasing and not the answer.
 - No provider credential is ever sent to the browser. All model calls are
   server-side; the frontend only calls PulsePay endpoints.
 - The model cannot mutate financial state. Its output is text, rendered as text.
+
+## Read access versus action authority
+
+Fin's read access is broad and its authority to change anything is nil, and the
+gap is deliberate. It can read the customer's balance, ledger, fees, Vaults, Auto
+Fund schedules, subscriptions and spending summaries. It cannot send or withdraw
+money, pay a bill, create or break a Vault, change an Auto Fund amount or cadence,
+start or stop a subscription, or touch a PIN or any security setting — there is no
+write path in `fin/dataAccess.ts` to do it with.
+
+The three proposed actions (`fin/actions.ts`) are the one exception and they are
+not the model's: they are parsed from the **customer's** message server-side,
+returned to the client as buttons, and executed only when the customer taps one.
+The model is told they exist and forbidden from claiming they happened. Money
+movement is refused outright via `MONEY_MOVEMENT_REFUSAL`, and the prompt's
+`## READING IS NOT ACTING` block forbids Fin from claiming a change was made,
+describing a confirmation step as a formality, or asking for a PIN, a one-time
+code, a card number or an account number.

@@ -139,6 +139,44 @@ export async function appendTurn(
   `);
 }
 
+/**
+ * Write the real outcome of a confirmed action into the conversation.
+ *
+ * ## Why this exists
+ *
+ * The model is forbidden from claiming an action happened, because when it is composing a reply
+ * nothing has happened yet. That rule was complete but one-sided: nothing ever told Fin when an
+ * action DID happen, so on the next turn it knew only that a button had been offered. A customer who
+ * tapped it and then asked "so is my budget set?" was talking to an assistant with no knowledge of
+ * the thing it had just helped them do.
+ *
+ * The outcome is therefore persisted as an assistant turn, carrying the words the backend produced.
+ * That makes it true in the only place that matters: it is in the history the model reads, so Fin
+ * cannot contradict it, and it is in the transcript the customer can scroll back through.
+ *
+ * ## Why failures are written too
+ *
+ * A failure that is not recorded is a failure the model will later assume did not happen, and the
+ * next best guess is that it succeeded. Recording it is what makes "that didn't go through" a
+ * statement Fin can still make a minute later.
+ *
+ * Never throws. A conversation note is bookkeeping, and losing it must not turn a successful action
+ * into an error response for the customer — the action really did happen, and reporting it as failed
+ * would be the worse lie.
+ */
+export async function noteActionOutcome(
+  userId: string,
+  conversationId: number | null,
+  text: string,
+): Promise<void> {
+  if (!conversationId || !text.trim()) return;
+  try {
+    await appendTurn(userId, conversationId, { role: "assistant", text: text.slice(0, 1000) });
+  } catch (err: any) {
+    console.error("[Fin] could not record an action outcome:", err?.message ?? err);
+  }
+}
+
 const NOT_A_TOPIC =
   /^(?:h(?:i|ey|ello)|hiya|yo|good\s(?:morning|afternoon|evening|day)|greetings|(?:many\s)?thanks|thank\syou|thanks\sso\smuch|ok(?:ay)?|k|sure|cool|great|nice|alright|got\sit|noted|understood|fine|yes|yeah|yep|no|nope|nothing|never\smind|bye|goodbye|cheers|well\sdone|how\sare\syou|what'?s\sup|sup|test(?:ing)?)$/i;
 

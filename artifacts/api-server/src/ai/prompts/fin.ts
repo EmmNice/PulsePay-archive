@@ -1,4 +1,8 @@
 import { FIN_IDENTITY, buildFinVoiceStandard } from "./finVoice.js";
+import type { FeeContext } from "../../fin/fees.js";
+import type { VaultsContext } from "../../fin/vaultContext.js";
+import type { SubscriptionsContext } from "../../fin/subscriptionContext.js";
+import type { BalanceReconciliation, DailyBalanceChange } from "../../fin/balanceChange.js";
 
 export interface PeriodTotals {
   label: string;
@@ -133,6 +137,21 @@ export interface FinancialContext {
     linkBroken: boolean;
     achieved: boolean;
   }>;
+
+  /** Itemised fee windows, plus transfer fees reported separately. See fin/fees.ts. */
+  fees?: FeeContext;
+
+  /** Current Vault and Auto Fund configuration, with contribution history kept apart. */
+  vaults?: VaultsContext;
+
+  /** Recurring payments in every lifecycle state, not only the ones about to bill. */
+  recurringPayments?: SubscriptionsContext;
+
+  /** Today's balance movement, reconciled, with the remainder stated. */
+  balanceChange?: BalanceReconciliation;
+
+  /** Per-day balance movement across the end-of-day snapshots. */
+  dailyChanges?: DailyBalanceChange[];
 
   turnInstructions?: string[];
 
@@ -533,8 +552,404 @@ function formatPlanning(ctx: FinancialContext): string {
   return blocks.join("\n\n");
 }
 
+/**
+ * Itemised fees.
+ *
+ * The total here is the same arithmetic as the Fees and charges category, so the two cannot
+ * disagree. The block's real work is the `typeEstablished` distinction: a charge whose type the
+ * ledger does not record must be given as an amount and a date with the type named as missing,
+ * because a plausible-sounding reason for taking someone's money is worse than no reason.
+ */
+function formatFees(ctx: FinancialContext): string {
+  if (!ctx.fees) return "";
+  const money = (n: number) => formatMoney(n, ctx.currency);
+  const blocks: string[] = [];
+
+  for (const w of ctx.fees.windows) {
+    if (w.chargeCount === 0 && w.refundCount === 0) {
+      blocks.push(
+        `## FEES AND CHARGES — ${w.label} (${w.from} to ${w.to})\n` +
+          `No fees or charges in this window. If asked, say there were none rather than` +
+          ` implying you cannot tell.`,
+      );
+      continue;
+    }
+
+    const charges = w.charges
+      .map(
+        (c) =>
+          `- ${c.date} · ${money(c.amount)} · ` +
+          (c.typeEstablished ? c.label : "TYPE NOT RECORDED") +
+          (c.reference ? ` · reference ${c.reference}` : "") +
+          (c.note ? `\n  narration: ${c.note}` : ""),
+      )
+      .join("\n");
+
+    const byType = w.byType
+      .map((t) =>
+        t.established
+          ? `${t.label} ${money(t.total)} (${t.count})`
+          : `type not recorded ${money(t.total)} (${t.count})`,
+      )
+      .join(", ");
+
+    const unestablished = w.charges.filter((c) => !c.typeEstablished).length;
+    const unlinked = w.charges.filter((c) => c.typeEstablished && !c.linkEstablished).length;
+
+    blocks.push(
+      `## FEES AND CHARGES — ${w.label} (${w.from} to ${w.to})\n` +
+        `Total ${money(w.total)} across ${w.chargeCount} charge${w.chargeCount === 1 ? "" : "s"}.` +
+        (w.refundCount > 0
+          ? ` That total is NET: ${money(w.refundedTotal)} of fees was refunded across` +
+            ` ${w.refundCount} refund${w.refundCount === 1 ? "" : "s"} and has already been taken off.` +
+            ` If the customer counts a larger figure in their history, this is why.`
+          : "") +
+        `\nBy type: ${byType}.\n` +
+        `The individual charges:\n${charges}\n` +
+        (w.truncated
+          ? `There are more charges than the ${w.charges.length} listed. Give the largest few and` +
+            ` say what the rest come to.\n`
+          : "") +
+        `This total is the same figure as Fees and charges in the category breakdown. Read it;` +
+        ` do not add the rows up yourself.\n` +
+        (unestablished > 0
+          ? `${unestablished} of these charges has no fee type on record. For those, give the` +
+            ` amount and the date and say the records do not show what the charge was for. Do NOT` +
+            ` reason from the amount, the date, or a neighbouring transaction to a likely fee type,` +
+            ` and do not borrow the type of another charge. Inventing a reason for a debit is the` +
+            ` worst thing you can do here, and a customer who is told the wrong reason will act on it.\n`
+          : `Every charge here has a type on record, so name it. Use the wording above and never` +
+            ` the underscored internal name.\n`) +
+        (unlinked > 0
+          ? `${unlinked} of these charges has a type but nothing tying it to a particular` +
+            ` transaction — no narration and no reference. For those you may say what kind of` +
+            ` charge it was, the amount and the date, and you must NOT say which payment it came` +
+            ` from. Do not pick the nearest transaction by date or by amount and present it as the` +
+            ` cause. If the customer wants that link, say the charge does not record it and offer` +
+            ` to go through that day's transactions with them.\n`
+          : ""),
+    );
+  }
+
+  for (const t of ctx.fees.transferFees ?? []) {
+    if (t.count === 0) continue;
+    blocks.push(
+      `## TRANSFER FEES — ${t.label} (${t.from} to ${t.to})\n` +
+        `${money(t.total)} across ${t.count} transfer${t.count === 1 ? "" : "s"}.\n` +
+        `THIS IS NOT PART OF THE FEES AND CHARGES TOTAL ABOVE, and you must never add the two` +
+        ` together. A transfer fee is taken with the transfer itself, so it is already counted` +
+        ` inside the Transfers category. Give it when the customer asks what it costs them to` +
+        ` send money, or when they are reconciling a transfer amount against what left the` +
+        ` wallet. If they ask for total fees, give the Fees and charges figure and mention this` +
+        ` separately as transfer fees, so neither figure is overstated.`,
+    );
+  }
+
+  return blocks.map((block) => block.trimEnd()).join("\n\n");
+}
+
+/**
+ * Vaults and Auto Fund.
+ *
+ * Split deliberately into what is CONFIGURED and what has HAPPENED, because the failure this
+ * block exists to prevent is reading three Friday contributions as "your Auto Fund is every
+ * Friday" after the customer moved it to Monday.
+ */
+function formatVaults(ctx: FinancialContext): string {
+  if (!ctx.vaults) return "";
+  const money = (n: number) => formatMoney(n, ctx.currency);
+  const v = ctx.vaults;
+
+  if (v.none) {
+    return (
+      `## PULSE VAULT\n` +
+      `This customer has no Vault. Say so plainly if they ask, and do not imply one exists or` +
+      ` that you cannot tell. If they want to start saving you can talk about what they could` +
+      ` set aside from their own figures.`
+    );
+  }
+
+  const lines = v.vaults
+    .map((vault) => {
+      const state =
+        vault.state === "completed"
+          ? " [COMPLETED]"
+          : vault.state === "broken"
+            ? " [BROKEN — withdrawn early]"
+            : "";
+      const lock = vault.locked
+        ? ` Locked${vault.lockedUntil ? ` until ${vault.lockedUntil}` : ""}.`
+        : "";
+      const progress =
+        vault.target > 0
+          ? ` ${money(vault.saved)} of ${money(vault.target)} (${vault.progressPercent}%),` +
+            ` ${money(vault.remaining)} to go.`
+          : ` ${money(vault.saved)} saved, no target set.`;
+
+      const auto = vault.autoFund;
+      let autoLine: string;
+      if (!auto) {
+        autoLine =
+          `\n  AUTO FUND: none. There is no Auto Fund schedule on this Vault, so nothing is` +
+          ` being added to it automatically. Say that directly if asked.`;
+      } else if (auto.status === "cancelled") {
+        autoLine =
+          `\n  AUTO FUND: CANCELLED${auto.cancelledReason ? ` (${auto.cancelledReason})` : ""}.` +
+          ` It was ${money(auto.amount)} ${auto.cadence || auto.frequency}. Nothing is scheduled` +
+          ` now. Do not present this as a live arrangement or quote a next date for it.`;
+      } else {
+        const cadence = auto.cadence
+          ? `${money(auto.amount)} ${auto.cadence}`
+          : `${money(auto.amount)}, ${auto.frequency}, but the exact day is not established in the records`;
+        const next = auto.willRun
+          ? ` Next contribution ${auto.nextRunOn}` +
+            (auto.daysUntilNextRun !== null
+              ? ` (in ${auto.daysUntilNextRun} day${auto.daysUntilNextRun === 1 ? "" : "s"})`
+              : "") +
+            `.`
+          : auto.status === "paused"
+            ? ` PAUSED by the customer, so nothing is being taken. It is intact and can be resumed —` +
+              ` this is not a failure and must not be reported as one.`
+            : ` No future contribution date on record.`;
+        const ran = auto.lastRunOn ? ` Last ran ${auto.lastRunOn}.` : ` It has not run yet.`;
+        const started = auto.startedOn ? ` Started ${auto.startedOn}.` : "";
+        const ends = auto.endsOn ? ` Ends ${auto.endsOn}.` : "";
+        autoLine = `\n  AUTO FUND: ${cadence}.${next}${ran}${started}${ends}`;
+      }
+
+      const history = vault.contributions.length
+        ? `\n  CONTRIBUTIONS SO FAR (history, not the schedule): ` +
+          vault.contributions
+            .map(
+              (c) =>
+                `${c.date} ${money(c.amount)} ${
+                  c.status === "funded"
+                    ? "funded"
+                    : c.status === "insufficient_funds"
+                      ? "not enough funds"
+                      : `skipped${c.skipReason ? ` (${c.skipReason})` : ""}`
+                }`,
+            )
+            .join("; ") +
+          `. ${vault.fundedContributionCount} funded` +
+          (vault.missedContributionCount
+            ? `, ${vault.missedContributionCount} missed for want of funds`
+            : "") +
+          `.`
+        : "";
+
+      return `- ${vault.name}${state}.${progress}${lock}${autoLine}${history}`;
+    })
+    .join("\n");
+
+  return (
+    `## PULSE VAULT — current configuration\n${lines}\n` +
+    `Total across all Vaults: ${money(v.totalSaved)}.\n` +
+    `THE AUTO FUND LINES ARE THE CURRENT ARRANGEMENT. They come from the schedule the customer` +
+    ` set, so they are the answer to how much, how often, which day, and when the next one is.` +
+    ` Answer those from here and do not send the customer to the Vault screen for something` +
+    ` written above.\n` +
+    `You are NOT limited to contributions that have already gone through. A customer asked how` +
+    ` often their Auto Fund was set for and was told "that setting isn't something I can see — I` +
+    ` only have the transactions that have gone through, not the schedule configuration. Open the` +
+    ` Vault in the app." Every part of that was wrong: the schedule configuration is above, the` +
+    ` frequency is in it, and the customer was sent to go and read something you were holding.` +
+    ` If they ask how many weeks, how often, which day, what amount or when the next one is,` +
+    ` answer it from the Auto Fund line.\n` +
+    `NEVER WORK THE SCHEDULE OUT FROM THE CONTRIBUTION HISTORY. A customer who moved from one` +
+    ` amount or day to another has old contributions that disagree with the current schedule, and` +
+    ` reading the pattern instead of the schedule would confidently describe the arrangement they` +
+    ` just replaced. The contributions answer what has happened; the schedule answers what is set.\n` +
+    (v.autoFundHistory === undefined
+      ? `If they ask what the schedule used to be, say what the contributions show happened on those` +
+        ` dates, and be clear that is what ran rather than a former setting — the previous setting` +
+        ` itself is not in your records.\n`
+      : v.autoFundHistory.length === 0
+        ? `## PREVIOUS AUTO FUND SETTINGS\nNone. The configuration history was checked and this` +
+          ` schedule has not been changed since it was set up, so its current settings are also its` +
+          ` original ones. If they ask what it used to be, say it has not been changed.\n`
+        : `## PREVIOUS AUTO FUND SETTINGS — the authoritative record, newest first\n` +
+          v.autoFundHistory
+            .map(
+              (h) =>
+                `- ${money(h.amount)} ${h.cadence || h.frequency}, status ${h.status}.` +
+                ` In force from ${h.effectiveFrom} until ${h.effectiveTo ?? "unknown"}.` +
+                ` Changed because: ${h.changeReason}.` +
+                (h.viaFin ? ` Set up here, in this assistant.` : "") +
+                (h.backfilled
+                  ? ` NOTE: this entry records the settings correctly but was reconstructed when` +
+                    ` history keeping began, so it is not evidence of what was chosen originally.`
+                  : ""),
+            )
+            .join("\n") +
+          `\nTHIS IS WHERE "what was my Auto Fund before" IS ANSWERED. These are recorded` +
+          ` configurations with the dates they were in force, not deductions. Use them, and never` +
+          ` work a former setting out from the contribution history when a line above covers it.\n` +
+          `If they ask about a period older than the earliest entry, say the configuration for that` +
+          ` time is not recorded. Do not extend the oldest entry backwards to cover it.\n`) +
+    `Interest: where a rate is shown it is the rate on record. You cannot project what a Vault will` +
+    ` be worth at maturity, so do not produce a figure for it.`
+  );
+}
+
+/**
+ * Recurring payments, with the lifecycle state carried through.
+ *
+ * SCHEDULED PAYMENTS above is the 45-day collection horizon and feeds the cash-flow arithmetic.
+ * This block is the register: everything, in whatever state, including the ones that have stopped.
+ */
+function formatRecurringPayments(ctx: FinancialContext): string {
+  if (!ctx.recurringPayments) return "";
+  const money = (n: number) => formatMoney(n, ctx.currency);
+  const r = ctx.recurringPayments;
+
+  if (r.none) {
+    return (
+      `## SUBSCRIPTIONS AND RECURRING PAYMENTS\n` +
+      `This customer has none set up. Say so plainly. Do not describe a repeating pattern in their` +
+      ` spending as a subscription — a habit is not a standing instruction.`
+    );
+  }
+
+  const describe: Record<string, string> = {
+    active: "ACTIVE, billing normally",
+    past_due: "PAST DUE — a charge failed for want of funds and retries are scheduled",
+    paused: "PAUSED by the customer, intact and resumable",
+    suspended: "SUSPENDED — retries were exhausted and billing has stopped",
+    cancelled: "CANCELLED by the customer",
+    unknown: "state not recorded",
+  };
+
+  const lines = r.entries
+    .map((e) => {
+      const when =
+        e.nextPaymentOn !== null
+          ? ` Next payment ${e.nextPaymentOn}` +
+            (e.daysUntilNextPayment !== null
+              ? e.daysUntilNextPayment < 0
+                ? ` (${Math.abs(e.daysUntilNextPayment)} days overdue)`
+                : ` (in ${e.daysUntilNextPayment} days)`
+              : "") +
+            `.`
+          : ` No payment scheduled.`;
+      const paused = e.pausedOn ? ` Paused on ${e.pausedOn}.` : "";
+      return (
+        `- ${e.name}: ${money(e.amount)} ${e.frequency}. ${describe[e.state] ?? e.state}.` +
+        `${when}${paused}`
+      );
+    })
+    .join("\n");
+
+  return (
+    `## SUBSCRIPTIONS AND RECURRING PAYMENTS — what is configured, in every state\n${lines}\n` +
+    `${r.billingCount} still billing, ${r.stoppedCount} stopped.\n` +
+    (r.scheduledRestOfMonthCount > 0
+      ? `Due before this month ends: ${money(r.scheduledRestOfMonth)} across` +
+        ` ${r.scheduledRestOfMonthCount} payment${r.scheduledRestOfMonthCount === 1 ? "" : "s"}.` +
+        (r.repeatsWithinMonth
+          ? ` That counts ONE payment each, and at least one of these bills more often than` +
+            ` monthly, so more may fall inside the month than the figure shows. Say that rather` +
+            ` than presenting it as the complete total.`
+          : "") +
+        `\n`
+      : `Nothing is due before this month ends.\n`) +
+    `THE STATES MEAN DIFFERENT THINGS AND MUST NOT BE BLURRED. Paused is the customer's own` +
+    ` choice and is not a problem — never report it as a failure or imply the subscription was` +
+    ` lost. Suspended is billing having given up after failed retries, and that IS worth telling` +
+    ` them about. Cancelled is finished. Past due means money is still expected.\n` +
+    `Only a subscription in this list is a real recurring payment. A repeating charge in the` +
+    ` transaction history is a habit, not a standing instruction, and the two must never be` +
+    ` presented as the same thing or added into one total.`
+  );
+}
+
+/**
+ * Balance movement, reconciled.
+ *
+ * The residual is the point. An explanation that covers part of the change and says so is worth
+ * more than a complete-sounding one that quietly absorbs the gap.
+ */
+function formatBalanceChange(ctx: FinancialContext): string {
+  const money = (n: number) => formatMoney(n, ctx.currency);
+  const blocks: string[] = [];
+  const b = ctx.balanceChange;
+
+  if (b && b.movementCount > 0) {
+    const direction = b.observedChange < 0 ? "fell" : "rose";
+    const movements = b.movements
+      .map(
+        (m) =>
+          `- ${m.date} · ${m.direction === "in" ? "+" : "-"}${money(m.amount)} · ${m.label}` +
+          (m.counterparty ? ` · ${m.direction === "in" ? "from" : "to"} ${m.counterparty}` : "") +
+          (m.note ? ` · ${m.note}` : "") +
+          ` · ${m.status}`,
+      )
+      .join("\n");
+
+    blocks.push(
+      `## WHY THE BALANCE MOVED — ${b.fromLabel} to ${b.toLabel}, already reconciled\n` +
+        `Balance ${b.fromLabel}: ${money(b.fromBalance)}. Balance ${b.toLabel}: ${money(b.toBalance)}.\n` +
+        `It ${direction} by ${money(Math.abs(b.observedChange))}.\n` +
+        `${b.movementCount} movement${b.movementCount === 1 ? "" : "s"} in that window` +
+        ` account${b.movementCount === 1 ? "s" : ""} for ${money(Math.abs(b.accountedChange))}:\n` +
+        `${movements}\n` +
+        (b.truncated
+          ? `More movements than the ${b.movements.length} listed. Name the largest few and say` +
+            ` what the rest come to.\n`
+          : "") +
+        (b.rowsWithoutLedgerEffect > 0
+          ? `${b.rowsWithoutLedgerEffect} of these rows does not carry its own before-and-after` +
+            ` balance, so its effect was taken from the amount and direction instead. That is` +
+            ` usually right and is not certain. If the customer is reconciling to the kobo, say` +
+            ` which figures you are sure of.\n`
+          : "") +
+        (b.fullyExplained
+          ? `These movements account for the change in full. Give the ones that carry most of it —` +
+            ` at most the largest few — and stop. This is a reconciliation, not a statement.`
+          : `THEY DO NOT ACCOUNT FOR ALL OF IT. ${money(Math.abs(b.unexplained))} of the change is` +
+            ` not explained by the movements above. Say what you have accounted for and say that` +
+            ` figure is unaccounted for, in plain terms. DO NOT close the gap: do not stretch an` +
+            ` amount, do not attribute it to fees or to a pending item unless one is listed above,` +
+            ` and do not present the explanation as complete. Offer to look at the specific day.` +
+            ` An honest partial answer is correct here; a tidy wrong one is not.`) +
+        `\nThis block is a reconciliation of two balances the ledger recorded. The figures are` +
+        ` PulsePay's arithmetic — read them rather than subtracting the transaction list yourself.`,
+    );
+  }
+
+  if (ctx.dailyChanges?.length) {
+    const rows = ctx.dailyChanges
+      .map(
+        (d) =>
+          `- ${d.date}: closed at ${money(d.closing)}, ` +
+          `${d.change === 0 ? "no change" : `${d.change < 0 ? "down" : "up"} ${money(Math.abs(d.change))}`}` +
+          ` across ${d.movementCount} movement${d.movementCount === 1 ? "" : "s"}` +
+          (d.fullyExplained ? "" : ` — ${money(Math.abs(d.unexplained))} of that is unaccounted for`),
+      )
+      .join("\n");
+
+    blocks.push(
+      `## DAY BY DAY BALANCE MOVEMENT — already calculated\n${rows}\n` +
+        `Use this when the customer asks about a particular day: it gives the close and how much` +
+        ` the day moved. The transactions behind any one day are in the list above. Where a line` +
+        ` says an amount is unaccounted for, say so rather than assembling an explanation that` +
+        ` covers it.`,
+    );
+  }
+
+  return blocks.join("\n\n");
+}
+
 function planningSection(ctx: FinancialContext): string {
-  const body = formatPlanning(ctx);
+  const body = [
+    formatPlanning(ctx),
+    formatBalanceChange(ctx),
+    formatFees(ctx),
+    formatVaults(ctx),
+    formatRecurringPayments(ctx),
+  ]
+    .filter((block) => block.length > 0)
+    .join("\n\n");
   return body ? `\n${body}\n` : "";
 }
 
@@ -593,6 +1008,29 @@ Card spending is not in this data. Money moved from the wallet onto a card appea
 You have no income figure other than money that actually arrived in this wallet. If a plan needs to know what the customer earns and nothing here shows it, ask for that one figure rather than assuming one.
 
 You cannot see anything older than the records above. Say so plainly if asked.${
+    ctx.vaults
+      ? `\n\nBUT THE VAULT IS NOT ONE OF THOSE THINGS ANY MORE. The Vault balances, targets,` +
+        ` progress, lock status and Auto Fund schedules above are real and current. How much is` +
+        ` saved, what the target is, how much is left, how much the Auto Fund is, how often it` +
+        ` runs, which day, when the next one falls and when the last one ran are all answered from` +
+        ` that block. Never tell this customer their records do not show the frequency, and never` +
+        ` send them to the Vault screen for a figure written above — that is the failure this` +
+        ` block was added to fix.`
+      : ""
+  }${
+    ctx.recurringPayments
+      ? `\n\nTHE SAME IS TRUE OF SUBSCRIPTIONS. Every recurring payment is listed above with the` +
+        ` state it is in, including the ones that have stopped. What they have, what is active,` +
+        ` what is paused, what was cancelled, what is due next and what is due before the month` +
+        ` ends all come from there rather than from the Subscriptions screen.`
+      : ""
+  }${
+    ctx.fees
+      ? `\n\nAND FEES ARE ITEMISED. You have the individual charges, with dates and amounts, not` +
+        ` just a total — so "what were the fees for" is answerable. The one thing you must not do` +
+        ` is supply a fee type the records do not carry.`
+      : ""
+  }${
     ctx.dailyBalances?.length
       ? `\n\nBUT YOU CAN SEE PAST BALANCES. The end-of-day balances above are real, and they are` +
         ` the answer to "what did I have yesterday", "how much was left on Friday" and anything` +

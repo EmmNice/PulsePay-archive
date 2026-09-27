@@ -120,33 +120,52 @@ describe("another customer's details cannot pass through, whatever is handed in"
   });
 });
 
-describe("the route selects names, not rows", () => {
-  const ROUTES = readFileSync(join(import.meta.dirname, "..", "routes", "routes.ts"), "utf8");
-  const at = ROUTES.indexOf("const counterpartyByRef");
-  const block = ROUTES.slice(at, at + 3800);
+// These reads moved out of the money-chat handler into fin/dataAccess.ts, which is now the only
+// module that turns an authenticated user into financial data. The assertions are unchanged in
+// substance and are simply pointed at the new home — and they are stronger there, because the
+// narrowing is now stated once rather than repeated per route.
+describe("the counterparty read selects names, not rows", () => {
+  const DATA_ACCESS = readFileSync(
+    join(import.meta.dirname, "..", "fin", "dataAccess.ts"),
+    "utf8",
+  );
+
+  function functionBlock(name: string): string {
+    const at = DATA_ACCESS.indexOf(`export async function ${name}`);
+    expect(at, `${name} should exist in fin/dataAccess.ts`).toBeGreaterThan(-1);
+    const next = DATA_ACCESS.indexOf("\nexport async function ", at + 1);
+    const block = DATA_ACCESS.slice(at, next === -1 ? undefined : next);
+    return block.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  }
+
+  const transferBlock = functionBlock("getTransferRecords");
+  const namesBlock = functionBlock("getCounterpartyNames");
 
   it("reads only the recipient name and bank from bank_transfers", () => {
-    expect(block).toContain("recipientAccountName");
-    expect(block).toContain("recipientBankName");
+    expect(transferBlock).toContain("recipientAccountName");
+    expect(transferBlock).toContain("recipientBankName");
   });
 
   it("does NOT read the counterparty's account number", () => {
-    const code = block.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
-    expect(code).not.toContain("recipientAccountNumber");
+    expect(transferBlock).not.toContain("recipientAccountNumber");
   });
 
   it("reads only first and last name for an internal counterparty", () => {
-    const code = block.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
-    expect(code).toContain("firstName");
-    expect(code).toContain("lastName");
-    expect(code).not.toMatch(/users\.email/);
-    expect(code).not.toMatch(/users\.phone/);
-    expect(code).not.toMatch(/users\.kycTier/);
-    expect(code).not.toMatch(/wallets\.balance/);
+    expect(namesBlock).toContain("firstName");
+    expect(namesBlock).toContain("lastName");
+    expect(namesBlock).not.toMatch(/users\.email/);
+    expect(namesBlock).not.toMatch(/users\.phone/);
+    expect(namesBlock).not.toMatch(/users\.kycTier/);
+    // The other side of a transfer is a name, never a balance.
+    expect(namesBlock).not.toMatch(/wallets\.balance/);
   });
 
   it("scopes the bank_transfers read to the asking customer", () => {
-    expect(block).toMatch(/eq\(bankTransfers\.userId, userId\)/);
+    expect(transferBlock).toMatch(/eq\(bankTransfers\.userId, scope\.userId\)/);
+  });
+
+  it("excludes the asking customer's own wallet from the counterparty lookup", () => {
+    expect(namesBlock).toMatch(/!==\s*scope\.walletId/);
   });
 });
 

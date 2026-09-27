@@ -5,6 +5,10 @@ import {
   type PeriodWindow,
 } from "./finPeriods.js";
 import type { FinancialContext, PeriodTotals } from "./prompts/fin.js";
+import type { FeeContext } from "../fin/fees.js";
+import type { VaultsContext } from "../fin/vaultContext.js";
+import type { SubscriptionsContext } from "../fin/subscriptionContext.js";
+import type { BalanceReconciliation, DailyBalanceChange } from "../fin/balanceChange.js";
 
 export interface TransactionLike {
   amount: unknown;
@@ -106,6 +110,15 @@ export function buildFinancialContext(params: {
   affordabilityAmount?: number | null;
   noteSearch?: { term: string; rows: TransactionLike[]; truncated: boolean };
   dailyBalances?: Array<{ date: string; closing: number }>;
+  // Read-only financial context assembled by the services in ../fin and passed through
+  // unchanged. They are structural, already-narrowed shapes — buildFinancialContext stays the
+  // single decision point for what leaves PulsePay, and widening one of those tables cannot
+  // silently widen the prompt.
+  fees?: FeeContext;
+  vaults?: VaultsContext;
+  recurringPayments?: SubscriptionsContext;
+  balanceChange?: BalanceReconciliation;
+  dailyChanges?: DailyBalanceChange[];
 }): FinancialContext {
   const currency = params.currency ?? "NGN";
   const balance = Number(params.balance) || 0;
@@ -248,6 +261,11 @@ export function buildFinancialContext(params: {
     ...planning,
     ...planningExtras,
     ...noteSearch,
+    ...(params.fees ? { fees: params.fees } : {}),
+    ...(params.vaults ? { vaults: params.vaults } : {}),
+    ...(params.recurringPayments ? { recurringPayments: params.recurringPayments } : {}),
+    ...(params.balanceChange ? { balanceChange: params.balanceChange } : {}),
+    ...(params.dailyChanges?.length ? { dailyChanges: params.dailyChanges } : {}),
   };
 }
 

@@ -24,6 +24,10 @@ const codeOnly = (text: string) =>
 const ENGINE = codeOnly(read("vault/autoFund.ts"));
 const MIGRATION = read("migrate_vault_autofund.ts");
 const ROUTES = codeOnly(read("routes/routes.ts"));
+// The create/edit/status logic moved out of the route handlers into this service, so that the
+// Vault screen and Fin take one path with one set of rules — and so that every change records the
+// configuration it replaced. The assertions below follow it there.
+const CONFIG = codeOnly(read("vault/autoFundConfig.ts"));
 const STORAGE = codeOnly(read("storage.ts"));
 
 const lagos = (y: number, m: number, d: number, h: number, min = 0) =>
@@ -509,8 +513,8 @@ describe("the customer can see and change it, without rewriting history", () => 
   });
 
   it("recomputes the next run on an edit instead of inheriting the old one", () => {
-    const patch = ROUTES.slice(ROUTES.indexOf('app.patch(\n    "/api/vault/auto-fund/:id"'));
-    expect(patch.slice(0, 3000)).toContain("firstOccurrenceAtOrAfter");
+    const update = CONFIG.slice(CONFIG.indexOf("export async function updateAutoFundSchedule"));
+    expect(update).toContain("firstOccurrenceAtOrAfter");
   });
 
   it("never touches occurrence rows from an edit", () => {
@@ -529,8 +533,19 @@ describe("the customer can see and change it, without rewriting history", () => 
   it("scopes every read and write to the owner in the WHERE clause", () => {
     const get = ROUTES.slice(ROUTES.indexOf('app.get("/api/vault/:id/auto-fund"'));
     expect(get.slice(0, 1400)).toContain("eq(vaultAutoFundSchedules.userId, userId)");
-    const patch = ROUTES.slice(ROUTES.indexOf('app.patch(\n    "/api/vault/auto-fund/:id"'));
-    expect(patch.slice(0, 1800)).toContain("eq(vaultAutoFundSchedules.userId, userId)");
+    // Every service entry point filters on the owner as well as the id, so no caller — route or
+    // Fin — can reach a schedule belonging to somebody else.
+    for (const fn of [
+      "updateAutoFundSchedule",
+      "setAutoFundStatus",
+      "listConfigHistory",
+      "previousConfigFor",
+    ]) {
+      const block = CONFIG.slice(CONFIG.indexOf(`export async function ${fn}`));
+      expect(block.slice(0, 2600), fn).toMatch(/userId|input\.userId/);
+    }
+    const update = CONFIG.slice(CONFIG.indexOf("export async function updateAutoFundSchedule"));
+    expect(update.slice(0, 1800)).toContain("eq(vaultAutoFundSchedules.userId, input.userId)");
   });
 
   it("serves the rules instead of asking the client to hardcode them", () => {
@@ -539,8 +554,28 @@ describe("the customer can see and change it, without rewriting history", () => 
   });
 
   it("refuses to schedule funding for a closed vault at creation, not only at execution", () => {
-    const create = ROUTES.slice(ROUTES.indexOf('app.post(\n    "/api/vault/:id/auto-fund"'));
-    expect(create.slice(0, 4000)).toContain("eq(vaultSavings.isBroken, false)");
+    const create = CONFIG.slice(CONFIG.indexOf("export async function createAutoFundSchedule"));
+    expect(create.slice(0, 3000)).toContain("eq(vaultSavings.isBroken, false)");
+  });
+
+  it("records a configuration version on every change, so an edit cannot erase the old one", () => {
+    // The defect this closes: the edit path was an UPDATE in place, so the configuration a customer
+    // replaced stopped existing and "what was it before" could only be guessed from occurrences.
+    for (const fn of ["createAutoFundSchedule", "updateAutoFundSchedule", "setAutoFundStatus"]) {
+      const block = CONFIG.slice(CONFIG.indexOf(`export async function ${fn}`));
+      expect(block.slice(0, 3000), fn).toContain("writeConfigVersion");
+    }
+  });
+
+  it("writes the version inside the same transaction as the change", () => {
+    // Separate transactions would allow a crash between them, leaving a schedule whose history
+    // disagrees with it.
+    const write = CONFIG.slice(CONFIG.indexOf("async function writeConfigVersion"), CONFIG.indexOf("function reasonForEdit"));
+    // Both halves go through the transaction handle `tx`, never the module-level `db`: the version
+    // has to be written in the same transaction as the schedule change it describes.
+    expect(write).toMatch(/tx\s*\.\s*insert\(vaultAutoFundConfigVersions\)/);
+    expect(write).toMatch(/tx\s*\.\s*update\(vaultAutoFundConfigVersions\)/);
+    expect(write).not.toMatch(/\bdb\s*\.\s*(insert|update)\(/);
   });
 });
 
