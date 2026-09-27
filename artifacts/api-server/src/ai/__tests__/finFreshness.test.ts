@@ -115,9 +115,17 @@ describe("the ban lives in the voice standard, so it covers every reply", () => 
     expect(standard).toMatch(/"It may not have synced yet" is not an answer at all/);
   });
 
-  it("forbids a screen it was never told exists", () => {
+  it("forbids naming a screen on its own initiative", () => {
+    // The wording changed when Fin gained real destinations to offer. It may now say what an offered
+    // link opens — and only that. Inventing a section of the app is still the failure.
+    const standard = buildFinVoiceStandard();
+    expect(standard).toMatch(/never send them hunting for a screen on your own initiative/i);
+    expect(standard).toMatch(/naming a section of the app that you were not told about/i);
+  });
+
+  it("still allows the one case where a link really is being shown", () => {
     expect(buildFinVoiceStandard()).toMatch(
-      /never send them to a screen you have not been told exists/i,
+      /when the app is showing a link beside your reply, you will be told so/i,
     );
   });
 });

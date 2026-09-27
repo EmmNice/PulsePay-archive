@@ -14,6 +14,10 @@ import { FinMark } from "@/components/brand/AssistMark";
 import { FinHistorySheet, type FinConversationSummary } from "@/features/fin/FinHistorySheet";
 import { FinMessage, type FinMessageModel } from "@/features/fin/FinMessage";
 import { queryKeyForAction, type FinAction } from "@/features/fin/FinActions";
+import {
+  isRenderableFinDestination,
+  type FinDestination,
+} from "@/features/fin/finDestinations";
 import { trendPresentation, type PeriodComparison } from "@/features/fin/finTrend";
 import { useAuth } from "@/hooks/use-auth";
 import { useWallet } from "@/hooks/use-wallet";
@@ -199,6 +203,11 @@ export default function MoneyAI() {
           ts: Date.now(),
           degraded: Boolean(data.degraded),
           actions: Array.isArray(data.actions) ? (data.actions as FinAction[]) : undefined,
+          // Filtered here rather than at render, so an id this build cannot open never becomes a row
+          // that does nothing when clicked.
+          destinations: Array.isArray(data.destinations)
+            ? (data.destinations as FinDestination[]).filter(isRenderableFinDestination)
+            : undefined,
         },
       ]);
       queryClient.invalidateQueries({ queryKey: ["/api/ai/fin/conversation"] });
@@ -282,7 +291,21 @@ export default function MoneyAI() {
         return;
       }
 
-      patch({ status: "done", error: undefined });
+      patch({
+        status: "done",
+        error: undefined,
+        /*
+         * Where to go next, when the server offered somewhere.
+         *
+         * A Vault Fin opens is empty and unscheduled: the money going in automatically needs the
+         * transaction PIN and belongs to the Vault screen. The card grows a link there rather than the
+         * customer being told to go and find it.
+         */
+        destination:
+          result?.destination && isRenderableFinDestination(result.destination)
+            ? (result.destination as FinDestination)
+            : undefined,
+      });
 
       const key = queryKeyForAction(action.endpoint);
       if (key) queryClient.invalidateQueries({ queryKey: [key] });

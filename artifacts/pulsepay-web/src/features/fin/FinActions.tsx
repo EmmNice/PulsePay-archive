@@ -1,6 +1,14 @@
-import { Check, Loader2 } from "lucide-react";
+import { Check, ChevronRight, Loader2 } from "lucide-react";
+import { Link } from "wouter";
 
 import { cn } from "@/lib/utils";
+import {
+  isRenderableFinDestination,
+  resolveFinDestination,
+  type FinDestination,
+} from "./finDestinations";
+
+export type { FinDestination } from "./finDestinations";
 
 export interface FinAction {
   kind: string;
@@ -11,6 +19,68 @@ export interface FinAction {
   body: Record<string, unknown>;
   status?: "running" | "done" | "failed";
   error?: string;
+  /**
+   * A screen offered by the CONFIRMATION, once the action has run.
+   *
+   * Creating a Vault is the case: Fin opens it, and the money going in automatically needs the
+   * transaction PIN and so belongs to the Vault screen. Set from the confirm response, never present
+   * on the initial proposal.
+   */
+  destination?: FinDestination;
+}
+
+/**
+ * A link that opens a screen. Deliberately not styled as a confirm button.
+ *
+ * Tapping it issues no request and changes nothing. The outlined treatment and the chevron are the
+ * difference between "this will do something to your money" and "this takes you somewhere", and a
+ * customer who cannot tell them apart clicks the wrong one.
+ */
+export function FinDestinationLink({ destination }: { destination: FinDestination }) {
+  const href = resolveFinDestination(destination);
+  if (!href) return null;
+
+  return (
+    <Link
+      href={href}
+      data-testid="link-fin-destination"
+      data-fin-destination={destination.destination}
+      className="mt-2.5 inline-flex min-h-tap items-center justify-center gap-1.5 rounded-xl border-[1.5px] border-primary px-4 py-2 text-sm font-semibold text-primary transition-all hover:bg-primary/10 active:scale-[0.98]"
+    >
+      {destination.label}
+      <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+    </Link>
+  );
+}
+
+/**
+ * Screens offered alongside the reply itself, for a request Fin cannot carry out.
+ *
+ * Rendered apart from the action cards on purpose. An action card is a thing that HAPPENS when
+ * confirmed and reports back; these only move the customer to another screen.
+ */
+export function FinDestinations({
+  destinations,
+}: {
+  destinations: readonly FinDestination[];
+}) {
+  const renderable = destinations.filter(isRenderableFinDestination);
+  if (!renderable.length) return null;
+
+  return (
+    <div className="mt-2 space-y-2" data-testid="fin-destinations">
+      {renderable.map((destination, index) => (
+        <div
+          key={`${destination.destination}-${destination.vaultId ?? "none"}-${index}`}
+          data-testid="fin-destination"
+          className="rounded-2xl border border-border/60 bg-card px-3.5 py-3"
+        >
+          <p className="text-sm leading-relaxed text-foreground">{destination.summary}</p>
+          <FinDestinationLink destination={destination} />
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export function FinActions({
@@ -66,6 +136,14 @@ export function FinActions({
               {}
               {done ? "Done" : running ? "Saving…" : failed ? "Try again" : action.label}
             </button>
+
+            {/*
+              Where to go next, shown only once the action has actually run — before the click there
+              is no Vault to open.
+            */}
+            {done && action.destination && (
+              <FinDestinationLink destination={action.destination} />
+            )}
           </div>
         );
       })}

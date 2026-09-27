@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   ScrollView,
@@ -75,7 +75,13 @@ function VaultDetailScreen() {
   const stackAutoFundActions = width < 380 || fontScale >= 1.2;
   const { verifyPin } = useAuth();
   const queryClient = useQueryClient();
-  const params = useLocalSearchParams<{ id: string }>();
+  /**
+   * `mode` is set by the link Fin offers. See the effect below `startAutoFund`.
+   *
+   * Only `auto-fund` is acted on — an unrecognised value leaves the screen on its normal detail view
+   * rather than trying to interpret it.
+   */
+  const params = useLocalSearchParams<{ id: string; mode?: string }>();
 
   const [mode, setMode] = useState<Mode>('detail');
   const [step, setStep] = useState<Step>('amount');
@@ -218,6 +224,34 @@ function VaultDetailScreen() {
     setStep('amount');
     setMode('auto-fund');
   };
+
+  /*
+   * Open the Auto Fund step directly when the customer was sent here for it.
+   *
+   * Fin can open a Vault with a target but cannot set up the money going in automatically — that is a
+   * standing instruction to take money and it needs the transaction PIN, so it happens on this screen.
+   * The link Fin offers carries `mode=auto-fund`, so the customer arrives at the step they were
+   * promised rather than on the detail view hunting for the right card.
+   *
+   * Waits for the schedule read to settle, because `startAutoFund` seeds the form from an existing
+   * schedule: firing early would show an empty form to somebody who already saves automatically, and
+   * they would reasonably think theirs had been lost.
+   *
+   * Once only. Re-running it would yank the customer back to this step every time the screen
+   * re-rendered, including after they deliberately backed out of it.
+   */
+  const wantsAutoFundStep = params.mode === 'auto-fund';
+  const autoFundStepOpened = useRef(false);
+
+  useEffect(() => {
+    if (!wantsAutoFundStep || autoFundStepOpened.current) return;
+    if (!autoFundQ.isSuccess) return;
+    autoFundStepOpened.current = true;
+    startAutoFund();
+    // `startAutoFund` is stable for this purpose and re-running on its identity would defeat the
+    // once-only guard above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wantsAutoFundStep, autoFundQ.isSuccess]);
 
   const confirmAutoFund = () => {
     const check = checkDraft(draft, maxMonthlyDay);
