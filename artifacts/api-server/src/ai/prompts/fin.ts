@@ -665,7 +665,11 @@ function formatVaults(ctx: FinancialContext): string {
       `## PULSE VAULT\n` +
       `This customer has no Vault. Say so plainly if they ask, and do not imply one exists or` +
       ` that you cannot tell. If they want to start saving you can talk about what they could` +
-      ` set aside from their own figures.`
+      ` set aside from their own figures.\n` +
+      `DO NOT TELL THEM TO GO AND CREATE ONE THEMSELVES. If they say what they want to save and how` +
+      ` often, a button to open the Vault appears alongside your reply and it is set up from here.` +
+      ` Directing them to the Vaults section for something you can offer is the failure this was` +
+      ` built to remove. If they have not said how often, ask that one thing.`
     );
   }
 

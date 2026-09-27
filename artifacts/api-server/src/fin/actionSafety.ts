@@ -50,11 +50,20 @@
 // Airtime and data are excluded by the product itself (`SUBSCRIPTION_CREATABLE_KINDS` is cable and
 // electricity only), and the executor reuses that same predicate rather than restating it.
 //
-// ## What is still deliberately absent
+// ## Creating a Vault moves nothing either
 //
-// Vault CREATION: a vault is created empty, which moves nothing, but the product's create path is
-// entangled with an initial-deposit option and separating the two is a change to the Vault flow
-// rather than to Fin. Noted rather than smuggled in.
+// A vault is created empty. `storage.createVaultSaving` writes `savedAmount: "0.00"` and the product
+// keeps funding on an entirely separate route (`POST /api/vault/:id/deposit`, PIN-gated, which Fin
+// does not call). So `create_vault` is pure configuration, and it is what stops Fin dead-ending a
+// customer who wants to start saving into something new.
+//
+// An earlier version of this comment claimed the create path was "entangled with an initial-deposit
+// option". That was wrong — the two were always separate routes — and the consequence of believing
+// it was that Fin told customers to go and open the Vaults section themselves, which is the exact
+// failure this whole feature exists to remove.
+//
+// Creating a vault alone needs no PIN, matching the product's own route. Creating one WITH an Auto
+// Fund does, because the schedule is a debit mandate.
 
 /**
  * The complete set of actions Fin may execute. Default-deny: anything absent is refused.
@@ -71,6 +80,7 @@ export const SAFE_FIN_ACTIONS = Object.freeze([
   "create_auto_fund",
   "update_auto_fund",
   "create_subscription",
+  "create_vault",
 ] as const);
 
 export type SafeFinAction = (typeof SAFE_FIN_ACTIONS)[number];
