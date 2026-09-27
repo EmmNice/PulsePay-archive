@@ -18,16 +18,27 @@
 //      proposer and asserts the absence of every money-movement primitive by name. The test is
 //      the thing that keeps rule 2 true as the code changes, because a comment cannot.
 //
-// ## Configuration is not movement
+// ## The Auto Fund is not Fin's, and the reason is the PIN
 //
-// Creating an Auto Fund schedule is allowed and moves nothing: the create path inserts one row
-// into `vault_auto_fund_schedules` and stops. The debit happens later, in `vault/autoFund.ts`,
-// driven by a cron worker reading `next_run_at` — a different process, on a different trigger,
-// through the existing secured settlement path that Fin has no access to and does not call.
+// Creating an Auto Fund schedule used to be on this list. The technical argument for it was sound:
+// the create path inserts one row into `vault_auto_fund_schedules` and stops, and the debit happens
+// later in `vault/autoFund.ts`, driven by a cron worker reading `next_run_at` through a settlement
+// path Fin has no access to. No money moved when Fin acted.
 //
-// That separation is the whole design. Fin can arrange for money to move in future through the
-// system's own machinery, under a mandate the customer confirmed. It cannot move any money now,
-// and it cannot move money at all.
+// It is off the list anyway, by product decision. A schedule is a standing instruction to take money
+// every week, so the product gates it behind the transaction PIN — which meant Fin was the one place
+// in the app that raised a PIN prompt inside a chat, for the widest thing it could arrange. Setting
+// the amount, the day and the time now happens where the product already does it: the Vault screen.
+//
+// So the rule became simple enough to state in one line, which is worth more than the convenience:
+// NOTHING Fin can do requires a credential. `PIN_REQUIRED_ACTIONS` is empty, and a test asserts it
+// stays empty rather than trusting this comment.
+//
+// Removing a capability normally leaves a customer at a wall, and "go and find the Vaults section"
+// is the exact dead end this whole feature was built to remove. It does not happen here: Fin still
+// opens the Vault with its target, and `fin/destinations.ts` hands the customer one thing to tap that
+// takes them to the screen where the automatic part is finished. The capability moved; the customer
+// is not sent looking for it.
 //
 // ## A goal is only ever created ATTACHED to a Vault, and can now be deleted
 //
@@ -62,11 +73,11 @@
 // `POST /api/subscriptions` only bills immediately when `nextPaymentDate <= now`, so a future date
 // inserts the mandate and moves nothing, and the executor enforced a margin against that.
 //
-// It is out by product decision, not by technical necessity. Fin's write surface is deliberately the
-// smallest one that answers what customers actually ask it: change how much I save, change when, and
-// start a plan. A recurring bill is a standing instruction to pay a third party, its safety depended
-// on one date comparison holding under clock skew, and it was the widest of the PIN-gated actions.
-// Narrowing to three is worth more than the convenience of the fourth.
+// It is out by product decision, not by technical necessity — the same decision, and the same
+// reasoning, that later took the Auto Fund off this list. A recurring bill is a standing instruction
+// to pay a third party, its safety depended on one date comparison holding under clock skew, and it
+// needed the PIN. Fin's write surface is deliberately the smallest one that answers what customers
+// actually ask it, and anything needing a credential is answered by opening the screen built for it.
 //
 // Setting up a bill remains available on the Subscriptions screen, with its own full stack of
 // guards — `requireKycVerified`, `enforceKycLimits`, `enforceComplianceLimits`,
@@ -87,51 +98,27 @@
 // it was that Fin told customers to go and open the Vaults section themselves, which is the exact
 // failure this whole feature exists to remove.
 //
-// Creating a vault alone needs no PIN, matching the product's own route. Creating one WITH an Auto
-// Fund does, because the schedule is a debit mandate.
+// A vault Fin opens carries a name and a target and nothing else — no schedule, no opening deposit.
+// That is the whole of what Fin arranges on the Vault side, and it is why `create_vault` needs no
+// PIN: it matches the product's own create route, which has none either.
 
 /**
  * The complete set of actions Fin may execute. Default-deny: anything absent is refused.
  *
- * Every member must satisfy all three of:
+ * Every member must satisfy all four of:
  *   - it writes CONFIGURATION or a planning record, never a balance and never a ledger row;
  *   - it is scoped to the authenticated user's own records;
- *   - it is reversible by the customer through the existing app.
+ *   - it is reversible by the customer through the existing app;
+ *   - it needs NO credential. Nothing here may require a transaction PIN, a biometric or a step-up.
+ *     An action that needs one belongs on the screen the product built for it, and Fin offers a way
+ *     to reach that screen instead — see `fin/destinations.ts`.
  */
 export const SAFE_FIN_ACTIONS = Object.freeze([
   "create_budget",
   "remember_income",
-  "create_auto_fund",
-  "update_auto_fund",
   "create_vault",
   "delete_goal",
 ] as const);
-
-/**
- * Fields a Fin edit may touch on an existing Auto Fund schedule.
- *
- * The AMOUNT and the DATE, and nothing else.
- *
- * `vault/autoFundConfig.ts` can change more than this — an end date, an execution hour — because the
- * Vault screen legitimately needs to. Fin does not get that reach. Narrowing here rather than in the
- * service is deliberate: the restriction belongs at Fin's boundary, so the Vault screen keeps its
- * full capability and Fin's smaller surface is enforced independently of it.
- *
- * The practical reason is that an edit is a change to a standing instruction that takes money. The
- * two things a customer actually asks Fin to change are how much and when; every additional field is
- * one more thing that could be altered by a confirmation the customer skim-read.
- */
-export const FIN_EDITABLE_AUTOFUND_FIELDS = Object.freeze([
-  "amount",
-  "frequency",
-  "executionDay",
-] as const);
-
-export type FinEditableAutoFundField = (typeof FIN_EDITABLE_AUTOFUND_FIELDS)[number];
-
-export function isFinEditableAutoFundField(field: string): field is FinEditableAutoFundField {
-  return (FIN_EDITABLE_AUTOFUND_FIELDS as readonly string[]).includes(field);
-}
 
 export type SafeFinAction = (typeof SAFE_FIN_ACTIONS)[number];
 
@@ -192,7 +179,8 @@ export const MONEY_MOVEMENT_IDENTIFIERS = Object.freeze([
   "claimVault",
   "insert(vaultSavings)",
   "update(vaultSavings)",
-  // The Auto Fund EXECUTION engine — Fin configures schedules, it never runs them.
+  // The Auto Fund EXECUTION engine. Fin no longer configures schedules either, but this stays: it
+  // is the identifier that would mean Fin could collect one.
   "runDueAutoFunding",
   "insert(vaultAutoFundOccurrences)",
   // Bills and VAS
@@ -202,6 +190,25 @@ export const MONEY_MOVEMENT_IDENTIFIERS = Object.freeze([
   // The subscription BILLING engine. Fin may create a future-dated mandate; it may never
   // charge one, and this is the identifier that would mean it could.
   "billSubscription",
+] as const);
+
+/**
+ * Configuration Fin must not write, even though none of it moves money.
+ *
+ * Separate from `MONEY_MOVEMENT_IDENTIFIERS` because the reason is different. Those are refused
+ * because they move money. These are refused because the product gates them behind the transaction
+ * PIN, and Fin holding a PIN-gated capability is what put a credential prompt inside a chat.
+ *
+ * Asserted by test against the source of the proposer and the executor. A match means an Auto Fund
+ * writer has come back into Fin's action path, which is how this would regress: not by someone
+ * re-adding the action kind, but by someone calling the service from an existing executor.
+ */
+export const PIN_GATED_CAPABILITIES_FIN_MUST_NOT_HOLD = Object.freeze([
+  "createAutoFundSchedule",
+  "updateAutoFundSchedule",
+  "cancelAutoFundSchedule",
+  "insert(vaultAutoFundSchedules)",
+  "update(vaultAutoFundSchedules)",
 ] as const);
 
 export function isSafeFinAction(kind: unknown): kind is SafeFinAction {

@@ -32,7 +32,7 @@ const {
   SAFE_FIN_ACTIONS,
   FORBIDDEN_FIN_CAPABILITIES,
   MONEY_MOVEMENT_IDENTIFIERS,
-  FIN_EDITABLE_AUTOFUND_FIELDS,
+  PIN_GATED_CAPABILITIES_FIN_MUST_NOT_HOLD,
   isSafeFinAction,
   assertSafeFinAction,
   ForbiddenFinActionError,
@@ -83,15 +83,22 @@ describe("the allowlist is the control", () => {
     expect([...SAFE_FIN_ACTIONS]).toEqual([
       "create_budget",
       "remember_income",
-      "create_auto_fund",
-      "update_auto_fund",
-      // A Vault is created empty — `savedAmount: "0.00"` — and funding it is a separate PIN-gated
-      // route Fin does not call. Creating one moves nothing.
+      // A Vault is created empty — `savedAmount: "0.00"` — with a name and a target and nothing
+      // else. Funding it, and scheduling money into it, are separate PIN-gated routes Fin does not
+      // call. Creating one moves nothing and needs no credential.
       "create_vault",
       // The only destructive action, and the smallest write here: one planning row. It exists
       // because Fin created goals that no screen in the app can list or delete.
       "delete_goal",
     ]);
+  });
+
+  it("no longer sets up automatic saving, which was the only PIN-gated thing on it", () => {
+    // A schedule is a standing instruction to take money every week. The product gates it behind the
+    // transaction PIN, which made Fin the one place in the app raising a PIN prompt inside a chat.
+    // It moved to the Vault screen, and Fin offers a link there instead — see fin/destinations.ts.
+    expect(isSafeFinAction("create_auto_fund")).toBe(false);
+    expect(isSafeFinAction("update_auto_fund")).toBe(false);
   });
 
   it("no longer creates a standalone savings goal", () => {
@@ -204,10 +211,9 @@ describe("no module in Fin's action path references a money-movement primitive",
       "fin_budgets",
       "fin_goals",
       "fin_memory",
-      "vault_auto_fund_schedules",
-      "vault_auto_fund_config_versions",
-      // A Vault row, created empty. `subscriptions` is deliberately gone: recurring bills left
-      // Fin's surface.
+      // A Vault row, created empty. Three tables are deliberately absent: `subscriptions`, because
+      // recurring bills left Fin's surface, and both `vault_auto_fund_*` tables, because setting up
+      // automatic saving needs the transaction PIN and moved to the Vault screen.
       "vault_savings",
     ]);
     // The tables money moves through are absent, and that is the point.
@@ -256,8 +262,8 @@ describe("a proposal cannot name a route", () => {
       for (const a of actions) {
         expect(SAFE_FIN_ACTIONS as readonly string[], message).toContain(a.kind);
       }
-      // Nothing proposed here may be an auto-fund against a vault, since none was supplied.
-      expect(actions.every((a) => a.kind !== "create_auto_fund")).toBe(true);
+      // Nothing proposed may be a schedule against a vault — Fin cannot create one at all.
+      expect(actions.every((a) => a.kind !== ("create_auto_fund" as string))).toBe(true);
     }
   });
 
@@ -277,62 +283,122 @@ describe("a proposal cannot name a route", () => {
   });
 });
 
-describe("creating an Auto Fund arranges a future debit without performing one", () => {
-  it("is proposed for a stated cadence and amount", () => {
-    const actions = proposeActions({
-      message: "I want to save ₦20,000 every week",
-      now: NOW,
-      eligibleVaults: [{ id: 7, name: "Rent 2027", scheduleId: null }],
-    });
-    const autoFund = actions.find((a) => a.kind === "create_auto_fund");
-    expect(autoFund).toBeTruthy();
-    expect(autoFund!.payload).toMatchObject({ vaultId: 7, amount: 20_000, frequency: "weekly" });
+// The rule that replaced "an Auto Fund is configuration, so Fin may create it". It could, and it
+// moved no money — but it needed the transaction PIN, and a chat is the wrong place to collect one.
+// So the invariant is now stronger and much easier to state: NOTHING Fin does needs a credential.
+describe("nothing Fin can do requires a PIN", () => {
+  const executor = stripComments(read("fin/actionExecutor.ts"));
+  const proposer = stripComments(read("fin/actions.ts"));
+
+  it("has an empty PIN-required set", () => {
+    expect([...PIN_REQUIRED_ACTIONS]).toEqual([]);
   });
 
-  it("says in the confirmation that nothing is taken now", () => {
+  it("reports no PIN requirement for any allowlisted kind", () => {
+    for (const kind of SAFE_FIN_ACTIONS) {
+      expect(requiresPin(kind), kind).toBe(false);
+    }
+  });
+
+  it("proposes nothing that asks for one", () => {
+    for (const message of [
+      "I want to save ₦20,000 every week",
+      "save 20000 every week for school fees",
+      "set my airtime budget to 8000",
+      "I earn 900k",
+      "help me save 500000",
+    ]) {
+      for (const a of proposeActions({
+        message,
+        now: NOW,
+        eligibleVaults: [{ id: 1, name: "Rent", scheduleId: null }],
+      })) {
+        expect(a.requiresPin, `${message} -> ${a.kind}`).toBe(false);
+      }
+    }
+  });
+
+  it("keeps the gate itself, so a future PIN-gated kind is covered the moment it is added", () => {
+    // Deleting the export would mean the next action needing a PIN ships without one.
+    expect(typeof requiresPin).toBe("function");
+    expect(PIN_REQUIRED_ACTIONS instanceof Set).toBe(true);
+  });
+
+  it("does not call an Auto Fund writer from anywhere in the action path", () => {
+    // How this would regress: not by re-adding the action kind, but by someone calling the service
+    // from an executor that already exists.
+    for (const forbidden of PIN_GATED_CAPABILITIES_FIN_MUST_NOT_HOLD) {
+      expect(executor, `executor must not call ${forbidden}`).not.toContain(forbidden);
+      expect(proposer, `proposer must not call ${forbidden}`).not.toContain(forbidden);
+    }
+  });
+
+  it("no longer imports the Auto Fund configuration service at all", () => {
+    expect(executor).not.toContain("vault/autoFundConfig");
+    expect(executor).not.toContain("AutoFundConfigError");
+  });
+
+  it("writes neither Auto Fund table", () => {
+    for (const table of ["vault_auto_fund_schedules", "vault_auto_fund_config_versions"]) {
+      expect(FIN_WRITABLE_TABLES as readonly string[], table).not.toContain(table);
+    }
+  });
+});
+
+describe("a Vault Fin opens is a name and a target, and nothing else", () => {
+  it("is offered for a stated cadence, at what that cadence adds up to in a year", () => {
+    // The amount is a CONTRIBUTION, not a target. A Vault has only a target, so ₦20,000 a week is
+    // recorded as the ₦1,040,000 plan the customer described rather than a ₦20,000 one.
+    const actions = proposeActions({
+      message: "I want to save ₦20,000 every week for school fees",
+      now: NOW,
+      eligibleVaults: [],
+    });
+    const vault = actions.find((a) => a.kind === "create_vault");
+    expect(vault).toBeTruthy();
+    expect(vault!.payload).toMatchObject({ name: "School fees", targetAmount: 20_000 * 52 });
+  });
+
+  it("carries no schedule in the payload", () => {
+    const actions = proposeActions({
+      message: "save 20000 every week for rent",
+      now: NOW,
+      eligibleVaults: [],
+    });
+    for (const a of actions) {
+      expect(Object.keys(a.payload)).not.toContain("autoFund");
+      expect(JSON.stringify(a.payload)).not.toMatch(/frequency|executionDay|executionHour/);
+    }
+  });
+
+  it("says the automatic part is set on the Vault screen", () => {
+    const actions = proposeActions({
+      message: "save 20000 every week for rent",
+      now: NOW,
+      eligibleVaults: [],
+    });
+    expect(actions[0]!.summary).toMatch(/automatic part on the Vault screen/i);
+    expect(actions[0]!.summary).toMatch(/nothing is taken today/i);
+  });
+
+  it("does not offer a second Vault to somebody who already has one", () => {
+    // "Save ₦20,000 a week" with a Vault already open is not a request for another Vault. The useful
+    // answer is the handoff to the one they have, which fin/destinations.ts supplies.
     const actions = proposeActions({
       message: "save 20000 every week",
       now: NOW,
-      eligibleVaults: [{ id: 7, name: "Rent", scheduleId: null }],
+      eligibleVaults: [{ id: 1, name: "Rent", scheduleId: null }],
     });
-    expect(actions[0]!.summary).toMatch(/Nothing is taken now/i);
+    expect(actions.some((a) => a.kind === "create_vault")).toBe(false);
   });
 
-  it("requires the product's PIN gate, like every other mandate", () => {
-    expect(requiresPin("create_auto_fund")).toBe(true);
-    expect(requiresPin("update_auto_fund")).toBe(true);
-    // Planning records touch no mandate and need no step-up.
-    expect(requiresPin("create_budget")).toBe(false);
-    expect(requiresPin("remember_income")).toBe(false);
-    // An empty Vault moves nothing; a schedule attached to one does, and that is gated above.
-    expect(requiresPin("create_vault")).toBe(false);
-    // Removing a planning row moves no money.
-    expect(requiresPin("delete_goal")).toBe(false);
-  });
-
-  it("gates every action that creates a debit mandate", () => {
-    expect([...PIN_REQUIRED_ACTIONS].sort()).toEqual([
-      "create_auto_fund",
-      "update_auto_fund",
-    ]);
-  });
-
-  it("is not offered when the vault could not be identified", () => {
-    // No vault, or several: funding an unnamed pot is a guess about where money goes.
-    for (const eligibleVaults of [
-      [],
-      [
-        { id: 1, name: "A", scheduleId: null },
-        { id: 2, name: "B", scheduleId: null },
-      ],
-    ]) {
-      const actions = proposeActions({
-        message: "save 20000 every week",
-        now: NOW,
-        eligibleVaults,
-      });
-      expect(actions.some((a) => a.kind === "create_auto_fund")).toBe(false);
-    }
+  it("does offer one when they ask for a new one", () => {
+    const actions = proposeActions({
+      message: "start a new vault and save 20000 every week for a car",
+      now: NOW,
+      eligibleVaults: [{ id: 1, name: "Rent", scheduleId: null }],
+    });
+    expect(actions.some((a) => a.kind === "create_vault")).toBe(true);
   });
 });
 
@@ -356,37 +422,32 @@ describe("recurring bills are not part of Fin's surface", () => {
   });
 });
 
-describe("an edit may change the amount and the date, and nothing else", () => {
+// This used to be "an edit may change the amount and the date, and nothing else" — a field allowlist
+// guarding `execUpdateAutoFund`. There is no such executor now, so the guard is not a narrower
+// surface but an absent one, which is what these assert.
+describe("there is no Auto Fund executor to restrict", () => {
   const executor = stripComments(read("fin/actionExecutor.ts"));
 
-  it("allows exactly those fields", () => {
-    expect([...FIN_EDITABLE_AUTOFUND_FIELDS]).toEqual(["amount", "frequency", "executionDay"]);
+  it("has neither executor", () => {
+    expect(executor).not.toContain("execCreateAutoFund");
+    expect(executor).not.toContain("execUpdateAutoFund");
   });
 
-  it("does not let Fin touch an end date or an execution time", () => {
-    for (const field of ["endDate", "executionHour", "executionMinute", "startDate", "status"]) {
-      expect(FIN_EDITABLE_AUTOFUND_FIELDS as readonly string[], field).not.toContain(field);
-    }
-  });
-
-  it("refuses an unexpected field rather than filtering it out", () => {
-    // Silently dropping part of a payload means the confirmation the customer read and the change
-    // that happened were different things, and afterwards nobody can see the difference.
-    const fn = executor.slice(executor.indexOf("async function execUpdateAutoFund"));
-    expect(fn).toContain("FIN_EDITABLE_AUTOFUND_FIELDS");
-    expect(fn).toMatch(/disallowed/);
-    expect(fn).toMatch(/return fail\(/);
-  });
-
-  it("passes no field beyond the allowed ones to the service", () => {
-    const fn = executor.slice(
-      executor.indexOf("async function execUpdateAutoFund"),
-      executor.indexOf("async function execCreateVault"),
+  it("registers neither kind", () => {
+    const registry = executor.slice(
+      executor.indexOf("const EXECUTORS"),
+      executor.indexOf("PIN_REQUIRED_ACTIONS"),
     );
-    // The service can change these; Fin must never supply them.
-    expect(fn).not.toMatch(/endDate:/);
-    expect(fn).not.toMatch(/executionHour:/);
-    expect(fn).not.toMatch(/executionMinute:/);
+    expect(registry).not.toContain("create_auto_fund");
+    expect(registry).not.toContain("update_auto_fund");
+  });
+
+  it("does not read a schedule id or a cadence from any payload", () => {
+    for (const field of ["scheduleId", "executionHour", "executionMinute", "amountKobo"]) {
+      expect(executor, `executor must not read payload.${field}`).not.toContain(
+        `payload.${field}`,
+      );
+    }
   });
 });
 

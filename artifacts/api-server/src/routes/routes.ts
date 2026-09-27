@@ -76,6 +76,13 @@ const MAX_INLINE_CARD_RECONCILES = 3;
 import { upcomingCommitments, type Commitment } from "../fin/recurring";
 import { listBudgets, budgetProgress, setBudget, deleteBudget, BudgetInputError, suggestBudgets, type BudgetProgress, type BudgetSuggestion } from "../fin/budgets";
 import { proposeActions, buildActionInstruction, looksLikeMoneyMovement, spendAmountInQuestion, MONEY_MOVEMENT_REFUSAL } from "../fin/actions";
+// Screens Fin can offer to open, for the half of a savings plan it cannot arrange. Not actions:
+// nothing here executes, and nothing here is persisted — see fin/destinations.ts.
+import {
+  proposeDestinations,
+  buildDestinationInstruction,
+  autoFundDestination,
+} from "../fin/destinations";
 import {
   searchTermCandidates,
   transfersMissingFromLedger,
@@ -13897,9 +13904,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
         // The PIN gate runs BEFORE the row is claimed, so a wrong PIN leaves the action pending and
         // retryable instead of consuming it.
-        // The kind-based set is a FLOOR that a proposal cannot lower; the stored flag can raise it.
-        // `create_vault` is the case that needs both: a bare Vault needs no PIN, but one carrying an
-        // Auto Fund does, and only the stored proposal knows which this is.
+        //
+        // `PIN_REQUIRED_ACTIONS` is EMPTY now — nothing Fin can do needs a credential, because the one
+        // thing that did (setting up automatic saving) moved to the Vault screen. This gate stays
+        // anyway: the kind-based set is a FLOOR a proposal cannot lower, the stored flag can raise it,
+        // and keeping both means a future PIN-gated kind is gated the moment it is added rather than
+        // needing the gate rebuilt. A stored proposal from before the change can still carry the flag.
         let pinVerified = false;
         if (requiresPin(existing.kind) || existing.requiresPin) {
           const outcome = await checkPinForDebit(userId, req.body?.pin, {
@@ -13971,6 +13981,28 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           message: outcome.message,
           action: { id: claimed.id, kind: claimed.kind },
           record: outcome.record ?? null,
+          /*
+           * The other half of the savings plan, offered the moment there is a Vault to attach it to.
+           *
+           * This is the answer to "Fin created it, now what?". Fin opens the Vault; the money going in
+           * by itself needs the customer's PIN and belongs to the Vault screen. Handing back the
+           * destination here means the customer taps once from the confirmation they are already
+           * looking at, instead of being told to go and find the Vaults section — which is what
+           * happened before this existed.
+           *
+           * Only for a Vault, and only when the executor actually returned its id.
+           */
+          ...(() => {
+            if (claimed.kind !== "create_vault") return {};
+            const vaultId = Number(outcome.record?.id);
+            if (!Number.isInteger(vaultId) || vaultId <= 0) return {};
+            return {
+              destination: autoFundDestination({
+                id: vaultId,
+                name: String(outcome.record?.name ?? "your Vault"),
+              }),
+            };
+          })(),
         });
       } catch (e: any) {
         if (e instanceof ForbiddenFinActionError) {
@@ -14388,8 +14420,25 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         monthlyHistory,
       });
 
+      /*
+       * Loaded BEFORE the proposal, because the proposal needs to see earlier turns.
+       *
+       * Only for one thing: the Vault name. A customer said they were saving for a house, then sent a
+       * correction — "sorry, the amount I want to save automatically, my target is 10k" — which names
+       * no purpose. The proposer read that one line, fell back to "Savings", and created a Vault
+       * called Savings while Fin's own reply said "a Vault called House", because the model could see
+       * the conversation and the proposer could not. See `vaultNameFor`.
+       */
+      const conversationId = await getOrCreateActiveConversation(userId);
+      const existing = await loadActiveConversation(userId);
+      const priorTurns = existing ? historyForModel(existing.turns) : [];
+      const priorCustomerMessages = priorTurns
+        .filter((t) => t.role === "user")
+        .map((t) => t.text);
+
       const proposedActions = proposeActions({
         message,
+        priorMessages: priorCustomerMessages,
         existingBudgetCategories: (budgetsWithProgress ?? []).map((b) => b.category),
         suggestions: budgetSuggestions,
         hasStatedIncome: memory ? statedMonthlyIncome(memory) !== null : false,
@@ -14408,10 +14457,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           })),
         makeId: newActionId,
       });
-
-      const conversationId = await getOrCreateActiveConversation(userId);
-      const existing = await loadActiveConversation(userId);
-      const priorTurns = existing ? historyForModel(existing.turns) : [];
 
       /*
        * Persist what was offered, so confirming it later is a lookup rather than a client-supplied
@@ -14460,8 +14505,37 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        * say "you can confirm this" next to nothing. Telling a customer they can do something they
        * cannot is the failure this ordering exists to prevent.
        */
+      /*
+       * A screen to offer, for the half of a savings plan Fin cannot arrange.
+       *
+       * Fin opens a Vault; the amount, day and time that money goes in by itself needs the customer's
+       * transaction PIN and happens on the Vault screen. Without this the removal of that capability
+       * would read to a customer as "I can't", which is the dead end the whole feature exists to
+       * remove — so the reply carries one thing to tap that lands them there.
+       *
+       * Deliberately NOT an element of `actions`: everything in that array is executable, is recorded
+       * in `fin_pending_actions`, and is POSTed by app builds already in customers' hands. See
+       * fin/destinations.ts.
+       */
+      const offeredDestinations = proposeDestinations({
+        message,
+        // Subscriptions are reachable too: a recurring TV or electricity bill needs the PIN plus the
+        // KYC, compliance and fraud checks that screen runs, so Fin points at it rather than
+        // reproducing them.
+        vaults: eligibleVaults.map((v) => ({
+          id: v.id,
+          name: v.name,
+          hasSchedule: Boolean(v.scheduleId),
+        })),
+        // A Vault being offered this turn has nothing to open yet. The handoff comes back on the
+        // confirmation instead, which is when there is a real Vault to point at.
+        offeringVaultCreation: offeredActions.some((a) => a.kind === "create_vault"),
+      });
+
       const turnInstructions: string[] = [];
       if (offeredActions.length) turnInstructions.push(buildActionInstruction(offeredActions));
+      const destinationInstruction = buildDestinationInstruction(offeredDestinations);
+      if (destinationInstruction) turnInstructions.push(destinationInstruction);
       if (looksLikeMoneyMovement(message)) turnInstructions.push(MONEY_MOVEMENT_REFUSAL);
       if (turnInstructions.length) context.turnInstructions = turnInstructions;
 
@@ -14522,6 +14596,11 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         ...(result.degraded ? { degraded: true, reason: result.reason } : {}),
         // Only what was recorded. An id the confirm route cannot find is not an offer.
         ...(offeredActions.length ? { actions: offeredActions } : {}),
+        /*
+         * Screens, not actions. Nothing here is executable and nothing here is persisted — a client
+         * that does not recognise the field ignores it, which is exactly what older app builds do.
+         */
+        ...(offeredDestinations.length ? { destinations: offeredDestinations } : {}),
       });
     } catch (e: any) {
       console.error("[Fin] money-chat failed before analysis:", e?.message ?? e);

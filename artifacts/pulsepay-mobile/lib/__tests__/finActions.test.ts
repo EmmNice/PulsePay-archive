@@ -207,9 +207,36 @@ describe('the action shape matches what the server sends', () => {
     );
   });
 
-  it('declares the same three kinds the server proposes', () => {
-    for (const kind of ['create_goal', 'create_budget', 'remember_income']) {
-      expect(serverActions, kind).toContain(kind);
+  /*
+   * Every kind on the server's allowlist is actually proposed by the proposer.
+   *
+   * This used to name three kinds literally, one of which — `create_goal` — had been removed from the
+   * product months earlier and survived only as a word inside a comment. The test passed while
+   * asserting something untrue, which is worse than no test.
+   *
+   * Reading the allowlist instead means the assertion follows the code: add a kind and this test asks
+   * where it is proposed, remove one and it stops asking.
+   */
+  it('proposes every kind the server allows', () => {
+    const allowlist = read(
+      REPO, 'artifacts', 'api-server', 'src', 'fin', 'actionSafety.ts',
+    );
+    const block = allowlist.slice(
+      allowlist.indexOf('export const SAFE_FIN_ACTIONS'),
+      allowlist.indexOf('] as const);'),
+    );
+    const kinds = [...block.matchAll(/^\s*"([a-z_]+)",$/gm)].map((m) => m[1]!);
+
+    expect(kinds.length, 'no kinds parsed from SAFE_FIN_ACTIONS').toBeGreaterThan(2);
+    for (const kind of kinds) {
+      expect(serverActions, `${kind} is allowed but never proposed`).toContain(`"${kind}"`);
     }
+  });
+
+  it('no longer proposes anything that needs a PIN', () => {
+    // Setting up automatic saving was the only PIN-gated action, and it moved to the Vault screen.
+    // The clients keep their PIN sheet for proposals recorded before that change.
+    expect(serverActions).not.toContain('"create_auto_fund"');
+    expect(serverActions).not.toContain('"update_auto_fund"');
   });
 });

@@ -1,7 +1,12 @@
 import { Check, Copy } from "lucide-react";
 
 import { FinMark } from "@/components/brand/AssistMark";
-import { FinActions, type FinAction } from "@/features/fin/FinActions";
+import {
+  FinActions,
+  FinDestinations,
+  type FinAction,
+  type FinDestination,
+} from "@/features/fin/FinActions";
 import { cn } from "@/lib/utils";
 
 export interface FinMessageModel {
@@ -12,6 +17,12 @@ export interface FinMessageModel {
   sending?: boolean;
   failed?: boolean;
   actions?: FinAction[];
+  /**
+   * Screens offered alongside this reply. Separate from `actions` because nothing here executes.
+   *
+   * Every element of `actions` is confirmed by POSTing its endpoint. These are navigation only.
+   */
+  destinations?: FinDestination[];
 }
 
 const AMOUNT_ROW = /^[-*]\s+(?:\*\*)?([^*:]{1,48}?)(?:\*\*)?\s*:\s*(?:\*\*)?\s*([₦$][\d,]+(?:\.\d{2})?)(?:\*\*)?\s*$/;
@@ -190,6 +201,10 @@ export function FinMessage({
         {}
         {!isUser && onConfirmAction && message.actions?.length ? (
           <FinActions actions={message.actions} onConfirm={onConfirmAction} />
+        ) : null}
+
+        {!isUser && message.destinations?.length ? (
+          <FinDestinations destinations={message.destinations} />
         ) : null}
       </div>
     </div>

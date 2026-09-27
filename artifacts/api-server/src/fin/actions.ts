@@ -241,6 +241,8 @@ const PER_YEAR: Readonly<Record<string, number>> = { daily: 365, weekly: 52, mon
  *
  * "save 5000 weekly for school fees" becomes School fees. Nothing is invented from an amount or a
  * date — with no stated purpose the vault is simply called Savings, which is honest and editable.
+ *
+ * Reads ONE message. `vaultNameFor` is the one to call from the proposer; see why there.
  */
 export function vaultNameFromMessage(text: string): string {
   const m = /\b(?:for|towards|toward|to\s+buy|for\s+my)\s+(?:my\s+|a\s+|an\s+|the\s+)?([a-z][a-z\s'-]{1,40})/i.exec(
@@ -255,6 +257,42 @@ export function vaultNameFromMessage(text: string): string {
   const name = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
   return name.length > 60 ? name.slice(0, 60) : name;
 }
+
+/**
+ * The Vault name for this proposal, looking back through the conversation when the latest message
+ * does not carry one.
+ *
+ * ## The reported failure
+ *
+ * A customer said they wanted to save for a house. Fin offered a Vault. They then corrected the
+ * figure — "sorry, the amount I want to save automatically, my target is 10k" — and that message
+ * names no purpose, so `vaultNameFromMessage` fell back to "Savings". Fin's own reply still said "a
+ * Vault called House", because the model could see the whole conversation and the proposer could see
+ * one line of it. The customer was told House and got Savings.
+ *
+ * Reading back a few turns closes that gap: the name comes from wherever the customer last said what
+ * they were saving FOR, which is how they think about it. Bounded at a handful of messages, newest
+ * first, so a purpose mentioned once twenty turns ago cannot attach itself to an unrelated request.
+ *
+ * Still no invention. If nobody ever said what it was for, it is called Savings.
+ */
+export function vaultNameFor(input: {
+  message: string;
+  priorMessages?: readonly string[];
+}): string {
+  const fromCurrent = vaultNameFromMessage(input.message);
+  if (fromCurrent !== "Savings") return fromCurrent;
+
+  for (const earlier of (input.priorMessages ?? []).slice(-VAULT_NAME_LOOKBACK).reverse()) {
+    const name = vaultNameFromMessage(earlier);
+    if (name !== "Savings") return name;
+  }
+
+  return "Savings";
+}
+
+/** How many earlier customer messages may supply a Vault name. */
+const VAULT_NAME_LOOKBACK = 6;
 
 export interface EligibleVault {
   id: number;
@@ -285,6 +323,15 @@ export interface ProposalInput {
     targetDate: string | null;
     vaultId: number | null;
   }[];
+  /**
+   * Earlier messages from the CUSTOMER in this conversation, oldest first.
+   *
+   * Used for one thing only: recovering the Vault name when the latest message does not carry one.
+   * The proposer stays a function of the current message for every decision that matters — what is
+   * offered, and with what figures — because a proposal built from old turns is a proposal the
+   * customer cannot see the reason for.
+   */
+  priorMessages?: readonly string[];
   /** Mints the id for each action. Injected so tests can make ids deterministic. */
   makeId?: () => string;
 }
@@ -331,126 +378,65 @@ export function proposeActions(input: ProposalInput): ProposedAction[] {
   const cadence = parseSavingCadence(message);
 
   /*
-   * Automatic saving, checked before the savings-goal branch below.
+   * "I want to save ₦20,000 every week."
    *
-   * "I want to save ₦20,000 every week" is a request to arrange a recurring contribution, not to
-   * record a target — and it used to fall through to `create_goal`, which set a target and arranged
-   * nothing. A stated cadence is what separates the two, so it is what this branch requires.
+   * A stated cadence means the amount is a CONTRIBUTION, not a target — which matters, because a
+   * Vault has only a target. ₦20,000 a week is a ₦1,040,000-a-year plan, and opening a Vault with a
+   * ₦20,000 target would record something the customer never said.
    *
-   * Creating the schedule moves no money: it writes a mandate the existing worker collects later.
-   * It is PIN-gated all the same, because that is what the Vault screen already requires for the
-   * same record and Fin gets no relaxation.
+   * ## What this branch used to do, and why it stopped
+   *
+   * It set up the schedule: `create_auto_fund` on an existing Vault, `update_auto_fund` to change
+   * one, or a Vault created with the schedule attached. All three needed the transaction PIN, because
+   * a schedule is a standing instruction to take money and the product gates it.
+   *
+   * That made Fin the one place in the app raising a PIN prompt inside a chat. The schedule now
+   * belongs to the Vault screen, which already collects the amount, the day, the time and the PIN in
+   * one flow. So this branch does the half that is Fin's — open the Vault, with a target that reflects
+   * what they described — and `fin/destinations.ts` offers the screen for the rest.
+   *
+   * A Vault is offered only when there is nowhere to save yet or they asked for a new one. With a
+   * Vault already there, creating a second one is not what "save ₦20,000 a week" means, and the
+   * useful thing is the handoff to the one they have.
    */
   if (AUTO_SAVE_INTENT.test(lower) && amount !== null && cadence !== null) {
     const vaults = input.eligibleVaults ?? [];
-    const withSchedule = vaults.filter((v) => v.scheduleId);
-    const wantsChange = CHANGE_INTENT.test(lower);
     const wantsNew = NEW_INTENT.test(lower);
 
-    /** A new Vault, funded automatically. The target is disclosed, never hidden in a payload. */
-    const proposeNewVault = () => {
+    if (wantsNew || vaults.length === 0) {
       const perYear = PER_YEAR[cadence.frequency] ?? 12;
       const target = amount * perYear;
-      const name = vaultNameFromMessage(message);
+      const name = vaultNameFor(input);
       out.push(
         action({
           kind: "create_vault",
           label: "Create this Vault",
           summary:
-            `Open a new Vault called ${name}, saving ${money(amount)} ${cadence.phrase} ` +
-            `automatically, with a ${money(target)} target — that is a year at this rate. ` +
-            `It starts empty and nothing is taken today.`,
-          requiresPin: true,
-          payload: {
-            name,
-            targetAmount: target,
-            autoFund: {
-              amount,
-              frequency: cadence.frequency,
-              executionDay: cadence.executionDay,
-              executionHour: 9,
-              executionMinute: 0,
-            },
-          },
+            `Open a new Vault called ${name} with a ${money(target)} target — that is what ` +
+            `${money(amount)} ${cadence.phrase} adds up to in a year. It starts empty and nothing ` +
+            `is taken today. You set the automatic part on the Vault screen afterwards.`,
+          requiresPin: false,
+          payload: { name, targetAmount: target },
         }),
       );
-    };
-
-    const proposeIntoExisting = (vault: EligibleVault) =>
-      out.push(
-        action({
-          kind: "create_auto_fund",
-          label: `Save into ${vault.name}`,
-          summary:
-            `Save ${money(amount)} ${cadence.phrase} into ${vault.name}, automatically. ` +
-            `Nothing is taken now — the first contribution follows the schedule.`,
-          requiresPin: true,
-          payload: {
-            vaultId: vault.id,
-            amount,
-            frequency: cadence.frequency,
-            executionDay: cadence.executionDay,
-            executionHour: 9,
-            executionMinute: 0,
-          },
-        }),
-      );
-
-    const proposeChange = (vault: EligibleVault) =>
-      out.push(
-        action({
-          kind: "update_auto_fund",
-          label: `Change saving on ${vault.name}`,
-          summary:
-            `Change the automatic saving on ${vault.name} to ${money(amount)} ${cadence.phrase}. ` +
-            `Nothing is taken now — the first contribution follows the schedule.`,
-          requiresPin: true,
-          payload: {
-            scheduleId: vault.scheduleId,
-            amount,
-            frequency: cadence.frequency,
-            executionDay: cadence.executionDay,
-          },
-        }),
-      );
-
-    if (wantsNew || vaults.length === 0) {
-      // They said "new", or they have nowhere to save yet. Both unambiguous.
-      proposeNewVault();
-    } else if (wantsChange) {
-      // An edit only ever targets a schedule the words point at. One live schedule is unambiguous;
-      // none or several is not, and Fin asks rather than picking one.
-      if (withSchedule.length === 1) proposeChange(withSchedule[0]!);
-      else if (vaults.length === 1) proposeIntoExisting(vaults[0]!);
-    } else if (vaults.length === 1 && !vaults[0]!.scheduleId) {
-      // One vault with nothing scheduled: adding a schedule overwrites nothing.
-      proposeIntoExisting(vaults[0]!);
-    } else {
-      /*
-       * Genuinely ambiguous: they already save automatically and have not said whether this is a
-       * change or a new arrangement.
-       *
-       * The previous version guessed "change", and guessed wrong — somebody asking to start saving
-       * 5,000 a week was offered a button that would have rewritten the schedule on their rent
-       * Vault. Offering BOTH is the honest resolution: the customer chooses, which is what a
-       * confirmation is for, and nothing is decided on their behalf.
-       */
-      proposeNewVault();
-      if (withSchedule.length === 1) proposeChange(withSchedule[0]!);
     }
   }
 
-  // A savings GOAL is a target with no mechanism. Skipped when a cadence was stated and an Auto
-  // Fund was offered above, because the customer asked for the mechanism and offering both would
-  // present two buttons for one request.
-  const alreadyOfferedAutoFund = out.some(
-    (a) =>
-      a.kind === "create_auto_fund" ||
-      a.kind === "update_auto_fund" ||
-      a.kind === "create_vault",
-  );
+  // A savings GOAL is a target with no mechanism. Skipped when a Vault is already being offered
+  // above, because the customer made one request and two buttons for it is a worse answer.
+  const alreadyOfferedAutoFund = out.some((a) => a.kind === "create_vault");
+
+  /*
+   * A stated cadence means the branch above owns this message, whatever it decided.
+   *
+   * Without this, "save ₦20,000 every week" from somebody who already has a Vault fell through to the
+   * target branch and offered a SECOND Vault with a ₦20,000 target — which is not what they asked for
+   * twice over: the amount was a weekly contribution, not a target, and they already had somewhere to
+   * save. The right answer there is no button at all and a link to the Vault they have.
+   */
+  const cadenceWasStated = cadence !== null;
   const wantsGoal = /\b(save|saving|save up|goal|target|put aside|set aside)\b/.test(lower);
-  if (wantsGoal && amount !== null && !alreadyOfferedAutoFund) {
+  if (wantsGoal && amount !== null && !alreadyOfferedAutoFund && !cadenceWasStated) {
     const targetDate = months
       ? new Date(now.getTime() + months * 30.44 * 86_400_000).toISOString().slice(0, 10)
       : null;
@@ -495,14 +481,14 @@ export function proposeActions(input: ProposalInput): ProposedAction[] {
         kind: "create_vault",
         label: "Open a Vault for this",
         summary:
-          `Open a Vault called ${vaultNameFromMessage(message)} with a ${money(amount)} target` +
+          `Open a Vault called ${vaultNameFor(input)} with a ${money(amount)} target` +
           (months ? `, to reach by ${targetDate}` : "") +
           `. It starts empty and nothing is taken today — you add money when you are ready` +
           (goalNeedingAVault ? `, and the goal you already recorded will track against it` : "") +
           `.`,
         requiresPin: false,
         payload: {
-          name: vaultNameFromMessage(message),
+          name: vaultNameFor(input),
           targetAmount: amount,
           // Attach the goal they already wrote down, so it starts tracking.
           ...(goalNeedingAVault ? { linkGoalId: goalNeedingAVault.id } : {}),
@@ -695,9 +681,11 @@ That cuts both ways. When something HAS been confirmed, it appears earlier in th
 
 Do not repeat the figures more than once, and do not list the buttons — the customer can see them.
 
-WHERE TWO BUTTONS ARE SHOWN, THEY ARE THE CHOICE. Two options mean the request was genuinely ambiguous — usually between changing what they already save and starting something new — and the customer decides, not you. Name the difference in one short sentence and stop. Do not recommend one, and do not describe the change to an existing arrangement as though they had asked for it.
+WHERE TWO BUTTONS ARE SHOWN, THEY ARE THE CHOICE. Two options mean the request was genuinely ambiguous, and the customer decides, not you. Name the difference in one short sentence and stop. Do not recommend one.
 
-NEVER SEND THEM TO ANOTHER SCREEN FOR SOMETHING A BUTTON ABOVE DOES. A Vault, a saving schedule, a budget, a goal and a future-dated bill are all set up from here once they confirm. Telling a customer to go and find the Vaults section, when the button to do it is next to your reply, is the failure this was built to remove.`;
+NEVER SEND THEM TO ANOTHER SCREEN FOR SOMETHING A BUTTON ABOVE DOES. A Vault with its target, a budget and a goal are all set up from here once they confirm. Telling a customer to go and find the Vaults section, when the button to do it is next to your reply, is the failure this was built to remove.
+
+THE ONE THING A VAULT BUTTON DOES NOT DO is set up money going in automatically. That needs their transaction PIN, so it happens on the Vault screen — and when it is relevant the app shows them a separate link that opens it, described further down if so. So never promise that confirming this button will start automatic saving, and never ask them how often or on which day: those answers are collected by that screen, not by you.`;
 }
 
 export const MONEY_MOVEMENT_REFUSAL = `## THIS MESSAGE LOOKS LIKE AN INSTRUCTION TO MOVE MONEY

@@ -23,35 +23,29 @@
 // money-movement identifier in the codebase against it. The test is what keeps the property true as
 // the code changes, because a comment cannot.
 //
-// ## The surface is deliberately three things
+// ## Nothing here needs a credential
 //
-// On the Vault side Fin may change the AMOUNT, change the DATE, and CREATE a plan. That is the whole
-// of it. An edit is field-restricted by `FIN_EDITABLE_AUTOFUND_FIELDS` and refuses anything else
-// rather than filtering it out — a confirmation the customer read and a change that happened must be
-// the same thing.
+// On the Vault side Fin OPENS a vault — a name and a target — and that is the whole of it. Setting
+// how much goes in automatically, on which day and at what time is not here: it is a standing
+// instruction to take money, the product gates it behind the transaction PIN, and it belongs on the
+// Vault screen that already collects all four. `PIN_REQUIRED_ACTIONS` below is empty as a result, and
+// a test asserts it stays empty.
 //
-// Recurring BILLS are not here. A future-dated subscription technically moved no money, but it is a
-// standing instruction to pay a third party whose safety rested on one date comparison, and it stays
-// on the Subscriptions screen with the full stack of KYC, compliance and fraud guards that Fin does
-// not reproduce. See fin/actionSafety.ts.
+// The customer is not left at a wall by that. `fin/destinations.ts` offers them the screen, and the
+// confirm route attaches it to the Vault this module just created — see `execCreateVault`.
+//
+// Recurring BILLS are not here either, for the same reason plus its own: a future-dated subscription
+// technically moved no money, but it is a standing instruction to pay a third party whose safety
+// rested on one date comparison, and it stays on the Subscriptions screen with the full stack of KYC,
+// compliance and fraud guards that Fin does not reproduce. See fin/actionSafety.ts.
 
 import { db } from "../db.js";
 import { storage } from "../storage.js";
-import { toKobo } from "../money.js";
 import { readLockDays } from "../vault/policy.js";
-import {
-  createAutoFundSchedule,
-  updateAutoFundSchedule,
-  AutoFundConfigError,
-} from "../vault/autoFundConfig.js";
 import { setBudget } from "./budgets.js";
 import { createGoal, deleteGoal, listGoals, updateGoal } from "./goals.js";
 import { setMemory } from "./memory.js";
-import {
-  assertSafeFinAction,
-  FIN_EDITABLE_AUTOFUND_FIELDS,
-  type SafeFinAction,
-} from "./actionSafety.js";
+import { assertSafeFinAction, type SafeFinAction } from "./actionSafety.js";
 
 /**
  * The outcome, in the only two shapes a caller may see.
@@ -80,11 +74,6 @@ function num(value: unknown): number {
   return Number(value);
 }
 
-function parseDate(value: unknown): Date | null {
-  if (value === null || value === undefined || value === "") return null;
-  const d = value instanceof Date ? value : new Date(String(value));
-  return Number.isNaN(d.getTime()) ? null : d;
-}
 
 export interface ExecuteContext {
   userId: string;
@@ -176,187 +165,33 @@ async function execRememberIncome(
 }
 
 /**
- * Create an Auto Fund schedule.
- *
- * Moves nothing: one row in `vault_auto_fund_schedules` plus its first history version. The debit
- * happens later, in the cron worker, through a path this module does not reference.
- *
- * PIN-gated all the same, because the row is a mandate authorising future debits and that is
- * exactly what the product already requires a PIN for. Relaxing it for Fin would be a weakening of
- * an existing control rather than a new capability.
- */
-async function execCreateAutoFund(
-  ctx: ExecuteContext,
-  payload: Record<string, unknown>,
-): Promise<ActionOutcome> {
-  if (!ctx.pinVerified) {
-    return fail("Confirm with your transaction PIN to set up automatic saving.", 401);
-  }
-
-  const vaultId = Number(payload.vaultId);
-  if (!Number.isInteger(vaultId) || vaultId <= 0) return fail("That Vault could not be identified.");
-
-  const amount = num(payload.amount);
-  if (!Number.isFinite(amount) || amount <= 0) return fail("Enter an amount greater than zero.");
-
-  const wallet = await storage.getWallet(ctx.userId);
-  if (!wallet) return fail("Wallet not found.", 404);
-
-  try {
-    const schedule = await createAutoFundSchedule({
-      userId: ctx.userId,
-      vaultId,
-      walletId: wallet.id,
-      amountKobo: toKobo(amount),
-      cadence: {
-        frequency: String(payload.frequency ?? ""),
-        // Coerced explicitly rather than passed through: the payload is JSON from the database, so
-        // these arrive as `unknown` and a bare `?? 9` would satisfy the type checker while letting
-        // a string hour reach the cadence validator.
-        executionDay:
-          payload.executionDay === null || payload.executionDay === undefined
-            ? null
-            : Number(payload.executionDay),
-        executionHour: payload.executionHour === undefined ? 9 : Number(payload.executionHour),
-        executionMinute:
-          payload.executionMinute === undefined ? 0 : Number(payload.executionMinute),
-      },
-      startDate: parseDate(payload.startDate),
-      endDate: parseDate(payload.endDate),
-      // Recorded as Fin so a disputed schedule can be traced to where it was confirmed.
-      changedBy: "customer:fin",
-      now: ctx.now,
-    });
-
-    return {
-      ok: true,
-      message:
-        `Automatic saving is set up: ${money(amount)} into your Vault, ` +
-        `with the first contribution on ${schedule.nextRunAt.toISOString().slice(0, 10)}.`,
-      record: {
-        id: schedule.id,
-        vaultId: schedule.vaultId,
-        amountKobo: schedule.amountKobo,
-        frequency: schedule.frequency,
-        nextRunAt: schedule.nextRunAt.toISOString(),
-      },
-    };
-  } catch (e: any) {
-    if (e instanceof AutoFundConfigError) return fail(e.message, e.status);
-    if (e?.code === "23505") {
-      return fail(
-        "This Vault already has automatic saving set up. Change the existing one instead.",
-        409,
-      );
-    }
-    throw e;
-  }
-}
-
-async function execUpdateAutoFund(
-  ctx: ExecuteContext,
-  payload: Record<string, unknown>,
-): Promise<ActionOutcome> {
-  if (!ctx.pinVerified) {
-    return fail("Confirm with your transaction PIN to change automatic saving.", 401);
-  }
-
-  const scheduleId = Number(payload.scheduleId);
-  if (!Number.isInteger(scheduleId) || scheduleId <= 0) {
-    return fail("That saving schedule could not be identified.");
-  }
-
-  /*
-   * Allowed-field validation, and it is a REFUSAL rather than a filter.
-   *
-   * Fin may change the amount and the date, and nothing else. An unexpected field is rejected
-   * outright instead of being silently dropped: quietly ignoring part of a payload means the
-   * confirmation the customer read and the change that happened were different things, and the
-   * difference is invisible to everyone afterwards.
-   */
-  const offered = Object.keys(payload).filter((k) => k !== "scheduleId");
-  const disallowed = offered.filter((k) => !(FIN_EDITABLE_AUTOFUND_FIELDS as readonly string[]).includes(k));
-  if (disallowed.length > 0) {
-    return fail(
-      "Automatic saving can be changed here by amount and by date. Anything else is set on the Vault itself.",
-    );
-  }
-
-  const amount = payload.amount === undefined ? undefined : num(payload.amount);
-  if (amount !== undefined && (!Number.isFinite(amount) || amount <= 0)) {
-    return fail("Enter an amount greater than zero.");
-  }
-
-  try {
-    const schedule = await updateAutoFundSchedule({
-      userId: ctx.userId,
-      scheduleId,
-      amountKobo: amount === undefined ? undefined : toKobo(amount),
-      // Only the amount and the date are passed through. The service accepts an end date and an
-      // execution time as well, for the Vault screen — Fin never supplies them.
-      frequency: payload.frequency === undefined ? undefined : String(payload.frequency),
-      executionDay:
-        payload.executionDay === undefined
-          ? undefined
-          : payload.executionDay === null
-            ? null
-            : Number(payload.executionDay),
-      changedBy: "customer:fin",
-      now: ctx.now,
-    });
-
-    return {
-      ok: true,
-      message:
-        `Automatic saving updated: ${money(schedule.amountKobo / 100)}, ` +
-        `next contribution on ${schedule.nextRunAt.toISOString().slice(0, 10)}.`,
-      record: {
-        id: schedule.id,
-        amountKobo: schedule.amountKobo,
-        frequency: schedule.frequency,
-        nextRunAt: schedule.nextRunAt.toISOString(),
-      },
-    };
-  } catch (e: any) {
-    if (e instanceof AutoFundConfigError) return fail(e.message, e.status);
-    throw e;
-  }
-}
-
-/**
- * Create a Vault, optionally with an Auto Fund schedule on it.
+ * Create a Vault: a name and a target, and nothing else.
  *
  * ## Why this moves no money
  *
  * `createVaultSaving` writes `savedAmount: "0.00"`. Funding a vault is a different route entirely
  * (`POST /api/vault/:id/deposit`), which this module does not call and does not import. So the vault
- * arrives empty and the customer's balance is untouched.
+ * arrives empty and the customer's balance is untouched. That is also why it needs no PIN — it
+ * matches the product's own create route, which has none.
  *
- * ## Why the Auto Fund is part of the same action
+ * ## Why the Auto Fund is no longer part of it
  *
- * Because "I want to save ₦5,000 every week" is one request. Splitting it into "confirm a vault" and
- * then "confirm a schedule" would make the customer approve two things to get the one they asked for,
- * and the state between the two confirmations is a vault that does nothing.
+ * It used to be: "I want to save ₦5,000 every week" is one request, so the vault and its schedule
+ * were created together and the whole action was PIN-gated because of the schedule.
  *
- * The schedule is created after the vault in the same call. If the schedule fails the vault survives
- * — which is the right way round: the customer has somewhere to save and is told the automatic part
- * did not attach, rather than losing both.
+ * That made this the one action Fin held that needed a credential, and it put a PIN prompt inside a
+ * chat for a standing instruction to take money every week. The schedule now belongs to the Vault
+ * screen, which already collects the amount, the day, the time and the PIN.
+ *
+ * The customer is not left to find it. `record.id` below is the new Vault's id, and the confirm route
+ * turns that into an offered destination — one thing to tap that opens this Vault at its automatic
+ * saving setup. Splitting the request in two was the cost; the handoff is what stops it being a
+ * dead end.
  */
 async function execCreateVault(
   ctx: ExecuteContext,
   payload: Record<string, unknown>,
 ): Promise<ActionOutcome> {
-  const autoFund =
-    payload.autoFund && typeof payload.autoFund === "object" && !Array.isArray(payload.autoFund)
-      ? (payload.autoFund as Record<string, unknown>)
-      : null;
-
-  // A schedule is a debit mandate, so it needs the same gate as any other. A bare vault does not —
-  // matching the product's own create route, which has no PIN either.
-  if (autoFund && !ctx.pinVerified) {
-    return fail("Confirm with your transaction PIN to set up automatic saving.", 401);
-  }
-
   const name = String(payload.name ?? "").trim();
   if (!name || name.length > 60) {
     return fail("Give this Vault a name of up to 60 characters.");
@@ -442,75 +277,19 @@ async function execCreateVault(
       ? `, and your existing goal now tracks against it`
       : "";
 
-  if (!autoFund) {
-    return {
-      ok: true,
-      message:
-        `Your Vault ${vault.name} is open, with a ${money(target)} target. It starts empty — ` +
-        `nothing has been moved into it${goalNote}.`,
-      record: { id: vault.id, name: vault.name, target, linkedGoal, createdGoal },
-    };
-  }
-
-  const amount = num(autoFund.amount);
-  if (!Number.isFinite(amount) || amount <= 0) {
-    return {
-      ok: true,
-      message:
-        `Your Vault ${vault.name} is open, with a ${money(target)} target. The automatic saving ` +
-        `could not be set up because the amount was not valid — you can add it from the Vault.`,
-      record: { id: vault.id, name: vault.name, target },
-    };
-  }
-
-  try {
-    const schedule = await createAutoFundSchedule({
-      userId: ctx.userId,
-      vaultId: vault.id,
-      walletId: wallet.id,
-      amountKobo: toKobo(amount),
-      cadence: {
-        frequency: String(autoFund.frequency ?? ""),
-        executionDay:
-          autoFund.executionDay === null || autoFund.executionDay === undefined
-            ? null
-            : Number(autoFund.executionDay),
-        executionHour: autoFund.executionHour === undefined ? 9 : Number(autoFund.executionHour),
-        executionMinute:
-          autoFund.executionMinute === undefined ? 0 : Number(autoFund.executionMinute),
-      },
-      changedBy: "customer:fin",
-      now: ctx.now,
-    });
-
-    return {
-      ok: true,
-      message:
-        `Your Vault ${vault.name} is open with a ${money(target)} target, and ${money(amount)} will ` +
-        `go in automatically, starting ${schedule.nextRunAt.toISOString().slice(0, 10)}. ` +
-        `Nothing has been taken today.`,
-      record: {
-        id: vault.id,
-        name: vault.name,
-        target,
-        linkedGoal,
-        createdGoal,
-        scheduleId: schedule.id,
-        nextRunAt: schedule.nextRunAt.toISOString(),
-      },
-    };
-  } catch (e: any) {
-    // The vault exists and is usable; only the schedule failed. Say exactly that rather than
-    // reporting a total failure the customer would then try to repeat.
-    const reason = e instanceof AutoFundConfigError ? e.message : "it could not be set up";
-    return {
-      ok: true,
-      message:
-        `Your Vault ${vault.name} is open, with a ${money(target)} target. The automatic saving was ` +
-        `not set up: ${reason} You can add it from the Vault.`,
-      record: { id: vault.id, name: vault.name, target },
-    };
-  }
+  /*
+   * `id` is what makes the handoff possible.
+   *
+   * The confirm route reads it and offers the customer this Vault's automatic-saving screen, so the
+   * one thing Fin no longer does is one tap away rather than somewhere they have to go and find.
+   */
+  return {
+    ok: true,
+    message:
+      `Your Vault ${vault.name} is open, with a ${money(target)} target. It starts empty — ` +
+      `nothing has been moved into it${goalNote}.`,
+    record: { id: vault.id, name: vault.name, target, linkedGoal, createdGoal },
+  };
 }
 
 /* ── The registry ───────────────────────────────────────────────────────────────────────────── */
@@ -528,16 +307,23 @@ const EXECUTORS: Record<
   create_budget: execCreateBudget,
   remember_income: execRememberIncome,
   delete_goal: execDeleteGoal,
-  create_auto_fund: execCreateAutoFund,
-  update_auto_fund: execUpdateAutoFund,
   create_vault: execCreateVault,
 };
 
-/** Which kinds may not proceed without the product's PIN/biometric gate. */
-export const PIN_REQUIRED_ACTIONS: ReadonlySet<SafeFinAction> = new Set<SafeFinAction>([
-  "create_auto_fund",
-  "update_auto_fund",
-]);
+/**
+ * Which kinds may not proceed without the product's PIN/biometric gate.
+ *
+ * EMPTY, and that is the invariant rather than an accident of the current list: nothing Fin can do
+ * requires a credential. The Auto Fund was the only member and it is off Fin's surface now, because a
+ * standing instruction to take money every week belongs on the Vault screen the product built for it —
+ * with its own PIN prompt, not one raised inside a chat.
+ *
+ * Kept as a real, checked set rather than deleted. The confirm route consults it before claiming the
+ * action, so a future PIN-gated kind is gated the moment it is added here instead of needing the
+ * gate rebuilt. `finActionMoneyMovement.test.ts` asserts it is empty, so adding one is a deliberate
+ * act with a failing test attached rather than a quiet change.
+ */
+export const PIN_REQUIRED_ACTIONS: ReadonlySet<SafeFinAction> = new Set<SafeFinAction>([]);
 
 export function requiresPin(kind: SafeFinAction): boolean {
   return PIN_REQUIRED_ACTIONS.has(kind);
@@ -568,7 +354,6 @@ export async function executeFinAction(params: {
     if (name === "BudgetInputError" || name === "GoalInputError" || name === "MemoryInputError") {
       return fail(String(e?.message ?? "That input was not valid."));
     }
-    if (e instanceof AutoFundConfigError) return fail(e.message, e.status);
     console.error(`[Fin] action ${kind} failed:`, e?.message ?? e);
     return fail("That could not be completed. Please try again shortly.", 500);
   }
@@ -580,12 +365,14 @@ export async function executeFinAction(params: {
  * Note what is absent: `wallets`, `transactions`, `bank_transfers`, `vault_payouts`,
  * `vault_auto_fund_occurrences`, `platform_revenue`. Those are the tables money moves through, and
  * no executor above writes one.
+ *
+ * `vault_auto_fund_schedules` and `vault_auto_fund_config_versions` used to be on this list and are
+ * not any more. Fin no longer writes a schedule at all — the customer sets that up on the Vault
+ * screen, which is the only place with the PIN prompt it requires.
  */
 export const FIN_WRITABLE_TABLES = Object.freeze([
   "fin_budgets",
   "fin_goals",
   "fin_memory",
-  "vault_auto_fund_schedules",
-  "vault_auto_fund_config_versions",
   "vault_savings",
 ] as const);

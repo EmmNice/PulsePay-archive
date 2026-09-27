@@ -1,63 +1,81 @@
-// Creating a Vault, and not guessing between "change mine" and "start a new one".
+// Opening a Vault, and handing the customer to the screen that finishes it.
 //
-// ## The defect this file exists for
+// ## The two defects behind this file
 //
-// A customer with one Vault called Rent, already funded automatically, said they wanted to save
+// FIRST. A customer with one Vault called Rent, already funded automatically, said they wanted to save
 // ₦5,000 every week. Fin offered a single button: "Change the automatic saving on rent to ₦5,000.00
-// every week". They had not asked to change anything — they wanted a new one — and one tap would have
-// rewritten a live mandate on the Vault holding their rent.
+// every week". They had not asked to change anything, and one tap would have rewritten a live mandate
+// on the Vault holding their rent. When they said so, Fin told them to go and open the Vaults section
+// themselves. Both halves were wrong: the guess, and the dead end.
 //
-// When they said so, Fin told them to open the Vaults section and create one themselves, because
-// `create_vault` was not a supported action. Both halves were wrong: the guess, and the dead end.
+// SECOND, and the reason this file changed shape. Fin could set up automatic saving, and it needed the
+// transaction PIN — so Fin was the one place in the app raising a PIN prompt inside a chat, for a
+// standing instruction to take money every week. Worse, it behaved as though collecting the answers
+// was the same as arranging it: a customer was asked "how often should the ₦2,000 run — weekly,
+// monthly, or another frequency?", answered, and nothing was ever scheduled.
 //
-// Vault creation writes `savedAmount: "0.00"` and funding is a separate PIN-gated route, so creating
-// one moves no money and always belonged here.
+// So the surface split. Fin OPENS a Vault — a name and a target, no PIN, nothing scheduled — and the
+// amount, day and time are set on the Vault screen. What stops that being a dead end is
+// `fin/destinations.ts`: one thing to tap that lands the customer exactly there.
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
 import { describe, it, expect } from "vitest";
 
-const { proposeActions, vaultNameFromMessage, parseSavingCadence } = await import("../actions.js");
+const { proposeActions, vaultNameFromMessage, vaultNameFor, parseSavingCadence } = await import(
+  "../actions.js"
+);
 const { SAFE_FIN_ACTIONS } = await import("../actionSafety.js");
+const { proposeDestinations } = await import("../destinations.js");
 
 const NOW = new Date("2026-09-27T09:00:00.000Z");
 
 const RENT_WITH_SCHEDULE = [{ id: 7, name: "Rent", scheduleId: 42 }];
 const RENT_NO_SCHEDULE = [{ id: 7, name: "Rent", scheduleId: null }];
 
-const propose = (message: string, eligibleVaults?: Array<{ id: number; name: string; scheduleId: number | null }>) =>
-  proposeActions({ message, now: NOW, eligibleVaults });
+const propose = (
+  message: string,
+  eligibleVaults?: Array<{ id: number; name: string; scheduleId: number | null }>,
+) => proposeActions({ message, now: NOW, eligibleVaults });
+
+/** The destination side of the same message, as the route computes it. */
+const destinationsFor = (
+  message: string,
+  vaults?: Array<{ id: number; name: string; scheduleId: number | null }>,
+  offeringVaultCreation = false,
+) =>
+  proposeDestinations({
+    message,
+    vaults: vaults?.map((v) => ({ id: v.id, name: v.name, hasSchedule: Boolean(v.scheduleId) })),
+    offeringVaultCreation,
+  });
 
 describe("the reported case: an existing schedule and no stated intent", () => {
-  const actions = propose("I want to save ₦5,000 every week", RENT_WITH_SCHEDULE);
+  const message = "I want to save ₦5,000 every week";
 
-  it("no longer offers only a change to the existing Vault", () => {
-    // The bug. A lone "Change automatic saving" button was one tap from rewriting a live mandate the
-    // customer never mentioned.
-    const kinds = actions.map((a) => a.kind);
-    expect(kinds).not.toEqual(["update_auto_fund"]);
-    expect(kinds).toContain("create_vault");
+  it("offers no button at all, rather than one that rewrites a live mandate", () => {
+    // The original bug was a lone "Change automatic saving" button. The fix then was to offer both
+    // options; the fix now is that Fin cannot change a schedule at all, so there is nothing to guess
+    // between and nothing to tap by accident.
+    expect(propose(message, RENT_WITH_SCHEDULE)).toEqual([]);
   });
 
-  it("offers both, so the customer chooses rather than Fin guessing", () => {
-    expect(actions.map((a) => a.kind).sort()).toEqual(["create_vault", "update_auto_fund"]);
+  it("does not offer a second Vault either", () => {
+    // They asked to save ₦5,000 a week, not to open another pot. A Vault already exists.
+    expect(propose(message, RENT_WITH_SCHEDULE).map((a) => a.kind)).not.toContain("create_vault");
   });
 
-  it("names the existing Vault in the change option, so it cannot be tapped by accident", () => {
-    const change = actions.find((a) => a.kind === "update_auto_fund")!;
-    expect(change.label).toBe("Change saving on Rent");
-    expect(change.summary).toContain("Rent");
-  });
-
-  it("makes the new option obviously a new one", () => {
-    const create = actions.find((a) => a.kind === "create_vault")!;
-    expect(create.label).toBe("Create this Vault");
-    expect(create.summary).toMatch(/Open a new Vault/i);
+  it("hands them to the Vault they already have, so it is not a dead end", () => {
+    const [destination] = destinationsFor(message, RENT_WITH_SCHEDULE);
+    expect(destination).toBeTruthy();
+    expect(destination!.destination).toBe("vault_auto_fund");
+    expect(destination!.vaultId).toBe(7);
+    expect(destination!.summary).toContain("Rent");
   });
 });
 
 describe("stated intent is obeyed rather than second-guessed", () => {
-  it("offers only a new Vault when the customer says new", () => {
+  it("offers a new Vault when the customer says new", () => {
     for (const message of [
       "I want a new save of 5000 every week",
       "open another vault saving 5000 weekly",
@@ -66,52 +84,73 @@ describe("stated intent is obeyed rather than second-guessed", () => {
     ]) {
       const kinds = propose(message, RENT_WITH_SCHEDULE).map((a) => a.kind);
       expect(kinds, message).toContain("create_vault");
-      expect(kinds, message).not.toContain("update_auto_fund");
     }
   });
 
-  it("offers only a change when the customer says change", () => {
+  it("proposes nothing for a change request, because a change is not Fin's to make", () => {
     for (const message of [
       "change my automatic saving to 5000 every week",
       "increase my weekly saving to 5000",
-      // Needs a saving word: the proposer reads one message, so "make it 5000" alone could be about
-      // anything and must not be turned into a mandate change.
       "make my saving 5000 every week instead",
       "update my auto fund to 5000 weekly",
     ]) {
-      const kinds = propose(message, RENT_WITH_SCHEDULE).map((a) => a.kind);
-      expect(kinds, message).toContain("update_auto_fund");
-      expect(kinds, message).not.toContain("create_vault");
+      expect(propose(message, RENT_WITH_SCHEDULE), message).toEqual([]);
     }
   });
 
-  it("will not pick between several existing schedules on a change request", () => {
-    // Two live schedules and no name given: which to edit is the customer's decision.
-    const kinds = propose("change my saving to 5000 every week", [
+  it("sends a change request to the one Vault that has a schedule", () => {
+    const [destination] = destinationsFor("change my automatic saving to 5000 every week", [
+      { id: 7, name: "Rent", scheduleId: 42 },
+      { id: 9, name: "Car", scheduleId: null },
+    ]);
+    expect(destination!.destination).toBe("vault_auto_fund");
+    expect(destination!.vaultId).toBe(7);
+    // "Change", not "Set up" — they already save into it, and telling them to set one up would read
+    // as though theirs had been lost.
+    expect(destination!.label).toBe("Change automatic saving");
+  });
+
+  it("will not pick between several live schedules", () => {
+    const [destination] = destinationsFor("change my saving to 5000 every week", [
       { id: 1, name: "Rent", scheduleId: 11 },
       { id: 2, name: "Car", scheduleId: 12 },
-    ]).map((a) => a.kind);
-    expect(kinds).not.toContain("update_auto_fund");
+    ]);
+    // Landing somebody in the wrong Vault's schedule is worse than one extra tap.
+    expect(destination!.destination).toBe("vault_list");
+    expect(destination!.vaultId).toBeUndefined();
   });
 });
 
 describe("no dead ends", () => {
   it("offers a Vault when the customer has none, instead of sending them away", () => {
-    const actions = propose("I want to save 5000 every week", []);
-    expect(actions.map((a) => a.kind)).toContain("create_vault");
+    expect(propose("I want to save 5000 every week", []).map((a) => a.kind)).toContain(
+      "create_vault",
+    );
   });
 
   it("offers a Vault when the vault list could not be loaded", () => {
-    // `eligibleVaults` omitted entirely — the read failed. Offering a new Vault still works, because
-    // creating one needs nothing from that read.
-    const actions = propose("I want to save 5000 every week");
-    expect(actions.map((a) => a.kind)).toContain("create_vault");
+    // `eligibleVaults` omitted entirely — the read failed. Creating one needs nothing from it.
+    expect(propose("I want to save 5000 every week").map((a) => a.kind)).toContain("create_vault");
   });
 
-  it("adds a schedule to an unfunded Vault without asking, since nothing is overwritten", () => {
-    const actions = propose("save 5000 every week", RENT_NO_SCHEDULE);
-    expect(actions.map((a) => a.kind)).toEqual(["create_auto_fund"]);
-    expect(actions[0]!.label).toBe("Save into Rent");
+  it("hands an unfunded Vault to the screen that can schedule it", () => {
+    // This used to propose `create_auto_fund` and set the schedule from the chat. It needed a PIN.
+    expect(propose("save 5000 every week", RENT_NO_SCHEDULE)).toEqual([]);
+
+    const [destination] = destinationsFor("save 5000 every week", RENT_NO_SCHEDULE);
+    expect(destination!.destination).toBe("vault_auto_fund");
+    expect(destination!.label).toBe("Set up automatic saving");
+  });
+
+  it("waits until the Vault exists before offering to open it", () => {
+    // A destination alongside a create button would offer to open something that is not there yet.
+    // The handoff comes back on the confirmation instead.
+    expect(destinationsFor("save 5000 every week", [], true)).toEqual([]);
+  });
+
+  it("offers the Vault list when there is no Vault to name", () => {
+    const [destination] = destinationsFor("I want to save automatically every month", []);
+    expect(destination!.destination).toBe("vault_list");
   });
 });
 
@@ -124,12 +163,8 @@ describe("the new Vault proposal discloses everything it decided", () => {
     // 5,000 a week for a year. Disclosed in the confirmation rather than hidden in a payload, so the
     // customer approves a figure they can see.
     expect(create.summary).toContain("₦260,000.00 target");
-    expect(create.summary).toMatch(/a year at this rate/i);
+    expect(create.summary).toMatch(/adds up to in a year/i);
     expect(create.payload.targetAmount).toBe(260_000);
-  });
-
-  it("states the cadence, including the day it chose", () => {
-    expect(create.summary).toContain("every week, on a Monday");
   });
 
   it("says the Vault starts empty and nothing is taken today", () => {
@@ -137,22 +172,27 @@ describe("the new Vault proposal discloses everything it decided", () => {
     expect(create.summary).toMatch(/nothing is taken today/i);
   });
 
-  it("requires the PIN, because it carries a debit mandate", () => {
-    expect(create.requiresPin).toBe(true);
+  it("says where the automatic part is set, instead of implying it is included", () => {
+    expect(create.summary).toMatch(/automatic part on the Vault screen/i);
   });
 
-  it("carries the Auto Fund in the same confirmation", () => {
-    expect(create.payload.autoFund).toMatchObject({
-      amount: 5_000,
-      frequency: "weekly",
-      executionDay: 1,
-    });
+  it("needs no PIN, because it carries no mandate", () => {
+    expect(create.requiresPin).toBe(false);
+  });
+
+  it("carries no schedule in the payload", () => {
+    expect(create.payload.autoFund).toBeUndefined();
+    expect(Object.keys(create.payload).sort()).toEqual(["name", "targetAmount"]);
   });
 
   it("derives a yearly target from the stated cadence", () => {
-    const daily = propose("new vault saving 1000 every day", []).find((a) => a.kind === "create_vault")!;
+    const daily = propose("new vault saving 1000 every day", []).find(
+      (a) => a.kind === "create_vault",
+    )!;
     expect(daily.payload.targetAmount).toBe(365_000);
-    const monthly = propose("new vault saving 20000 every month", []).find((a) => a.kind === "create_vault")!;
+    const monthly = propose("new vault saving 20000 every month", []).find(
+      (a) => a.kind === "create_vault",
+    )!;
     expect(monthly.payload.targetAmount).toBe(240_000);
   });
 });
@@ -186,27 +226,84 @@ describe("the Vault name comes from the customer, or is left plain", () => {
   });
 });
 
-describe("a cadence is still required, and still never assumed", () => {
-  it("offers a Vault but NO schedule when no cadence was stated", () => {
-    // "Save 500k" states a target, not a frequency. A Vault is still offered — it is what appears on
-    // the Vault screen and holds the money — but no Auto Fund is attached, because inventing a
-    // frequency would arrange debits nobody asked for.
+// The reported failure: Fin said "a Vault called House" and created one called "Savings". The model
+// could see the whole conversation; the proposer could see one line of it.
+describe("the name survives a correction in a later message", () => {
+  it("reads back through earlier customer messages", () => {
+    expect(
+      vaultNameFor({
+        message: "Sorry the amount I want to save automatically my target is 10k",
+        priorMessages: ["I want to start saving", "I am saving for a house"],
+      }),
+    ).toBe("House");
+  });
+
+  it("prefers a purpose stated in the CURRENT message over an older one", () => {
+    expect(
+      vaultNameFor({
+        message: "actually make it for school fees, 20k",
+        priorMessages: ["I am saving for a house"],
+      }),
+    ).toBe("School fees");
+  });
+
+  it("takes the most recent purpose when several were mentioned", () => {
+    expect(
+      vaultNameFor({
+        message: "my target is 10k",
+        priorMessages: ["saving for a house", "actually for a car"],
+      }),
+    ).toBe("Car");
+  });
+
+  it("still says Savings when nobody ever said what it was for", () => {
+    expect(
+      vaultNameFor({ message: "my target is 10k", priorMessages: ["how much did I spend"] }),
+    ).toBe("Savings");
+  });
+
+  it("does not reach back indefinitely", () => {
+    // A purpose mentioned twenty turns ago must not attach itself to an unrelated request.
+    const ancient = ["saving for a house", ...Array.from({ length: 10 }, () => "what is my balance")];
+    expect(vaultNameFor({ message: "my target is 10k", priorMessages: ancient })).toBe("Savings");
+  });
+
+  it("carries through into the proposal", () => {
+    const create = proposeActions({
+      message: "Sorry the amount I want to save automatically my target is 10k",
+      priorMessages: ["I am saving for a house"],
+      now: NOW,
+      eligibleVaults: [],
+    }).find((a) => a.kind === "create_vault")!;
+    expect(create.payload.name).toBe("House");
+    expect(create.summary).toContain("House");
+  });
+});
+
+describe("a target with no cadence is still a Vault", () => {
+  it("offers one, and schedules nothing", () => {
+    // "Save 500k" states a target, not a frequency. A Vault is what appears on the Vault screen and
+    // holds the money, so it is still offered — with no schedule, because none was asked for.
     const actions = propose("I want to save 500k", RENT_NO_SCHEDULE);
     const kinds = actions.map((a) => a.kind);
     expect(kinds).toContain("create_vault");
-    expect(kinds).not.toContain("create_auto_fund");
-    expect(kinds).not.toContain("update_auto_fund");
 
     const vault = actions.find((a) => a.kind === "create_vault")!;
+    expect(vault.payload.targetAmount).toBe(500_000);
     expect(vault.payload.autoFund).toBeUndefined();
-    // No mandate, so no PIN.
     expect(vault.requiresPin).toBe(false);
   });
 
   it("reads the cadences it claims to", () => {
     expect(parseSavingCadence("every week")).toMatchObject({ frequency: "weekly", executionDay: 1 });
-    expect(parseSavingCadence("every friday")).toMatchObject({ frequency: "weekly", executionDay: 5 });
-    expect(parseSavingCadence("every day")).toMatchObject({ frequency: "daily", executionDay: null });
+    expect(parseSavingCadence("every friday")).toMatchObject({
+      frequency: "weekly",
+      executionDay: 5,
+    });
+    expect(parseSavingCadence("every day")).toMatchObject({
+      frequency: "daily",
+      executionDay: null,
+    });
     expect(parseSavingCadence("on the 3rd of every month")).toMatchObject({
       frequency: "monthly",
       executionDay: 3,
@@ -215,7 +312,7 @@ describe("a cadence is still required, and still never assumed", () => {
   });
 });
 
-describe("the new action keeps every existing guarantee", () => {
+describe("the action keeps every existing guarantee", () => {
   it("is on the allowlist", () => {
     expect(SAFE_FIN_ACTIONS as readonly string[]).toContain("create_vault");
   });
@@ -228,7 +325,9 @@ describe("the new action keeps every existing guarantee", () => {
   });
 
   it("carries no credential in the payload", () => {
-    const create = propose("new vault saving 5000 weekly", []).find((a) => a.kind === "create_vault")!;
+    const create = propose("new vault saving 5000 weekly", []).find(
+      (a) => a.kind === "create_vault",
+    )!;
     const serialised = JSON.stringify(create.payload).toLowerCase();
     for (const bad of ["pin", "password", "otp", "token", "cvv"]) {
       expect(serialised, bad).not.toContain(bad);

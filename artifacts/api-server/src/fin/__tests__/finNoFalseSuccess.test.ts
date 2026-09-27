@@ -82,15 +82,34 @@ describe("Fin is told exactly what it can do", () => {
       "spending budget",
       "remember a figure",
       "open a savings plan",
-      "change an existing automatic saving",
+      "remove a savings goal",
     ]) {
       expect(FIN_CAPABILITIES.toLowerCase(), capability).toContain(capability.toLowerCase());
     }
   });
 
-  it("states that an edit is the amount and the day, and nothing else", () => {
-    expect(FIN_CAPABILITIES).toMatch(/change how much and when, and nothing else/i);
-    expect(FIN_CAPABILITIES).toMatch(/not an end date, not a time of day/i);
+  it("states that nothing it can do needs a PIN", () => {
+    expect(FIN_CAPABILITIES).toMatch(/nothing on it needs a PIN/i);
+    expect(FIN_CAPABILITIES).toMatch(/never ask a customer for a PIN/i);
+  });
+
+  it("says plainly that setting up automatic saving is not Fin's", () => {
+    // The screenshot failure: Fin collected an amount and a frequency, asked "how often should the
+    // ₦2,000 run", and nothing was ever scheduled because nothing it can do schedules anything.
+    expect(FIN_CAPABILITIES).toMatch(/YOU OPEN THE VAULT\. YOU DO NOT SET IT UP/i);
+    expect(FIN_CAPABILITIES).toMatch(/THE HALF YOU DO NOT HAVE/i);
+    expect(FIN_CAPABILITIES).toMatch(/cannot create it, you cannot change it/i);
+  });
+
+  it("forbids collecting a schedule it cannot act on", () => {
+    expect(FIN_CAPABILITIES).toMatch(/Never ask how often/i);
+    expect(FIN_CAPABILITIES).toMatch(/Never ask which day/i);
+    expect(FIN_CAPABILITIES).toMatch(/Never ask what time/i);
+  });
+
+  it("forbids claiming a schedule exists", () => {
+    expect(FIN_CAPABILITIES).toMatch(/NEVER CLAIM THE SCHEDULE EXISTS/i);
+    expect(FIN_CAPABILITIES).toMatch(/Opening a Vault moves nothing and schedules nothing/i);
   });
 
   it("names what it cannot do, including a recurring bill", () => {
@@ -117,8 +136,6 @@ describe("Fin is told exactly what it can do", () => {
       remember_income: "remember",
       create_vault: "vault",
       delete_goal: "remove a savings goal",
-      create_auto_fund: "automatically",
-      update_auto_fund: "change an existing automatic saving",
     };
     for (const kind of SAFE_FIN_ACTIONS) {
       expect(text, `${kind} must be described in FIN_CAPABILITIES`).toContain(words[kind]!);

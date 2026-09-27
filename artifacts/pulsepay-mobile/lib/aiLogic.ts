@@ -23,6 +23,9 @@ export interface FinConversationSummary {
   active: boolean;
 }
 
+export type { FinDestination } from './finDestinations';
+import type { FinDestination } from './finDestinations';
+
 export interface FinAction {
   /** Server-issued action id. The confirmation needs nothing else. */
   id?: string;
@@ -38,6 +41,16 @@ export interface FinAction {
   error?: string;
   /** What the backend reported. Shown instead of a generic success line. */
   result?: string;
+  /**
+   * A screen offered by the CONFIRMATION, once the action has run.
+   *
+   * Creating a Vault is the case this exists for: Fin opens it, and the automatic saving on it needs
+   * the transaction PIN and so belongs to the Vault screen. The confirm response hands back the
+   * Vault's id, and the customer taps through from the card they are already looking at.
+   *
+   * Set by the client from the response, never present on the initial proposal.
+   */
+  destination?: FinDestination;
 }
 
 export function queryKeyForFinAction(endpoint: string): string | null {
@@ -63,6 +76,16 @@ export function queryKeyForFinActionKind(kind: string): string | null {
       return '/api/fin/budgets';
     case 'remember_income':
       return '/api/fin/memory';
+    /*
+     * `create_vault` refreshes the Vault list, and `create_auto_fund`/`update_auto_fund` are kept
+     * here deliberately even though Fin can no longer propose them.
+     *
+     * Setting up automatic saving needs the transaction PIN, so it moved to the Vault screen and
+     * those kinds are off the server's allowlist. But a proposal recorded before that change can
+     * still be sitting in a customer's open chat, and tapping it must still invalidate the right
+     * cache rather than silently leaving a stale list on screen.
+     */
+    case 'create_vault':
     case 'create_auto_fund':
     case 'update_auto_fund':
       return '/api/vault';
@@ -81,6 +104,13 @@ export interface FinMessageModel {
   sending?: boolean;
   failed?: boolean;
   actions?: FinAction[];
+  /**
+   * Screens offered alongside this reply. Separate from `actions` because nothing here executes.
+   *
+   * Every element of `actions` is confirmed by POSTing its endpoint. These are navigation only — no
+   * endpoint, no request, no server state changed by tapping one.
+   */
+  destinations?: FinDestination[];
 }
 
 export interface MoneySummaryData {
