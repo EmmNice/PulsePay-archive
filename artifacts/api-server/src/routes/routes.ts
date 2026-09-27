@@ -14310,6 +14310,16 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         hasStatedIncome: memory ? statedMonthlyIncome(memory) !== null : false,
         now,
         eligibleVaults,
+        // So a goal that already exists is never offered again. Without this, asking the same thing
+        // twice produced two identical goals.
+        existingGoals: (goalsWithProgress ?? [])
+          .filter((g) => g.achievedAt === null)
+          .map((g) => ({
+            id: g.id,
+            target: g.target,
+            targetDate: g.targetDate,
+            vaultId: g.vaultId ?? null,
+          })),
         makeId: newActionId,
       });
 

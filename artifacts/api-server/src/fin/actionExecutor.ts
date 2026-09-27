@@ -45,7 +45,7 @@ import {
   AutoFundConfigError,
 } from "../vault/autoFundConfig.js";
 import { setBudget } from "./budgets.js";
-import { createGoal } from "./goals.js";
+import { createGoal, updateGoal } from "./goals.js";
 import { setMemory } from "./memory.js";
 import {
   assertSafeFinAction,
@@ -352,11 +352,36 @@ async function execCreateVault(
     isLocked: lock.days > 0,
   });
 
+  /*
+   * Link an existing goal to the new Vault, where the customer has one for the same target.
+   *
+   * A goal with no Vault is a written-down intention: it records a target and measures nothing. A
+   * customer had four ₦500,000 goals recorded, none linked, and nothing showing in their Vault
+   * screen — because a goal is a planning row and a Vault is the product.
+   *
+   * Attaching the goal here is what makes it start tracking: `saved` is read from the linked Vault,
+   * so the target they already wrote down finally has progress against it. Best-effort — the Vault is
+   * the thing they asked for, and a failure to tidy up a planning row must not fail the request.
+   */
+  let linkedGoal = false;
+  const goalId = Number(payload.linkGoalId);
+  if (Number.isInteger(goalId) && goalId > 0) {
+    try {
+      linkedGoal = (await updateGoal(ctx.userId, goalId, { vaultId: vault.id })) !== null;
+    } catch {
+      linkedGoal = false;
+    }
+  }
+
   if (!autoFund) {
     return {
       ok: true,
-      message: `Your Vault ${vault.name} is open, with a ${money(target)} target. It starts empty — nothing has been moved into it.`,
-      record: { id: vault.id, name: vault.name, target },
+      message:
+        `Your Vault ${vault.name} is open, with a ${money(target)} target. It starts empty — ` +
+        `nothing has been moved into it` +
+        (linkedGoal ? `, and your existing goal now tracks against it` : "") +
+        `.`,
+      record: { id: vault.id, name: vault.name, target, linkedGoal },
     };
   }
 
@@ -401,6 +426,7 @@ async function execCreateVault(
         id: vault.id,
         name: vault.name,
         target,
+        linkedGoal,
         scheduleId: schedule.id,
         nextRunAt: schedule.nextRunAt.toISOString(),
       },

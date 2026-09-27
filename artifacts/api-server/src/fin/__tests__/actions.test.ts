@@ -92,9 +92,14 @@ describe("categories", () => {
 describe("a savings goal", () => {
   it("is proposed with the customer's own figures", () => {
     const actions = proposeActions({ message: "help me save 500k in 6 months", now: NOW });
-    expect(actions).toHaveLength(1);
-    expect(actions[0]!.kind).toBe("create_goal");
-    expect(actions[0]!.payload.target).toBe(500_000);
+    // A Vault comes first, because it is the thing that appears on the Vault screen and actually
+    // holds money. A goal on its own is a planning row the customer cannot see.
+    expect(actions.map((a) => a.kind)).toEqual(["create_vault", "create_goal"]);
+    const goal = actions.find((a) => a.kind === "create_goal")!;
+    expect(goal.payload.target).toBe(500_000);
+    const vault = actions.find((a) => a.kind === "create_vault")!;
+    expect(vault.payload.targetAmount).toBe(500_000);
+    expect(vault.requiresPin).toBe(false);
     // The endpoint is no longer chosen per action: it is always this action's confirm route, so a
     // proposal cannot name a path at all. See fin/actions.ts.
     expect(actions[0]!.endpoint).toBe(`/api/fin/actions/${actions[0]!.id}/confirm`);
@@ -104,19 +109,52 @@ describe("a savings goal", () => {
 
   it("states the monthly cost in the summary, in full", () => {
     const actions = proposeActions({ message: "help me save 500k in 6 months", now: NOW });
-    expect(actions[0]!.summary).toContain("₦500,000.00");
-    expect(actions[0]!.summary).toContain("₦83,333.33 a month");
+    const goal = actions.find((a) => a.kind === "create_goal")!;
+    expect(goal.summary).toContain("₦500,000.00");
+    expect(goal.summary).toContain("₦83,333.33 a month");
   });
 
-  it("works without a date", () => {
+  it("offers only a Vault when no date was given", () => {
+    // Without a deadline a bare goal adds nothing the Vault's own target does not already carry, so
+    // it is not offered — that is what produced four identical ₦500,000 goals.
     const actions = proposeActions({ message: "I want to save 2m", now: NOW });
-    expect(actions[0]!.payload.targetDate).toBeNull();
-    expect(actions[0]!.summary).toContain("no date set");
+    expect(actions.map((a) => a.kind)).toEqual(["create_vault"]);
+    expect(actions[0]!.payload.targetAmount).toBe(2_000_000);
   });
 
-  it("does not invent a name from the message", () => {
-    const actions = proposeActions({ message: "save 500k for my sister's wedding", now: NOW });
-    expect(actions[0]!.payload.name).toBe("Savings goal");
+  it("does not invent a goal name from the message", () => {
+    const actions = proposeActions({ message: "save 500k for my sister's wedding in 6 months", now: NOW });
+    expect(actions.find((a) => a.kind === "create_goal")!.payload.name).toBe("Savings goal");
+  });
+
+  it("never offers a goal the customer already has", () => {
+    // The reported defect: asking four times produced four identical ₦500,000 goals.
+    const actions = proposeActions({
+      message: "help me save 500k in 6 months",
+      now: NOW,
+      existingGoals: [
+        {
+          id: 1,
+          target: 500_000,
+          // The same date the proposer derives from "in 6 months", computed rather than guessed.
+          targetDate: new Date(NOW.getTime() + 6 * 30.44 * 86_400_000).toISOString().slice(0, 10),
+          vaultId: null,
+        },
+      ],
+    });
+    expect(actions.map((a) => a.kind)).not.toContain("create_goal");
+  });
+
+  it("links an existing unlinked goal to the Vault it offers", () => {
+    // Their recorded goal tracked nothing. Attaching it is what makes progress appear against it.
+    const actions = proposeActions({
+      message: "help me save 500k",
+      now: NOW,
+      existingGoals: [{ id: 77, target: 500_000, targetDate: null, vaultId: null }],
+    });
+    const vault = actions.find((a) => a.kind === "create_vault")!;
+    expect(vault.payload.linkGoalId).toBe(77);
+    expect(vault.summary).toMatch(/goal you already recorded will track against it/i);
   });
 
   it("is not proposed for a question about saving", () => {

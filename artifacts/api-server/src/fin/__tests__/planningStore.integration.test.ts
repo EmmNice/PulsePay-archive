@@ -240,12 +240,31 @@ describe("goals", () => {
   });
 
   it("caps how many open goals one customer can have", async () => {
+    // Distinct targets on purpose: identical ones are now refused as duplicates, which would make
+    // this pass for the wrong reason.
     for (let i = 0; i < 12; i += 1) {
-      await goals.createGoal(ALICE, { name: `Goal ${i}`, target: 1_000 });
+      await goals.createGoal(ALICE, { name: `Goal ${i}`, target: 1_000 + i });
     }
-    await expect(goals.createGoal(ALICE, { name: "One too many", target: 1_000 })).rejects.toThrow(
+    await expect(goals.createGoal(ALICE, { name: "One too many", target: 9_999 })).rejects.toThrow(
       goals.GoalInputError,
     );
+  });
+
+  it("refuses a second goal identical to one already open", async () => {
+    // A customer asked Fin to help them save the same amount on four occasions and finished with
+    // four identical goals. Same target and same date is a duplicate; a different date is a
+    // different plan and is allowed.
+    await goals.createGoal(ALICE, { name: "Savings goal", target: 500_000 });
+    await expect(
+      goals.createGoal(ALICE, { name: "Savings goal", target: 500_000 }),
+    ).rejects.toThrow(/already have a goal/i);
+
+    const withDate = await goals.createGoal(ALICE, {
+      name: "Savings goal",
+      target: 500_000,
+      targetDate: "2027-06-01",
+    });
+    expect(withDate.id).toBeGreaterThan(0);
   });
 
   it("will not update or delete another customer's goal", async () => {

@@ -187,13 +187,20 @@ describe("the Vault name comes from the customer, or is left plain", () => {
 });
 
 describe("a cadence is still required, and still never assumed", () => {
-  it("proposes no Vault when no cadence was stated", () => {
-    // "Save 500k" is a goal, not a schedule. Inventing a frequency would arrange debits nobody asked
-    // for, so the goal branch handles it instead.
-    const kinds = propose("I want to save 500k", RENT_NO_SCHEDULE).map((a) => a.kind);
-    expect(kinds).not.toContain("create_vault");
+  it("offers a Vault but NO schedule when no cadence was stated", () => {
+    // "Save 500k" states a target, not a frequency. A Vault is still offered — it is what appears on
+    // the Vault screen and holds the money — but no Auto Fund is attached, because inventing a
+    // frequency would arrange debits nobody asked for.
+    const actions = propose("I want to save 500k", RENT_NO_SCHEDULE);
+    const kinds = actions.map((a) => a.kind);
+    expect(kinds).toContain("create_vault");
     expect(kinds).not.toContain("create_auto_fund");
-    expect(kinds).toContain("create_goal");
+    expect(kinds).not.toContain("update_auto_fund");
+
+    const vault = actions.find((a) => a.kind === "create_vault")!;
+    expect(vault.payload.autoFund).toBeUndefined();
+    // No mandate, so no PIN.
+    expect(vault.requiresPin).toBe(false);
   });
 
   it("reads the cadences it claims to", () => {

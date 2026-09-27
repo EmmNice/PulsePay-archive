@@ -271,6 +271,19 @@ export interface ProposalInput {
   now?: Date;
   /** Vaults that could take an Auto Fund. Omitted means the caller could not load them. */
   eligibleVaults?: readonly EligibleVault[];
+  /**
+   * Goals the customer already has open.
+   *
+   * Without this, "help me save ₦500,000" proposed a new goal every time it was asked — and a
+   * customer who asked four times finished with four identical goals. A proposal has to know what
+   * already exists before offering to create it.
+   */
+  existingGoals?: readonly {
+    id: number;
+    target: number;
+    targetDate: string | null;
+    vaultId: number | null;
+  }[];
   /** Mints the id for each action. Injected so tests can make ids deterministic. */
   makeId?: () => string;
 }
@@ -440,18 +453,76 @@ export function proposeActions(input: ProposalInput): ProposedAction[] {
     const targetDate = months
       ? new Date(now.getTime() + months * 30.44 * 86_400_000).toISOString().slice(0, 10)
       : null;
+
+    /*
+     * Do not offer a goal the customer already has.
+     *
+     * This is the fix for four identical ₦500,000 goals. Each ask produced a fresh offer because
+     * the proposer had no idea what already existed, and the customer reasonably tapped the button
+     * each time. Worse, Fin had just explained in the same reply that their existing goals track
+     * nothing — and then offered another one exactly like them.
+     *
+     * When the goal is already recorded the useful thing is a way to actually fund it, which is the
+     * Vault branch above. That needs a cadence, so if none was stated nothing is offered here and
+     * Fin asks how often instead. An unanswerable question is better than a duplicate record.
+     */
+    const alreadyRecorded = (input.existingGoals ?? []).some(
+      (g) => Math.abs(g.target - amount) < 0.01 && (g.targetDate ?? null) === targetDate,
+    );
+
+    /*
+     * A savings TARGET should produce something the customer can see.
+     *
+     * "Help me save ₦500,000" used to offer only a goal — a row in Fin's own planning table that
+     * appears nowhere in the app, is linked to nothing, and measures no progress. A customer tapped
+     * it, was told "Done", and then reported that nothing was showing in their Vault. They were
+     * right: a goal is not a Vault.
+     *
+     * So the offer is a Vault carrying that target. It appears on the Vault screen, it holds money,
+     * and `savedAmount` is real progress. No cadence is needed and no PIN either, because an empty
+     * Vault moves nothing — funding it is a separate, gated step the customer takes when ready.
+     *
+     * Where they already wrote the goal down, `linkGoalId` attaches it to the new Vault so the
+     * target they recorded finally has something tracking it.
+     */
+    const goalNeedingAVault = (input.existingGoals ?? []).find(
+      (g) => Math.abs(g.target - amount) < 0.01 && g.vaultId === null,
+    );
+
     out.push(
       action({
-        kind: "create_goal",
-        label: "Set up this goal",
-        summary: months
-          ? `A savings goal of ${money(amount)} over ${months} month${months === 1 ? "" : "s"}, ` +
-            `which works out at ${money(amount / months)} a month.`
-          : `A savings goal of ${money(amount)}, with no date set.`,
+        kind: "create_vault",
+        label: "Open a Vault for this",
+        summary:
+          `Open a Vault called ${vaultNameFromMessage(message)} with a ${money(amount)} target` +
+          (months ? `, to reach by ${targetDate}` : "") +
+          `. It starts empty and nothing is taken today — you add money when you are ready` +
+          (goalNeedingAVault ? `, and the goal you already recorded will track against it` : "") +
+          `.`,
         requiresPin: false,
-        payload: { name: "Savings goal", target: amount, targetDate },
+        payload: {
+          name: vaultNameFromMessage(message),
+          targetAmount: amount,
+          ...(goalNeedingAVault ? { linkGoalId: goalNeedingAVault.id } : {}),
+        },
       }),
     );
+
+    // The bare goal is offered only when there is nothing recorded yet AND a date was given, which
+    // is the one case where a target with a deadline is worth writing down on its own.
+    if (!alreadyRecorded && months) {
+      out.push(
+        action({
+          kind: "create_goal",
+          label: "Record this goal too",
+          summary:
+            `Also record a savings goal of ${money(amount)} over ${months} month${months === 1 ? "" : "s"}, ` +
+            `which works out at ${money(amount / months)} a month.`,
+          requiresPin: false,
+          payload: { name: "Savings goal", target: amount, targetDate },
+        }),
+      );
+    }
   }
 
   const wantsBudget = /\b(budget|limit|cap|spend no more|stick to)\b/.test(lower);
@@ -513,6 +584,10 @@ Alongside your reply, the app is showing the customer a button for each of these
 ${list}
 
 Mention in one short sentence that they can confirm it, and say what it would do in their own terms.
+
+DO NOT DESCRIBE THE BUTTON. This happened, and it reads badly: "A button is showing alongside this reply — tapping it would save a ₦500,000.00 goal to your account if you haven't already recorded one." Three things wrong with it. The customer can see the button, so narrating its existence wastes the one sentence you had. "Tapping it would…" explains the mechanics of an interface rather than telling them anything about their money. And "if you haven't already recorded one" is a hedge — you are not offered a button for something that already exists, so that doubt is yours and not theirs, and voicing it makes the whole offer sound uncertain.
+
+Say what it would do, in terms of their money, and stop. Never write "a button is showing", "tapping it will", "the button below", or any variant.
 
 NEVER say you have done it. At the moment you are writing, nothing has been created, changed or saved — it happens only when the customer taps the button, and you will be told separately once it has. Do not write "I have set your budget", "your goal is created", "noted" or anything else implying the record now exists.
 
