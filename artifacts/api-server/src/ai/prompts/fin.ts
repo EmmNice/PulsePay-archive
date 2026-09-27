@@ -153,6 +153,15 @@ export interface FinancialContext {
   /** Per-day balance movement across the end-of-day snapshots. */
   dailyChanges?: DailyBalanceChange[];
 
+  /**
+   * Actions the customer confirmed recently, with what the backend reported.
+   *
+   * Without this Fin has no idea what it just helped them do. A customer deleted three goals, watched
+   * three buttons turn to Done, then asked "is my goal deleted?" and was told "neither is deleted" —
+   * true of the two that remained, and no answer at all to what they asked.
+   */
+  completedActions?: Array<{ kind: string; message: string; at: string }>;
+
   turnInstructions?: string[];
 
   memory?: Array<{ label: string; value: string }>;
@@ -508,6 +517,11 @@ function formatPlanning(ctx: FinancialContext): string {
           ` promise a goal will be met.`
         : `## SAVINGS GOALS\nThe customer has no goals set. If they describe one, you can cost it out` +
           ` and offer to set it up, but do not claim a goal exists.`) +
+      `\nTHERE IS NO GOALS SCREEN IN THE APP. Goals are not listed, shown or edited anywhere outside` +
+      ` this conversation, so never tell a customer to "check your goals screen", to open a goals` +
+      ` section, or to look at them somewhere else — there is nowhere to look, and sending them to` +
+      ` hunt for it is worse than saying nothing. You are the only place these exist. If they want one` +
+      ` removed, that is something you can offer.` +
       (ctx.goals?.some((g) => g.saved === null && !g.achieved)
         ? `\nSOME OF THESE GOALS TRACK NOTHING. A goal with no Vault linked is a written-down` +
           ` intention: it records the target and measures no progress. If the customer asks for help` +
@@ -973,6 +987,21 @@ ${buildFinVoiceStandard()}
 ## RIGHT NOW
 The current date and time is ${ctx.asOf.human}. Today's date is ${ctx.asOf.date}.
 You know what day it is. Never tell the customer you do not know the date, and never ask them for a date range covering a period already given below.
+
+EVERYTHING BELOW WAS READ FROM THE DATABASE FOR THIS MESSAGE. It is not a cache and it is not a snapshot from earlier in the conversation — it was fetched when they pressed send, so it already includes anything they changed a moment ago.
+
+So never say you are "not updated in real time", never say a change will "reflect once your account refreshes", and never ask them to wait a moment and look again. All of that is false, and it teaches a customer to distrust a correct answer. If something they just did is not showing here, say plainly that it is not showing, because that is a real problem and not a delay.${
+    ctx.completedActions?.length
+      ? `\n\n## WHAT YOU HAVE ALREADY DONE FOR THEM — confirmed and carried out\n` +
+        ctx.completedActions.map((a) => `- ${a.at}: ${a.message}`).join("\n") +
+        `\nThese happened. The system performed each one and reported those words back, so you may` +
+        ` state them as done without hedging.\n` +
+        `When they ask whether something went through, ANSWER FROM THIS LIST FIRST. A customer who` +
+        ` removed three goals and asked "is my goal deleted?" was told "neither is deleted" — true of` +
+        ` the two that were left, and no answer at all to what they asked. Tell them what was done,` +
+        ` then what remains.`
+      : ""
+  }
 
 ## THIS CUSTOMER'S RECORDS
 ${formatFinancialContext(ctx)}
