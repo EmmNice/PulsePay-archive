@@ -35,6 +35,7 @@ const ACCESSORS = [
   "getTransferRecords",
   "getTransferFees",
   "getVaults",
+  "getVaultClosures",
   "getAutoFundSchedules",
   "getAutoFundOccurrences",
   "getRecurringPayments",
@@ -126,6 +127,7 @@ describe("every accessor is scoped to the authenticated user", () => {
 
   it("scopes the vault and Auto Fund reads by user", () => {
     expect(blockFor("getVaults")).toContain("eq(vaultSavings.userId, scope.userId)");
+    expect(blockFor("getVaultClosures")).toContain("eq(vaultPayouts.userId, scope.userId)");
     expect(blockFor("getAutoFundSchedules")).toContain(
       "eq(vaultAutoFundSchedules.userId, scope.userId)",
     );
@@ -196,6 +198,18 @@ describe("nothing outside the customer's own financial records is reachable", ()
 
   it("never selects the recipient account number", () => {
     expect(code).not.toContain("recipientAccountNumber");
+  });
+
+  it("reads only dates from a vault payout, never the amounts", () => {
+    // The payout row is read to DATE a withdrawal, so a closed vault can be aged out of Fin's context.
+    // The principal, the penalty and the net are not needed for that and stay out.
+    const block = blockFor("getVaultClosures");
+    expect(block).toContain("requestedAt");
+    expect(block).toContain("creditedAt");
+    for (const money of ["grossAmount", "penaltyAmount", "netAmount"]) {
+      expect(block, `must not read ${money}`).not.toContain(money);
+    }
+    expect(block).not.toContain("transactionId");
   });
 
   it("caps every unbounded read", () => {

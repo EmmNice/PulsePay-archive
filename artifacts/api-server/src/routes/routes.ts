@@ -120,6 +120,7 @@ import {
   getAutoFundSchedules,
   getAutoFundOccurrences,
   getRecurringPayments,
+  getVaultClosures,
 } from "../fin/dataAccess";
 // Fin's action system. The executor is the ONLY thing that turns a confirmed action into a change,
 // and `actionSafety` is the allowlist it checks first — see fin/actionSafety.ts for why the
@@ -148,7 +149,13 @@ import {
   MONTHLY_HISTORY_MONTHS,
   type MonthlyHistory,
 } from "../fin/monthlyHistory";
-import { buildVaultsContext, type VaultsContext } from "../fin/vaultContext";
+import {
+  buildVaultsContext,
+  resolveVaultClosures,
+  closedVaultQuestion,
+  staleClosedVaultNames,
+  type VaultsContext,
+} from "../fin/vaultContext";
 // The history-preserving Auto Fund service. Both the Vault screen's routes and Fin's action
 // executor go through it, so an edit records what it replaced no matter where it came from.
 import {
@@ -14103,19 +14110,43 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       //    must not be lost to a failure anywhere else in this handler.
       try {
         const vaultRows = await getVaults(scope);
-        const [autoFundSchedules, autoFundOccurrences, configVersions] = await Promise.all([
+        const [autoFundSchedules, autoFundOccurrences, configVersions, payouts] = await Promise.all([
           getAutoFundSchedules(scope),
           getAutoFundOccurrences(scope),
           // The authoritative answer to "what was my Auto Fund before". Passed in so the prompt can
           // read a recorded configuration instead of deducing one from past contributions.
           listConfigHistory(userId),
+          // Dates for withdrawals. `vault_savings` records THAT a vault was broken and not when, so
+          // without this Fin cannot tell a vault emptied yesterday from one emptied in March.
+          getVaultClosures(scope),
         ]);
+
+        /*
+         * Attach each withdrawal's date, then decide whether the old ones belong in this turn.
+         *
+         * A vault withdrawn months ago is not part of the savings picture — the money is gone and the
+         * plan is finished — so it is left out by default and Fin stops volunteering it. The moment the
+         * customer's own words are about one, the same turn carries it: the gate reads their message,
+         * so there is no round trip where Fin would have to offer to go and look, which it cannot do.
+         */
+        const closures = resolveVaultClosures(payouts);
+        const datedVaults = vaultRows.map((v) => ({
+          ...v,
+          closedAt: closures.get(Number(v.id)) ?? null,
+        }));
+
+        const includeClosed = closedVaultQuestion({
+          message,
+          closedVaultNames: staleClosedVaultNames(datedVaults, now),
+        });
+
         vaultsContext = buildVaultsContext({
-          vaults: vaultRows,
+          vaults: datedVaults,
           schedules: autoFundSchedules,
           occurrences: autoFundOccurrences,
           configVersions,
           now,
+          includeClosed,
         });
 
         // Deliberately NOT vaultsContext.totalSaved: the health indicator scores money the

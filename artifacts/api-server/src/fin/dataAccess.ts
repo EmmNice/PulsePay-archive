@@ -48,6 +48,7 @@ import {
   users,
   vaultAutoFundOccurrences,
   vaultAutoFundSchedules,
+  vaultPayouts,
   vaultSavings,
   wallets,
 } from "@workspace/db";
@@ -78,6 +79,8 @@ export const MAX_LEDGER_ROWS = 400;
  */
 export const MAX_MONTHLY_ROWS = 4_000;
 export const MAX_VAULTS = 25;
+/** Payout rows read to date vault closures. Generous against MAX_VAULTS — a vault can be broken once. */
+export const MAX_VAULT_PAYOUTS = 60;
 export const MAX_AUTOFUND_OCCURRENCES = 60;
 export const MAX_SUBSCRIPTIONS = 50;
 export const MAX_TRANSFER_RECORDS = 200;
@@ -331,6 +334,41 @@ export async function getTransferRecords(scope: FinScope, params: { ids: number[
     // its own ceiling in SQL. A bound that depends on the caller having sliced correctly is a
     // bound that a future caller can remove without touching this file.
     .limit(MAX_TRANSFER_RECORDS);
+}
+
+/**
+ * When each Vault withdrawal was asked for, and when it landed.
+ *
+ * ## Why Fin needs this at all
+ *
+ * `vault_savings` records THAT a vault was withdrawn — `is_broken` — and not WHEN. There is no
+ * `broken_at` column. So Fin could tell a customer about a vault they emptied months ago but had no
+ * way to know it was months ago, and kept volunteering it alongside the ones they actually still have.
+ *
+ * The payout row is the missing date. `storage.claimVault` inserts one in the same transaction that
+ * sets `is_broken`, so every withdrawn vault has one: `requested_at` is when they asked, `credited_at`
+ * is when the money reached the wallet. A cancelled payout is carried too, because a cancellation puts
+ * the money BACK and un-breaks the vault — a caller that ignored the status would date a closure that
+ * never happened.
+ *
+ * ## What is deliberately not selected
+ *
+ * No amounts. Not the principal, not the penalty, not the net. This read exists to decide whether a
+ * closed vault is still worth mentioning, and a date answers that on its own — so the figures stay out
+ * rather than being fetched and then not used.
+ */
+export async function getVaultClosures(scope: FinScope) {
+  return db
+    .select({
+      vaultId: vaultPayouts.vaultId,
+      status: vaultPayouts.status,
+      requestedAt: vaultPayouts.requestedAt,
+      creditedAt: vaultPayouts.creditedAt,
+    })
+    .from(vaultPayouts)
+    .where(eq(vaultPayouts.userId, scope.userId))
+    .orderBy(desc(vaultPayouts.requestedAt))
+    .limit(MAX_VAULT_PAYOUTS);
 }
 
 /** Transfer fees charged in a window, for the fee breakdown. */

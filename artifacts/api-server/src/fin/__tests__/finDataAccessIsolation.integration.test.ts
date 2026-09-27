@@ -110,6 +110,21 @@ beforeAll(async () => {
       created_at    TIMESTAMP NOT NULL DEFAULT now()
     );
 
+    CREATE TABLE vault_payouts (
+      id             SERIAL PRIMARY KEY,
+      vault_id       INTEGER NOT NULL,
+      user_id        VARCHAR NOT NULL,
+      wallet_id      INTEGER NOT NULL,
+      gross_amount   NUMERIC(12,2) NOT NULL,
+      penalty_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+      net_amount     NUMERIC(12,2) NOT NULL,
+      status         TEXT NOT NULL DEFAULT 'pending',
+      requested_at   TIMESTAMP NOT NULL DEFAULT now(),
+      available_at   TIMESTAMP NOT NULL,
+      credited_at    TIMESTAMP,
+      cancelled_at   TIMESTAMP
+    );
+
     CREATE TABLE vault_auto_fund_schedules (
       id               SERIAL PRIMARY KEY,
       vault_id         INTEGER NOT NULL,
@@ -229,6 +244,18 @@ beforeAll(async () => {
   const aliceVault = await vaultOf(ALICE);
   const bobVault = await vaultOf(BOB);
 
+  // A withdrawal each, on the same day, so only ownership separates them.
+  await testDb.execute(sql`
+    INSERT INTO vault_payouts
+      (vault_id, user_id, wallet_id, gross_amount, net_amount, status,
+       requested_at, available_at, credited_at)
+    VALUES
+      (${aliceVault}, ${ALICE}, ${aliceWallet}, '40000.00', '39000.00', 'credited',
+       '2026-08-01T10:00:00Z', '2026-08-01T10:30:00Z', '2026-08-01T10:30:00Z'),
+      (${bobVault}, ${BOB}, ${bobWallet}, '8000000.00', '7800000.00', 'credited',
+       '2026-08-01T10:00:00Z', '2026-08-01T10:30:00Z', '2026-08-01T10:30:00Z')
+  `);
+
   await testDb.execute(sql`
     INSERT INTO vault_auto_fund_schedules
       (vault_id, user_id, wallet_id, amount_kobo, frequency, execution_day, execution_hour,
@@ -345,6 +372,46 @@ describe("transactions are isolated", () => {
 // "Find the receipt where I wrote food stuff" is answered from bank_transfers.narration, because
 // that is the customer's own text and the only copy that sits beside the recipient's name and bank.
 // A second searchable column is a second way to read the wrong account, so it is isolated here too.
+// `vault_savings` records THAT a vault was withdrawn and not WHEN, so the payout row is the only date
+// available — and it is what lets Fin stop volunteering a vault the customer emptied months ago. A
+// second table Fin can read is a second way to read the wrong account, so it is isolated here too.
+describe("vault closure dates are isolated", () => {
+  it("returns only the caller's payout dates", async () => {
+    const rows = await access.getVaultClosures(aliceScope);
+    expect(rows.length).toBe(1);
+    expect(rows[0]!.status).toBe("credited");
+    expect(rows[0]!.creditedAt).toBeInstanceOf(Date);
+
+    // The row must belong to a vault Alice owns, not merely be a row.
+    const owned = await testDb.execute<{ id: number }>(
+      sql`SELECT id FROM vault_savings WHERE user_id = ${ALICE}`,
+    );
+    const aliceVaultIds = (owned.rows as any[]).map((r) => Number(r.id));
+    expect(aliceVaultIds).toContain(Number(rows[0]!.vaultId));
+  });
+
+  it("does not return the other customer's withdrawal, made the same day", async () => {
+    const alice = await access.getVaultClosures(aliceScope);
+    const bob = await access.getVaultClosures(bobScope);
+    expect(alice.length).toBe(1);
+    expect(bob.length).toBe(1);
+    expect(alice[0]!.vaultId).not.toBe(bob[0]!.vaultId);
+  });
+
+  it("carries no amount, so a withdrawal's size cannot leak through it", async () => {
+    const rows = await access.getVaultClosures(aliceScope);
+    const serialised = JSON.stringify(rows);
+    expect(serialised).not.toContain("40000");
+    expect(serialised).not.toContain("39000");
+    expect(Object.keys(rows[0]!).sort()).toEqual([
+      "creditedAt",
+      "requestedAt",
+      "status",
+      "vaultId",
+    ]);
+  });
+});
+
 describe("the transfer narration search is isolated", () => {
   it("returns the caller's transfer, with the name and bank needed to answer who and where", async () => {
     const hits = await access.searchTransferNarration(aliceScope, {

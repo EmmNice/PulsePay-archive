@@ -772,6 +772,45 @@ function formatFees(ctx: FinancialContext): string {
 }
 
 /**
+ * Vaults the customer withdrew from a while ago, shown only because they asked.
+ *
+ * These are absent from every other turn. A vault emptied months ago holds nothing and its plan is
+ * over, so listing it beside the live ones made every savings answer noisier and occasionally led Fin
+ * to report a ₦0 balance on something the customer had finished with.
+ *
+ * The block is emphatic about what it is for, because the risk of showing it at all is that the model
+ * folds it back into the general picture on the next question.
+ */
+function formatArchivedVaults(
+  v: NonNullable<FinancialContext["vaults"]>,
+  money: (n: number) => string,
+): string {
+  const rows = (v.archived ?? [])
+    .map((vault) => {
+      const when = vault.closedOn
+        ? `withdrawn ${vault.closedOn}` +
+          (vault.daysSinceClosed !== null ? ` (${vault.daysSinceClosed} days ago)` : "")
+        : `withdrawn — the date is not in the records`;
+      const had = vault.target > 0 ? ` Its target had been ${money(vault.target)}.` : "";
+      return `- ${vault.name}: ${when}. It holds nothing now.${had}`;
+    })
+    .join("\n");
+
+  return (
+    `## VAULTS THEY CLOSED EARLIER — shown because this message asked about one\n${rows}\n` +
+    `THESE ARE FINISHED. The money left them and is not part of anything above — not the Vault` +
+    ` total, not their savings, not their balance. Answer what they asked about these and nothing` +
+    ` more.\n` +
+    `Do not carry them into later answers. If the next question is about their savings or their` +
+    ` Vaults generally, it is about the open ones, and bringing a closed Vault back into that is` +
+    ` the noise this block is normally kept out to avoid.\n` +
+    `You cannot see where the money went after it landed in their wallet, what they spent it on, or` +
+    ` why they withdrew. Do not guess at any of that, and do not offer to reopen or restore one —` +
+    ` a closed Vault cannot be reopened, and a new Vault is a new Vault.`
+  );
+}
+
+/**
  * Vaults and Auto Fund.
  *
  * Split deliberately into what is CONFIGURED and what has HAPPENED, because the failure this
@@ -786,9 +825,13 @@ function formatVaults(ctx: FinancialContext): string {
   if (v.none) {
     return (
       `## PULSE VAULT\n` +
-      `This customer has no Vault. Say so plainly if they ask, and do not imply one exists or` +
+      `This customer has no Vault OPEN. Say so plainly if they ask, and do not imply one exists or` +
       ` that you cannot tell. If they want to start saving you can talk about what they could` +
       ` set aside from their own figures.\n` +
+      `Say "you do not have a Vault open", not "you have never had one". You are shown the Vaults` +
+      ` that are open or recently closed; one they withdrew from long ago is not listed here, so a` +
+      ` flat denial of ever having had one could be wrong.\n` +
+      (v.archived?.length ? `${formatArchivedVaults(v, money)}\n` : "") +
       `DO NOT TELL THEM TO GO AND CREATE ONE THEMSELVES. If they say what they want to save for and` +
       ` how much, a button to open the Vault appears alongside your reply and it is opened from here.` +
       ` Directing them to the Vaults section for something you can offer is the failure this was` +
@@ -874,6 +917,7 @@ function formatVaults(ctx: FinancialContext): string {
   return (
     `## PULSE VAULT — current configuration\n${lines}\n` +
     `Total across all Vaults: ${money(v.totalSaved)}.\n` +
+    (v.archived?.length ? `${formatArchivedVaults(v, money)}\n` : "") +
     `THE AUTO FUND LINES ARE THE CURRENT ARRANGEMENT. They come from the schedule the customer` +
     ` set, so they are the answer to how much, how often, which day, and when the next one is.` +
     ` Answer those from here and do not send the customer to the Vault screen for something` +
