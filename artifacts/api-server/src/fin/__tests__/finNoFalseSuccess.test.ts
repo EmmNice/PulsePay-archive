@@ -77,10 +77,9 @@ describe("an action is only offered if it can actually be confirmed", () => {
 });
 
 describe("Fin is told exactly what it can do", () => {
-  it("lists the five things it can set up", () => {
+  it("lists the things it can set up", () => {
     for (const capability of [
       "spending budget",
-      "savings goal",
       "remember a figure",
       "open a savings plan",
       "change an existing automatic saving",
@@ -115,9 +114,9 @@ describe("Fin is told exactly what it can do", () => {
     const text = FIN_CAPABILITIES.toLowerCase();
     const words: Record<string, string> = {
       create_budget: "budget",
-      create_goal: "goal",
       remember_income: "remember",
       create_vault: "vault",
+      delete_goal: "remove a savings goal",
       create_auto_fund: "automatically",
       update_auto_fund: "change an existing automatic saving",
     };

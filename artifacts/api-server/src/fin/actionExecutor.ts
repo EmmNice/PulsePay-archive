@@ -45,7 +45,7 @@ import {
   AutoFundConfigError,
 } from "../vault/autoFundConfig.js";
 import { setBudget } from "./budgets.js";
-import { createGoal, updateGoal } from "./goals.js";
+import { createGoal, deleteGoal, updateGoal } from "./goals.js";
 import { setMemory } from "./memory.js";
 import {
   assertSafeFinAction,
@@ -113,23 +113,31 @@ async function execCreateBudget(
   };
 }
 
-async function execCreateGoal(
+/**
+ * Remove one savings goal.
+ *
+ * The only destructive action Fin has, and deliberately the smallest possible one: a planning row,
+ * scoped to its owner by `deleteGoal`'s own WHERE clause. No money, no schedule, no Vault.
+ *
+ * It exists because Fin created goals that nothing in the app can display or delete, so customers
+ * have inert rows they cannot clear. Fin is the only part of the product that knows they are there.
+ */
+async function execDeleteGoal(
   ctx: ExecuteContext,
   payload: Record<string, unknown>,
 ): Promise<ActionOutcome> {
-  const goal = await createGoal(ctx.userId, {
-    name: String(payload.name ?? "").trim() || "Savings goal",
-    target: num(payload.target),
-    targetDate: payload.targetDate === undefined ? null : (payload.targetDate as string | null),
-    vaultId:
-      payload.vaultId === undefined || payload.vaultId === null ? null : Number(payload.vaultId),
-  });
+  const goalId = Number(payload.goalId);
+  if (!Number.isInteger(goalId) || goalId <= 0) return fail("That goal could not be identified.");
+
+  // Returns false for a goal that does not exist OR is not theirs — the same answer either way, so
+  // this cannot be used to probe which ids exist.
+  const removed = await deleteGoal(ctx.userId, goalId);
+  if (!removed) return fail("That goal is no longer there.", 404);
+
   return {
     ok: true,
-    message: `Your goal ${goal.name} is set for ${money(goal.target)}${
-      goal.targetDate ? ` by ${goal.targetDate}` : ""
-    }.`,
-    record: { id: goal.id, name: goal.name, target: goal.target, targetDate: goal.targetDate },
+    message: `That savings goal has been removed.`,
+    record: { id: goalId },
   };
 }
 
@@ -373,15 +381,52 @@ async function execCreateVault(
     }
   }
 
+  /*
+   * Create the goal ATTACHED to this Vault, when a deadline was given.
+   *
+   * This is the only way a goal gets created now, and the link is the whole point. A goal's two
+   * functions both read the linked Vault: `goalProgress` takes `saved` from its balance, and
+   * `alertRules` skips any goal whose `saved` is null — so an unlinked goal can never report progress
+   * and can never fire the "fully funded" notification.
+   *
+   * What it adds over the Vault alone is a target DATE, which a Vault has no field for, and the
+   * completion alert. Without a date there is nothing to add, so no goal is created.
+   *
+   * Best-effort, and after the Vault: the Vault is what the customer asked for, and a duplicate goal
+   * being refused must not fail the request.
+   */
+  const goalSpec =
+    payload.goal && typeof payload.goal === "object" && !Array.isArray(payload.goal)
+      ? (payload.goal as Record<string, unknown>)
+      : null;
+  let createdGoal = false;
+  if (goalSpec && goalSpec.targetDate) {
+    try {
+      await createGoal(ctx.userId, {
+        name: vault.name,
+        target,
+        targetDate: String(goalSpec.targetDate),
+        vaultId: vault.id,
+      });
+      createdGoal = true;
+    } catch {
+      createdGoal = false;
+    }
+  }
+
+  const goalNote = createdGoal
+    ? `, and you will be told when it is fully funded`
+    : linkedGoal
+      ? `, and your existing goal now tracks against it`
+      : "";
+
   if (!autoFund) {
     return {
       ok: true,
       message:
         `Your Vault ${vault.name} is open, with a ${money(target)} target. It starts empty — ` +
-        `nothing has been moved into it` +
-        (linkedGoal ? `, and your existing goal now tracks against it` : "") +
-        `.`,
-      record: { id: vault.id, name: vault.name, target, linkedGoal },
+        `nothing has been moved into it${goalNote}.`,
+      record: { id: vault.id, name: vault.name, target, linkedGoal, createdGoal },
     };
   }
 
@@ -427,6 +472,7 @@ async function execCreateVault(
         name: vault.name,
         target,
         linkedGoal,
+        createdGoal,
         scheduleId: schedule.id,
         nextRunAt: schedule.nextRunAt.toISOString(),
       },
@@ -458,8 +504,8 @@ const EXECUTORS: Record<
   (ctx: ExecuteContext, payload: Record<string, unknown>) => Promise<ActionOutcome>
 > = {
   create_budget: execCreateBudget,
-  create_goal: execCreateGoal,
   remember_income: execRememberIncome,
+  delete_goal: execDeleteGoal,
   create_auto_fund: execCreateAutoFund,
   update_auto_fund: execUpdateAutoFund,
   create_vault: execCreateVault,

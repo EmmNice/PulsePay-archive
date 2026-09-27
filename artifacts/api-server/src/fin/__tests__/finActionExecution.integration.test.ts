@@ -189,17 +189,80 @@ describe("a confirmed budget really is written", () => {
 });
 
 describe("a confirmed goal and income really are written", () => {
-  it("creates a goal", async () => {
+  it("cannot create a goal on its own any more", async () => {
+    // Removed because an unlinked goal measures nothing and no screen can delete it. A goal is now
+    // created as part of opening a Vault, attached to it.
+    await expect(
+      executor.executeFinAction({
+        kind: "create_goal",
+        payload: { name: "Savings goal", target: 500_000 },
+        ctx: ctx(),
+      } as any),
+    ).rejects.toThrow(/cannot perform/i);
+  });
+
+  it("creates a goal ATTACHED to a Vault, which is what makes it work", async () => {
     const outcome = await executor.executeFinAction({
-      kind: "create_goal",
-      payload: { name: "Savings goal", target: 500_000, targetDate: null },
-      ctx: ctx(),
+      kind: "create_vault",
+      payload: {
+        name: "School fees",
+        targetAmount: 500_000,
+        goal: { targetDate: "2027-06-01" },
+      },
+      ctx: ctx({ pinVerified: false }),
     });
     expect(outcome.ok).toBe(true);
-    const row = await scalar<{ target_amount: string }>(
-      sql`SELECT target_amount FROM fin_goals WHERE user_id = ${ALICE}`,
+
+    const vault = await scalar<{ id: number }>(
+      sql`SELECT id FROM vault_savings WHERE user_id = ${ALICE} AND name = 'School fees'`,
     );
-    expect(Number(row.target_amount)).toBe(500_000);
+    const goal = await scalar<{ target_amount: string; vault_id: number }>(
+      sql`SELECT target_amount, vault_id FROM fin_goals WHERE user_id = ${ALICE}`,
+    );
+    expect(Number(goal.target_amount)).toBe(500_000);
+    // The link is the point: progress and the "fully funded" alert both read it.
+    expect(Number(goal.vault_id)).toBe(Number(vault.id));
+  });
+
+  it("removes a goal, and only the caller's own", async () => {
+    await executor.executeFinAction({
+      kind: "create_vault",
+      payload: { name: "Temp", targetAmount: 12_345, goal: { targetDate: "2027-06-01" } },
+      ctx: ctx({ pinVerified: false }),
+    });
+    const goal = await scalar<{ id: number }>(
+      sql`SELECT id FROM fin_goals WHERE user_id = ${ALICE}`,
+    );
+
+    // Another customer cannot remove it.
+    const asBob = await executor.executeFinAction({
+      kind: "delete_goal",
+      payload: { goalId: Number(goal.id) },
+      ctx: ctx({ userId: BOB }),
+    });
+    expect(asBob.ok).toBe(false);
+
+    const asOwner = await executor.executeFinAction({
+      kind: "delete_goal",
+      payload: { goalId: Number(goal.id) },
+      ctx: ctx(),
+    });
+    expect(asOwner.ok).toBe(true);
+
+    const { count } = await scalar<{ count: string }>(
+      sql`SELECT COUNT(*)::int AS count FROM fin_goals WHERE id = ${Number(goal.id)}`,
+    );
+    expect(Number(count)).toBe(0);
+  });
+
+  it("reports a failure when the goal is already gone", async () => {
+    const outcome = await executor.executeFinAction({
+      kind: "delete_goal",
+      payload: { goalId: 999_999 },
+      ctx: ctx(),
+    });
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.status).toBe(404);
   });
 
   it("remembers a stated income", async () => {

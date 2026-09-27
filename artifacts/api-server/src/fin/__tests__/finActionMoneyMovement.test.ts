@@ -82,14 +82,22 @@ describe("the allowlist is the control", () => {
     // them names a movement of funds.
     expect([...SAFE_FIN_ACTIONS]).toEqual([
       "create_budget",
-      "create_goal",
       "remember_income",
       "create_auto_fund",
       "update_auto_fund",
       // A Vault is created empty — `savedAmount: "0.00"` — and funding it is a separate PIN-gated
       // route Fin does not call. Creating one moves nothing.
       "create_vault",
+      // The only destructive action, and the smallest write here: one planning row. It exists
+      // because Fin created goals that no screen in the app can list or delete.
+      "delete_goal",
     ]);
+  });
+
+  it("no longer creates a standalone savings goal", () => {
+    // An unlinked goal reports no progress and can never fire its completion alert, because both
+    // read the linked Vault. A goal is now created attached to one, or not at all.
+    expect(isSafeFinAction("create_goal")).toBe(false);
   });
 
   it("contains no action whose name suggests moving money", () => {
@@ -295,8 +303,11 @@ describe("creating an Auto Fund arranges a future debit without performing one",
     expect(requiresPin("update_auto_fund")).toBe(true);
     // Planning records touch no mandate and need no step-up.
     expect(requiresPin("create_budget")).toBe(false);
-    expect(requiresPin("create_goal")).toBe(false);
     expect(requiresPin("remember_income")).toBe(false);
+    // An empty Vault moves nothing; a schedule attached to one does, and that is gated above.
+    expect(requiresPin("create_vault")).toBe(false);
+    // Removing a planning row moves no money.
+    expect(requiresPin("delete_goal")).toBe(false);
   });
 
   it("gates every action that creates a debit mandate", () => {

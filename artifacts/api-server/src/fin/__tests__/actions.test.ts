@@ -89,76 +89,124 @@ describe("categories", () => {
   });
 });
 
-describe("a savings goal", () => {
-  it("is proposed with the customer's own figures", () => {
+describe("a savings target", () => {
+  it("offers a Vault, which is the thing that shows in the app and holds money", () => {
     const actions = proposeActions({ message: "help me save 500k in 6 months", now: NOW });
-    // A Vault comes first, because it is the thing that appears on the Vault screen and actually
-    // holds money. A goal on its own is a planning row the customer cannot see.
-    expect(actions.map((a) => a.kind)).toEqual(["create_vault", "create_goal"]);
-    const goal = actions.find((a) => a.kind === "create_goal")!;
-    expect(goal.payload.target).toBe(500_000);
-    const vault = actions.find((a) => a.kind === "create_vault")!;
-    expect(vault.payload.targetAmount).toBe(500_000);
-    expect(vault.requiresPin).toBe(false);
-    // The endpoint is no longer chosen per action: it is always this action's confirm route, so a
-    // proposal cannot name a path at all. See fin/actions.ts.
-    expect(actions[0]!.endpoint).toBe(`/api/fin/actions/${actions[0]!.id}/confirm`);
-    expect(actions[0]!.method).toBe("POST");
+    expect(actions.map((a) => a.kind)).toEqual(["create_vault"]);
+    expect(actions[0]!.payload.targetAmount).toBe(500_000);
+    // An empty Vault moves nothing, so no step-up is required to open one.
     expect(actions[0]!.requiresPin).toBe(false);
   });
 
-  it("states the monthly cost in the summary, in full", () => {
+  it("creates the goal ATTACHED to that Vault when a deadline was given", () => {
+    // A goal's progress and its "fully funded" alert both read the linked Vault. Unlinked, it does
+    // neither — which is why four unlinked goals sat inert and undeletable.
     const actions = proposeActions({ message: "help me save 500k in 6 months", now: NOW });
-    const goal = actions.find((a) => a.kind === "create_goal")!;
-    expect(goal.summary).toContain("₦500,000.00");
-    expect(goal.summary).toContain("₦83,333.33 a month");
+    const goal = actions[0]!.payload.goal as { targetDate: string } | undefined;
+    expect(goal).toBeTruthy();
+    expect(goal!.targetDate).toBe(
+      new Date(NOW.getTime() + 6 * 30.44 * 86_400_000).toISOString().slice(0, 10),
+    );
   });
 
-  it("offers only a Vault when no date was given", () => {
-    // Without a deadline a bare goal adds nothing the Vault's own target does not already carry, so
-    // it is not offered — that is what produced four identical ₦500,000 goals.
+  it("creates no goal without a deadline, because a date is all it would add", () => {
     const actions = proposeActions({ message: "I want to save 2m", now: NOW });
     expect(actions.map((a) => a.kind)).toEqual(["create_vault"]);
+    expect(actions[0]!.payload.goal).toBeUndefined();
     expect(actions[0]!.payload.targetAmount).toBe(2_000_000);
   });
 
-  it("does not invent a goal name from the message", () => {
-    const actions = proposeActions({ message: "save 500k for my sister's wedding in 6 months", now: NOW });
-    expect(actions.find((a) => a.kind === "create_goal")!.payload.name).toBe("Savings goal");
+  it("never proposes a standalone goal, which is what produced unmanageable rows", () => {
+    for (const message of [
+      "help me save 500k",
+      "save 500k in 6 months",
+      "I want a target of 500k",
+      "set aside 500k by December",
+    ]) {
+      const kinds = proposeActions({ message, now: NOW }).map((a) => a.kind);
+      expect(kinds, message).not.toContain("create_goal");
+    }
   });
 
-  it("never offers a goal the customer already has", () => {
-    // The reported defect: asking four times produced four identical ₦500,000 goals.
+  it("links an existing unlinked goal instead of creating another", () => {
     const actions = proposeActions({
       message: "help me save 500k in 6 months",
-      now: NOW,
-      existingGoals: [
-        {
-          id: 1,
-          target: 500_000,
-          // The same date the proposer derives from "in 6 months", computed rather than guessed.
-          targetDate: new Date(NOW.getTime() + 6 * 30.44 * 86_400_000).toISOString().slice(0, 10),
-          vaultId: null,
-        },
-      ],
-    });
-    expect(actions.map((a) => a.kind)).not.toContain("create_goal");
-  });
-
-  it("links an existing unlinked goal to the Vault it offers", () => {
-    // Their recorded goal tracked nothing. Attaching it is what makes progress appear against it.
-    const actions = proposeActions({
-      message: "help me save 500k",
       now: NOW,
       existingGoals: [{ id: 77, target: 500_000, targetDate: null, vaultId: null }],
     });
     const vault = actions.find((a) => a.kind === "create_vault")!;
     expect(vault.payload.linkGoalId).toBe(77);
-    expect(vault.summary).toMatch(/goal you already recorded will track against it/i);
+    // Not both: the one they already wrote down is attached rather than duplicated.
+    expect(vault.payload.goal).toBeUndefined();
   });
 
   it("is not proposed for a question about saving", () => {
     expect(proposeActions({ message: "how much am I saving?", now: NOW })).toEqual([]);
+  });
+});
+
+describe("removing a savings goal", () => {
+  const FOUR_DUPLICATES = [
+    { id: 1, target: 500_000, targetDate: null, vaultId: null },
+    { id: 2, target: 500_000, targetDate: null, vaultId: null },
+    { id: 3, target: 500_000, targetDate: null, vaultId: null },
+    { id: 4, target: 90_000, targetDate: null, vaultId: null },
+  ];
+
+  it("is offered when the customer asks to remove one", () => {
+    for (const message of [
+      "delete my goals",
+      "remove my savings goal",
+      "clear these targets",
+      "get rid of my goals",
+    ]) {
+      const kinds = proposeActions({ message, now: NOW, existingGoals: FOUR_DUPLICATES }).map(
+        (a) => a.kind,
+      );
+      expect(kinds, message).toContain("delete_goal");
+    }
+  });
+
+  it("offers one button per goal, never a bulk delete", () => {
+    const actions = proposeActions({
+      message: "delete my goals",
+      now: NOW,
+      existingGoals: FOUR_DUPLICATES,
+    });
+    const deletes = actions.filter((a) => a.kind === "delete_goal");
+    expect(deletes.length).toBeGreaterThan(1);
+    // Each one names a single id, so nothing is removed that was not looked at.
+    for (const d of deletes) expect(typeof d.payload.goalId).toBe("number");
+    expect(new Set(deletes.map((d) => d.payload.goalId)).size).toBe(deletes.length);
+  });
+
+  it("narrows to the amount when one was named", () => {
+    const actions = proposeActions({
+      message: "delete my 90,000 goal",
+      now: NOW,
+      existingGoals: FOUR_DUPLICATES,
+    });
+    const deletes = actions.filter((a) => a.kind === "delete_goal");
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0]!.payload.goalId).toBe(4);
+  });
+
+  it("says plainly that nothing else changes", () => {
+    const actions = proposeActions({
+      message: "delete my goals",
+      now: NOW,
+      existingGoals: FOUR_DUPLICATES,
+    });
+    const del = actions.find((a) => a.kind === "delete_goal")!;
+    expect(del.summary).toMatch(/no Vault is closed and no money moves/i);
+    expect(del.requiresPin).toBe(false);
+  });
+
+  it("offers nothing when there are no goals to remove", () => {
+    const kinds = proposeActions({ message: "delete my goals", now: NOW, existingGoals: [] }).map(
+      (a) => a.kind,
+    );
+    expect(kinds).not.toContain("delete_goal");
   });
 });
 
@@ -254,7 +302,6 @@ describe("nothing that moves money is ever proposable", () => {
   it("proposes no action for any of them", () => {
     for (const message of ["send 5000 to my brother", "pay 20k to GOTV", "buy 2k airtime for 08012345678"]) {
       const actions = proposeActions({ message, now: NOW });
-      expect(actions.every((a) => a.kind !== "create_goal" || !/send|pay|buy/i.test(a.summary))).toBe(true);
       for (const a of actions) {
         expect(a.endpoint).toBe(`/api/fin/actions/${a.id}/confirm`);
         expect(SAFE_FIN_ACTIONS as readonly string[]).toContain(a.kind);
