@@ -89,6 +89,32 @@ import {
   SETTLED_TRANSACTION_STATUS_LIST,
 } from "../fin/categorise";
 import { categorySpikes } from "../fin/alertRules";
+// Fin's financial data is read exclusively through these accessors. Each one resolves its
+// ownership predicate from a FinScope, and a FinScope can only be built from a session user id —
+// see fin/dataAccess.ts for why the capability is shaped that way rather than left to convention.
+import {
+  resolveFinScope,
+  getCurrentBalance,
+  getTransactionHistory,
+  getBalanceSnapshots,
+  searchTransactionNarration,
+  getTransferRecords,
+  getTransferFees,
+  getVaults,
+  getAutoFundSchedules,
+  getAutoFundOccurrences,
+  getRecurringPayments,
+  getCounterpartyNames,
+} from "../fin/dataAccess";
+import { buildFeeWindow, buildTransferFeeWindow, type FeeContext } from "../fin/fees";
+import { buildVaultsContext, type VaultsContext } from "../fin/vaultContext";
+import { buildSubscriptionsContext, type SubscriptionsContext } from "../fin/subscriptionContext";
+import {
+  buildBalanceReconciliation,
+  buildDailyBalanceChanges,
+  type BalanceReconciliation,
+  type DailyBalanceChange,
+} from "../fin/balanceChange";
 import {
   fundingDefinitelyFailed,
   SwervFundNotSettledError,
@@ -138,7 +164,13 @@ import {
   type ProviderNameCheck,
 } from "../nameChangeProviderCheck";
 import { namedPeriods } from "../ai/finPeriods";
-import { lagosMonthName, startOfLagosDay, startOfPreviousLagosMonth } from "../ai/finPeriods.js";
+import {
+  lagosDateString,
+  lagosMonthName,
+  startOfLagosDay,
+  startOfNextLagosMonth,
+  startOfPreviousLagosMonth,
+} from "../ai/finPeriods.js";
 import { getDataPlanCatalogue, resolveDataPlan } from "../dataPlans.js";
 import {
   appendTurn,
@@ -13801,45 +13833,26 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
 
       const userId = getUserId(req);
-      const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
-      if (!wallet) { res.status(404).json({ reply: "Wallet not found." }); return; }
+
+      // Every financial read below goes through fin/dataAccess.ts, and this is the only place a
+      // scope is created. It is resolved from the SESSION user id — never from the body, a query
+      // parameter or a path segment — so no accessor can be aimed at another customer's money.
+      const scope = await resolveFinScope(userId);
+      if (!scope) { res.status(404).json({ reply: "Wallet not found." }); return; }
+
+      const walletBalance = await getCurrentBalance(scope);
+      if (!walletBalance) { res.status(404).json({ reply: "Wallet not found." }); return; }
 
       const now = new Date();
       const windowStart = startOfPreviousLagosMonth(now);
-      const recentTxs = await db
-        .select()
-        .from(transactions)
-        .where(
-          and(
-            storage.walletStatementScope(wallet.id),
-            gte(transactions.createdAt, windowStart),
-            inArray(transactions.status, SETTLED_TRANSACTION_STATUS_LIST),
-          ),
-        )
-        .orderBy(desc(transactions.createdAt))
-        .limit(400);
+      const recentTxs = await getTransactionHistory(scope, { since: windowStart, limit: 400 });
 
       let dailyBalances: Array<{ date: string; closing: number }> | undefined;
       try {
         const balanceFloor = startOfLagosDay(
           new Date(now.getTime() - BALANCE_HISTORY_DAYS * 24 * 60 * 60 * 1000),
         );
-        const snapshots = await db
-          .select({
-            createdAt: transactions.createdAt,
-            availableBalanceAfter: transactions.availableBalanceAfter,
-          })
-          .from(transactions)
-          .where(
-            and(
-              storage.walletStatementScope(wallet.id),
-              gte(transactions.createdAt, balanceFloor),
-              sql`${transactions.availableBalanceAfter} IS NOT NULL`,
-            ),
-          )
-          .orderBy(desc(transactions.createdAt), desc(transactions.id))
-          .limit(600);
-
+        const snapshots = await getBalanceSnapshots(scope, { since: balanceFloor });
         const derived = dailyClosingBalances(snapshots, now, BALANCE_HISTORY_DAYS);
         if (derived.length) dailyBalances = derived;
       } catch (e: any) {
@@ -13855,49 +13868,27 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         ),
       ];
       if (xferIds.length > 0) {
-        const rows = await db
-          .select({
-            id: bankTransfers.id,
-            name: bankTransfers.recipientAccountName,
-            bank: bankTransfers.recipientBankName,
-          })
-          .from(bankTransfers)
-          .where(and(eq(bankTransfers.userId, userId), inArray(bankTransfers.id, xferIds.map(Number))));
+        const rows = await getTransferRecords(scope, { ids: xferIds.map(Number) });
         for (const r of rows) {
           const label = [r.name, r.bank].filter(Boolean).join(" · ");
           if (label) counterpartyByRef.set(`PP-XFER-${r.id}`, label);
         }
       }
 
-      const otherWalletIds = [
-        ...new Set(
-          recentTxs
-            .flatMap((t) => [t.fromWalletId, t.toWalletId])
-            .filter((id): id is number => typeof id === "number" && id !== wallet.id),
-        ),
-      ];
+      const otherWalletIds = recentTxs
+        .flatMap((t) => [t.fromWalletId, t.toWalletId])
+        .filter((id): id is number => typeof id === "number");
       const nameByWalletId = new Map<number, string>();
-      if (otherWalletIds.length > 0) {
-        const rows = await db
-          .select({
-            walletId: wallets.id,
-            firstName: users.firstName,
-            lastName: users.lastName,
-          })
-          .from(wallets)
-          .innerJoin(users, eq(users.id, wallets.userId))
-          .where(inArray(wallets.id, otherWalletIds));
-        for (const r of rows) {
-          const label = [r.firstName, r.lastName].filter(Boolean).join(" ");
-          if (label) nameByWalletId.set(r.walletId, label);
-        }
+      for (const r of await getCounterpartyNames(scope, { walletIds: otherWalletIds })) {
+        const label = [r.firstName, r.lastName].filter(Boolean).join(" ");
+        if (label) nameByWalletId.set(r.walletId, label);
       }
 
       const txsWithCounterparty = recentTxs.map((t) => {
         const ref = t.gatewayTransactionReference ?? "";
         const external = counterpartyByRef.get(ref);
         if (external) return { ...t, counterparty: external };
-        const otherWallet = t.fromWalletId === wallet.id ? t.toWalletId : t.fromWalletId;
+        const otherWallet = t.fromWalletId === scope.walletId ? t.toWalletId : t.fromWalletId;
         const internal =
           typeof otherWallet === "number" ? nameByWalletId.get(otherWallet) : undefined;
         return { ...t, counterparty: internal ?? null };
@@ -13905,33 +13896,43 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       let commitments: Commitment[] | undefined;
       let vaultBalance = 0;
+      let vaultsContext: VaultsContext | undefined;
+      let recurringPayments: SubscriptionsContext | undefined;
       let budgetsWithProgress: BudgetProgress[] | undefined;
       let goalsWithProgress: GoalProgress[] | undefined;
       let memory: MemoryEntry[] | undefined;
       let budgetSuggestions: BudgetSuggestion[] = [];
       try {
-        const subs = await db
-          .select({
-            name: subscriptions.name,
-            amount: subscriptions.amount,
-            frequency: subscriptions.frequency,
-            nextPaymentDate: subscriptions.nextPaymentDate,
-            isActive: subscriptions.isActive,
-            status: subscriptions.status,
-          })
-          .from(subscriptions)
-          .where(eq(subscriptions.walletId, wallet.id));
+        const subs = await getRecurringPayments(scope);
         commitments = upcomingCommitments(subs, now);
 
-        const vaults = await db
-          .select({ saved: vaultSavings.savedAmount })
-          .from(vaultSavings)
-          .where(and(
-            eq(vaultSavings.userId, userId),
-            eq(vaultSavings.isCompleted, false),
-            eq(vaultSavings.isBroken, false),
-          ));
-        vaultBalance = vaults.reduce((sum, v) => sum + (Number(v.saved) || 0), 0);
+        // The register: every subscription in whatever state, which is what "what subscriptions
+        // do I have" needs. `commitments` above stays the 45-day collection horizon because the
+        // cash-flow and affordability arithmetic is built on that meaning.
+        recurringPayments = buildSubscriptionsContext({
+          subscriptions: subs,
+          now,
+          monthEnd: startOfNextLagosMonth(now),
+        });
+
+        const vaultRows = await getVaults(scope);
+        const [autoFundSchedules, autoFundOccurrences] = await Promise.all([
+          getAutoFundSchedules(scope),
+          getAutoFundOccurrences(scope),
+        ]);
+        vaultsContext = buildVaultsContext({
+          vaults: vaultRows,
+          schedules: autoFundSchedules,
+          occurrences: autoFundOccurrences,
+          now,
+        });
+
+        // Deliberately NOT vaultsContext.totalSaved: the health indicator scores money the
+        // customer still has set aside, so a completed or broken vault must not count. Changing
+        // this would move every existing health score.
+        vaultBalance = vaultRows
+          .filter((v) => !v.isCompleted && !v.isBroken)
+          .reduce((sum, v) => sum + (Number(v.savedAmount) || 0), 0);
 
         memory = await getMemory(userId);
         const budgets = await listBudgets(userId);
@@ -13976,30 +13977,95 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       } catch (e: any) {
         console.error(`[Fin] planning data unavailable (${e?.message}) — answering without it.`);
         commitments = undefined;
+        vaultsContext = undefined;
+        recurringPayments = undefined;
         budgetsWithProgress = undefined;
         goalsWithProgress = undefined;
         memory = undefined;
       }
 
-      let noteSearch: { term: string; rows: typeof recentTxs; truncated: boolean } | undefined;
+      // Fees, and the balance reconciliation, in their own failure boundary. Both are additive:
+      // if either read fails Fin answers with everything else rather than returning an error, which
+      // is the same bargain the planning block above makes.
+      let fees: FeeContext | undefined;
+      let balanceChange: BalanceReconciliation | undefined;
+      let dailyChanges: DailyBalanceChange[] | undefined;
+      try {
+        const windows = namedPeriods(now);
+        const inWindow = (from: Date, to: Date) =>
+          txsWithCounterparty.filter((t) => {
+            const at = t.createdAt instanceof Date ? t.createdAt : new Date(String(t.createdAt));
+            return !Number.isNaN(at.getTime()) && at >= from && at < to;
+          });
+
+        const feeWindows = [windows.thisMonth, windows.lastMonth].map((w) =>
+          buildFeeWindow({
+            label: w.label,
+            from: lagosDateString(w.from),
+            to: lagosDateString(new Date(w.to.getTime() - 1)),
+            transactions: inWindow(w.from, w.to),
+          }),
+        );
+
+        // Transfer fees are read from bank_transfers because the margin is folded into the ledger
+        // amount and has no row of its own. Reported separately — see fin/fees.ts.
+        const transferFeeWindows = [];
+        for (const w of [windows.thisMonth, windows.lastMonth]) {
+          const rows = await getTransferFees(scope, { from: w.from, to: w.to });
+          transferFeeWindows.push(
+            buildTransferFeeWindow({
+              label: w.label,
+              from: lagosDateString(w.from),
+              to: lagosDateString(new Date(w.to.getTime() - 1)),
+              transfers: rows,
+            }),
+          );
+        }
+
+        fees = { windows: feeWindows, transferFees: transferFeeWindows };
+
+        // "Why did my balance drop?" — reconciled from the most recent end-of-day close to the
+        // balance now. `dailyBalances` excludes today on purpose, so its first entry is the last
+        // completed day and the window below is exactly "today so far".
+        if (dailyBalances?.length) {
+          const lastClose = dailyBalances[0]!;
+          const todayStart = startOfLagosDay(now);
+          const reconciliation = buildBalanceReconciliation({
+            fromLabel: `at the end of ${lastClose.date}`,
+            fromBalance: lastClose.closing,
+            toLabel: "now",
+            toBalance: walletBalance.balance,
+            transactions: inWindow(todayStart, new Date(now.getTime() + 1)),
+          });
+          if (reconciliation.movementCount > 0) balanceChange = reconciliation;
+
+          const changes = buildDailyBalanceChanges({
+            dailyBalances,
+            transactions: txsWithCounterparty,
+            dayOf: lagosDateString,
+          });
+          if (changes.length) dailyChanges = changes;
+        }
+      } catch (e: any) {
+        console.error(`[Fin] fee and balance detail unavailable (${e?.message}) — answering without it.`);
+        fees = undefined;
+        balanceChange = undefined;
+        dailyChanges = undefined;
+      }
+
+      // Typed from the accessor rather than from `recentTxs`: the narration search projects its
+      // own narrower column set, and tying this to the ledger read would quietly require the
+      // search to carry balance columns it has no use for.
+      type NarrationRows = Awaited<ReturnType<typeof searchTransactionNarration>>;
+      let noteSearch: { term: string; rows: NarrationRows; truncated: boolean } | undefined;
       const searchTerm = searchTermInQuestion(message);
       if (searchTerm) {
         try {
           const pattern = `%${escapeLikeTerm(searchTerm)}%`;
-          const found = await db
-            .select()
-            .from(transactions)
-            .where(
-              and(
-                storage.walletStatementScope(wallet.id),
-                or(
-                  sql`${transactions.note} ILIKE ${pattern}`,
-                  sql`${transactions.transferNote} ILIKE ${pattern}`,
-                ),
-              ),
-            )
-            .orderBy(desc(transactions.createdAt))
-            .limit(MAX_NOTE_SEARCH_RESULTS + 1);
+          const found = await searchTransactionNarration(scope, {
+            pattern,
+            limit: MAX_NOTE_SEARCH_RESULTS + 1,
+          });
 
           noteSearch = {
             term: searchTerm,
@@ -14015,8 +14081,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       const context = buildFinancialContext({
-        balance: wallet.balance,
-        currency: "NGN",
+        balance: walletBalance.balance,
+        currency: walletBalance.currency,
         periodLabel: `${lagosMonthName(windowStart)} to date`,
         transactions: txsWithCounterparty,
         recentLimit: 40,
@@ -14029,6 +14095,11 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         memory,
         affordabilityAmount: spendAmountInQuestion(message),
         noteSearch,
+        fees,
+        vaults: vaultsContext,
+        recurringPayments,
+        balanceChange,
+        dailyChanges,
       });
 
       const proposedActions = proposeActions({

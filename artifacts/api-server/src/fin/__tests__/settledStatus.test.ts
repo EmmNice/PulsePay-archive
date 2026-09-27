@@ -20,6 +20,7 @@ function stripComments(text: string): string {
 const routesSource = stripComments(read("routes/routes.ts"));
 const watchSource = stripComments(read("fin/watch.ts"));
 const finContextSource = stripComments(read("ai/finContext.ts"));
+const dataAccessSource = stripComments(read("fin/dataAccess.ts"));
 
 function windowFrom(source: string, anchor: string, cap = 12_000): string {
   const start = source.indexOf(anchor);
@@ -197,9 +198,19 @@ describe("categorise agrees with the inline predicates it replaced", () => {
 });
 
 describe("both halves of Fin filter on settled status", () => {
-  it("the money-chat window query carries the predicate", () => {
-    const query = windowFrom(routesSource, "const recentTxs = await db", 1200);
+  // The money-chat ledger read moved into fin/dataAccess.ts so that every Fin read is scoped and
+  // narrowed in one place. The predicate still has to be on it — that is what this asserts — but
+  // the anchor is the accessor now rather than an inline query in the route.
+  it("the money-chat ledger read carries the predicate", () => {
+    const query = windowFrom(dataAccessSource, "export async function getTransactionHistory", 2000);
     expect(query).toContain("inArray(transactions.status, SETTLED_TRANSACTION_STATUS_LIST)");
+  });
+
+  it("the route reads the ledger only through that accessor", () => {
+    const handler = windowFrom(routesSource, 'app.post("/api/ai/money-chat"', 12_000);
+    expect(handler).toContain("getTransactionHistory(scope,");
+    // No ad-hoc ledger query may reappear inside the handler.
+    expect(handler).not.toMatch(/\.from\(transactions\)/);
   });
 
   it("the hourly watch's loadState carries the same predicate", () => {
@@ -208,8 +219,8 @@ describe("both halves of Fin filter on settled status", () => {
     );
   });
 
-  it("neither builds its own status list", () => {
-    for (const source of [routesSource, watchSource]) {
+  it("none of them builds its own status list", () => {
+    for (const source of [routesSource, watchSource, dataAccessSource]) {
       expect(source).not.toContain('"successful", "delivered"');
       expect(source).not.toContain('"success", "successful"');
     }

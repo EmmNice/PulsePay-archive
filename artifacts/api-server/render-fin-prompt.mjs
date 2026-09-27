@@ -112,6 +112,104 @@ const memory = [
   { kind: 'priority', label: 'What you are working towards', value: 'school fees in January', updatedAt: NOW.toISOString() },
 ];
 
+/*
+ * The read-only financial context added by the Fin data-access work: itemised fees, the current
+ * Vault and Auto Fund configuration, the full subscription register, and a reconciled balance
+ * movement. Built through the same services the route uses, so what is rendered below is what a
+ * customer's turn would really carry.
+ *
+ * The Auto Fund fixture is deliberately awkward: the schedule says ₦10,000 every Monday while the
+ * occurrence history shows ₦5,000 on Fridays, because the customer changed it. Reading the
+ * rendered prompt should make it obvious which of those Fin is supposed to quote.
+ */
+const { buildFeeWindow, buildTransferFeeWindow } = await import('./src/fin/fees.ts');
+const { buildVaultsContext } = await import('./src/fin/vaultContext.ts');
+const { buildSubscriptionsContext } = await import('./src/fin/subscriptionContext.ts');
+const { buildBalanceReconciliation, buildDailyBalanceChanges } = await import(
+  './src/fin/balanceChange.ts'
+);
+const { namedPeriods, lagosDateString, startOfNextLagosMonth } = await import(
+  './src/ai/finPeriods.ts'
+);
+
+const periods = namedPeriods(NOW);
+const inWindow = (from, to) => transactions.filter((t) => t.createdAt >= from && t.createdAt < to);
+const dayLabel = (w) => ({
+  label: w.label,
+  from: lagosDateString(w.from),
+  to: lagosDateString(new Date(w.to.getTime() - 1)),
+});
+
+const fees = {
+  windows: [periods.thisMonth, periods.lastMonth].map((w) =>
+    buildFeeWindow({ ...dayLabel(w), transactions: inWindow(w.from, w.to) }),
+  ),
+  transferFees: [
+    buildTransferFeeWindow({
+      ...dayLabel(periods.thisMonth),
+      transfers: [
+        { fee: '26.88', status: 'completed', createdAt: ago(3) },
+        { fee: '26.88', status: 'completed', createdAt: ago(19) },
+        { fee: '26.88', status: 'failed', createdAt: ago(20) },
+      ],
+    }),
+  ],
+};
+
+const vaults = buildVaultsContext({
+  vaults: [
+    { id: 7, name: 'Rent 2027', targetAmount: '2000000.00', savedAmount: '100000.00', interestRate: '7.00', createdAt: ago(120), isLocked: true, lockUntil: ahead(300) },
+    { id: 8, name: 'Emergency fund', targetAmount: '300000.00', savedAmount: '45000.00', interestRate: '7.00', createdAt: ago(60) },
+  ],
+  schedules: [
+    // Current: ₦10,000 every Monday at 09:00.
+    { id: 1, vaultId: 7, amountKobo: 1_000_000, frequency: 'weekly', executionDay: 1, executionHour: 9, executionMinute: 0, startDate: ago(90), status: 'active', nextRunAt: ahead(5), lastRunAt: ago(2) },
+    // A vault with no schedule at all is the other case worth reading.
+  ],
+  occurrences: [
+    // History from BEFORE the change: ₦5,000, on Fridays.
+    { vaultId: 7, scheduledFor: ago(9), amountKobo: 500_000, status: 'funded' },
+    { vaultId: 7, scheduledFor: ago(16), amountKobo: 500_000, status: 'funded' },
+    { vaultId: 7, scheduledFor: ago(23), amountKobo: 500_000, status: 'insufficient_funds' },
+    { vaultId: 7, scheduledFor: ago(2), amountKobo: 1_000_000, status: 'funded' },
+  ],
+  now: NOW,
+});
+
+const recurringPayments = buildSubscriptionsContext({
+  subscriptions: [
+    { name: 'Netflix', amount: '7500', frequency: 'monthly', nextPaymentDate: ahead(3), status: 'ACTIVE', isActive: true, createdAt: ago(200) },
+    { name: 'Gym membership', amount: '25000', frequency: 'monthly', nextPaymentDate: ago(2), status: 'PAST_DUE', isActive: true, createdAt: ago(300) },
+    { name: 'Old streaming', amount: '4000', frequency: 'monthly', nextPaymentDate: ahead(9), status: 'CANCELLED', isActive: false, createdAt: ago(400) },
+    { name: 'Meal kit', amount: '18000', frequency: 'weekly', nextPaymentDate: ahead(1), status: 'PAUSED', isActive: false, pausedAt: ago(12), createdAt: ago(150) },
+    { name: 'Cloud storage', amount: '3200', frequency: 'monthly', nextPaymentDate: ahead(6), status: 'SUSPENDED', isActive: false, createdAt: ago(500) },
+  ],
+  now: NOW,
+  monthEnd: startOfNextLagosMonth(NOW),
+});
+
+// End-of-day balances, newest first, as dailyClosingBalances returns them.
+const dailyBalances = [
+  { date: lagosDateString(ago(1)), closing: 273500 },
+  { date: lagosDateString(ago(2)), closing: 281000 },
+  { date: lagosDateString(ago(3)), closing: 288000 },
+];
+
+// Deliberately leaves part of the fall unexplained, so the honest-remainder wording is visible.
+const balanceChange = buildBalanceReconciliation({
+  fromLabel: `at the end of ${dailyBalances[0].date}`,
+  fromBalance: dailyBalances[0].closing,
+  toLabel: 'now',
+  toBalance: 243500,
+  transactions: inWindow(new Date(NOW.getTime() - DAY), new Date(NOW.getTime() + 1)),
+});
+
+const dailyChanges = buildDailyBalanceChanges({
+  dailyBalances,
+  transactions,
+  dayOf: lagosDateString,
+});
+
 const context = buildFinancialContext({
   balance: '243500.00',
   currency: 'NGN',
@@ -120,10 +218,16 @@ const context = buildFinancialContext({
   recentLimit: 40,
   now: NOW,
   commitments,
-  vaultBalance: 100000,
+  vaultBalance: 145000,
   budgets,
   goals,
   memory,
+  dailyBalances,
+  fees,
+  vaults,
+  recurringPayments,
+  balanceChange,
+  dailyChanges,
 });
 
 const prompt = buildFinSystemPrompt(context);
