@@ -472,7 +472,7 @@ function formatPlanning(ctx: FinancialContext): string {
 
   if (ctx.goals) {
     blocks.push(
-      ctx.goals.length
+      (ctx.goals.length
         ? `## SAVINGS GOALS\n` +
           ctx.goals
             .map((g) => {
@@ -507,7 +507,15 @@ function formatPlanning(ctx: FinancialContext): string {
           ` it is achievable is an ESTIMATE from recent activity — say so when you use it, and never` +
           ` promise a goal will be met.`
         : `## SAVINGS GOALS\nThe customer has no goals set. If they describe one, you can cost it out` +
-          ` and offer to set it up, but do not claim a goal exists.`,
+          ` and offer to set it up, but do not claim a goal exists.`) +
+      (ctx.goals?.some((g) => g.saved === null && !g.achieved)
+        ? `\nSOME OF THESE GOALS TRACK NOTHING. A goal with no Vault linked is a written-down` +
+          ` intention: it records the target and measures no progress. If the customer asks for help` +
+          ` reaching one, do NOT suggest recording the goal again — it is already recorded, and a` +
+          ` second copy of it saves them nothing. The thing that would actually move them toward it` +
+          ` is money going in automatically, so talk about that instead: what they could put aside` +
+          ` and how often. If they have not said how often, that is the one question worth asking.`
+        : ``),
     );
   }
 
