@@ -132,7 +132,7 @@ describe("a savings target", () => {
     const actions = proposeActions({
       message: "help me save 500k in 6 months",
       now: NOW,
-      existingGoals: [{ id: 77, target: 500_000, targetDate: null, vaultId: null }],
+      existingGoals: [{ id: 77, name: "Savings goal", target: 500_000, targetDate: null, vaultId: null }],
     });
     const vault = actions.find((a) => a.kind === "create_vault")!;
     expect(vault.payload.linkGoalId).toBe(77);
@@ -147,10 +147,10 @@ describe("a savings target", () => {
 
 describe("removing a savings goal", () => {
   const FOUR_DUPLICATES = [
-    { id: 1, target: 500_000, targetDate: null, vaultId: null },
-    { id: 2, target: 500_000, targetDate: null, vaultId: null },
-    { id: 3, target: 500_000, targetDate: null, vaultId: null },
-    { id: 4, target: 90_000, targetDate: null, vaultId: null },
+    { id: 1, name: "Savings goal", target: 500_000, targetDate: null, vaultId: null },
+    { id: 2, name: "Savings goal", target: 500_000, targetDate: null, vaultId: null },
+    { id: 3, name: "Savings goal", target: 500_000, targetDate: null, vaultId: null },
+    { id: 4, name: "Savings goal", target: 90_000, targetDate: null, vaultId: null },
   ];
 
   it("is offered when the customer asks to remove one", () => {

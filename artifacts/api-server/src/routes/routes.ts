@@ -14340,6 +14340,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           .filter((g) => g.achievedAt === null)
           .map((g) => ({
             id: g.id,
+            name: g.name,
             target: g.target,
             targetDate: g.targetDate,
             vaultId: g.vaultId ?? null,

@@ -280,6 +280,7 @@ export interface ProposalInput {
    */
   existingGoals?: readonly {
     id: number;
+    name: string;
     target: number;
     targetDate: string | null;
     vaultId: number | null;
@@ -519,16 +520,75 @@ export function proposeActions(input: ProposalInput): ProposedAction[] {
   }
 
   /*
+   * Funding a goal that already exists.
+   *
+   * ## Why this branch is needed at all
+   *
+   * The branch above needs an AMOUNT and a CADENCE in the message, both parsed from what the customer
+   * typed. Asked "do I have any goal?", neither is there — so Fin described the remedy and offered
+   * nothing: "to actually move money toward either, you would need a Vault set up with an automatic
+   * contribution." True, and it is a thing Fin can now do. Telling somebody what they need while
+   * holding the button is the same dead end as sending them to another screen, just more politely
+   * worded.
+   *
+   * The amount does not have to come from the message, because the goal already carries it. So a
+   * Vault is offered at the goal's own target, linked to it, which is what makes that goal start
+   * tracking.
+   *
+   * No cadence is invented and no Auto Fund is attached — the customer has not said how often, and
+   * guessing that would arrange debits they never asked for. An empty Vault moves nothing, so there is
+   * no PIN either. They fund it when they are ready.
+   *
+   * Constructive only: a delete button is never offered unprompted, which is why removal still needs
+   * to be asked for below.
+   */
+  const alreadyOfferingAVault = out.some((a) => a.kind === "create_vault");
+  const mentionsGoals = /\b(goal|goals|target|targets)\b/i.test(lower);
+
+  /*
+   * Removal intent is read first, so the funding branch can stand aside for it.
+   *
+   * Somebody asking to delete their goals does not want two buttons offering to fund them. Worse,
+   * the three-action cap meant the Vault offers crowded out the delete buttons they actually asked
+   * for — so the request produced fewer of the thing requested.
+   */
+  const wantsGoalRemoved =
+    /\b(delete|remove|clear|cancel|get\s+rid\s+of|take\s+off|drop)\b/i.test(lower) &&
+    /\b(goal|goals|target|targets)\b/i.test(lower);
+
+  if (!alreadyOfferingAVault && !wantsGoalRemoved && (mentionsGoals || AUTO_SAVE_INTENT.test(lower))) {
+    const unlinked = (input.existingGoals ?? []).filter((g) => g.vaultId === null);
+    // Largest first: the goal most worth acting on, and at most two so the reply is not a wall of
+    // buttons.
+    const ordered = [...unlinked].sort((a, b) => b.target - a.target).slice(0, 2);
+
+    for (const goal of ordered) {
+      out.push(
+        action({
+          kind: "create_vault",
+          label: `Open a Vault for ${money(goal.target)}`,
+          summary:
+            `Open a Vault called ${goal.name || "Savings"} with a ${money(goal.target)} target and ` +
+            `link your existing goal to it, so progress starts being tracked. It starts empty, ` +
+            `nothing is taken today, and you add money when you are ready.`,
+          requiresPin: false,
+          payload: {
+            name: goal.name || "Savings",
+            targetAmount: goal.target,
+            linkGoalId: goal.id,
+          },
+        }),
+      );
+    }
+  }
+
+  /*
    * Removing a savings goal.
    *
    * Offered because Fin created goals that nothing in the app can list or delete — a customer ended
    * up with four identical ₦500,000 records and no way to clear them. One button per goal, never a
    * bulk delete, so nothing is removed that the customer did not look at.
    */
-  const wantsGoalRemoved =
-    /\b(delete|remove|clear|cancel|get\s+rid\s+of|take\s+off|drop)\b/i.test(lower) &&
-    /\b(goal|goals|target|targets)\b/i.test(lower);
-
   if (wantsGoalRemoved) {
     const candidates = (input.existingGoals ?? []).filter(
       (g) => amount === null || Math.abs(g.target - amount) < 0.01,

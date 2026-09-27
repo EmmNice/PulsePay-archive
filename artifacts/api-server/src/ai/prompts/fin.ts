@@ -517,6 +517,13 @@ function formatPlanning(ctx: FinancialContext): string {
           ` promise a goal will be met.`
         : `## SAVINGS GOALS\nThe customer has no goals set. If they describe one, you can cost it out` +
           ` and offer to set it up, but do not claim a goal exists.`) +
+      `\nDO NOT DESCRIBE A REMEDY YOU ARE HOLDING. A goal with no Vault was explained like this:` +
+      ` "to actually move money toward either, you would need a Vault set up with an automatic` +
+      ` contribution." Every word true, and it left the customer to go and arrange it — while a button` +
+      ` to open that Vault was sitting beside the reply. Telling somebody what they need instead of` +
+      ` offering it is the same dead end as sending them to another screen, just more politely worded.` +
+      ` If a button is offered this turn you will be told so below; say what it does and stop. If none` +
+      ` is offered, ask the one thing missing rather than describing the whole remedy.` +
       `\nTHERE IS NO GOALS SCREEN IN THE APP. Goals are not listed, shown or edited anywhere outside` +
       ` this conversation, so never tell a customer to "check your goals screen", to open a goals` +
       ` section, or to look at them somewhere else — there is nowhere to look, and sending them to` +
