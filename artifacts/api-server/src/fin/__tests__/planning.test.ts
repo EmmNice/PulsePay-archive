@@ -117,12 +117,12 @@ describe("scheduled payments are facts, and are filtered accordingly", () => {
   it("lists what is due, soonest first", () => {
     const out = upcomingCommitments(
       [
-        { name: "Netflix", amount: "6500", frequency: "monthly", nextPaymentDate: at(20), status: "ACTIVE" },
+        { name: "DStv", amount: "6500", frequency: "monthly", nextPaymentDate: at(20), status: "ACTIVE" },
         { name: "Gym", amount: "15000", frequency: "monthly", nextPaymentDate: at(3), status: "ACTIVE" },
       ],
       NOW,
     );
-    expect(out.map((c) => c.name)).toEqual(["Gym", "Netflix"]);
+    expect(out.map((c) => c.name)).toEqual(["Gym", "DStv"]);
     expect(out[0]!.daysAway).toBe(3);
   });
 

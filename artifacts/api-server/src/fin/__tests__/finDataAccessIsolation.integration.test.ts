@@ -207,7 +207,7 @@ beforeAll(async () => {
   await testDb.execute(sql`
     INSERT INTO subscriptions (wallet_id, name, amount, next_payment_date, status)
     VALUES
-      (${aliceWallet}, 'Alice Netflix', '7500.00', '2026-09-29T00:00:00Z', 'ACTIVE'),
+      (${aliceWallet}, 'Alice DStv', '7500.00', '2026-09-29T00:00:00Z', 'ACTIVE'),
       (${bobWallet}, 'Bob Private Jet', '4000000.00', '2026-09-29T00:00:00Z', 'ACTIVE')
   `);
 
@@ -390,7 +390,7 @@ describe("vaults and Auto Fund are isolated", () => {
 describe("recurring payments are isolated", () => {
   it("returns only the caller's subscriptions", async () => {
     const rows = await access.getRecurringPayments(aliceScope);
-    expect(rows.map((r) => r.name)).toEqual(["Alice Netflix"]);
+    expect(rows.map((r) => r.name)).toEqual(["Alice DStv"]);
   });
 
   it("does not leak the other customer's subscription", async () => {

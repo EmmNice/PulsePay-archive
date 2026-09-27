@@ -45,7 +45,7 @@ import {
   AutoFundConfigError,
 } from "../vault/autoFundConfig.js";
 import { setBudget } from "./budgets.js";
-import { createGoal, deleteGoal, updateGoal } from "./goals.js";
+import { createGoal, deleteGoal, listGoals, updateGoal } from "./goals.js";
 import { setMemory } from "./memory.js";
 import {
   assertSafeFinAction,
@@ -128,6 +128,28 @@ async function execDeleteGoal(
 ): Promise<ActionOutcome> {
   const goalId = Number(payload.goalId);
   if (!Number.isInteger(goalId) || goalId <= 0) return fail("That goal could not be identified.");
+
+  /*
+   * Fin may only remove a goal that is NOT tied to a Vault.
+   *
+   * A goal with a Vault behind it is the label on a pot of real money: it drives the progress figure
+   * and the "fully funded" notification. Deleting it does not touch the money, but it silently stops
+   * the tracking and the alert on savings the customer is actively building — a consequence they
+   * would not expect from a button that says "remove goal".
+   *
+   * An unlinked goal tracks nothing, so removing it loses nothing. That is the only case Fin gets.
+   * Checked here as well as in the proposer, because a stale app build and a retried request both
+   * reach this function.
+   */
+  const goals = await listGoals(ctx.userId);
+  const goal = goals.find((g) => g.id === goalId);
+  if (!goal) return fail("That goal is no longer there.", 404);
+  if (goal.vaultId !== null && goal.vaultId !== undefined) {
+    return fail(
+      "That goal is linked to a Vault, so it is tracking real savings. Removing it is done on the Vault itself.",
+      409,
+    );
+  }
 
   // Returns false for a goal that does not exist OR is not theirs — the same answer either way, so
   // this cannot be used to probe which ids exist.

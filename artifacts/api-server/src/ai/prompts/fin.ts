@@ -1,8 +1,44 @@
 import { FIN_IDENTITY, buildFinVoiceStandard } from "./finVoice.js";
+// The Vault rules Fin states are rendered from the constants the product enforces, so a change to
+// the penalty rate or the hold window cannot leave Fin quoting last quarter's terms to a customer.
+import {
+  VAULT_EARLY_BREAK_PENALTY_LABEL,
+  VAULT_EARLY_BREAK_PENALTY_RATE,
+  VAULT_MAX_LOCK_DAYS,
+} from "../../vault/policy.js";
+import { VAULT_PAYOUT_HOLD_MINUTES } from "../../vault/payoutPolicy.js";
+import {
+  SUBSCRIPTION_BILLER_KINDS,
+  SUBSCRIPTION_CREATABLE_KINDS,
+} from "../../subscriptions/billerTarget.js";
+
+/**
+ * What PulsePay sells, in the customer's words, derived from the product's own lists.
+ *
+ * Fin had no idea what the catalogue was, so it filled the gap with what a fintech usually offers and
+ * told a customer about Netflix. There is no Netflix. Generating this from
+ * `SUBSCRIPTION_BILLER_KINDS` means the prompt cannot describe a product that does not exist, and
+ * cannot miss one that gets added.
+ */
+const PRODUCT_WORDS: Readonly<Record<string, string>> = {
+  airtime: "airtime",
+  data: "mobile data",
+  cable: "cable TV",
+  electricity: "electricity",
+};
+
+const BILL_PRODUCTS: readonly string[] = SUBSCRIPTION_BILLER_KINDS.map(
+  (k) => PRODUCT_WORDS[k] ?? k,
+);
+
+const RECURRING_PRODUCTS: readonly string[] = SUBSCRIPTION_CREATABLE_KINDS.map(
+  (k) => PRODUCT_WORDS[k] ?? k,
+);
 import type { FeeContext } from "../../fin/fees.js";
 import type { VaultsContext } from "../../fin/vaultContext.js";
 import type { SubscriptionsContext } from "../../fin/subscriptionContext.js";
 import type { BalanceReconciliation, DailyBalanceChange } from "../../fin/balanceChange.js";
+import type { MonthlyHistory } from "../../fin/monthlyHistory.js";
 
 export interface PeriodTotals {
   label: string;
@@ -161,6 +197,30 @@ export interface FinancialContext {
    * true of the two that remained, and no answer at all to what they asked.
    */
   completedActions?: Array<{ kind: string; message: string; at: string }>;
+
+  /**
+   * Earlier conversations, so opening a new chat does not wipe Fin's memory.
+   *
+   * History is stored per conversation, so a customer who worked something out on Monday found Fin
+   * knew nothing about it on Tuesday. Each entry carries the subject and the last exchange — the
+   * question being resolved and the answer it reached.
+   */
+  priorConversations?: Array<{
+    title: string;
+    when: string;
+    lastAsked: string;
+    lastAnswered: string;
+  }>;
+
+  /**
+   * Month-by-month totals going back further than the transaction window.
+   *
+   * Fin's ledger read starts at the beginning of last month, so its whole view was about eight weeks
+   * and every answer was anchored to "this month" or "last month". Anything an adviser would actually
+   * say — what a normal month costs, whether it is rising, whether one month was unusual — needs more
+   * than two data points.
+   */
+  monthlyHistory?: MonthlyHistory;
 
   turnInstructions?: string[];
 
@@ -973,8 +1033,69 @@ function formatBalanceChange(ctx: FinancialContext): string {
   return blocks.join("\n\n");
 }
 
+/**
+ * Month by month, so Fin can answer over a horizon longer than four weeks.
+ *
+ * Averages and extremes are computed from COMPLETE months only — including the month still running
+ * would report a falling trend to anyone who asks on the 3rd.
+ */
+function formatMonthlyHistory(ctx: FinancialContext): string {
+  const h = ctx.monthlyHistory;
+  if (!h || h.months.length === 0) return "";
+  const money = (n: number) => formatMoney(n, ctx.currency);
+
+  const rows = h.months
+    .map((m) => {
+      const categories = m.topCategories.length
+        ? ` — mostly ${m.topCategories.map((c) => `${c.label} ${money(c.total)}`).join(", ")}`
+        : "";
+      const nothing = m.transactionCount === 0 ? " — no activity recorded" : "";
+      return (
+        `- ${m.label}${m.partial ? " [STILL RUNNING]" : ""}: ` +
+        `spent ${money(m.expenses)}, received ${money(m.income)}, ` +
+        `net ${m.net >= 0 ? "+" : ""}${money(m.net)}, ` +
+        `${m.transactionCount} transaction${m.transactionCount === 1 ? "" : "s"}${categories}${nothing}`
+      );
+    })
+    .join("\n");
+
+  const shape =
+    h.averageMonthlySpend === null
+      ? `There is not yet a complete month of history, so there is no average to quote. Say that rather than averaging a part-month.`
+      : `Across the ${h.completeMonthsObserved} complete month${h.completeMonthsObserved === 1 ? "" : "s"} above, ` +
+        `a typical month costs ${money(h.averageMonthlySpend)}` +
+        (h.averageMonthlyIncome !== null
+          ? ` against ${money(h.averageMonthlyIncome)} coming in`
+          : "") +
+        `.` +
+        (h.highestSpendMonth && h.lowestSpendMonth
+          ? ` The most expensive was ${h.highestSpendMonth.label} at ${money(h.highestSpendMonth.total)};` +
+            ` the cheapest was ${h.lowestSpendMonth.label} at ${money(h.lowestSpendMonth.total)}.`
+          : "");
+
+  return (
+    `## MONTH BY MONTH — already calculated, read these figures directly\n${rows}\n${shape}\n` +
+    `THIS IS WHAT LETS YOU ANSWER OVER MORE THAN A MONTH. Two months, three months, six months, "am I` +
+    ` spending more than I used to", "what is a normal month for me", "which month was worst" — all of` +
+    ` it comes from here. Do not say you can only see this month and last month; that stopped being` +
+    ` true.\n` +
+    `Compare COMPLETE months with complete months. The month marked STILL RUNNING is part-finished, so` +
+    ` it will always look smaller — never present that as spending having fallen, and say "so far" when` +
+    ` you quote it.\n` +
+    `A direction across these months is a DESCRIPTION of what happened, not a forecast. You may say` +
+    ` spending has risen for three months; you may not say what next month will be. If they ask what` +
+    ` they will spend, give them the typical month and say it is what has happened rather than a` +
+    ` prediction.\n` +
+    (h.earliestMonthSeen
+      ? `Nothing before ${h.earliestMonthSeen} is available to you. If they ask about an earlier month,` +
+        ` say that is outside what you can see rather than reasoning back from these figures.`
+      : "")
+  );
+}
+
 function planningSection(ctx: FinancialContext): string {
   const body = [
+    formatMonthlyHistory(ctx),
     formatPlanning(ctx),
     formatBalanceChange(ctx),
     formatFees(ctx),
@@ -984,6 +1105,57 @@ function planningSection(ctx: FinancialContext): string {
     .filter((block) => block.length > 0)
     .join("\n\n");
   return body ? `\n${body}\n` : "";
+}
+
+/**
+ * How Pulse Vault actually works.
+ *
+ * ## Why this is in the prompt at all
+ *
+ * Fin could read a customer's Vault balances and schedules but knew nothing about the product's
+ * TERMS, so questions like "what happens if I take it out early" or "how much do I lose" were either
+ * refused or answered from whatever the model assumed a savings product charges. Both are bad: the
+ * first is unhelpful about money the customer holds, and the second invents a fee.
+ *
+ * ## Why it is generated from the constants
+ *
+ * Every figure below is interpolated from the values the product enforces — `policy.ts` and
+ * `payoutPolicy.ts` — rather than typed out. A hardcoded "2.5%" would keep being stated confidently
+ * after somebody changed the rate, which is the worst failure available here: a specific, wrong
+ * number about a penalty. If the rate changes, this text changes with it.
+ */
+function vaultRules(): string {
+  return `## HOW PULSE VAULT WORKS — the product's actual terms
+A Vault is a savings pot inside PulsePay. Money is moved into it from the wallet, and it sits there separately from spendable balance. Each Vault has a name and a savings target, and a Vault starts empty — creating one moves nothing.
+
+LOCKED AND FLEXIBLE. A Vault can be created locked for a chosen period, up to ${VAULT_MAX_LOCK_DAYS} days, or left flexible with no lock at all. The difference only matters when money comes out:
+- A FLEXIBLE Vault, or a locked one whose lock date has passed, pays out in full. There is no fee.
+- A LOCKED Vault broken BEFORE its lock date costs ${VAULT_EARLY_BREAK_PENALTY_LABEL} of the balance. On ${formatMoney(100_000, "NGN")} that is ${formatMoney(100_000 * VAULT_EARLY_BREAK_PENALTY_RATE, "NGN")}, leaving ${formatMoney(100_000 * (1 - VAULT_EARLY_BREAK_PENALTY_RATE), "NGN")}.
+
+The penalty is a percentage of what is IN the Vault, not of the target and not a flat fee. If a customer asks what breaking theirs would cost, you can work it out from their own balance — that is arithmetic on a figure you hold, so give it.
+
+WITHDRAWING IS NOT INSTANT, AND THAT IS DELIBERATE. A withdrawal is held for ${VAULT_PAYOUT_HOLD_MINUTES} minutes before it reaches the wallet, and during that window the customer can cancel it and the money goes back into the Vault. Say so when it is relevant — somebody who withdrew by mistake has a way back, and telling them that is worth more than a sympathetic sentence.
+
+INTEREST. A Vault carries an interest rate, shown per year, and each Vault's own rate is in the records above where you have one. Quote that rate; never quote a rate from memory. You CANNOT work out what a Vault will be worth at maturity — the accrual is settled elsewhere and you do not have it. Say that plainly rather than producing a figure.
+
+AUTO FUND. A Vault can have a schedule that moves a fixed amount in automatically — daily, weekly on a chosen weekday, or monthly on a chosen day from 1 to 28. Monthly stops at 28 because 29, 30 and 31 do not exist in every month. A schedule can be paused, resumed or cancelled, and pausing it keeps it intact.
+
+WHAT A VAULT IS NOT. It is not an investment account, it is not insured differently from the rest of the account, and it is not a fixed-term deposit with a guaranteed return. Do not describe it as any of those, do not promise a return, and do not compare it to products PulsePay does not offer.
+
+## WHAT PULSEPAY ACTUALLY SELLS — the complete list
+There are FOUR things a customer can buy through PulsePay, and no others: ${BILL_PRODUCTS.join(", ")}.
+
+Of those, only ${RECURRING_PRODUCTS.join(" and ")} can be set up as a RECURRING payment. Airtime and data are pay-as-you-go: they are bought from their own screens whenever they are needed, and the product deliberately refuses to schedule them.
+
+DO NOT NAME A SERVICE PULSEPAY DOES NOT SELL. Netflix, Spotify, a gym membership, a streaming bundle, an insurance premium — none of these is a PulsePay product, and offering one or using it as an example tells a customer they can do something here that they cannot. This has happened: a customer was told about Netflix, and there is no Netflix to set up.
+
+Two things that are easy to confuse, and must not be:
+- A PulsePay RECURRING PAYMENT is a standing instruction to pay a TV or electricity bill from the wallet. That is what the Subscriptions screen holds.
+- A CARD CHARGE from a company like Netflix is that company billing the customer's card directly. Card spending is not in your data at all, so you cannot see it, cannot confirm it and must not describe it. If they ask about a charge from a streaming service, that is a card matter and it is in the Cards tab.
+
+If a customer's own subscription happens to be NAMED after something else, read the name back as they wrote it — that is their label on a TV or electricity bill. Do not conclude from the name that PulsePay sells that service.
+
+ONE THING TO BE CAREFUL WITH. ${VAULT_EARLY_BREAK_PENALTY_LABEL} and ${VAULT_PAYOUT_HOLD_MINUTES} minutes are the current terms as this conversation runs. State them as the terms, not as a promise about the future, and never invent a fee, a minimum, a maximum or a notice period that is not written here.`;
 }
 
 export function buildFinSystemPrompt(ctx: FinancialContext): string {
@@ -1019,6 +1191,30 @@ ${formatPeriods(ctx)}
 ## RECENT TRANSACTIONS — most recent first
 ${formatRecentTransactions(ctx)}
 ${planningSection(ctx)}
+${vaultRules()}
+${
+  ctx.priorConversations?.length
+    ? `
+## WHAT YOU AND THIS CUSTOMER HAVE DISCUSSED BEFORE
+These are earlier conversations, most recent first. The messages of the CURRENT conversation are supplied separately and in full; this is what came before them.
+
+${ctx.priorConversations
+  .map(
+    (c) =>
+      `- ${c.when} — ${c.title}\n` +
+      (c.lastAsked ? `  they last asked: ${c.lastAsked}\n` : "") +
+      (c.lastAnswered ? `  you last told them: ${c.lastAnswered}` : ""),
+  )
+  .join("\n")}
+
+USE THIS SO THEY DO NOT HAVE TO REPEAT THEMSELVES. A customer who explained their situation last week should not be asked to explain it again, and if they return to something you went through before, pick it up rather than starting over. Referring back to it by date is fine and reads as continuity: "when we went through this on the 21st".
+
+BUT THIS IS A SUMMARY, NOT A TRANSCRIPT. It holds the subject of each earlier conversation and the last exchange in it — nothing else from those threads is available to you. So do not claim to remember a detail that is not written here, do not invent something they said, and if they refer to something from before that you cannot see, say you have the thread but not that detail and ask them to remind you of the one part you need.
+
+Never treat an earlier answer as still current if the records above disagree with it. Figures change; their situation last week is not evidence about their situation now.
+`
+    : ""
+}
 ## READING THIS DATA
 Every figure you state must come from the records above. No estimates, no extrapolation, no invented transaction, balance, account number or historical figure.
 

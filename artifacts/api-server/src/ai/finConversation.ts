@@ -15,7 +15,26 @@ export interface FinConversation {
   turns: FinTurn[];
 }
 
-export const MODEL_HISTORY_TURNS = 12;
+/**
+ * How many turns of the CURRENT conversation the model sees.
+ *
+ * Was 12, which is about five exchanges — short enough that a customer who explained their situation
+ * near the top of a conversation found Fin had forgotten it by the bottom, and had to repeat
+ * themselves. 40 covers a long sitting without the prompt growing without bound.
+ *
+ * The turn count is not the only limit: `historyForModel` also applies a character budget, because 40
+ * turns of short acknowledgements and 40 turns of long explanations are very different amounts of
+ * prompt, and only one of them fits comfortably.
+ */
+export const MODEL_HISTORY_TURNS = 40;
+
+/**
+ * Characters of history carried at most, oldest dropped first.
+ *
+ * A budget rather than a turn count, because that is what actually costs money and latency. Roughly
+ * 6,000 tokens, which leaves ample room alongside the financial context in every model this runs on.
+ */
+export const MODEL_HISTORY_CHARS = 24_000;
 
 const MAX_TURNS_PER_CONVERSATION = 400;
 
@@ -213,7 +232,96 @@ export async function startNewConversation(userId: string): Promise<void> {
 }
 
 export function historyForModel(turns: FinTurn[]): { role: "user" | "assistant"; text: string }[] {
-  return turns.slice(-MODEL_HISTORY_TURNS).map((t) => ({ role: t.role, text: t.text }));
+  /*
+   * Newest-first accumulation, then reversed — so when the budget runs out it is the OLDEST turns
+   * that are dropped, never the most recent. Truncating from the wrong end would leave Fin holding
+   * the opening of a conversation and missing what the customer just said.
+   */
+  const candidates = turns.slice(-MODEL_HISTORY_TURNS);
+  const kept: { role: "user" | "assistant"; text: string }[] = [];
+  let budget = MODEL_HISTORY_CHARS;
+
+  for (let i = candidates.length - 1; i >= 0; i -= 1) {
+    const turn = candidates[i]!;
+    const cost = turn.text.length;
+    // Always keep at least the latest turn, whatever its size: a conversation with no last message
+    // is worse than one that is slightly over budget.
+    if (kept.length > 0 && cost > budget) break;
+    budget -= cost;
+    kept.push({ role: turn.role, text: turn.text });
+  }
+
+  return kept.reverse();
+}
+
+export interface PriorConversation {
+  title: string;
+  when: string;
+  /** The last thing the customer asked in that thread. */
+  lastAsked: string;
+  /** What Fin last told them in it. */
+  lastAnswered: string;
+}
+
+/**
+ * What the customer discussed in their EARLIER conversations.
+ *
+ * ## Why this exists
+ *
+ * Opening a new chat wiped Fin's memory completely: history is per-conversation, so a customer who
+ * had worked something out on Monday found Fin knew nothing about it on Tuesday and made them explain
+ * it again. "He should remember what they discussed and how they settled it" is the requirement, and
+ * a per-thread window cannot meet it however wide it is.
+ *
+ * ## Why a digest and not the whole transcript
+ *
+ * Carrying every past message would blow the prompt budget and bury the current question. What
+ * actually carries over is the SUBJECT and the OUTCOME, so each earlier thread contributes its title
+ * plus the last exchange in it — the question that was being resolved and the answer it reached. That
+ * is enough for Fin to say "we went through this on Monday" and pick the thread back up, and it is
+ * capped hard so a heavy user's history cannot crowd out their present one.
+ *
+ * Excludes the active conversation, whose turns are already supplied in full.
+ */
+export async function priorConversations(
+  userId: string,
+  excludeConversationId: number | null,
+  limit = 4,
+): Promise<PriorConversation[]> {
+  await ensureFinSchema();
+
+  const rows = await db.execute<any>(sql`
+    SELECT
+      c.id,
+      c.title,
+      c.updated_at,
+      (SELECT m.body FROM fin_messages m
+         WHERE m.conversation_id = c.id AND m.role = 'user'
+         ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_user,
+      (SELECT m.body FROM fin_messages m
+         WHERE m.conversation_id = c.id AND m.role = 'assistant'
+         ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_assistant
+    FROM fin_conversations c
+    WHERE c.user_id = ${userId}
+      AND (${excludeConversationId}::int IS NULL OR c.id <> ${excludeConversationId}::int)
+      AND EXISTS (SELECT 1 FROM fin_messages m WHERE m.conversation_id = c.id)
+    ORDER BY c.updated_at DESC
+    LIMIT ${limit}
+  `);
+
+  const cap = (value: unknown, max: number): string => {
+    const text = String(value ?? "").replace(/\s+/g, " ").trim();
+    return text.length > max ? `${text.slice(0, max)}…` : text;
+  };
+
+  return (rows.rows as any[])
+    .map((r) => ({
+      title: cap(r.title, 80) || "Untitled",
+      when: r.updated_at ? new Date(r.updated_at).toISOString().slice(0, 10) : "unknown date",
+      lastAsked: cap(r.last_user, 200),
+      lastAnswered: cap(r.last_assistant, 320),
+    }))
+    .filter((c) => c.lastAsked !== "" || c.lastAnswered !== "");
 }
 
 const PREVIEW_LENGTH = 110;

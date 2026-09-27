@@ -237,7 +237,7 @@ describe("a situation is reported once, not while it persists", () => {
 
 describe("a scheduled payment is only worth mentioning when it will fail", () => {
   const due = (daysAway: number, amount: number) => ({
-    name: "Netflix",
+    name: "DStv",
     amount,
     frequency: "monthly",
     dueOn: "2026-08-23",
@@ -402,7 +402,7 @@ describe("a quiet month produces nothing at all", () => {
         budgets: [budget({ spent: 4_000, remaining: 6_000, share: 0.4 })],
         goals: [goal()],
         commitments: [
-          { name: "Netflix", amount: 7_500, frequency: "monthly", dueOn: "2026-08-23", daysAway: 3, status: "ACTIVE" },
+          { name: "DStv", amount: 7_500, frequency: "monthly", dueOn: "2026-08-23", daysAway: 3, status: "ACTIVE" },
         ],
         thisMonthByCategory: new Map([["airtime", 4_000], ["transfers", 52_000]]),
         lastMonthByCategory: new Map([["airtime", 3_800], ["transfers", 48_000]]),

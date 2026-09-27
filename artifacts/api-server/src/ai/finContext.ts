@@ -9,6 +9,7 @@ import type { FeeContext } from "../fin/fees.js";
 import type { VaultsContext } from "../fin/vaultContext.js";
 import type { SubscriptionsContext } from "../fin/subscriptionContext.js";
 import type { BalanceReconciliation, DailyBalanceChange } from "../fin/balanceChange.js";
+import type { MonthlyHistory } from "../fin/monthlyHistory.js";
 
 export interface TransactionLike {
   amount: unknown;
@@ -120,6 +121,8 @@ export function buildFinancialContext(params: {
   balanceChange?: BalanceReconciliation;
   dailyChanges?: DailyBalanceChange[];
   completedActions?: Array<{ kind: string; message: string; at: string }>;
+  priorConversations?: Array<{ title: string; when: string; lastAsked: string; lastAnswered: string }>;
+  monthlyHistory?: MonthlyHistory;
 }): FinancialContext {
   const currency = params.currency ?? "NGN";
   const balance = Number(params.balance) || 0;
@@ -268,6 +271,10 @@ export function buildFinancialContext(params: {
     ...(params.balanceChange ? { balanceChange: params.balanceChange } : {}),
     ...(params.dailyChanges?.length ? { dailyChanges: params.dailyChanges } : {}),
     ...(params.completedActions?.length ? { completedActions: params.completedActions } : {}),
+    ...(params.priorConversations?.length
+      ? { priorConversations: params.priorConversations }
+      : {}),
+    ...(params.monthlyHistory ? { monthlyHistory: params.monthlyHistory } : {}),
   };
 }
 

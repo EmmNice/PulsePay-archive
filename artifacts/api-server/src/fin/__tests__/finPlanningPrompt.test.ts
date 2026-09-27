@@ -37,7 +37,7 @@ const ORDINARY = [
 
 const COMMITMENTS = upcomingCommitments(
   [
-    { name: "Netflix", amount: "6500", frequency: "monthly", nextPaymentDate: new Date(NOW.getTime() + 4 * DAY), status: "ACTIVE" },
+    { name: "DStv", amount: "6500", frequency: "monthly", nextPaymentDate: new Date(NOW.getTime() + 4 * DAY), status: "ACTIVE" },
   ],
   NOW,
 );
@@ -91,7 +91,7 @@ describe("scheduled payments are presented as facts", () => {
 
   it("names them and says they may be stated as due", () => {
     expect(prompt).toContain("SCHEDULED PAYMENTS");
-    expect(prompt).toContain("Netflix");
+    expect(prompt).toContain("DStv");
     expect(prompt).toMatch(/commitments, not estimates/i);
   });
 

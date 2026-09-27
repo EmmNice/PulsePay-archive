@@ -97,6 +97,7 @@ import {
   getCurrentBalance,
   getTransactionHistory,
   getBalanceSnapshots,
+  getMonthlyAggregateRows,
   searchTransactionNarration,
   getTransferRecords,
   getTransferFees,
@@ -128,6 +129,11 @@ import {
   auditFinDataAccess,
 } from "../fin/audit";
 import { buildFeeWindow, buildTransferFeeWindow, type FeeContext } from "../fin/fees";
+import {
+  buildMonthlyHistory,
+  MONTHLY_HISTORY_MONTHS,
+  type MonthlyHistory,
+} from "../fin/monthlyHistory";
 import { buildVaultsContext, type VaultsContext } from "../fin/vaultContext";
 // The history-preserving Auto Fund service. Both the Vault screen's routes and Fin's action
 // executor go through it, so an edit records what it replaced no matter where it came from.
@@ -199,6 +205,7 @@ import {
   lagosHumanTimestamp,
   lagosMonthName,
   startOfLagosDay,
+  startOfLagosMonth,
   startOfNextLagosMonth,
   startOfPreviousLagosMonth,
 } from "../ai/finPeriods.js";
@@ -211,6 +218,7 @@ import {
   loadActiveConversation,
   loadConversationById,
   noteActionOutcome,
+  priorConversations,
   reopenConversation,
   startNewConversation,
   titleIfUnset,
@@ -14267,9 +14275,13 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        * watched three buttons turn to Done, asked "is my goal deleted?", and was told "neither is
        * deleted" — true of the two that remained, and no answer to the question.
        */
+      // Thirty days, not six hours: "how they settled it" is exactly what a customer expects Fin to
+      // remember weeks later, and an Auto Fund set up last month is still the live answer to "did I
+      // sort that out?".
+      const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
       let completedActions: Array<{ kind: string; message: string; at: string }> | undefined;
       try {
-        const done = await recentlyExecuted(userId);
+        const done = await recentlyExecuted(userId, THIRTY_DAYS_MS, 8);
         if (done.length) {
           completedActions = done.map((a) => ({
             kind: a.kind,
@@ -14279,6 +14291,23 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         }
       } catch (e: any) {
         console.error(`[Fin] could not read completed actions (${e?.message}).`);
+      }
+
+      /*
+       * Month-by-month totals, from a window that reaches well past the transaction list.
+       *
+       * Its own failure boundary: a customer losing six-month trends must not cost them the answer to
+       * "what did I spend yesterday". Rows are narrow and bucketed before anything reaches the prompt.
+       */
+      let monthlyHistory: MonthlyHistory | undefined;
+      try {
+        const historyFloor = startOfLagosMonth(
+          new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (MONTHLY_HISTORY_MONTHS - 1), 1)),
+        );
+        const rows = await getMonthlyAggregateRows(scope, { since: historyFloor });
+        monthlyHistory = buildMonthlyHistory({ transactions: rows, now, months: MONTHLY_HISTORY_MONTHS });
+      } catch (e: any) {
+        console.error(`[Fin] monthly history unavailable (${e?.message}) — answering without it.`);
       }
 
       let noteSearch: { term: string; rows: NarrationRows; truncated: boolean } | undefined;
@@ -14325,6 +14354,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         balanceChange,
         dailyChanges,
         completedActions,
+        monthlyHistory,
       });
 
       const proposedActions = proposeActions({
@@ -14428,6 +14458,20 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       await appendTurn(userId, conversationId, { role: "user", text: String(message).slice(0, 4000) });
       await titleIfUnset(userId, conversationId, String(message));
+
+      /*
+       * What they discussed in earlier threads, so a new chat is not a blank slate.
+       *
+       * Read after the conversation id is known so the active thread — whose turns are supplied in
+       * full as history — is excluded rather than summarised twice. Best-effort: losing the digest
+       * costs continuity, and that must not cost them their answer.
+       */
+      try {
+        const prior = await priorConversations(userId, conversationId);
+        if (prior.length) context.priorConversations = prior;
+      } catch (e: any) {
+        console.error(`[Fin] could not read earlier conversations (${e?.message}).`);
+      }
 
       const result = await AIService.analyzeFinancialData({
         message: String(message),

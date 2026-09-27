@@ -224,12 +224,13 @@ describe("a confirmed goal and income really are written", () => {
     expect(Number(goal.vault_id)).toBe(Number(vault.id));
   });
 
-  it("removes a goal, and only the caller's own", async () => {
-    await executor.executeFinAction({
-      kind: "create_vault",
-      payload: { name: "Temp", targetAmount: 12_345, goal: { targetDate: "2027-06-01" } },
-      ctx: ctx({ pinVerified: false }),
-    });
+  it("removes an UNLINKED goal, and only the caller's own", async () => {
+    // Inserted directly: Fin can no longer create an unlinked goal, but legacy ones exist and are
+    // exactly what it is allowed to clear.
+    await testDb.execute(sql`
+      INSERT INTO fin_goals (user_id, name, target_amount, target_date, vault_id)
+      VALUES (${ALICE}, 'Savings goal', '500000.00', NULL, NULL)
+    `);
     const goal = await scalar<{ id: number }>(
       sql`SELECT id FROM fin_goals WHERE user_id = ${ALICE}`,
     );
@@ -253,6 +254,38 @@ describe("a confirmed goal and income really are written", () => {
       sql`SELECT COUNT(*)::int AS count FROM fin_goals WHERE id = ${Number(goal.id)}`,
     );
     expect(Number(count)).toBe(0);
+  });
+
+  it("refuses to remove a goal that is tied to a Vault", async () => {
+    // A linked goal is the label on real savings: it drives the progress figure and the "fully
+    // funded" alert. Deleting it touches no money but silently stops both, which is not what a
+    // button saying "remove goal" implies.
+    await executor.executeFinAction({
+      kind: "create_vault",
+      payload: { name: "Linked", targetAmount: 50_000, goal: { targetDate: "2027-06-01" } },
+      ctx: ctx({ pinVerified: false }),
+    });
+    const goal = await scalar<{ id: number; vault_id: number }>(
+      sql`SELECT id, vault_id FROM fin_goals WHERE user_id = ${ALICE}`,
+    );
+    expect(goal.vault_id).not.toBeNull();
+
+    const outcome = await executor.executeFinAction({
+      kind: "delete_goal",
+      payload: { goalId: Number(goal.id) },
+      ctx: ctx(),
+    });
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.status).toBe(409);
+      expect(outcome.message).toMatch(/linked to a Vault/i);
+    }
+
+    // Still there.
+    const { count } = await scalar<{ count: string }>(
+      sql`SELECT COUNT(*)::int AS count FROM fin_goals WHERE id = ${Number(goal.id)}`,
+    );
+    expect(Number(count)).toBe(1);
   });
 
   it("reports a failure when the goal is already gone", async () => {

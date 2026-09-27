@@ -591,7 +591,12 @@ export function proposeActions(input: ProposalInput): ProposedAction[] {
    */
   if (wantsGoalRemoved) {
     const candidates = (input.existingGoals ?? []).filter(
-      (g) => amount === null || Math.abs(g.target - amount) < 0.01,
+      (g) =>
+        // Only a goal with no Vault behind it. A linked goal is the label on real savings: removing
+        // it would silently stop the progress figure and the "fully funded" alert on money the
+        // customer is actively building.
+        g.vaultId === null &&
+        (amount === null || Math.abs(g.target - amount) < 0.01),
     );
     // Duplicates first: they are the ones a customer is most likely clearing.
     const ordered = [...candidates].sort((a, b) => {
