@@ -281,10 +281,17 @@ describe("vault progress is arithmetic on the vault's own figures", () => {
   });
 
   it("marks state so a broken or completed vault is not described as still saving", () => {
+    // The broken one carries a recent withdrawal date, because a vault withdrawn long ago is aged out
+    // of this list entirely — see the ageing suite below.
     const { vaults } = build({
       vaults: [
         vault({ id: 1, savedAmount: "300000.00", isCompleted: true }),
-        vault({ id: 2, savedAmount: "200000.00", isBroken: true }),
+        vault({
+          id: 2,
+          savedAmount: "200000.00",
+          isBroken: true,
+          closedAt: new Date(NOW.getTime() - 2 * 86_400_000),
+        }),
         vault({ id: 3, savedAmount: "100000.00" }),
       ],
     });
