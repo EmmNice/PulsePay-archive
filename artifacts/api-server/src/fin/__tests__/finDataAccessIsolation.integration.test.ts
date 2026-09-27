@@ -77,6 +77,7 @@ beforeAll(async () => {
       recipient_bank_name      TEXT NOT NULL,
       recipient_account_number TEXT NOT NULL,
       recipient_account_name   TEXT NOT NULL,
+      narration                TEXT,
       status                   TEXT NOT NULL DEFAULT 'completed',
       created_at               TIMESTAMP NOT NULL DEFAULT now()
     );
@@ -196,12 +197,12 @@ beforeAll(async () => {
   await testDb.execute(sql`
     INSERT INTO bank_transfers
       (user_id, wallet_id, amount, fee, recipient_bank_name, recipient_account_number,
-       recipient_account_name, created_at)
+       recipient_account_name, narration, created_at)
     VALUES
       (${ALICE}, ${aliceWallet}, '5000.00', '26.88', 'Alice Bank', '0000000001',
-       'Alice Recipient', '2026-09-22T10:00:00Z'),
+       'Alice Recipient', 'food stuff for alice', '2026-09-22T10:00:00Z'),
       (${BOB}, ${bobWallet}, '600000.00', '5375.00', 'Bob Bank', '0000000002',
-       'Bob Recipient', '2026-09-22T10:00:00Z')
+       'Bob Recipient', 'food stuff for bob', '2026-09-22T10:00:00Z')
   `);
 
   await testDb.execute(sql`
@@ -338,6 +339,48 @@ describe("transactions are isolated", () => {
       limit: 20,
     });
     expect(hits).toEqual([]);
+  });
+});
+
+// "Find the receipt where I wrote food stuff" is answered from bank_transfers.narration, because
+// that is the customer's own text and the only copy that sits beside the recipient's name and bank.
+// A second searchable column is a second way to read the wrong account, so it is isolated here too.
+describe("the transfer narration search is isolated", () => {
+  it("returns the caller's transfer, with the name and bank needed to answer who and where", async () => {
+    const hits = await access.searchTransferNarration(aliceScope, {
+      pattern: "%food stuff%",
+      limit: 20,
+    });
+    expect(hits.length).toBe(1);
+    expect(hits[0]!.narration).toBe("food stuff for alice");
+    expect(hits[0]!.name).toBe("Alice Recipient");
+    expect(hits[0]!.bank).toBe("Alice Bank");
+  });
+
+  it("does not return the other customer's transfer for the very same words", async () => {
+    // Both narrations contain "food stuff". Only ownership separates them.
+    const hits = await access.searchTransferNarration(bobScope, {
+      pattern: "%food stuff%",
+      limit: 20,
+    });
+    expect(hits.map((h) => h.narration)).toEqual(["food stuff for bob"]);
+  });
+
+  it("finds nothing when aimed at the other customer's wording", async () => {
+    const hits = await access.searchTransferNarration(aliceScope, {
+      pattern: "%for bob%",
+      limit: 20,
+    });
+    expect(hits).toEqual([]);
+  });
+
+  it("does not carry the recipient's account number, which the customer did not ask for", async () => {
+    const hits = await access.searchTransferNarration(aliceScope, {
+      pattern: "%food stuff%",
+      limit: 20,
+    });
+    expect(JSON.stringify(hits)).not.toContain("0000000001");
+    expect(Object.keys(hits[0]!)).not.toContain("recipientAccountNumber");
   });
 });
 

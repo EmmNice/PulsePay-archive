@@ -136,8 +136,10 @@ export interface FinancialContext {
       label: string;
       status: string;
       date: string;
+      timeOfDay: string;
       note: string;
       counterparty: string;
+      bank: string;
     }>;
     truncated: boolean;
   };
@@ -431,12 +433,17 @@ function formatPlanning(ctx: FinancialContext): string {
       const lines = s.matches
         .map(
           (m) =>
-            `- ${m.date} · ${m.direction === "in" ? "IN" : "OUT"} ` +
+            `- ${m.date}${m.timeOfDay ? ` at ${m.timeOfDay}` : ""} · ` +
+            `${m.direction === "in" ? "IN" : "OUT"} ` +
             `${formatMoney(m.amount, ctx.currency)} · ${m.label} · status: ${m.status}` +
-            `${m.counterparty ? ` · ${m.counterparty}` : ""}\n` +
+            `${m.counterparty ? ` · ${m.direction === "in" ? "from" : "to"} ${m.counterparty}` : ""}` +
+            `${m.bank ? ` · bank: ${m.bank}` : ""}\n` +
             `  narration: ${m.note || "(none recorded)"}`,
         )
         .join("\n");
+
+      const anyName = s.matches.some((m) => m.counterparty);
+      const anyBank = s.matches.some((m) => m.bank);
 
       blocks.push(
         `## NARRATION SEARCH: "${s.term}" — ${s.matches.length} MATCH${s.matches.length === 1 ? "" : "ES"}\n` +
@@ -448,6 +455,32 @@ function formatPlanning(ctx: FinancialContext): string {
             ? `There are MORE matches than the ${s.matches.length} listed. Say the list is the` +
               ` most recent ones and that there are others.\n`
             : "") +
+          /*
+           * The three facts a customer is actually asking for.
+           *
+           * "Find the receipt where I wrote food" is never a request for a row. It is "who did that
+           * money go to, at which bank, and when" — so the answer has to lead with those, and the
+           * model has to be told which of them it is holding. Listing a name and a time and then
+           * saying "check your transaction history for the details" is the failure this prevents.
+           */
+          `Each line above carries the date, the time of day in Lagos time, the amount, the` +
+          ` status, and — where PulsePay recorded one — who was on the other side and their bank.\n` +
+          `When they are looking for a particular payment, LEAD with those: who received it, which` +
+          ` bank, and the date and time. Do not send them to another screen to find what is already` +
+          ` written above.\n` +
+          (anyName
+            ? `The name shown is the account name the receiving bank returned when the transfer was` +
+              ` made, so it is the name on that account rather than the nickname the customer may` +
+              ` use for the person.\n`
+            : "") +
+          (!anyBank
+            ? `No bank is shown on ${s.matches.length === 1 ? "this row" : "these rows"}. Say so` +
+              ` plainly if they ask which bank — do NOT name one. An internal PulsePay transfer has` +
+              ` no second bank, and a bill or airtime top-up has none at all.\n`
+            : "") +
+          `The time shown is when PulsePay recorded the transaction, which is what a receipt shows.` +
+          ` It is not the moment the receiving bank credited the account, so do not present it as` +
+          ` when the money landed.\n` +
           `THESE ROWS ARE NOT PART OF ANY TOTAL ABOVE. Never add them to spending, income or a` +
           ` category figure — the totals are settled-only and these are not.\n` +
           `State each status exactly as written. A row marked pending is pending: the money has` +
@@ -1293,9 +1326,11 @@ You cannot see anything older than the records above. Say so plainly if asked.${
         ` then quote a search result from outside it — the search really did look.`
       : `\n\nIf the customer is looking for a particular transaction and it is not in the list` +
         ` above, do not leave them with "I cannot see it". Tell them you can search their whole` +
-        ` history by the words written on a transaction, and ask what the remark or description` +
-        ` said. Searching is something PulsePay does for you when they give you the wording —` +
-        ` so ask for the wording rather than describing how it works.`
+        ` history by the words written on a transaction — the note or description they typed when` +
+        ` they sent it — and that when it turns up you can tell them who was paid, which bank, and` +
+        ` the date and time it went. Then ask what the remark or description said. Searching is` +
+        ` something PulsePay does for you when they give you the wording — so ask for the wording` +
+        ` rather than describing how it works.`
   }${
     ctx.turnInstructions?.length ? `\n\n${ctx.turnInstructions.join("\n\n")}` : ""
   }`;

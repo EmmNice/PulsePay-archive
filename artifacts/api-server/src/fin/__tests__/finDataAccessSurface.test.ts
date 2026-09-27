@@ -31,6 +31,7 @@ const ACCESSORS = [
   "getTransactionHistory",
   "getBalanceSnapshots",
   "searchTransactionNarration",
+  "searchTransferNarration",
   "getTransferRecords",
   "getTransferFees",
   "getVaults",
@@ -236,6 +237,35 @@ describe("the money-chat handler reads through this module, not around it", () =
   it("never takes an account selector from the request body", () => {
     expect(handler).not.toMatch(/req\.body\.(userId|walletId|vaultId|accountId)/);
     expect(handler).not.toMatch(/req\.(params|query)\.(userId|walletId)/);
+  });
+
+  // The counterparty join was written inline here and applied to the recent-ledger list only. The
+  // narration search results went into the prompt with no counterparty at all, so "find the transfer
+  // I described as food and tell me who got it" could name a person only because a regex scraped the
+  // name back out of the composed note — and could never name the bank, which is not in that note.
+  //
+  // Both lists must go through the same join, and the assertion is a count rather than a presence
+  // check because "it is called somewhere in this handler" is exactly what was true while the bug
+  // was live.
+  describe("both lists of transactions get the same counterparty treatment", () => {
+    it("enriches the recent ledger and the search results", () => {
+      const calls = (handler.match(/enrichCounterparties\(/g) ?? []).length;
+      expect(calls).toBeGreaterThanOrEqual(2);
+    });
+
+    it("searches the composed ledger note and the customer's own narration", () => {
+      expect(handler).toContain("searchTransactionNarration(scope");
+      expect(handler).toContain("searchTransferNarration(scope");
+    });
+
+    it("reduces the second result set so one payment is not listed twice", () => {
+      expect(handler).toContain("transfersMissingFromLedger(");
+    });
+
+    it("does the counterparty join through the shared module, not inline again", () => {
+      // The symptom of a re-inlined join: the handler reconstructing the transfer reference itself.
+      expect(handler).not.toContain("PP-XFER-(\\d+)");
+    });
   });
 
   it("stays behind authentication and the chat rate limiter", () => {
