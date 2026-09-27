@@ -13902,19 +13902,37 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       let goalsWithProgress: GoalProgress[] | undefined;
       let memory: MemoryEntry[] | undefined;
       let budgetSuggestions: BudgetSuggestion[] = [];
+
+      // ── Three independent failure boundaries, not one ──────────────────────────────────
+      //
+      // These reads used to share a single try/catch, and sharing one is how a customer asking
+      // "how often is my Auto Fund?" gets told the schedule cannot be seen because an unrelated
+      // budget query failed. The Vault answer has nothing to do with the budgets table, so a
+      // fault in one must not take the other down.
+      //
+      // Each block therefore fails alone and logs its own cause. Fin answers with whatever
+      // survived, which is the same bargain every other optional block here makes.
+
+      // 1. Recurring payments. Feeds both the 45-day commitment horizon that cash flow and
+      //    affordability are built on, and the full register of every subscription state.
       try {
         const subs = await getRecurringPayments(scope);
         commitments = upcomingCommitments(subs, now);
-
-        // The register: every subscription in whatever state, which is what "what subscriptions
-        // do I have" needs. `commitments` above stays the 45-day collection horizon because the
-        // cash-flow and affordability arithmetic is built on that meaning.
         recurringPayments = buildSubscriptionsContext({
           subscriptions: subs,
           now,
           monthEnd: startOfNextLagosMonth(now),
         });
+      } catch (e: any) {
+        console.error(`[Fin] subscriptions unavailable (${e?.message}) — answering without them.`);
+        commitments = undefined;
+        recurringPayments = undefined;
+      }
 
+      // 2. Vaults and Auto Fund. Isolated deliberately: this is the block that answers how much
+      //    is saved, how often the Auto Fund runs and when the next contribution falls, and it
+      //    must not be lost to a failure anywhere else in this handler.
+      try {
         const vaultRows = await getVaults(scope);
         const [autoFundSchedules, autoFundOccurrences] = await Promise.all([
           getAutoFundSchedules(scope),
@@ -13933,7 +13951,14 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         vaultBalance = vaultRows
           .filter((v) => !v.isCompleted && !v.isBroken)
           .reduce((sum, v) => sum + (Number(v.savedAmount) || 0), 0);
+      } catch (e: any) {
+        console.error(`[Fin] vault data unavailable (${e?.message}) — answering without it.`);
+        vaultsContext = undefined;
+        vaultBalance = 0;
+      }
 
+      // 3. The planning store: what the customer set up themselves.
+      try {
         memory = await getMemory(userId);
         const budgets = await listBudgets(userId);
         budgetsWithProgress = budgetProgress(budgets, txsWithCounterparty, now);
@@ -13976,9 +14001,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         }
       } catch (e: any) {
         console.error(`[Fin] planning data unavailable (${e?.message}) — answering without it.`);
-        commitments = undefined;
-        vaultsContext = undefined;
-        recurringPayments = undefined;
         budgetsWithProgress = undefined;
         goalsWithProgress = undefined;
         memory = undefined;

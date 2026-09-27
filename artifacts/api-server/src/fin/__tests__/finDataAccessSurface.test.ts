@@ -246,4 +246,61 @@ describe("the money-chat handler reads through this module, not around it", () =
     expect(handler).toContain('res.status(404).json({ reply: "Wallet not found." })');
     expect(handler).not.toContain("res.status(403)");
   });
+
+  // A customer asked how often their Auto Fund runs and was told the schedule could not be seen.
+  // One cause of that shape of answer is a shared failure boundary: the Vault read sitting in the
+  // same try/catch as an unrelated query, so a fault in the other one silently removes the Vault
+  // from the context and Fin truthfully reports that it cannot see a schedule.
+  //
+  // The reads are therefore isolated, and this asserts they stay isolated.
+  describe("the optional reads fail independently", () => {
+    it("reads vaults in a boundary of their own", () => {
+      const at = handler.indexOf("const vaultRows = await getVaults(scope)");
+      expect(at, "the vault read should exist in the handler").toBeGreaterThan(-1);
+
+      // Nothing unrelated may share the vault block: walking back to the enclosing try and
+      // forward to its catch must not cross a budget, goal or memory read.
+      const tryAt = handler.lastIndexOf("try {", at);
+      const catchAt = handler.indexOf("} catch", at);
+      const block = handler.slice(tryAt, catchAt);
+
+      for (const unrelated of ["listBudgets", "listGoals", "getMemory", "getRecurringPayments"]) {
+        expect(block, `the vault boundary must not also contain ${unrelated}`).not.toContain(
+          unrelated,
+        );
+      }
+    });
+
+    it("drops only the vault context when the vault read fails", () => {
+      const at = handler.indexOf("[Fin] vault data unavailable");
+      expect(at).toBeGreaterThan(-1);
+      const recovery = handler.slice(at, at + 260);
+      expect(recovery).toContain("vaultsContext = undefined");
+      // The planning store and the subscription register must survive it.
+      expect(recovery).not.toContain("budgetsWithProgress = undefined");
+      expect(recovery).not.toContain("recurringPayments = undefined");
+    });
+
+    it("keeps the vault context when the planning store fails", () => {
+      const at = handler.indexOf("[Fin] planning data unavailable");
+      expect(at).toBeGreaterThan(-1);
+      const recovery = handler.slice(at, at + 260);
+      expect(recovery).toContain("budgetsWithProgress = undefined");
+      // This is the regression: a budgets failure must not clear the Vault.
+      expect(recovery).not.toContain("vaultsContext = undefined");
+      expect(recovery).not.toContain("commitments = undefined");
+    });
+
+    it("gives each boundary its own diagnosable log line", () => {
+      for (const message of [
+        "[Fin] subscriptions unavailable",
+        "[Fin] vault data unavailable",
+        "[Fin] planning data unavailable",
+        "[Fin] fee and balance detail unavailable",
+        "[Fin] balance history unavailable",
+      ]) {
+        expect(handler, `missing log for ${message}`).toContain(message);
+      }
+    });
+  });
 });

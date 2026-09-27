@@ -749,6 +749,13 @@ function formatVaults(ctx: FinancialContext): string {
     ` set, so they are the answer to how much, how often, which day, and when the next one is.` +
     ` Answer those from here and do not send the customer to the Vault screen for something` +
     ` written above.\n` +
+    `You are NOT limited to contributions that have already gone through. A customer asked how` +
+    ` often their Auto Fund was set for and was told "that setting isn't something I can see — I` +
+    ` only have the transactions that have gone through, not the schedule configuration. Open the` +
+    ` Vault in the app." Every part of that was wrong: the schedule configuration is above, the` +
+    ` frequency is in it, and the customer was sent to go and read something you were holding.` +
+    ` If they ask how many weeks, how often, which day, what amount or when the next one is,` +
+    ` answer it from the Auto Fund line.\n` +
     `NEVER WORK THE SCHEDULE OUT FROM THE CONTRIBUTION HISTORY. A customer who moved from one` +
     ` amount or day to another has old contributions that disagree with the current schedule, and` +
     ` reading the pattern instead of the schedule would confidently describe the arrangement they` +

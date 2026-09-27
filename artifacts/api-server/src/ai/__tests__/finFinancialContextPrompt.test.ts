@@ -198,6 +198,29 @@ describe("'how often did I set my Auto Fund?'", () => {
     expect(p).toMatch(/never send them to the Vault screen for a figure written above/i);
   });
 
+  // The observed production reply, quoted from a customer's screen:
+  //
+  //   "That setting isn't something I can see — I only have the transactions that have gone
+  //    through, not the schedule configuration. Open the Vault in the app to view or change
+  //    your auto-fund frequency."
+  //
+  // Every clause of that was false once the schedule is in the context, and the rationalisation
+  // is specific enough to be worth rebutting by name rather than in general terms.
+  it("rebuts the transactions-only rationalisation the live reply used", () => {
+    const p = prompt({ vaults });
+    expect(p).toMatch(/You are NOT limited to contributions that have already gone through/i);
+    expect(p).toMatch(/the schedule configuration is above, the frequency is in it/i);
+    expect(p).toMatch(/sent to go and read something you were holding/i);
+  });
+
+  it("covers the customer's own phrasing, including 'how many weeks'", () => {
+    // Asked as "My vault Auto fund is how many week do I set?" — the instruction has to reach
+    // that wording, not only a tidy "what is my Auto Fund frequency".
+    expect(prompt({ vaults })).toMatch(
+      /If they ask how many weeks, how often, which day, what amount or when the next one is/i,
+    );
+  });
+
   it("forbids deriving the schedule from the contribution history", () => {
     const p = prompt({ vaults });
     expect(p).toContain("NEVER WORK THE SCHEDULE OUT FROM THE CONTRIBUTION HISTORY");
