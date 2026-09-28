@@ -68,6 +68,46 @@ describe("opening a conversation", () => {
   });
 });
 
+describe("Start a new chat", () => {
+  it("abandons an open AI session and opens a genuinely new one", async () => {
+    // openSessionFor would hand the same session back; the button promises a clean thread.
+    const first = await session();
+    const fresh = await store.startNewSessionFor("user-1");
+    expect(fresh.id).not.toBe(first.id);
+    expect(fresh.status).toBe("AI");
+    expect((await store.sessionById(first.id))?.status).toBe("CLOSED");
+  });
+
+  it("abandons a session that was merely waiting for a human", async () => {
+    const first = await session();
+    await store.requestAgent(first.id);
+    const fresh = await store.startNewSessionFor("user-1");
+    expect(fresh.id).not.toBe(first.id);
+    expect((await store.sessionById(first.id))?.status).toBe("CLOSED");
+  });
+
+  it("does NOT end a live agent conversation from under the agent", async () => {
+    // A customer opening a new tab must not silently drop an agent who has already joined.
+    const first = await session();
+    await store.requestAgent(first.id);
+    await present("staff-9");
+    const claimed = await store.autoAssign(first.id);
+    expect(claimed?.status).toBe("WITH_AGENT");
+
+    const same = await store.startNewSessionFor("user-1");
+    expect(same.id).toBe(first.id);
+    expect(same.status).toBe("WITH_AGENT");
+  });
+
+  it("only touches the calling customer's sessions", async () => {
+    const mine = await session("user-a");
+    const theirs = await session("user-b");
+    await store.startNewSessionFor("user-a");
+    expect((await store.sessionById(theirs.id))?.status).toBe("AI");
+    expect((await store.sessionById(mine.id))?.status).toBe("CLOSED");
+  });
+});
+
 describe("ordering", () => {
   it("numbers messages from one upwards, with no gaps", async () => {
     const s = await session();

@@ -214,8 +214,11 @@ describe("AIService.askGeneralAssistant", () => {
     expect(result.degraded).toBe(true);
     expect(result.reason).toBe("RATE_LIMITED");
     expect(result.reply).not.toMatch(/throttl/i);
-    expect(result.reply).toMatch(/talk to a human/i);
+    // No dead ends: not the provider name, not "live chat" (this screen), and not a "Talk to a human"
+    // button that no longer exists now escalation is the assistant's job. Ask them to retry shortly.
+    expect(result.reply).not.toMatch(/talk to a human/i);
     expect(result.reply).not.toMatch(/live chat/i);
+    expect(result.reply).toMatch(/send your message again/i);
   });
 
   it("does not put balances or transactions in the general assistant's context", async () => {

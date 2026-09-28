@@ -77,7 +77,14 @@ export function registerLiveChatRoutes(app: Express, deps: Deps): void {
 
   app.post("/api/support/chat/sessions", isAuthenticated, async (req: any, res) => {
     try {
-      const session = await store.openSessionFor(getUserId(req));
+      // `fresh` is the "Start a new chat" button: abandon any open thread and begin a clean one.
+      // Without it, opening the screen reuses the customer's current conversation, which is what we
+      // want for a normal launch but the opposite of what the button promises.
+      const fresh = req.body?.fresh === true;
+      const userId = getUserId(req);
+      const session = fresh
+        ? await store.startNewSessionFor(userId)
+        : await store.openSessionFor(userId);
       res.json({ session: wireSession(session) });
     } catch (err: any) {
       console.error("[LiveChat] open failed:", err?.message);
@@ -205,41 +212,24 @@ export function registerLiveChatRoutes(app: Express, deps: Deps): void {
     },
   );
 
+  /*
+   * Escalation to a human is the assistant's decision, not a button the customer presses.
+   *
+   * A customer who could summon a person on demand made the AI a formality — the second screenshot
+   * showed exactly that: the customer was handed to the team after asking "Did I ask you to hand me
+   * over?". The only path to WAITING_AGENT now is the [HANDOVER] sentinel the assistant emits inside
+   * the messages handler above. This endpoint stays so any older app build calling it gets a clear,
+   * harmless answer instead of a 404, but it never escalates.
+   */
   app.post("/api/support/chat/sessions/:id/request-agent", isAuthenticated, async (req: any, res) => {
     const session = await ownedSession(req, res);
     if (!session) return;
-    if (session.status === "CLOSED") {
-      res.status(409).json({ code: "CHAT_CLOSED", message: "This chat has been closed." });
-      return;
-    }
-    try {
-      const updated = await store.requestAgent(session.id);
-      let current = updated ?? session;
-      if (session.status === "AI" && updated?.status === "WAITING_AGENT") {
-        await store.appendMessage({
-          sessionId: session.id,
-          author: "system",
-          text: "You're being connected to a member of our team. They'll join this chat shortly.",
-        });
-        const assigned = await store.autoAssign(session.id).catch((e) => {
-          console.error("[LiveChat] auto-assign failed:", e?.message);
-          return null;
-        });
-        if (assigned) {
-          current = assigned;
-          await store.appendMessage({
-            sessionId: session.id,
-            author: "system",
-            text: "A member of our team has joined the chat.",
-          });
-        }
-        await publishStatus(session.id);
-      }
-      res.json({ session: wireSession(current) });
-    } catch (err: any) {
-      console.error("[LiveChat] request-agent failed:", err?.message);
-      res.status(500).json({ message: "Could not reach the team just now." });
-    }
+    res.status(409).json({
+      code: "HANDOFF_IS_ASSISTANT_LED",
+      message:
+        "Tell PulsePay Support what you need — it will bring in a member of the team if the matter calls for one.",
+      session: wireSession(session),
+    });
   });
 
   app.post("/api/support/chat/sessions/:id/ticket", isAuthenticated, async (req: any, res) => {

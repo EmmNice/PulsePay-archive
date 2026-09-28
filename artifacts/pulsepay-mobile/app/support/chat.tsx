@@ -16,13 +16,11 @@ import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { AssistMark } from '@/components/brand/AssistMark';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
-import { api } from '@/lib/api';
-import { wantsHuman } from '@/lib/humanHandoffIntent';
 import { useLiveChat, type LiveChatMessage, type LiveChatSession } from '@/lib/liveChat';
 
 const GREETING =
   "Hi! You're chatting with PulsePay Support. Ask me anything and I'll do my best to help. " +
-  "If I can't, I'll pass you to a member of our team.";
+  "If it's something the team needs to handle, I'll bring one of them in.";
 
 export default function SupportChatScreen() {
   const colors = useColors();
@@ -36,54 +34,28 @@ export default function SupportChatScreen() {
     live,
     loading,
     sending,
-    withAssistant,
     withAgent,
     closed,
     send,
-    requestAgent,
     startNew,
     refreshSessions,
     openSession,
   } = useLiveChat();
 
   const [input, setInput] = useState('');
-  const [aiAvailable, setAiAvailable] = useState<boolean | null>(null);
   const [showHistory, setShowHistory] = useState(false);
-  const [escalating, setEscalating] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const status = await api.get<{ available: boolean }>('/api/ai/status');
-        if (!cancelled) setAiAvailable(status.available !== false);
-      } catch {
-        if (!cancelled) setAiAvailable(false);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, []);
 
   const onSend = useCallback(async () => {
     const text = input.trim();
     if (!text || sending || closed) return;
     setInput('');
     try {
+      // Send it, and nothing else. Whether a person is needed is the assistant's call, made from the
+      // reply it returns — the customer never escalates themselves. See the [HANDOVER] path server-side.
       await send(text);
-      if (wantsHuman(text)) await requestAgent();
     } catch {
     }
-  }, [input, sending, closed, send, requestAgent]);
-
-  const onRequestAgent = useCallback(async () => {
-    setEscalating(true);
-    try {
-      await requestAgent();
-    } catch {
-    } finally {
-      setEscalating(false);
-    }
-  }, [requestAgent]);
+  }, [input, sending, closed, send]);
 
   const onStartNew = useCallback(async () => {
     setShowHistory(false);
@@ -203,15 +175,29 @@ export default function SupportChatScreen() {
         title="PulsePay Support"
         subtitle={withAgent ? 'A member of our team is on this chat' : 'Powered by PulseAssist'}
         right={
-          <TouchableOpacity
-            onPress={onOpenHistory}
-            accessibilityRole="button"
-            accessibilityLabel="Previous chats"
-            testID="button-chat-history"
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-          >
-            <Feather name="clock" size={18} color={colors.mutedForeground} />
-          </TouchableOpacity>
+          <View style={styles.headerActions}>
+            {}
+            {!!session && (
+              <TouchableOpacity
+                onPress={onStartNew}
+                accessibilityRole="button"
+                accessibilityLabel="Start a new chat"
+                testID="button-header-new-chat"
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <Feather name="edit" size={18} color={colors.mutedForeground} />
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity
+              onPress={onOpenHistory}
+              accessibilityRole="button"
+              accessibilityLabel="Previous chats"
+              testID="button-chat-history"
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <Feather name="clock" size={18} color={colors.mutedForeground} />
+            </TouchableOpacity>
+          </View>
         }
       />
 
@@ -228,47 +214,13 @@ export default function SupportChatScreen() {
             {live
               ? withAgent
                 ? session.status === 'WAITING_AGENT'
-                  ? 'Waiting for a member of our team'
+                  ? 'Bringing in a member of our team'
                   : 'Connected to a member of our team'
                 : 'Live'
               : 'Reconnecting…'}
           </Text>
           {}
-          {withAssistant && (
-            <TouchableOpacity
-              onPress={onRequestAgent}
-              disabled={escalating}
-              accessibilityRole="button"
-              testID="button-request-agent"
-            >
-              <Text style={[styles.statusAction, { color: colors.primary }]}>
-                {escalating ? 'Connecting…' : 'Talk to a person'}
-              </Text>
-            </TouchableOpacity>
-          )}
-        </View>
-      )}
-
-      {}
-      {aiAvailable === false && !withAgent && !closed && (
-        <View
-          style={[
-            styles.offlineBanner,
-            { backgroundColor: `${colors.warning}14`, borderColor: `${colors.warning}40` },
-          ]}
-          testID="banner-assistant-offline"
-        >
-          <Feather name="alert-circle" size={14} color={colors.warning} />
-          <Text style={[styles.offlineBannerText, { color: colors.foreground }]}>
-            The assistant is offline. You can still reach a member of our team.
-          </Text>
-          <TouchableOpacity
-            onPress={onRequestAgent}
-            accessibilityRole="button"
-            testID="button-handoff-from-unavailable"
-          >
-            <Text style={[styles.offlineBannerAction, { color: colors.primary }]}>Talk to a person</Text>
-          </TouchableOpacity>
+          {}
         </View>
       )}
 
@@ -375,7 +327,7 @@ export default function SupportChatScreen() {
             <TextInput
               value={input}
               onChangeText={setInput}
-              placeholder={withAgent ? 'Message our team…' : 'Type your question...'}
+              placeholder={withAgent ? 'Message our team…' : 'Ask PulsePay Support…'}
               placeholderTextColor={colors.mutedForeground}
               style={[
                 styles.input,
@@ -466,10 +418,7 @@ const styles = StyleSheet.create({
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 12,
   },
-  statusAction: {
-    fontFamily: 'PlusJakartaSans_600SemiBold',
-    fontSize: 12,
-  },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 18 },
   historyPanel: {
     marginHorizontal: 16,
     marginTop: 10,
@@ -560,26 +509,5 @@ const styles = StyleSheet.create({
   newChatText: {
     fontFamily: 'PlusJakartaSans_600SemiBold',
     fontSize: 13.5,
-  },
-  offlineBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginHorizontal: 16,
-    marginTop: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  offlineBannerText: {
-    flex: 1,
-    fontFamily: 'PlusJakartaSans_400Regular',
-    fontSize: 12.5,
-    lineHeight: 17,
-  },
-  offlineBannerAction: {
-    fontFamily: 'PlusJakartaSans_600SemiBold',
-    fontSize: 12.5,
   },
 });

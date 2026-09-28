@@ -1262,7 +1262,10 @@ export const vaultSavings = pgTable("vault_savings", {
   name: text("name").notNull(),
   targetAmount: numeric("target_amount", { precision: 10, scale: 2 }).notNull(),
   savedAmount: numeric("saved_amount", { precision: 10, scale: 2 }).default("0.00").notNull(),
-  interestRate: numeric("interest_rate", { precision: 5, scale: 2 }).default("7.00").notNull(), // 7% p.a.
+  // A Vault pays no interest. This column is inert — nothing accrues or credits it anywhere in the
+  // product — and defaults to zero. It defaulted to "7.00", which no customer was ever paid and which
+  // the support assistant read and quoted as "7% a year". Kept only so old rows are not orphaned.
+  interestRate: numeric("interest_rate", { precision: 5, scale: 2 }).default("0.00").notNull(),
   lockUntil: timestamp("lock_until"),
   isLocked: boolean("is_locked").default(false).notNull(),
   isBroken: boolean("is_broken").default(false).notNull(),    // withdrawn early

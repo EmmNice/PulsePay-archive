@@ -37,11 +37,9 @@ export interface UseLiveChat {
   live: boolean;
   loading: boolean;
   sending: boolean;
-  withAssistant: boolean;
   withAgent: boolean;
   closed: boolean;
   send: (text: string) => Promise<{ handover: boolean; degraded: boolean } | null>;
-  requestAgent: () => Promise<void>;
   startNew: () => Promise<void>;
   reload: () => Promise<void>;
   refreshSessions: () => Promise<void>;
@@ -86,13 +84,16 @@ export function useLiveChat(): UseLiveChat {
     [absorb],
   );
 
-  const open = useCallback(async () => {
-    const { session: s } = await api.post<{ session: LiveChatSession }>(
-      '/api/support/chat/sessions',
-      {},
-    );
-    return load(s.id);
-  }, [load]);
+  const open = useCallback(
+    async (fresh = false) => {
+      const { session: s } = await api.post<{ session: LiveChatSession }>(
+        '/api/support/chat/sessions',
+        fresh ? { fresh: true } : {},
+      );
+      return load(s.id);
+    },
+    [load],
+  );
 
   const refreshSessions = useCallback(async () => {
     try {
@@ -255,17 +256,6 @@ export function useLiveChat(): UseLiveChat {
     [absorb, open, reload],
   );
 
-  const requestAgent = useCallback(async () => {
-    const id = sessionId.current;
-    if (!id) return;
-    const { session: s } = await api.post<{ session: LiveChatSession }>(
-      `/api/support/chat/sessions/${id}/request-agent`,
-      {},
-    );
-    setSession(s);
-    await reload();
-  }, [reload]);
-
   const startNew = useCallback(async () => {
     sessionId.current = null;
     lastSeq.current = 0;
@@ -273,7 +263,9 @@ export function useLiveChat(): UseLiveChat {
     setSession(null);
     setLoading(true);
     try {
-      await open();
+      // `true` = abandon the current thread and open a genuinely new one. Without it the server would
+      // hand back the still-open session and the button would look dead.
+      await open(true);
       await refreshSessions();
     } finally {
       setLoading(false);
@@ -289,11 +281,9 @@ export function useLiveChat(): UseLiveChat {
     sending,
     refreshSessions,
     openSession,
-    withAssistant: session?.status === 'AI',
     withAgent: session?.status === 'WAITING_AGENT' || session?.status === 'WITH_AGENT',
     closed: session?.status === 'CLOSED',
     send,
-    requestAgent,
     startNew,
     reload,
   };

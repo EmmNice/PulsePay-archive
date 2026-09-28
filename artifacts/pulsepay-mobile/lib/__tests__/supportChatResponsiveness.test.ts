@@ -9,16 +9,6 @@ const CHAT = fs.readFileSync(
 );
 
 describe("nothing blocks the first paint", () => {
-  it("has no full-screen spinner branch on the status probe", () => {
-    expect(CHAT).not.toMatch(/aiAvailable === null \?/);
-    expect(CHAT).not.toMatch(/styles\.centered/);
-  });
-
-  it("does not replace the screen when the assistant is offline", () => {
-    expect(CHAT).not.toMatch(/Support chat is unavailable/);
-    expect(CHAT).not.toMatch(/styles\.unavailableTitle/);
-  });
-
   it("renders the composer unconditionally", () => {
     const kav = CHAT.indexOf("<KeyboardAvoidingView");
     expect(kav).toBeGreaterThan(-1);
@@ -26,39 +16,32 @@ describe("nothing blocks the first paint", () => {
     expect(before).not.toMatch(/\?\s*\($/);
     expect(before).not.toMatch(/:\s*\($/);
   });
-});
 
-describe("offline degrades, it does not remove", () => {
-  it("shows a banner rather than a page", () => {
-    expect(CHAT).toMatch(/banner-assistant-offline/);
-    expect(CHAT).toMatch(/aiAvailable === false && !withAgent && !closed && \(/);
-  });
-
-  it("keeps the escalation reachable from the banner", () => {
-    const banner = CHAT.slice(CHAT.indexOf("banner-assistant-offline"));
-    expect(banner.slice(0, 700)).toMatch(/button-handoff-from-unavailable/);
-    expect(banner.slice(0, 700)).toMatch(/Talk to a person/);
-    expect(banner.slice(0, 700)).toMatch(/onRequestAgent/);
-  });
-
-  it("never fabricates a turn nobody said", () => {
-    expect(CHAT).not.toMatch(/if \(aiAvailable === false\)/);
-    expect(CHAT).not.toMatch(/I'm offline at the moment/);
-    expect(CHAT).not.toMatch(/Sorry, I'm having trouble right now/);
-    expect([...CHAT.matchAll(/aiAvailable/g)].length).toBeLessThan(8);
-  });
-
-  it("leaves the text box usable at all times", () => {
-    expect(CHAT).not.toMatch(/editable=\{/);
+  it("no longer probes an AI-availability endpoint to gate anything", () => {
+    // The old offline banner existed only to offer a customer-initiated handoff. With escalation
+    // now the assistant's job, the banner and its probe are gone.
+    expect(CHAT).not.toMatch(/aiAvailable/);
+    expect(CHAT).not.toMatch(/api\.get.*ai\/status/);
   });
 });
 
-describe("asking for a person fetches a person", () => {
-  it("sends the message first, then escalates directly", () => {
+describe("escalation is the assistant's, never the customer's", () => {
+  it("has no offline banner offering a person", () => {
+    expect(CHAT).not.toMatch(/banner-assistant-offline/);
+    expect(CHAT).not.toMatch(/button-handoff-from-unavailable/);
+  });
+
+  it("has no in-thread 'Talk to a person' button", () => {
+    expect(CHAT).not.toMatch(/button-request-agent/);
+    expect(CHAT).not.toMatch(/Talk to a person/);
+    expect(CHAT).not.toMatch(/withAssistant/);
+  });
+
+  it("the send handler only sends", () => {
     const send = CHAT.indexOf("await send(text)");
-    const keyword = CHAT.indexOf("if (wantsHuman(text)) await requestAgent()");
     expect(send).toBeGreaterThan(-1);
-    expect(keyword).toBeGreaterThan(send);
+    expect(CHAT).not.toMatch(/wantsHuman/);
+    expect(CHAT).not.toMatch(/requestAgent/);
   });
 
   it("does not raise a form or open a case", () => {
@@ -66,9 +49,8 @@ describe("asking for a person fetches a person", () => {
     expect(CHAT).not.toContain("ticketReference");
   });
 
-  it("offers an explicit way through while the assistant is handling it", () => {
-    expect(CHAT).toMatch(/button-request-agent/);
-    expect(CHAT).toMatch(/withAssistant && \(/);
+  it("leaves the text box usable whenever the composer is shown", () => {
+    expect(CHAT).not.toMatch(/editable=\{/);
   });
 });
 

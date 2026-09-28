@@ -147,14 +147,24 @@ describe("the prompt no longer sends a customer where they already are", () => {
     expect(prompt).toMatch(/Naming a screen INSIDE the app is fine/);
   });
 
-  it("treats 'I want to speak to a human' as an escalation, not a question to answer", () => {
-    expect(prompt).toMatch(/WHEN THE CUSTOMER ASKS FOR A HUMAN, ESCALATE/);
-    expect(prompt).toMatch(/Never\s+answer it with a list of ways to contact support/i);
+  it("does not hand a customer over just for asking for a human — it asks what they need first", () => {
+    // A customer asking for a person is not itself a reason to escalate; the MATTER decides.
+    expect(prompt).toMatch(/IF THE CUSTOMER ASKS FOR A HUMAN/);
+    expect(prompt).toMatch(/do not hand them over automatically/i);
+    expect(prompt).toMatch(/Ask, in one sentence, what\s*\n?\s*they need/i);
   });
 
-  it("the degraded reply names an action available from this screen", () => {
+  it("makes escalation the assistant's decision, tied to the matter not the customer's insistence", () => {
+    expect(prompt).toMatch(/it is your decision/i);
+    // The specific over-escalation the customer hit: a blunt correction must not trigger a handoff.
+    expect(prompt).toMatch(/No it's on Tier 2/);
+    expect(prompt).toMatch(/There is no\s*\n?\s*button in the app for the customer to summon a person/i);
+  });
+
+  it("the degraded reply points at no dead end and no button that no longer exists", () => {
     expect(GENERAL_UNAVAILABLE_REPLY).not.toMatch(/live chat/i);
-    expect(GENERAL_UNAVAILABLE_REPLY).toMatch(/talk to a human/i);
+    expect(GENERAL_UNAVAILABLE_REPLY).not.toMatch(/talk to a human/i);
+    expect(GENERAL_UNAVAILABLE_REPLY).toMatch(/send your message again/i);
   });
 });
 

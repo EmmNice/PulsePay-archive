@@ -80,6 +80,42 @@ export async function openSessionFor(userId: string): Promise<ChatSession> {
   return mapSession(created.rows[0]);
 }
 
+/**
+ * Start a brand-new conversation, abandoning whatever the customer had open.
+ *
+ * `openSessionFor` deliberately reuses an open session, which is right when the app just wants the
+ * customer's current chat. "Start a new chat" means the opposite: the customer wants a clean thread.
+ * Any non-closed session of theirs is closed first (attributed to the customer), so a fresh AI
+ * session is always inserted rather than the old one being handed back — which would make the button
+ * look broken.
+ *
+ * A session already WITH_AGENT is left alone: a customer should not be able to end a live agent
+ * conversation from under the agent by opening a new tab. In that one case the current session is
+ * returned, and the caller can decide what to show.
+ */
+export async function startNewSessionFor(userId: string): Promise<ChatSession> {
+  const live = await pool.query(
+    `SELECT * FROM support_chat_sessions
+      WHERE user_id = $1 AND status = 'WITH_AGENT'
+      ORDER BY updated_at DESC LIMIT 1`,
+    [userId],
+  );
+  if (live.rows[0]) return mapSession(live.rows[0]);
+
+  await pool.query(
+    `UPDATE support_chat_sessions
+        SET status = 'CLOSED', closed_at = now(), closed_by = $1, updated_at = now()
+      WHERE user_id = $1 AND status <> 'CLOSED'`,
+    [userId],
+  );
+
+  const created = await pool.query(
+    `INSERT INTO support_chat_sessions (user_id, status) VALUES ($1, 'AI') RETURNING *`,
+    [userId],
+  );
+  return mapSession(created.rows[0]);
+}
+
 export async function sessionById(id: number): Promise<ChatSession | null> {
   const { rows } = await pool.query(`SELECT * FROM support_chat_sessions WHERE id = $1`, [id]);
   return rows[0] ? mapSession(rows[0]) : null;

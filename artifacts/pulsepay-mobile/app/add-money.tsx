@@ -15,6 +15,8 @@ import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useAccountNumber } from '@/hooks/useAccountNumber';
+import { useAuth } from '@/context/AuthContext';
+import { fullName } from '@/lib/profileLogic';
 import { api } from '@/lib/api';
 import { toUserMessage } from '@/lib/errors';
 import { Button } from '@/components/Button';
@@ -68,6 +70,18 @@ function AddMoneyScreen() {
   const [cardError, setCardError] = useState('');
 
   const account = useAccountNumber();
+  const { user } = useAuth();
+  /*
+   * The account holder line, as the CUSTOMER's own PulsePay name.
+   *
+   * `account.accountName` is the raw name 9PSB hold on the NUBAN (e.g. "PP / Base Fan"), which only
+   * changes once 9PSB process a rename — so after an approved name change it stayed stale here while
+   * the account page already showed the new name, and it was showing an internal-looking string to
+   * the customer anyway. The name the customer expects to see is the one we own. The 9PSB-held name
+   * still matters for what OTHER banks return on a name enquiry, but that is server-side and not
+   * something to surface on this screen.
+   */
+  const holderName = fullName(user ?? {}) || account.accountName || '';
 
   const handleCopy = async () => {
     const acct = account.accountNumber;
@@ -222,7 +236,7 @@ function AddMoneyScreen() {
                         PulsePay
                       </Text>
                       <Text style={[styles.acctHolder, { color: colors.mutedForeground }]} numberOfLines={1}>
-                        {account.accountName ?? ''}
+                        {holderName}
                       </Text>
                     </View>
                   </View>

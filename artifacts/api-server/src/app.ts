@@ -91,6 +91,7 @@ import { runBillCatalogueMigration } from "./migrate_bill_catalogue";
 import { runVoucherMigration } from "./migrate_vouchers";
 import { runAdminProfileMigration } from "./migrate_admin_profiles";
 import { runStaffIdentityMigration } from "./migrate_staff_identity";
+import { runVaultInterestZeroMigration } from "./migrate_vault_interest_zero";
 import { registerStaffRoutes } from "./staff/staffRoutes";
 import { runCardMerchantMigration } from "./migrate_card_merchants";
 import { verifyCardTransactionIdentityMigration } from "./cardTransactionIdentityMigration";
@@ -912,6 +913,8 @@ app.use("/api/", generalApiLimiter);
     // VTpass prepaid balance snapshots — the only authoritative provider figure in the VAS pipeline.
     await runVasPrepaidMigration();
     await runTransferReferenceMigration();
+    // A Vault pays no interest; clear the "7.00" old rows carried so it cannot resurface.
+    await runVaultInterestZeroMigration();
   } catch (e) {
     logger.error(
       { err: e },

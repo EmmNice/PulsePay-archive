@@ -30,23 +30,27 @@ describe('the form and the sheet before it are both gone', () => {
   });
 });
 
-describe('asking for a person', () => {
-  it('flips the conversation rather than opening a case', () => {
-    expect(chatCode).toMatch(/requestAgent/);
-    expect(chatCode).not.toMatch(/ticketReference/);
-    expect(chatCode).not.toMatch(/support\/handoff/);
+describe('the customer cannot summon a person themselves', () => {
+  // Escalation is the assistant's decision, made from the reply it returns server-side (the
+  // [HANDOVER] sentinel). Every customer-initiated path is gone: no button, no typed-intent trigger.
+  it('has no "Talk to a person" affordance anywhere on the screen', () => {
+    expect(chat).not.toMatch(/button-request-agent/);
+    expect(chat).not.toMatch(/button-handoff-from-unavailable/);
+    expect(chat).not.toMatch(/Talk to a person/);
   });
 
-  it('sends what the customer typed before escalating', () => {
-    const send = chatCode.indexOf('await send(text)');
-    const escalate = chatCode.indexOf('if (wantsHuman(text)) await requestAgent()');
-    expect(send).toBeGreaterThan(-1);
-    expect(escalate).toBeGreaterThan(send);
+  it('does not escalate based on what the customer typed', () => {
+    expect(chatCode).not.toMatch(/wantsHuman/);
+    expect(chatCode).not.toMatch(/requestAgent/);
   });
 
-  it('is reachable by tapping as well as by typing', () => {
-    expect(chat).toMatch(/button-request-agent/);
-    expect(chat).toMatch(/Talk to a person/);
+  it('the send handler only sends, and lets the server decide on a person', () => {
+    expect(chatCode).toMatch(/await send\(text\);/);
+    expect(chatCode).not.toMatch(/if \(wantsHuman/);
+  });
+
+  it('the hook exposes no requestAgent for the screen to call', () => {
+    expect(hookCode).not.toMatch(/requestAgent/);
   });
 });
 
