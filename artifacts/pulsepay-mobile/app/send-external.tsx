@@ -27,6 +27,9 @@ import { groupAmountInput, sanitiseAmountInput } from '@/lib/amountInput';
 import { amountToWords } from '@workspace/statement-period';
 import { Banner } from '@/components/StateViews';
 import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';
+import { useAccountNumber } from '@/hooks/useAccountNumber';
+import { useClipboardAccountSuggestion } from '@/hooks/useClipboardAccountSuggestion';
+import { formatAccountForDisplay } from '@/lib/clipboardAccount';
 import { toUserMessage } from '@/lib/errors';
 import {
   bankBadge,
@@ -88,6 +91,19 @@ function SendExternalScreen() {
   const describeError = useMoneyError('transfer');
 
   const resolveRequestToken = useRef<string>('');
+
+  /*
+   * Read only while the form is on screen.
+   *
+   * `step === 'form'` keeps the clipboard untouched during review and PIN entry — there is nothing to
+   * offer there, and an iOS paste banner appearing over a PIN screen would be alarming for no reason.
+   */
+  const ownAccount = useAccountNumber();
+  const clipboardAccount = useClipboardAccountSuggestion({
+    current: accountNumber,
+    ownAccountNumber: ownAccount.accountNumber,
+    enabled: step === 'form',
+  });
 
   const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null);
 
@@ -542,6 +558,47 @@ function SendExternalScreen() {
                   </Pressable>
                 ) : null}
               </View>
+
+              {/*
+                The number already on the clipboard, offered rather than filled in.
+
+                Account numbers arrive in messages and get retyped digit by digit, which is the
+                slowest step here and the only one where a typo pays a stranger. Tapping this fills
+                the field and the name lookup then confirms the owner, exactly as if it had been
+                typed — nothing is skipped.
+              */}
+              {clipboardAccount.suggestion ? (
+                <View style={[styles.pasteRow, { borderTopColor: colors.border }]}>
+                  <Pressable
+                    onPress={() => {
+                      setAccountNumber(clipboardAccount.suggestion!);
+                      clipboardAccount.accept();
+                    }}
+                    style={styles.pasteTap}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Use copied account number ${formatAccountForDisplay(clipboardAccount.suggestion)}`}
+                    testID="transfer-clipboard-suggestion"
+                  >
+                    <Feather name="clipboard" size={14} color={colors.primary} />
+                    <Text style={[styles.pasteText, { color: colors.foreground }]} numberOfLines={1}>
+                      Use{' '}
+                      <Text style={{ fontFamily: 'PlusJakartaSans_600SemiBold' }}>
+                        {formatAccountForDisplay(clipboardAccount.suggestion)}
+                      </Text>
+                      {' '}from your clipboard
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={clipboardAccount.dismiss}
+                    hitSlop={10}
+                    accessibilityRole="button"
+                    accessibilityLabel="Dismiss the copied account number"
+                    testID="transfer-clipboard-dismiss"
+                  >
+                    <Feather name="x" size={16} color={colors.mutedForeground} />
+                  </Pressable>
+                </View>
+              ) : null}
 
               {}
               <TouchableOpacity
@@ -1085,6 +1142,24 @@ const styles = StyleSheet.create({
   stripTag: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 9.5 },
 
   smartBar: { borderWidth: 1.5, padding: 14, gap: 12 },
+  /*
+   * The clipboard offer, inside the account card and below the input.
+   *
+   * A hairline above it rather than a filled panel: this is a shortcut, not a result, and it must not
+   * compete with the resolved recipient name — which is the one thing on this screen the customer
+   * genuinely has to read before sending.
+   */
+  pasteRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  pasteTap: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 32 },
+  pasteText: { flex: 1, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
+
   smartRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   smartInput: {
     flex: 1,

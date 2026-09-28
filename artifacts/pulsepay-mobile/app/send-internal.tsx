@@ -4,6 +4,7 @@ import {
   Alert,
   KeyboardAvoidingView,
   Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -43,6 +44,9 @@ import {
 } from '@/lib/transferLogic';
 import type { ReceiptData } from '@/lib/receipt';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
+import { useAccountNumber } from '@/hooks/useAccountNumber';
+import { useClipboardAccountSuggestion } from '@/hooks/useClipboardAccountSuggestion';
+import { formatAccountForDisplay } from '@/lib/clipboardAccount';
 
 /*
  * `'pin'` is gone from this union.
@@ -130,6 +134,17 @@ function SendInternalScreen() {
   const receiptRef = useRef<View>(null);
   const receiptOwner = useReceiptOwner();
   const [identifier, setIdentifier] = useState(account ?? '');
+
+  /*
+   * Only while picking a recipient. Nothing to offer on the amount or success steps, and a paste
+   * banner over those would be noise the customer cannot act on.
+   */
+  const ownAccount = useAccountNumber();
+  const clipboardAccount = useClipboardAccountSuggestion({
+    current: identifier,
+    ownAccountNumber: ownAccount.accountNumber,
+    enabled: step === 'recipient',
+  });
   const [recipient, setRecipient] = useState<RecipientInfo | null>(null);
   /** Whether the review-and-authorise sheet is up. Mirrors send-external. */
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -555,6 +570,49 @@ function SendInternalScreen() {
             />
 
             {/*
+              The account number already on the clipboard.
+
+              This field also takes a @tag or an email, so the offer only ever appears for something
+              that is unambiguously a ten-digit account number — see lib/clipboardAccount.ts. Tapping
+              it sets `identifier`, and the debounced lookup above confirms the name from there, the
+              same as if it had been typed.
+            */}
+            {clipboardAccount.suggestion ? (
+              <View style={styles.pasteRow}>
+                <Pressable
+                  onPress={() => {
+                    setIdentifier(clipboardAccount.suggestion!);
+                    setError('');
+                    setRecipient(null);
+                    clipboardAccount.accept();
+                  }}
+                  style={styles.pasteTap}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Use copied account number ${formatAccountForDisplay(clipboardAccount.suggestion)}`}
+                  testID="internal-clipboard-suggestion"
+                >
+                  <Feather name="clipboard" size={14} color={colors.primary} />
+                  <Text style={[styles.pasteText, { color: colors.foreground }]} numberOfLines={1}>
+                    Use{' '}
+                    <Text style={{ fontFamily: 'PlusJakartaSans_600SemiBold' }}>
+                      {formatAccountForDisplay(clipboardAccount.suggestion)}
+                    </Text>
+                    {' '}from your clipboard
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={clipboardAccount.dismiss}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel="Dismiss the copied account number"
+                  testID="internal-clipboard-dismiss"
+                >
+                  <Feather name="x" size={16} color={colors.mutedForeground} />
+                </Pressable>
+              </View>
+            ) : null}
+
+            {/*
               A 10-digit account number resolves on its own, so this area has to
               account for it out loud: working, found, or stopped and why. The
               account holder's name is confirmed BEFORE the amount screen — it is
@@ -824,6 +882,15 @@ const styles = StyleSheet.create({
   stripName: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11.5 },
   stripAccount: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 9.5 },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
+  /*
+   * The clipboard offer. A plain row, not a card or a banner: it is a shortcut the customer may
+   * ignore, and it must not look like the confirmed recipient name, which is the one thing on this
+   * screen they have to read before sending.
+   */
+  pasteRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 2 },
+  pasteTap: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 32 },
+  pasteText: { flex: 1, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
+
   resolvingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 2 },
   hintText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18 },
   recipientCard: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderWidth: StyleSheet.hairlineWidth },
