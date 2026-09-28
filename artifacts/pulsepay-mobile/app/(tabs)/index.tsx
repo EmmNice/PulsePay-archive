@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   FlatList,
+  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -40,6 +41,8 @@ import { Avatar } from '@/components/Avatar';
 import { TransactionItem } from '@/components/TransactionItem';
 import { unreadCount, type InboxNotification } from '@/lib/notificationsLogic';
 import { initials } from '@/lib/profileLogic';
+import { useClipboardAccountSuggestion } from '@/hooks/useClipboardAccountSuggestion';
+import { formatAccountForDisplay } from '@/lib/clipboardAccount';
 import {
   HOME_RECENT_TX_COUNT,
   hasHiddenQuickActions,
@@ -90,6 +93,17 @@ function HomeScreen() {
   });
 
   const account = useAccountNumber();
+
+  /*
+   * The account number on the clipboard, offered the moment the customer lands here.
+   *
+   * `current: ''` because there is no input on this screen — eligibility is decided entirely by the
+   * parser and by excluding the customer's own number, which is the one they copy most often.
+   */
+  const clipboardAccount = useClipboardAccountSuggestion({
+    current: '',
+    ownAccountNumber: account.accountNumber,
+  });
   const queryClient = useQueryClient();
 
   const resolveAccount = useMutation({
@@ -230,6 +244,63 @@ function HomeScreen() {
               onRetryBalance={() => void walletQ.refetch()}
               lastUpdatedLabel={describeCacheAge(hydratedCacheAgeMs)}
             />
+
+            {/*
+              "I copied a number, I opened the app" — answered here rather than only on the transfer
+              screen, because opening the app IS the moment somebody acts on a number they were sent.
+
+              This is a shortcut into the transfer flow, not a transfer. Tapping it opens the send
+              screen with the number filled, where the name lookup confirms who owns it before
+              anything can move — the same steps as typing it by hand, minus the typing.
+
+              Never the customer's own account number: see lib/clipboardAccount.ts.
+            */}
+            {clipboardAccount.suggestion ? (
+              <View
+                style={[
+                  styles.pasteCard,
+                  { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius },
+                ]}
+              >
+                <Pressable
+                  onPress={() => {
+                    const acct = clipboardAccount.suggestion!;
+                    clipboardAccount.accept();
+                    router.push({ pathname: '/send-external', params: { account: acct } });
+                  }}
+                  style={styles.pasteTap}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Send money to copied account number ${formatAccountForDisplay(clipboardAccount.suggestion)}`}
+                  testID="home-clipboard-suggestion"
+                >
+                  {/*
+                    A bare glyph at full brand strength, not a tinted circle. `dashboardContrast`
+                    forbids tinting an icon surface with the icon's own colour on this screen — it
+                    washes out on one of the two themes — and a convenience row does not need the
+                    extra weight of a surface anyway.
+                  */}
+                  <Feather name="clipboard" size={18} color={colors.primary} />
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={[styles.pasteTitle, { color: colors.foreground }]} numberOfLines={1}>
+                      Send to {formatAccountForDisplay(clipboardAccount.suggestion)}
+                    </Text>
+                    <Text style={[styles.pasteSub, { color: colors.mutedForeground }]} numberOfLines={1}>
+                      From your clipboard. We'll confirm the name first.
+                    </Text>
+                  </View>
+                  <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
+                </Pressable>
+                <Pressable
+                  onPress={clipboardAccount.dismiss}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel="Dismiss the copied account number"
+                  testID="home-clipboard-dismiss"
+                >
+                  <Feather name="x" size={16} color={colors.mutedForeground} />
+                </Pressable>
+              </View>
+            ) : null}
 
             {}
             <View>
@@ -404,6 +475,25 @@ const styles = StyleSheet.create({
   },
   section: { gap: 4 },
   sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingBottom: 8 },
+  /*
+   * The clipboard shortcut, directly under the balance.
+   *
+   * A card rather than a bare row, because on the home screen it has to read as an offer worth
+   * noticing — but no accent fill, because it is a convenience and must not compete with the balance
+   * or with anything that reports the customer's money.
+   */
+  pasteCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  pasteTap: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 40 },
+  pasteTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
+  pasteSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, marginTop: 1 },
+
   sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
   seeAll: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
   txSkeleton: { height: 56, marginBottom: 4 },

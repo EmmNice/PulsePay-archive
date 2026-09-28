@@ -214,13 +214,36 @@ describe("the clipboard is only ever read on a transfer screen", () => {
     expect(read("hooks/useClipboardAccountSuggestion.ts")).toMatch(/catch\s*\{/);
   });
 
-  it("is not wired into any screen outside the two transfer flows", () => {
+  /*
+   * Three screens, named explicitly, because the point of the list is that it is SHORT.
+   *
+   * Home is on it deliberately: "I copied a number and opened the app" is the actual behaviour asked
+   * for, and the transfer screens alone did not deliver it. But a clipboard read belongs only where
+   * an account number is plausibly what the customer wants — not on the bills, cards or settings
+   * screens, where reading it would be surveillance with no purpose.
+   */
+  it("is wired into the three screens where an account number is the point, and nowhere else", () => {
     const { execSync } = require("node:child_process");
     const out = execSync(
       "grep -rl useClipboardAccountSuggestion app components || true",
       { cwd: require("node:path").join(__dirname, "..", ".."), encoding: "utf8" },
     ) as string;
     const files = out.split("\n").filter(Boolean).sort();
-    expect(files).toEqual(["app/send-external.tsx", "app/send-internal.tsx"]);
+    expect(files).toEqual([
+      "app/(tabs)/index.tsx",
+      "app/send-external.tsx",
+      "app/send-internal.tsx",
+    ]);
+  });
+
+  it("routes from home into the transfer flow rather than doing anything itself", () => {
+    // The home card is a shortcut into the send screen. It must not attempt a transfer, and the name
+    // lookup on that screen still has to confirm the owner.
+    const home = read("app/(tabs)/index.tsx");
+    const at = home.indexOf("home-clipboard-suggestion");
+    expect(at).toBeGreaterThan(-1);
+    const block = home.slice(Math.max(0, at - 700), at);
+    expect(block).toContain("router.push");
+    expect(block).toContain("'/send-external'");
   });
 });

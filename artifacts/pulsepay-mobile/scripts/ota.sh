@@ -39,11 +39,31 @@ fi
 # packager, not from a published update.
 CHANNELS=(preview production)
 
+# ── ANDROID ONLY, FOR NOW ─────────────────────────────────────────────────────
+#
+# There has never been a real iOS build of this app. The only one in EAS history is a
+# `ios-simulator` build from 2026-08-19, internal distribution — and that profile maps
+# to the `development` channel, not these two. Nothing on iOS polls `preview` or
+# `production`, so an iOS update reaches ZERO devices.
+#
+# It was not harmful, it was misleading. Every publish printed a confident iOS block
+# with runtime `1.0.0(1)` next to the Android one, which reads exactly like two
+# platforms being kept in step. Android is on versionCode 22; iOS never moved off
+# build number 1, which is the giveaway.
+#
+# WHEN YOU SHIP iOS: delete `--platform android` below. Nothing else here needs to
+# change — the channel loop already covers both audiences. Bump `ios.buildNumber` in
+# app.json for every native iOS build, for the same reason `versionCode` is bumped on
+# Android: `runtimeVersion.policy` is "nativeVersion", so a stale build number serves
+# updates to a binary that may not be able to run them.
+PLATFORM_ARGS=(--platform android)
+
 for channel in "${CHANNELS[@]}"; do
   echo ""
   echo "── publishing to branch: ${channel} ─────────────────────────────────────"
   EAS_NO_VCS=1 npx --yes eas-cli@latest update \
     --branch "$channel" \
+    "${PLATFORM_ARGS[@]}" \
     --message "$MESSAGE" \
     --non-interactive
 done
