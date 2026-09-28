@@ -164,10 +164,19 @@ export const NAME_SURFACES: readonly NameSurface[] = Object.freeze([
   },
   {
     id: "saved_beneficiaries.account_name",
-    class: "historical",
-    label: "Beneficiaries saved by other customers",
+    class: "provider",
+    label: "Beneficiary lists of customers who pay this one",
     reason:
-      "Another customer's own record of who they paid. Not ours to rewrite; it refreshes for them the next time they resolve the account.",
+      "A cached name enquiry, not a record of the past: it is there so a payer can recognise who they are paying. Once 9PSB hold the new name, every stored copy is a name the bank no longer returns, which reads to the payer as the wrong account.",
+    remedy:
+      "Rewritten from the confirmed wallet name as part of the approval. If it did not run, each payer's copy corrects the next time they send to this account.",
+  },
+  {
+    id: "statement_verifications.account_name",
+    class: "historical",
+    label: "Issued statement verification",
+    reason:
+      "What a statement said when it was issued, served to whoever scans the QR code on it — a landlord, an embassy, a lender. Each download mints a new reference holding the name at that moment, so rewriting old rows would make a document disagree with its own verification and read as forged.",
   },
   {
     id: "disputes.first_name",
@@ -229,10 +238,19 @@ export interface NameSurfaceOutcome {
 export function describeNameSurfaces(applied: {
   /** True once `users` has been written. */
   users: boolean;
-  /** True when the wallet name was mirrored from what the provider now holds. */
-  walletMirrored: boolean;
+  /**
+   * True when the wallet name was mirrored from what the provider now holds. Null when the customer
+   * has no wallet, so there is no wallet name to be stale.
+   */
+  walletMirrored: boolean | null;
   /** True when the QR settlement name was mirrored. Absent when the customer has no QR merchant. */
   qrMirrored?: boolean | null;
+  /**
+   * How many other customers' saved beneficiary rows were rewritten. Null when nobody has this
+   * customer saved. Zero is a success: every copy already carried the new name. `false` is a failure,
+   * which zero must never be mistaken for.
+   */
+  beneficiariesMirrored?: number | false | null;
   /** True when the customer holds at least one card that keeps its embossed name. */
   hasCard?: boolean;
 }): NameSurfaceOutcome[] {
@@ -250,7 +268,17 @@ export function describeNameSurfaces(applied: {
       // Null means the customer has no QR merchant, so there is nothing to report either way.
       if (applied.qrMirrored === null || applied.qrMirrored === undefined) continue;
       carries = applied.qrMirrored;
-    } else carries = applied.walletMirrored;
+    } else if (surface.id === "saved_beneficiaries.account_name") {
+      // Null means nobody has this customer saved. A count means the rewrite ran — including zero,
+      // which means every copy already carried the new name. `false` means it failed, and must not be
+      // confused with zero.
+      if (applied.beneficiariesMirrored === null || applied.beneficiariesMirrored === undefined) continue;
+      carries = applied.beneficiariesMirrored !== false;
+    } else {
+      // No wallet, so no wallet name and nothing to act on.
+      if (applied.walletMirrored === null) continue;
+      carries = applied.walletMirrored;
+    }
 
     // A card the customer does not have is not an outstanding item.
     if (surface.id === "virtual_cards.name_on_card" && !applied.hasCard) continue;

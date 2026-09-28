@@ -1,5 +1,11 @@
-import { and, eq } from "drizzle-orm";
-import { qrMerchants, users, virtualAccounts, virtualCards } from "@workspace/db";
+import { and, eq, ne, or } from "drizzle-orm";
+import {
+  qrMerchants,
+  savedBeneficiaries,
+  users,
+  virtualAccounts,
+  virtualCards,
+} from "@workspace/db";
 import { db as defaultDb } from "./db";
 import type { NameTriple } from "./nameChangeSchedule";
 import { cancelNamePatch } from "./nameChangeSchedule";
@@ -94,6 +100,12 @@ export interface ApplyNameNowResult {
   applied: boolean;
   wallet: MirrorWalletNameResult;
   /**
+   * How many other customers' saved beneficiary rows were rewritten to the new name. Null when
+   * nobody has this customer saved, which is not the same as having failed to update them, which is
+   * `false`.
+   */
+  beneficiariesMirrored: number | false | null;
+  /**
    * Whether the QR settlement account name was mirrored. Null when the customer has no QR merchant.
    *
    * Null rather than false on purpose: "there is nothing to update" and "there was something and it
@@ -137,6 +149,59 @@ export async function mirrorQrSettlementName(
   return true;
 }
 
+/**
+ * Put the customer's new name into every OTHER customer's saved beneficiary list.
+ *
+ * `saved_beneficiaries.account_name` is a cached name-enquiry result, not a historical record: it is
+ * there so somebody can recognise who they are paying. Once 9PSB have renamed the account, a fresh
+ * enquiry returns the new name, so every stored copy is simply out of date — and a payer looking at a
+ * name the bank no longer returns has every reason to think they have the wrong account.
+ *
+ * It was previously left to heal itself "the next time they resolve the account". It does not:
+ *   - for an internal beneficiary the refresh happens in the transfer-completion handler, so the
+ *     stale name is on screen throughout the flow where they pick the person and confirm, and only
+ *     corrects AFTER the money has moved;
+ *   - and that write stores `firstName` alone, so a surname change never propagates at all.
+ *
+ * Scoped to this account number at this bank. A ten-digit NUBAN is not globally unique across banks,
+ * and renaming a stranger's beneficiary at another bank would be far worse than a stale one.
+ */
+export async function mirrorBeneficiaryName(
+  input: { accountNumber: string; heldName: string; bankCode?: string | null; db?: Database },
+): Promise<number | null> {
+  const db = input.db ?? defaultDb;
+  const heldName = input.heldName.trim();
+  if (!heldName) return null;
+
+  const sameAccount = and(
+    eq(savedBeneficiaries.accountNumber, input.accountNumber),
+    // Rows saved by an internal transfer are ours by construction; an external row is only the same
+    // person if it also names the bank the wallet lives at.
+    input.bankCode
+      ? or(
+          eq(savedBeneficiaries.transferType, "internal"),
+          eq(savedBeneficiaries.bankCode, input.bankCode),
+        )
+      : eq(savedBeneficiaries.transferType, "internal"),
+  );
+
+  const existing = await db
+    .select({ id: savedBeneficiaries.id })
+    .from(savedBeneficiaries)
+    .where(sameAccount)
+    .limit(1);
+  // Nobody has this customer saved. Nothing to update, and nothing to report either way.
+  if (existing.length === 0) return null;
+
+  const updated = await db
+    .update(savedBeneficiaries)
+    .set({ accountName: heldName })
+    .where(and(sameAccount, ne(savedBeneficiaries.accountName, heldName)))
+    .returning({ id: savedBeneficiaries.id });
+
+  return updated.length;
+}
+
 export async function applyNameChangeNow(
   input: {
     userId: string;
@@ -157,8 +222,31 @@ export async function applyNameChangeNow(
     .where(eq(users.id, input.userId));
 
   let wallet: MirrorWalletNameResult = { columnUpdated: false, blobUpdated: false };
-  let walletMirrored = false;
+  let walletMirrored: boolean | null = false;
   let qrSettlementMirrored: boolean | null = null;
+  let beneficiariesMirrored: number | false | null = null;
+
+  /*
+   * Does this customer have a wallet at all, and which bank is it at?
+   *
+   * Asked rather than inferred from `input.accountNumber`, which the caller only supplies for a
+   * current-provider account. Without this, a customer with no wallet was told their wallet name
+   * still showed the old name — an outstanding item pointing at nothing, which is how a report full of
+   * noise stops being read. A failed lookup falls back to the conservative answer.
+   */
+  let hasWallet = !!input.accountNumber;
+  let walletBankCode: string | null = null;
+  try {
+    const rows = await db
+      .select({ id: virtualAccounts.id, bankCode: virtualAccounts.bankCode })
+      .from(virtualAccounts)
+      .where(eq(virtualAccounts.userId, input.userId))
+      .limit(1);
+    hasWallet = rows.length > 0;
+    walletBankCode = rows[0]?.bankCode ?? null;
+  } catch {
+    /* keep the fallback */
+  }
 
   if (input.providerHeldName && input.accountNumber) {
     try {
@@ -190,10 +278,26 @@ export async function applyNameChangeNow(
         qrSettlementMirrored = false;
         deps.onStaleSurface?.({ userId: input.userId, surface: "qr_merchants.account_name" });
       }
+
+      try {
+        beneficiariesMirrored = await mirrorBeneficiaryName({
+          accountNumber: input.accountNumber,
+          heldName: input.providerHeldName,
+          bankCode: walletBankCode,
+          db,
+        });
+      } catch {
+        // `false`, not 0 — "the rewrite failed" must never read as "nothing needed rewriting".
+        beneficiariesMirrored = false;
+        deps.onStaleSurface?.({ userId: input.userId, surface: "saved_beneficiaries.account_name" });
+      }
     }
+  } else if (!hasWallet) {
+    // No wallet, so no wallet name. Not an outstanding item.
+    walletMirrored = null;
   } else {
-    // No confirmed provider name means the bank has not renamed the account, so there is nothing
-    // truthful to mirror. Reported rather than forced — see nameSurfaces.ts.
+    // There is a wallet and the bank has not renamed it, so there is nothing truthful to mirror.
+    // Reported rather than forced — see nameSurfaces.ts.
     deps.onStaleSurface?.({ userId: input.userId, surface: "virtual_accounts.account_name" });
   }
 
@@ -225,11 +329,13 @@ export async function applyNameChangeNow(
   return {
     applied: true,
     wallet,
+    beneficiariesMirrored,
     qrSettlementMirrored,
     surfaces: describeNameSurfaces({
       users: true,
       walletMirrored,
       qrMirrored: qrSettlementMirrored,
+      beneficiariesMirrored,
       hasCard,
     }),
   };

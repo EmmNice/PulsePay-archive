@@ -19,6 +19,7 @@ const {
   applyNameChangeNow,
   mirrorWalletName,
   mirrorQrSettlementName,
+  mirrorBeneficiaryName,
   allAccountsWithName,
   applyNamePatch,
 } = await import("../nameChangeApply");
@@ -68,6 +69,17 @@ beforeAll(async () => {
       name_on_card text,
       status text DEFAULT 'active'
     );
+    CREATE TABLE saved_beneficiaries (
+      id serial PRIMARY KEY,
+      user_id text,
+      account_number text,
+      account_name text,
+      bank_code text DEFAULT 'internal',
+      bank_name text DEFAULT 'PulsePay',
+      transfer_type text DEFAULT 'external',
+      last_used_at timestamp,
+      use_count integer DEFAULT 1
+    );
     CREATE TABLE qr_merchants (
       id serial PRIMARY KEY,
       user_id text,
@@ -86,13 +98,13 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await client.exec(
-    `DELETE FROM users; DELETE FROM virtual_accounts; DELETE FROM virtual_cards; DELETE FROM qr_merchants;`,
+    `DELETE FROM users; DELETE FROM virtual_accounts; DELETE FROM virtual_cards; DELETE FROM qr_merchants; DELETE FROM saved_beneficiaries;`,
   );
   await client.exec(`
     INSERT INTO users (id, first_name, last_name, kyc_tier, allow_name_edit)
     VALUES ('u1', 'Fan', 'Base', 3, true);
-    INSERT INTO virtual_accounts (user_id, account_reference, account_name, account_number, bank_name, provider, all_accounts)
-    VALUES ('u1', 'ref-u1', 'PP / Base Fan', '1100090640', '9PSB', 'psb',
+    INSERT INTO virtual_accounts (user_id, account_reference, account_name, account_number, bank_name, bank_code, provider, all_accounts)
+    VALUES ('u1', 'ref-u1', 'PP / Base Fan', '1100090640', '9PSB', '120001', 'psb',
       '[{"accountNumber":"1100090640","bankName":"9PSB","bankCode":"120001","accountName":"PULSEPAY/BASE FAN"}]');
   `);
 });
@@ -281,6 +293,166 @@ describe("applyNameChangeNow", () => {
     );
     const r: any = await client.query(`SELECT name_on_card FROM virtual_cards WHERE card_id = 'card-1'`);
     expect(r.rows[0].name_on_card).toBe("BASE FAN");
+  });
+});
+
+describe("the customers who pay this one stop seeing the old name", () => {
+  // The surface the complaint was really about. Another customer's saved list is a cached name
+  // enquiry, and once 9PSB hold the new name the stored copy is a name the bank no longer returns.
+  const saveBeneficiary = (
+    owner: string,
+    accountNumber = "1100090640",
+    accountName = "Fan",
+    opts: { bankCode?: string; transferType?: string } = {},
+  ) =>
+    client.query(
+      `INSERT INTO saved_beneficiaries (user_id, account_number, account_name, bank_code, bank_name, transfer_type)
+       VALUES ($1, $2, $3, $4, 'PulsePay', $5)`,
+      [
+        owner,
+        accountNumber,
+        accountName,
+        opts.bankCode ?? "pulsepay",
+        opts.transferType ?? "internal",
+      ],
+    );
+
+  const savedName = async (owner: string) => {
+    const r: any = await client.query(
+      `SELECT account_name FROM saved_beneficiaries WHERE user_id = $1`,
+      [owner],
+    );
+    return r.rows[0]?.account_name;
+  };
+
+  it("rewrites every other customer's copy, not just the one who transfers next", async () => {
+    await saveBeneficiary("u2");
+    await saveBeneficiary("u3");
+    const count = await mirrorBeneficiaryName({
+      accountNumber: "1100090640",
+      heldName: "PULSEPAY/CHUKWUEMEKA GODSON",
+      bankCode: "120001",
+      db: testDb as any,
+    });
+    expect(count).toBe(2);
+    expect(await savedName("u2")).toBe("PULSEPAY/CHUKWUEMEKA GODSON");
+    expect(await savedName("u3")).toBe("PULSEPAY/CHUKWUEMEKA GODSON");
+  });
+
+  it("fixes a surname-only change, which the old self-healing path could never do", async () => {
+    // The internal-transfer write stores `firstName` alone, so re-saving produced the same value and
+    // a changed surname never propagated at all.
+    await saveBeneficiary("u2", "1100090640", "Fan");
+    await mirrorBeneficiaryName({
+      accountNumber: "1100090640",
+      heldName: "PULSEPAY/CHUKWUEMEKA GODSON",
+      bankCode: "120001",
+      db: testDb as any,
+    });
+    expect(await savedName("u2")).toContain("CHUKWUEMEKA");
+  });
+
+  it("leaves a different person who happens to share the account number at another bank", async () => {
+    // A ten-digit NUBAN is not unique across banks. Renaming a stranger's beneficiary would be far
+    // worse than leaving one stale.
+    await saveBeneficiary("u2", "1100090640", "SOMEBODY ELSE", {
+      bankCode: "044",
+      transferType: "external",
+    });
+    const count = await mirrorBeneficiaryName({
+      accountNumber: "1100090640",
+      heldName: "PULSEPAY/CHUKWUEMEKA GODSON",
+      bankCode: "120001",
+      db: testDb as any,
+    });
+    expect(count).toBeNull();
+    expect(await savedName("u2")).toBe("SOMEBODY ELSE");
+  });
+
+  it("updates an external row saved at the wallet's own bank", async () => {
+    await saveBeneficiary("u2", "1100090640", "PULSEPAY/BASE FAN", {
+      bankCode: "120001",
+      transferType: "external",
+    });
+    expect(
+      await mirrorBeneficiaryName({
+        accountNumber: "1100090640",
+        heldName: "PULSEPAY/CHUKWUEMEKA GODSON",
+        bankCode: "120001",
+        db: testDb as any,
+      }),
+    ).toBe(1);
+  });
+
+  it("reports null when nobody has this customer saved", async () => {
+    expect(
+      await mirrorBeneficiaryName({
+        accountNumber: "1100090640",
+        heldName: "PULSEPAY/CHUKWUEMEKA GODSON",
+        bankCode: "120001",
+        db: testDb as any,
+      }),
+    ).toBeNull();
+  });
+
+  it("reports zero — not null — when every copy already carries the new name", async () => {
+    // Zero means there was something to check and nothing to change. Null means there was nobody.
+    await saveBeneficiary("u2", "1100090640", "PULSEPAY/CHUKWUEMEKA GODSON");
+    expect(
+      await mirrorBeneficiaryName({
+        accountNumber: "1100090640",
+        heldName: "PULSEPAY/CHUKWUEMEKA GODSON",
+        bankCode: "120001",
+        db: testDb as any,
+      }),
+    ).toBe(0);
+  });
+
+  it("is rewritten by an approval, and counted in the result", async () => {
+    await saveBeneficiary("u2");
+    const result = await applyNameChangeNow(
+      { userId: "u1", name: GODSON, kycTier: 3, providerHeldName: "PULSEPAY/CHUKWUEMEKA GODSON", accountNumber: "1100090640" },
+      { db: testDb as any },
+    );
+    expect(result.beneficiariesMirrored).toBe(1);
+    expect(await savedName("u2")).toBe("PULSEPAY/CHUKWUEMEKA GODSON");
+  });
+
+  it("is left alone when 9PSB have not renamed the wallet", async () => {
+    // Our copy must match what a name enquiry returns. Writing the requested name early would make
+    // the payer's list disagree with the bank.
+    await saveBeneficiary("u2");
+    const result = await applyNameChangeNow(
+      { userId: "u1", name: GODSON, kycTier: 3, providerHeldName: null, accountNumber: "1100090640" },
+      { db: testDb as any },
+    );
+    expect(result.beneficiariesMirrored).toBeNull();
+    expect(await savedName("u2")).toBe("Fan");
+  });
+});
+
+describe("a customer with no wallet is not told their wallet is stale", () => {
+  it("reports no wallet surface at all", async () => {
+    // An outstanding item pointing at nothing is how a report stops being read.
+    await client.exec(`DELETE FROM virtual_accounts`);
+    const stale: string[] = [];
+    const result = await applyNameChangeNow(
+      { userId: "u1", name: GODSON, kycTier: 3, providerHeldName: null, accountNumber: null },
+      { db: testDb as any, onStaleSurface: ({ surface }) => stale.push(surface) },
+    );
+    expect(stale).not.toContain("virtual_accounts.account_name");
+    expect(result.surfaces.some((s) => s.id === "virtual_accounts.account_name")).toBe(false);
+    // The name still landed where PulsePay owns it.
+    expect((await userRow()).first_name).toBe("Godson");
+  });
+
+  it("still reports the wallet when one exists and the bank has not renamed it", async () => {
+    const stale: string[] = [];
+    await applyNameChangeNow(
+      { userId: "u1", name: GODSON, kycTier: 3, providerHeldName: null, accountNumber: "1100090640" },
+      { db: testDb as any, onStaleSurface: ({ surface }) => stale.push(surface) },
+    );
+    expect(stale).toContain("virtual_accounts.account_name");
   });
 });
 

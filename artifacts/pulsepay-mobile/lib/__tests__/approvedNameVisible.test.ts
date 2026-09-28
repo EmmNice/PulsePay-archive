@@ -149,3 +149,34 @@ describe("both screens actually act on it", () => {
     expect(src).toMatch(/refreshedForRequest/);
   });
 });
+
+
+describe("returning to the app is enough to see an approved name", () => {
+  // The screen-level refresh above only fires on the name-change screen. An approval the customer
+  // never went looking for — they just tapped the push notification — has to land too, and `user` was
+  // fetched exactly once per cold launch.
+  const authContext = async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    return fs.readFileSync(
+      path.join(__dirname, "..", "..", "context", "AuthContext.tsx"),
+      "utf8",
+    );
+  };
+
+  it("refetches the profile when the app comes back to the foreground", async () => {
+    const src = await authContext();
+    const onActive = /next === 'active'\)\s*\{([\s\S]*?)\n\s*\}/.exec(src);
+    expect(onActive, "the AppState listener should still handle 'active'").not.toBeNull();
+    expect(onActive![1]).toMatch(/refreshUser\(\)/);
+  });
+
+  it("declares refreshUser before the listener that depends on it", async () => {
+    // Naming `refreshUser` in the dependency array above its own `const` is a
+    // use-before-initialisation error on EVERY render, which would take the whole app down rather
+    // than fail quietly. Pinned so a tidy-up cannot reintroduce it.
+    const src = await authContext();
+    expect(src.indexOf("const refreshUser")).toBeGreaterThan(-1);
+    expect(src.indexOf("const refreshUser")).toBeLessThan(src.indexOf("AppState.addEventListener"));
+  });
+});

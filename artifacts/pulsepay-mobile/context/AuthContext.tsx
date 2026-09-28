@@ -209,20 +209,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await resetFinThread();
   }, [resetFinThread]);
 
-  useEffect(() => {
-    const userId = user?.id;
-    if (!userId) return;
-    const sub = AppState.addEventListener('change', (next) => {
-      if (next === 'background' || next === 'inactive') {
-        void saveQueryCache(userId);
-        void markFinAwaySince();
-      } else if (next === 'active') {
-        void resetFinThreadAfterAbsence();
-      }
-    });
-    return () => sub.remove();
-  }, [user?.id, resetFinThreadAfterAbsence]);
-
   const initAuth = async () => {
     const bioPref = await preferenceStore
       .get(PREFERENCE_KEYS.biometricPreferred)
@@ -266,6 +252,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(me);
     } catch {}
   }, []);
+
+  /*
+   * Foreground: save nothing, re-read who the customer is.
+   *
+   * `user` was only ever fetched by `initAuth` on a cold launch, so anything changed server-side
+   * while the app sat in the background stayed invisible until the app was killed and relaunched —
+   * which on a phone can be days. The case that matters is a name change: an admin approves it, we
+   * send a push saying so, the customer opens the app from that very notification, and the old name
+   * is still on the home screen.
+   *
+   * Declared below `refreshUser` on purpose: naming it in the dependency array above its own `const`
+   * would be a use-before-initialisation error every render.
+   */
+  useEffect(() => {
+    const userId = user?.id;
+    if (!userId) return;
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'background' || next === 'inactive') {
+        void saveQueryCache(userId);
+        void markFinAwaySince();
+      } else if (next === 'active') {
+        void refreshUser();
+        void resetFinThreadAfterAbsence();
+      }
+    });
+    return () => sub.remove();
+  }, [user?.id, refreshUser, resetFinThreadAfterAbsence]);
 
   const settleAfterSignIn = useCallback(() => {
     resetSessionExpiryLatch();

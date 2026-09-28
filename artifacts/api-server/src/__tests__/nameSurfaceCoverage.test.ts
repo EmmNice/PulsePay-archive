@@ -25,7 +25,7 @@
 // The test therefore checks CLASSIFICATION, not blanket mutation.
 
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
@@ -48,6 +48,9 @@ const NOT_CUSTOMER_NAMES = new Set([
   "admin_invites",
   "admin_profiles",
   "admin_users",
+  // Also staff, and created by raw SQL rather than drizzle.
+  "staff_accounts",
+  "staff_invites",
   // A biller, a bank, a product — not a person.
   "banks",
   "bill_catalogue_items",
@@ -83,11 +86,56 @@ function schemaNameColumns(): Array<{ table: string; column: string }> {
   return found;
 }
 
+/** The same column names, as they appear in raw SQL: bare identifiers rather than quoted strings. */
+const SQL_NAME_COLUMN =
+  /^((?:[a-z_]*_)?(?:first|middle|last|full|sender|holder|beneficiary|customer|account|recipient_account|name_on)_name|name_on_card)$/;
+
+/**
+ * Name columns in tables created by raw SQL rather than drizzle.
+ *
+ * Not every table is in the drizzle schema. `statement_verifications` is created by
+ * `migrate_statement_verification.ts` and holds `account_name`, which is served by an UNAUTHENTICATED
+ * endpoint to anyone scanning the QR code on a statement — the most publicly visible name in the
+ * product. Scanning only the drizzle schema meant the registry could not see it, so "everything is
+ * classified" was true of the schema and false of the database.
+ */
+function sqlMigrationNameColumns(): Array<{ table: string; column: string }> {
+  const dir = join(__dirname, "..");
+  const found: Array<{ table: string; column: string }> = [];
+
+  for (const file of readdirSync(dir).filter((f) => /^migrate_.*\.ts$/.test(f))) {
+    const src = readFileSync(join(dir, file), "utf8").replace(/\r\n/g, "\n");
+    // These files name their table in a `TABLE` const and interpolate it into the DDL.
+    const tableConst = /export const TABLE\s*=\s*"([a-z_]+)"/.exec(src)?.[1] ?? null;
+
+    const create = /CREATE TABLE(?:\s+IF NOT EXISTS)?\s+(\$\{TABLE\}|[a-z_]+)\s*\(([\s\S]*?)\n\s*\);/g;
+    let block: RegExpExecArray | null;
+    while ((block = create.exec(src))) {
+      const table = block[1] === "${TABLE}" ? tableConst : block[1]!;
+      if (!table) continue;
+      for (const line of block[2]!.split("\n")) {
+        const col = /^\s*([a-z_]+)\s+(?:text|varchar)\b/.exec(line);
+        if (col && SQL_NAME_COLUMN.test(col[1]!)) found.push({ table, column: col[1]! });
+      }
+    }
+  }
+
+  return found;
+}
+
 describe("the registry covers every name in the database", () => {
-  const columns = schemaNameColumns();
+  const columns = [...schemaNameColumns(), ...sqlMigrationNameColumns()];
 
   it("found name columns to check, so the scan is not silently passing on zero", () => {
     expect(columns.length).toBeGreaterThan(8);
+  });
+
+  it("scans tables created by raw SQL too, not only the drizzle schema", () => {
+    // If this scan ever silently returns nothing, the most publicly visible name in the product —
+    // the one on a statement's verification page — stops being guarded, and the suite still passes.
+    expect(sqlMigrationNameColumns().map((c) => `${c.table}.${c.column}`)).toContain(
+      "statement_verifications.account_name",
+    );
   });
 
   it("classifies every customer-name column", () => {
@@ -180,6 +228,63 @@ describe("what the admin is told after approving", () => {
     expect(summariseNameSurfaces(outcomes)).toContain("Wallet account name");
   });
 
+  it("says nothing about the wallet for a customer who has no wallet", () => {
+    // An outstanding item pointing at nothing is how a report stops being read.
+    const outcomes = describeNameSurfaces({ users: true, walletMirrored: null });
+    expect(outcomes.some((o) => o.id === "virtual_accounts.account_name")).toBe(false);
+    expect(outcomes.some((o) => o.id === "virtual_accounts.all_accounts")).toBe(false);
+    expect(summariseNameSurfaces(outcomes)).toMatch(/every surface PulsePay controls/i);
+  });
+
+  it("counts the other customers whose beneficiary list was rewritten", () => {
+    // The surface the customer's complaint was really about: other people still seeing the old name.
+    const outcomes = describeNameSurfaces({
+      users: true,
+      walletMirrored: true,
+      beneficiariesMirrored: 4,
+    });
+    const saved = outcomes.find((o) => o.id === "saved_beneficiaries.account_name")!;
+    expect(saved.carriesNewName).toBe(true);
+  });
+
+  it("treats zero rewritten rows as success, not as a failure", () => {
+    // Zero means every stored copy already carried the new name. Nothing to do.
+    const outcomes = describeNameSurfaces({
+      users: true,
+      walletMirrored: true,
+      beneficiariesMirrored: 0,
+    });
+    expect(outcomes.find((o) => o.id === "saved_beneficiaries.account_name")!.carriesNewName).toBe(true);
+  });
+
+  it("reports a failed beneficiary rewrite, which zero must not be mistaken for", () => {
+    const outcomes = describeNameSurfaces({
+      users: true,
+      walletMirrored: true,
+      beneficiariesMirrored: false,
+    });
+    const saved = outcomes.find((o) => o.id === "saved_beneficiaries.account_name")!;
+    expect(saved.carriesNewName).toBe(false);
+    expect(saved.remedy).toMatch(/next time they send/i);
+  });
+
+  it("says nothing about beneficiaries when nobody has this customer saved", () => {
+    const outcomes = describeNameSurfaces({
+      users: true,
+      walletMirrored: true,
+      beneficiariesMirrored: null,
+    });
+    expect(outcomes.some((o) => o.id === "saved_beneficiaries.account_name")).toBe(false);
+  });
+
+  it("never reports the publicly verifiable statement name as outstanding", () => {
+    // Served unauthenticated to whoever scans a statement's QR code. Each download mints a fresh
+    // reference with the name at that moment, so old rows are correct and must not be rewritten.
+    expect(nameSurface("statement_verifications.account_name")!.class).toBe("historical");
+    const outcomes = describeNameSurfaces({ users: true, walletMirrored: false, hasCard: true });
+    expect(outcomes.some((o) => o.id === "statement_verifications.account_name")).toBe(false);
+  });
+
   it("names the card, but only for a customer who has one", () => {
     const withCard = describeNameSurfaces({ users: true, walletMirrored: true, hasCard: true });
     expect(withCard.some((o) => o.id === "virtual_cards.name_on_card")).toBe(true);
@@ -235,6 +340,17 @@ describe("the approval path reports it instead of logging it", () => {
 
 describe("the apply path writes the wallet and the QR settlement name together", () => {
   const apply = readFileSync(join(__dirname, "..", "nameChangeApply.ts"), "utf8");
+
+  it("rewrites the beneficiary lists of everyone who pays this customer", () => {
+    expect(apply).toContain("mirrorBeneficiaryName");
+    expect(apply).toContain("savedBeneficiaries");
+  });
+
+  it("scopes the beneficiary rewrite to the wallet's own bank", () => {
+    // A ten-digit NUBAN is not unique across banks; an unscoped update would rename a stranger's
+    // beneficiary at another bank.
+    expect(apply).toContain("bankCode: walletBankCode");
+  });
 
   it("mirrors the QR settlement account name, which was drifting", () => {
     // Same 9PSB wallet as `virtual_accounts`, so the same name — and nothing was updating it.

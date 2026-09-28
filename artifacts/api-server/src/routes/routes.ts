@@ -6896,6 +6896,7 @@ export async function registerRoutes(
          * change. This is returned to them instead. See nameSurfaces.ts.
          */
         let nameSurfaces: NameSurfaceOutcome[] = [];
+        let beneficiariesMirrored: number | false | null = null;
 
         if (nameWasRequested) {
           const applyResult = await applyNameChangeNow(
@@ -6922,6 +6923,7 @@ export async function registerRoutes(
             },
           );
           nameSurfaces = applyResult.surfaces;
+          beneficiariesMirrored = applyResult.beneficiariesMirrored;
         } else {
           await db
             .update(users)
@@ -7000,6 +7002,11 @@ export async function registerRoutes(
                   summary: summariseNameSurfaces(nameSurfaces),
                   applied: nameSurfaces.filter((s) => s.carriesNewName).map((s) => s.label),
                   outstanding: nameSurfaces.filter((s) => !s.carriesNewName),
+                  /*
+                   * How many other customers were looking at the old name in their beneficiary list
+                   * until this approval. Null when nobody has this customer saved.
+                   */
+                  beneficiaryRowsRewritten: beneficiariesMirrored,
                 },
               }
             : {}),
