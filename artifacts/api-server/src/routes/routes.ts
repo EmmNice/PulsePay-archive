@@ -210,7 +210,8 @@ import {
   mirrorWalletName,
 } from "../nameChangeApply";
 import { walletAccountName } from "../walletAccountName";
-import { scheduleJob } from "../cron-utils";
+import { scheduleJob, type JobContext } from "../cron-utils";
+import { dailyReportingPeriod, reportingDay } from "../reconciliation/period";
 import {
   approvalReadiness,
   requiredStepsFor,
@@ -12445,19 +12446,32 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       }
     }
 
-    function scheduleDailyAt2AM() {
-      const now = new Date();
-      const next2AM = new Date(now);
-      next2AM.setHours(2, 0, 0, 0);
-      if (next2AM <= now) next2AM.setDate(next2AM.getDate() + 1);
-      const msUntil = next2AM.getTime() - now.getTime();
-      setTimeout(() => {
-        runCardMaintenance();
-        setInterval(runCardMaintenance, 24 * 60 * 60 * 1000);
-      }, msUntil);
-      console.log(`[CardMaint] Maintenance cron scheduled — next run at ${next2AM.toISOString()}`);
-    }
-    scheduleDailyAt2AM();
+    /*
+     * This charges the card maintenance fee and walks the NSF ladder toward termination, so it is money
+     * and it has to be known to have run.
+     *
+     * It was `setTimeout(untilNext2AM, () => { run(); setInterval(run, 24h) })`. Every restart destroyed
+     * that chain and silently re-armed it for the following 2 AM, and nothing recorded whether a run had
+     * ever happened — a deploy landing near the anchor could skip a day, or many, invisibly. On the
+     * scheduler the anchor is evaluated against the persisted last success instead, so a process that
+     * comes up at 04:00 having missed 02:00 runs it then rather than waiting another day.
+     *
+     * Safe to run late: `isCycleAlreadyCharged()` gates every card on its own billing cycle, so a
+     * catch-up pass cannot double-charge. And because a TIMEOUT holds the lease for the rest of the day,
+     * the failure mode is a skipped fee rather than a duplicated one.
+     */
+    scheduleJob(
+      {
+        name: "card-maintenance",
+        dailyAt: { hour: 2 },
+        intervalMs: 24 * 60 * 60 * 1000,
+        bootDelayMs: 120_000,
+        jitterMs: 60_000,
+        timeoutMs: 15 * 60_000,
+        critical: true,
+      },
+      runCardMaintenance,
+    );
   })();
 
   (function startOverdueCaseWatcher() {
@@ -17519,21 +17533,34 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   })();
 
   (function scheduleReconciliation() {
-    async function runReconciliation() {
-      const now = new Date();
-      const periodEnd = new Date(now);
-      const periodStart = new Date(now);
-      periodStart.setHours(0, 0, 0, 0);
-      periodEnd.setHours(23, 59, 59, 999);
+    /**
+     * The nightly close.
+     *
+     * `ctx.dueAt` is the 23:59 anchor this pass is accountable for, NOT the current time, and the
+     * difference is the whole point. Derived from `new Date()`, a pass that recovered a missed close at
+     * 00:30 would file a report dated today containing thirty minutes of data and a clean bill of
+     * health. Anchored, it reports the day that actually ended.
+     */
+    async function runReconciliation(ctx?: Partial<JobContext>) {
+      const asOf = ctx?.dueAt ?? new Date();
+      const { periodStart, periodEnd } = dailyReportingPeriod(asOf);
+      const day = reportingDay(asOf);
 
-      console.log(`[Reconcile] Running nightly reconciliation for ${periodStart.toISOString().slice(0, 10)}`);
+      console.log(`[Reconcile] Running nightly reconciliation for ${day}`);
       try {
+        /*
+         * Bounded at BOTH ends. These filtered on `>= periodStart` alone, which was harmless only
+         * because the job could not run except at 23:59 — an unbounded "today onwards" and "today" are
+         * the same window at that moment. They stop being the same the first time a pass runs after
+         * midnight, which is exactly what recovery does, and the report would then silently absorb the
+         * following day's rows.
+         */
         const todayWebhooks = await db.select().from(webhookLogs)
-          .where(and(eq(webhookLogs.provider, "flutterwave"), eq(webhookLogs.status, "processed"), gte(webhookLogs.processedAt, periodStart)));
+          .where(and(eq(webhookLogs.provider, "flutterwave"), eq(webhookLogs.status, "processed"), gte(webhookLogs.processedAt, periodStart), lte(webhookLogs.processedAt, periodEnd)));
 
         const todayFunding = await db.select({ amount: transactions.amount, note: transactions.note, createdAt: transactions.createdAt })
           .from(transactions)
-          .where(and(eq(transactions.type, "funding"), gte(transactions.createdAt, periodStart)));
+          .where(and(eq(transactions.type, "funding"), gte(transactions.createdAt, periodStart), lte(transactions.createdAt, periodEnd)));
 
         const webhookCount = todayWebhooks.length;
         const txCount = todayFunding.length;
@@ -17545,7 +17572,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         const status = discrepancyCount > 0 ? "discrepancy" : "ok";
 
         const details = discrepancyCount > 0 ? JSON.stringify([{
-          date: periodStart.toISOString().slice(0, 10),
+          date: day,
           webhookCount,
           txCount,
           difference: webhookCount - txCount,
@@ -17564,7 +17591,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           discrepancyAmountNgn: discrepancyAmount.toFixed(2),
           status,
           discrepancyDetails: details,
-          notes: `Nightly run for ${periodStart.toISOString().slice(0, 10)}`,
+          notes: `Nightly run for ${day}`,
         });
 
         if (status === "discrepancy") {
@@ -17572,7 +17599,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           await logSecurityEvent("reconciliation_mismatch", {
             severity: "high",
             details:
-              `Nightly reconciliation for ${periodStart.toISOString().slice(0, 10)} found ` +
+              `Nightly reconciliation for ${day} found ` +
               `${discrepancyCount} mismatch(es) worth ₦${discrepancyAmount.toFixed(2)} between processed ` +
               `gateway webhooks and funding transactions. Full report: Admin → Reconciliation.`,
           });
@@ -17588,19 +17615,24 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       }
     }
 
-    function scheduleAt2359() {
-      const now = new Date();
-      const next = new Date(now);
-      next.setHours(23, 59, 0, 0);
-      if (next <= now) next.setDate(next.getDate() + 1);
-      const ms = next.getTime() - now.getTime();
-      setTimeout(() => {
-        runReconciliation();
-        setInterval(runReconciliation, 24 * 60 * 60 * 1000);
-      }, ms);
-      console.log(`[Reconcile] Reconciliation cron scheduled — next run at ${next.toISOString()}`);
-    }
-    scheduleAt2359();
+    /*
+     * Same broken pattern as card maintenance, and the consequence here is a compliance record rather
+     * than a fee: a missed 23:59 meant no reconciliation report existed for that day at all, and the
+     * gap was only visible afterwards by noticing a date absent from a table. On the scheduler the
+     * close runs on recovery, correctly dated, because `dueAt` carries the day it belongs to.
+     */
+    scheduleJob(
+      {
+        name: "daily-reconciliation-report",
+        dailyAt: { hour: 23, minute: 59 },
+        intervalMs: 24 * 60 * 60 * 1000,
+        bootDelayMs: 150_000,
+        jitterMs: 30_000,
+        timeoutMs: 10 * 60_000,
+        critical: true,
+      },
+      runReconciliation,
+    );
   })();
 
   (function startWebhookQueueProcessor() {

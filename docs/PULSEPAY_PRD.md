@@ -568,9 +568,43 @@ How the current scheduler behaves, and why:
   unrecognised provider status counts as reached, because retrying will not fix it and hiding it as a
   transient error would.
 
+### Jobs that must run at a particular time of day
+
+Two jobs care *when* they run, not merely how often: card maintenance charges a fee and is anchored at
+02:00 to stay off peak, and the reconciliation close is anchored at 23:59 because that is what makes it a
+report on a whole day. Those pass `dailyAt: { hour, minute }` instead of relying on `intervalMs`.
+
+A plain 24-hour interval is the wrong tool for both. Measured from the last success it drifts by the
+duration of every pass, so a nightly close creeps into the afternoon, and after an outage it runs at
+whatever time the service happened to recover.
+
+With `dailyAt`, due-ness is "today's anchor has passed and we have not succeeded since it". Three
+consequences worth knowing:
+
+- The job is **polled every minute** rather than slept through for 24 hours, so a process that boots at
+  02:05 does not wait until 26:05 to notice it missed 02:00. The tick is one indexed UPDATE that matches
+  no rows when the job is not due.
+- A **missed anchor is caught up**, not waited out. If the service was down at 23:59 it runs on recovery.
+- The job receives `ctx.dueAt` — the anchor it is accountable for, **not the current time**. This is
+  load-bearing for the close: a recovery run at 00:30 reports on the day that ended. Deriving the window
+  from `new Date()` instead would file a report dated today, containing thirty minutes of data, declaring
+  no discrepancies. See `reconciliation/period.ts`, and note that the window is bounded at *both* ends —
+  it previously filtered on `>= start` alone, which is only equivalent while the job cannot run late.
+
+Anchors are evaluated in the server's own timezone, matching the hand-rolled timers they replaced. On a
+UTC host, `{ hour: 2 }` is 02:00 UTC — 03:00 WAT. Worth a deliberate decision before launch if the daily
+close is expected to align to Nigerian business days; it is left as-is here because moving it changes
+which transactions land in which day's report.
+
 `GET /api/admin/diag/jobs` lists every registered job with its interval, last success, last error, run
-count, records touched and whether it has ever run. Twenty-one jobs are registered. If you add a job and it
-is not in that list, it is not running.
+count, records touched and whether it has ever run. Twenty-three jobs are registered. If you add a job and
+it is not in that list, it is not running.
+
+Some timers are deliberately **not** on the scheduler, and converting them would be a bug: the rate-limit
+store sweep and the database liveness probe maintain *per-process* state, so every replica must run its
+own, and a durable claim would mean one instance tidying its own memory while the others leaked. The
+WebSocket heartbeat is per-connection. The remaining plain intervals are short-cycle sweeps that already
+run at boot, so a restart costs at most one cycle rather than a whole period.
 
 ### Stuck-transfer escalation is recorded on the row
 

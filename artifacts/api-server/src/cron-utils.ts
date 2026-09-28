@@ -74,11 +74,68 @@ export interface JobOutcome {
  * work. `normalise` picks out a record count if one is offered and ignores the rest.
  */
 export type JobResult = unknown;
-export type JobFn = () => Promise<JobResult>;
+
+/**
+ * What the scheduler tells a job about the pass it is running.
+ *
+ * `dueAt` is the scheduled moment this pass covers, which is NOT the same as "now". A daily close that
+ * should have run at 23:59 and actually runs at 00:30 after an outage still has to report on the day
+ * that ended, not the thirty minutes that have started. A job that derives a reporting window from
+ * `new Date()` produces a confidently wrong record in exactly the situation the durable scheduler
+ * exists to recover from.
+ *
+ * Optional at the call site: a job that does not care can keep taking no arguments.
+ */
+export interface JobContext {
+  dueAt: Date;
+}
+
+export type JobFn = (ctx: JobContext) => Promise<JobResult>;
+
+/** A wall-clock time of day, in the server's own timezone. */
+export interface DailyAnchor {
+  hour: number;
+  minute?: number;
+}
+
+/**
+ * The most recent occurrence of `anchor` at or before `now`.
+ *
+ * Deliberately local time, matching the `setHours()` the hand-rolled timers used, so migrating a job to
+ * the scheduler does not quietly move when it runs. On a UTC host that means the anchor is UTC.
+ */
+export function lastDailyOccurrence(anchor: DailyAnchor, now: Date): Date {
+  const occurrence = new Date(now);
+  occurrence.setHours(anchor.hour, anchor.minute ?? 0, 0, 0);
+  if (occurrence.getTime() > now.getTime()) {
+    occurrence.setDate(occurrence.getDate() - 1);
+  }
+  return occurrence;
+}
 
 export interface JobOptions {
   name: string;
+  /**
+   * How often to run, and — for a `dailyAt` job — the lease and overdue window, which should be 24h.
+   *
+   * It stays required with `dailyAt` because it still carries meaning: the lease floor. A daily pass
+   * that TIMEOUT s therefore holds its claim for the rest of the day rather than being retried, which
+   * is the safe direction when the pass charges a fee.
+   */
   intervalMs: number;
+  /**
+   * Run once per day at this wall-clock time instead of every `intervalMs`.
+   *
+   * Due-ness becomes "today's occurrence has passed and we have not succeeded since it", so the pass
+   * happens at the first tick at or after the anchor, and — the point of this — runs on recovery if the
+   * process was down when the anchor went by, instead of waiting a further day.
+   *
+   * This replaced `setTimeout(untilNext2AM, () => { run(); setInterval(run, 24h) })`. That chain is
+   * destroyed by every restart and silently re-armed for tomorrow, with no record of whether the run
+   * ever happened. A job on that pattern which is redeployed near its anchor can go indefinitely
+   * without running and nothing about it looks broken.
+   */
+  dailyAt?: DailyAnchor;
   /**
    * Hard cap on a single pass. The scheduler stops waiting after this and marks the run TIMEOUT; it
    * cannot stop the work, which is why the lease is held rather than released.
@@ -99,6 +156,8 @@ export interface JobOptions {
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const FAILURES_BEFORE_ALERT = 3;
+/** How often a `dailyAt` job checks whether its anchor has gone by. See `scheduleJob`. */
+const DAILY_TICK_MS = 60_000;
 
 function normalise(result: JobResult): JobOutcome {
   if (typeof result === "number") return { records: result };
@@ -205,6 +264,14 @@ export async function claimJob(
   intervalMs: number,
   leaseMs: number,
   now: () => Date = () => new Date(),
+  /**
+   * For a daily job: only claim if the last success predates this moment.
+   *
+   * Passed in as a parameter rather than computed in SQL so the anchor arithmetic stays a pure function
+   * that can be tested without a database. It is still one atomic statement — this is a constant by the
+   * time Postgres evaluates the predicate.
+   */
+  dueBefore?: Date | null,
 ): Promise<ClaimResult> {
   try {
     await pool.query(
@@ -213,22 +280,42 @@ export async function claimJob(
       [name, String(intervalMs)],
     );
 
+    /*
+     * Two ways to be due. A daily job is due because its anchor went by; everything else because enough
+     * time has passed since it last SUCCEEDED — in both cases never since it last attempted.
+     *
+     * The due parameter is appended last and the clause refers to it by position, so exactly the
+     * parameters the statement uses are the ones supplied. Leaving an unused placeholder in the list is
+     * not merely untidy: Postgres cannot infer a type for a parameter that appears nowhere and rejects
+     * the whole statement, which `claimJob` would then report as an unreachable schedule table and skip.
+     */
+    const params: unknown[] = [name, String(leaseMs), INSTANCE_ID];
+    let dueClause: string;
+    if (dueBefore) {
+      params.push(dueBefore.toISOString());
+      dueClause = `(last_success_at IS NULL OR last_success_at < $${params.length}::timestamptz)`;
+    } else {
+      params.push(String(intervalMs));
+      dueClause =
+        `(last_success_at IS NULL
+               OR last_success_at <= now() - ($${params.length}::bigint * interval '1 millisecond'))`;
+    }
+
     const { rows } = await pool.query(
       `UPDATE scheduled_job_runs
           SET running_since = now(),
-              lease_until   = now() + ($3::bigint * interval '1 millisecond'),
-              locked_by     = $4,
+              lease_until   = now() + ($2::bigint * interval '1 millisecond'),
+              locked_by     = $3,
               last_attempt_at = now(),
               total_runs    = total_runs + 1,
               updated_at    = now()
         WHERE job_name = $1
           -- not currently held, or the holder's lease has expired
           AND (running_since IS NULL OR lease_until IS NULL OR lease_until <= now())
-          -- and genuinely due, measured from the last SUCCESS rather than the last attempt
-          AND (last_success_at IS NULL
-               OR last_success_at <= now() - ($2::bigint * interval '1 millisecond'))
+          -- and genuinely due
+          AND ${dueClause}
         RETURNING last_success_at`,
-      [name, String(intervalMs), String(leaseMs), INSTANCE_ID],
+      params,
     );
 
     if (rows[0]) {
@@ -327,7 +414,15 @@ export async function attemptJob(opts: JobOptions, fn: JobFn): Promise<ClaimResu
     return false;
   }
 
-  const claim = await claimJob(name, intervalMs, leaseMs);
+  /*
+   * For a daily job, the moment this pass is accountable for: the anchor that made it due. A pass that
+   * recovers a missed 23:59 close at 00:30 reports on the day that ended, not on the half hour that has
+   * started. For an interval job there is no such moment, so `dueAt` is simply now.
+   */
+  const at = new Date();
+  const dueAt = opts.dailyAt ? lastDailyOccurrence(opts.dailyAt, at) : at;
+
+  const claim = await claimJob(name, intervalMs, leaseMs, () => at, opts.dailyAt ? dueAt : null);
   if (!claim.claimed) {
     if (claim.reason === "HELD_ELSEWHERE") {
       console.log(`[Cron] ${name}: held by another instance — skipping.`);
@@ -338,10 +433,12 @@ export async function attemptJob(opts: JobOptions, fn: JobFn): Promise<ClaimResu
   runningHere.add(name);
   const started = Date.now();
   console.log(
-    `[Cron] ${name}: started (last success ${claim.lastSuccessAt?.toISOString() ?? "never"}).`,
+    `[Cron] ${name}: started (last success ${claim.lastSuccessAt?.toISOString() ?? "never"}` +
+      (opts.dailyAt ? `, covering ${dueAt.toISOString()}` : "") +
+      `).`,
   );
 
-  const outcome = await executeWithTimeout(fn, timeoutMs, name);
+  const outcome = await executeWithTimeout(() => fn({ dueAt }), timeoutMs, name);
   const durationMs = Date.now() - started;
   runningHere.delete(name);
 
@@ -395,13 +492,29 @@ export function scheduleJob(opts: JobOptions, fn: JobFn): void {
   const jitter = Math.floor(Math.random() * (opts.jitterMs ?? 0));
   const firstDelay = (opts.bootDelayMs ?? 0) + jitter;
 
+  /*
+   * A daily job is polled, not slept through.
+   *
+   * Ticking every 24h would mean a process that boots at 02:05 does not look again until 26:05, so the
+   * anchor it just missed stays missed. A minute is chosen rather than something coarser because the
+   * daily close derives its reporting window from the anchor, and a run that drifts past midnight is a
+   * report filed against the wrong day. The tick itself is one indexed UPDATE that matches no rows when
+   * the job is not due, so polling is close to free.
+   */
+  const tickMs = opts.dailyAt ? DAILY_TICK_MS : opts.intervalMs;
+
   setTimeout(() => {
     void attemptJob(opts, fn);
-    setInterval(() => void attemptJob(opts, fn), opts.intervalMs);
+    setInterval(() => void attemptJob(opts, fn), tickMs);
   }, firstDelay);
 
+  const cadence = opts.dailyAt
+    ? `daily at ${String(opts.dailyAt.hour).padStart(2, "0")}:${String(opts.dailyAt.minute ?? 0).padStart(2, "0")} ` +
+      `(checked every ${Math.round(tickMs / 1000)}s)`
+    : `every ${Math.round(opts.intervalMs / 1000)}s`;
+
   console.log(
-    `[Cron] ${opts.name} registered: every ${Math.round(opts.intervalMs / 1000)}s, ` +
+    `[Cron] ${opts.name} registered: ${cadence}, ` +
       `first attempt in ${Math.round(firstDelay / 1000)}s` +
       (opts.critical ? " (critical)" : ""),
   );
