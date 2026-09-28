@@ -2202,7 +2202,12 @@ export class DatabaseStorage implements IStorage {
       name: params.name,
       targetAmount: params.targetAmount.toFixed(2),
       savedAmount: "0.00",
-      interestRate: "7.00",
+      /*
+       * Zero, because a Vault pays no interest and nothing in the product ever accrues or credits
+       * this column. It was "7.00", which no customer could ever be paid — there is no accrual job
+       * and no ledger entry for it — and Fin read it and quoted 7% a year to customers.
+       */
+      interestRate: "0.00",
       lockUntil: params.lockUntil,
       isLocked: params.isLocked ?? false,
       isBroken: false,

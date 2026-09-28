@@ -186,8 +186,16 @@ function AddMoneyScreen() {
       >
         {tab === 'bank' && (
           <View style={styles.section}>
+            {/*
+              The ONE screen where the partner bank's name has to appear. Everywhere else the account
+              is simply a PulsePay account, but a sender in another bank's app has to pick a bank from
+              a list, and "PulsePay" is not in that list — the number belongs to the licensed bank that
+              issued it. Hiding it here would silently fail people's incoming transfers, so it is
+              stated as an instruction rather than as branding.
+            */}
             <Text style={[styles.hint, { color: colors.mutedForeground }]}>
               Transfer any amount to the account below. Your wallet is credited instantly.
+              {account.bankName ? ` Sending from another bank's app? Choose ${account.bankName} as the bank.` : ''}
             </Text>
             {account.isLoading ? (
               <ActivityIndicator color={colors.primary} style={{ marginTop: 20 }} />
@@ -211,7 +219,7 @@ function AddMoneyScreen() {
                     </View>
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={[styles.acctBank, { color: colors.foreground }]} numberOfLines={1}>
-                        {account.bankName ?? 'PulsePay'}
+                        PulsePay
                       </Text>
                       <Text style={[styles.acctHolder, { color: colors.mutedForeground }]} numberOfLines={1}>
                         {account.accountName ?? ''}

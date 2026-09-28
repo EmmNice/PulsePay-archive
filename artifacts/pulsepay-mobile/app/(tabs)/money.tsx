@@ -75,8 +75,6 @@ function MoneyScreen() {
 
   const summary = summaryQ.data;
   const categories = summary?.categoryBreakdown ?? [];
-  const excluded = (summary?.excluded?.unsettled ?? 0) + (summary?.excluded?.internal ?? 0);
-
   const canGoForward = summary ? summary.canGoForward : false;
 
   return (
@@ -252,27 +250,6 @@ function MoneyScreen() {
           </View>
 
           {}
-          {excluded > 0 && (
-            <View style={[styles.notice, { backgroundColor: colors.muted, borderColor: colors.border }]}>
-              <Text style={[styles.noticeText, { color: colors.mutedForeground }]}>
-                {(summary.excluded?.unsettled ?? 0) > 0 && (
-                  <>
-                    {(summary.excluded?.unsettled ?? 0)} unsettled transaction
-                    {(summary.excluded?.unsettled ?? 0) === 1 ? '' : 's'} not counted — pending, failed or already
-                    refunded, so the money has not moved.
-                  </>
-                )}
-                {(summary.excluded?.unsettled ?? 0) > 0 && (summary.excluded?.internal ?? 0) > 0 ? ' ' : ''}
-                {(summary.excluded?.internal ?? 0) > 0 && (
-                  <>
-                    {(summary.excluded?.internal ?? 0)} transfer{(summary.excluded?.internal ?? 0) === 1 ? '' : 's'} between your own
-                    wallet, cards and vaults not counted — that money has not left your account.
-                  </>
-                )}
-              </Text>
-            </View>
-          )}
-
           {}
           <View style={styles.section}>
             <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Statement</Text>

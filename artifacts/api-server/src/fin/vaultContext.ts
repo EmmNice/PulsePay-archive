@@ -30,10 +30,14 @@
 //
 // ## What is deliberately NOT here
 //
-// No interest projection. `vault_savings.interest_rate` exists, but the accrual rules live in
-// the settlement path and are not reproduced here — a maturity figure computed a second way
-// would eventually contradict the one the customer is paid. Fin reports the rate on record and
-// the principal, and says it cannot project the final figure.
+// No interest rate, and no projection built from one. `vault_savings.interest_rate` exists and is
+// written as 0, but nothing in the product ever accrues or credits it — there is no accrual job, no
+// settlement path and no ledger entry for it anywhere. A Vault pays nothing; the Vault screen says so
+// in as many words ("no interest, no returns — the lock is the point").
+//
+// It used to be sent, and Fin quoted it: customers were told their Vault carried 7% a year and would
+// never have received a naira of it. A rate the product cannot pay must not reach the model at all,
+// because an instruction not to mention it is a weaker guarantee than not having it.
 
 import {
   AUTOFUND_ACTIVE,
@@ -234,7 +238,7 @@ export interface VaultContext {
   remaining: number;
   /** 0–100, rounded. Capped at 100 so an overfunded vault does not read as 143% complete. */
   progressPercent: number;
-  interestRatePercent: number | null;
+
   locked: boolean;
   lockedUntil: string | null;
   startedOn: string | null;
@@ -603,10 +607,6 @@ export function buildVaultsContext(params: {
       target,
       remaining: round2(Math.max(0, target - saved)),
       progressPercent: target > 0 ? Math.min(100, Math.round((saved / target) * 100)) : 0,
-      interestRatePercent: (() => {
-        const rate = Number(v.interestRate);
-        return Number.isFinite(rate) ? round2(rate) : null;
-      })(),
       locked: Boolean(v.isLocked),
       lockedUntil: (() => {
         const until = toDate(v.lockUntil);

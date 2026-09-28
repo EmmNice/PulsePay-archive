@@ -87,9 +87,17 @@ describe("Fin knows the Vault terms", () => {
     expect(prompt).toMatch(/during that window the customer can cancel it/i);
   });
 
-  it("refuses to project a maturity value", () => {
-    expect(prompt).toMatch(/CANNOT work out what a Vault will be worth at maturity/i);
-    expect(prompt).toMatch(/never quote a rate from memory/i);
+  it("refuses to project a maturity value, because there is no return to project", () => {
+    /*
+     * This used to assert "never quote a rate from memory", which presupposed there was a real rate
+     * to quote from the records. There is not: `interest_rate` was written as 7.00 and never accrued
+     * or credited anywhere, so Fin was quoting 7% a year on money that only ever grows by what the
+     * customer puts in. The rate is gone from the data and the claim is gone from the prompt.
+     */
+    expect(prompt).toMatch(/NO INTEREST/);
+    expect(prompt).toMatch(/no interest, no yield, no return/i);
+    expect(prompt).toMatch(/never work out what a Vault will be/i);
+    expect(prompt).not.toMatch(/quote that rate/i);
   });
 
   it("describes the Auto Fund cadences the product actually supports", () => {

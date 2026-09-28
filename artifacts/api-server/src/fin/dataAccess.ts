@@ -404,7 +404,7 @@ export async function getVaults(scope: FinScope) {
       name: vaultSavings.name,
       targetAmount: vaultSavings.targetAmount,
       savedAmount: vaultSavings.savedAmount,
-      interestRate: vaultSavings.interestRate,
+
       lockUntil: vaultSavings.lockUntil,
       isLocked: vaultSavings.isLocked,
       isBroken: vaultSavings.isBroken,

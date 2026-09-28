@@ -15,7 +15,7 @@ interface BalanceCardProps {
   onRetryBalance?: () => void;
   lastUpdatedLabel?: string | null;
   accountNumber?: string;
-  bankName?: string;
+
   nextAction?: AccountNextAction;
   onResolveAccount?: () => void;
   resolvingAccount?: boolean;
@@ -42,7 +42,7 @@ export const BalanceCard = React.memo(function BalanceCard({
   onRetryBalance,
   lastUpdatedLabel,
   accountNumber,
-  bankName,
+
   nextAction,
   onResolveAccount,
   resolvingAccount,
@@ -137,11 +137,16 @@ export const BalanceCard = React.memo(function BalanceCard({
           onPress={copyAccount}
           activeOpacity={0.7}
           accessibilityRole="button"
-          accessibilityLabel={`Account number ${accountNumber?.split('').join(' ')} at ${bankName || 'PulsePay'}. Double tap to copy.`}
+          accessibilityLabel={`Your PulsePay account number ${accountNumber?.split('').join(' ')}. Double tap to copy.`}
         >
           <View style={{ flex: 1 }}>
+            {/*
+              Always PulsePay. The account is a PulsePay account as far as the customer is concerned;
+              which licensed bank holds the number is our plumbing, and it only matters at the one
+              point where somebody outside has to pick a bank from a list — see the Add money screen.
+            */}
             <Text style={styles.acctBank} numberOfLines={1}>
-              {bankName || 'PulsePay'}
+              PulsePay
             </Text>
             <Text style={styles.acctNumber} selectable>
               {accountNumber}

@@ -227,8 +227,15 @@ describe("'how often did I set my Auto Fund?'", () => {
     expect(p).toMatch(/would confidently describe the arrangement they just replaced/i);
   });
 
-  it("refuses to project a maturity value", () => {
-    expect(prompt({ vaults })).toMatch(/cannot project what a Vault will be worth at maturity/i);
+  it("refuses to project a maturity value, because a Vault pays nothing", () => {
+    expect(prompt({ vaults })).toMatch(/pays no interest/i);
+    expect(prompt({ vaults })).toMatch(/nothing to project/i);
+  });
+
+  it("puts no interest rate in front of the model", () => {
+    // A rate the product cannot pay must not reach the model at all. An instruction not to mention a
+    // figure is a weaker guarantee than not having the figure.
+    expect(prompt({ vaults })).not.toMatch(/7\.00|7%/);
   });
 });
 

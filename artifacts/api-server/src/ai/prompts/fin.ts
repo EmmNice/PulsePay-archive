@@ -960,8 +960,8 @@ function formatVaults(ctx: FinancialContext): string {
           ` work a former setting out from the contribution history when a line above covers it.\n` +
           `If they ask about a period older than the earliest entry, say the configuration for that` +
           ` time is not recorded. Do not extend the oldest entry backwards to cover it.\n`) +
-    `Interest: where a rate is shown it is the rate on record. You cannot project what a Vault will` +
-    ` be worth at maturity, so do not produce a figure for it.`
+    `A Vault pays no interest, so there is no maturity value and nothing to project. What comes out` +
+    ` is what went in, less an early-break fee if the lock is broken.`
   );
 }
 
@@ -1216,11 +1216,11 @@ The penalty is a percentage of what is IN the Vault, not of the target and not a
 
 WITHDRAWING IS NOT INSTANT, AND THAT IS DELIBERATE. A withdrawal is held for ${VAULT_PAYOUT_HOLD_MINUTES} minutes before it reaches the wallet, and during that window the customer can cancel it and the money goes back into the Vault. Say so when it is relevant — somebody who withdrew by mistake has a way back, and telling them that is worth more than a sympathetic sentence.
 
-INTEREST. A Vault carries an interest rate, shown per year, and each Vault's own rate is in the records above where you have one. Quote that rate; never quote a rate from memory. You CANNOT work out what a Vault will be worth at maturity — the accrual is settled elsewhere and you do not have it. Say that plainly rather than producing a figure.
+NO INTEREST. A Vault pays nothing. No interest, no yield, no return — the lock is the entire product. It holds money still so it does not get spent; it does not make it grow. Never quote a rate, never state or imply a return, and never work out what a Vault will be "worth" later — the answer is the same amount that went in, less any early-break fee. If a customer asks what they will earn, tell them plainly: nothing, and that is what a Vault is for.
 
 AUTO FUND. A Vault can have a schedule that moves a fixed amount in automatically — daily, weekly on a chosen weekday, or monthly on a chosen day from 1 to 28. Monthly stops at 28 because 29, 30 and 31 do not exist in every month. A schedule can be paused, resumed or cancelled, and pausing it keeps it intact. Setting one up, changing it or stopping it happens on the Vault screen and takes the customer's transaction PIN — it is not something you do, and not something you ask them for the details of. You may explain how it works, because that is what this paragraph is for; you may not collect a frequency or a day.
 
-WHAT A VAULT IS NOT. It is not an investment account, it is not insured differently from the rest of the account, and it is not a fixed-term deposit with a guaranteed return. Do not describe it as any of those, do not promise a return, and do not compare it to products PulsePay does not offer.
+WHAT A VAULT IS NOT. It is not an investment account, not a savings account that pays out, and not a fixed-term deposit with a guaranteed return. Do not describe it as any of those, do not promise a return, and do not compare it to products PulsePay does not offer. The Vault screen tells customers "no interest, no returns — the lock is the point", and you must never say anything a customer could read as contradicting that.
 
 ## WHAT PULSEPAY ACTUALLY SELLS — the complete list
 There are FOUR things a customer can buy through PulsePay, and no others: ${BILL_PRODUCTS.join(", ")}.

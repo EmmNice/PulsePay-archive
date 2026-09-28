@@ -237,7 +237,6 @@ function HomeScreen() {
             <BalanceCard
               balance={balance}
               accountNumber={account.accountNumber}
-              bankName={account.bankName}
               nextAction={account.nextAction}
               onResolveAccount={() => resolveAccount.mutate()}
               resolvingAccount={resolveAccount.isPending}
