@@ -26,19 +26,15 @@ describe("the confirmation email", () => {
     expect(nameEmail).toMatch(/What changed/);
   });
 
-  it("tells the customer nothing further is needed from them", () => {
-    // It is applied on approval, not queued behind another step they have to chase.
+  it("tells the customer the request was processed, not that a partner did something", () => {
+    expect(nameEmail).toMatch(/Your request has been processed/i);
     expect(nameEmail).toMatch(/Nothing else is needed from you/i);
   });
 
-  it("never promises the card will be renamed", () => {
-    expect(nameEmail).not.toMatch(/card[^.]*will be updated/i);
-    expect(nameEmail).not.toMatch(/updated with your new name automatically/i);
-  });
-
-  it("says plainly that an existing card keeps its printed name", () => {
-    expect(nameEmail).toMatch(/name printed on it stays as it is/i);
-    expect(nameEmail).toMatch(/when the card is next replaced/i);
+  it("names no banking or card partner", () => {
+    // The customer does not need to know who issues the account number or the plastic, and naming a
+    // partner in customer copy becomes wrong the day the partner changes.
+    expect(nameEmail).not.toMatch(/9PSB|9 Payment Service|Swerv/i);
   });
 
   it("explains that older receipts keep the old name, so it does not read as a fault", () => {
@@ -47,6 +43,45 @@ describe("the confirmation email", () => {
 
   it("still tells them what to do if they did not ask for it", () => {
     expect(nameEmail).toMatch(/did not request this/i);
+  });
+});
+
+describe("what it says about the card is the recorded outcome, never an assumption", () => {
+  it("says nothing about a card when the customer holds none", () => {
+    const email = profileChangeApprovedEmailHtml("Godson", SUMMARY, {
+      nameChanged: true,
+      card: "NONE",
+    });
+    expect(email).not.toMatch(/replacement card/i);
+    expect(email).not.toMatch(/Your card carries/i);
+  });
+
+  it("says a replacement is needed, plainly, when that is the actual outcome", () => {
+    // The issuer has no rename operation, so the card they hold cannot show the new name. Saying
+    // otherwise leaves a customer staring at the old name wondering whether the change worked.
+    const email = profileChangeApprovedEmailHtml("Godson", SUMMARY, {
+      nameChanged: true,
+      card: "REPLACEMENT_REQUIRED",
+    });
+    expect(email).toMatch(/cannot be changed on the one you have now/i);
+    expect(email).toMatch(/need a replacement card/i);
+    expect(email).toMatch(/current card keeps working/i);
+  });
+
+  it("confirms the card only when the issuer actually confirmed it", () => {
+    const email = profileChangeApprovedEmailHtml("Godson", SUMMARY, {
+      nameChanged: true,
+      card: "UPDATED",
+    });
+    expect(email).toMatch(/Your card carries the new name/i);
+    expect(email).not.toMatch(/replacement card/i);
+  });
+
+  it("never claims an existing card renames itself", () => {
+    for (const card of ["NONE", "UPDATED", "REPLACEMENT_REQUIRED"] as const) {
+      const email = profileChangeApprovedEmailHtml("Godson", SUMMARY, { nameChanged: true, card });
+      expect(email).not.toMatch(/updated with your new name automatically/i);
+    }
   });
 });
 
@@ -68,9 +103,20 @@ describe("a date-of-birth correction", () => {
 describe("the approval path sends it", () => {
   const routes = readFileSync(join(__dirname, "..", "routes", "routes.ts"), "utf8");
 
-  it("emails the customer on approval, with the card paragraph gated on a name change", () => {
+  it("emails the customer on approval, passing the recorded card outcome", () => {
     expect(routes).toMatch(/profileChangeApprovedEmailHtml\(/);
-    expect(routes).toMatch(/\{ nameChanged: nameWasRequested \}/);
+    expect(routes).toMatch(/\{ nameChanged: nameWasRequested, card: cardOutcome \}/);
+  });
+
+  it("derives the card outcome from the recorded step rather than guessing", () => {
+    expect(routes).toMatch(/const cardOutcome:/);
+    expect(routes).toMatch(/providerSteps\.find\(\(s\) => s\.provider === "CARD"\)/);
+    expect(routes).toMatch(/card\.state === "REPLACEMENT_REQUIRED"/);
+  });
+
+  it("tells them in the push notification too when a replacement is needed", () => {
+    // The email may go unread; the notification is what they actually see.
+    expect(routes).toMatch(/you'll need a replacement card to show your new name/i);
   });
 
   it("addresses them by their NEW first name when the name changed", () => {

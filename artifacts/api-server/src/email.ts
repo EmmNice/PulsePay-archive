@@ -583,11 +583,38 @@ export function kycApprovedEmailHtml(firstName: string): string {
 export function profileChangeApprovedEmailHtml(
   firstName: string,
   summary: string,
-  opts: { nameChanged?: boolean } = {},
+  opts: {
+    nameChanged?: boolean;
+    /**
+     * What actually happened to the card, taken from the recorded outcome for this customer:
+     *
+     *  - `NONE` — they hold no card, so the email says nothing about one.
+     *  - `UPDATED` — the issuer confirmed the card carries the new name.
+     *  - `REPLACEMENT_REQUIRED` — the name cannot be changed on the card they hold, and a replacement
+     *    is needed. Said plainly, because the alternative is a customer looking at the old name on their
+     *    card wondering whether the change worked.
+     */
+    card?: "NONE" | "UPDATED" | "REPLACEMENT_REQUIRED";
+  } = {},
 ): string {
+  const line = (text: string) =>
+    `<p style="margin:0 0 8px;font-size:13px;color:#6b7280;line-height:1.6;">${text}</p>`;
+
+  const cardLine =
+    opts.card === "UPDATED"
+      ? line("Your card carries the new name as well.")
+      : opts.card === "REPLACEMENT_REQUIRED"
+        ? line(
+            "One thing to know about your card: the name on a card is set when the card is made, so it " +
+              "cannot be changed on the one you have now. You will need a replacement card to show your " +
+              "new name — you can order one from the Cards tab, and your current card keeps working " +
+              "until you do.",
+          )
+        : "";
+
   return emailWrapper(`
   <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};text-align:center;">Your details have been updated</h1>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};text-align:center;">Your request has been processed</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${firstName}, we have reviewed your request and applied it. Nothing else is needed from you.
     </p>
     <div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
@@ -596,13 +623,11 @@ export function profileChangeApprovedEmailHtml(
     </div>
     ${
       opts.nameChanged
-        ? `<p style="margin:0 0 8px;font-size:13px;color:#6b7280;line-height:1.6;">Your profile, your account name and anyone who has you saved as a beneficiary now show the new
-      name. Receipts and statements issued before today keep the name they were issued with, which is
-      normal — they are a record of that date.
-    </p>
-    <p style="margin:0 0 8px;font-size:13px;color:#6b7280;line-height:1.6;">If you hold a PulsePay card, the name printed on it stays as it is. Card names are set when the
-      card is made, so yours will show the new name when the card is next replaced.
-    </p>`
+        ? line(
+            "Your profile, your account details and anyone who has you saved as a beneficiary now show " +
+              "the new name. Receipts and statements issued before today keep the name they were issued " +
+              "with, which is normal — they are a record of that date.",
+          ) + cardLine
         : ""
     }
     <p style="margin:0;font-size:13px;color:#6b7280;line-height:1.6;">If you did not request this, contact support immediately.

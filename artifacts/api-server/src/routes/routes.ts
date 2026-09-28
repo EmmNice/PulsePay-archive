@@ -210,6 +210,21 @@ import {
   mirrorWalletName,
 } from "../nameChangeApply";
 import { walletAccountName } from "../walletAccountName";
+import {
+  approvalReadiness,
+  requiredStepsFor,
+  viewOfStep,
+  type ApprovalReadiness,
+  type ProviderStep,
+  type ProviderStepKind,
+} from "../nameChangeProviderSteps";
+import {
+  confirmBankStepFromLiveEnquiry,
+  ensureSteps,
+  markStepSent,
+  recordStepOutcome,
+  stepsForRequest,
+} from "../nameChangeProviderStepStore";
 // Every place a customer's name appears, so an approval can report what landed and what did not
 // rather than returning a bare success for a half-applied rename.
 import { summariseNameSurfaces, type NameSurfaceOutcome } from "../nameSurfaces";
@@ -6591,6 +6606,38 @@ export async function registerRoutes(
           }
         }
 
+        /*
+         * The partner-side steps, created on first view and never reset by a later one.
+         *
+         * Built here rather than at submission because whether a card step is needed depends on what
+         * the customer holds, which can change between submitting and reviewing. `ensureSteps` is
+         * idempotent, so re-opening the packet cannot wipe a confirmation somebody has recorded.
+         */
+        const packetChangesForSteps = safeParseChanges(row.changes);
+        const nameIsChanging = affectsProviderIdentity(packetChangesForSteps);
+        let cardCount = 0;
+        try {
+          const held = await db
+            .select({ id: virtualCards.id })
+            .from(virtualCards)
+            .where(eq(virtualCards.userId, row.userId))
+            .limit(1);
+          cardCount = held.length;
+        } catch {
+          cardCount = 0;
+        }
+        const requiredSteps = requiredStepsFor({
+          nameIsChanging,
+          hasWallet: !!account?.accountNumber,
+          hasCard: cardCount > 0,
+        });
+        const steps = await ensureSteps(id, requiredSteps).catch(() => [] as never[]);
+        const readiness = approvalReadiness({
+          required: requiredSteps,
+          steps,
+          liveBankConfirmation: providerName?.confirmed === true,
+        });
+
         await auditLog(req, "PROFILE_CHANGE_PACKET_VIEW", "user", row.userId, {
           requestId: id,
           status: row.status,
@@ -6620,6 +6667,13 @@ export async function registerRoutes(
               }
             : null,
           providerName,
+          /*
+           * What each partner still owes us, and whether approving is available yet. `readiness.reason`
+           * is written for the member of staff reading the queue — approve is not a button to press
+           * hopefully, and the queue should say what it is waiting for.
+           */
+          providerSteps: steps.map(viewOfStep),
+          approval: readiness,
           customer: customer
             ? {
                 currentName: [customer.firstName, customer.middleName, customer.lastName]
@@ -6815,11 +6869,36 @@ export async function registerRoutes(
           user,
         );
 
+        /*
+         * ## The gate: the partners must have finished before PulsePay changes anything
+         *
+         * The order this enforces is: the customer asks, we send each partner what they need, each
+         * partner confirms they have done their part, and ONLY THEN may staff approve — at which point
+         * PulsePay applies the change to everything it owns.
+         *
+         * The authority is the RECORDED confirmation (`name_change_provider_steps`), not a live API
+         * call. That inversion matters. Asking the bank at the instant somebody presses approve made an
+         * unrelated outage — or a bank that confirms by email rather than over an API — into a reason a
+         * customer's request could not complete, and the only way through was a free-text "override"
+         * note. So "the bank has confirmed and our call just failed" and "nobody has confirmed anything"
+         * were told apart by how carefully somebody typed.
+         *
+         * The live enquiry still runs, as CORROBORATION. When it agrees it is recorded automatically and
+         * satisfies the bank step on its own. When it cannot be reached it decides nothing.
+         */
         let providerCheck: ProviderNameCheck | null = null;
         let confirmedWalletName: string | null = null;
         let walletAccountNumber: string | null = null;
-        let providerOverridden = false;
-        const overrideRequested = req.body?.overrideProviderCheck === true;
+        let providerSteps: ProviderStep[] = [];
+        let readiness: ApprovalReadiness = {
+          ready: true,
+          waitingOn: [],
+          bankConfirmed: false,
+          cardReplacementRequired: false,
+          reason: "No partner confirmation is needed for this change.",
+        };
+        let confirmationBasis: "LIVE_ENQUIRY" | "RECORDED_CONFIRMATION" | "NONE_REQUIRED" =
+          "NONE_REQUIRED";
 
         if (nameWasRequested) {
           const storedVa = await storage.getVirtualAccount(request.userId);
@@ -6831,71 +6910,78 @@ export async function registerRoutes(
               const live = await PaymentService.getVirtualAccount(wallet.accountNumber);
               providerCheck = checkProviderHoldsName(live.accountName, intendedName);
             } catch (providerErr: any) {
+              /*
+               * Unreachable is not "not done". It used to be treated as a refusal; now it is simply an
+               * absence of corroboration, and the recorded confirmation carries the decision.
+               */
               console.error(
-                `[ProfileChangeRequest] wallet_enquiry failed for request ${id} (${wallet.accountNumber}):`,
+                `[ProfileChangeRequest] wallet_enquiry unavailable for request ${id} ` +
+                  `(${wallet.accountNumber}) — falling back to the recorded confirmation:`,
                 providerErr?.code,
                 providerErr?.message,
               );
-              providerCheck = {
-                ok: false,
-                code: "NO_PROVIDER_NAME",
-                heldName: "",
-                expected: expectedProviderName(intendedName),
-              };
+              providerCheck = null;
             }
 
-            if (providerCheck.ok) {
-              // 9PSB's own string, verbatim — the most authoritative form of the new name.
+            if (providerCheck?.ok) {
+              // The bank's own string, verbatim — the most authoritative form of the new name.
               confirmedWalletName = providerCheck.heldName;
-            } else if (!overrideRequested) {
-              await db
-                .update(profileChangeRequests)
-                .set({ status: "PENDING", reviewedBy: null, updatedAt: new Date() })
-                .where(eq(profileChangeRequests.id, id));
-
-              await auditLog(req, "PROFILE_CHANGE_PROVIDER_NOT_READY", "user", request.userId, {
-                requestId: id,
-                changes: summariseChanges(changes),
-                accountNumber: wallet.accountNumber,
-                heldName: providerCheck.heldName,
-                expectedName: providerCheck.expected,
-                providerCode: providerCheck.code,
-              });
-
-              res.status(409).json({
-                code: "PROVIDER_NAME_NOT_UPDATED",
-                providerCode: providerCheck.code,
-                message: describeProviderNameCheck(providerCheck),
-                heldName: providerCheck.heldName,
-                expectedName: providerCheck.expected,
-                accountNumber: wallet.accountNumber,
-                canOverride: true,
-              });
-              return;
-            } else if (!note) {
-              await db
-                .update(profileChangeRequests)
-                .set({ status: "PENDING", reviewedBy: null, updatedAt: new Date() })
-                .where(eq(profileChangeRequests.id, id));
-              res.status(400).json({
-                code: "OVERRIDE_NEEDS_NOTE",
-                message:
-                  "Overriding the 9PSB name check requires a note explaining why the wallet name is correct.",
-              });
-              return;
-            } else {
-              providerOverridden = true;
-              await auditLog(req, "PROFILE_CHANGE_PROVIDER_OVERRIDE", "user", request.userId, {
-                requestId: id,
-                changes: summariseChanges(changes),
-                accountNumber: wallet.accountNumber,
-                heldName: providerCheck.heldName,
-                expectedName: providerCheck.expected,
-                providerCode: providerCheck.code,
-                note,
-              });
+              // Record it, so the trail shows the machine observed it rather than a person asserting it.
+              await confirmBankStepFromLiveEnquiry(id, providerCheck.heldName).catch(() => null);
             }
           }
+
+          let hasCard = false;
+          try {
+            const held = await db
+              .select({ id: virtualCards.id })
+              .from(virtualCards)
+              .where(eq(virtualCards.userId, request.userId))
+              .limit(1);
+            hasCard = held.length > 0;
+          } catch {
+            hasCard = false;
+          }
+
+          const requiredSteps = requiredStepsFor({
+            nameIsChanging: true,
+            hasWallet: !!wallet?.accountNumber,
+            hasCard,
+          });
+          providerSteps = await ensureSteps(id, requiredSteps).catch(() => [] as ProviderStep[]);
+          readiness = approvalReadiness({
+            required: requiredSteps,
+            steps: providerSteps,
+            liveBankConfirmation: providerCheck?.ok === true,
+          });
+
+          if (!readiness.ready) {
+            /*
+             * Back to PENDING, not rejected. Nothing is wrong with the request — the partners simply
+             * have not finished, and the customer's existing name is untouched.
+             */
+            await db
+              .update(profileChangeRequests)
+              .set({ status: "PENDING", reviewedBy: null, updatedAt: new Date() })
+              .where(eq(profileChangeRequests.id, id));
+
+            await auditLog(req, "PROFILE_CHANGE_PROVIDER_NOT_READY", "user", request.userId, {
+              requestId: id,
+              changes: summariseChanges(changes),
+              waitingOn: readiness.waitingOn,
+              steps: providerSteps.map((s) => `${s.provider}:${s.state}`),
+            });
+
+            res.status(409).json({
+              code: "PROVIDER_STEPS_INCOMPLETE",
+              message: readiness.reason,
+              waitingOn: readiness.waitingOn,
+              providerSteps: providerSteps.map(viewOfStep),
+            });
+            return;
+          }
+
+          confirmationBasis = providerCheck?.ok === true ? "LIVE_ENQUIRY" : "RECORDED_CONFIRMATION";
         }
 
         const usersPatch = { ...immediate, allowNameEdit: false };
@@ -6969,6 +7055,16 @@ export async function registerRoutes(
           requestId: id,
           changes: summariseChanges(changes),
           note: note || undefined,
+          /*
+           * On what authority the partners were taken to have finished. "A live enquiry saw the new
+           * name" and "a named member of staff recorded their written confirmation" are different
+           * evidence, and an audit trail that cannot tell them apart cannot answer the only question
+           * that matters afterwards.
+           */
+          confirmationBasis,
+          providerSteps: providerSteps.map(
+            (s) => `${s.provider}:${s.state}${s.confirmedBy ? ` by ${s.confirmedBy}` : ""}`,
+          ),
         });
 
 
@@ -6979,10 +7075,29 @@ export async function registerRoutes(
           details: `Admin ${adminId} approved — ${summariseChanges(changes)}`,
         }).catch(() => {});
 
+        /*
+         * What the customer is told about their card — the recorded outcome, not a guess.
+         *
+         * They never learn which institution issues the plastic or holds the NUBAN; that is PulsePay's
+         * business. They learn whether their card carries the new name, or that a replacement is needed
+         * to show it. Claiming the printed name changes when the issuer has no way to change it is the
+         * one thing this must never do.
+         */
+        const cardOutcome: "NONE" | "UPDATED" | "REPLACEMENT_REQUIRED" = (() => {
+          if (!nameWasRequested) return "NONE";
+          const card = providerSteps.find((s) => s.provider === "CARD");
+          if (!card || card.state === "NOT_APPLICABLE") return "NONE";
+          if (card.state === "REPLACEMENT_REQUIRED") return "REPLACEMENT_REQUIRED";
+          return card.state === "CONFIRMED" ? "UPDATED" : "NONE";
+        })();
+
         notifyUser({
           userId: request.userId,
-          title: nameWasRequested ? "Your name change was approved" : "Your details have been updated",
-          body: summariseChanges(changes),
+          title: nameWasRequested ? "Your name change is done" : "Your details have been updated",
+          body:
+            cardOutcome === "REPLACEMENT_REQUIRED"
+              ? `${summariseChanges(changes)} — you'll need a replacement card to show your new name.`
+              : summariseChanges(changes),
           type: "success",
           channelId: "security",
           dedupeKey: `profile-change-${id}-approved`,
@@ -6991,12 +7106,12 @@ export async function registerRoutes(
           sendEmail({
             to: user.email,
             subject: nameWasRequested
-              ? "Your PulsePay name change was approved"
+              ? "Your PulsePay name change is done"
               : "Your PulsePay details have been updated",
             html: profileChangeApprovedEmailHtml(
               (nameWasRequested ? intendedName.firstName : user.firstName) || "there",
               summariseChanges(changes),
-              { nameChanged: nameWasRequested },
+              { nameChanged: nameWasRequested, card: cardOutcome },
             ),
           }).catch(() => {});
         }
@@ -7021,8 +7136,11 @@ export async function registerRoutes(
                   confirmedByProvider: !!confirmedWalletName,
                   heldName: confirmedWalletName ?? providerCheck?.heldName ?? null,
                   expectedName: providerCheck?.expected ?? expectedProviderName(intendedName),
-                  ...(providerOverridden ? { overridden: true } : {}),
                 },
+                /* On what authority the partner side was taken to be finished. */
+                confirmationBasis,
+                providerSteps: providerSteps.map(viewOfStep),
+                cardReplacementRequired: readiness.cardReplacementRequired,
                 /*
                  * Where the new name actually is now. `outstanding` is the list an admin has to act
                  * on — a 9PSB amendment, or a card reissue — and `summary` is the one line to show
@@ -7042,6 +7160,146 @@ export async function registerRoutes(
             : {}),
         });
       } catch (e: any) { internalError(res, e, "Review failed"); }
+    },
+  );
+
+  /*
+   * The partner-side steps a name change waits on.
+   *
+   * A name change cannot be applied inside PulsePay until the bank has confirmed the account name and
+   * the card side has an answer. These two endpoints are how that progress is recorded: one marks that
+   * a partner has been sent what they need, the other records the answer they gave.
+   *
+   * The recorded confirmation is the authority the approval reads. That is the point of storing it —
+   * a bank that confirms by email, or an API that is unreachable at the moment somebody presses
+   * approve, must not be the difference between a customer's request completing and not.
+   */
+  const providerStepParam = (req: any, res: any): ProviderStepKind | null => {
+    const raw = String(req.params.provider ?? "").toUpperCase();
+    if (raw === "BANK" || raw === "CARD") return raw;
+    res.status(400).json({ code: "UNKNOWN_STEP", message: "Step must be BANK or CARD." });
+    return null;
+  };
+
+  app.post(
+    "/api/admin/profile-change-requests/:id/provider-steps/:provider/sent",
+    isAdminMiddleware,
+    isComplianceAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const id = Number.parseInt(String(req.params.id ?? ""), 10);
+        if (!Number.isSafeInteger(id) || id <= 0) {
+          res.status(400).json({ message: "Invalid request id" });
+          return;
+        }
+        const provider = providerStepParam(req, res);
+        if (!provider) return;
+
+        const [owner] = await db
+          .select({ userId: profileChangeRequests.userId })
+          .from(profileChangeRequests)
+          .where(eq(profileChangeRequests.id, id));
+        if (!owner) { res.status(404).json({ message: "Request not found" }); return; }
+
+        const adminId = getUserId(req);
+        const updated = await markStepSent(id, provider, {
+          by: adminId,
+          reference: typeof req.body?.reference === "string" ? req.body.reference.trim() || null : null,
+          note: typeof req.body?.note === "string" ? req.body.note.trim() || null : null,
+        });
+
+        if (!updated) {
+          // Either there is no such step, or it has moved on already. Both are "nothing to do here".
+          res.status(409).json({
+            code: "STEP_NOT_AWAITING_SEND",
+            message: "That step is not waiting to be sent — reload the request to see where it stands.",
+          });
+          return;
+        }
+
+        await auditLog(req, "NAME_CHANGE_PROVIDER_STEP_SENT", "user", owner.userId, {
+          requestId: id,
+          provider,
+          reference: updated.reference ?? undefined,
+        });
+
+        res.json({ success: true, step: viewOfStep(updated) });
+      } catch (e: any) { internalError(res, e, "Could not record that"); }
+    },
+  );
+
+  app.post(
+    "/api/admin/profile-change-requests/:id/provider-steps/:provider/confirm",
+    isAdminMiddleware,
+    isComplianceAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const id = Number.parseInt(String(req.params.id ?? ""), 10);
+        if (!Number.isSafeInteger(id) || id <= 0) {
+          res.status(400).json({ message: "Invalid request id" });
+          return;
+        }
+        const provider = providerStepParam(req, res);
+        if (!provider) return;
+
+        const [owner] = await db
+          .select({ userId: profileChangeRequests.userId })
+          .from(profileChangeRequests)
+          .where(eq(profileChangeRequests.id, id));
+        if (!owner) { res.status(404).json({ message: "Request not found" }); return; }
+
+        const outcomeRaw = String(req.body?.outcome ?? "CONFIRMED").toUpperCase();
+        const allowed =
+          provider === "CARD"
+            ? ["CONFIRMED", "REPLACEMENT_REQUIRED", "NOT_APPLICABLE"]
+            : ["CONFIRMED", "NOT_APPLICABLE"];
+        if (!allowed.includes(outcomeRaw)) {
+          res.status(400).json({
+            code: "UNKNOWN_OUTCOME",
+            message: `Outcome for this step must be one of: ${allowed.join(", ")}.`,
+          });
+          return;
+        }
+
+        /*
+         * A confirmation is an assertion by a member of staff that a partner has done something, and it
+         * is what lets the change be applied. It has to say where that assertion came from, or the audit
+         * trail records only that somebody clicked.
+         */
+        const reference = typeof req.body?.reference === "string" ? req.body.reference.trim() : "";
+        const note = typeof req.body?.note === "string" ? req.body.note.trim() : "";
+        if (outcomeRaw !== "NOT_APPLICABLE" && !reference && !note) {
+          res.status(400).json({
+            code: "CONFIRMATION_NEEDS_EVIDENCE",
+            message:
+              "Record where the confirmation came from — their reference, or a note saying who confirmed it and when.",
+          });
+          return;
+        }
+
+        const adminId = getUserId(req);
+        const updated = await recordStepOutcome(id, provider, {
+          state: outcomeRaw as "CONFIRMED" | "REPLACEMENT_REQUIRED" | "NOT_APPLICABLE",
+          by: adminId,
+          reference: reference || null,
+          note: note || null,
+        });
+
+        if (!updated) {
+          res.status(404).json({ code: "STEP_NOT_FOUND", message: "That step does not exist." });
+          return;
+        }
+
+        await auditLog(req, "NAME_CHANGE_PROVIDER_STEP_CONFIRMED", "user", owner.userId, {
+          requestId: id,
+          provider,
+          outcome: outcomeRaw,
+          reference: reference || undefined,
+          note: note || undefined,
+        });
+
+        res.json({ success: true, step: viewOfStep(updated) });
+      } catch (e: any) { internalError(res, e, "Could not record that"); }
     },
   );
 

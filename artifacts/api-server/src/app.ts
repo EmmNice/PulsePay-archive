@@ -92,6 +92,7 @@ import { runVoucherMigration } from "./migrate_vouchers";
 import { runAdminProfileMigration } from "./migrate_admin_profiles";
 import { runStaffIdentityMigration } from "./migrate_staff_identity";
 import { runVaultInterestZeroMigration } from "./migrate_vault_interest_zero";
+import { runNameChangeProviderStepsMigration } from "./migrate_name_change_provider_steps";
 import { registerStaffRoutes } from "./staff/staffRoutes";
 import { runCardMerchantMigration } from "./migrate_card_merchants";
 import { verifyCardTransactionIdentityMigration } from "./cardTransactionIdentityMigration";
@@ -915,6 +916,12 @@ app.use("/api/", generalApiLimiter);
     await runTransferReferenceMigration();
     // A Vault pays no interest; clear the "7.00" old rows carried so it cannot resurface.
     await runVaultInterestZeroMigration();
+    /*
+     * The partner-side confirmations a name change waits on. Grouped here because the table holds
+     * findings ABOUT a request rather than money, and because an approval that cannot read it should
+     * refuse to approve rather than take the server down — see the readiness check in the review route.
+     */
+    await runNameChangeProviderStepsMigration();
   } catch (e) {
     logger.error(
       { err: e },

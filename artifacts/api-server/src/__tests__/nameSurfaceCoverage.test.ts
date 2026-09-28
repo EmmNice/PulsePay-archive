@@ -318,8 +318,11 @@ describe("the approval path reports it instead of logging it", () => {
   ).replace(/\r\n/g, "\n");
 
   const handler = (() => {
-    const at = routes.indexOf("PROFILE_CHANGE_PROVIDER_OVERRIDE");
-    expect(at).toBeGreaterThan(-1);
+    // Anchored on the route itself rather than on a string inside it. It used to key off
+    // PROFILE_CHANGE_PROVIDER_OVERRIDE, which vanished with the override mechanism and took this whole
+    // suite down with it — a slice should not depend on a detail the feature might legitimately remove.
+    const at = routes.indexOf('"/api/admin/profile-change-requests/:id/review"');
+    expect(at, "the review route should exist").toBeGreaterThan(-1);
     // To the end of the review handler, so the response body is inside the slice.
     const end = routes.indexOf('internalError(res, e, "Review failed")', at);
     expect(end, "the review handler should end with its error branch").toBeGreaterThan(at);

@@ -431,20 +431,34 @@ describe("the endpoints", () => {
       expect(handler).not.toContain("scheduleNamePatch(");
     });
 
-    it("refuses to apply a name 9PSB have not actually changed", () => {
+    it("refuses to apply a name the partners have not confirmed", () => {
+      /*
+       * The gate is the RECORDED confirmation now, not the live call. The live enquiry still runs and
+       * still corroborates — it can satisfy the bank step on its own — but it is no longer what decides,
+       * because an outage at the instant somebody presses approve is not evidence about the bank.
+       */
       expect(handler).toContain("PaymentService.getVirtualAccount(");
       expect(handler).toContain("checkProviderHoldsName(");
-      expect(handler).toContain("PROVIDER_NAME_NOT_UPDATED");
+      expect(handler).toContain("PROVIDER_STEPS_INCOMPLETE");
+      expect(handler).toContain("approvalReadiness(");
     });
 
     it("puts a request 9PSB have not actioned back on the queue, rather than rejecting it", () => {
       expect(handler).toMatch(/status:\s*"PENDING",\s*reviewedBy:\s*null/);
     });
 
-    it("an override is audited and requires a written reason", () => {
-      expect(handler).toContain("OVERRIDE_NEEDS_NOTE");
-      expect(handler).toContain('"PROFILE_CHANGE_PROVIDER_OVERRIDE"');
+    it("records which evidence the approval rested on, and has no free-text override", () => {
+      /*
+       * There used to be an `overrideProviderCheck` flag plus a note, which made "the bank confirmed and
+       * our API call failed" indistinguishable from "nobody confirmed anything" — the difference was how
+       * carefully somebody typed. A confirmation is now a record with an author, and the approval audit
+       * says whether it rested on that record or on a live enquiry.
+       */
+      expect(handler).toContain("confirmationBasis");
       expect(handler).toContain('"PROFILE_CHANGE_PROVIDER_NOT_READY"');
+      expect(handler).not.toContain("OVERRIDE_NEEDS_NOTE");
+      expect(handler).not.toContain("PROFILE_CHANGE_PROVIDER_OVERRIDE");
+      expect(handler).not.toContain("overrideProviderCheck");
     });
 
     it("derives the wallet name from the approved name rather than leaving it stale", () => {
@@ -463,13 +477,13 @@ describe("the endpoints", () => {
       expect(handler).toContain("providerHeldName: walletNameToWrite");
     });
 
-    it("still refuses to write a name without either a passing check or a written override", () => {
+    it("still refuses to write a name no partner has confirmed", () => {
       // The protection the old "does not invent a name" rule existed for. Deriving the name is safe
-      // BECAUSE approval cannot happen until 9PSB have confirmed the rename — either the enquiry
-      // proves it, or an admin records why they know it anyway.
-      expect(handler).toContain("PROVIDER_NAME_NOT_UPDATED");
-      expect(handler).toContain("OVERRIDE_NEEDS_NOTE");
-      expect(handler).toContain('"PROFILE_CHANGE_PROVIDER_OVERRIDE"');
+      // BECAUSE approval cannot happen until the partners have confirmed their side — either a recorded
+      // confirmation says so, or a live enquiry demonstrates it.
+      expect(handler).toContain("PROVIDER_STEPS_INCOMPLETE");
+      expect(handler).toContain("readiness.ready");
+      expect(handler).toContain("confirmBankStepFromLiveEnquiry");
     });
 
     it("re-syncs the card issuer, and only after the name is written", () => {

@@ -41,6 +41,20 @@ export interface AdminChangeRequest {
 
 export const STALE_AFTER_DAYS = 3;
 
+/** Mirrors `ProviderStepView` on the server — see nameChangeProviderSteps.ts. */
+export interface ProviderStepView {
+  provider: "BANK" | "CARD";
+  label: string;
+  state: "REQUIRED" | "SENT" | "CONFIRMED" | "REPLACEMENT_REQUIRED" | "NOT_APPLICABLE";
+  terminal: boolean;
+  summary: string;
+  sentAt?: string | null;
+  confirmedAt?: string | null;
+  confirmedBy?: string | null;
+  reference?: string | null;
+  note?: string | null;
+}
+
 export function isStale(request: Pick<AdminChangeRequest, "waitingDays">): boolean {
   return request.waitingDays >= STALE_AFTER_DAYS;
 }
@@ -64,7 +78,23 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
       code: string | null;
       detail: string;
     } | null;
+    /*
+     * What each partner still owes us before this can be approved. See nameChangeProviderSteps.ts on
+     * the server: the recorded confirmation is the authority, and a live name enquiry is only
+     * corroboration — so an unreachable API no longer stops a customer's request completing.
+     */
+    providerSteps?: ProviderStepView[];
+    approval?: {
+      ready: boolean;
+      waitingOn: string[];
+      bankConfirmed: boolean;
+      cardReplacementRequired: boolean;
+      reason: string;
+    };
   } | null>(null);
+
+  /** Per-step draft input, keyed `${requestId}:${provider}`. */
+  const [stepDraft, setStepDraft] = useState<Record<string, { reference: string; note: string }>>({});
 
   const [blocked, setBlocked] = useState<
     Record<number, { message: string; heldName: string | null; expectedName: string | null }>
@@ -130,6 +160,68 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
     },
     onError: (err: any) =>
       toast({ title: "Could not re-check", description: err?.message, variant: "destructive" }),
+  });
+
+  /*
+   * Advancing a partner step.
+   *
+   * The order the product enforces: the customer asks, we send each partner what they need, each
+   * partner confirms, and only then may this request be approved. These two mutations record the middle
+   * two — and the confirmation is the artifact the approval reads, which is why it asks for the
+   * partner's reference rather than just a click.
+   */
+  const markSent = useMutation({
+    mutationFn: async (input: { requestId: number; provider: "BANK" | "CARD"; reference: string; note: string }) => {
+      const res = await apiRequest(
+        "POST",
+        `/api/admin/profile-change-requests/${input.requestId}/provider-steps/${input.provider}/sent`,
+        { reference: input.reference || undefined, note: input.note || undefined },
+      );
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.message || "Could not record that");
+      return body;
+    },
+    onSuccess: (_r, input) => {
+      toast({ title: "Recorded as sent", description: "Record their confirmation here when it arrives." });
+      void loadPacket(input.requestId);
+    },
+    onError: (err: any) =>
+      toast({ title: "Could not record that", description: err?.message, variant: "destructive" }),
+  });
+
+  const recordConfirmation = useMutation({
+    mutationFn: async (input: {
+      requestId: number;
+      provider: "BANK" | "CARD";
+      outcome: "CONFIRMED" | "REPLACEMENT_REQUIRED" | "NOT_APPLICABLE";
+      reference: string;
+      note: string;
+    }) => {
+      const res = await apiRequest(
+        "POST",
+        `/api/admin/profile-change-requests/${input.requestId}/provider-steps/${input.provider}/confirm`,
+        {
+          outcome: input.outcome,
+          reference: input.reference || undefined,
+          note: input.note || undefined,
+        },
+      );
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.message || "Could not record that");
+      return body;
+    },
+    onSuccess: (_r, input) => {
+      toast({
+        title: "Confirmation recorded",
+        description:
+          input.outcome === "REPLACEMENT_REQUIRED"
+            ? "Approving will tell the customer they need a replacement card."
+            : "This request can be approved once every partner has answered.",
+      });
+      void loadPacket(input.requestId);
+    },
+    onError: (err: any) =>
+      toast({ title: "Could not record that", description: err?.message, variant: "destructive" }),
   });
 
   const review = useMutation({
@@ -461,6 +553,140 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                           </button>
                         )}
                         {}
+                      </div>
+                    )}
+
+                    {}
+                    {!!packet.providerSteps?.length && (
+                      <div
+                        className="rounded-md border border-border bg-muted/40 px-2.5 py-2 space-y-2"
+                        data-testid={`packet-provider-steps-${request.id}`}
+                      >
+                        <p className="font-semibold">Before this can be approved</p>
+                        {packet.providerSteps.map((step) => {
+                          const key = `${request.id}:${step.provider}`;
+                          const draft = stepDraft[key] ?? { reference: "", note: "" };
+                          const busy = markSent.isPending || recordConfirmation.isPending;
+                          const setDraft = (patch: Partial<typeof draft>) =>
+                            setStepDraft((prev) => ({ ...prev, [key]: { ...draft, ...patch } }));
+
+                          return (
+                            <div
+                              key={step.provider}
+                              className={`rounded border px-2 py-1.5 ${
+                                step.terminal
+                                  ? "border-success/30 bg-success-surface"
+                                  : "border-warning/30 bg-warning-surface"
+                              }`}
+                              data-testid={`step-${step.provider}-${request.id}`}
+                            >
+                              <p className="font-semibold">
+                                {step.label} — {step.state.replace(/_/g, " ").toLowerCase()}
+                              </p>
+                              <p className="mt-0.5 text-muted-foreground">{step.summary}</p>
+                              {!!step.reference && (
+                                <p className="mt-0.5">
+                                  Their reference <span className="font-mono">{step.reference}</span>
+                                </p>
+                              )}
+                              {!!step.confirmedBy && (
+                                <p className="mt-0.5 text-muted-foreground">
+                                  Recorded by {step.confirmedBy}
+                                  {step.confirmedAt
+                                    ? ` on ${new Date(step.confirmedAt).toLocaleString()}`
+                                    : ""}
+                                </p>
+                              )}
+
+                              {!step.terminal && (
+                                <div className="mt-1.5 space-y-1.5">
+                                  {}
+                                  <div className="flex flex-wrap gap-1.5">
+                                    <input
+                                      value={draft.reference}
+                                      onChange={(e) => setDraft({ reference: e.target.value })}
+                                      placeholder="Their reference"
+                                      className="flex-1 min-w-[140px] rounded border border-border bg-background px-2 py-1"
+                                      data-testid={`step-reference-${step.provider}-${request.id}`}
+                                    />
+                                    <input
+                                      value={draft.note}
+                                      onChange={(e) => setDraft({ note: e.target.value })}
+                                      placeholder="Who confirmed it, and when"
+                                      className="flex-1 min-w-[160px] rounded border border-border bg-background px-2 py-1"
+                                      data-testid={`step-note-${step.provider}-${request.id}`}
+                                    />
+                                  </div>
+                                  <div className="flex flex-wrap gap-2">
+                                    {step.state === "REQUIRED" && (
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() =>
+                                          markSent.mutate({
+                                            requestId: request.id,
+                                            provider: step.provider,
+                                            reference: draft.reference,
+                                            note: draft.note,
+                                          })
+                                        }
+                                        className="font-semibold text-primary hover:underline disabled:opacity-50"
+                                        data-testid={`button-step-sent-${step.provider}-${request.id}`}
+                                      >
+                                        Mark as sent
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() =>
+                                        recordConfirmation.mutate({
+                                          requestId: request.id,
+                                          provider: step.provider,
+                                          outcome: "CONFIRMED",
+                                          reference: draft.reference,
+                                          note: draft.note,
+                                        })
+                                      }
+                                      className="font-semibold text-primary hover:underline disabled:opacity-50"
+                                      data-testid={`button-step-confirm-${step.provider}-${request.id}`}
+                                    >
+                                      Record their confirmation
+                                    </button>
+                                    {}
+                                    {step.provider === "CARD" && (
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() =>
+                                          recordConfirmation.mutate({
+                                            requestId: request.id,
+                                            provider: step.provider,
+                                            outcome: "REPLACEMENT_REQUIRED",
+                                            reference: draft.reference,
+                                            note: draft.note,
+                                          })
+                                        }
+                                        className="font-semibold text-primary hover:underline disabled:opacity-50"
+                                        data-testid={`button-step-replacement-${step.provider}-${request.id}`}
+                                      >
+                                        A replacement card is needed
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                        {!!packet.approval && (
+                          <p
+                            className={packet.approval.ready ? "text-success" : "text-warning"}
+                            data-testid={`packet-approval-reason-${request.id}`}
+                          >
+                            {packet.approval.reason}
+                          </p>
+                        )}
                       </div>
                     )}
                     {}
