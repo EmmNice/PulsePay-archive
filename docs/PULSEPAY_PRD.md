@@ -3,19 +3,19 @@
 Reference for engineers working on this repository. Describes implemented behaviour, the invariants the
 code enforces, and the work still outstanding before production.
 
-Last reviewed: 2026-09-24 against `main`.
+Last reviewed: 2026-09-28 against `main`.
 
 Conventions in this document: file paths are relative to the repo root. Naira amounts are the values
 compiled into `artifacts/api-server/src/limits.ts` unless a runtime override is noted. "Sandbox" means a
-provider's test environment, which for 9PSB cannot exercise several flows at all (see §16).
+provider's test environment, which for 9PSB cannot exercise several flows at all (see §15).
 
 ---
 
 ## 1. System overview
 
 Nigerian naira wallet with value-added services: bank transfers, airtime, data, electricity, cable,
-broadband, USD virtual cards, a savings vault, and gift vouchers (PulseGifts). Delivered as an Expo/React
-Native mobile app, a React customer web app, and a separate admin console built from the same web codebase.
+broadband, USD virtual cards, a savings vault, and gift vouchers (PulseGifts). It ships as a React Native
+mobile app, a React customer web app, and a separate admin console built from the same web codebase.
 
 PulsePay holds no banking licence. Customer deposits sit with **9PSB** (9 Payment Service Bank), which also
 issues each customer's dedicated NUBAN and powers transfers and VAS. USD cards are issued by **Swerv**.
@@ -25,13 +25,14 @@ Stack: pnpm workspace monorepo, TypeScript throughout, Node 22.
 
 | Package | Role | Key tech |
 |---|---|---|
-| `artifacts/api-server` | HTTP API, schedulers, provider adapters | Express 5, Drizzle ORM, PostgreSQL (RDS), esbuild bundle |
+| `artifacts/api-server` | HTTP API, schedulers, provider adapters | Express 5, Drizzle ORM, PostgreSQL |
 | `artifacts/pulsepay-web` | Customer web + admin console (`APP_TARGET=customer\|admin`) | React 19, Vite, Wouter, TanStack Query, Tailwind |
-| `artifacts/pulsepay-mobile` | Primary customer client | Expo SDK 54, React Native 0.81, Expo Router, Hermes |
+| `artifacts/pulsepay-mobile` | Primary customer client | React Native 0.81, file-based routing |
 | `lib/*` | Shared schema and contracts | `lib/db` (Drizzle schema), API types, KYC Tier 2 model |
 
-Backend deploys to Railway. `/api/health` reports the running commit. Mobile ships via EAS with OTA updates
-for JS-only changes.
+The mobile app is what most customers use. The web app exists for customers who prefer a browser, and the
+admin console is built from the same web codebase behind a separate build target, so a change to shared
+components reaches both — check the admin surfaces when you touch anything in `components/`.
 
 ---
 
@@ -57,8 +58,10 @@ payment path.
   notifications, and receipts.
 
 The overspend invariant (two concurrent requests cannot spend the same balance) is proven by
-`scripts/ledger-adversarial.cjs` and the `*.db.test.ts` concurrency suites, which require a real
-multi-connection PostgreSQL. See §15.
+`scripts/ledger-adversarial.cjs` and the `*.db.test.ts` concurrency suites. Those need a real
+multi-connection PostgreSQL to run at all, so they are skipped unless one is configured — if you are
+changing anything in the debit path, make sure you have actually run them rather than assuming the suite
+covered it.
 
 ---
 
@@ -113,7 +116,7 @@ Additional controls:
 **Tier 3 is capped at ₦2,000,000/day by policy** although 9PSB's tier 3 permits ₦5,000,000. The higher
 ceiling is released per-customer through the Ultimate grant after volume is confirmed. Ultimate is a
 limits grant applied at Tier 3 by admin review, not a distinct tier; it is revoked on demotion. Making it
-a standalone tier is outstanding (§17).
+a standalone tier is outstanding (§16).
 
 ---
 
@@ -141,7 +144,7 @@ fee, authorise with transaction PIN. Minimum ₦100.
 - Credential-change cool-off: after a password/PIN/email/phone change, outgoing transfers pause for a few
   hours. Inbound, bills and airtime continue.
 
-9PSB sandbox is 9PSB-to-9PSB only, so non-9PSB payouts and the other-bank name path are unverified (§16).
+9PSB sandbox is 9PSB-to-9PSB only, so non-9PSB payouts and the other-bank name path are unverified (§15).
 
 ---
 
@@ -174,7 +177,7 @@ admin dropdowns.
   (`amount_is_user_entered = false`). See §6.1, which is the part most likely to confuse a new engineer.
 - **Broadband:** account id (the thing topped up) and the customer's contact phone are separate fields.
   9PSB is bypassed. This path was served by VTpass, so with VTpass out of the default chain it needs
-  re-verification (§16).
+  re-verification (§15).
 - The customer's real phone is sent (normalised) as `customerPhone` for electricity and cable, never the
   meter or smartcard number. If no usable phone exists, 9PSB returns `unconfigured` before any HTTP call so
   the chain can fall through (`psb-bills.ts:966-980`).
@@ -306,9 +309,12 @@ refuse-then-refund path. Covered by `src/billCatalogue/__tests__/billCatalogue.d
 **Not working: no cable package is currently on sale.** On 2026-09-13 an ops script mapped the fourteen
 previously unmapped cable bouquets (DStv Confam/Compact/Compact Plus, GOtv Jinja/Smallie/Jolli/Max/Supa/
 Supa Plus, four StarTimes items) to 9PSB at priority 100 and VTpass at 200. **No `retail_amount` was
-written, so all fourteen remain not purchasable by design.** Provenance, including how each pairing was
-verified, is in `artifacts/api-server/docs/cable-provider-mappings-2026-09-13.md`. Those rows were written
-outside the console and therefore have no audit entry; they carry
+written, so all fourteen remain not purchasable by design.**
+
+Two things to know before you touch those rows. Each pairing was matched against the live 9PSB product feed
+by name and cost, so the mapping is only as good as that match — the StarTimes items are the weak ones,
+because 9PSB's ids and their quoted amounts disagree with each other. And the rows were written by a script
+rather than through the admin console, so they carry no audit entry; they are identifiable by
 `created_by = 'ops-script:cable-mapping-2026-09-11'`.
 
 **Needs fixing.**
@@ -428,15 +434,15 @@ pricing or provider mappings.
 Dual control (`src/fourEyes.ts`) covers sensitive actions with an approver role resolved from one table.
 `PATCH /api/admin/users/:userId/balance` is **deliberately exempt for launch** and carries a `PRE-LAUNCH /
 RESTORE BEFORE GO-LIVE` note at the route. It is still fully audited. Restoring it is on the go-live
-checklist (§17).
+checklist (§16).
 
 Diagnostics (admin-gated, mounted at both `/api/diag/*` and `/api/admin/diag/*` because the admin cookie is
 scoped to `/api/admin`): `swerv`, `psb`, `kyc-provider`, `egress-ip`, storage and email self-tests, PSB
 payload probes, webhook credential generator.
 
 `egress-ip` reports the server's outbound address from two independent echo services, which is what
-provider IP allowlists need. It flags when the observed address is unstable (Railway hands out dynamic
-egress IPs, see §17).
+provider IP allowlists need. It flags when the observed address looks unstable — see the go-live note in
+§16, because allowlisting an address that later moves breaks every provider call at once.
 
 Gap: the business/KYB review console has no web UI. The approve/reject/submit endpoints exist and are
 role-gated but can only be driven by direct API calls.
@@ -476,33 +482,7 @@ Customer-facing surfaces must never name a provider. Enforced for UI copy by
 
 ---
 
-## 15. Build, test and CI
-
-`pnpm run verify` (`scripts/verify.sh`) is the single gate and runs, in order:
-
-1. Lockfile matches every `package.json` (`--frozen-lockfile --lockfile-only`; Railway builds frozen).
-2. Typecheck, libraries first (project references).
-3. Production dependency audit at critical severity.
-4. Tests, one workspace package at a time (`--workspace-concurrency=1`; parallel runs made the PG-backed
-   suites flake).
-5. Ledger and float invariants under real concurrency. **Skipped unless `LEDGER_TEST_DATABASE_URL` is set**,
-   and it skips loudly.
-6. Web production builds for both targets, API bundle-boot check, Metro + Hermes mobile compile.
-
-Current counts: api-server ~10,574 tests, web ~1,551, mobile ~3,659.
-
-**GitHub Actions has never executed on this repository.** Every run dies at `startup_failure`
-before any job is scheduled, caused by an account-level $0 Actions budget with stop-usage
-enabled — not by anything in this repo. `scripts/verify.sh` explains it and is therefore the
-only gate. Run `pnpm run verify` before pushing.
-
-A large number of tests read source files and assert on structure. When editing those, strip comments with
-the line-anchored form `/^[ \t]*\/\*[\s\S]*?\*\//gm`; an unanchored pattern matches the `/*` inside strings
-such as `accept="image/*"` and silently deletes the rest of the file.
-
----
-
-## 16. Known issues
+## 15. Known issues
 
 **9PSB Tier 2 does not complete in sandbox.** A correct `wallet_upgrade` is accepted and parks at `Pending`
 indefinitely; `wallet_enquiry` still reports tier 1; no `account_upgrade` webhook has ever arrived and
@@ -541,21 +521,22 @@ See §6.1.
 Flutterwave rows do not affect delivery. The admin screen's "No Flutterwave backup" warning is therefore
 accurate for a different reason than it appears.
 
-Verified sandbox meter/smartcard test values are in `docs/bill-sandbox-test-data.md`.
+Verified sandbox meter and smartcard test values are in
+`artifacts/api-server/docs/bill-sandbox-test-data.md`.
 
 ---
 
-## 17. Outstanding work
+## 16. Outstanding work
 
 ### Blocking go-live
-- **Rotate every credential handled during development**: provider keys, database password, Railway API
-  token, EAS/mobile build token.
+- **Rotate every credential handled during development**: provider keys, the database password, and any
+  deployment or release credentials. Assume anything typed or pasted while building this is compromised.
 - **Flip providers to live**: set `PROVIDER_ENV=live`, supply live base URLs and credentials, replace the
   Flutterwave test key, complete 9PSB production IP whitelisting.
-- **Static egress IP.** Provider allowlists need a stable source address. The Railway project is on the
-  Hobby plan, where egress IPs are dynamic; Static Outbound IPs is a Pro-plan feature that yields a small
-  fixed set (currently three) to allowlist. Whitelisting a Hobby-plan address will break on redeploy. Use
-  `GET /api/admin/diag/egress-ip` to read the current address and whether it looks stable.
+- **A stable outbound IP address.** 9PSB allowlists us by source address, so the API has to call them from
+  an address that does not change. If it moves, every provider call starts failing at once and the cause is
+  not obvious from the errors. `GET /api/admin/diag/egress-ip` reports the current address and whether it
+  looks stable; confirm it is fixed before asking 9PSB to allowlist anything.
 - **Get the Flutterwave Bills service activated** on the merchant account and confirm whether a funded
   source balance is required.
 - **Restore dual control on `PATCH /api/admin/users/:userId/balance`** and re-apply
@@ -587,17 +568,9 @@ Verified sandbox meter/smartcard test values are in `docs/bill-sandbox-test-data
 - **Surface `unavailableReason` in both clients** so an unavailable bouquet explains itself instead of
   disappearing from the list. The server already sends `productsAll`; neither client reads it.
 
-### Operational
-- **Wire up the ledger concurrency gate.** Set `LEDGER_TEST_DATABASE_URL` to a throwaway PostgreSQL so
-  `verify` stops skipping the overspend and float-uniqueness proofs, or run
-  `artifacts/api-server/scripts/run-ledger-adversarial.sh`, which starts its own container.
-- **Unblock GitHub Actions**, or keep treating `verify.sh` as the only gate.
-- **Mobile release builds:** the EAS free tier is exhausted monthly. A paid plan or a maintained local
-  build path is needed for reliable releases.
-
 ---
 
-## 18. Repository map
+## 17. Repository map
 
 ```
 artifacts/api-server/src/
@@ -628,11 +601,10 @@ artifacts/pulsepay-web/src/
   pages/                  customer web screens
 
 artifacts/pulsepay-mobile/
-  app/                    Expo Router screens
+  app/                    customer screens, one file per route
   lib/                    api client, auth, biometrics, receipts
 
-docs/                     provider specs, integration audits, incident write-ups, go-live checklist
-scripts/verify.sh         the gate
+docs/                     this spec, the provider integrations, the go-live checklist
 ```
 
 Suggested orientation path: read `lib/db/src/schema/`, then follow one flow end to end. For a bill payment
@@ -640,7 +612,7 @@ that is mobile screen → `routes.ts` handler → `bills.ts` dispatch → provid
 
 ---
 
-## 19. Open questions
+## 18. Open questions
 
 Items the code cannot settle:
 
