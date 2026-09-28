@@ -127,10 +127,9 @@ export async function handleInboundWebhook(
    * The consequence is not a missing log line, it is a wrong conclusion. An upgrade
    * delivery rejected at the door — bad Basic credential, or a shape we could not
    * classify — left NOTHING in `webhook_logs`. And on the strength of that table we told
-   * 9PSB, in docs/9psb-tier2-measured-2026-09-13.md §4 and again in
-   * docs/9psb-reply-2026-09-14.md, "we have never received an account_upgrade webhook,
-   * not once, for any account". That claim was drawn from a table that COULD NOT RECORD
-   * ONE THAT FAILED. It may well be true; it was never evidence.
+   * 9PSB twice, in writing, "we have never received an account_upgrade webhook, not once,
+   * for any account". That claim was drawn from a table that COULD NOT RECORD ONE THAT
+   * FAILED. It may well be true; it was never evidence.
    *
    * So the fallback is now a digest of the body rather than the string "none", and a
    * receipt is written for every delivery whatever shape it takes. The upgrade keys are

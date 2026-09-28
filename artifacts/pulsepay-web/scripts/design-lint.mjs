@@ -11,7 +11,10 @@
  *   node scripts/design-lint.mjs --update   # re-baseline after reducing counts
  *   node scripts/design-lint.mjs --report   # per-file breakdown of what is left
  *
- * Every rule here corresponds to a finding in docs/design/01-ui-ux-audit.md.
+ * Every rule here came from a UI/UX audit of the web app: raw hex colours instead of
+ * theme tokens, hard-coded pixel spacing, tap targets under the minimum, and headings
+ * that skip a level. The baseline in this directory is the record of what was left, so
+ * the counts themselves are now the source of truth rather than the audit write-up.
  */
 
 import { readdirSync, readFileSync, statSync, writeFileSync, existsSync } from "node:fs";

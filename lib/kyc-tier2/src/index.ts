@@ -351,8 +351,10 @@ export function isValidNigerianPostcode(value: string | null | undefined): boole
  *
  * "The image" reads as per-image, which is how it is implemented. If 9PSB meant
  * 100,000 characters for the whole request, the real per-image budget across six
- * images would be ~16,600 characters and these numbers all need revisiting. Listed
- * in docs/9psb-open-questions.md.
+ * images would be ~16,600 characters and these numbers all need revisiting.
+ *
+ * STILL UNCONFIRMED by 9PSB. Treat the per-image reading as an assumption, not as
+ * something they have agreed to.
  */
 export const PSB_IMAGE_MAX_BASE64_CHARS = 100_000;
 
