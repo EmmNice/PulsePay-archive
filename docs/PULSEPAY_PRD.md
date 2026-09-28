@@ -491,8 +491,10 @@ Customer-facing surfaces must never name a provider. Enforced for UI copy by
 
 Current counts: api-server ~10,574 tests, web ~1,551, mobile ~3,659.
 
-**GitHub Actions has never executed on this repository** (every run fails at `startup_failure`; see
-`docs/ci-not-running.md`). `verify.sh` is therefore the only gate. Run it before pushing.
+**GitHub Actions has never executed on this repository.** Every run dies at `startup_failure`
+before any job is scheduled, caused by an account-level $0 Actions budget with stop-usage
+enabled — not by anything in this repo. `scripts/verify.sh` explains it and is therefore the
+only gate. Run `pnpm run verify` before pushing.
 
 A large number of tests read source files and assert on structure. When editing those, strip comments with
 the line-anchored form `/^[ \t]*\/\*[\s\S]*?\*\//gm`; an unanchored pattern matches the `/*` inside strings

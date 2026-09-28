@@ -7,8 +7,18 @@
 # GitHub Actions has never executed on this repository. Every run is created against a
 # deleted placeholder workflow (`path: "BuildFailed"`, `name: ""`) and dies at
 # startup_failure before any job is scheduled — the real `CI` and `Mobile build`
-# workflows have zero runs. The workflow YAML is valid and Actions is enabled; the
-# block is above the repository. See docs/ci-not-running.md.
+# workflows have zero runs.
+#
+# It is not a defect in this repository. The workflow YAML is valid (actionlint reports
+# zero findings on all three files), Actions is enabled, and the repo is neither archived
+# nor a fork. The cause is an account-level $0 Actions budget with "stop usage when the
+# budget is reached" turned on — a limit already met before anything runs, which is an off
+# switch rather than a cap. Clear it at Settings → Billing and licensing → Budgets and
+# alerts: delete the Actions budget, set a non-zero amount, or turn stop-usage off.
+#
+# It worked if a new run reports a real name and `path: ".github/workflows/ci.yml"`:
+#   gh api "repos/EmmNice/PulsePay/actions/runs?per_page=1" \
+#     --jq '.workflow_runs[0] | {name, path, conclusion}'
 #
 # So until that is resolved, this script IS the CI. It runs the same gates as
 # .github/workflows/ci.yml, in the same order, cheapest first, and stops at the first
