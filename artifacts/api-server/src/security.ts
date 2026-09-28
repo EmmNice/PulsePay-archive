@@ -703,8 +703,48 @@ export function requireRecentActivity(req: Request, res: Response, next: NextFun
 // verification is a constant-time comparison of the decoded username/password
 // against our own configured values. Fails closed: if either credential is
 // unset, every request is rejected (never silently accepted).
-const PSB_WEBHOOK_USERNAME = process.env.PSB_WEBHOOK_USERNAME ?? "";
-const PSB_WEBHOOK_PASSWORD = process.env.PSB_WEBHOOK_PASSWORD ?? "";
+/**
+ * Read live, not snapshotted at import.
+ *
+ * These were module-level constants, which meant a corrected credential did not take effect until
+ * the process restarted. That is a trap with real cost: 9PSB deliveries were rejected
+ * `rejected_bad_auth` for weeks, and an operator who fixes the variable and watches the next delivery
+ * still fail has no way to know the process is comparing against the old value. Two `process.env`
+ * reads per delivery cost nothing.
+ *
+ * The comparison itself is deliberately NOT relaxed — see `configuredCredentialWarning`.
+ */
+function psbWebhookUsername(): string {
+  return process.env.PSB_WEBHOOK_USERNAME ?? "";
+}
+
+function psbWebhookPassword(): string {
+  return process.env.PSB_WEBHOOK_PASSWORD ?? "";
+}
+
+/**
+ * Whether our OWN configured credential carries surrounding whitespace.
+ *
+ * The likeliest way a correct-looking credential is rejected byte-exactly: a trailing newline or
+ * space pasted into the dashboard. Reported rather than trimmed away, on purpose — trimming the
+ * expected value would silently change what matches, and if the provider is configured with the same
+ * stray character then trimming BREAKS a working handshake instead of fixing a broken one. The
+ * operator is told, and decides.
+ */
+export function configuredCredentialWarning(): string | null {
+  const user = psbWebhookUsername();
+  const pass = psbWebhookPassword();
+  const problems: string[] = [];
+  if (user && user !== user.trim()) problems.push("PSB_WEBHOOK_USERNAME");
+  if (pass && pass !== pass.trim()) problems.push("PSB_WEBHOOK_PASSWORD");
+  if (problems.length === 0) return null;
+  return (
+    `${problems.join(" and ")} ${problems.length === 1 ? "has" : "have"} leading or trailing ` +
+    `whitespace. The comparison is byte-exact, so every inbound 9PSB webhook will be rejected ` +
+    `unless the provider is configured with exactly the same characters. This is the most common ` +
+    `cause of a credential that looks correct and is refused.`
+  );
+}
 
 function timingSafeStringEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a, "utf8");
@@ -769,6 +809,34 @@ export interface PsbWebhookAuthDiagnosis {
   expectedPasswordLength?: number;
   /** Length only — the presented password value is never captured. */
   presentedPasswordLength?: number;
+  /** True when OUR OWN configured credential has surrounding whitespace. See `configuredCredentialWarning`. */
+  configuredWhitespace?: boolean;
+}
+
+/**
+ * The one-line, secret-free summary of an auth failure, for the audit trail.
+ *
+ * The reason previously existed only as a stdout line, so seventeen rejected deliveries left a
+ * database trail that said "authentication failed" and nothing else — the fact most needed to settle
+ * a handshake with the provider was the fact not kept. This goes into the security event.
+ */
+export function describePsbWebhookAuthFailure(authHeader: string | undefined): string {
+  const d = diagnosePsbWebhookBasicAuth(authHeader);
+  const parts = [
+    `reason=${d.reason}`,
+    `scheme=${d.presentedScheme ?? "none"}`,
+    `presentedUsername=${JSON.stringify(d.presentedUsername ?? null)}`,
+    `usernameMatched=${d.usernameMatched ?? "n/a"}`,
+    `passwordMatched=${d.passwordMatched ?? "n/a"}`,
+    `expectedUserLen=${d.expectedUsernameLength ?? "n/a"}`,
+    `presentedUserLen=${d.presentedUsernameLength ?? "n/a"}`,
+    `expectedPassLen=${d.expectedPasswordLength ?? "n/a"}`,
+    `presentedPassLen=${d.presentedPasswordLength ?? "n/a"}`,
+  ];
+  if (d.configuredWhitespace) {
+    parts.push("configuredCredentialHasWhitespace=true");
+  }
+  return parts.join(" ");
 }
 
 /**
@@ -779,7 +847,9 @@ export interface PsbWebhookAuthDiagnosis {
 export function diagnosePsbWebhookBasicAuth(
   authHeader: string | undefined,
 ): PsbWebhookAuthDiagnosis {
-  if (!PSB_WEBHOOK_USERNAME || !PSB_WEBHOOK_PASSWORD) {
+  const expectedUsername = psbWebhookUsername();
+  const expectedPassword = psbWebhookPassword();
+  if (!expectedUsername || !expectedPassword) {
     console.warn(
       "[9PSB Webhook] PSB_WEBHOOK_USERNAME/PSB_WEBHOOK_PASSWORD not configured — rejecting all requests.",
     );
@@ -804,17 +874,19 @@ export function diagnosePsbWebhookBasicAuth(
 
   const user = decoded.slice(0, sep);
   const pass = decoded.slice(sep + 1);
-  const usernameMatched = timingSafeStringEqual(user, PSB_WEBHOOK_USERNAME);
-  const passwordMatched = timingSafeStringEqual(pass, PSB_WEBHOOK_PASSWORD);
+  const usernameMatched = timingSafeStringEqual(user, expectedUsername);
+  const passwordMatched = timingSafeStringEqual(pass, expectedPassword);
 
   const shared = {
     presentedScheme: scheme,
     presentedUsername: user,
     usernameMatched,
     passwordMatched,
-    expectedUsernameLength: PSB_WEBHOOK_USERNAME.length,
+    expectedUsernameLength: expectedUsername.length,
     presentedUsernameLength: user.length,
-    expectedPasswordLength: PSB_WEBHOOK_PASSWORD.length,
+    expectedPasswordLength: expectedPassword.length,
+    /* Surfaced so a rejection caused by our own stray whitespace is self-identifying. */
+    configuredWhitespace: configuredCredentialWarning() !== null,
     presentedPasswordLength: pass.length,
   };
 

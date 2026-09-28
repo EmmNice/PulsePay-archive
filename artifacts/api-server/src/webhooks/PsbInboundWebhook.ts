@@ -1,6 +1,10 @@
 import { createHash } from "crypto";
 import * as psb from "../psb-waas";
-import { verifyPsbWebhookBasicAuth, diagnosePsbWebhookBasicAuth } from "../security";
+import {
+  verifyPsbWebhookBasicAuth,
+  diagnosePsbWebhookBasicAuth,
+  describePsbWebhookAuthFailure,
+} from "../security";
 import { logSecurityEvent } from "../securityTelemetry";
 import type {
   InboundWebhookProvider,
@@ -75,6 +79,13 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
 
   get enabled(): boolean {
     return !!(process.env.PSB_WEBHOOK_USERNAME && process.env.PSB_WEBHOOK_PASSWORD);
+  }
+
+  /** The secret-free reason the check failed, for the audit trail. Pure. */
+  describeAuthFailure(ctx: InboundWebhookContext): string {
+    const header = ctx.headers["authorization"];
+    const raw = Array.isArray(header) ? header[0] : header;
+    return describePsbWebhookAuthFailure(raw);
   }
 
   authenticate(ctx: InboundWebhookContext): boolean {

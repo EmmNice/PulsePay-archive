@@ -17635,9 +17635,26 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         console.error("[WebhookQueue] Processor error:", err.message);
       }
     }
-    processQueue().catch(() => {});
-    setInterval(processQueue, 5 * 60 * 1000);
-    console.log("[WebhookQueue] Background replayer started (5-min interval, boot run done).");
+    /*
+     * The recovery path for money that arrived and was not banked — on the durable scheduler.
+     *
+     * This replayer is what stands between "a webhook was refused or dropped" and "the customer never
+     * got their money or their tier". It is the single most important job in this file to be able to
+     * PROVE has been running, which a bare `setInterval` could never do. It is also the one that must
+     * not run twice at once: two replicas re-driving the same queued delivery is duplicate provider
+     * work on a path that writes customer state.
+     */
+    scheduleJob(
+      {
+        name: "webhook-queue-replay",
+        intervalMs: 5 * 60 * 1000,
+        bootDelayMs: 20_000,
+        jitterMs: 20_000,
+        timeoutMs: 5 * 60_000,
+        critical: true,
+      },
+      processQueue,
+    );
   })();
 
   (function startIdempotencyReconciliation() {
@@ -17662,9 +17679,22 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         console.error("[IdempotencyRecon] pass failed:", e?.message);
       }
     }
-    pass().catch(() => {});
-    setInterval(pass, 1000 * 60 * 10);
-    console.log("[IdempotencyRecon] Bound-key reconciliation started (10-min interval).");
+    /*
+     * Parked payments, where a customer is blocked until somebody or something releases the binding.
+     * Critical for the same reason as the replayer: the failure mode is a customer waiting and no
+     * symptom anywhere.
+     */
+    scheduleJob(
+      {
+        name: "idempotency-reconcile",
+        intervalMs: 10 * 60 * 1000,
+        bootDelayMs: 40_000,
+        jitterMs: 20_000,
+        timeoutMs: 5 * 60_000,
+        critical: true,
+      },
+      pass,
+    );
   })();
 
   (function startBillReconciliation() {
@@ -17731,28 +17761,84 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         console.error(`[DeferredCardEvents] ${label} failed:`, e?.message),
       );
 
-    setTimeout(() => void runFunding("Boot run"), 60_000);
-    setInterval(() => void runFunding("Scheduled run"), FUNDING_INTERVAL_MS);
+    /*
+     * These four are on the durable scheduler because each one is about MONEY disagreeing with itself.
+     *
+     * Unlike the jobs fixed earlier, they were not starved — every one had a boot run, so a restart
+     * re-ran them rather than deferring them. Their problems were the other three: no persisted record
+     * of when a sweep last actually completed, no cross-instance lock (so two replicas duplicate every
+     * provider call and every finding), and a re-run on every single restart, which in a crash loop is a
+     * burst against the card issuer.
+     *
+     * `critical` on all four: a drift sweep that silently stops is the failure mode with no symptom —
+     * PulsePay and the issuer disagree about a balance and nothing says so.
+     */
+    scheduleJob(
+      {
+        name: "card-funding-reconcile",
+        intervalMs: FUNDING_INTERVAL_MS,
+        bootDelayMs: 60_000,
+        jitterMs: 30_000,
+        timeoutMs: 5 * 60_000,
+        critical: true,
+      },
+      () => runFunding("Scheduled run"),
+    );
 
-    setTimeout(() => void runDrift("Boot run"), 120_000);
-    setInterval(() => void runDrift("Scheduled run"), DRIFT_INTERVAL_MS);
+    scheduleJob(
+      {
+        name: "card-balance-drift",
+        intervalMs: DRIFT_INTERVAL_MS,
+        bootDelayMs: 120_000,
+        jitterMs: 60_000,
+        timeoutMs: 5 * 60_000,
+        critical: true,
+      },
+      () => runDrift("Scheduled run"),
+    );
 
-    setTimeout(() => void runDeferred("Boot run"), 30_000);
-    setInterval(() => void runDeferred("Scheduled run"), DEFERRED_INTERVAL_MS);
+    scheduleJob(
+      {
+        name: "deferred-card-events",
+        intervalMs: DEFERRED_INTERVAL_MS,
+        bootDelayMs: 30_000,
+        jitterMs: 15_000,
+        timeoutMs: 2 * 60_000,
+      },
+      () => runDeferred("Scheduled run"),
+    );
 
     const runWalletDrift = (label: string) =>
       sweepWalletBalanceDrift().catch((e: any) =>
         console.error(`[WalletDrift] ${label} failed:`, e?.message),
       );
-    setTimeout(() => void runWalletDrift("Boot run"), 150_000);
-    setInterval(() => void runWalletDrift("Scheduled run"), DRIFT_INTERVAL_MS);
+    scheduleJob(
+      {
+        name: "wallet-balance-drift",
+        intervalMs: DRIFT_INTERVAL_MS,
+        bootDelayMs: 150_000,
+        jitterMs: 60_000,
+        timeoutMs: 5 * 60_000,
+        critical: true,
+      },
+      () => runWalletDrift("Scheduled run"),
+    );
 
     const runLedgerVerify = (label: string) =>
       sweepLedgerVerification().catch((e: any) =>
         console.error(`[LedgerVerify] ${label} failed:`, e?.message),
       );
-    setTimeout(() => void runLedgerVerify("Boot run"), 180_000);
-    setInterval(() => void runLedgerVerify("Scheduled run"), DRIFT_INTERVAL_MS);
+    scheduleJob(
+      {
+        name: "ledger-verification-sweep",
+        intervalMs: DRIFT_INTERVAL_MS,
+        bootDelayMs: 180_000,
+        jitterMs: 60_000,
+        timeoutMs: 10 * 60_000,
+        critical: true,
+      },
+      () => runLedgerVerify("Scheduled run"),
+    );
 
     const VAS_PREPAID_INTERVAL_MS = 60 * 60 * 1000;
     const runVasPrepaid = (label: string) =>
@@ -17876,8 +17962,26 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       });
     }
 
-    setInterval(reconcilePendingTransfers, 5 * 60 * 1000);
-    console.log("[TransferRecon] Pending-transfer reconciliation started (5-min interval).");
+    /*
+     * Customers who have been debited and are waiting for the provider to say what happened.
+     *
+     * This had NO boot run — a bare `setInterval`, so the first pass came five minutes after start-up
+     * and a restart inside that window pushed it out again. Five minutes is not the two weeks the Tier 2
+     * poll lost, but this is the money-out path: every pass either settles a transfer, returns money
+     * automatically on a confirmed failure, or escalates one that is stuck. It should not be the job
+     * that a deploy quietly delays.
+     */
+    scheduleJob(
+      {
+        name: "pending-transfer-reconcile",
+        intervalMs: 5 * 60 * 1000,
+        bootDelayMs: 30_000,
+        jitterMs: 20_000,
+        timeoutMs: 5 * 60_000,
+        critical: true,
+      },
+      reconcilePendingTransfers,
+    );
   })();
 
   app.get("/api/admin/reconciliation", isAdminMiddleware, async (req: any, res) => {

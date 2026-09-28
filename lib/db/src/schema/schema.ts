@@ -2041,7 +2041,28 @@ export const webhookLogs = pgTable("webhook_logs", {
   provider: text("provider").notNull(),    // "psb" | "flutterwave" | "swerv"
   eventRef: text("event_ref").notNull(),   // Provider's unique transaction/event ID
   eventType: text("event_type"),           // e.g. "SUCCESSFUL_TRANSACTION"
-  status: text("status").notNull().default("processed"), // "processed" | "failed" | "skipped"
+  /**
+   * TWO kinds of row live in this table with DIFFERENT vocabularies, and the old comment here listed
+   * only one of them. Reading a row of one kind as the other is how a healthy table looks alarming:
+   * production showed 17 `auth_ok` against 1 `processed`, which reads as 17 stuck deliveries and is in
+   * fact completely normal.
+   *
+   * **Receipt rows** — `event_ref` prefixed `receipt_`, written BEFORE authentication so a delivery
+   * refused at the door still leaves a trace. `received` → one of `rejected_bad_auth`,
+   * `rejected_no_secret`, `auth_ok`, `unrecognised_money`, `money_without_reference`, `ignored`,
+   * `ignored_no_event`, `mutex_error`, `queue_unavailable`. `auth_ok` means "the door opened" and
+   * nothing more; it is TERMINAL here, because the outcome of the work is carried by the mutex row.
+   *
+   * **Mutex rows** — `event_ref` is the provider's own reference; this is the exactly-once lock.
+   * `pending` → `processed` | `skipped` | `failed`. `processed` and `skipped` are terminal and keep the
+   * ref locked so a redelivery cannot re-credit. `failed` is deliberately NOT terminal: the ref is
+   * renamed `released:<ts>:<ref>` so the provider's retry can get through.
+   *
+   * The CARD path differs again — it writes a receipt row here and keeps its per-event outcome in
+   * `card_webhook_events`, so a card webhook never reaches `processed` in this table. `auth_ok` is its
+   * correct final state.
+   */
+  status: text("status").notNull().default("processed"),
   processedAt: timestamp("processed_at").defaultNow().notNull(),
 }, (t) => ({
   uniqueProviderRef: uniqueIndex("webhook_logs_provider_event_ref_idx").on(t.provider, t.eventRef),

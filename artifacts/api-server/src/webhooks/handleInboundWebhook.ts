@@ -177,6 +177,22 @@ export async function handleInboundWebhook(
    * exactly the payload shapes we had not enumerated, which is the opposite of what a
    * receipt is for.
    */
+  /*
+   * Upsert, so a REDELIVERY updates the receipt instead of vanishing.
+   *
+   * The receipt ref is deterministic for an upgrade (`upgrade:<account>:<status>`), so a second
+   * delivery of the same logical event collided on `UNIQUE(provider, event_ref)`. The duplicate was
+   * swallowed, `receiptLogId` stayed null, and `markReceipt` then became a no-op FOR THE WHOLE
+   * REQUEST — which had two bad consequences:
+   *
+   *   · a receipt froze at whatever the FIRST delivery reached, so a `rejected_bad_auth` row outlived
+   *     the broken credential by two weeks and read as though the retry had failed too;
+   *   · and a successful retry recorded nothing at all, so the recovery was invisible.
+   *
+   * Taking the existing id back on conflict makes the receipt say what happened MOST RECENTLY, which
+   * is what anyone reading it wants. The mutex row, a different key space entirely, still carries
+   * exactly-once — this row has never been a lock and cannot become one.
+   */
   try {
     const [row] = await db
       .insert(webhookLogs)
@@ -186,10 +202,18 @@ export async function handleInboundWebhook(
         eventType: String(ctx.query?.event ?? ctx.body?.event ?? ""),
         status: "received",
       })
+      .onConflictDoUpdate({
+        target: [webhookLogs.provider, webhookLogs.eventRef],
+        set: {
+          status: "received",
+          eventType: String(ctx.query?.event ?? ctx.body?.event ?? ""),
+          processedAt: new Date(),
+        },
+      })
       .returning({ id: webhookLogs.id });
     receiptLogId = row?.id ?? null;
   } catch {
-    /* duplicate receipt — already logged */
+    /* A receipt is evidence, not a gate: if it cannot be written the delivery still proceeds. */
   }
   const markReceipt = async (status: string) => {
     if (!receiptLogId) return;
@@ -201,10 +225,25 @@ export async function handleInboundWebhook(
     if (!provider.authenticate(ctx)) {
       console.warn(`${tag} Rejected — authentication failed`);
       await markReceipt("rejected_bad_auth");
+      /*
+       * The REASON goes in the audit trail, not just to stdout.
+       *
+       * Seventeen 9PSB deliveries were rejected across five weeks, and because this event recorded
+       * only "authentication failed", a wrong password, a wrong username and a wrong auth scheme were
+       * indistinguishable afterwards. Logs had rotated; the database had kept the fact and lost the
+       * cause. `describeAuthFailure` is secret-free by contract — reasons, match booleans and lengths.
+       */
+      let why = "";
+      try {
+        why = provider.describeAuthFailure?.(ctx) ?? "";
+      } catch {
+        /* diagnosis must never be the reason a rejection is not recorded */
+      }
       logSecurityEvent("webhook_signature_fail", {
         ipAddress: getClientIp(req as any),
         endpoint: `/api/webhooks/${provider.name}`,
-        details: `${provider.name} inbound webhook authentication failed`,
+        details:
+          `${provider.name} inbound webhook authentication failed` + (why ? ` — ${why}` : ""),
       });
       res.status(401).json({ success: false, message: "Unauthorized" });
       return;

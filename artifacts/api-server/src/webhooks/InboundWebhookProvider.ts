@@ -62,6 +62,19 @@ export interface InboundWebhookProvider {
 
   authenticate(ctx: InboundWebhookContext): boolean;
 
+  /**
+   * A secret-free explanation of why `authenticate` said no, for the audit trail.
+   *
+   * Optional because not every provider can say anything useful. Where it exists it is the difference
+   * between a rejection that can be settled with the provider and one that cannot: seventeen 9PSB
+   * deliveries were refused over five weeks and the only record was "authentication failed", so a
+   * wrong password, a wrong username and a wrong auth scheme were indistinguishable after the fact.
+   *
+   * Must be pure — it is called on the same context immediately after a failure, and must never log a
+   * secret or mutate anything.
+   */
+  describeAuthFailure?(ctx: InboundWebhookContext): string;
+
   parse(ctx: InboundWebhookContext): NormalizedInboundEvent;
 
   confirm(evt: NormalizedInboundEvent): Promise<InboundConfirmation>;

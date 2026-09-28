@@ -65,7 +65,15 @@ export interface JobOutcome {
   note?: string;
 }
 
-export type JobResult = void | number | JobOutcome;
+/**
+ * Anything a job cares to return.
+ *
+ * Deliberately `unknown` rather than a union. Most of these passes already return a rich summary of
+ * their own — a funding reconciliation, a drift sweep — and forcing every call site into a wrapper that
+ * threw the summary away, just to satisfy this signature, would be the scheduler dictating terms to the
+ * work. `normalise` picks out a record count if one is offered and ignores the rest.
+ */
+export type JobResult = unknown;
 export type JobFn = () => Promise<JobResult>;
 
 export interface JobOptions {
@@ -94,7 +102,24 @@ const FAILURES_BEFORE_ALERT = 3;
 
 function normalise(result: JobResult): JobOutcome {
   if (typeof result === "number") return { records: result };
-  if (result && typeof result === "object") return result;
+  if (result && typeof result === "object") {
+    const r = result as Record<string, unknown>;
+    const out: JobOutcome = {};
+    if (typeof r.records === "number") out.records = r.records;
+    if (typeof r.note === "string") out.note = r.note;
+    /*
+     * A summary that names no `records` still usually counts something. Taking the first numeric field
+     * is better than recording nothing, and the note carries the shape so the number is never ambiguous.
+     */
+    if (out.records === undefined) {
+      const firstCount = Object.entries(r).find(([, v]) => typeof v === "number");
+      if (firstCount) {
+        out.records = firstCount[1] as number;
+        out.note = out.note ?? `${firstCount[0]}=${firstCount[1]}`;
+      }
+    }
+    return out;
+  }
   return {};
 }
 
