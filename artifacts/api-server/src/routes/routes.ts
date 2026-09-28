@@ -211,7 +211,8 @@ import {
 } from "../nameChangeApply";
 import { walletAccountName } from "../walletAccountName";
 import { scheduleJob, type JobContext } from "../cron-utils";
-import { dailyReportingPeriod, reportingDay } from "../reconciliation/period";
+import { dailyReportingPeriod } from "../reconciliation/period";
+import { BUSINESS_TIMEZONE } from "../time/businessDay";
 import {
   approvalReadiness,
   requiredStepsFor,
@@ -12463,7 +12464,8 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     scheduleJob(
       {
         name: "card-maintenance",
-        dailyAt: { hour: 2 },
+        // 02:00 WAT, not 02:00 UTC. Off-peak means off-peak where the customers are.
+        dailyAt: { hour: 2, timezone: BUSINESS_TIMEZONE },
         intervalMs: 24 * 60 * 60 * 1000,
         bootDelayMs: 120_000,
         jitterMs: 60_000,
@@ -17543,10 +17545,12 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
      */
     async function runReconciliation(ctx?: Partial<JobContext>) {
       const asOf = ctx?.dueAt ?? new Date();
-      const { periodStart, periodEnd } = dailyReportingPeriod(asOf);
-      const day = reportingDay(asOf);
+      const { periodStart, periodEnd, reportingDay: day } = dailyReportingPeriod(asOf);
 
-      console.log(`[Reconcile] Running nightly reconciliation for ${day}`);
+      console.log(
+        `[Reconcile] Running nightly reconciliation for ${day} (${BUSINESS_TIMEZONE}) — ` +
+          `${periodStart.toISOString()} to ${periodEnd.toISOString()}`,
+      );
       try {
         /*
          * Bounded at BOTH ends. These filtered on `>= periodStart` alone, which was harmless only
@@ -17579,7 +17583,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           note: "Count mismatch between processed gateway webhooks and funding transactions",
         }]) : null;
 
-        await db.insert(reconciliationReports).values({
+        const figures = {
           periodStart,
           periodEnd,
           totalWebhookEvents: webhookCount,
@@ -17592,7 +17596,24 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           status,
           discrepancyDetails: details,
           notes: `Nightly run for ${day}`,
-        });
+        };
+
+        /*
+         * Upsert on the business day, matching the partial unique index.
+         *
+         * Re-running a close is legitimate — that is what catch-up after an outage is — and the right
+         * answer is to restate the day, not to insert a rival report or to throw. A plain insert gave
+         * two identical rows for 2026-09-27, both claiming to be that day's close; failing loudly
+         * instead would turn a recoverable re-run into a job that alarms every minute.
+         */
+        await db
+          .insert(reconciliationReports)
+          .values({ reportingDay: day, ...figures })
+          .onConflictDoUpdate({
+            target: reconciliationReports.reportingDay,
+            targetWhere: sql`reporting_day IS NOT NULL AND superseded_at IS NULL`,
+            set: { runDate: new Date(), ...figures },
+          });
 
         if (status === "discrepancy") {
           console.warn(`[Reconcile] ⚠ Discrepancy found: ${discrepancyCount} mismatches`);
@@ -17624,7 +17645,11 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     scheduleJob(
       {
         name: "daily-reconciliation-report",
-        dailyAt: { hour: 23, minute: 59 },
+        /*
+         * 23:59 WAT. Anchored at 23:59 UTC this closed the Nigerian day at 00:59 the following morning,
+         * so an hour of every day was counted against the day before it.
+         */
+        dailyAt: { hour: 23, minute: 59, timezone: BUSINESS_TIMEZONE },
         intervalMs: 24 * 60 * 60 * 1000,
         bootDelayMs: 150_000,
         jitterMs: 30_000,

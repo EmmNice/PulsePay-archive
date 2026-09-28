@@ -591,10 +591,47 @@ consequences worth knowing:
   no discrepancies. See `reconciliation/period.ts`, and note that the window is bounded at *both* ends —
   it previously filtered on `>= start` alone, which is only equivalent while the job cannot run late.
 
-Anchors are evaluated in the server's own timezone, matching the hand-rolled timers they replaced. On a
-UTC host, `{ hour: 2 }` is 02:00 UTC — 03:00 WAT. Worth a deliberate decision before launch if the daily
-close is expected to align to Nigerian business days; it is left as-is here because moving it changes
-which transactions land in which day's report.
+### Business days are Nigerian days
+
+**Storage is unchanged and stays UTC.** Every timestamp in the database is a UTC instant. What is
+timezone-aware is the *business day*: where one day ends and the next begins for reporting purposes.
+
+`dailyAt` takes a required `timezone`, and the business schedules pass `BUSINESS_TIMEZONE`
+(`Africa/Lagos`, in `time/businessDay.ts`):
+
+- **Card maintenance — 02:00 WAT.** Off-peak means off-peak where the customers are.
+- **Daily reconciliation close — 23:59 WAT.**
+
+There is no default timezone, deliberately. The anchors previously came from `Date.prototype.setHours`,
+which means "whatever timezone this process happens to be in" — UTC on Railway. So a schedule written as
+23:59 silently closed the Nigerian day at 00:59 the following morning, and an hour of every day was
+counted against the day before it. The intent was invisible in the code and would have changed if the
+host ever did. An anchor that does not say which clock it means is not a specification, so the type now
+requires it and the compiler rejects an anchor without one.
+
+A Nigerian day is `23:00` the previous UTC date to `22:59:59.999` on the date itself. Conversion happens
+at the edge — business intent in, UTC instants out — so queries and writes are unaffected. The offset is
+read from the zone database per instant rather than hardcoded as `+1`; Lagos has not observed daylight
+saving since 1919, but a fixed offset in code is a lie that holds until it doesn't, and the arithmetic is
+tested against zones that *do* shift to prove it is general.
+
+### One reconciliation report per business day
+
+`reconciliation_reports.reporting_day` is a `date` carrying the Lagos business day, and a partial unique
+index on it (`WHERE reporting_day IS NOT NULL AND superseded_at IS NULL`) makes a duplicate impossible.
+
+Uniqueness is on that column rather than `period_start` because `period_start` is a UTC instant whose
+meaning changed at the timezone cutover: the same business day has a different `period_start` before and
+after, so a constraint there would not have prevented one business day being reported twice. A `date`
+carries no timezone and cannot be misread.
+
+The job upserts on the business day, so re-running a close — which is what catch-up after an outage
+*is* — restates the day rather than filing a rival report or failing loudly every minute.
+
+Two carve-outs, both deliberate. Error rows have no `reporting_day`, because three failures in a day are
+three facts rather than a conflict. And `superseded_at` retires a report from the rule without deleting
+it: this is a compliance record, a duplicate is evidence of how it arose, and a row like that should
+never quietly disappear.
 
 `GET /api/admin/diag/jobs` lists every registered job with its interval, last success, last error, run
 count, records touched and whether it has ever run. Twenty-three jobs are registered. If you add a job and

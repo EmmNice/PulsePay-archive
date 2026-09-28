@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, serial, integer, boolean, timestamp, numeric, varchar, jsonb, uniqueIndex, index, check } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, serial, integer, boolean, timestamp, numeric, varchar, jsonb, uniqueIndex, index, check, date } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { users } from "./models/auth";
@@ -2031,7 +2031,31 @@ export type WebhookQueueItem = typeof webhookQueue.$inferSelect;
 export const reconciliationReports = pgTable("reconciliation_reports", {
   id: serial("id").primaryKey(),
   runDate: timestamp("run_date").defaultNow().notNull(),
+  /**
+   * The BUSINESS day this report covers, as a calendar date in Africa/Lagos.
+   *
+   * A `date` rather than a timestamp precisely because it carries no timezone and therefore cannot be
+   * misread. `period_start`/`period_end` are UTC instants — correct for querying, but ambiguous as a
+   * label: 2026-09-27T23:00:00Z is the *start* of the 28th in Lagos, and an operator reading that column
+   * would file it under the 27th. This is the answer to "which day is this", and it is what uniqueness
+   * is enforced on.
+   *
+   * Nullable because the error path writes a row with no period at all. Rows predating the timezone
+   * cutover carry the UTC day they actually covered, not a retrospectively relabelled Lagos day — they
+   * reported on a UTC day and rewriting the label would misstate what was measured.
+   */
+  reportingDay: date("reporting_day"),
+  /**
+   * Set when a report has been replaced by another for the same business day. NULL means current.
+   *
+   * Exists so "one report per business day" can be a database constraint without deleting history. A
+   * duplicate is evidence of how it arose; dropping the row would destroy the audit trail for a
+   * compliance record, which is the one kind of row that should never quietly disappear.
+   */
+  supersededAt: timestamp("superseded_at"),
+  /** Inclusive UTC instant the business day starts. For Lagos, 23:00 on the previous UTC date. */
   periodStart: timestamp("period_start"),
+  /** Inclusive UTC instant the business day ends, at millisecond resolution. */
   periodEnd: timestamp("period_end"),
   totalWebhookEvents: integer("total_webhook_events").default(0).notNull(),
   totalDbTransactions: integer("total_db_transactions").default(0).notNull(),
@@ -2043,7 +2067,22 @@ export const reconciliationReports = pgTable("reconciliation_reports", {
   status: text("status").default("ok").notNull(), // ok | discrepancy | error
   discrepancyDetails: text("discrepancy_details"), // JSON array of mismatch objects
   notes: text("notes"),
-});
+}, (t) => ({
+  /**
+   * One live report per business day.
+   *
+   * Partial on two counts. `reporting_day IS NOT NULL` lets the error path keep writing rows that have
+   * no period — several failures in a day are several facts, not a conflict. `superseded_at IS NULL`
+   * lets a replaced report stay in the table as history while only the current one occupies the day.
+   *
+   * There was no uniqueness here at all, which is how two identical reports for 2026-09-27 came to
+   * exist: the close ran at its anchor on the 27th, and a later catch-up pass — finding no recorded
+   * history for a newly-named job — reported the same day again.
+   */
+  uniqueReportingDay: uniqueIndex("reconciliation_reports_reporting_day_key")
+    .on(t.reportingDay)
+    .where(sql`reporting_day IS NOT NULL AND superseded_at IS NULL`),
+}));
 export type ReconciliationReport = typeof reconciliationReports.$inferSelect;
 
 // ── Webhook Idempotency Log ───────────────────────────────────────────────────

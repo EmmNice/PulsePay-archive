@@ -93,6 +93,7 @@ import { runAdminProfileMigration } from "./migrate_admin_profiles";
 import { runStaffIdentityMigration } from "./migrate_staff_identity";
 import { runVaultInterestZeroMigration } from "./migrate_vault_interest_zero";
 import { runTransferEscalationMigration } from "./migrate_transfer_escalation";
+import { runReconciliationUniquenessMigration } from "./migrate_reconciliation_uniqueness";
 import { runNameChangeProviderStepsMigration } from "./migrate_name_change_provider_steps";
 import { runScheduledJobsMigration } from "./migrate_scheduled_jobs";
 import { registerStaffRoutes } from "./staff/staffRoutes";
@@ -942,6 +943,11 @@ app.use("/api/", generalApiLimiter);
      * holds a finding about a transfer, not money.
      */
     await runTransferEscalationMigration();
+    /*
+     * One reconciliation report per business day, and the `reporting_day` label that makes that
+     * question answerable without knowing which timezone the close was anchored in at the time.
+     */
+    await runReconciliationUniquenessMigration();
     // A Vault pays no interest; clear the "7.00" old rows carried so it cannot resurface.
     await runVaultInterestZeroMigration();
     /*

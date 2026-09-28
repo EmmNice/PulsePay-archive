@@ -1,6 +1,7 @@
 import { hostname } from "node:os";
 
 import { pool } from "./db";
+import { lastZonedOccurrence } from "./time/businessDay";
 
 /**
  * Background job scheduling that survives deploys, restarts and a second instance.
@@ -92,25 +93,29 @@ export interface JobContext {
 
 export type JobFn = (ctx: JobContext) => Promise<JobResult>;
 
-/** A wall-clock time of day, in the server's own timezone. */
+/**
+ * A wall-clock time of day in a named timezone.
+ *
+ * `timezone` is required and has no default. It was previously implicit — the anchors came from
+ * `Date.prototype.setHours`, which means "whatever timezone this process is in", so on Railway a
+ * schedule written as 23:59 silently ran at 23:59 UTC and would have moved if the host changed. An
+ * anchor that does not say which clock it refers to is not a specification.
+ */
 export interface DailyAnchor {
   hour: number;
   minute?: number;
+  /** An IANA name, e.g. `Africa/Lagos`. Use `BUSINESS_TIMEZONE` for business-day work. */
+  timezone: string;
 }
 
 /**
- * The most recent occurrence of `anchor` at or before `now`.
+ * The most recent occurrence of `anchor` at or before `now`, as a UTC instant.
  *
- * Deliberately local time, matching the `setHours()` the hand-rolled timers used, so migrating a job to
- * the scheduler does not quietly move when it runs. On a UTC host that means the anchor is UTC.
+ * Thin wrapper over `lastZonedOccurrence` so the scheduler's callers have one import. All the timezone
+ * arithmetic, and its tests, live in `time/businessDay.ts`.
  */
 export function lastDailyOccurrence(anchor: DailyAnchor, now: Date): Date {
-  const occurrence = new Date(now);
-  occurrence.setHours(anchor.hour, anchor.minute ?? 0, 0, 0);
-  if (occurrence.getTime() > now.getTime()) {
-    occurrence.setDate(occurrence.getDate() - 1);
-  }
-  return occurrence;
+  return lastZonedOccurrence({ hour: anchor.hour, minute: anchor.minute }, now, anchor.timezone);
 }
 
 export interface JobOptions {
@@ -510,7 +515,7 @@ export function scheduleJob(opts: JobOptions, fn: JobFn): void {
 
   const cadence = opts.dailyAt
     ? `daily at ${String(opts.dailyAt.hour).padStart(2, "0")}:${String(opts.dailyAt.minute ?? 0).padStart(2, "0")} ` +
-      `(checked every ${Math.round(tickMs / 1000)}s)`
+      `${opts.dailyAt.timezone} (checked every ${Math.round(tickMs / 1000)}s)`
     : `every ${Math.round(opts.intervalMs / 1000)}s`;
 
   console.log(
