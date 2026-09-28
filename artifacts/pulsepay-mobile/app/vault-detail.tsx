@@ -527,21 +527,57 @@ function VaultDetailScreen() {
               </Text>
             ) : null}
 
-            <View style={[styles.statsRow, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
-              <View style={styles.stat}>
-                <Text style={[styles.statLabel, { color: colors.mutedForeground }]}>Saved</Text>
-                <Text style={[styles.statValue, { color: colors.foreground }]}>{formatNaira(vault.balance)}</Text>
-              </View>
-              <View style={[styles.divider, { backgroundColor: colors.border }]} />
-              <View style={styles.stat}>
-                <Text style={[styles.statLabel, { color: colors.mutedForeground }]}>Target</Text>
-                <Text style={[styles.statValue, { color: colors.foreground }]}>{formatNaira(vault.target)}</Text>
-              </View>
-              <View style={[styles.divider, { backgroundColor: colors.border }]} />
-              <View style={styles.stat}>
-                <Text style={[styles.statLabel, { color: colors.mutedForeground }]}>Remaining</Text>
-                <Text style={[styles.statValue, { color: colors.primary }]}>{formatNaira(Math.max(0, vault.target - vault.balance))}</Text>
-              </View>
+            {/*
+              Stacked rows, not three columns.
+
+              Three columns gave each amount about a third of the card — roughly 90dp on a normal
+              phone — and "₦500,000.00" does not fit in that at a legible size. It wrapped mid-number
+              into "₦500,000.0" and a lone "0" on the next line, which is not a slightly-off layout:
+              a figure broken across lines can be misread, and this screen is where somebody decides
+              whether to withdraw.
+
+              Narrowing the font was not a fix either. It buys a few characters and then fails again
+              at ₦1,000,000.00, and every Naira balance grows. `adjustsFontSizeToFit` — which the
+              transactions summary leans on for the same problem — is iOS-only in React Native, so on
+              Android it does nothing and `numberOfLines={1}` alone would truncate the amount, which
+              is worse than wrapping it.
+
+              A row per figure gives each one the full width of the card. It cannot wrap, it cannot
+              truncate, it holds any amount the product can produce, and it still works when the
+              customer has OS font scaling turned up.
+            */}
+            <View style={[styles.statsCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
+              {[
+                { label: 'Saved', value: formatNaira(vault.balance), tint: colors.foreground },
+                { label: 'Target', value: formatNaira(vault.target), tint: colors.foreground },
+                {
+                  label: 'Remaining',
+                  value: formatNaira(Math.max(0, vault.target - vault.balance)),
+                  tint: colors.primary,
+                },
+              ].map((row, index) => (
+                <View
+                  key={row.label}
+                  style={[
+                    styles.statRow,
+                    index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border } : null,
+                  ]}
+                >
+                  <Text style={[styles.statLabel, { color: colors.mutedForeground }]}>{row.label}</Text>
+                  {/*
+                    `numberOfLines={1}` is safe here only because the value has the width to fit.
+                    `adjustsFontSizeToFit` is the iOS-only backstop for an absurd amount; on Android
+                    the width is what does the work.
+                  */}
+                  <Text
+                    style={[styles.statValue, { color: row.tint }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                  >
+                    {row.value}
+                  </Text>
+                </View>
+              ))}
             </View>
 
             {}
@@ -960,11 +996,23 @@ const styles = StyleSheet.create({
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
   content: { paddingHorizontal: 20, paddingTop: 20, gap: 16, flexGrow: 1 },
   pinStepContent: { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0, gap: 0 },
-  statsRow: { flexDirection: 'row', padding: 16, borderWidth: StyleSheet.hairlineWidth },
-  stat: { flex: 1, alignItems: 'center', gap: 4 },
-  statLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
-  statValue:{ fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
-  divider: { width: StyleSheet.hairlineWidth, height: '100%' },
+  statsCard: { paddingHorizontal: 16, borderWidth: StyleSheet.hairlineWidth },
+  statRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 16,
+    paddingVertical: 13,
+  },
+  statLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
+  // `flexShrink: 1` so a long amount takes space from the label rather than overflowing the card,
+  // and right-aligned so the figures line up down the column and can be compared at a glance.
+  statValue: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 15,
+    flexShrink: 1,
+    textAlign: 'right',
+  },
   actionRow: { flexDirection: 'row', gap: 12 },
   halfBtn: { flex: 1 },
   fullBtn: { flex: 1 },
