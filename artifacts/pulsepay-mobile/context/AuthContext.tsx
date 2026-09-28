@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { router } from 'expo-router';
 import { onSessionExpired, resetSessionExpiryLatch } from '@/lib/sessionExpiry';
@@ -46,6 +46,7 @@ import {
   saveQueryCache,
 } from '@/lib/queryClient';
 import { prefetchDashboard } from '@/lib/dashboardPrefetch';
+import { VIRTUAL_ACCOUNT_KEY } from '@/hooks/useAccountNumber';
 import type { User } from '@/lib/types';
 
 export interface PinVerifyResult {
@@ -186,6 +187,11 @@ const AuthContext = createContext<AuthContextType | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
+  /** Mirrors `user` so a refresh can tell whether the name changed without an impure updater. */
+  const userRef = useRef<User | null>(null);
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
   const [isLoading, setIsLoading] = useState(true);
   const [sessionCheckFailed, setSessionCheckFailed] = useState(false);
   const [hydratedCacheAgeMs, setHydratedCacheAgeMs] = useState<number | null>(null);
@@ -249,7 +255,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const refreshUser = useCallback(async () => {
     try {
       const me = await api.get<User>('/api/auth/me');
+      /*
+       * A changed name invalidates more than this object.
+       *
+       * The wallet account name shown on Add money comes from `/api/virtual-account`, cached for ten
+       * minutes and also restored from the on-disk snapshot at launch. So after an approved rename the
+       * profile updated here while Add money kept showing the old account name — not because the
+       * server was wrong, but because nothing told that query it was out of date.
+       *
+       * Compared against a ref rather than inside a `setUser` updater: an updater must be pure, and
+       * firing an invalidation from inside one is a side effect React may run more than once.
+       */
+      const before = userRef.current;
+      const nameChanged =
+        !!before &&
+        (before.firstName !== me.firstName ||
+          before.middleName !== me.middleName ||
+          before.lastName !== me.lastName);
+
       setUser(me);
+      if (nameChanged) {
+        void queryClient.invalidateQueries({ queryKey: VIRTUAL_ACCOUNT_KEY });
+      }
     } catch {}
   }, []);
 

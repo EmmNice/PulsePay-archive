@@ -202,7 +202,13 @@ import {
 } from "../profileChangeRequests";
 import { validateDocumentBytes } from "../documentBytes";
 import { scheduleNamePatch } from "../nameChangeSchedule";
-import { applyNameChangeNow, intendedNameFrom, mirrorWalletName } from "../nameChangeApply";
+import {
+  applyNameChangeNow,
+  intendedNameFrom,
+  mirrorBeneficiaryName,
+  mirrorQrSettlementName,
+  mirrorWalletName,
+} from "../nameChangeApply";
 import { walletAccountName } from "../walletAccountName";
 // Every place a customer's name appears, so an approval can report what landed and what did not
 // rather than returning a bare success for a half-applied rename.
@@ -7107,6 +7113,107 @@ export async function registerRoutes(
           ...result,
         });
       } catch (e: any) { internalError(res, e, "Could not refresh the wallet name"); }
+    },
+  );
+
+  /*
+   * Push the name PulsePay holds ONTO the wallet — the opposite direction to the refresh above.
+   *
+   * `wallet-name/refresh` PULLS from 9PSB, so it is useless while 9PSB still hold the old name: it
+   * would faithfully copy "PP / Base Fan" back over itself. This one rebuilds the provider's format
+   * from the name on the customer's profile and writes it to every surface that mirrors it — the
+   * wallet column, the allAccounts blob, the QR settlement name and every other customer's saved
+   * beneficiary.
+   *
+   * Two uses:
+   *   - REPAIR. A name change approved before the approval path derived the wallet name left the
+   *     account on the old name with nothing to bring it forward. This is that missing path, without
+   *     making the customer submit a second request.
+   *   - TESTING BEFORE LAUNCH, which is what it was added for. In the sandbox 9PSB never actually
+   *     rename, so the live check can never pass and the end-to-end result can never be seen. This
+   *     applies the same write an approval performs, so the whole chain — Add money, beneficiaries,
+   *     QR settlement — can be verified now.
+   *
+   * It does NOT touch `users`: the profile name is the input here, never the output. So it cannot be
+   * used to rename anybody, only to make the wallet agree with a name that was already approved.
+   */
+  app.post(
+    "/api/admin/users/:userId/wallet-name/push",
+    isAdminMiddleware,
+    isComplianceAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const userId = String(req.params.userId ?? "");
+        if (!userId) { res.status(400).json({ message: "A customer id is required" }); return; }
+
+        const [customer] = await db
+          .select({
+            firstName: users.firstName,
+            middleName: users.middleName,
+            lastName: users.lastName,
+            email: users.email,
+          })
+          .from(users)
+          .where(eq(users.id, userId));
+        if (!customer) { res.status(404).json({ message: "Customer not found" }); return; }
+
+        const stored = await storage.getVirtualAccount(userId);
+        if (!stored?.accountNumber || !isCurrentProviderAccount(stored)) {
+          res.status(404).json({
+            code: "NO_PSB_WALLET",
+            message: "This customer has no 9PSB wallet, so there is no wallet name to write.",
+          });
+          return;
+        }
+
+        // Derived, never typed — the same formatter that names a wallet when it is opened.
+        const heldName = walletAccountName(customer, customer.email?.split("@")[0]);
+        const before = stored.accountName;
+
+        const wallet = await mirrorWalletName({
+          accountNumber: stored.accountNumber,
+          heldName,
+          db,
+        });
+
+        const qrSettlementMirrored = await mirrorQrSettlementName({
+          userId,
+          accountNumber: stored.accountNumber,
+          heldName,
+          db,
+        }).catch(() => false as const);
+
+        const beneficiariesMirrored = await mirrorBeneficiaryName({
+          accountNumber: stored.accountNumber,
+          heldName,
+          bankCode: stored.bankCode ?? null,
+          db,
+        }).catch(() => false as const);
+
+        await auditLog(req, "WALLET_NAME_PUSH", "user", userId, {
+          accountNumber: stored.accountNumber,
+          before,
+          after: heldName,
+          columnUpdated: wallet.columnUpdated,
+          blobUpdated: wallet.blobUpdated,
+          qrSettlementMirrored,
+          beneficiaryRowsRewritten: beneficiariesMirrored,
+        });
+
+        res.json({
+          success: true,
+          accountNumber: stored.accountNumber,
+          before,
+          after: heldName,
+          changed: wallet.columnUpdated || wallet.blobUpdated,
+          wallet,
+          qrSettlementMirrored,
+          beneficiaryRowsRewritten: beneficiariesMirrored,
+          note:
+            "This wrote the name PulsePay holds. 9PSB still return whatever they hold — other banks " +
+            "will show their name on a name enquiry until 9PSB process the change.",
+        });
+      } catch (e: any) { internalError(res, e, "Could not write the wallet name"); }
     },
   );
 

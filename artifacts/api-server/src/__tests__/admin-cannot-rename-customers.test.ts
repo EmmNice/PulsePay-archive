@@ -40,8 +40,37 @@ describe("the route surface", () => {
       "POST /api/admin/me/name-change-request",
       "POST /api/admin/name-change-requests/:id/review",
       "POST /api/admin/users/:userId/wallet-name/refresh",
+      "POST /api/admin/users/:userId/wallet-name/push",
       "PATCH /api/admin/users/:id/unlock-name-edit",
     ].sort());
+  });
+
+  it("the wallet-name push writes the wallet from the profile, and never the profile itself", () => {
+    /*
+     * The counterpart to the refresh below: refresh PULLS 9PSB's name in, push writes the name
+     * PulsePay already holds OUT to the wallet. It exists because 9PSB do not rename in the sandbox,
+     * so the end-to-end result could never be observed before launch, and because a rename approved
+     * before the approval path derived the wallet name had no way to reach the wallet at all.
+     *
+     * The safety property is the same as everywhere else in this file: an admin cannot choose a name.
+     * The profile is the INPUT here — read, never written — so this cannot rename anybody.
+     */
+    const route = routeBlocks.find(
+      (r) => r.path === "/api/admin/users/:userId/wallet-name/push",
+    )!;
+    const code = codeOnly(route.body);
+
+    // Derived from the stored profile by the shared formatter, not supplied by the caller.
+    expect(code).toContain("walletAccountName(customer");
+    expect(code).not.toMatch(/req\.body/);
+
+    // Writes the wallet and its mirrors only. Never the users table.
+    expect(code).not.toMatch(/update\(users\)/);
+    expect(code).not.toMatch(/applyNameChangeNow/);
+    expect(code).toContain("mirrorWalletName(");
+
+    // And it is audited, so a push is always attributable.
+    expect(code).toContain('"WALLET_NAME_PUSH"');
   });
 
   it("the wallet-name refresh can only echo the provider, never choose a name", () => {
