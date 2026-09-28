@@ -9,12 +9,16 @@
 //
 // So the value of this feature is entirely in what it REFUSES, and that is what these tests pin.
 
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import {
   accountNumberFromClipboard,
   shouldOfferClipboardAccount,
   formatAccountForDisplay,
+  markClipboardAccountSettled,
+  isClipboardAccountSettled,
+  settledClipboardAccounts,
+  resetSettledClipboardAccounts,
 } from "../clipboardAccount";
 
 describe("a bare account number is recognised", () => {
@@ -245,5 +249,125 @@ describe("the clipboard is only ever read on a transfer screen", () => {
     const block = home.slice(Math.max(0, at - 700), at);
     expect(block).toContain("router.push");
     expect(block).toContain("'/send-external'");
+  });
+});
+
+
+// ── The reported bug ──────────────────────────────────────────────────────────
+//
+// "even when I tap and it take me to account number and I leave there its still showing on home and
+// again even if I press the x it still don't go"
+//
+// Both faces of one mistake. The settled list was a `useRef` inside the component, and `HomeScreen` is
+// keyed on `useScreenInstance('/')` — so leaving home and coming back, INCLUDING a tab switch,
+// remounts it and discards the ref. A dismissed number came straight back, and a number the customer
+// had already tapped was waiting for them when they returned from the transfer screen.
+//
+// The fix is that settling is recorded in module state, which no remount can throw away.
+
+describe("a settled number stays settled", () => {
+  beforeEach(() => {
+    resetSettledClipboardAccounts();
+  });
+
+  it("is not offered again after being dismissed", () => {
+    const base = { candidate: "0123456789", current: "", dismissed: [] as string[] };
+    expect(shouldOfferClipboardAccount({ ...base, dismissed: settledClipboardAccounts() })).toBe(true);
+
+    markClipboardAccountSettled("0123456789");
+
+    expect(shouldOfferClipboardAccount({ ...base, dismissed: settledClipboardAccounts() })).toBe(
+      false,
+    );
+  });
+
+  it("survives what a remount would destroy", () => {
+    // The screen being rebuilt from scratch is exactly what broke this. Module state does not care.
+    markClipboardAccountSettled("0123456789");
+    expect(isClipboardAccountSettled("0123456789")).toBe(true);
+    // A fresh read of the store, as a newly mounted component would do.
+    expect(settledClipboardAccounts()).toContain("0123456789");
+  });
+
+  it("is shared across screens, so dismissing on home settles it for the transfer screen too", () => {
+    // One store, not one per screen. Dismissing in one place and being asked again in another is the
+    // same annoyance from the customer's side.
+    markClipboardAccountSettled("0123456789");
+    for (const current of ["", ""]) {
+      expect(
+        shouldOfferClipboardAccount({
+          candidate: "0123456789",
+          current,
+          dismissed: settledClipboardAccounts(),
+        }),
+      ).toBe(false);
+    }
+  });
+
+  it("still offers a DIFFERENT number", () => {
+    // Settling one must not silence the feature.
+    markClipboardAccountSettled("0123456789");
+    expect(
+      shouldOfferClipboardAccount({
+        candidate: "9876543210",
+        current: "",
+        dismissed: settledClipboardAccounts(),
+      }),
+    ).toBe(true);
+  });
+
+  it("ignores formatting when matching", () => {
+    markClipboardAccountSettled("0123 456 789");
+    expect(isClipboardAccountSettled("0123456789")).toBe(true);
+  });
+
+  it("ignores an empty or junk value rather than poisoning the store", () => {
+    markClipboardAccountSettled("");
+    markClipboardAccountSettled("abc");
+    expect(settledClipboardAccounts()).toEqual([]);
+  });
+});
+
+describe("the hook records settling outside the state updater", () => {
+  const hook = require("node:fs").readFileSync(
+    require("node:path").join(__dirname, "..", "..", "hooks", "useClipboardAccountSuggestion.ts"),
+    "utf8",
+  ) as string;
+
+  it("does not keep the settled list in a ref that a remount would discard", () => {
+    expect(hook).toContain("markClipboardAccountSettled");
+    expect(hook).toContain("settledClipboardAccounts()");
+    expect(hook).not.toMatch(/settled\.current\s*=/);
+  });
+
+  it("never mutates the store from inside setSuggestion", () => {
+    // A state updater has to be pure — React may call it more than once.
+    const at = hook.indexOf("setSuggestion((");
+    expect(at, "there should be no updater-form setSuggestion left").toBe(-1);
+  });
+
+  it("clears the offer and records it in the same handler", () => {
+    const settle = hook.slice(hook.indexOf("const settle"), hook.indexOf("return { suggestion"));
+    expect(settle).toContain("markClipboardAccountSettled");
+    expect(settle).toContain("setSuggestion(null)");
+  });
+});
+
+describe("accepting from home settles before navigating away", () => {
+  const home = require("node:fs").readFileSync(
+    require("node:path").join(__dirname, "..", "..", "app", "(tabs)", "index.tsx"),
+    "utf8",
+  ) as string;
+
+  it("records the acceptance before the push, not after", () => {
+    // `router.push` unmounts nothing here, but the ordering is what guarantees the number is settled
+    // even if the screen is rebuilt on the way back.
+    const at = home.indexOf("home-clipboard-suggestion");
+    const block = home.slice(Math.max(0, at - 800), at);
+    const accept = block.lastIndexOf("clipboardAccount.accept()");
+    const push = block.lastIndexOf("router.push");
+    expect(accept, "accept() should be called").toBeGreaterThan(-1);
+    expect(push, "router.push should be called").toBeGreaterThan(-1);
+    expect(accept).toBeLessThan(push);
   });
 });

@@ -28,6 +28,8 @@ import * as Clipboard from "expo-clipboard";
 
 import {
   accountNumberFromClipboard,
+  markClipboardAccountSettled,
+  settledClipboardAccounts,
   shouldOfferClipboardAccount,
 } from "@/lib/clipboardAccount";
 
@@ -56,8 +58,15 @@ export function useClipboardAccountSuggestion(params: {
   const { current, ownAccountNumber, enabled = true } = params;
 
   const [suggestion, setSuggestion] = useState<string | null>(null);
-  /** Candidates the customer has already accepted or dismissed, for this screen instance. */
-  const settled = useRef<string[]>([]);
+
+  /*
+   * What has been settled lives in the module, not in a ref here.
+   *
+   * `HomeScreen` is keyed on `useScreenInstance('/')`, so leaving and returning — including a tab
+   * switch — remounts it. A ref would be discarded, and the number the customer had just dismissed or
+   * just used would be offered all over again.
+   */
+  const offered = useRef<string | null>(null);
 
   useFocusEffect(
     useCallback(() => {
@@ -79,13 +88,14 @@ export function useClipboardAccountSuggestion(params: {
             !shouldOfferClipboardAccount({
               candidate,
               current,
-              dismissed: settled.current,
+              dismissed: settledClipboardAccounts(),
               ownAccountNumber,
             })
           ) {
             return;
           }
 
+          offered.current = candidate;
           setSuggestion(candidate);
         } catch {
           /*
@@ -106,11 +116,17 @@ export function useClipboardAccountSuggestion(params: {
     }, [enabled, ownAccountNumber]),
   );
 
+  /*
+   * Record it, then clear it — in that order, and NOT inside the state updater.
+   *
+   * The previous version mutated the settled list from inside `setSuggestion(prev => …)`. A state
+   * updater has to be pure: React may call it more than once, and on the home screen the component is
+   * remounted on every return anyway, so the write had to move somewhere that survives both.
+   */
   const settle = useCallback(() => {
-    setSuggestion((offered) => {
-      if (offered) settled.current = [...settled.current, offered];
-      return null;
-    });
+    if (offered.current) markClipboardAccountSettled(offered.current);
+    offered.current = null;
+    setSuggestion(null);
   }, []);
 
   return { suggestion, accept: settle, dismiss: settle };

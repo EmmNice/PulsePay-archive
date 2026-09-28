@@ -80,6 +80,46 @@ export function accountNumberFromClipboard(raw: string | null | undefined): stri
   return only.length === NUBAN_LENGTH ? only : null;
 }
 
+/*
+ * Numbers the customer has already dealt with — accepted or dismissed.
+ *
+ * ## Why this is module state and not a ref in the component
+ *
+ * It was a `useRef` per screen, and that was a bug with two faces. `HomeScreen` is keyed on
+ * `useScreenInstance('/')`, so leaving home and coming back — including switching tabs — REMOUNTS it
+ * and throws the ref away. So a dismissed suggestion came straight back, and one the customer had
+ * already tapped reappeared when they returned from the transfer screen. Both read as "the X does not
+ * work", and both were the same lost ref.
+ *
+ * Module state outlives every remount. It is also shared across the three screens, which is the
+ * behaviour anyone would expect: dismissing on home should not leave the same prompt waiting on the
+ * transfer screen.
+ *
+ * Scoped to the process, deliberately. Nothing is written to disk — a customer who copies the same
+ * number tomorrow is offered it again, which is right, because by then it is a fresh intention.
+ */
+const settledAccounts = new Set<string>();
+
+/** Remember that this number has been accepted or dismissed, so it is not offered again. */
+export function markClipboardAccountSettled(accountNumber: string): void {
+  const digits = String(accountNumber ?? "").replace(/\D/g, "");
+  if (digits) settledAccounts.add(digits);
+}
+
+export function isClipboardAccountSettled(accountNumber: string): boolean {
+  return settledAccounts.has(String(accountNumber ?? "").replace(/\D/g, ""));
+}
+
+/** Every number settled so far. Passed to `shouldOfferClipboardAccount`, which stays pure. */
+export function settledClipboardAccounts(): string[] {
+  return [...settledAccounts];
+}
+
+/** Tests only. Module state would otherwise leak between cases. */
+export function resetSettledClipboardAccounts(): void {
+  settledAccounts.clear();
+}
+
 /**
  * Should this candidate actually be offered?
  *
