@@ -658,7 +658,7 @@ describe("what the customer is told, and what they are not", () => {
 
     const app = codeOnly(read("app.ts"));
     expect(app).toContain("VERIFICATION_SUCCEEDED_CUSTOMER_MESSAGE");
-    const promoteAt = app.indexOf('scheduleCronJob("name-change-promote"');
+    const promoteAt = app.indexOf('name: "name-change-promote"');
     expect(promoteAt).toBeGreaterThan(-1);
     expect(app.indexOf("VERIFICATION_SUCCEEDED_CUSTOMER_MESSAGE")).toBeGreaterThan(promoteAt);
   });

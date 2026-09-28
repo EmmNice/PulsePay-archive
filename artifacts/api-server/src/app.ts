@@ -22,7 +22,7 @@ import { drainOutbox, pollReceipts, pruneSentOutbox } from "./notifications/work
 import { drainEmailOutbox, pruneSentEmailOutbox } from "./email/worker";
 import { drainRestrictionSync } from "./pnd";
 import { sweepHighValue } from "./risk/highValue";
-import { scheduleCronJob } from "./cron-utils";
+import { scheduleJob } from "./cron-utils";
 import { reconcilePendingUpgrades } from "./kycUpgradeReconciler";
 import { runFinWatch } from "./fin/watch";
 import { runPreDebitSweep } from "./subscriptions/preDebit";
@@ -93,6 +93,7 @@ import { runAdminProfileMigration } from "./migrate_admin_profiles";
 import { runStaffIdentityMigration } from "./migrate_staff_identity";
 import { runVaultInterestZeroMigration } from "./migrate_vault_interest_zero";
 import { runNameChangeProviderStepsMigration } from "./migrate_name_change_provider_steps";
+import { runScheduledJobsMigration } from "./migrate_scheduled_jobs";
 import { registerStaffRoutes } from "./staff/staffRoutes";
 import { runCardMerchantMigration } from "./migrate_card_merchants";
 import { verifyCardTransactionIdentityMigration } from "./cardTransactionIdentityMigration";
@@ -701,6 +702,26 @@ app.use("/api/", generalApiLimiter);
    * that is not labelled 'psb' — an unlabelled database would look like nobody has an
    * account.
    */
+  /*
+   * The background-job schedule, first of all the migrations.
+   *
+   * Every scheduled job claims a row in this table before it runs, and a job that cannot claim does not
+   * run — deliberately, because running without a claim is how two instances collide. So if this table
+   * is missing, NOTHING in the background happens: no outbox drains, no Tier 2 reconciliation, no
+   * compliance sweep, no vault auto-funding. That is a louder failure than any other migration here and
+   * it gets its own message saying so.
+   */
+  try {
+    await runScheduledJobsMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Scheduled-job table migration FAILED — NO background job can claim a run, so none of them " +
+        "will execute: outbox delivery, Tier 2 reconciliation, the compliance sweep and vault " +
+        "auto-funding are all stopped until this succeeds",
+    );
+  }
+
   try {
     await runVirtualAccountProviderMigration();
   } catch (e) {
@@ -1817,21 +1838,28 @@ app.use("/api/", generalApiLimiter);
    * DeviceNotRegistered normally arrives in a receipt minutes to hours after a send
    * that reported success.
    *
-   * `scheduleCronJob` supplies the 60-second timeout guard and swallows errors, so
-   * neither pass can wedge the event loop or take the process down. Neither runs on a
-   * request path.
+   * `scheduleJob` supplies the timeout guard and swallows errors, so neither pass can wedge the event
+   * loop or take the process down. Neither runs on a request path.
    *
    * The drain interval is short because these are transaction alerts: a customer being
    * told about a debit two minutes later is fine, twenty is not. The receipt interval
    * is 30 minutes because Expo asks for at least 15 before a ticket is queried at all.
    */
-  scheduleCronJob("push-outbox-drain", 60_000, async () => {
+  scheduleJob({ name: "push-outbox-drain", intervalMs: 60_000, bootDelayMs: 5_000, jitterMs: 5_000 }, async () => {
     await drainOutbox();
   });
-  scheduleCronJob("push-receipt-poll", 30 * 60_000, async () => {
-    await pollReceipts();
-    await pruneSentOutbox();
-  }, false);
+  /*
+   * Was `runOnBoot: false`, which meant a deploy inside any 30-minute window pushed the next receipt
+   * poll a full 30 minutes out — and deploys more often than that meant it never ran. It now attempts
+   * on boot and the persisted schedule decides, so a restart cannot defer it and cannot repeat it.
+   */
+  scheduleJob(
+    { name: "push-receipt-poll", intervalMs: 30 * 60_000, bootDelayMs: 20_000, jitterMs: 40_000, timeoutMs: 2 * 60_000 },
+    async () => {
+      await pollReceipts();
+      await pruneSentOutbox();
+    },
+  );
 
   /*
    * Deliver queued email.
@@ -1845,12 +1873,15 @@ app.use("/api/", generalApiLimiter);
    * rows, so running it 120 times an hour would be 120 no-op DELETEs an hour for the
    * life of the process.
    */
-  scheduleCronJob("email-outbox-drain", 30_000, async () => {
+  scheduleJob({ name: "email-outbox-drain", intervalMs: 30_000, bootDelayMs: 5_000, jitterMs: 5_000 }, async () => {
     await drainEmailOutbox();
   });
-  scheduleCronJob("email-outbox-prune", 60 * 60_000, async () => {
-    await pruneSentEmailOutbox();
-  }, false);
+  scheduleJob(
+    { name: "email-outbox-prune", intervalMs: 60 * 60_000, bootDelayMs: 30_000, jitterMs: 60_000 },
+    async () => {
+      await pruneSentEmailOutbox();
+    },
+  );
 
   /*
    * Push queued account restrictions to their providers.
@@ -1860,9 +1891,12 @@ app.use("/api/", generalApiLimiter);
    * provider — and the compliance queue — learns about it. Runs on boot too, because a
    * deploy in the middle of a restriction being applied must not leave the row unattempted.
    */
-  scheduleCronJob("restriction-sync", 2 * 60_000, async () => {
-    await drainRestrictionSync();
-  });
+  scheduleJob(
+    { name: "restriction-sync", intervalMs: 2 * 60_000, bootDelayMs: 10_000, jitterMs: 10_000, critical: true },
+    async () => {
+      await drainRestrictionSync();
+    },
+  );
 
   /*
    * Re-measure cumulative spend against the current thresholds.
@@ -1873,12 +1907,28 @@ app.use("/api/", generalApiLimiter);
    * that without this sweep. Hourly, because a compliance change should be reflected within
    * the hour and the windows measured are 24 hours and 30 days.
    *
-   * Not on boot: the per-debit hook covers ongoing activity, and running a 500-account sweep
-   * during every deploy's cold start buys nothing.
+   * It used to be `runOnBoot: false`, on the reasoning that a 500-account sweep during a cold start
+   * buys nothing. True in itself, and it made this compliance control skippable: the interval restarted
+   * with the process, so deploying more than once an hour meant the sweep never ran, and nothing
+   * recorded that it hadn't. A lowered threshold could therefore go unapplied indefinitely.
+   *
+   * It now attempts on boot after a delay and runs only if genuinely overdue — so a cold start still
+   * does not carry the sweep, but a run that is due is no longer lost. `critical` because this is the
+   * only thing that re-rates existing customers against a changed threshold.
    */
-  scheduleCronJob("high-value-sweep", 60 * 60_000, async () => {
-    await sweepHighValue();
-  }, false);
+  scheduleJob(
+    {
+      name: "high-value-sweep",
+      intervalMs: 60 * 60_000,
+      bootDelayMs: 30_000,
+      jitterMs: 60_000,
+      timeoutMs: 5 * 60_000,
+      critical: true,
+    },
+    async () => {
+      await sweepHighValue();
+    },
+  );
 
   /*
    * Ask 9PSB what became of Tier 2 upgrades whose webhook never arrived.
@@ -1891,7 +1941,7 @@ app.use("/api/", generalApiLimiter);
    * intentionally non-interactive while pending), capped at Tier 1, no virtual card,
    * and invisible to staff. This is that missing exit.
    *
-   * HOURLY, and `runOnBoot: false`.
+   * HOURLY, and it now ATTEMPTS ON BOOT.
    *
    * The interval is set from 9PSB's stated production approval window of 24 to 48
    * hours. It was 15 minutes, chosen before that was known, which meant every pending
@@ -1901,13 +1951,44 @@ app.use("/api/", generalApiLimiter);
    * nothing: this job exists to catch a LOST webhook, and detecting one within the hour
    * is far inside a two-day SLA.
    *
-   * Not on boot, because a deploy should not open with a burst of provider traffic
-   * before the process is serving requests — and a review measured in days is not
-   * urgent to the hour.
+   * It was `runOnBoot: false`, so that a deploy did not open with a burst of provider traffic. That
+   * reasoning was sound on its own and wrong in combination with `setInterval`: the hour restarted with
+   * the process, so this job only ever ran if the server stayed up for a full uninterrupted hour. During
+   * active work it did not, and a customer 9PSB had already approved stayed on "Under review" for a
+   * fortnight — the exact failure this job exists to prevent, caused by the way it was scheduled.
+   *
+   * The boot burst is still avoided, by a delay plus jitter and by the persisted due-check: a restart
+   * two minutes after a successful pass runs nothing. What a restart can no longer do is defer the pass
+   * indefinitely.
+   *
+   * The timeout is ten minutes because a pass is up to 25 sequential `upgrade_status` calls against a
+   * provider that can take tens of seconds each; at the old 60-second cap this job would have been
+   * recorded as TIMEOUT on almost every run.
    */
-  scheduleCronJob("kyc-upgrade-reconcile", 60 * 60_000, async () => {
-    await reconcilePendingUpgrades();
-  }, false);
+  scheduleJob(
+    {
+      name: "kyc-upgrade-reconcile",
+      intervalMs: 60 * 60_000,
+      bootDelayMs: 45_000,
+      jitterMs: 90_000,
+      timeoutMs: 10 * 60_000,
+      critical: true,
+    },
+    async () => {
+      const outcome = await reconcilePendingUpgrades();
+      /*
+       * All five counts, because "examined 3, resolved 0" has three unrelated explanations — the
+       * reviews are genuinely still open, the provider could not be reached, or the classification is
+       * wrong — and they are indistinguishable from a single number.
+       */
+      return {
+        records: outcome.examined,
+        note:
+          `examined=${outcome.examined} resolved=${outcome.resolved} pending=${outcome.stillPending} ` +
+          `errors=${outcome.errors} stale=${outcome.stale}`,
+      };
+    },
+  );
 
   /*
    * Deliver approved KYC tiers to the card issuer.
@@ -1937,10 +2018,20 @@ app.use("/api/", generalApiLimiter);
    * any one pass. Tier 2 approval also calls `retryCardKycNow`, so the row is already due when
    * this next fires.
    */
-  scheduleCronJob("card-kyc-sync", 60_000, async () => {
-    const { drainCardKycSync } = await import("./cards/kycSync");
-    await drainCardKycSync();
-  });
+  scheduleJob(
+    {
+      name: "card-kyc-sync",
+      intervalMs: 60_000,
+      bootDelayMs: 15_000,
+      jitterMs: 10_000,
+      timeoutMs: 2 * 60_000,
+      critical: true,
+    },
+    async () => {
+      const { drainCardKycSync } = await import("./cards/kycSync");
+      await drainCardKycSync();
+    },
+  );
 
   /*
    * Apply name changes whose hour has elapsed.
@@ -1953,7 +2044,15 @@ app.use("/api/", generalApiLimiter);
    * must still land. That is the entire reason this is a sweep rather than a one-hour
    * `setTimeout`, which no deploy would survive — see nameChangePromoter.ts.
    */
-  scheduleCronJob("name-change-promote", 2 * 60_000, async () => {
+  scheduleJob(
+    {
+      name: "name-change-promote",
+      intervalMs: 2 * 60_000,
+      bootDelayMs: 15_000,
+      jitterMs: 15_000,
+      critical: true,
+    },
+    async () => {
     const { promoteDueNameChanges } = await import("./nameChangePromoter");
     const { notifyUser } = await import("./notifications/notifyUser");
     const cardKyc = await import("./cards/kycSync");
@@ -2009,7 +2108,9 @@ app.use("/api/", generalApiLimiter);
         `[name-change-promote] applied=${outcome.promoted} cleared=${outcome.cleared}`,
       );
     }
-  });
+    return { records: outcome.promoted, note: `cleared=${outcome.cleared}` };
+    },
+  );
 
   /*
    * Fin's proactive alerts.
@@ -2025,7 +2126,15 @@ app.use("/api/", generalApiLimiter);
    * duplicative, but "safe" is not the same as "sensible": nothing here is urgent to the
    * minute, and a customer should not learn that PulsePay has deployed by being notified.
    */
-  scheduleCronJob("fin-watch", 60 * 60_000, async () => {
+  scheduleJob(
+    {
+      name: "fin-watch",
+      intervalMs: 60 * 60_000,
+      bootDelayMs: 60_000,
+      jitterMs: 120_000,
+      timeoutMs: 5 * 60_000,
+    },
+    async () => {
     const outcome = await runFinWatch();
     /*
      * Logged with the suppression reasons, always. A quiet system and a broken system look
@@ -2036,7 +2145,9 @@ app.use("/api/", generalApiLimiter);
       `[Fin watch] considered ${outcome.considered}, sent ${outcome.sent}` +
         `${Object.keys(outcome.suppressed).length ? `, suppressed ${JSON.stringify(outcome.suppressed)}` : ""}`,
     );
-  }, false);
+    return { records: outcome.sent, note: `considered=${outcome.considered}` };
+    },
+  );
 
   /**
    * The pre-debit sweep — tell a customer their wallet is short BEFORE a recurring charge.
@@ -2063,7 +2174,16 @@ app.use("/api/", generalApiLimiter);
    * per-cycle claim makes a boot run idempotent. A deploy at 23:00 must not be the reason somebody
    * misses a renewal they had eight hours left to fund.
    */
-  scheduleCronJob("subscription-pre-debit", 60 * 60_000, async () => {
+  scheduleJob(
+    {
+      name: "subscription-pre-debit",
+      intervalMs: 60 * 60_000,
+      bootDelayMs: 45_000,
+      jitterMs: 60_000,
+      timeoutMs: 5 * 60_000,
+      critical: true,
+    },
+    async () => {
     const outcome = await runPreDebitSweep();
     /*
      * `funded` and `alreadyWarned` are logged alongside `warned`, because a sweep that sent nothing
@@ -2074,7 +2194,12 @@ app.use("/api/", generalApiLimiter);
       `[Subscriptions] pre-debit: scanned ${outcome.scanned}, warned ${outcome.warned}, ` +
         `funded ${outcome.funded}, already warned ${outcome.alreadyWarned}, failed ${outcome.failed}`,
     );
-  });
+    return {
+      records: outcome.scanned,
+      note: `warned=${outcome.warned} funded=${outcome.funded} failed=${outcome.failed}`,
+    };
+    },
+  );
 
   /*
    * ── VAULT AUTO-FUNDING ──────────────────────────────────────────────────────
@@ -2105,7 +2230,16 @@ app.use("/api/", generalApiLimiter);
    * transaction (its own docblock), so the engine returns outcomes and they are notified here — the
    * same split `startVaultPayoutSettlement` uses for its emails.
    */
-  scheduleCronJob("vault-auto-fund", 5 * 60_000, async () => {
+  scheduleJob(
+    {
+      name: "vault-auto-fund",
+      intervalMs: 5 * 60_000,
+      bootDelayMs: 30_000,
+      jitterMs: 30_000,
+      timeoutMs: 4 * 60_000,
+      critical: true,
+    },
+    async () => {
     const outcomes = await runDueAutoFunding();
     if (outcomes.length === 0) return;
 
@@ -2122,7 +2256,12 @@ app.use("/api/", generalApiLimiter);
     console.log(
       `[VaultAutoFund] funded ${funded}, insufficient ${short}, skipped ${skipped}`,
     );
-  });
+    return {
+      records: outcomes.length,
+      note: `funded=${funded} insufficient=${short} skipped=${skipped}`,
+    };
+    },
+  );
 
   // ── Deep-link association documents — MUST stay above serveStatic ───────────
   // The mobile app claims https://pulsepay.com.ng/app on both platforms, and each

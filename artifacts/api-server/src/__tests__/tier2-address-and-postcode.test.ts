@@ -264,9 +264,9 @@ describe("nothing in the server derives a postcode", () => {
 describe("the card KYC sweep runs often enough to not feel like a wait", () => {
   it("is a one-minute interval", () => {
     const app = codeOnly(read("app.ts"));
-    const job = app.slice(app.indexOf('scheduleCronJob("card-kyc-sync"'));
-    expect(job.slice(0, 120)).toContain("60_000");
-    expect(job.slice(0, 120)).not.toContain("5 * 60_000");
+    const job = app.slice(app.indexOf('name: "card-kyc-sync"'));
+    expect(job.slice(0, 200)).toMatch(/intervalMs:\s*60_000/);
+    expect(job.slice(0, 200)).not.toContain("5 * 60_000");
   });
 });
 

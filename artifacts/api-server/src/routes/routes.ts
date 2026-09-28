@@ -210,6 +210,7 @@ import {
   mirrorWalletName,
 } from "../nameChangeApply";
 import { walletAccountName } from "../walletAccountName";
+import { scheduleJob } from "../cron-utils";
 import {
   approvalReadiness,
   requiredStepsFor,
@@ -2086,6 +2087,32 @@ export async function registerRoutes(
         "succeeded — the same chain POST /cards uses. If routedForUsd.isSwerv is false, card " +
         "issuance will not reach Swerv however healthy this says it is.",
     });
+  });
+
+  /*
+   * When each background job last actually ran.
+   *
+   * "Has the compliance sweep run this week?" previously had no answer: the only evidence was a log
+   * line, and a log line proves a process said something once — not that the schedule is being kept. A
+   * reconciler that silently stops is invisible by nature, which is how a customer's Tier 2 approval sat
+   * unapplied for a fortnight.
+   *
+   * `overdueMs` is the number worth reading: zero means on schedule, and a large value means the job is
+   * not running whatever the logs suggest.
+   */
+  app.get(["/api/diag/jobs", "/api/admin/diag/jobs"], isAdminMiddleware, async (_req, res) => {
+    try {
+      const { jobHealth } = await import("../cron-utils");
+      const jobs = await jobHealth();
+      res.json({
+        jobs,
+        /* Surfaced separately so the answer to "is anything broken" does not require reading the list. */
+        overdue: jobs.filter((j) => j.overdueMs > j.intervalMs).map((j) => j.jobName),
+        failing: jobs.filter((j) => j.consecutiveFailures > 0).map((j) => j.jobName),
+      });
+    } catch (e: any) {
+      internalError(res, e, "Could not read the job schedule");
+    }
   });
 
   app.get(["/api/diag/egress-ip", "/api/admin/diag/egress-ip"], isAdminMiddleware, async (_req, res) => {
@@ -17470,8 +17497,25 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         console.error("[FloatMonitor] Cron error:", err.message);
       }
     }
-    setInterval(checkProviderFloat, 4 * 60 * 60 * 1000);
-    console.log("[FloatMonitor] 4-hour float monitor scheduled.");
+    /*
+     * On the durable scheduler, and it was the worst case of the four-hour variety.
+     *
+     * This was a bare `setInterval(checkProviderFloat, 4h)` with NO boot run, so the first check came
+     * four hours after start-up and every deploy pushed it four hours out again. A float alarm that
+     * only fires if the process survives four uninterrupted hours is not an alarm. Now the schedule
+     * lives in the database, so a restart cannot defer it and cannot double it either.
+     */
+    scheduleJob(
+      {
+        name: "provider-float-monitor",
+        intervalMs: 4 * 60 * 60 * 1000,
+        bootDelayMs: 60_000,
+        jitterMs: 60_000,
+        timeoutMs: 2 * 60_000,
+        critical: true,
+      },
+      checkProviderFloat,
+    );
   })();
 
   (function scheduleReconciliation() {

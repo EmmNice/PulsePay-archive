@@ -172,9 +172,33 @@ describe("the polling schedule respects the provider's SLA and rate limit", () =
 
   it("polls hourly, not quarter-hourly", () => {
     const src = readFileSync(join(API, "app.ts"), "utf8");
-    const at = src.indexOf('scheduleCronJob("kyc-upgrade-reconcile"');
+    const at = src.indexOf('name: "kyc-upgrade-reconcile"');
     expect(at).toBeGreaterThan(-1);
-    expect(src.slice(at, at + 120)).toContain("60 * 60_000");
+    expect(src.slice(at, at + 200)).toContain("60 * 60_000");
+  });
+
+  it("attempts on boot, so a deploy cannot defer the poll by another hour", () => {
+    /*
+     * It used to be registered with `runOnBoot: false` on a bare `setInterval`, which made the schedule
+     * a property of process uptime: the hour restarted with the process, so the job only ran if the
+     * server stayed up for a full uninterrupted hour. It did not, and a customer 9PSB had already
+     * approved stayed on "Under review" for a fortnight. The schedule is now persisted, so a restart can
+     * neither defer the pass nor repeat one that has just run.
+     */
+    const src = readFileSync(join(API, "app.ts"), "utf8");
+    const at = src.indexOf('name: "kyc-upgrade-reconcile"');
+    const job = src.slice(at, at + 400);
+    expect(job).toMatch(/bootDelayMs/);
+    expect(job).toMatch(/jitterMs/);
+    expect(job).not.toMatch(/runOnBoot/);
+  });
+
+  it("allows a pass long enough for 25 sequential provider calls", () => {
+    // At the scheduler's 60-second default this job would have been recorded as TIMEOUT on almost
+    // every run, because one pass is up to 25 calls against a provider that can take tens of seconds.
+    const src = readFileSync(join(API, "app.ts"), "utf8");
+    const at = src.indexOf('name: "kyc-upgrade-reconcile"');
+    expect(src.slice(at, at + 400)).toMatch(/timeoutMs:\s*10\s*\*\s*60_000/);
   });
 
   it("waits out the provider's webhook retries before polling at all", () => {
@@ -204,15 +228,42 @@ describe("one bad account cannot abandon the batch", () => {
   });
 
   it("does not act on a failed envelope", async () => {
+    /*
+     * Two properties, and the second changed. Nothing is applied — an envelope failure is not an answer
+     * about the customer. And because this pass had ONE candidate and could not reach the provider about
+     * it, the pass itself now fails: it achieved nothing, so recording a success would advance the
+     * schedule and wait out a full hour while looking green. Nothing is lost by failing, since no state
+     * was touched.
+     */
     const applyOutcome = vi.fn().mockResolvedValue(undefined);
-    const r = await reconcilePendingUpgrades({
+    const thrown = await reconcilePendingUpgrades({
       listCandidates: async () => [candidate()],
       fetchStatus: async () => ({ status: "FAILED", message: "Invalid account", data: null }),
       applyOutcome,
-    });
+    }).catch((e: Error) => e);
+
     expect(applyOutcome).not.toHaveBeenCalled();
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toMatch(/Could not reach 9PSB/);
+  });
+
+  it("banks the accounts it could reach when only some failed", async () => {
+    // The actual "one bad account cannot abandon the batch" guarantee, which needs more than one
+    // account to mean anything.
+    const applyOutcome = vi.fn().mockResolvedValue(undefined);
+    let call = 0;
+    const r = await reconcilePendingUpgrades({
+      listCandidates: async () => [candidate(), candidate()],
+      fetchStatus: async () => {
+        call += 1;
+        if (call === 1) return { status: "FAILED", message: "Invalid account", data: null };
+        return envelope("Approved");
+      },
+      applyOutcome,
+    });
     expect(r.errors).toBe(1);
-    expect(r.resolved).toBe(0);
+    expect(r.resolved).toBe(1);
+    expect(applyOutcome).toHaveBeenCalledTimes(1);
   });
 
   it("passes an unrecognised status through, so the alarm still rings", async () => {

@@ -510,6 +510,17 @@ export async function reconcilePendingUpgrades(
    */
   if (!deps.listCandidates) await clearConcludedMarkers();
 
+  /*
+   * Candidates we could not get an answer about AT ALL, as distinct from `result.errors`.
+   *
+   * `errors` also counts a status 9PSB returned that we do not recognise — which is a reached provider
+   * and a real answer, just one nobody has taught us. The two need opposite handling: an unreachable
+   * provider should make the pass fail so it retries within the minute, while an unrecognised status
+   * will not fix itself by asking again and already raises its own high-severity alert per customer.
+   * Retrying that on every tick would only spam it.
+   */
+  let unreachable = 0;
+
   const candidates = await listCandidates();
   result.examined = candidates.length;
   if (candidates.length === 0) return result;
@@ -528,6 +539,7 @@ export async function reconcilePendingUpgrades(
       const res = await fetchStatus(candidate.accountNumber);
 
       if (!envelopeOk(res)) {
+        unreachable += 1;
         result.errors += 1;
         console.warn(
           `${TAG} upgrade_status envelope failed for ${candidate.accountNumber} ` +
@@ -652,6 +664,7 @@ export async function reconcilePendingUpgrades(
         }
       }
     } catch (err: any) {
+      unreachable += 1;
       result.errors += 1;
       console.error(
         `${TAG} upgrade_status failed for ${candidate.accountNumber} ` +
@@ -664,5 +677,26 @@ export async function reconcilePendingUpgrades(
     `${TAG} Pass complete — examined ${result.examined}, resolved ${result.resolved}, ` +
       `still pending ${result.stillPending}, stale ${result.stale}, errors ${result.errors}.`,
   );
+
+  /*
+   * A pass that reached nobody is a FAILED pass, not a quiet one.
+   *
+   * Every provider error above is counted and swallowed so one unreachable account cannot abandon the
+   * other twenty-four. But when EVERY candidate errored — 9PSB down, credentials rejected, the network
+   * gone — returning normally told the scheduler the job had succeeded. It would then record a success,
+   * wait a full hour, and show green while achieving nothing, which is the same silence that let a
+   * customer sit unapproved for a fortnight.
+   *
+   * Throwing costs nothing, because a pass where every call failed changed no state by definition. The
+   * scheduler leaves `last_success_at` alone (so this retries on the next tick rather than in an hour)
+   * and raises `scheduled_job_failing` once it has happened repeatedly.
+   */
+  if (result.examined > 0 && unreachable === result.examined) {
+    throw new Error(
+      `Could not reach 9PSB for any of the ${result.examined} pending upgrade(s) — nothing was ` +
+        `reconciled. Treated as a failed pass so it retries rather than waiting out the interval.`,
+    );
+  }
+
   return result;
 }

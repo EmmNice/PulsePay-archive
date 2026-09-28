@@ -455,15 +455,23 @@ describe("the database enforces what the code intends", () => {
 describe("the worker runs without the app being open", () => {
   it("is registered as a cron job, not triggered by a request", () => {
     const app = codeOnly(read("app.ts"));
-    expect(app).toMatch(/scheduleCronJob\(\s*"vault-auto-fund"/);
+    expect(app).toMatch(/name:\s*"vault-auto-fund"/);
     expect(app).toContain("runDueAutoFunding()");
   });
 
   it("polls often enough to honour the minute the customer picked", () => {
     const app = read("app.ts");
-    const at = app.indexOf('scheduleCronJob("vault-auto-fund"');
+    const at = app.indexOf('name: "vault-auto-fund"');
     expect(at).toBeGreaterThan(-1);
-    expect(app.slice(at, at + 120)).toContain("5 * 60_000");
+    expect(app.slice(at, at + 200)).toContain("5 * 60_000");
+  });
+
+  it("is marked critical, so a stalled money job raises an alert rather than going quiet", () => {
+    // It moves customer money on a schedule. A sweep that silently stops running is the failure mode
+    // with no symptom, so repeated failures raise `scheduled_job_failing`.
+    const app = read("app.ts");
+    const at = app.indexOf('name: "vault-auto-fund"');
+    expect(app.slice(at, at + 300)).toMatch(/critical:\s*true/);
   });
 
   it("claims with SKIP LOCKED so replicas cannot both do one occurrence", () => {

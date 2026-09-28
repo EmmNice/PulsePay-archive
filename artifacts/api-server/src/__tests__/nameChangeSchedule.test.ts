@@ -259,11 +259,11 @@ describe("the sweep is registered, because logic nothing calls is not a feature"
   const APP = readFileSync(join(__dirname, "../app.ts"), "utf8");
 
   it("runs on an interval", () => {
-    expect(APP).toContain('scheduleCronJob("name-change-promote"');
+    expect(APP).toContain('name: "name-change-promote"');
   });
 
   it("runs often enough that the delay is about an hour, not an hour and five minutes", () => {
-    const match = APP.match(/scheduleCronJob\("name-change-promote", ([^,]+),/);
+    const match = APP.match(/name: "name-change-promote",\s*intervalMs: ([^,]+),/);
     expect(match).toBeTruthy();
     // eslint-disable-next-line no-eval
     expect(eval(match![1]!)).toBeLessThanOrEqual(2 * 60_000);

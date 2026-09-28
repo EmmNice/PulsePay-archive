@@ -27,6 +27,16 @@ export type SecurityEventType =
   | "webhook_signature_fail"
   | "webhook_replay_attempt"
   /**
+   * A background job has failed repeatedly in a row.
+   *
+   * Its own event type because a reconciler that stops running is invisible by nature: nothing
+   * complains, no request fails, and the thing it was meant to catch simply stops being caught. A
+   * customer's Tier 2 approval sat unapplied for a fortnight because the poll that existed to catch a
+   * missed webhook was never running, and there was no signal of any kind. Raised only for jobs marked
+   * `critical` — money and compliance work — so it stays a signal rather than noise.
+   */
+  | "scheduled_job_failing"
+  /**
    * A card issuer declined an authorisation for a fraud-related reason.
    *
    * Its own event type rather than a generic card failure, because it is the issuer's own
@@ -1074,6 +1084,12 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   forbidden_access: "medium",
   webhook_signature_fail: "high",
   webhook_replay_attempt: "high",
+  /*
+   * High, not medium. A stalled reconciler means money or compliance state is drifting and nothing
+   * else will report it — the failure mode is silence, which is why it needs a severity that is
+   * actually looked at.
+   */
+  scheduled_job_failing: "high",
   // The issuer's own risk system firing on a live card. High: it means somebody
   // attempted a transaction the issuer considered fraudulent.
   card_fraud_decline: "high",
