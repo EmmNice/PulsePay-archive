@@ -13,7 +13,6 @@ import {
   FileText,
   FolderOpen,
   PenLine,
-  AlertTriangle,
   RefreshCw,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -97,7 +96,7 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
   const [stepDraft, setStepDraft] = useState<Record<string, { reference: string; note: string }>>({});
 
   const [blocked, setBlocked] = useState<
-    Record<number, { message: string; heldName: string | null; expectedName: string | null }>
+    Record<number, { message: string; waitingOn?: string[] }>
   >({});
 
   const loadPacket = async (id: number) => {
@@ -224,32 +223,29 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
       toast({ title: "Could not record that", description: err?.message, variant: "destructive" }),
   });
 
+  /*
+   * Approving is the final internal action, and it carries no authority of its own.
+   *
+   * There is no override here any more. The server's gate is the RECORDED partner confirmation, so an
+   * "approve anyway" flag would be a button that silently did nothing — worse than absent, because an
+   * admin would believe they had overridden something. If a partner has not confirmed, the answer is to
+   * record their confirmation when it arrives, which is what the step panel above is for.
+   */
   const review = useMutation({
-    mutationFn: async (input: {
-      id: number;
-      action: "APPROVE" | "REJECT";
-      note: string;
-      overrideProviderCheck?: boolean;
-    }) => {
+    mutationFn: async (input: { id: number; action: "APPROVE" | "REJECT"; note: string }) => {
       const res = await apiRequest(
         "POST",
         `/api/admin/profile-change-requests/${input.id}/review`,
-        {
-          action: input.action,
-          note: input.note,
-          ...(input.overrideProviderCheck ? { overrideProviderCheck: true } : {}),
-        },
+        { action: input.action, note: input.note },
       );
       const body = await res.json();
       if (!res.ok) {
         const err = new Error(body.message || "Review failed") as Error & {
           code?: string;
-          heldName?: string | null;
-          expectedName?: string | null;
+          waitingOn?: string[];
         };
         err.code = body.code;
-        err.heldName = body.heldName ?? null;
-        err.expectedName = body.expectedName ?? null;
+        err.waitingOn = body.waitingOn ?? undefined;
         throw err;
       }
       return body;
@@ -278,11 +274,11 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
       }
       const wallet = _result?.walletName;
       toast(
-        wallet && wallet.overridden
+        _result?.cardReplacementRequired
           ? {
-              title: "Applied — bank name NOT confirmed",
-              description: `The customer's record now reads the new name, but the account still answers with ${wallet.heldName ?? "the old name"}. Anyone paying them will see that until the bank amends it.`,
-              variant: "destructive",
+              title: "Name change applied",
+              description:
+                "The customer has been told they need a replacement card to show the new name.",
             }
           : wallet && wallet.confirmedByProvider
             ? {
@@ -293,17 +289,13 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
       );
     },
     onError: (err: any, input) => {
-      if (err?.code === "PROVIDER_NAME_NOT_UPDATED") {
+      if (err?.code === "PROVIDER_STEPS_INCOMPLETE") {
         setBlocked((prev) => ({
           ...prev,
-          [input.id]: {
-            message: err.message,
-            heldName: err.heldName ?? null,
-            expectedName: err.expectedName ?? null,
-          },
+          [input.id]: { message: err.message, waitingOn: err.waitingOn ?? [] },
         }));
         toast({
-          title: "Not yet amended at the bank",
+          title: "Not yet confirmed",
           description: err.message,
           variant: "destructive",
         });
@@ -314,11 +306,7 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
     onSettled: () => setBusyId(null),
   });
 
-  const decide = (
-    request: AdminChangeRequest,
-    action: "APPROVE" | "REJECT",
-    overrideProviderCheck = false,
-  ) => {
+  const decide = (request: AdminChangeRequest, action: "APPROVE" | "REJECT") => {
     const note = (notes[request.id] ?? "").trim();
     if (action === "REJECT" && !note) {
       toast({
@@ -328,17 +316,8 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
       });
       return;
     }
-    if (overrideProviderCheck && !note) {
-      toast({
-        title: "A reason is required to override",
-        description:
-          "Say why the account name is correct despite the check disagreeing. It is recorded against you.",
-        variant: "destructive",
-      });
-      return;
-    }
     setBusyId(request.id);
-    review.mutate({ id: request.id, action, note, overrideProviderCheck });
+    review.mutate({ id: request.id, action, note });
   };
 
   const requests = data?.requests ?? [];
@@ -762,33 +741,16 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                   className="rounded-lg bg-warning-surface border border-warning/30 px-3 py-2 space-y-1"
                   data-testid={`provider-blocked-${request.id}`}
                 >
-                  <p className="text-xs font-semibold">Not applied — the bank still has the old name</p>
+                  <p className="text-xs font-semibold">Not applied — a confirmation is still missing</p>
                   <p className="text-micro text-muted-foreground">{blocked[request.id].message}</p>
-                  {blocked[request.id].heldName && (
+                  {!!blocked[request.id].waitingOn?.length && (
                     <p className="text-micro">
-                      Enquiry returns{" "}
-                      <span className="font-mono">{blocked[request.id].heldName}</span>
-                      {blocked[request.id].expectedName && (
-                        <>
-                          {" "}· expected{" "}
-                          <span className="font-mono">{blocked[request.id].expectedName}</span>
-                        </>
-                      )}
+                      Waiting on {blocked[request.id].waitingOn!.join(" and ")}.
                     </p>
                   )}
-                  <Button
-                    size="sm"
-                    variant="destructive"
-                    disabled={busyId === request.id}
-                    onClick={() => decide(request, "APPROVE", true)}
-                    data-testid={`button-override-${request.id}`}
-                  >
-                    <AlertTriangle className="w-3.5 h-3.5" />
-                    <span className="ml-1.5">Approve anyway (recorded against you)</span>
-                  </Button>
                   <p className="text-micro text-muted-foreground">
-                    Overriding updates the customer's record only. It cannot change what the bank
-                    answers, so payers will still see the old name.
+                    Open the review file above and record the confirmation once you have it. The request
+                    is back in the queue and the customer's name is unchanged.
                   </p>
                 </div>
               )}
@@ -796,7 +758,7 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
               <input
                 value={notes[request.id] ?? ""}
                 onChange={(e) => setNotes({ ...notes, [request.id]: e.target.value })}
-                placeholder="Note — required to decline or override, shown to the customer"
+                placeholder="Note — required to decline, shown to the customer"
                 className="w-full text-xs bg-background border border-border/60 rounded-lg px-2.5 py-2"
                 data-testid={`input-note-${request.id}`}
               />

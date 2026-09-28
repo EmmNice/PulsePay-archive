@@ -560,19 +560,28 @@ describe("the admin queue and the verification outcome", () => {
     expect(raw).toMatch(/has NOT made the amendment yet/);
   });
 
-  it("offers the override only after the check has actually refused", () => {
-    expect(queue).toContain("PROVIDER_NAME_NOT_UPDATED");
+  it("explains what a blocked approval is waiting for, and offers no way past it", () => {
+    /*
+     * There is no override any more. The server's gate is the RECORDED partner confirmation, so an
+     * "approve anyway" button would be a control that silently did nothing — worse than absent,
+     * because an admin would believe they had overridden something. The panel now says which
+     * confirmation is missing and sends them to record it.
+     */
+    expect(queue).toContain("PROVIDER_STEPS_INCOMPLETE");
     expect(queue).toContain("blocked[request.id]");
-    const override = queue.slice(queue.indexOf("blocked[request.id] && ("));
-    expect(override).toContain('decide(request, "APPROVE", true)');
+    const blocked = queue.slice(queue.indexOf("blocked[request.id] && ("));
+    expect(blocked).not.toContain('decide(request, "APPROVE", true)');
+    expect(blocked).toMatch(/record the confirmation once you have it/i);
   });
 
-  it("requires a note before overriding, client-side as well", () => {
-    expect(queue).toContain("overrideProviderCheck && !note");
+  it("has removed the override from the client entirely", () => {
+    expect(queue).not.toContain("overrideProviderCheck");
+    expect(queue).not.toContain("button-override");
+    expect(queue).not.toMatch(/Approve anyway/i);
   });
 
-  it("says plainly that an override cannot change what payers see", () => {
-    expect(raw).toMatch(/cannot change what the bank\s+answers/);
+  it("asks for a note only to decline, since there is nothing left to override", () => {
+    expect(queue).toMatch(/Note — required to decline, shown to the customer/);
   });
 
   it("only offers the re-check on a request that is already decided", () => {
