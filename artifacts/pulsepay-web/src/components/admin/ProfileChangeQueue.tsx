@@ -132,57 +132,6 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
       toast({ title: "Could not re-check", description: err?.message, variant: "destructive" }),
   });
 
-  /*
-   * Write the name PulsePay holds ONTO the wallet — the opposite direction to the re-check above.
-   *
-   * The re-check asks 9PSB what they hold, so it is useless while they still hold the old name: it
-   * copies it back over itself. This is for the two cases where that leaves the account stuck:
-   *
-   *   - a rename approved before the approval path derived the wallet name, so nothing ever carried
-   *     the new name to the account;
-   *   - and verifying the whole chain BEFORE launch, while 9PSB do not actually rename in the sandbox
-   *     and the live check therefore can never pass.
-   *
-   * It reads the customer's approved profile name and writes the wallet, the QR settlement name and
-   * every other customer's saved beneficiary. It cannot rename anybody — the profile is the input.
-   */
-  const pushWalletName = useMutation({
-    mutationFn: async (input: { userId: string; requestId: number }) => {
-      const res = await apiRequest(
-        "POST",
-        `/api/admin/users/${input.userId}/wallet-name/push`,
-      );
-      const body = await res.json();
-      if (!res.ok) throw new Error(body.message || "Could not write the name");
-      return body;
-    },
-    onSuccess: (result, input) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
-      const alsoSaved =
-        typeof result?.beneficiaryRowsRewritten === "number" && result.beneficiaryRowsRewritten > 0
-          ? ` ${result.beneficiaryRowsRewritten} saved beneficiary record${
-              result.beneficiaryRowsRewritten === 1 ? "" : "s"
-            } updated too.`
-          : "";
-      toast(
-        result?.changed
-          ? {
-              title: "Account name written",
-              description:
-                `The account now reads ${result.after} (was ${result.before}).${alsoSaved} ` +
-                `The bank still answers with the name it holds until it processes the change.`,
-            }
-          : {
-              title: "Already up to date",
-              description: `The account already reads ${result?.after ?? "the current name"}.`,
-            },
-      );
-      void loadPacket(input.requestId);
-    },
-    onError: (err: any) =>
-      toast({ title: "Could not write the name", description: err?.message, variant: "destructive" }),
-  });
-
   const review = useMutation({
     mutationFn: async (input: {
       id: number;
@@ -512,30 +461,6 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                           </button>
                         )}
                         {}
-                        {request.status === "APPROVED" && !packet.providerName.confirmed && (
-                          <div className="mt-1.5">
-                            <button
-                              type="button"
-                              disabled={pushWalletName.isPending}
-                              onClick={() =>
-                                pushWalletName.mutate({
-                                  userId: request.userId,
-                                  requestId: request.id,
-                                })
-                              }
-                              className="font-semibold text-primary inline-flex items-center gap-1 hover:underline disabled:opacity-50"
-                              data-testid={`button-push-wallet-name-${request.id}`}
-                            >
-                              <PenLine className="w-3.5 h-3.5" />
-                              Write the approved name to the account now
-                            </button>
-                            <p className="mt-0.5 text-muted-foreground">
-                              Puts the approved name on the account, its QR settlement record and
-                              every customer who has them saved. The bank keeps answering with the
-                              name it holds until it processes the amendment.
-                            </p>
-                          </div>
-                        )}
                       </div>
                     )}
                     {}

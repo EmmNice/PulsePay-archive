@@ -6996,6 +6996,7 @@ export async function registerRoutes(
             html: profileChangeApprovedEmailHtml(
               (nameWasRequested ? intendedName.firstName : user.firstName) || "there",
               summariseChanges(changes),
+              { nameChanged: nameWasRequested },
             ),
           }).catch(() => {});
         }

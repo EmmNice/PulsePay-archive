@@ -173,6 +173,11 @@ const OPS_ONLY: Record<string, string> = {
 
   "/api/admin/verify-lock": "break-glass, deliberately not one click",
   "/api/admin/force-reset": "break-glass recovery, deliberately not one click",
+  "/api/admin/users/:userId/wallet-name/push":
+    "break-glass repair, deliberately not one click — approving a change request already writes the " +
+    "account name, its QR settlement record and every saved beneficiary. This exists only for a " +
+    "rename approved before the approval path did that, and for verifying the chain end to end " +
+    "before launch, when the bank does not rename in the sandbox and the live check cannot pass.",
 };
 
 const couldCall = (server: string[], client: string[]): boolean =>

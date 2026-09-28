@@ -569,18 +569,42 @@ export function kycApprovedEmailHtml(firstName: string): string {
   </td></tr>`);
 }
 
-export function profileChangeApprovedEmailHtml(firstName: string, summary: string): string {
+/**
+ * Confirms an approved change of name or date of birth.
+ *
+ * `nameChanged` decides whether the card paragraph appears at all — it is meaningless for a date of
+ * birth correction, and it must never be the old wording. That read "If you hold a PulsePay card, it
+ * will be updated with your new name automatically", which is not true and cannot be made true: the
+ * name is embossed when the card is made and the card provider has no rename operation, so an
+ * existing card keeps the name it was made with until it is replaced. Telling a customer their card
+ * will update, and then leaving the old name on it, is the kind of promise that arrives as a
+ * complaint.
+ */
+export function profileChangeApprovedEmailHtml(
+  firstName: string,
+  summary: string,
+  opts: { nameChanged?: boolean } = {},
+): string {
   return emailWrapper(`
   <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};text-align:center;">Your details have been updated</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${firstName}, we have reviewed and applied the change you asked for.
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${firstName}, we have reviewed your request and applied it. Nothing else is needed from you.
     </p>
     <div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
       <p style="margin:0 0 8px;font-size:13px;font-weight:700;color:#047857;">What changed</p>
       <p style="margin:0;font-size:14px;color:#047857;line-height:1.7;">${summary}</p>
     </div>
-    <p style="margin:0 0 8px;font-size:13px;color:#6b7280;line-height:1.6;">If you hold a PulsePay card, it will be updated with your new name automatically.
+    ${
+      opts.nameChanged
+        ? `<p style="margin:0 0 8px;font-size:13px;color:#6b7280;line-height:1.6;">Your profile, your account name and anyone who has you saved as a beneficiary now show the new
+      name. Receipts and statements issued before today keep the name they were issued with, which is
+      normal — they are a record of that date.
     </p>
+    <p style="margin:0 0 8px;font-size:13px;color:#6b7280;line-height:1.6;">If you hold a PulsePay card, the name printed on it stays as it is. Card names are set when the
+      card is made, so yours will show the new name when the card is next replaced.
+    </p>`
+        : ""
+    }
     <p style="margin:0;font-size:13px;color:#6b7280;line-height:1.6;">If you did not request this, contact support immediately.
     </p>
   </td></tr>`);
