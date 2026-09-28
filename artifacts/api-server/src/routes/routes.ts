@@ -203,6 +203,9 @@ import {
 import { validateDocumentBytes } from "../documentBytes";
 import { scheduleNamePatch } from "../nameChangeSchedule";
 import { applyNameChangeNow, intendedNameFrom, mirrorWalletName } from "../nameChangeApply";
+// Every place a customer's name appears, so an approval can report what landed and what did not
+// rather than returning a bare success for a half-applied rename.
+import { summariseNameSurfaces, type NameSurfaceOutcome } from "../nameSurfaces";
 import {
   compareTiers,
   describeTierComparison,
@@ -6885,8 +6888,17 @@ export async function registerRoutes(
 
         const usersPatch = { ...immediate, allowNameEdit: false };
 
+        /*
+         * Every surface, and whether it now carries the new name.
+         *
+         * A rename was approved and landed in some places and not others, and the only record of the
+         * gap was a `console.error` nobody reads — so the admin saw "success" for a half-applied
+         * change. This is returned to them instead. See nameSurfaces.ts.
+         */
+        let nameSurfaces: NameSurfaceOutcome[] = [];
+
         if (nameWasRequested) {
-          await applyNameChangeNow(
+          const applyResult = await applyNameChangeNow(
             {
               userId: request.userId,
               name: intendedName,
@@ -6909,6 +6921,7 @@ export async function registerRoutes(
               },
             },
           );
+          nameSurfaces = applyResult.surfaces;
         } else {
           await db
             .update(users)
@@ -6977,6 +6990,16 @@ export async function registerRoutes(
                   heldName: confirmedWalletName ?? providerCheck?.heldName ?? null,
                   expectedName: providerCheck?.expected ?? expectedProviderName(intendedName),
                   ...(providerOverridden ? { overridden: true } : {}),
+                },
+                /*
+                 * Where the new name actually is now. `outstanding` is the list an admin has to act
+                 * on — a 9PSB amendment, or a card reissue — and `summary` is the one line to show
+                 * beside the approval so a half-applied rename cannot read as finished.
+                 */
+                nameSurfaces: {
+                  summary: summariseNameSurfaces(nameSurfaces),
+                  applied: nameSurfaces.filter((s) => s.carriesNewName).map((s) => s.label),
+                  outstanding: nameSurfaces.filter((s) => !s.carriesNewName),
                 },
               }
             : {}),

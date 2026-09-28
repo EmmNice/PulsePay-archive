@@ -15,9 +15,13 @@ vi.mock("../db", () => ({
   pool: {},
 }));
 
-const { applyNameChangeNow, mirrorWalletName, allAccountsWithName, applyNamePatch } = await import(
-  "../nameChangeApply"
-);
+const {
+  applyNameChangeNow,
+  mirrorWalletName,
+  mirrorQrSettlementName,
+  allAccountsWithName,
+  applyNamePatch,
+} = await import("../nameChangeApply");
 
 const GODSON = { firstName: "Godson", middleName: null, lastName: "Chukwuemeka" };
 
@@ -57,11 +61,33 @@ beforeAll(async () => {
       provider_upgrade_requested_at timestamp,
       created_at timestamp
     );
+    CREATE TABLE virtual_cards (
+      id serial PRIMARY KEY,
+      user_id text,
+      card_id text,
+      name_on_card text,
+      status text DEFAULT 'active'
+    );
+    CREATE TABLE qr_merchants (
+      id serial PRIMARY KEY,
+      user_id text,
+      merchant_no text,
+      name text,
+      tin text,
+      account_no text,
+      account_name text,
+      merchant_bears_fee boolean DEFAULT true,
+      status text DEFAULT 'ACTIVE',
+      created_at timestamp DEFAULT now(),
+      updated_at timestamp DEFAULT now()
+    );
   `);
 });
 
 beforeEach(async () => {
-  await client.exec(`DELETE FROM users; DELETE FROM virtual_accounts;`);
+  await client.exec(
+    `DELETE FROM users; DELETE FROM virtual_accounts; DELETE FROM virtual_cards; DELETE FROM qr_merchants;`,
+  );
   await client.exec(`
     INSERT INTO users (id, first_name, last_name, kyc_tier, allow_name_edit)
     VALUES ('u1', 'Fan', 'Base', 3, true);
@@ -217,7 +243,131 @@ describe("applyNameChangeNow", () => {
     expect((await userRow()).first_name).toBe("Godson");
     expect((await walletRow()).account_name).toBe("PP / Base Fan");
     expect(stale).toContain("virtual_accounts.account_name");
-    expect(stale).toContain("virtual_cards.name_on_card");
+  });
+
+  it("reports the card face only for a customer who actually holds a card", async () => {
+    // The card surface is read from the table, not assumed. Listing a reissue for somebody with no
+    // card would put fictional work in front of an admin.
+    const without: string[] = [];
+    await applyNameChangeNow(
+      { userId: "u1", name: GODSON, kycTier: 3, providerHeldName: "PULSEPAY/CHUKWUEMEKA GODSON", accountNumber: "1100090640" },
+      { db: testDb as any, onStaleSurface: ({ surface }) => without.push(surface) },
+    );
+    expect(without).not.toContain("virtual_cards.name_on_card");
+
+    await client.exec(`
+      INSERT INTO virtual_cards (user_id, card_id, name_on_card)
+      VALUES ('u1', 'card-1', 'BASE FAN')
+    `);
+    const withCard: string[] = [];
+    const result = await applyNameChangeNow(
+      { userId: "u1", name: GODSON, kycTier: 3, providerHeldName: "PULSEPAY/CHUKWUEMEKA GODSON", accountNumber: "1100090640" },
+      { db: testDb as any, onStaleSurface: ({ surface }) => withCard.push(surface) },
+    );
+    expect(withCard).toContain("virtual_cards.name_on_card");
+    expect(result.surfaces.some((s) => s.id === "virtual_cards.name_on_card")).toBe(true);
+  });
+
+  it("leaves the embossed name on the card untouched", async () => {
+    // There is no rename at the issuer, so writing our own value here would make the app disagree
+    // with the plastic in the customer's hand.
+    await client.exec(`
+      INSERT INTO virtual_cards (user_id, card_id, name_on_card)
+      VALUES ('u1', 'card-1', 'BASE FAN')
+    `);
+    await applyNameChangeNow(
+      { userId: "u1", name: GODSON, kycTier: 3, providerHeldName: "PULSEPAY/CHUKWUEMEKA GODSON", accountNumber: "1100090640" },
+      { db: testDb as any },
+    );
+    const r: any = await client.query(`SELECT name_on_card FROM virtual_cards WHERE card_id = 'card-1'`);
+    expect(r.rows[0].name_on_card).toBe("BASE FAN");
+  });
+});
+
+describe("the QR settlement name follows the wallet", () => {
+  const addMerchant = (accountNo = "1100090640", accountName = "PULSEPAY/BASE FAN", userId = "u1") =>
+    client.query(
+      `INSERT INTO qr_merchants (user_id, merchant_no, name, tin, account_no, account_name)
+       VALUES ($1, 'M0000033800', 'Base Fan Stores', '12345678', $2, $3)`,
+      [userId, accountNo, accountName],
+    );
+
+  const merchantRow = async () => {
+    const r: any = await client.query(`SELECT name, account_name FROM qr_merchants WHERE user_id = 'u1'`);
+    return r.rows[0];
+  };
+
+  it("mirrors the wallet's new name onto the settlement record", async () => {
+    // This was drifting: a customer who renamed kept the old name on their QR settlement record
+    // forever, because nothing updated it.
+    await addMerchant();
+    const out = await mirrorQrSettlementName({
+      userId: "u1",
+      accountNumber: "1100090640",
+      heldName: "PULSEPAY/CHUKWUEMEKA GODSON",
+      db: testDb as any,
+    });
+    expect(out).toBe(true);
+    expect((await merchantRow()).account_name).toBe("PULSEPAY/CHUKWUEMEKA GODSON");
+  });
+
+  it("keeps the registration name that 9PSB recorded", async () => {
+    // `qr_merchants.name` is the snapshot of what was registered. A mismatch with the current name is
+    // a fact worth seeing, not something to overwrite.
+    await addMerchant();
+    await mirrorQrSettlementName({
+      userId: "u1",
+      accountNumber: "1100090640",
+      heldName: "PULSEPAY/CHUKWUEMEKA GODSON",
+      db: testDb as any,
+    });
+    expect((await merchantRow()).name).toBe("Base Fan Stores");
+  });
+
+  it("reports null, not failure, when the customer has no QR merchant", async () => {
+    expect(
+      await mirrorQrSettlementName({
+        userId: "u1",
+        accountNumber: "1100090640",
+        heldName: "PULSEPAY/CHUKWUEMEKA GODSON",
+        db: testDb as any,
+      }),
+    ).toBeNull();
+  });
+
+  it("ignores a merchant settling into a different wallet", async () => {
+    // Matched on user AND account, because only the wallet being renamed has a new name.
+    await addMerchant("9999999999", "SOMEONE ELSE");
+    expect(
+      await mirrorQrSettlementName({
+        userId: "u1",
+        accountNumber: "1100090640",
+        heldName: "PULSEPAY/CHUKWUEMEKA GODSON",
+        db: testDb as any,
+      }),
+    ).toBeNull();
+    expect((await merchantRow()).account_name).toBe("SOMEONE ELSE");
+  });
+
+  it("is mirrored by an approval, and reported as mirrored", async () => {
+    await addMerchant();
+    const result = await applyNameChangeNow(
+      { userId: "u1", name: GODSON, kycTier: 3, providerHeldName: "PULSEPAY/CHUKWUEMEKA GODSON", accountNumber: "1100090640" },
+      { db: testDb as any },
+    );
+    expect(result.qrSettlementMirrored).toBe(true);
+    expect((await merchantRow()).account_name).toBe("PULSEPAY/CHUKWUEMEKA GODSON");
+  });
+
+  it("is not mirrored, and not reported, when the bank has not renamed the wallet", async () => {
+    // Nothing truthful to copy: the settlement name must match what 9PSB holds on the NUBAN.
+    await addMerchant();
+    const result = await applyNameChangeNow(
+      { userId: "u1", name: GODSON, kycTier: 3, providerHeldName: null, accountNumber: "1100090640" },
+      { db: testDb as any },
+    );
+    expect(result.qrSettlementMirrored).toBeNull();
+    expect((await merchantRow()).account_name).toBe("PULSEPAY/BASE FAN");
   });
 });
 
