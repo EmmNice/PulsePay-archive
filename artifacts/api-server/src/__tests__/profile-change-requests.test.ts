@@ -447,9 +447,29 @@ describe("the endpoints", () => {
       expect(handler).toContain('"PROFILE_CHANGE_PROVIDER_NOT_READY"');
     });
 
-    it("an override does not invent a wallet name", () => {
+    it("derives the wallet name from the approved name rather than leaving it stale", () => {
+      /*
+       * An approval must land on the wallet automatically. It used to write the wallet name ONLY when
+       * a live 9PSB name enquiry succeeded, so an approval made while that call was unavailable left
+       * the account on the old name for good — the customer's profile read "Godson Chukwuemeka" while
+       * Add money still read "PP / Base Fan", with nothing to bring it forward.
+       *
+       * Nothing is hand-written: the name is rebuilt by `walletAccountName`, the same formatter that
+       * names a wallet when it is opened, so the two cannot drift. 9PSB's own string still wins when
+       * the enquiry returned one, because their exact bytes beat our reconstruction of the same name.
+       */
       expect(handler).toMatch(/confirmedWalletName = providerCheck\.heldName/);
-      expect(handler).toContain("providerHeldName: confirmedWalletName");
+      expect(handler).toMatch(/confirmedWalletName \?\? walletAccountName\(intendedName/);
+      expect(handler).toContain("providerHeldName: walletNameToWrite");
+    });
+
+    it("still refuses to write a name without either a passing check or a written override", () => {
+      // The protection the old "does not invent a name" rule existed for. Deriving the name is safe
+      // BECAUSE approval cannot happen until 9PSB have confirmed the rename — either the enquiry
+      // proves it, or an admin records why they know it anyway.
+      expect(handler).toContain("PROVIDER_NAME_NOT_UPDATED");
+      expect(handler).toContain("OVERRIDE_NEEDS_NOTE");
+      expect(handler).toContain('"PROFILE_CHANGE_PROVIDER_OVERRIDE"');
     });
 
     it("re-syncs the card issuer, and only after the name is written", () => {

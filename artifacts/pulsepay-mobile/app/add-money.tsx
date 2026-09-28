@@ -15,8 +15,6 @@ import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useAccountNumber } from '@/hooks/useAccountNumber';
-import { useAuth } from '@/context/AuthContext';
-import { fullName } from '@/lib/profileLogic';
 import { api } from '@/lib/api';
 import { toUserMessage } from '@/lib/errors';
 import { Button } from '@/components/Button';
@@ -70,18 +68,6 @@ function AddMoneyScreen() {
   const [cardError, setCardError] = useState('');
 
   const account = useAccountNumber();
-  const { user } = useAuth();
-  /*
-   * The account holder line, as the CUSTOMER's own PulsePay name.
-   *
-   * `account.accountName` is the raw name 9PSB hold on the NUBAN (e.g. "PP / Base Fan"), which only
-   * changes once 9PSB process a rename — so after an approved name change it stayed stale here while
-   * the account page already showed the new name, and it was showing an internal-looking string to
-   * the customer anyway. The name the customer expects to see is the one we own. The 9PSB-held name
-   * still matters for what OTHER banks return on a name enquiry, but that is server-side and not
-   * something to surface on this screen.
-   */
-  const holderName = fullName(user ?? {}) || account.accountName || '';
 
   const handleCopy = async () => {
     const acct = account.accountNumber;
@@ -200,16 +186,8 @@ function AddMoneyScreen() {
       >
         {tab === 'bank' && (
           <View style={styles.section}>
-            {/*
-              The ONE screen where the partner bank's name has to appear. Everywhere else the account
-              is simply a PulsePay account, but a sender in another bank's app has to pick a bank from
-              a list, and "PulsePay" is not in that list — the number belongs to the licensed bank that
-              issued it. Hiding it here would silently fail people's incoming transfers, so it is
-              stated as an instruction rather than as branding.
-            */}
             <Text style={[styles.hint, { color: colors.mutedForeground }]}>
               Transfer any amount to the account below. Your wallet is credited instantly.
-              {account.bankName ? ` Sending from another bank's app? Choose ${account.bankName} as the bank.` : ''}
             </Text>
             {account.isLoading ? (
               <ActivityIndicator color={colors.primary} style={{ marginTop: 20 }} />
@@ -232,11 +210,19 @@ function AddMoneyScreen() {
                       <Feather name="home" size={15} color={colors.primary} />
                     </View>
                     <View style={{ flex: 1, minWidth: 0 }}>
+                      {/*
+                        The bank and the account name EXACTLY as 9PSB return them.
+                        Nothing is substituted here, and nothing is reformatted. This is the account a
+                        sender at another bank will look up, so the name shown must be the name their
+                        bank returns on a name enquiry — if these two disagree, the sender is looking at
+                        what reads as the wrong account and abandons the transfer.
+                        `accountName` is the provider's own string, in the provider's own format.
+                      */}
                       <Text style={[styles.acctBank, { color: colors.foreground }]} numberOfLines={1}>
-                        PulsePay
+                        {account.bankName ?? ''}
                       </Text>
                       <Text style={[styles.acctHolder, { color: colors.mutedForeground }]} numberOfLines={1}>
-                        {holderName}
+                        {account.accountName ?? ''}
                       </Text>
                     </View>
                   </View>

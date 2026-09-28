@@ -32,17 +32,25 @@ describe("the home screen calls the account PulsePay", () => {
   });
 });
 
-describe("Add money is the one place the partner bank is named", () => {
+describe("Add money shows the account exactly as 9PSB return it", () => {
+  // Deliberately NOT PulsePay-branded, and deliberately not reformatted. This is the account a sender
+  // at another bank looks up: the bank they must choose, and the name their bank will return on a name
+  // enquiry. Substituting the customer's PulsePay name here made the screen disagree with what the
+  // sender sees, which reads as the wrong account.
   const addMoney = read("app", "add-money.tsx");
 
-  it("titles the account PulsePay", () => {
-    expect(addMoney).toMatch(/>\s*PulsePay\s*</);
+  it("shows the provider's bank name, not our brand", () => {
+    expect(addMoney).toMatch(/\{account\.bankName \?\? ''\}/);
+    expect(addMoney).not.toMatch(/>\s*PulsePay\s*</);
   });
 
-  it("still tells the sender which bank to choose", () => {
-    // The whole reason the name survives here. If this disappears, incoming transfers from other
-    // banks start failing and nobody will connect it to a copy change.
-    expect(addMoney).toMatch(/Choose \$\{account\.bankName\} as the bank/);
+  it("shows the provider's account name verbatim", () => {
+    expect(addMoney).toMatch(/\{account\.accountName \?\? ''\}/);
+  });
+
+  it("does not substitute the customer's own profile name", () => {
+    expect(addMoney).not.toMatch(/holderName/);
+    expect(addMoney).not.toMatch(/fullName\(/);
   });
 });
 

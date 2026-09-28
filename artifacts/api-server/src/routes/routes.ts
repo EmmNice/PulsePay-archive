@@ -203,6 +203,7 @@ import {
 import { validateDocumentBytes } from "../documentBytes";
 import { scheduleNamePatch } from "../nameChangeSchedule";
 import { applyNameChangeNow, intendedNameFrom, mirrorWalletName } from "../nameChangeApply";
+import { walletAccountName } from "../walletAccountName";
 // Every place a customer's name appears, so an approval can report what landed and what did not
 // rather than returning a bare success for a half-applied rename.
 import { summariseNameSurfaces, type NameSurfaceOutcome } from "../nameSurfaces";
@@ -4706,10 +4707,14 @@ export async function registerRoutes(
     const surname = opts.user?.lastName || "";
     const first = opts.user?.firstName || "";
     const middle = opts.user?.middleName || "";
-    const fullName = [surname, first, middle].filter(Boolean).join(" ").trim();
-    const acctName = fullName
-      ? `PP / ${fullName}`
-      : `PP / ${opts.user?.email?.split("@")[0] || "USER"}`;
+    /*
+     * One definition of the provider's account-name format, shared with the name-change path so an
+     * approved rename rebuilds it exactly as opening built it. See walletAccountName.ts.
+     */
+    const acctName = walletAccountName(
+      { firstName: first, middleName: middle, lastName: surname },
+      opts.user?.email?.split("@")[0],
+    );
 
     const genderLabel = normalizeGenderLabel(opts.gender)
       ?? normalizeGenderLabel(opts.user?.gender);
@@ -6834,6 +6839,7 @@ export async function registerRoutes(
             }
 
             if (providerCheck.ok) {
+              // 9PSB's own string, verbatim — the most authoritative form of the new name.
               confirmedWalletName = providerCheck.heldName;
             } else if (!overrideRequested) {
               await db
@@ -6889,6 +6895,23 @@ export async function registerRoutes(
         const usersPatch = { ...immediate, allowNameEdit: false };
 
         /*
+         * The wallet name to write, derived from the approved name — not typed out anywhere.
+         *
+         * Approval only happens once 9PSB have confirmed the rename, so the new name is already the
+         * name on the NUBAN by the time we get here. Two forms of it:
+         *   - when the live name enquiry succeeded, 9PSB's own string, exactly as they returned it;
+         *   - otherwise the same format rebuilt from the approved name (`PP / SURNAME FIRST MIDDLE`),
+         *     which is what opening a wallet produces and what 9PSB hold.
+         *
+         * Previously only the first case wrote anything, so an approval made with the enquiry
+         * unavailable left the wallet — and Add money, and every saved beneficiary — on the old name
+         * indefinitely, with no automatic path to the new one.
+         */
+        const walletNameToWrite = nameWasRequested
+          ? confirmedWalletName ?? walletAccountName(intendedName, user.email?.split("@")[0])
+          : null;
+
+        /*
          * Every surface, and whether it now carries the new name.
          *
          * A rename was approved and landed in some places and not others, and the only record of the
@@ -6904,7 +6927,7 @@ export async function registerRoutes(
               userId: request.userId,
               name: intendedName,
               kycTier: user.kycTier,
-              providerHeldName: confirmedWalletName,
+              providerHeldName: walletNameToWrite,
               accountNumber: walletAccountNumber,
               extraPatch: usersPatch,
             },
