@@ -144,6 +144,7 @@ beforeAll(async () => {
       gateway_reference text, refund_status text, refund_reason text,
       refund_requested_by varchar, refund_requested_at timestamp,
       refund_actioned_by varchar, refund_actioned_at timestamp,
+      stuck_escalated_at timestamp,
       public_reference text, refund_transaction_id integer,
       created_at timestamp DEFAULT now()
     );

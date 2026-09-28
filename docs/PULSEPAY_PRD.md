@@ -59,9 +59,25 @@ payment path.
 
 The overspend invariant (two concurrent requests cannot spend the same balance) is proven by
 `scripts/ledger-adversarial.cjs` and the `*.db.test.ts` concurrency suites. Those need a real
-multi-connection PostgreSQL to run at all, so they are skipped unless one is configured — if you are
+multi-connection PostgreSQL to run at all, so they are **skipped unless one is configured** — if you are
 changing anything in the debit path, make sure you have actually run them rather than assuming the suite
-covered it.
+covered it. `pnpm run verify` skips that gate loudly rather than reporting a pass, which is deliberate: a
+gate that claims success for work it did not do is worse than no gate.
+
+They have been run, and they pass: 44 assertions in the adversarial harness, 13 in
+`ledger-journal-concurrency.db.test.ts`, 4 in `vas-cutover-concurrency.db.test.ts`. What that establishes,
+concretely — 30 concurrent full-balance debits settle with exactly one winner and a zero balance; 40
+concurrent partial debits let exactly 15 through and the ledger rows sum to the money that left; 10
+simultaneous identical webhook redeliveries credit once; NaN, Infinity, negative and sub-kobo amounts are
+refused by both the application guard and a database CHECK; and a partial failure mid-transaction rolls
+back with no orphan row. To reproduce:
+
+```sh
+artifacts/api-server/scripts/run-ledger-adversarial.sh   # starts its own throwaway PostgreSQL
+```
+
+The harness refuses to run against a host that looks managed (RDS, Railway, Supabase, Neon) because it
+drops and recreates tables. Point it only at something disposable.
 
 ---
 
@@ -526,11 +542,52 @@ Verified sandbox meter and smartcard test values are in
 
 ---
 
+## 14.1 Background jobs: why they are durable, and how to see them
+
+Every recurring job registers through `scheduleJob()` in `artifacts/api-server/src/cron-utils.ts` and its
+schedule lives in a database table, not in the process.
+
+This matters more than it sounds. The original jobs were bare `setInterval` calls with no run at boot, so an
+hourly job only ever fired if the server stayed up for a full hour — and on a platform that redeploys, it
+frequently did not. A KYC upgrade poll on that pattern went two weeks without completing a single pass. Any
+job whose interval is longer than the typical uptime between deploys is, in that design, a job that never
+runs, and nothing about it looks broken from the outside.
+
+How the current scheduler behaves, and why:
+
+- **Due-ness is computed from the persisted `last_success_at`**, not from how long this process has been
+  alive. A restart therefore cannot postpone work; it picks up whatever is overdue.
+- **A job is claimed before it runs**, so two replicas cannot execute the same pass concurrently.
+- **A TIMEOUT keeps its lease.** The work may still be in flight at the provider and nothing here can cancel
+  it, so releasing the claim would risk a second provider call for the same money.
+- **A FAILED run releases the lease but does not advance `last_success_at`**, so the job is due again
+  immediately rather than waiting a full interval after failing.
+- **If the database is unreachable the pass is skipped, never run unclaimed.** Running without a claim is how
+  duplicate execution gets in.
+- **An outage is not a success.** A reconciler pass only fails when *every* target was unreachable; an
+  unrecognised provider status counts as reached, because retrying will not fix it and hiding it as a
+  transient error would.
+
+`GET /api/admin/diag/jobs` lists every registered job with its interval, last success, last error, run
+count, records touched and whether it has ever run. Twenty-one jobs are registered. If you add a job and it
+is not in that list, it is not running.
+
+### Stuck-transfer escalation is recorded on the row
+
+When the transfer reconciler finds a debited transfer the provider will not resolve, it raises a `high`
+severity `transfer_stuck_pending` event — **once**, tracked by `bank_transfers.stuck_escalated_at`.
+
+The dedupe used to be an in-memory `Set`, which meant every deploy re-raised every still-pending transfer,
+including ones an admin was already working, and two replicas could not coordinate at all. The column
+replaces it: `claimTransferStuckEscalation()` moves it off NULL in a conditional UPDATE, so exactly one
+caller wins, and the record survives a restart. If the alert itself then fails to send, the claim is
+released again — a repeated alert is tolerable, a silently dropped one is not.
+
+---
+
 ## 16. Outstanding work
 
 ### Blocking go-live
-- **Rotate every credential handled during development**: provider keys, the database password, and any
-  deployment or release credentials. Assume anything typed or pasted while building this is compromised.
 - **Flip providers to live**: set `PROVIDER_ENV=live`, supply live base URLs and credentials, replace the
   Flutterwave test key, complete 9PSB production IP whitelisting.
 - **A stable outbound IP address.** 9PSB allowlists us by source address, so the API has to call them from
@@ -590,6 +647,7 @@ artifacts/api-server/src/
   webhooks/               inbound provider callbacks
   kyc/ kycUpgradeReconciler.ts                            tier flow
   controls.ts             kill switches and feature flags
+  cron-utils.ts           the durable scheduler every recurring job registers through (§14.1)
   migrate_*.ts            boot migrations
 
 lib/db/src/schema/        Drizzle schema (source of truth for the data model)
@@ -609,6 +667,21 @@ docs/                     this spec, the provider integrations, the go-live chec
 
 Suggested orientation path: read `lib/db/src/schema/`, then follow one flow end to end. For a bill payment
 that is mobile screen → `routes.ts` handler → `bills.ts` dispatch → provider adapter → ledger.
+
+Two conventions worth knowing before your first commit:
+
+- **Secrets never go in a tracked file.** `no-committed-credentials.test.ts` scans every tracked file for
+  credential-shaped values — JWTs, cloud access keys, private key blocks, provider secret keys, and bare
+  UUIDs sitting in a credential position such as `API_KEY=…` or `Bearer …`. It fails the suite rather than
+  warning. UUIDs used as plain identifiers are unaffected; the rule keys off the name a value is assigned to,
+  not the shape alone, because most UUIDs in this repository are legitimate identifiers. The same test
+  asserts each of its own patterns still matches a synthetic example, so a scanner that has quietly stopped
+  matching anything is itself a failure.
+- **Configuration is read per request, not snapshotted at module load.** A credential captured into a
+  module-level constant means a corrected environment variable does nothing until the process restarts, with
+  no signal that the old value is still in use. The webhook authentication path was changed to read live for
+  exactly this reason, and it reports configuration problems (such as stray whitespace on our own side) into
+  the audit trail instead of failing anonymously.
 
 ---
 

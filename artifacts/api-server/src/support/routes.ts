@@ -194,7 +194,7 @@ async function toCustomerTicket(ticket: any) {
            * ── A REFERENCE A CUSTOMER CAN READ OUT ─────────────────────────────
            *
            * This sent `wallet_transaction_reference` — a `gen_random_uuid()` — so the case screen
-           * showed `ba0b130f-c019-433a-8616-1a4de9b0e38b` under "Reference", wrapping onto two lines,
+           * showed `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` under "Reference", wrapping onto two lines,
            * directly beneath a header reading "Case PP-541461". The screen taught the customer that
            * PulsePay references look like `PP-######` and then showed them 36 characters of hex for
            * the transaction the case is actually about.

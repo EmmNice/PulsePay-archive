@@ -557,6 +557,20 @@ export const bankTransfers = pgTable("bank_transfers", {
   refundRequestedAt: timestamp("refund_requested_at"),
   refundActionedBy: varchar("refund_actioned_by"),
   refundActionedAt: timestamp("refund_actioned_at"),
+  /**
+   * When the reconciler raised this transfer as stuck, so it is raised ONCE.
+   *
+   * This lived in a `new Set<number>()` inside the reconciler's closure. That made the dedupe
+   * process-local: every deploy and every crash emptied it, and the next pass re-raised a
+   * `transfer_stuck_pending` event at severity `high` for every transfer still pending —
+   * including ones an admin was already working. Alert noise on the money-out path is how a
+   * real alert gets skimmed past.
+   *
+   * A timestamp rather than a boolean because "when did we first notice" is the question an
+   * operator actually asks, and because it survives the restart that the Set did not. NULL
+   * means never escalated.
+   */
+  stuckEscalatedAt: timestamp("stuck_escalated_at"),
   createdAt: timestamp("created_at").defaultNow(),
 }, (t) => ({
   /** The customer's transfer history — unindexed and unbounded before this. */

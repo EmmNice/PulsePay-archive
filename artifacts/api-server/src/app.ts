@@ -92,6 +92,7 @@ import { runVoucherMigration } from "./migrate_vouchers";
 import { runAdminProfileMigration } from "./migrate_admin_profiles";
 import { runStaffIdentityMigration } from "./migrate_staff_identity";
 import { runVaultInterestZeroMigration } from "./migrate_vault_interest_zero";
+import { runTransferEscalationMigration } from "./migrate_transfer_escalation";
 import { runNameChangeProviderStepsMigration } from "./migrate_name_change_provider_steps";
 import { runScheduledJobsMigration } from "./migrate_scheduled_jobs";
 import { registerStaffRoutes } from "./staff/staffRoutes";
@@ -935,6 +936,12 @@ app.use("/api/", generalApiLimiter);
     // VTpass prepaid balance snapshots — the only authoritative provider figure in the VAS pipeline.
     await runVasPrepaidMigration();
     await runTransferReferenceMigration();
+    /*
+     * Where "this stuck transfer has already been raised" is remembered. It was an in-memory Set,
+     * so a deploy re-alerted every pending transfer; same grouping as the rest here because it
+     * holds a finding about a transfer, not money.
+     */
+    await runTransferEscalationMigration();
     // A Vault pays no interest; clear the "7.00" old rows carried so it cannot resurface.
     await runVaultInterestZeroMigration();
     /*

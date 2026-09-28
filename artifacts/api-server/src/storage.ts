@@ -62,7 +62,7 @@ import {
   type InsertSubscription,
   type InsertSupportMessage,
 } from "@workspace/db";
-import { eq, ne, desc, sql, or, and, lt, lte, gte, exists, inArray } from "drizzle-orm";
+import { eq, ne, desc, sql, or, and, lt, lte, gte, exists, inArray, isNull } from "drizzle-orm";
 import { users, VIRTUAL_ACCOUNT_PROVIDER_PSB, QUARANTINE_STATUS_OPEN } from "@workspace/db";
 import type { QuarantineReason } from "@workspace/db";
 import { isCustomerFundingType, recoverOutstandingCardFees } from "./cards/feeRecovery";
@@ -1459,6 +1459,47 @@ export class DatabaseStorage implements IStorage {
       .from(bankTransfers)
       .where(and(eq(bankTransfers.status, "pending"), lt(bankTransfers.createdAt, cutoff)))
       .orderBy(bankTransfers.createdAt);
+  }
+
+  /**
+   * Claim the right to raise this transfer as stuck, exactly once.
+   *
+   * Returns true to the ONE caller that moved `stuck_escalated_at` from NULL to now, and false to
+   * everyone after it. The conditional UPDATE is the lock: two reconciler passes — or two web
+   * replicas, which the previous in-memory `Set` could not coordinate at all — race on the same
+   * row and Postgres picks one.
+   *
+   * This replaced `new Set<number>()` held in the reconciler's closure. That Set was emptied by
+   * every deploy and every crash, so the next pass re-raised a `high` severity
+   * `transfer_stuck_pending` event for every transfer still pending, including ones an admin was
+   * already working. It also left no record of what had been raised or when, because the state
+   * only ever existed in RAM.
+   *
+   * Failing closed here means going quiet, so callers must release on a failed alert — see
+   * `releaseTransferStuckEscalation`.
+   */
+  async claimTransferStuckEscalation(transferId: number): Promise<boolean> {
+    const claimed = await db
+      .update(bankTransfers)
+      .set({ stuckEscalatedAt: new Date() })
+      .where(and(eq(bankTransfers.id, transferId), isNull(bankTransfers.stuckEscalatedAt)))
+      .returning({ id: bankTransfers.id });
+    return claimed.length > 0;
+  }
+
+  /**
+   * Undo a claim whose alert did not get out.
+   *
+   * Without this, a `logSecurityEvent` that throws would leave the row marked as escalated and the
+   * incident permanently unreported — the claim would have suppressed the only notification anyone
+   * was going to get. A duplicate alert is an annoyance; a silently dropped one is the failure
+   * mode this whole path exists to prevent.
+   */
+  async releaseTransferStuckEscalation(transferId: number): Promise<void> {
+    await db
+      .update(bankTransfers)
+      .set({ stuckEscalatedAt: null })
+      .where(eq(bankTransfers.id, transferId));
   }
 
   // Mark a stuck transfer as FAILED and flag it for admin refund approval.

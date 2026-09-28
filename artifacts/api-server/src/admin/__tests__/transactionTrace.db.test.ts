@@ -82,6 +82,7 @@ beforeAll(async () => {
       refund_requested_at timestamp,
       refund_actioned_by varchar,
       refund_actioned_at timestamp,
+      stuck_escalated_at timestamp,
       -- Mirrors the model: drizzle SELECTs every declared column, so a short table fails reads
       -- as well as writes. public_reference is the customer-facing reference and
       -- refund_transaction_id links a refund credit to the transfer that caused it.

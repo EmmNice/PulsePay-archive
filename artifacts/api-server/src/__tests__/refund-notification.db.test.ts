@@ -51,6 +51,7 @@ beforeAll(async () => {
       refund_transaction_id integer, refund_status text, refund_reason text,
       refund_requested_by varchar, refund_requested_at timestamp,
       refund_actioned_by varchar, refund_actioned_at timestamp,
+      stuck_escalated_at timestamp,
       created_at timestamp NOT NULL DEFAULT now()
     );
     CREATE TABLE notifications (

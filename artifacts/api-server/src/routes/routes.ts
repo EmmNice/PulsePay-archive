@@ -17943,23 +17943,41 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       }
     }
 
-    const escalatedTransfers = new Set<number>();
-
+    /*
+     * Raise a stuck transfer with the admins, once per transfer.
+     *
+     * The "once" used to be a `new Set<number>()` declared here. It was process-local, so a deploy
+     * or a crash emptied it and the next pass re-raised every still-pending transfer at severity
+     * `high` — including ones an admin was already working — and it could not deduplicate across
+     * two replicas at all. `stuck_escalated_at` on the row does both, and survives the restart.
+     */
     async function notifyAdminsOfStuckTransfer(t: any, ageMin: number, needsRefund = false) {
       if (needsRefund) return notifyAdminsTransferNeedsRefund(t);
 
-      if (escalatedTransfers.has(t.id)) return;
-      escalatedTransfers.add(t.id);
+      // The conditional UPDATE is the lock: whoever moves the column off NULL owns the alert.
+      if (!(await storage.claimTransferStuckEscalation(t.id))) return;
 
-      await logSecurityEvent("transfer_stuck_pending", {
-        severity: "high",
-        userId: t.userId ?? null,
-        details:
-          `Transfer #${t.id} to ${t.recipientAccountName ?? "an unnamed beneficiary"} ` +
-          `(${t.recipientAccountNumber ?? "unknown account"}) for ₦${t.amount} has been pending for ` +
-          `${ageMin} minutes and the provider has not confirmed an outcome. Do NOT refund unless the ` +
-          `provider confirms it failed — the funds may still be in flight.`,
-      });
+      try {
+        await logSecurityEvent("transfer_stuck_pending", {
+          severity: "high",
+          userId: t.userId ?? null,
+          details:
+            `Transfer #${t.id} to ${t.recipientAccountName ?? "an unnamed beneficiary"} ` +
+            `(${t.recipientAccountNumber ?? "unknown account"}) for ₦${t.amount} has been pending for ` +
+            `${ageMin} minutes and the provider has not confirmed an outcome. Do NOT refund unless the ` +
+            `provider confirms it failed — the funds may still be in flight.`,
+        });
+      } catch (err: any) {
+        /*
+         * Give the claim back. Keeping it would mean this transfer is recorded as escalated while
+         * nobody was actually told — the claim would suppress every future attempt, and a customer
+         * whose money is in limbo would wait on an alert that no longer exists. A repeated alert is
+         * the acceptable failure here; a swallowed one is not.
+         */
+        await storage.releaseTransferStuckEscalation(t.id).catch(() => {});
+        console.error(`[TransferRecon] Failed to raise stuck transfer ${t.id}, claim released:`, err?.message);
+        throw err;
+      }
     }
 
     /*

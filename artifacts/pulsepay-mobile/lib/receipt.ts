@@ -133,8 +133,8 @@ export interface ReceiptData {
  *
  * ## Why the full UUID does not go on the receipt
  *
- * `7cd47593-f981-48e3-a4dd-97bd944a20f5` — thirty-six characters of hex across the full
- * width of the card, under four short label/value rows. It was reported, exactly right, as
+ * A stored reference is `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` — thirty-six characters of hex
+ * across the full width of the card, under four short label/value rows. It was reported, as
  * spoiling an otherwise clean receipt: it is the only element on the page with no shape, and
  * it drew the eye away from the amount.
  *

@@ -93,6 +93,7 @@ beforeAll(async () => {
       refund_requested_at     timestamp,
       refund_actioned_by      varchar,
       refund_actioned_at      timestamp,
+      stuck_escalated_at      timestamp,
       created_at              timestamp NOT NULL DEFAULT now()
     );
     CREATE UNIQUE INDEX bank_transfers_refund_txn_key
