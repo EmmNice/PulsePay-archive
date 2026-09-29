@@ -36,6 +36,7 @@ import { attemptTxnBiometricAuthorization } from '@/lib/biometricPinAuth';
 import { CustomerVerifyBar } from '@/components/CustomerVerifyBar';
 import { useUtilityFee } from '@/hooks/useUtilityFee';
 import { useBillerCatalogue, packageName } from '@/hooks/useBillerCatalogue';
+import { isPackagePurchasable, packageUnavailableLabel } from '@/lib/packageAvailability';
 import { canQuoteTotal, utilityCharge } from '@/lib/utilityFee';
 import { ProviderMark } from '@/components/ProviderMark';
 import { CABLE_BRANDS } from '@/lib/providerBrands';
@@ -264,6 +265,9 @@ function CableScreen() {
   }
 
   const packages = catalogue.packagesFor(provider);
+  // Everything the storefront knows about, including what cannot be bought today. `packages` stays the
+  // buyable set, so selection, pricing and the confirm step are unchanged.
+  const listings = catalogue.listingsFor(provider);
 
   const selectedPackage = packages.find((p) => p.planName === planName) ?? null;
   const planLabel = selectedPackage ? packageName(selectedPackage) : planName;
@@ -404,14 +408,19 @@ function CableScreen() {
         <View style={{ gap: 8 }}>
           <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Package</Text>
           {}
-          {catalogue.loading && packages.length === 0 ? (
+          {/*
+            * Both states key off `listings`, not `packages`. A biller whose every bouquet is unpriced
+            * has no buyable packages but plenty to show, and telling that customer "no packages
+            * available" while withholding the list — and the reason — is the behaviour being fixed.
+            */}
+          {catalogue.loading && listings.length === 0 ? (
             <View style={[styles.catalogueState, { borderColor: colors.border, backgroundColor: colors.card }]}>
               <ActivityIndicator size="small" color={colors.primary} />
               <Text style={[styles.catalogueStateText, { color: colors.mutedForeground }]}>
                 Loading packages…
               </Text>
             </View>
-          ) : packages.length === 0 ? (
+          ) : listings.length === 0 ? (
             <View style={[styles.catalogueState, { borderColor: colors.border, backgroundColor: colors.card }]}>
               <Feather name="alert-circle" size={15} color={colors.mutedForeground} />
               <View style={{ flex: 1 }}>
@@ -426,9 +435,17 @@ function CableScreen() {
               </View>
             </View>
           ) : null}
-          {packages.map((p) => {
-            const active = planName === p.planName;
-            const charge = utilityCharge(p.amount, utilityFee.fee);
+          {listings.map((p) => {
+            /*
+             * Unavailable packages are shown, disabled, with the reason. They used to be filtered out
+             * of the list entirely, so a bouquet a customer bought last month simply vanished with
+             * nothing to explain it — which is a support ticket rather than an answer.
+             */
+            const buyable = isPackagePurchasable(p);
+            const active = buyable && planName === p.planName;
+            // `?? 0` is unreachable for a rendered price: the branch below requires a non-null amount.
+            // It exists only so the fee quote is a plain number for the rows that do show one.
+            const charge = utilityCharge(p.amount ?? 0, utilityFee.fee);
             return (
             <TouchableOpacity
               key={p.planName}
@@ -440,12 +457,19 @@ function CableScreen() {
                   backgroundColor: active ? `${colors.primary}1A` : colors.card,
                   borderRadius: colors.radius,
                   shadowColor: colors.foreground,
+                  opacity: buyable ? 1 : 0.55,
                 },
               ]}
-              onPress={() => { setPlanName(p.planName); setPlanAmount(p.amount); }}
+              onPress={() => {
+                if (!buyable || p.amount === null) return;
+                setPlanName(p.planName);
+                setPlanAmount(p.amount);
+              }}
+              disabled={!buyable}
               activeOpacity={0.85}
               accessibilityRole="button"
-              accessibilityState={{ selected: active }}
+              accessibilityState={{ selected: active, disabled: !buyable }}
+              accessibilityHint={buyable ? undefined : packageUnavailableLabel(p.unavailableReason)}
               testID={`cable-package-${p.planName}`}
             >
               <View style={{ flex: 1, gap: 3 }}>
@@ -453,20 +477,29 @@ function CableScreen() {
                   style={[
                     styles.packageLabel,
                     {
-                      color: active ? colors.primary : colors.foreground,
+                      color: active ? colors.primary : buyable ? colors.foreground : colors.mutedForeground,
                       fontFamily: active ? 'Outfit_700Bold' : 'PlusJakartaSans_600SemiBold',
                     },
                   ]}
                   numberOfLines={1}
                 >
-                  {packageName(p)}
+                  {packageName(p as any)}
                 </Text>
-                <Text
-                  style={[styles.packagePrice, { color: colors.mutedForeground }]}
-                  testID={`cable-price-${p.planName}`}
-                >
-                  ₦{(canQuoteTotal(utilityFee.fee) ? charge.total : p.amount).toLocaleString()}
-                </Text>
+                {buyable && p.amount !== null ? (
+                  <Text
+                    style={[styles.packagePrice, { color: colors.mutedForeground }]}
+                    testID={`cable-price-${p.planName}`}
+                  >
+                    ₦{(canQuoteTotal(utilityFee.fee) ? charge.total : p.amount).toLocaleString()}
+                  </Text>
+                ) : (
+                  <Text
+                    style={[styles.packagePrice, { color: colors.mutedForeground }]}
+                    testID={`cable-unavailable-${p.planName}`}
+                  >
+                    {packageUnavailableLabel(p.unavailableReason)}
+                  </Text>
+                )}
               </View>
 
               {active && <Feather name="check-circle" size={18} color={colors.primary} />}

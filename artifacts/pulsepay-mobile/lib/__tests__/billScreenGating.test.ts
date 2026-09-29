@@ -115,7 +115,10 @@ describe('cable packages read as a choice', () => {
 
   it('shows one price per package: the total that will leave the wallet', () => {
     expect(cable).toMatch(/canQuoteTotal\(utilityFee\.fee\) \? charge\.total : p\.amount/);
-    expect(cable).toMatch(/utilityCharge\(p\.amount, utilityFee\.fee\)/);
+    // `?? 0` tolerated: the list now also renders packages that cannot be bought, whose amount is
+    // null, and those show a reason instead of a price. The property being pinned is unchanged —
+    // the charge is computed from the package's own amount, and the price displayed is the total.
+    expect(cable).toMatch(/utilityCharge\(p\.amount(?: \?\? 0)?, utilityFee\.fee\)/);
   });
 
   it('shows no discount badge, because cable has no discount', () => {
