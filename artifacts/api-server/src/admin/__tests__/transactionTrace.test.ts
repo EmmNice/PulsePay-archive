@@ -324,6 +324,9 @@ describe("the CSV export survives a dispute", () => {
   const trace = (over: Partial<TransactionTrace> = {}): TransactionTrace => ({
     ledger: { id: 1, narration: 'Paid "Ada", Lagos', status: "completed" },
     counterparties: { fromWallet: { id: 9 }, toWallet: null },
+    // Sent explicitly by the server so the console never has to infer which side of a transfer owns
+    // the wallet an adjustment would be raised against.
+    ownerUserId: "user-9",
     idempotency: [],
     providerAttribution: {
       row: { rail: "Unknown", basis: "fixture", confidence: "unknown" },

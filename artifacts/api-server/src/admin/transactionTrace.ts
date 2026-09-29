@@ -169,6 +169,14 @@ export interface BillReconciliationTrace {
 export interface TransactionTrace {
   ledger: Record<string, unknown>;
   counterparties: { fromWallet: unknown; toWallet: unknown };
+  /**
+   * The customer who owns the wallet this ledger row moved, or null.
+   *
+   * Sent explicitly so the console does not have to infer it from whichever side of a transfer happens
+   * to be populated. An adjustment raised against the wrong side would be a correction applied to the
+   * wrong person, which is the one mistake this screen must not make easy.
+   */
+  ownerUserId: string | null;
   idempotency: unknown[];
   providerAttribution: {
     row: RailAttribution;
@@ -534,6 +542,7 @@ export async function traceTransaction(txId: number): Promise<TransactionTrace |
       fromWallet: walletById.get(ledger.fromWalletId ?? -1) ?? null,
       toWallet: walletById.get(ledger.toWalletId ?? -1) ?? null,
     },
+    ownerUserId,
     idempotency,
     providerAttribution,
     transfer: transfer ?? null,
@@ -579,9 +588,11 @@ export async function traceTransaction(txId: number): Promise<TransactionTrace |
       ...(ownerUserId
         ? [{
             action: "force_reconcile",
-            endpoint: `/api/admin/users/${ownerUserId}/balance`,
-            method: "PATCH",
-            note: "Existing dual-controlled balance adjustment (USER_BALANCE_ADJUST). Requires a second approver.",
+            endpoint: `/api/admin/balance-adjustments`,
+            method: "POST",
+            note:
+              "Raises a balance adjustment for approval. A different Finance or Super Admin must " +
+              "approve it before the customer's balance moves.",
           }]
         : []),
       {

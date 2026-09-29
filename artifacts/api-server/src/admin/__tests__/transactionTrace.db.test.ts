@@ -469,13 +469,22 @@ describe("the actions offered match the transfer's actual state", () => {
     );
   });
 
-  it("points force-reconcile at the dual-controlled balance endpoint for the right customer", async () => {
+  it("points force-reconcile at the approval workflow, and still names the right customer", async () => {
+    /*
+     * The endpoint changed but the property did not: correcting a discrepancy must go through a second
+     * pair of eyes, and it must land on the customer who actually owns the wallet this row moved.
+     *
+     * The direct PATCH is retired — it applied the change immediately. The customer now travels in the
+     * request body, so `ownerUserId` has to be on the trace: a console left to infer it from whichever
+     * side of a transfer happens to be populated could raise the adjustment against the wrong person.
+     */
     await seedTransferWithReleasedWebhook();
     const trace = (await traceTransaction(5001))!;
     const reconcile = trace.availableActions.find((a) => a.action === "force_reconcile")!;
-    expect(reconcile.method).toBe("PATCH");
-    expect(reconcile.endpoint).toBe("/api/admin/users/u-ada/balance");
-    expect(reconcile.note).toMatch(/second approver/i);
+    expect(reconcile.method).toBe("POST");
+    expect(reconcile.endpoint).toBe("/api/admin/balance-adjustments");
+    expect(reconcile.note).toMatch(/approve/i);
+    expect(trace.ownerUserId, "the console must not have to guess the customer").toBe("u-ada");
   });
 
   it("advertises only endpoints that the server actually registers", async () => {

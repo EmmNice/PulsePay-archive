@@ -25,8 +25,13 @@ describe("the trace page invents no way to move money", () => {
       [...TRACE_CODE.matchAll(/\/api\/admin[^"'`\n]*/g)].map((m) => m[0]!),
     );
     expect([...literals].sort()).toEqual([
+      // A query-cache key, not a URL the page calls: after raising an adjustment the review queue is
+      // invalidated so it shows the new pending request.
+      "/api/admin/balance-adjustments",
       "/api/admin/refunds/pending",
-      "/api/admin/transactions",
+      // `/api/admin/transactions` (the bare list) is deliberately absent. It used to be invalidated
+      // here because the adjustment was applied on the spot. Raising a request moves no money, so
+      // invalidating the ledger list would tell the operator something had changed when nothing had.
       "/api/admin/transactions/${txId}/trace",
       "/api/admin/transactions/${txId}/trace.csv",
       "/api/admin/transfers/pending",
@@ -43,9 +48,14 @@ describe("the trace page invents no way to move money", () => {
     expect(TRACE_CODE).toContain("endpoint: reconcile.endpoint");
   });
 
-  it("uses the existing verbs — POST to requery and refund, PATCH to adjust", () => {
+  it("uses the existing verbs — POST to requery, refund, and to RAISE an adjustment", () => {
     expect(TRACE_CODE).toMatch(/requeryMut[\s\S]{0,200}apiRequest\("POST", endpoint/);
-    expect(TRACE_CODE).toMatch(/reconcileMut[\s\S]{0,300}apiRequest\("PATCH", endpoint/);
+    /*
+     * POST, not PATCH. The old PATCH applied the balance change immediately; it is retired. The page now
+     * raises a request that a second administrator approves, which is what its button always claimed.
+     */
+    expect(TRACE_CODE).toMatch(/reconcileMut[\s\S]{0,600}apiRequest\("POST", endpoint/);
+    expect(TRACE_CODE).not.toMatch(/apiRequest\("PATCH"/);
   });
 
   it("exports over GET, so the audit log cannot be a write", () => {
@@ -54,20 +64,32 @@ describe("the trace page invents no way to move money", () => {
   });
 });
 
-describe("the dual-controlled adjustment is not reported as done", () => {
-  it("routes the response through the console's single 202 handler", () => {
-    expect(TRACE_CODE).toContain("onDualControl: (res: Response) => Promise<boolean>");
-    expect(TRACE_CODE).toContain("const awaitingApproval = await onDualControl(res)");
+describe("the adjustment is never reported as done", () => {
+  /*
+   * The property is unchanged and now holds more strongly: the page cannot apply an adjustment at all.
+   * It raises a request, so there is no success path that could claim the money moved — where before it
+   * had to be careful to distinguish a 202 from a 200.
+   */
+  it("never tells the operator the balance moved", () => {
+    const body = TRACE_CODE.slice(
+      TRACE_CODE.indexOf("const reconcileMut"),
+      TRACE_CODE.indexOf("onError:", TRACE_CODE.indexOf("const reconcileMut")),
+    );
+    expect(body).not.toContain("Balance adjusted");
+    expect(body).not.toContain("on the customer's ledger");
+    expect(body).toContain("Sent for approval");
+    expect(body).toMatch(/Nothing has moved/);
   });
 
-  it("returns before the success toast when the request is only queued", () => {
-    const body = TRACE_CODE.slice(TRACE_CODE.indexOf("const reconcileMut"), TRACE_CODE.indexOf("onError:", TRACE_CODE.indexOf("const reconcileMut")));
-    expect(body).toContain("if (awaitingApproval) return;");
-    expect(body.indexOf("if (awaitingApproval) return;")).toBeLessThan(body.indexOf("Balance adjusted"));
+  it("names the customer from the server rather than inferring it", () => {
+    // Raising an adjustment against the wrong side of a transfer would correct the wrong person.
+    expect(TRACE_CODE).toContain("trace?.ownerUserId");
+    expect(TRACE_CODE).toContain("userId: ownerUserId");
   });
 
-  it("is handed the same helper the balance screen uses, not a copy", () => {
-    expect(ADMIN).toContain("onDualControl={describeDualControl}");
+  it("sends the traced transaction as the supporting evidence", () => {
+    expect(TRACE_CODE).toContain("evidence: `Transaction trace #${txId}`");
+    expect(TRACE_CODE).toContain("sourceTransactionId: txId");
   });
 
   it("says on the button and in the panel that a second administrator is required", () => {
@@ -76,8 +98,9 @@ describe("the dual-controlled adjustment is not reported as done", () => {
     expect(TRACE_CODE).toContain("Send for approval");
   });
 
-  it("requires a reason of real length, because it becomes the customer's narration", () => {
-    expect(TRACE_CODE).toContain("reconcileNote.trim().length < 4");
+  it("requires a reason of real length, matching the server's floor", () => {
+    // Ten, as the server enforces, so the operator is told before submitting rather than after.
+    expect(TRACE_CODE).toContain("reconcileNote.trim().length < 10");
   });
 
   it("clears the form after submitting, so the same figure is not sent twice", () => {

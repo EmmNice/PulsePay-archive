@@ -5,7 +5,7 @@ import { db } from "../db";
 import type { AdjustmentDirection, OverrideKind } from "./balanceAdjustment";
 
 /** Matches the dual-control TTL: an approval granted last month must not still be spendable today. */
-export const ADJUSTMENT_TTL_MS = 24 * 60 * 60 * 1000;
+const ADJUSTMENT_TTL_MS = 24 * 60 * 60 * 1000;
 
 export interface CreateAdjustmentInput {
   userId: string;
@@ -78,22 +78,6 @@ export async function isTestAccount(userId: string): Promise<boolean> {
     .from(users)
     .where(eq(users.id, userId));
   return !!row?.isTestActor;
-}
-
-/**
- * Claim a PENDING request for decision, so two approvers racing cannot both win.
- *
- * The conditional UPDATE is the lock, the same pattern the scheduler and the stuck-transfer escalation
- * use. Returning the row only to the winner means the caller can treat a false as "someone else got
- * there first" rather than having to re-read and guess.
- */
-export async function claimPendingRequest(id: number): Promise<BalanceAdjustmentRequest | null> {
-  const [row] = await db
-    .update(balanceAdjustmentRequests)
-    .set({ state: "PENDING" })
-    .where(and(eq(balanceAdjustmentRequests.id, id), eq(balanceAdjustmentRequests.state, "PENDING")))
-    .returning();
-  return row ?? null;
 }
 
 export interface RecordExecutionInput {

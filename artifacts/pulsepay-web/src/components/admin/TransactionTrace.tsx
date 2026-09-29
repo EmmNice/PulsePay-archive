@@ -82,6 +82,8 @@ export interface BillReconciliationData {
 export interface TraceData {
   ledger: Record<string, any>;
   counterparties: { fromWallet: any; toWallet: any };
+  /** The customer who owns the wallet this row moved. Sent by the server, never inferred here. */
+  ownerUserId: string | null;
   idempotency: any[];
   providerAttribution?: {
     row: { rail: string; basis: string; confidence: string };
@@ -298,23 +300,45 @@ export default function TransactionTrace({
     onError: (e: any) => toast({ title: "Refund failed", description: e.message, variant: "destructive" }),
   });
 
+  /*
+   * Raises an adjustment for approval; it never applies one.
+   *
+   * This used to PATCH the balance endpoint, which applied the change immediately. That endpoint is
+   * retired — it answers 410 — because one administrator should not be able to move money alone. The
+   * screen now does what its button has always said: sends it for approval.
+   *
+   * `evidence` is derived from the transaction being traced rather than typed. That is the strongest
+   * evidence available here and the hardest to fabricate: the adjustment is pinned to a specific
+   * ledger row, which is also what drives the duplicate-refund guard at approval time.
+   */
   const reconcileMut = useMutation({
     mutationFn: async ({ endpoint, amount, note }: { endpoint: string; amount: number; note: string }) => {
-      const res = await apiRequest("PATCH", endpoint, { amount, note, sourceTransactionId: txId });
-      const awaitingApproval = await onDualControl(res);
-      if (!awaitingApproval && !res.ok) {
-        throw new Error((await res.json().catch(() => ({}))).message || "Adjustment failed");
+      const ownerUserId = trace?.ownerUserId;
+      if (!ownerUserId) throw new Error("This transaction has no owning customer to adjust.");
+      const res = await apiRequest("POST", endpoint, {
+        userId: ownerUserId,
+        amount,
+        reason: note,
+        evidence: `Transaction trace #${txId}`,
+        sourceTransactionId: txId,
+      });
+      if (!res.ok && res.status !== 202) {
+        throw new Error((await res.json().catch(() => ({}))).message || "Could not raise the adjustment");
       }
-      return { awaitingApproval };
+      return { awaitingApproval: true };
     },
-    onSuccess: ({ awaitingApproval }) => {
+    onSuccess: () => {
       setReconcileAmount("");
       setReconcileNote("");
       setShowReconcile(false);
-      if (awaitingApproval) return;
       queryClient.invalidateQueries({ queryKey: [traceKey] });
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/transactions"] });
-      toast({ title: "Balance adjusted", description: "The correction is on the customer's ledger." });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/balance-adjustments"] });
+      toast({
+        title: "Sent for approval",
+        description:
+          "A different Finance or Super Admin must approve it. Nothing has moved on the customer's " +
+          "balance yet.",
+      });
     },
     onError: (e: any) => toast({ title: "Not adjusted", description: e.message, variant: "destructive" }),
   });
@@ -623,8 +647,8 @@ export default function TransactionTrace({
               </ul>
               {}
               <p className="text-caption text-muted-foreground mt-2">
-                This page reports only. Correcting a discrepancy goes through the dual-controlled
-                balance adjustment, which needs a second approver.
+                This page reports only. Correcting a discrepancy raises a balance adjustment for
+                approval — a different Finance or Super Admin applies it.
               </p>
             </div>
           )}
@@ -844,7 +868,7 @@ export default function TransactionTrace({
                 reconcileMut.isPending ||
                 !Number.isFinite(Number(reconcileAmount)) ||
                 Number(reconcileAmount) === 0 ||
-                reconcileNote.trim().length < 4
+                reconcileNote.trim().length < 10
               }
               onClick={() =>
                 reconcileMut.mutate({
@@ -859,9 +883,15 @@ export default function TransactionTrace({
               Send for approval
             </Button>
             {}
+            {/*
+              * Ten, matching the server. Enforcing it here as well means the operator is told before
+              * submitting rather than after — and the floor exists because "adjustment" is not a reason
+              * a reviewer can act on.
+              */}
             <p className="text-caption text-warning/80">
-              A reason of at least four characters is required — it becomes the narration the
-              customer sees.
+              A reason of at least ten characters is required — it becomes the narration the customer
+              sees, and the justification the approver reads. This transaction is recorded as the
+              supporting evidence.
             </p>
           </div>
         )}

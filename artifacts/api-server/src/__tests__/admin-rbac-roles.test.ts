@@ -79,31 +79,15 @@ describe("money movement requires the finance role", () => {
   });
 
   /*
-   * Nothing is exempt any more. The balance route used to be, because dual control on it had been made
-   * unusable and it was left guarded only by `isAdminMiddleware`. It now carries the finance role like
-   * every other money route, and it no longer moves money at all — it points at the approval workflow.
+   * No exemptions. Every money route carries the finance role.
+   *
+   * There used to be one: the balance-adjustment PATCH, guarded only by `isAdminMiddleware`, because
+   * dual control on it had been made unusable. It now carries the role like everything else and no
+   * longer moves money at all — it points at the four-eyes approval workflow. The exemption branch that
+   * used to live here has been removed rather than left with an empty set behind it, because a branch
+   * that can no longer run is a branch the next reader has to prove is dead.
    */
-  const PRE_LAUNCH_FINANCE_ROLE_EXEMPT = new Set<string>();
-
   for (const r of moneyRoutes) {
-    const key = `${r.verb} ${r.path}`;
-    if (PRE_LAUNCH_FINANCE_ROLE_EXEMPT.has(key)) {
-      it(`${r.verb.toUpperCase()} ${r.path} is exempt for launch, and says so where it matters`, () => {
-        expect(r.line).toContain("isAdminMiddleware");
-        const at = routes.indexOf(r.line);
-        const preamble = routes.slice(Math.max(0, at - 2400), at);
-        expect(preamble).toMatch(/PRE-LAUNCH/);
-        expect(preamble).toMatch(/RESTORE BEFORE GO-LIVE/);
-        const checklist = readFileSync(
-          join(__dirname, "../../../../docs/go-live-checklist.md"),
-          "utf8",
-        );
-        expect(checklist).toContain("PATCH /api/admin/users/:userId/balance");
-        expect(checklist).toContain("isFinanceAdminMiddleware");
-      });
-      continue;
-    }
-
     it(`${r.verb.toUpperCase()} ${r.path} requires the finance role`, () => {
       expect(r.line).toContain("isFinanceAdminMiddleware");
     });

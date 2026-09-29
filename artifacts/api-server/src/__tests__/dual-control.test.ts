@@ -441,9 +441,22 @@ describe("the wiring", () => {
     expect(body).toContain('auditLog(req, "BALANCE_ADJUSTMENT_REQUESTED"');
   });
 
-  it("the dual-control policy for it survives, so restoring is one line", () => {
+  it("the old balance policy is kept as a legend for historical rows, not wired to a route", () => {
+    /*
+     * `admin_pending_actions` rows raised under the old mechanism still carry this action key, and the
+     * pending-actions queue reads the map for their label and approver role. Keeping the entry stops
+     * those rows rendering as an unknown action; marking it historical stops the next reader assuming
+     * it is how balance adjustment works.
+     */
     const fourEyes = readFileSync(join(__dirname, "../fourEyes.ts"), "utf8");
     expect(fourEyes).toContain("USER_BALANCE_ADJUST");
+    expect(fourEyes).toMatch(/HISTORICAL/);
+
+    const routes = readFileSync(join(__dirname, "../routes/routes.ts"), "utf8");
+    expect(
+      routes,
+      "the balance workflow must not be re-wired to the generic dual-control middleware",
+    ).not.toContain("dualControl(DUAL_CONTROL_ACTIONS.USER_BALANCE_ADJUST)");
   });
 
   it("claims execution with a conditional UPDATE on the APPROVED state", () => {

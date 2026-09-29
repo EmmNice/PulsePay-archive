@@ -91,7 +91,8 @@ const OPS_ONLY: Record<string, string> = {
    * now rather than waiting for a UI, so there is no window where one administrator can still move money
    * on their own say-so.
    */
-  "/api/admin/balance-adjustments": "four-eyes adjustment workflow; review screen is the next admin build",
+  // NOTE: POST /api/admin/balance-adjustments is NOT listed — the transaction trace screen raises
+  // adjustments through it, so it is wired and must stay wired.
   "/api/admin/balance-adjustments/:id": "four-eyes adjustment workflow; review screen is the next admin build",
   "/api/admin/balance-adjustments/:id/approve":
     "four-eyes adjustment approval; review screen is the next admin build",
