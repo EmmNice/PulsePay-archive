@@ -66,25 +66,136 @@ export const DEFAULT_AIRTIME_CODES: Record<string, string> = {
   "9MOBILE": "BIL103:AT103",
 };
 
+/**
+ * Resolve Flutterwave's `billerCode`/`itemCode` pair for a product, or null when it cannot be
+ * established — which the caller reports as `unconfigured`, BEFORE any request, so the chain may
+ * safely try the next provider with nothing vended.
+ *
+ * ## Precedence, and why the catalogue comes first
+ *
+ * `scopedItemId` is this provider's own vend code, taken from `bill_catalogue_provider_mappings` by
+ * `resolveVend` and narrowed to Flutterwave by `dispatchBill`. It wins, exactly as it does for 9PSB
+ * in `resolveBillsItemId`.
+ *
+ * This adapter used to ignore it completely and read only the `bills_product_map_flw` control key.
+ * That was the whole reason cable had no Flutterwave failover: an operator could map a bouquet to
+ * Flutterwave in the admin catalogue, see it saved, and the vend would still report `unconfigured`
+ * because delivery consulted a different table. Two sources of truth for the same fact, and the one
+ * the UI wrote to was not the one delivery read. The control key remains as the fallback, because
+ * airtime and data are outside the catalogue entirely (`BillCategoryKey` is cable and electricity
+ * only) and are configured nowhere else.
+ *
+ * ## The composite
+ *
+ * Flutterwave addresses a product with two codes — `BIL099:AT099` — where 9PSB uses one. A catalogue
+ * mapping stores `provider_biller_id` and `provider_product_code` in separate columns, and only the
+ * product code reaches an adapter. So both shapes are accepted:
+ *
+ *   - `"BIL099:AT099"` — a complete pair, used as-is.
+ *   - `"AT099"` — the item alone, combined with the biller code the control key already holds for
+ *     this product. That is the useful case: the biller is stable per biller (DStv is always
+ *     `BIL099`) while the item varies per package, so an operator adding a bouquet should not have
+ *     to restate the biller to make it vendable.
+ *
+ * An item-only code with no known biller returns null rather than guessing. Guessing a biller code
+ * would send a real vend to the wrong product.
+ */
+export interface BillerItem {
+  billerCode: string;
+  itemCode: string;
+}
+
+/** Why no pair could be chosen. Returned rather than logged so the decision is testable. */
+export type BillerItemRefusal =
+  | { reason: "NONE_CONFIGURED" }
+  | { reason: "MALFORMED_CONFIGURED"; value: string }
+  | { reason: "MALFORMED_CATALOGUE"; value: string }
+  | { reason: "CATALOGUE_ITEM_WITHOUT_BILLER"; value: string };
+
+/**
+ * Choose the pair, given both sources. Pure — no database, no logging, no clock.
+ *
+ * Separated from `resolveBillerItem` because this is the whole decision, and a decision worth getting
+ * right is worth testing without mocking a database connection to reach it.
+ */
+export function chooseBillerItem(
+  configuredRaw: unknown,
+  scopedItemId?: string | null,
+): BillerItem | BillerItemRefusal {
+  const configured = parsePair(configuredRaw);
+  const scoped = scopedItemId === undefined || scopedItemId === null ? "" : String(scopedItemId).trim();
+
+  if (scoped) {
+    const pair = parsePair(scoped);
+    if (pair) return pair;
+
+    // Item-only: borrow the biller code from whatever the control key holds for this product.
+    if (!scoped.includes(":")) {
+      if (configured?.billerCode) return { billerCode: configured.billerCode, itemCode: scoped };
+      return { reason: "CATALOGUE_ITEM_WITHOUT_BILLER", value: scoped };
+    }
+    return { reason: "MALFORMED_CATALOGUE", value: scoped };
+  }
+
+  if (configured) return configured;
+
+  const raw = configuredRaw === undefined || configuredRaw === null ? "" : String(configuredRaw).trim();
+  return raw ? { reason: "MALFORMED_CONFIGURED", value: raw } : { reason: "NONE_CONFIGURED" };
+}
+
+export function isBillerItem(result: BillerItem | BillerItemRefusal): result is BillerItem {
+  return "itemCode" in result;
+}
+
 async function resolveBillerItem(
   kind: BillKind,
   productKey: string,
-): Promise<{ billerCode: string; itemCode: string } | null> {
+  scopedItemId?: string,
+): Promise<BillerItem | null> {
   const map = await getProductMap();
   let raw = map[kind]?.[productKey];
   if ((!raw || !String(raw).trim()) && kind === "airtime") {
     raw = DEFAULT_AIRTIME_CODES[productKey.trim().toUpperCase()];
   }
-  if (!raw || !String(raw).trim()) return null;
-  const [billerCode, itemCode] = String(raw).trim().split(":");
-  if (!billerCode || !itemCode) {
-    console.error(
-      `[FlwBills] Malformed product map entry for ${kind}/${productKey}: "${raw}" — ` +
-        `expected "billerCode:itemCode".`,
-    );
-    return null;
+
+  const chosen = chooseBillerItem(raw, scopedItemId);
+  if (isBillerItem(chosen)) return chosen;
+
+  const where = `${kind}/${productKey}`;
+  switch (chosen.reason) {
+    case "CATALOGUE_ITEM_WITHOUT_BILLER":
+      console.error(
+        `[FlwBills] the catalogue maps ${where} to Flutterwave item "${chosen.value}" but no biller ` +
+          `code is known for it, and ${PRODUCT_MAP_KEY} has no entry to borrow one from. Reporting ` +
+          `unconfigured rather than guessing a biller — set the mapping's provider_product_code to ` +
+          `"billerCode:itemCode", or add the biller to ${PRODUCT_MAP_KEY}.`,
+      );
+      break;
+    case "MALFORMED_CATALOGUE":
+      console.error(
+        `[FlwBills] catalogue mapping for ${where} is malformed: "${chosen.value}" — expected ` +
+          `"billerCode:itemCode" or a bare itemCode.`,
+      );
+      break;
+    case "MALFORMED_CONFIGURED":
+      console.error(
+        `[FlwBills] Malformed product map entry for ${where}: "${chosen.value}" — ` +
+          `expected "billerCode:itemCode".`,
+      );
+      break;
+    case "NONE_CONFIGURED":
+      break;
   }
-  return { billerCode, itemCode };
+  return null;
+}
+
+/** `"billerCode:itemCode"` split into its halves, or null if it is not a complete pair. */
+function parsePair(raw: unknown): BillerItem | null {
+  const value = raw === undefined || raw === null ? "" : String(raw).trim();
+  if (!value) return null;
+  const [billerCode, itemCode] = value.split(":");
+  if (!billerCode?.trim() || !itemCode?.trim()) return null;
+  return { billerCode: billerCode.trim(), itemCode: itemCode.trim() };
 }
 
 async function markTx(txId: number, status: string, providerRef?: string) {
@@ -157,7 +268,8 @@ export interface DeliverBillResult {
 export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillResult> {
   if (!flutterwaveEnabled) return { status: "unconfigured" };
 
-  const mapping = await resolveBillerItem(opts.kind, opts.productKey);
+  // `opts.itemId` is already narrowed to Flutterwave by `dispatchBill` from the catalogue mapping.
+  const mapping = await resolveBillerItem(opts.kind, opts.productKey, opts.itemId);
   if (!mapping) return { status: "unconfigured" };
 
   const reference = billReference(opts.kind, opts.transactionId);

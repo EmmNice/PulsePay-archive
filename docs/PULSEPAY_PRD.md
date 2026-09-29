@@ -534,7 +534,17 @@ a `retail_amount`, so the storefront hides them and `resolveVend` refuses `RETAI
 designed behaviour of an unpriced product, not a bug, but it means cable sells nothing until prices are set.
 See §6.1.
 
-**Cable has no Flutterwave failover.** The Flutterwave adapter resolves products only from the
+**Cable Flutterwave failover — resolved.** The Flutterwave adapter now honours the catalogue mapping.
+`resolveVend` reads `bill_catalogue_provider_mappings`, `dispatchBill` narrows the codes to the provider
+being attempted as `opts.itemId`, and the adapter takes that in preference to its control key — the same
+precedence 9PSB has always had. A bouquet mapped to Flutterwave in the admin catalogue is now vendable
+through it. Flutterwave addresses a product with two codes (`BIL099:AT099`) where 9PSB uses one, so a
+mapping may carry the full pair or just the item code, in which case the biller code is borrowed from
+`bills_product_map_flw`. An item code with no biller known anywhere is refused rather than guessed.
+Historical note, since the admin warning was accurate for the wrong reason: the adapter previously read
+only the control key, so a mapping saved in the UI had no effect on delivery at all.
+
+*Superseded description:* the Flutterwave adapter resolved products only from the
 `bills_product_map_flw` control key and never reads `bill_catalogue_provider_mappings`, so catalogue-level
 Flutterwave rows do not affect delivery. The admin screen's "No Flutterwave backup" warning is therefore
 accurate for a different reason than it appears.
@@ -681,10 +691,12 @@ released again — a repeated alert is tolerable, a silently dropped one is not.
 ### Functional gaps
 - **Set retail prices for the fourteen mapped cable packages** (§6.1). This is what stands between cable
   being fully wired and cable being sellable. Nothing else is missing on the 9PSB path.
-- **Seed the Flutterwave product map** for data, electricity and cable (`bills_product_map_flw`). Airtime
-  already works with no configuration. Until then those three refund as `unconfigured` when the chain falls
-  through to Flutterwave. Preferred fix: teach `flutterwave-bills.ts` to read
-  `bill_catalogue_provider_mappings` so there is one source of truth for provider codes instead of two.
+- **Map Flutterwave codes for data and electricity.** Cable and electricity can now be mapped in the
+  admin catalogue and the adapter will use them (see §15). Airtime works with no configuration at all.
+  **Data still needs the `bills_product_map_flw` control key**, because data sits outside the catalogue
+  entirely — `BillCategoryKey` covers cable and electricity only — so there is nowhere else to configure
+  it. Until it is mapped, data refunds as `unconfigured` when the chain falls through to Flutterwave.
+  Bringing airtime and data into the catalogue would remove the last need for that control key.
 - **Confirm the StarTimes product identities with 9PSB** (their ids contradict their amounts) and decide
   whether GOtv Supa stays 9PSB-only.
 
