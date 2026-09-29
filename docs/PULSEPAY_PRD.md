@@ -517,9 +517,11 @@ wallet is refunded immediately, and nothing hangs. 9PSB is doing the work in the
 **Tier drift.** At least one customer is Tier 3 with an Ultimate grant in PulsePay while 9PSB still holds
 the wallet at tier 1. Our enforcement is correct; the two records disagree.
 
-**Airtime/data recipient phone is not normalised** before being sent to 9PSB. The correct field is used and
-it is validated as ≥10 characters, but `+234…`/`234…`/10-digit input is not canonicalised, which risks
-silent provider rejection.
+**Airtime/data recipient phone — resolved.** The route still validates only `≥10` characters, so
+`+2348012345678`, `2348012345678` and `8012345678` all reach the handler as written. They are
+canonicalised to `0XXXXXXXXXX` at dispatch in `psb-bills.ts` using `normalizeNgPhone`, the same function
+the electricity/cable path uses for `customerPhone`; a value it cannot canonicalise falls through
+unchanged, so a genuinely malformed number still fails as a real error rather than a formatting artefact.
 
 **`other_banks_enquiry` does not reliably return a beneficiary name** for non-9PSB banks, and the bank-code
 choice (`bankCode` vs `nibssBankCode`) for other banks is unconfirmed. Both can produce silent provider
@@ -685,7 +687,7 @@ released again — a repeated alert is tolerable, a silently dropped one is not.
   `bill_catalogue_provider_mappings` so there is one source of truth for provider codes instead of two.
 - **Confirm the StarTimes product identities with 9PSB** (their ids contradict their amounts) and decide
   whether GOtv Supa stays 9PSB-only.
-- **Normalise the airtime/data recipient phone** to canonical 11-digit form before dispatch.
+
 - **Build the admin KYB web console.** Endpoints exist and are role-gated; there is no UI.
 - **Attach customer-uploaded documents to the 9PSB corporate payload**, and verify the RC/CAC number
   against a registry (currently unverified).
@@ -693,8 +695,11 @@ released again — a repeated alert is tolerable, a silently dropped one is not.
   ₦2,000,000/day, with an explicit 2–3 business-day volume review, keeping Tier 3 at ₦2,000,000/day for
   fraud control. This touches the tier model, enforcement, labels and an approval SLA. Implement
   deliberately, with tests, before it changes any production limit.
-- **Surface `unavailableReason` in both clients** so an unavailable bouquet explains itself instead of
-  disappearing from the list. The server already sends `productsAll`; neither client reads it.
+- **Surface `unavailableReason` on the CUSTOMER bill screens** so an unavailable bouquet explains itself
+  instead of disappearing from the list. The server sends `purchasable` / `unavailableReason` /
+  `productsAll`; the admin catalogue screen reads them (`BillCatalogue.tsx`), and no customer-facing
+  screen does — mobile's `unavailableReason` occurrences are an unrelated local prop on
+  `AutoRenewToggle`, not this field. Purely client work; no provider or configuration involved.
 
 ---
 
