@@ -4749,6 +4749,98 @@ export const adminPendingActions = pgTable("admin_pending_actions", {
 export type AdminPendingAction = typeof adminPendingActions.$inferSelect;
 export type InsertAdminPendingAction = typeof adminPendingActions.$inferInsert;
 
+/**
+ * Manual balance adjustments, as a reviewed request rather than an immediate act.
+ *
+ * Creating money by hand is the highest-risk action in the product, and it used to be a single PATCH
+ * that moved the money in the same breath as asking for it. This table is the record: who asked, why,
+ * on what evidence, who decided, whether any rule was overridden, and which ledger entry resulted.
+ *
+ * A dedicated table rather than `admin_pending_actions`, which stores a generic payload blob. Two of
+ * the requirements cannot be expressed in a blob: supporting evidence has to be a field a reviewer can
+ * be required to read, and the resulting ledger entry has to be joinable back to the decision that
+ * caused it. An audit trail that cannot answer "show me the entry this approval produced" is a log, not
+ * an audit trail.
+ */
+export const balanceAdjustmentRequests = pgTable("balance_adjustment_requests", {
+  id: serial("id").primaryKey(),
+
+  /** The customer whose balance would move. */
+  userId: varchar("user_id").notNull().references(() => users.id),
+  walletId: integer("wallet_id"),
+
+  /** CREDIT | DEBIT. Stored explicitly rather than inferred from the sign of `amount`. */
+  direction: text("direction").notNull(),
+  /** Always a positive magnitude; `direction` carries the sign. */
+  amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+
+  /** Why this adjustment is owed. Not optional: a request with no stated reason cannot be reviewed. */
+  reason: text("reason").notNull(),
+  /**
+   * What backs the claim — a ticket reference, a provider statement line, a complaint id.
+   *
+   * Required for the same reason as `reason` and it is not the same field: "goodwill for a failed
+   * transfer" is a justification, "transfer #4821, provider responseCode 09" is evidence. A reviewer
+   * approving on the first alone is rubber-stamping.
+   */
+  evidence: text("evidence").notNull(),
+  /** When the adjustment is a refund, the transaction it refunds — drives the duplicate-refund guard. */
+  sourceTransactionId: integer("source_transaction_id"),
+
+  /** PENDING | EXECUTED | REJECTED | EXPIRED. `EXECUTED` means approved AND applied. */
+  state: text("state").notNull().default("PENDING"),
+
+  requestedBy: varchar("requested_by").notNull(),
+  requestedByEmail: text("requested_by_email"),
+  requestedAt: timestamp("requested_at").defaultNow().notNull(),
+  requestIp: text("request_ip"),
+
+  decidedBy: varchar("decided_by"),
+  decidedByEmail: text("decided_by_email"),
+  decidedAt: timestamp("decided_at"),
+  rejectionReason: text("rejection_reason"),
+
+  /**
+   * Whether a Super Admin bypassed a rule that would otherwise have refused this.
+   *
+   * A boolean plus the named rules, because "approved by the Super Admin" and "approved by the Super
+   * Admin who also raised it" are different facts and only one of them needs explaining later. An
+   * override that is not visibly an override is worse than no control, since it reads as routine.
+   */
+  overrideUsed: boolean("override_used").default(false).notNull(),
+  /** Comma-separated `OverrideKind` values: SELF_APPROVAL, EXPIRED_REQUEST. */
+  overrideKinds: text("override_kinds"),
+
+  /** The wallet ledger row this adjustment produced. The other end of the audit trail. */
+  executedTransactionId: integer("executed_transaction_id"),
+  executedAt: timestamp("executed_at"),
+  /**
+   * True when the approval was a rehearsal by or against a test account and moved no money.
+   *
+   * Recorded rather than rejected so a developer can walk the entire workflow and see a terminal state,
+   * while the row itself still says plainly that no money moved.
+   */
+  simulated: boolean("simulated").default(false).notNull(),
+
+  /** An approval granted last month must not still be spendable today. */
+  expiresAt: timestamp("expires_at").notNull(),
+}, (t) => ({
+  /** The review queue: pending first, oldest first. */
+  byState: index("balance_adjustment_requests_state_idx").on(t.state, t.requestedAt),
+  /** Every adjustment ever raised against one customer. */
+  byUser: index("balance_adjustment_requests_user_idx").on(t.userId, t.requestedAt.desc()),
+  /**
+   * One adjustment per produced ledger row. Partial because it is null until execution, and this is
+   * what makes "the money moved twice for one approval" impossible to represent.
+   */
+  uniqueExecutedTransaction: uniqueIndex("balance_adjustment_requests_executed_txn_key")
+    .on(t.executedTransactionId)
+    .where(sql`executed_transaction_id IS NOT NULL`),
+}));
+
+export type BalanceAdjustmentRequest = typeof balanceAdjustmentRequests.$inferSelect;
+export type InsertBalanceAdjustmentRequest = typeof balanceAdjustmentRequests.$inferInsert;
+
 
 // ── Admin WebAuthn / FIDO2 ───────────────────────────────────────────────────
 //

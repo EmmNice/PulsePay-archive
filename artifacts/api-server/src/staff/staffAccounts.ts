@@ -25,6 +25,8 @@ export interface StaffIdentity {
   department: string;
   status: StaffStatus;
   roles: StaffRole[];
+  /** A developer/tester account. May rehearse money workflows; may never execute a real one. */
+  isTestActor: boolean;
   lastLoginAt: Date | null;
   createdAt: Date | null;
 }
@@ -51,6 +53,7 @@ export function toStaffIdentity(row: StaffAccount): StaffIdentity {
     department: row.department,
     status: row.status as StaffStatus,
     roles: normaliseRoles(row.roles),
+    isTestActor: !!(row as { isTestActor?: boolean | null }).isTestActor,
     lastLoginAt: (row.lastLoginAt as Date | null) ?? null,
     createdAt: (row.createdAt as Date | null) ?? null,
   };

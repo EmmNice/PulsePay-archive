@@ -30,6 +30,19 @@ export const users = pgTable("users", {
   // documents and moving that customer's money are different jobs, and an operator
   // who cannot express the difference ends up granting both.
   isComplianceAdmin: boolean("is_compliance_admin").default(false).notNull(),
+  /**
+   * A developer, tester or demo account — not a real person and not a real customer.
+   *
+   * Exists because "developers must be able to rehearse the money workflows without ever moving real
+   * money" is a statement about PEOPLE, and the only markers available before this were environmental
+   * (`NODE_ENV`, `ALLOW_TEST_MODE`). An environment flag cannot tell a tester on staging apart from the
+   * owner on staging, so it cannot express the rule.
+   *
+   * Read by the balance-adjustment workflow in two directions: a test ACTOR may only adjust a test
+   * CUSTOMER, and a test actor may not approve anything in production. Those checks sit above the Super
+   * Admin override deliberately — see `admin/balanceAdjustment.ts`.
+   */
+  isTestActor: boolean("is_test_actor").default(false).notNull(),
   isSuspended: boolean("is_suspended").default(false).notNull(),
   adminOtpVerifiedAt: timestamp("admin_otp_verified_at"),
   adminOtpCode: varchar("admin_otp_code"),

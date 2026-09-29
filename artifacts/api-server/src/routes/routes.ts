@@ -212,6 +212,22 @@ import {
 import { walletAccountName } from "../walletAccountName";
 import { scheduleJob, type JobContext } from "../cron-utils";
 import { dailyReportingPeriod } from "../reconciliation/period";
+import {
+  adjustmentRefusalMessage,
+  canRequestAdjustment,
+  decideApproval,
+  decideRejection,
+  isSimulatedExecution,
+} from "../admin/balanceAdjustment";
+import {
+  createAdjustmentRequest,
+  expireStaleRequests,
+  getAdjustmentRequest,
+  isTestAccount,
+  listAdjustmentRequests,
+  recordExecution,
+  recordRejection,
+} from "../admin/balanceAdjustmentStore";
 import { BUSINESS_TIMEZONE } from "../time/businessDay";
 import {
   approvalReadiness,
@@ -3421,12 +3437,78 @@ export async function registerRoutes(
     },
   );
 
-  // PRE-LAUNCH: this route is deliberately NOT under dual control yet. RESTORE BEFORE GO-LIVE (see docs/go-live-checklist.md).
-  app.patch("/api/admin/users/:userId/balance", isAdminMiddleware, async (req: any, res) => {
+  /*
+   * ── MANUAL BALANCE ADJUSTMENT ────────────────────────────────────────────────
+   *
+   * Direct mutation is gone. This endpoint moved money in the same breath as asking for it, which made
+   * it the one place a single administrator could create money on their own say-so. It is retired
+   * rather than deleted so a client calling it gets told where the workflow went instead of a 404 it
+   * might interpret as a routing fault.
+   *
+   * The replacement is POST /api/admin/balance-adjustments: raise a request, have a different
+   * authorised administrator approve it, and only then does the balance move. See
+   * `admin/balanceAdjustment.ts` for the authorization rules and why they are ordered as they are.
+   */
+  app.patch("/api/admin/users/:userId/balance", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    await auditLog(req, "BALANCE_DIRECT_ADJUST_REFUSED", "user", req.params.userId, {
+      attemptedAmount: req.body?.amount ?? null,
+      note: "Direct balance mutation is retired; the four-eyes workflow must be used.",
+    });
+    res.status(410).json({
+      code: "DIRECT_BALANCE_ADJUSTMENT_RETIRED",
+      message:
+        "Balance adjustments are no longer applied directly. Raise a request at " +
+        "POST /api/admin/balance-adjustments; a second authorised administrator approves it, and the " +
+        "balance moves on approval.",
+      use: "POST /api/admin/balance-adjustments",
+    });
+  });
+
+  /** The actor an adjustment decision is made by. One object, so no check can miss part of it. */
+  const adjustmentActor = (req: any) => ({
+    id: String(req.staff?.id ?? getUserId(req)),
+    email: req.staff?.email ?? undefined,
+    isAdmin: !!req.staffFlags?.isAdmin,
+    isSuperAdmin: !!req.staffFlags?.isSuperAdmin,
+    isFinanceAdmin: !!req.staffFlags?.isFinanceAdmin,
+    isTestActor: !!req.staffFlags?.isTestActor,
+    isSuspended: false, // staffConsoleAccess already refuses a suspended account upstream
+  });
+
+  // Raise a request. Authorised = Finance Admin or Super Admin; NOT every admin.
+  app.post("/api/admin/balance-adjustments", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
     try {
-      const { userId } = req.params;
-      const { amount, note, sourceTransactionId } = req.body;
-      const adminId = getUserId(req);
+      const actor = adjustmentActor(req);
+      const permitted = canRequestAdjustment(actor);
+      if (!permitted.ok) {
+        res.status(403).json({ code: permitted.reason, message: adjustmentRefusalMessage(permitted.reason) });
+        return;
+      }
+
+      const { userId, amount, reason, evidence, sourceTransactionId } = req.body ?? {};
+      if (typeof userId !== "string" || !userId.trim()) {
+        res.status(400).json({ message: "userId is required." });
+        return;
+      }
+      /*
+       * Reason AND evidence, both required, both with a floor on length. "adjustment" is not a reason
+       * and "see email" is not evidence; a reviewer handed either of those is being asked to
+       * rubber-stamp, and the control becomes theatre.
+       */
+      const statedReason = typeof reason === "string" ? reason.trim() : "";
+      const statedEvidence = typeof evidence === "string" ? evidence.trim() : "";
+      if (statedReason.length < 10) {
+        res.status(400).json({ code: "REASON_REQUIRED", message: "State why this adjustment is owed (at least 10 characters)." });
+        return;
+      }
+      if (statedEvidence.length < 6) {
+        res.status(400).json({
+          code: "EVIDENCE_REQUIRED",
+          message: "Reference the evidence for this adjustment — a ticket, transaction id or statement line.",
+        });
+        return;
+      }
+
       const adjCheck = parseCustomerAmount(amount, { allowNegative: true });
       if (!adjCheck.ok) {
         res.status(400).json({
@@ -3438,19 +3520,155 @@ export async function registerRoutes(
         });
         return;
       }
-      const parsed = Number(adjCheck.naira);
+      const signed = Number(adjCheck.naira);
 
-      if (parsed > 0 && sourceTransactionId != null) {
-        const sourceId = Number(sourceTransactionId);
-        if (!Number.isFinite(sourceId)) {
-          res.status(400).json({ message: "sourceTransactionId must be a transaction id." });
+      const customer = await storage.getUserById(userId);
+      if (!customer) {
+        res.status(404).json({ message: "Customer not found" });
+        return;
+      }
+
+      let wallet = await storage.getWallet(userId);
+      if (!wallet) wallet = await storage.createWallet(userId);
+
+      /*
+       * A malformed source id is refused, never silently dropped.
+       *
+       * Coercing it to null would leave the request looking unlinked, and the duplicate-refund check at
+       * approval keys off exactly this field — so a typo would quietly disable the control that stops a
+       * customer being refunded twice for one failed transaction.
+       */
+      let sourceId: number | null = null;
+      if (sourceTransactionId != null && sourceTransactionId !== "") {
+        sourceId = Number(sourceTransactionId);
+        if (!Number.isFinite(sourceId) || !Number.isInteger(sourceId) || sourceId <= 0) {
+          res.status(400).json({
+            code: "INVALID_SOURCE_TRANSACTION",
+            message: "sourceTransactionId must be a transaction id.",
+          });
           return;
         }
-        const already = await findExistingRefund(sourceId);
+      }
+
+      const request = await createAdjustmentRequest({
+        userId,
+        walletId: wallet.id,
+        direction: signed > 0 ? "CREDIT" : "DEBIT",
+        amount: Math.abs(signed),
+        reason: statedReason,
+        evidence: statedEvidence,
+        sourceTransactionId: sourceId,
+        requestedBy: actor.id,
+        requestedByEmail: actor.email,
+        requestIp: req.ip,
+      });
+
+      await auditLog(req, "BALANCE_ADJUSTMENT_REQUESTED", "user", userId, {
+        requestId: request.id,
+        direction: request.direction,
+        amount: request.amount,
+        reason: statedReason,
+        evidence: statedEvidence,
+      });
+
+      res.status(202).json({
+        code: "ADJUSTMENT_PENDING_APPROVAL",
+        request,
+        message:
+          "Raised for approval. A different authorised administrator must approve it before the " +
+          "balance moves.",
+      });
+    } catch (e: any) {
+      internalError(res, e, "Failed to raise the balance adjustment");
+    }
+  });
+
+  // The review queue.
+  app.get("/api/admin/balance-adjustments", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    try {
+      await expireStaleRequests();
+      const rows = await listAdjustmentRequests({
+        state: typeof req.query.state === "string" ? req.query.state : undefined,
+        userId: typeof req.query.userId === "string" ? req.query.userId : undefined,
+        limit: req.query.limit ? Number(req.query.limit) : undefined,
+      });
+      res.json({ requests: rows });
+    } catch (e: any) {
+      internalError(res, e, "Failed to list balance adjustments");
+    }
+  });
+
+  app.get("/api/admin/balance-adjustments/:id", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    try {
+      const request = await getAdjustmentRequest(Number(req.params.id));
+      if (!request) { res.status(404).json({ message: "Not found" }); return; }
+      res.json({ request });
+    } catch (e: any) {
+      internalError(res, e, "Failed to load the balance adjustment");
+    }
+  });
+
+  /*
+   * Approve — and, on approval, apply. There is deliberately no approved-but-unapplied state: a window
+   * in which an approval exists and the money has not moved is a window in which nobody can say whether
+   * the customer was paid.
+   */
+  app.post("/api/admin/balance-adjustments/:id/approve", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    try {
+      const actor = adjustmentActor(req);
+      const request = await getAdjustmentRequest(Number(req.params.id));
+      if (!request) { res.status(404).json({ message: "Not found" }); return; }
+
+      const customerIsTestAccount = await isTestAccount(request.userId);
+      const verdict = decideApproval({
+        request: {
+          id: request.id,
+          state: request.state as any,
+          requestedBy: request.requestedBy,
+          userId: request.userId,
+          expiresAt: request.expiresAt,
+        },
+        actor,
+        customerIsTestAccount,
+        production: isProductionEnv,
+      });
+
+      if (!verdict.ok) {
+        await auditLog(req, "BALANCE_ADJUSTMENT_APPROVAL_REFUSED", "user", request.userId, {
+          requestId: request.id,
+          reason: verdict.reason,
+        });
+        if (verdict.reason === "TEST_ACTOR_REAL_CUSTOMER" || verdict.reason === "TEST_ACTOR_IN_PRODUCTION") {
+          // A test account reaching for real money is a security event, not a validation error.
+          await logSecurityEvent("admin_test_actor_blocked", {
+            severity: "high",
+            endpoint: req.path,
+            details:
+              `Test staff account ${actor.id} attempted to approve balance adjustment #${request.id} ` +
+              `(${verdict.reason}). Refused.`,
+          });
+        }
+        res.status(verdict.reason === "NOT_PENDING" ? 409 : 403).json({
+          code: verdict.reason,
+          message: adjustmentRefusalMessage(verdict.reason),
+        });
+        return;
+      }
+
+      const simulated = isSimulatedExecution({ actor, customerIsTestAccount });
+      const magnitude = Number(request.amount);
+
+      // Re-checked at approval, not trusted from request time: the balance, the cap and the refund
+      // history have all had time to change while the request sat in the queue.
+      if (!simulated && request.direction === "CREDIT" && request.sourceTransactionId != null) {
+        const already = await findExistingRefund(request.sourceTransactionId);
         if (already) {
-          await auditLog(req, "BALANCE_CREDIT_REFUSED_DUPLICATE_REFUND", "user", userId, {
-            sourceTransactionId: sourceId,
-            attemptedAmount: parsed,
+          // Audited even though nothing moved: a refused refund is a decision someone may need to
+          // explain, and the absence of a record looks identical to the check never running.
+          await auditLog(req, "BALANCE_CREDIT_REFUSED_DUPLICATE_REFUND", "user", request.userId, {
+            requestId: request.id,
+            sourceTransactionId: request.sourceTransactionId,
+            attemptedAmount: request.amount,
             reason: already.kind,
             detail: already.message,
           });
@@ -3463,54 +3681,160 @@ export async function registerRoutes(
         }
       }
 
-      let wallet = await storage.getWallet(userId);
-      if (!wallet) wallet = await storage.createWallet(userId);
+      let executedTransactionId: number | null = null;
+      if (!simulated) {
+        /*
+         * Resolved from the customer, not from the wallet id captured at request time. If those ever
+         * disagree the customer is the authority — an adjustment must land on the balance of the
+         * person it was approved for.
+         */
+        const wallet = await storage.getWallet(request.userId);
+        if (!wallet) { res.status(404).json({ message: "Wallet not found" }); return; }
 
-      if (parsed > 0) {
-        const balanceCap = await balanceCapForWallet(db, wallet.id);
-        const currentBalance = Number(wallet.balance);
-        if (balanceCap !== undefined && currentBalance + parsed > balanceCap) {
-          const maxCredit = Math.max(0, balanceCap - currentBalance);
-          { res.status(400).json({
-            message: `Credit would exceed the customer's balance limit of ${formatLimit(balanceCap)}. ` +
-              `Current balance: ₦${currentBalance.toLocaleString("en-NG")}. Maximum credit allowed: ₦${maxCredit.toLocaleString("en-NG")}.`,
-          }); return; }
+        if (request.direction === "CREDIT") {
+          const balanceCap = await balanceCapForWallet(db, wallet.id);
+          const { transaction } = await storage.creditWallet(
+            wallet.id,
+            magnitude,
+            request.reason,
+            "credit",
+            { capLimit: balanceCap },
+          );
+          executedTransactionId = transaction.id;
+        } else {
+          const { transaction } = await storage.debitWallet(wallet.id, magnitude, request.reason, "debit");
+          executedTransactionId = transaction.id;
         }
-
-        const txNarrative = note?.trim() || "System Adjustment";
-        const { wallet: updated, transaction: tx } = await storage.creditWallet(
-          wallet.id,
-          parsed,
-          txNarrative,
-          "credit",
-          { capLimit: balanceCap },
-        );
-        await auditLog(req, "BALANCE_CREDIT", "user", userId, { amount: parsed, note: txNarrative });
-        { res.json({ wallet: updated, transaction: tx }); return; }
-      } else {
-        const debitNarrative = note?.trim() || "System Adjustment";
-        const { wallet: updated, transaction: tx } = await storage.debitWallet(
-          wallet.id,
-          Math.abs(parsed),
-          debitNarrative,
-          "debit",
-        );
-        await auditLog(req, "BALANCE_DEBIT", "user", userId, { amount: Math.abs(parsed), note: debitNarrative });
-        { res.json({ wallet: updated, transaction: tx }); return; }
       }
+
+      const recorded = await recordExecution({
+        id: request.id,
+        decidedBy: actor.id,
+        decidedByEmail: actor.email,
+        executedTransactionId,
+        simulated,
+        overrides: verdict.override ? verdict.overrides : [],
+      });
+      if (!recorded) {
+        // Someone decided it between our read and our write. The money movement above is the risk, so
+        // this is loud rather than silent.
+        await logSecurityEvent("admin_suspicious", {
+          severity: "critical",
+          endpoint: req.path,
+          details:
+            `Balance adjustment #${request.id} was decided concurrently after its ledger entry ` +
+            `${executedTransactionId ?? "(simulated)"} was written. Reconcile manually.`,
+        });
+        res.status(409).json({ code: "NOT_PENDING", message: adjustmentRefusalMessage("NOT_PENDING") });
+        return;
+      }
+
+      await auditLog(
+        req,
+        verdict.override ? "BALANCE_ADJUSTMENT_SUPER_ADMIN_OVERRIDE" : "BALANCE_ADJUSTMENT_APPROVED",
+        "user",
+        request.userId,
+        {
+          requestId: request.id,
+          direction: request.direction,
+          amount: request.amount,
+          requestedBy: request.requestedBy,
+          approvedBy: actor.id,
+          override: verdict.override,
+          overrideKinds: verdict.override ? verdict.overrides : [],
+          executedTransactionId,
+          simulated,
+        },
+      );
+
+      if (verdict.override) {
+        // Final financial authority being exercised. It is legitimate and it is worth a look later.
+        await logSecurityEvent("admin_balance_override", {
+          severity: "high",
+          userId: request.userId,
+          endpoint: req.path,
+          details:
+            `Super Admin ${actor.id} approved balance adjustment #${request.id} ` +
+            `(${request.direction} ₦${request.amount}) bypassing ${verdict.overrides.join(", ")}. ` +
+            `Requested by ${request.requestedBy}. Reason: ${request.reason}`,
+        });
+      }
+
+      res.json({ request: recorded, simulated, override: verdict.override, overrides: verdict.overrides });
     } catch (e: any) {
       if (e?.message === "CAP_EXCEEDED") {
         res.status(400).json({
           code: "KYC_BALANCE_CAP_EXCEEDED",
-          message: "Credit would exceed the user's KYC tier balance limit.",
+          message: "Credit would exceed the customer's KYC tier balance limit.",
         });
         return;
       }
-      const status = e.message?.startsWith("Insufficient") ? 400 : 500;
-      if (status === 500) { internalError(res, e, "Failed to adjust balance"); return; }
-      res.status(status).json({ message: e.message || "Failed to adjust balance" });
+      const status = e?.message?.startsWith("Insufficient") ? 400 : 500;
+      if (status === 500) { internalError(res, e, "Failed to approve the balance adjustment"); return; }
+      res.status(status).json({ message: e.message });
     }
   });
+
+  app.post("/api/admin/balance-adjustments/:id/reject", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    try {
+      const actor = adjustmentActor(req);
+      const request = await getAdjustmentRequest(Number(req.params.id));
+      if (!request) { res.status(404).json({ message: "Not found" }); return; }
+
+      const stated = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+      if (stated.length < 5) {
+        res.status(400).json({ code: "REASON_REQUIRED", message: "Say why this is being rejected." });
+        return;
+      }
+
+      const customerIsTestAccount = await isTestAccount(request.userId);
+      const verdict = decideRejection({
+        request: {
+          id: request.id,
+          state: request.state as any,
+          requestedBy: request.requestedBy,
+          userId: request.userId,
+          expiresAt: request.expiresAt,
+        },
+        actor,
+        customerIsTestAccount,
+        production: isProductionEnv,
+      });
+
+      if (!verdict.ok) {
+        res.status(verdict.reason === "NOT_PENDING" ? 409 : 403).json({
+          code: verdict.reason,
+          message: adjustmentRefusalMessage(verdict.reason),
+        });
+        return;
+      }
+
+      const recorded = await recordRejection({
+        id: request.id,
+        decidedBy: actor.id,
+        decidedByEmail: actor.email,
+        rejectionReason: stated,
+        overrides: [],
+      });
+      if (!recorded) {
+        res.status(409).json({ code: "NOT_PENDING", message: adjustmentRefusalMessage("NOT_PENDING") });
+        return;
+      }
+
+      await auditLog(req, "BALANCE_ADJUSTMENT_REJECTED", "user", request.userId, {
+        requestId: request.id,
+        rejectedBy: actor.id,
+        requestedBy: request.requestedBy,
+        withdrawnByRequester: actor.id === request.requestedBy,
+        reason: stated,
+      });
+
+      res.json({ request: recorded });
+    } catch (e: any) {
+      internalError(res, e, "Failed to reject the balance adjustment");
+    }
+  });
+
 
   app.patch("/api/admin/transactions/:txId/status", isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("transactions.review"), requireMutableTx(), async (req, res) => {
     try {

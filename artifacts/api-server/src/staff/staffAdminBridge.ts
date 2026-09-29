@@ -21,9 +21,20 @@ export interface StaffAdminFlags {
   isComplianceAdmin: boolean;
   isSupportAdmin: boolean;
   isCardAdmin: boolean;
+  /**
+   * Not derived from roles — it is a property of the account, not of what it is allowed to do.
+   *
+   * Carried on the flags so an authorization decision has the whole actor in one object. A check that
+   * has to fetch this separately is a check somebody will forget to make.
+   */
+  isTestActor: boolean;
 }
 
-export function flagsFromStaffRoles(id: string, roles: readonly StaffRole[]): StaffAdminFlags {
+export function flagsFromStaffRoles(
+  id: string,
+  roles: readonly StaffRole[],
+  opts: { isTestActor?: boolean } = {},
+): StaffAdminFlags {
   return {
     id,
     isAdmin: roles.length > 0,
@@ -32,6 +43,7 @@ export function flagsFromStaffRoles(id: string, roles: readonly StaffRole[]): St
     isComplianceAdmin: roles.includes("compliance"),
     isSupportAdmin: roles.includes("support"),
     isCardAdmin: roles.includes("technical"),
+    isTestActor: !!opts.isTestActor,
   };
 }
 
@@ -93,7 +105,7 @@ export async function authenticateStaffAdmin(req: Request, res: Response): Promi
   const identity = toStaffIdentity(account!);
   const roles = normaliseRoles(identity.roles);
   req.staff = identity;
-  req.staffFlags = flagsFromStaffRoles(identity.id, roles);
+  req.staffFlags = flagsFromStaffRoles(identity.id, roles, { isTestActor: identity.isTestActor });
   (req as any).localUser = { id: identity.id, staffId: identity.staffId, email: identity.email };
 
   if (session.fromCookie && session.cookieClaim?.ok && session.cookieClaim.ipDrift && session.cookieClaim.claim) {

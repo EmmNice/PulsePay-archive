@@ -82,6 +82,22 @@ const isReachable = (route: string): boolean => {
 
 const OPS_ONLY: Record<string, string> = {
 
+  /*
+   * The manual balance adjustment workflow, API-first on purpose.
+   *
+   * The controls — four eyes, the Super Admin override, the test-actor block and the audit trail — are
+   * enforced and tested at the authorization, API and database levels. The review screen is a separate
+   * build, and shipping the server side first is deliberate: the old direct-mutation route is retired
+   * now rather than waiting for a UI, so there is no window where one administrator can still move money
+   * on their own say-so.
+   */
+  "/api/admin/balance-adjustments": "four-eyes adjustment workflow; review screen is the next admin build",
+  "/api/admin/balance-adjustments/:id": "four-eyes adjustment workflow; review screen is the next admin build",
+  "/api/admin/balance-adjustments/:id/approve":
+    "four-eyes adjustment approval; review screen is the next admin build",
+  "/api/admin/balance-adjustments/:id/reject":
+    "four-eyes adjustment rejection; review screen is the next admin build",
+
   "/api/admin/me/authority": "operator introspection; permissions panel is the next admin build",
 
   "/api/admin/diag/ai-health": "diagnostic, run by hand",

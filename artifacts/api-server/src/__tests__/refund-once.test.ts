@@ -54,37 +54,74 @@ describe("the guard checks all three routes money can already have gone back by"
   });
 });
 
-describe("the balance adjustment consults it", () => {
-  const handler = (): string => {
-    const start = ROUTES.indexOf('"/api/admin/users/:userId/balance"');
-    expect(start, "the balance route moved").toBeGreaterThan(-1);
-    return ROUTES.slice(start, start + 6_000);
+/*
+ * These controls used to live in `PATCH /api/admin/users/:userId/balance`, which applied a balance change
+ * immediately. That route is retired; the adjustment is now a request that a second administrator
+ * approves, and the money moves in the approve handler. Every control below had to move with it — the
+ * point of this suite is that none of them was lost in the move.
+ */
+describe("the balance adjustment approval consults it", () => {
+  const approveHandler = (): string => {
+    const start = ROUTES.indexOf('"/api/admin/balance-adjustments/:id/approve"');
+    expect(start, "the approve route moved").toBeGreaterThan(-1);
+    const end = ROUTES.indexOf("\n  app.", start + 10);
+    return ROUTES.slice(start, end > start ? end : start + 8_000);
+  };
+
+  const createHandler = (): string => {
+    const start = ROUTES.indexOf('app.post("/api/admin/balance-adjustments"');
+    expect(start, "the create route moved").toBeGreaterThan(-1);
+    const end = ROUTES.indexOf("\n  app.", start + 10);
+    return ROUTES.slice(start, end > start ? end : start + 8_000);
   };
 
   it("refuses a credit when a refund already exists", () => {
-    const body = handler();
+    const body = approveHandler();
     expect(body).toContain("findExistingRefund");
     expect(body).toContain("REFUND_ALREADY_ISSUED");
     expect(body).toMatch(/status\(409\)/);
   });
 
   it("checks only for a CREDIT, never for a debit", () => {
-    expect(handler()).toMatch(/parsed > 0 && sourceTransactionId != null/);
+    expect(approveHandler()).toMatch(/direction === "CREDIT" && request\.sourceTransactionId != null/);
+  });
+
+  it("re-checks at approval rather than trusting the check made when it was raised", () => {
+    // The request can sit in the queue for hours. A refund issued in the meantime must still be seen.
+    const body = approveHandler();
+    const guardAt = body.indexOf("findExistingRefund");
+    const moneyAt = body.indexOf("storage.creditWallet");
+    expect(guardAt).toBeGreaterThan(-1);
+    expect(moneyAt).toBeGreaterThan(-1);
+    expect(guardAt, "the guard must run before the money moves").toBeLessThan(moneyAt);
   });
 
   it("audits the refusal, even though nothing moved", () => {
-    expect(handler()).toContain("BALANCE_CREDIT_REFUSED_DUPLICATE_REFUND");
+    expect(approveHandler()).toContain("BALANCE_CREDIT_REFUSED_DUPLICATE_REFUND");
   });
 
   it("rejects a malformed source id rather than skipping the check", () => {
-    expect(handler()).toMatch(/Number\.isFinite\(sourceId\)/);
+    // Coercing a bad id to null would leave the request looking unlinked and quietly disable the
+    // duplicate-refund guard, which keys off exactly this field.
+    const body = createHandler();
+    expect(body).toMatch(/Number\.isFinite\(sourceId\)/);
+    expect(body).toContain("INVALID_SOURCE_TRANSACTION");
   });
 
   it("still applies every control the adjustment already had", () => {
-    const body = handler();
+    const body = approveHandler();
     expect(body).toContain("balanceCapForWallet");
     expect(body).toContain("creditWallet");
-    expect(body).toContain("BALANCE_CREDIT");
+  });
+
+  it("no longer lets the retired route move money at all", () => {
+    const start = ROUTES.indexOf('"/api/admin/users/:userId/balance"');
+    expect(start, "the retired route should still answer, with a pointer").toBeGreaterThan(-1);
+    const end = ROUTES.indexOf("\n  app.", start + 10);
+    const body = ROUTES.slice(start, end > start ? end : start + 4_000);
+    expect(body).toContain("DIRECT_BALANCE_ADJUSTMENT_RETIRED");
+    expect(body).not.toContain("creditWallet");
+    expect(body).not.toContain("debitWallet");
   });
 });
 

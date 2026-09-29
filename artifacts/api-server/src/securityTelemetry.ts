@@ -144,6 +144,24 @@ export type SecurityEventType =
   | "admin_suspicious"
   | "admin_forbidden"
   /**
+   * A Super Admin exercised final financial authority on a manual balance adjustment — approving their
+   * own request, or an expired one.
+   *
+   * High rather than critical: this is a legitimate, deliberate act by the person who holds that
+   * authority, not an intrusion. It is a distinct type because "money was created by hand with one
+   * pair of eyes" is precisely the event a reviewer or auditor will come looking for, and it must not
+   * be indistinguishable from an ordinary two-person approval.
+   */
+  | "admin_balance_override"
+  /**
+   * A test/developer staff account tried to approve a real balance adjustment, and was refused.
+   *
+   * Recorded as a security event rather than a validation error because a test credential reaching for
+   * real money is either a seeding mistake with real consequences or somebody probing, and both are
+   * worth seeing. The refusal itself is unconditional — no role overrides it.
+   */
+  | "admin_test_actor_blocked"
+  /**
    * An admin action completed but could not be written to the audit trail.
    *
    * Its own event type because under a "every admin action MUST be logged" standard the FAILURE to
@@ -1128,6 +1146,9 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   voucher_float_low: "high",
   admin_suspicious: "critical",
   admin_forbidden: "critical",
+  /* Legitimate authority, deliberately exercised — but the one event an auditor will search for. */
+  admin_balance_override: "high",
+  admin_test_actor_blocked: "high",
   admin_audit_write_failed: "critical",
   profile_change_requested: "low",
   profile_change_approved: "low",

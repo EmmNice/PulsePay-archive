@@ -23,6 +23,10 @@ export function staffIdentityCommands(): string[] {
       last_login_at timestamp,
       password_set_at timestamp,
       name_locked_at timestamp,
+      -- A developer/tester/demo staff account. Rehearses money workflows, never executes a real one.
+      -- See admin/balanceAdjustment.ts for why this is a property of the ACTOR and not of the
+      -- environment: NODE_ENV cannot tell a tester on staging apart from the owner on staging.
+      is_test_actor boolean NOT NULL DEFAULT false,
       created_by_staff_id text,
       suspended_at timestamp,
       suspended_reason text,

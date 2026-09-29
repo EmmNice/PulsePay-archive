@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   index,
   integer,
   jsonb,
@@ -91,6 +92,20 @@ export const staffAccounts = pgTable(
     passwordSetAt: timestamp("password_set_at"),
     /** When the staffing name became fixed — first successful sign-in. */
     nameLockedAt: timestamp("name_locked_at"),
+    /**
+     * A developer, tester or demo staff account — able to rehearse money workflows, never to move
+     * real money.
+     *
+     * Marked on the ACTOR because the requirement is about people, not environments. `NODE_ENV` and
+     * `ALLOW_TEST_MODE` cannot tell a tester on staging apart from the owner on staging, so they
+     * cannot express "this person may walk the workflow but must never execute".
+     *
+     * Read by the balance-adjustment workflow, which refuses a test actor any adjustment against a
+     * real customer and refuses one entirely in production. Those checks sit ABOVE the Super Admin
+     * override on purpose: a test account carrying `super_admin` must not be a way through, or the
+     * safest-sounding account in a sandbox becomes the most dangerous one.
+     */
+    isTestActor: boolean("is_test_actor").notNull().default(false),
     /** The staff id of whoever created this account. Null for a bootstrap seed. */
     createdByStaffId: text("created_by_staff_id"),
     suspendedAt: timestamp("suspended_at"),

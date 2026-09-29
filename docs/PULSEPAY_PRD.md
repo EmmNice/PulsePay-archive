@@ -465,6 +465,62 @@ role-gated but can only be driven by direct API calls.
 
 ---
 
+## 12.1 Manual balance adjustment: four eyes, with a Super Admin override
+
+Creating or destroying customer money by hand is the highest-risk action in the product — there is no
+provider on the other side to disagree with it. It is a reviewed decision, not an act.
+
+```
+POST   /api/admin/balance-adjustments             raise (customer, amount, reason, evidence)
+GET    /api/admin/balance-adjustments             the review queue
+POST   /api/admin/balance-adjustments/:id/approve approve AND apply
+POST   /api/admin/balance-adjustments/:id/reject  reject, with a stated reason
+```
+
+`PATCH /api/admin/users/:userId/balance` is retired and answers `410` with a pointer here. It is not
+deleted, so a caller learns where the workflow went instead of getting a 404 it might read as a routing
+fault.
+
+**Authorization** lives in `admin/balanceAdjustment.ts` as pure functions over plain data — no database,
+no Express, no clock — so every branch, including the ones that must never fire, is asserted directly
+rather than inferred from an HTTP status:
+
+- **Finance Admin or Super Admin only.** Being an admin is not enough; that gap is what made the old
+  endpoint dangerous.
+- **The requester cannot approve their own request.** One account must not be able to move money on its
+  own say-so.
+- **Super Admin holds final financial authority.** They may approve their own request, or an expired one,
+  and no second approval is required. It is recorded as an override that names the rule bypassed — an
+  override indistinguishable from a routine approval is worse than no control, because it reads as
+  routine.
+- **Test actors rehearse but never execute.** `staff_accounts.is_test_actor` marks a developer or tester.
+  They may drive the whole workflow against a customer that is itself a test account
+  (`users.is_test_actor`), never against a real customer, and never in production. **These checks sit
+  above the Super Admin override**, so a test account carrying `super_admin` is not a way through —
+  otherwise the safest-sounding account in a sandbox becomes the most dangerous one. A blocked attempt
+  raises `admin_test_actor_blocked`.
+- **An already-decided request cannot be decided again by anybody.** That is arithmetic, not policy:
+  approving twice would move the money twice.
+
+The marker is on the *actor* rather than the environment because the requirement is about people.
+`NODE_ENV` cannot tell a tester on staging apart from the owner on staging.
+
+**Execution.** Approval applies the change in the same step. There is deliberately no
+approved-but-unapplied state: a window in which an approval exists and the money has not moved is a
+window in which nobody can say whether the customer was paid. The KYC cap, the duplicate-refund guard
+and the wallet's atomic locked UPDATE are all re-checked **at approval**, not trusted from request time —
+a request can sit in the queue for hours and the balance, the cap and the refund history all move.
+
+**Audit.** `balance_adjustment_requests` records the request, the evidence, the decision, the override
+and the id of the ledger entry produced, with database constraints that make the incoherent states
+unrepresentable: an `EXECUTED` row must name its decider and its ledger entry, a `REJECTED` row must name
+who rejected it, the amount must be a positive magnitude with `direction` carrying the sign, and one
+ledger entry can belong to at most one approval. Alongside it the admin audit trail records
+`BALANCE_ADJUSTMENT_REQUESTED`, `_APPROVED`, `_REJECTED` and `_SUPER_ADMIN_OVERRIDE`, and an override
+also raises an `admin_balance_override` security event — the one event an auditor will come looking for.
+
+---
+
 ## 13. Provider integrations
 
 | Provider | Scope | Environment |
@@ -679,8 +735,10 @@ released again — a repeated alert is tolerable, a silently dropped one is not.
   looks stable; confirm it is fixed before asking 9PSB to allowlist anything.
 - **Get the Flutterwave Bills service activated** on the merchant account and confirm whether a funded
   source balance is required.
-- **Restore dual control on `PATCH /api/admin/users/:userId/balance`** and re-apply
-  `isFinanceAdminMiddleware`. Tracked in `docs/go-live-checklist.md`; the route carries a `PRE-LAUNCH` note.
+- **Grant the adjustment roles.** Manual balance adjustment is now a four-eyes request/approval workflow
+  with a Super Admin override (§12.1). It refuses everybody until somebody holds `finance` or
+  `super_admin`, so no adjustment can be made until those roles are granted — `finance` to whoever raises
+  and approves, `super_admin` to the owner alone.
 - **Resolve 9PSB Tier 2 in a real environment**: who approves a `Pending` upgrade, whether
   `account_upgrade` webhooks are enabled for our client, whether a designated test NIN/BVN auto-approves.
 - **Verify the remaining 9PSB flows** that sandbox cannot exercise: non-9PSB payouts, other-bank name

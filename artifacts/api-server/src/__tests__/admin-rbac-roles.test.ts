@@ -78,7 +78,12 @@ describe("money movement requires the finance role", () => {
     expect(moneyRoutes.length).toBeGreaterThanOrEqual(8);
   });
 
-  const PRE_LAUNCH_FINANCE_ROLE_EXEMPT = new Set(["patch /api/admin/users/:userId/balance"]);
+  /*
+   * Nothing is exempt any more. The balance route used to be, because dual control on it had been made
+   * unusable and it was left guarded only by `isAdminMiddleware`. It now carries the finance role like
+   * every other money route, and it no longer moves money at all — it points at the approval workflow.
+   */
+  const PRE_LAUNCH_FINANCE_ROLE_EXEMPT = new Set<string>();
 
   for (const r of moneyRoutes) {
     const key = `${r.verb} ${r.path}`;

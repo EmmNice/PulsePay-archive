@@ -6,31 +6,49 @@ production. Nothing here is a nice-to-have.
 
 ## Controls switched off for testing — restore before launch
 
-### Manual balance adjustment: dual control and the finance role
-`artifacts/api-server/src/routes/routes.ts` — `PATCH /api/admin/users/:userId/balance`
+### Manual balance adjustment — DONE, and no longer a direct mutation
 
-Removed at the product owner's explicit instruction, because the restriction was **unusable rather
-than strict**: neither admin account holds `is_finance_admin` or `is_super_admin`, so the role gate
-answered the uniform admin 404 (the console showed "Error / Not found"), and dual control then
-required a second admin *holding the finance role* to approve — which no account could be. There was
-no path through it from the admin UI at all.
+`PATCH /api/admin/users/:userId/balance` applied a balance change immediately, guarded only by "is an
+admin". Dual control had been switched off because it was **unusable rather than strict**: no account
+held `is_finance_admin`, so the role gate answered the uniform admin 404 and the approval path required
+a second admin holding a role nobody had. Restoring it as-is would have re-created a wall, not a gate.
 
-Still in force: admin-only + admin 2FA + IP allowlist, the KYC balance cap, the atomic locked
-UPDATE, and the audit log. Every adjustment remains attributed to the admin who made it.
+It has been replaced rather than restored. The direct route now answers **410** with a pointer; it moves
+no money. In its place:
 
-**To restore**, put both back on that one line:
+| | |
+|---|---|
+| `POST /api/admin/balance-adjustments` | raise a request — customer, amount, reason, evidence |
+| `GET /api/admin/balance-adjustments` | the review queue |
+| `POST /api/admin/balance-adjustments/:id/approve` | approve **and apply**, in one step |
+| `POST /api/admin/balance-adjustments/:id/reject` | reject with a stated reason |
 
-```ts
-app.patch("/api/admin/users/:userId/balance", isAuthenticated, isAdminMiddleware,
-  isFinanceAdminMiddleware, dualControl(DUAL_CONTROL_ACTIONS.USER_BALANCE_ADJUST), …
-```
+Rules, in `artifacts/api-server/src/admin/balanceAdjustment.ts` as pure functions:
 
-and — this is the part that was missing the first time — **grant `is_finance_admin` to both admin
-accounts**, or the approval path is again a wall rather than a gate. The `USER_BALANCE_ADJUST` policy
-entry in `fourEyes.ts` was left in place so nothing else has to be rebuilt.
+- **Four eyes by default.** The requester cannot approve their own request. Finance Admin or Super Admin
+  only — being an admin is not enough.
+- **Super Admin is the final financial authority.** They may approve their own request, or an expired
+  one, and it is recorded as an override naming the rule bypassed. No second approval is required when
+  the Super Admin takes the final action.
+- **Test actors rehearse, never execute.** A staff account flagged `is_test_actor` may walk the whole
+  workflow against a customer that is also a test account; it can never approve against a real customer,
+  and never in production. Those checks sit **above** the override, so a test account carrying
+  `super_admin` is not a way through.
+- **Already-decided is not overridable by anyone** — approving twice would move the money twice.
 
-Creating money by hand is the highest-risk action in the product. This should be the first item
-restored.
+Still in force from before, re-checked *at approval* rather than trusted from request time: the KYC
+balance cap, the atomic locked UPDATE, the duplicate-refund guard, and full attribution in the audit
+trail. A Super Admin override also raises an `admin_balance_override` security event, and a test account
+reaching for real money raises `admin_test_actor_blocked`.
+
+**What remains for the owner:** grant the roles. `is_finance_admin` to the people who should raise and
+approve adjustments, and `super_admin` only to the owner. The workflow refuses everyone until somebody
+holds a role — deliberately, but it does mean nothing can be adjusted until the grant is made.
+
+The review screen is the next admin build; the endpoints are recorded in the console wiring audit's
+`OPS_ONLY` list with that reason. Shipping the server side first is intentional — the direct route is
+retired now rather than after a UI exists, so there is no window in which one administrator can still
+move money alone.
 
 ## Environment still pointing at sandboxes
 

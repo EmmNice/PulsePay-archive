@@ -94,6 +94,7 @@ import { runStaffIdentityMigration } from "./migrate_staff_identity";
 import { runVaultInterestZeroMigration } from "./migrate_vault_interest_zero";
 import { runTransferEscalationMigration } from "./migrate_transfer_escalation";
 import { runReconciliationUniquenessMigration } from "./migrate_reconciliation_uniqueness";
+import { runBalanceAdjustmentMigration } from "./migrate_balance_adjustments";
 import { runNameChangeProviderStepsMigration } from "./migrate_name_change_provider_steps";
 import { runScheduledJobsMigration } from "./migrate_scheduled_jobs";
 import { registerStaffRoutes } from "./staff/staffRoutes";
@@ -948,6 +949,12 @@ app.use("/api/", generalApiLimiter);
      * question answerable without knowing which timezone the close was anchored in at the time.
      */
     await runReconciliationUniquenessMigration();
+    /*
+     * The manual balance adjustment workflow. Grouped here with the other findings tables rather than
+     * the money tables: it records DECISIONS about money, and the money itself still moves through
+     * `wallets`/`transactions` under the existing locked-update and journal rules.
+     */
+    await runBalanceAdjustmentMigration();
     // A Vault pays no interest; clear the "7.00" old rows carried so it cannot resurface.
     await runVaultInterestZeroMigration();
     /*

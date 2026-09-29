@@ -381,26 +381,64 @@ describe("the wiring", () => {
     });
   }
 
-  it("balance adjustment is OFF dual control for launch, and says so", () => {
+  /*
+   * Direct balance mutation is retired. It previously moved the money in the same breath as asking for
+   * it, which is what made one admin account sufficient to create money. It is now a 410 pointing at the
+   * request/approval workflow — retired rather than deleted so a caller is told where it went instead of
+   * getting a 404 it might read as a routing fault.
+   */
+  it("direct balance mutation is retired, and says where the workflow went", () => {
     const at = routes.indexOf('app.patch("/api/admin/users/:userId/balance"');
     expect(at, "route not found").toBeGreaterThan(-1);
     const line = routes.slice(at, routes.indexOf("\n", at));
-    expect(line).toContain("isAdminMiddleware");
-    expect(line).not.toContain("dualControl(");
+    // Still role-gated: an unauthorised caller must not be able to probe it for the pointer.
+    expect(line).toContain("isFinanceAdminMiddleware");
 
-    const preamble = routes.slice(Math.max(0, at - 2400), at);
-    expect(preamble).toMatch(/PRE-LAUNCH/);
-    expect(preamble).toMatch(/RESTORE BEFORE GO-LIVE/);
-    expect(preamble).toMatch(/go-live-checklist/);
-  });
-
-  it("the adjustment is still attributed to the admin who made it", () => {
-    const at = routes.indexOf('app.patch("/api/admin/users/:userId/balance"');
     const next = routes.indexOf("\n  app.", at + 10);
     const body = routes.slice(at, next > at ? next : undefined);
-    expect(body).toContain('auditLog(req, "BALANCE_CREDIT"');
-    expect(body).toContain('auditLog(req, "BALANCE_DEBIT"');
-    expect(body).toContain('auditLog(req, "BALANCE_CREDIT_REFUSED_DUPLICATE_REFUND"');
+    expect(body).toContain("DIRECT_BALANCE_ADJUSTMENT_RETIRED");
+    expect(body).toContain("410");
+    expect(body).toContain('auditLog(req, "BALANCE_DIRECT_ADJUST_REFUSED"');
+    // It must not move money any more.
+    expect(body).not.toContain("storage.creditWallet");
+    expect(body).not.toContain("storage.debitWallet");
+  });
+
+  it("the workflow enforces four eyes and records a Super Admin override", () => {
+    const at = routes.indexOf('app.post("/api/admin/balance-adjustments/:id/approve"');
+    expect(at, "approve route not found").toBeGreaterThan(-1);
+    const next = routes.indexOf("\n  app.", at + 10);
+    const body = routes.slice(at, next > at ? next : undefined);
+
+    // The decision is delegated to the audited pure rules, not re-implemented in the handler.
+    expect(body).toContain("decideApproval(");
+    // The money moves only after the verdict, and the row records what produced it.
+    expect(body).toContain("storage.creditWallet");
+    expect(body).toContain("recordExecution(");
+    expect(body).toContain("executedTransactionId");
+    // An override is distinguishable in the audit trail from an ordinary approval.
+    expect(body).toContain('"BALANCE_ADJUSTMENT_SUPER_ADMIN_OVERRIDE"');
+    expect(body).toContain('"BALANCE_ADJUSTMENT_APPROVED"');
+    expect(body).toContain("admin_balance_override");
+  });
+
+  it("a test account reaching for real money is a security event, not a validation error", () => {
+    const at = routes.indexOf('app.post("/api/admin/balance-adjustments/:id/approve"');
+    const next = routes.indexOf("\n  app.", at + 10);
+    const body = routes.slice(at, next > at ? next : undefined);
+    expect(body).toContain("TEST_ACTOR_REAL_CUSTOMER");
+    expect(body).toContain("TEST_ACTOR_IN_PRODUCTION");
+    expect(body).toContain("admin_test_actor_blocked");
+  });
+
+  it("raising a request demands a reason AND separate evidence", () => {
+    const at = routes.indexOf('app.post("/api/admin/balance-adjustments"');
+    expect(at, "create route not found").toBeGreaterThan(-1);
+    const next = routes.indexOf("\n  app.", at + 10);
+    const body = routes.slice(at, next > at ? next : undefined);
+    expect(body).toContain("REASON_REQUIRED");
+    expect(body).toContain("EVIDENCE_REQUIRED");
+    expect(body).toContain('auditLog(req, "BALANCE_ADJUSTMENT_REQUESTED"');
   });
 
   it("the dual-control policy for it survives, so restoring is one line", () => {
