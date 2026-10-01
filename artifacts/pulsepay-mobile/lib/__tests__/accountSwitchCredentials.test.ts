@@ -179,3 +179,15 @@ describe('AuthContext: the previous pair is forgotten before every sign-in reque
     expect(auth).toMatch(/settleAfterSignIn\([^)]*email/);
   });
 });
+
+describe('sign-out leaves nothing of the account behind that the next one could use', () => {
+  const auth = readFileSync(join(import.meta.dirname, '..', '..', 'context', 'AuthContext.tsx'), 'utf8');
+  const logout = auth.slice(auth.indexOf('const logout = useCallback'), auth.indexOf('useEffect(() => {', auth.indexOf('const logout = useCallback')));
+
+  it('drops the session, the token pair, the request-signing key and the cached data', () => {
+    expect(logout).toContain('await clearSession();');
+    expect(logout).toContain('await clearSigningSecret()');
+    expect(logout).toContain('await clearQueryCacheForAuthChange();');
+    expect(logout).toContain('setUser(null);');
+  });
+});

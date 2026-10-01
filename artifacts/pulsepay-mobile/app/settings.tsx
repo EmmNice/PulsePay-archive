@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Alert,
   Linking,
   Platform,
   ScrollView,
@@ -33,6 +32,7 @@ import { api } from '@/lib/api';
 import { enablePush, getPushState } from '@/lib/notifications';
 import { describePushState, type PushState } from '@/lib/notificationsLogic';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
+import { appAlert } from '@/lib/appDialog';
 
 const APPEARANCE_OPTIONS: { value: ThemePreference; label: string; icon: keyof typeof Feather.glyphMap }[] = [
   { value: 'light', label: 'Light', icon: 'sun' },
@@ -91,9 +91,9 @@ function SettingsScreen() {
       await Clipboard.setStringAsync(code);
       setReferralCopied(true);
       setTimeout(() => setReferralCopied(false), 2000);
-      Alert.alert('Referral code copied!', `${code} is on your clipboard — paste it anywhere.`);
+      appAlert('Referral code copied!', `${code} is on your clipboard — paste it anywhere.`);
     } catch {
-      Alert.alert('Could not copy', 'Please try again, or type the code manually.');
+      appAlert('Could not copy', 'Please try again, or type the code manually.');
     }
   };
 
@@ -117,7 +117,7 @@ function SettingsScreen() {
     setPushToggling(true);
     try {
       if (!value) {
-        Alert.alert(
+        appAlert(
           'Turn off notifications',
           'Notifications are controlled by your device settings. Open settings to turn them off for PulsePay.',
           [
@@ -134,7 +134,7 @@ function SettingsScreen() {
       if (next.enabled) return;
 
       if (next.reason === 'blocked') {
-        Alert.alert(
+        appAlert(
           'Notifications are blocked',
           'PulsePay cannot ask again. Allow notifications for PulsePay in your device settings to be told about transactions.',
           [
@@ -143,7 +143,7 @@ function SettingsScreen() {
           ],
         );
       } else if (next.reason === 'no_token') {
-        Alert.alert(
+        appAlert(
           'Could not register this device',
           'You allowed notifications, but this device could not be registered for delivery. This is expected on a simulator.',
         );
@@ -162,13 +162,15 @@ function SettingsScreen() {
       }
       const availability = await enableBiometric();
       if (!availability.available) {
-        Alert.alert(
+        appAlert(
           'Biometrics unavailable',
           availability.reason === 'not_enrolled'
             ? 'Set up Face ID or a fingerprint in your device settings first, then turn this on.'
             : availability.reason === 'no_hardware'
               ? 'This device does not have a biometric sensor. Your password will be used to unlock PulsePay.'
               : 'We could not enable biometrics on this device. Your password will be used to unlock PulsePay.',
+          undefined,
+          { tone: 'warning', icon: 'unlock' },
         );
       }
     } finally {
@@ -190,7 +192,7 @@ function SettingsScreen() {
         return;
       }
       setQuickEnrolled(false);
-      Alert.alert(
+      appAlert(
         'Quick sign-in unavailable',
         result.reason === 'not_enrolled'
           ? 'Set up Face ID or a fingerprint in your device settings first, then turn this on.'
@@ -201,6 +203,8 @@ function SettingsScreen() {
               : result.reason === 'step_up_required'
                 ? 'For your security, sign in again before turning this on.'
                 : (result.message ?? 'We could not set up quick sign-in. Please try again.'),
+        undefined,
+        { tone: 'warning', icon: 'unlock' },
       );
     } finally {
       setQuickToggling(false);
@@ -208,17 +212,22 @@ function SettingsScreen() {
   };
 
   const handleLogout = () => {
-    Alert.alert('Sign out', 'Are you sure you want to sign out?', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Sign out',
-        style: 'destructive',
-        onPress: async () => {
-          await logout();
-          router.replace('/(auth)/login');
+    appAlert(
+      'Sign out?',
+      'You will need your password, or quick sign-in, to get back in.',
+      [
+        {
+          text: 'Sign out',
+          style: 'destructive',
+          onPress: async () => {
+            await logout();
+            router.replace('/(auth)/login');
+          },
         },
-      },
-    ]);
+        { text: 'Cancel', style: 'cancel' },
+      ],
+      { icon: 'log-out' },
+    );
   };
 
   const handleSetPin = () => {

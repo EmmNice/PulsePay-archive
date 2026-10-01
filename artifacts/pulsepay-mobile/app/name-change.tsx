@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
@@ -43,6 +43,7 @@ import {
 } from '@/lib/proofPicker';
 import { queryClient } from '@/lib/queryClient';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
+import { appAlert } from '@/lib/appDialog';
 
 function NameChangeScreen() {
   const colors = useColors();
@@ -165,7 +166,7 @@ function NameChangeScreen() {
       setRequestError(null);
       setRequestDoc(null);
       setRequestLetter(null);
-      Alert.alert('Request submitted', 'Our compliance team will review it. Nothing has changed yet.');
+      appAlert('Request submitted', 'Our compliance team will review it. Nothing has changed yet.');
     },
     onError: (err: unknown) => {
       setRequestError(
@@ -182,10 +183,10 @@ function NameChangeScreen() {
       setRequestTouched(false);
       setRequestError(null);
       setRequestDoc(null);
-      Alert.alert('Request withdrawn', 'You can submit a new one now.');
+      appAlert('Request withdrawn', 'You can submit a new one now.');
     },
     onError: (err: unknown) => {
-      Alert.alert(
+      appAlert(
         'Could not withdraw',
         err instanceof ApiError ? err.message : 'Please try again.',
       );
@@ -218,7 +219,7 @@ function NameChangeScreen() {
         ? new Date(result.nameChangeEffectiveAt)
         : null;
       if (effectiveAt && !Number.isNaN(effectiveAt.getTime())) {
-        Alert.alert(
+        appAlert(
           'Name change saved',
           `Your account will show the new name ${describeNameChangeTime(effectiveAt)} — ` +
             `${nameChangeCountdown(effectiveAt)}. Your name is used on statements and your ` +
@@ -233,7 +234,7 @@ function NameChangeScreen() {
     setRequestError(null);
 
     if (source === 'files') {
-      Alert.alert(
+      appAlert(
         'Attach a photo instead',
         'Choosing a PDF needs the next app update. For now, take or choose a photo of the document.',
       );
@@ -245,7 +246,7 @@ function NameChangeScreen() {
         ? await ImagePicker.requestCameraPermissionsAsync()
         : await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
-      Alert.alert(
+      appAlert(
         source === 'camera' ? 'Camera access needed' : 'Photo access needed',
         source === 'camera'
           ? 'PulsePay needs your camera so you can photograph your ID. You can enable it in Settings.'

@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -27,6 +26,7 @@ import {
   maskEmailForDisplay,
   type BiometricLoginAvailability,
 } from '@/lib/biometricLogin';
+import { appAlert } from '@/lib/appDialog';
 
 export default function LoginScreen() {
   const colors = useColors();
@@ -67,21 +67,27 @@ export default function LoginScreen() {
     if (!hardware.available) return;
     const label = biometricLabel(hardware.kind);
 
+    /*
+     * PulsePay's own dialog, not the system alert. It explains and asks; if the customer agrees,
+     * the phone's own biometric sheet then does the actual check — that part belongs to the
+     * operating system and cannot (and must not) be imitated by the app.
+     */
     await new Promise<void>((resolve) => {
-      Alert.alert(
+      appAlert(
         `Use ${label} next time?`,
-        `Sign in with ${label} instead of typing your password. You can turn this off in Settings at any time.`,
+        `Sign in with ${label} instead of typing your password. Your phone will ask you to confirm it's you. You can turn this off in Settings at any time.`,
         [
-          { text: 'Not now', style: 'cancel', onPress: () => resolve() },
           {
             text: `Use ${label}`,
             onPress: async () => {
               try {
                 const outcome = await enableBiometricLogin();
                 if (!outcome.enrolled && outcome.reason === 'keystore_refused') {
-                  Alert.alert(
+                  appAlert(
                     'Could not set up quick sign-in',
                     'Your device would not store the sign-in key securely. Add a screen lock in your device settings, then enable it from PulsePay Settings.',
+                    undefined,
+                    { tone: 'warning' },
                   );
                 }
               } catch {
@@ -90,8 +96,13 @@ export default function LoginScreen() {
               }
             },
           },
+          { text: 'Not now', style: 'cancel', onPress: () => resolve() },
         ],
-        { cancelable: true, onDismiss: () => resolve() },
+        {
+          cancelable: true,
+          onDismiss: () => resolve(),
+          icon: hardware.kind === 'face' ? 'smile' : 'unlock',
+        },
       );
     });
   }, [enableBiometricLogin]);

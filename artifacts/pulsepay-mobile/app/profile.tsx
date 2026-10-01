@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   FlatList,
   Modal,
   ScrollView,
@@ -30,6 +29,7 @@ import {
   initials,
   memberSinceLabel,
 } from '@/lib/profileLogic';
+import { appAlert } from '@/lib/appDialog';
 
 function Avatar({
   url,
@@ -122,7 +122,7 @@ function ProfileScreen() {
   const pickPhoto = async () => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
-      Alert.alert(
+      appAlert(
         'Photo access needed',
         'PulsePay needs access to your photos so you can set a profile picture. You can enable it in Settings.',
       );

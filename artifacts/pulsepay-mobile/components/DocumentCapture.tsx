@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ActivityIndicator, Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
@@ -14,6 +14,7 @@ import {
   TIER2_COMPRESSION_LADDER,
   type CapturedImage,
 } from '@/lib/kycTier2';
+import { appAlert } from '@/lib/appDialog';
 
 async function compressToProviderLimit(
   uri: string,
@@ -67,7 +68,7 @@ export function DocumentCapture({
 
   const accept = async (asset: ImagePicker.ImagePickerAsset): Promise<void> => {
     if (!asset.uri) {
-      Alert.alert(
+      appAlert(
         'Could not read that image',
         'Please try again, or choose a different photo.',
       );
@@ -82,7 +83,7 @@ export function DocumentCapture({
       );
 
       if (!result.image) {
-        Alert.alert(
+        appAlert(
           'That photo is too detailed',
           `It could not be compressed under our ${PSB_IMAGE_MAX_BASE64_CHARS.toLocaleString()}-character upload limit ` +
             `(smallest reached: ${result.smallestChars.toLocaleString()}). ` +
@@ -93,7 +94,7 @@ export function DocumentCapture({
 
       onChange(result.image);
     } catch {
-      Alert.alert(
+      appAlert(
         'Could not process that image',
         'Please try again, or choose a different photo.',
       );
@@ -103,7 +104,7 @@ export function DocumentCapture({
   const fromCamera = async () => {
     const permission = await ImagePicker.requestCameraPermissionsAsync();
     if (!permission.granted) {
-      Alert.alert(
+      appAlert(
         'Camera access needed',
         `PulsePay needs your camera to capture ${label.toLowerCase()}. You can enable it in Settings.`,
       );
@@ -125,7 +126,7 @@ export function DocumentCapture({
   const fromLibrary = async () => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
-      Alert.alert(
+      appAlert(
         'Photo access needed',
         `PulsePay needs access to your photos so you can attach ${label.toLowerCase()}. You can enable it in Settings.`,
       );

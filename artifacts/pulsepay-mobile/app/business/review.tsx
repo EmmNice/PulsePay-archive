@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -9,6 +9,7 @@ import { ScreenHeader } from '@/components/ScreenHeader';
 import { Button } from '@/components/Button';
 import { BUSINESS_TYPES, directorName, validateDraft } from '@/lib/business';
 import { useBusinessDraft } from './_layout';
+import { appAlert } from '@/lib/appDialog';
 
 export default function BusinessReviewScreen() {
   const colors = useColors();
@@ -53,7 +54,7 @@ export default function BusinessReviewScreen() {
       const message = e instanceof ApiError ? e.message : 'Something went wrong. Please try again.';
       setError(message);
       if (e instanceof ApiError && e.status === 409) {
-        Alert.alert('Nothing to submit', message, [
+        appAlert('Nothing to submit', message, [
           { text: 'OK', onPress: () => router.replace('/business') },
         ]);
       }

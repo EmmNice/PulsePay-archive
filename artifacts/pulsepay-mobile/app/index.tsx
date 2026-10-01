@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Redirect, router } from 'expo-router';
+import { Redirect } from 'expo-router';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useAuth } from '@/context/AuthContext';
@@ -149,15 +149,11 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
           {retryButtonLabel({ retrying, waitSeconds })}
         </Text>
       </TouchableOpacity>
-      {}
-      <TouchableOpacity
-        onPress={() => router.push('/support')}
-        style={styles.secondary}
-        testID="button-contact-support"
-        accessibilityRole="button"
-      >
-        <Text style={[styles.secondaryText, { color: colors.primary }]}>Contact Support</Text>
-      </TouchableOpacity>
+      {/*
+        No "Contact Support" here. This screen means the app cannot reach PulsePay — almost always
+        no connection — and the in-app support centre needs that same connection, so the link opened
+        a screen of spinners. Retry is the one action that can work from here.
+      */}
     </View>
   );
 }

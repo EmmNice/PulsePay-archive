@@ -29,6 +29,7 @@ import { CardSessionProvider } from '@/context/CardSessionContext';
 import { ThemeProvider, useThemePreference } from '@/context/ThemeContext';
 import { useColors } from '@/hooks/useColors';
 import { AppLockGate } from '@/components/AppLockGate';
+import { AppDialogHost } from '@/components/AppDialogHost';
 import { LaunchReveal } from '@/components/LaunchReveal';
 import { DeviceIntegrityGate } from '@/components/DeviceIntegrityGate';
 import { useNotificationTaps } from '@/hooks/useNotificationTaps';
@@ -171,6 +172,7 @@ export default function RootLayout() {
                       <AppLockGate>
                         <RootLayoutNav />
                       </AppLockGate>
+                      <AppDialogHost />
                       <LaunchReveal />
                       {}
                       <LaunchDiagnosticsComplete />

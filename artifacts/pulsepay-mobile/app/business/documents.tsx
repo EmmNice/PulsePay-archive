@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -8,6 +8,7 @@ import { api, ApiError } from '@/lib/api';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { DOCUMENT_KINDS } from '@/lib/business';
 import { KYC_DOC_MAX_BYTES, isAcceptedDocumentName } from '@/lib/kyc';
+import { appAlert } from '@/lib/appDialog';
 
 interface UploadedDoc {
   kind: string;
@@ -61,7 +62,7 @@ export default function BusinessDocumentsScreen() {
       queryClient.invalidateQueries({ queryKey: ['business-verification'] });
     },
     onError: (e: unknown) =>
-      Alert.alert(
+      appAlert(
         'Could not attach that',
         e instanceof ApiError ? e.message : e instanceof Error ? e.message : 'Please try again.',
       ),

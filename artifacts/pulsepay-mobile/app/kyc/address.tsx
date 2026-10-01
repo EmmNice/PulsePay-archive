@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -20,6 +20,7 @@ import {
   NG_STATES,
   PROOF_OF_ADDRESS_TYPES,
 } from '@/lib/kyc';
+import { appAlert } from '@/lib/appDialog';
 
 interface PickedDoc {
   uri: string;
@@ -48,7 +49,7 @@ export default function AddressScreen() {
 
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
-      Alert.alert(
+      appAlert(
         'Photo access needed',
         'PulsePay needs access to your photos so you can attach your proof of address. You can enable it in Settings.',
       );
@@ -87,7 +88,7 @@ export default function AddressScreen() {
 
     const permission = await ImagePicker.requestCameraPermissionsAsync();
     if (!permission.granted) {
-      Alert.alert(
+      appAlert(
         'Camera access needed',
         'PulsePay needs your camera to photograph your proof of address. You can enable it in Settings.',
       );

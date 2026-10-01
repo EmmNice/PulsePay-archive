@@ -186,10 +186,11 @@ describe('the account-load screen tells the truth per verdict', () => {
     }
   });
 
-  it('offers support rather than a network diagnostic as the way out', () => {
+  it('offers only Retry — no in-app support link, which needs the connection that is missing', () => {
     const launch = codeOnly(read('artifacts/pulsepay-mobile/app/index.tsx'));
-    expect(launch).toContain('Contact Support');
-    expect(launch).toContain("router.push('/support')");
+    expect(launch).not.toContain('Contact Support');
+    expect(launch).not.toContain("router.push('/support')");
+    expect(launch).toContain('testID="button-retry-session"');
     expect(launch).not.toContain("Why can't it connect?");
     expect(launch).not.toContain("router.push('/diagnostics')");
     expect(existsSync(path.join(REPO, 'artifacts/pulsepay-mobile/app/diagnostics.tsx'))).toBe(true);

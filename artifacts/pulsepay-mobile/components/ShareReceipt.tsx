@@ -1,6 +1,5 @@
 import { useState, type RefObject } from 'react';
 import {
-  Alert,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -15,6 +14,7 @@ import { useColors } from '@/hooks/useColors';
 import { OptionSheet } from '@/components/OptionSheet';
 import { exportReceiptImage, exportReceiptPdf } from '@/lib/receiptExport';
 import type { ReceiptData } from '@/lib/receipt';
+import { appAlert } from '@/lib/appDialog';
 
 export function ShareReceipt({
   receipt,
@@ -44,7 +44,7 @@ export function ShareReceipt({
             ? await exportReceiptImage(captureRef, receipt)
             : await exportReceiptPdf(receipt);
       if (!result.ok && result.reason !== 'CANCELLED') {
-        Alert.alert('Could not share the receipt', result.message);
+        appAlert('Could not share the receipt', result.message);
       } else if (result.ok) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       }

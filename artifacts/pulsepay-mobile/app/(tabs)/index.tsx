@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Alert,
   FlatList,
   Pressable,
   RefreshControl,
@@ -51,6 +50,7 @@ import {
 } from '@/lib/homeActions';
 import type { Transaction, Wallet } from '@/lib/types';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
+import { appAlert } from '@/lib/appDialog';
 
 function HomeScreen() {
   const colors = useColors();
@@ -122,7 +122,7 @@ function HomeScreen() {
         router.push('/onboarding/profile');
         return;
       }
-      Alert.alert('Could not create your account number', toUserMessage(err, 'generic'));
+      appAlert('Could not create your account number', toUserMessage(err, 'generic'));
     },
   });
 

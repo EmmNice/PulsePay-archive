@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Alert, Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { Button } from '@/components/Button';
+import { appAlert } from '@/lib/appDialog';
 
 export function SelfieCapture({
   value,
@@ -27,7 +28,7 @@ export function SelfieCapture({
     try {
       const permission = await ImagePicker.requestCameraPermissionsAsync();
       if (!permission.granted) {
-        Alert.alert(
+        appAlert(
           'Camera access needed',
           'PulsePay needs your camera to check that it is really you. You can enable it in Settings.',
         );
@@ -45,7 +46,7 @@ export function SelfieCapture({
 
       const asset = result.assets[0];
       if (!asset.base64) {
-        Alert.alert(
+        appAlert(
           'We could not read that photo',
           'Please try taking the selfie again.',
         );

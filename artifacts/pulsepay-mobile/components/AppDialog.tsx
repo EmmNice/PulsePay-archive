@@ -28,6 +28,8 @@ export function AppDialog({
   message,
   actions,
   onDismiss,
+  icon,
+  dismissable = true,
 }: {
   visible: boolean;
   tone?: DialogTone;
@@ -35,6 +37,10 @@ export function AppDialog({
   message?: string | null;
   actions?: DialogAction[];
   onDismiss: () => void;
+  /** Overrides the tone's icon — e.g. a face for a Face ID offer. */
+  icon?: keyof typeof Feather.glyphMap;
+  /** False: the Android back button and the backdrop do nothing; a button must be chosen. */
+  dismissable?: boolean;
 }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -51,11 +57,16 @@ export function AppDialog({
   const resolved: DialogAction[] = actions?.length ? actions : [{ label: 'OK' }];
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onDismiss}>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={dismissable ? onDismiss : () => {}}
+    >
       {}
       <Pressable
         style={styles.scrim}
-        onPress={resolved.length === 1 ? onDismiss : undefined}
+        onPress={dismissable && resolved.length === 1 ? onDismiss : undefined}
         accessible={false}
       >
         <View style={styles.centre} pointerEvents="box-none">
@@ -72,7 +83,7 @@ export function AppDialog({
             accessibilityRole="alert"
           >
             <View style={[styles.iconWrap, { backgroundColor: `${accent}18` }]}>
-              <Feather name={ICONS[tone]} size={22} color={accent} />
+              <Feather name={icon ?? ICONS[tone]} size={22} color={accent} />
             </View>
 
             <Text style={[styles.title, { color: colors.foreground }]}>{title}</Text>
@@ -81,7 +92,7 @@ export function AppDialog({
             ) : null}
 
             <View style={styles.actions}>
-              {resolved.map((action) => {
+              {resolved.map((action, index) => {
                 const isQuiet = action.quiet;
                 const textColour = action.destructive
                   ? colors.destructive
@@ -90,7 +101,7 @@ export function AppDialog({
                     : colors.primaryForeground;
                 return (
                   <TouchableOpacity
-                    key={action.label}
+                    key={`${action.label}-${index}`}
                     onPress={() => {
                       onDismiss();
                       action.onPress?.();

@@ -40,7 +40,7 @@ import {
   shouldForgetBiometricCredentialForStatus,
   transientFailureMessage,
 } from '@/lib/authFailure';
-import { storeSigningSecret } from '@/lib/requestSigning';
+import { clearSigningSecret, storeSigningSecret } from '@/lib/requestSigning';
 import {
   clearQueryCacheForAuthChange,
   hydrateQueryCache,
@@ -581,6 +581,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await withTimeout(api.post('/api/auth/logout'));
     } catch {}
     await clearSession();
+    /*
+     * The request-signing secret belongs to the account that is leaving. It was never cleared, so
+     * the next account on this phone signed its payments with the previous account's key until its
+     * own sign-in happened to replace it — and the server refuses a signature made with someone
+     * else's key.
+     */
+    await clearSigningSecret().catch(() => {});
     await clearQueryCacheForAuthChange();
     setUser(null);
   }, []);

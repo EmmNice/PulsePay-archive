@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -36,6 +35,7 @@ import {
   validatePasswordChange,
   type SessionRow,
 } from '@/lib/securityLogic';
+import { appAlert } from '@/lib/appDialog';
 
 const SESSIONS_KEY = ['sessions'] as const;
 
@@ -89,14 +89,14 @@ function SecurityCenterScreen() {
       return;
     }
     if (!txnBioAvailable) {
-      Alert.alert(
+      appAlert(
         `${txnBioLabel} unavailable`,
         'Set up Face ID or a fingerprint in your device settings first, then try again.',
       );
       return;
     }
     if (!hasPin) {
-      Alert.alert(
+      appAlert(
         'Set your transaction PIN first',
         'Biometric approval is a shortcut to your transaction PIN, so the PIN has to exist before it can be enrolled.',
         [
@@ -129,7 +129,7 @@ function SecurityCenterScreen() {
         return;
       }
       setShowTxnBioPinPad(false);
-      Alert.alert(
+      appAlert(
         `Could not enable ${txnBioLabel}`,
         result.message ?? 'Please try again in a moment.',
       );
@@ -166,7 +166,7 @@ function SecurityCenterScreen() {
       if (value) {
         const availability = await enableBiometric();
         if (!availability.available) {
-          Alert.alert(
+          appAlert(
             'Biometrics unavailable',
             'Set up Face ID or a fingerprint in your device settings first, then try again.',
           );
@@ -464,7 +464,7 @@ function SecurityCenterScreen() {
                 title={`Sign out of all other devices (${others.length})`}
                 variant="outline"
                 onPress={() =>
-                  Alert.alert(
+                  appAlert(
                     'Sign out other devices?',
                     'This will end your session on every device except this one.',
                     [

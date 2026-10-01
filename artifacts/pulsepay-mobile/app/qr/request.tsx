@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import QRCode from 'react-native-qrcode-svg';
@@ -11,6 +11,7 @@ import { FormInput } from '@/components/FormInput';
 import { CurrencyInput } from '@/components/CurrencyInput';
 import { parseAmountInput } from '@workspace/money-rules';
 import { formatQrAmount, type QrCodeSummary } from '@/lib/qrCode';
+import { appAlert } from '@/lib/appDialog';
 
 export default function QrRequestScreen() {
   const colors = useColors();
@@ -34,7 +35,7 @@ export default function QrRequestScreen() {
       queryClient.invalidateQueries({ queryKey: ['qr-merchant'] });
     },
     onError: (e: unknown) =>
-      Alert.alert(
+      appAlert(
         'Could not create that request',
         e instanceof ApiError ? e.message : 'Please try again.',
       ),

@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   ScrollView,
   Share,
   StyleSheet,
@@ -26,6 +25,7 @@ import {
   type QrCodeSummary,
   type QrEligibility,
 } from '@/lib/qrCode';
+import { appAlert } from '@/lib/appDialog';
 
 interface QrMerchantResponse {
   provider: { enabled: boolean };
@@ -58,7 +58,7 @@ export default function QrHomeScreen() {
     mutationFn: () => api.post('/api/qr/merchant', {}),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['qr-merchant'] }),
     onError: (e: unknown) =>
-      Alert.alert(
+      appAlert(
         'Could not set up QR payments',
         e instanceof ApiError ? e.message : 'Please try again.',
       ),
@@ -72,7 +72,7 @@ export default function QrHomeScreen() {
       queryClient.invalidateQueries({ queryKey: ['qr-merchant'] });
     },
     onError: (e: unknown) =>
-      Alert.alert(
+      appAlert(
         'Could not create that code',
         e instanceof ApiError ? e.message : 'Please try again.',
       ),
