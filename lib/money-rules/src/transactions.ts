@@ -111,7 +111,26 @@ export interface ClassifiableTransaction {
   status?: string | null;
   fromWalletId?: number | null;
   toWalletId?: number | null;
+  /**
+   * Set by the SERVER when the other side is a PulsePay customer (api-server
+   * transactions/counterparty.ts). Never inferred on a client from a name or a bank string.
+   */
+  counterpartyIsPulsePay?: boolean | null;
 }
+
+/**
+ * Bank-rail rows the server has proven were between two PulsePay customers.
+ *
+ * Re-labelled as the PulsePay transfers they are. Category and label change; direction does not,
+ * and neither does anything that decides an amount or a total — so web, mobile and the statement
+ * still add up identically.
+ */
+const PEER_RELABEL: Readonly<Record<string, TxClassification>> = {
+  funding: { label: "Transfer received", category: "transfer", direction: "in" },
+  credit: { label: "Transfer received", category: "transfer", direction: "in" },
+  topup: { label: "Transfer received", category: "transfer", direction: "in" },
+  bank_transfer: { label: "Transfer sent", category: "transfer", direction: "out" },
+};
 
 /** The lower-cased type key a row is classified under. Platforms use it to pick an icon. */
 export function transactionTypeKey(tx: ClassifiableTransaction): string {
@@ -128,7 +147,9 @@ export function classifyTransaction(
   tx: ClassifiableTransaction,
   myWalletId?: number | null,
 ): TxClassification {
-  const mapped = TRANSACTION_TYPES[transactionTypeKey(tx)];
+  const key = transactionTypeKey(tx);
+  if (tx.counterpartyIsPulsePay === true && PEER_RELABEL[key]) return PEER_RELABEL[key]!;
+  const mapped = TRANSACTION_TYPES[key];
   if (mapped) return mapped;
 
   const label = humaniseType(tx.type);

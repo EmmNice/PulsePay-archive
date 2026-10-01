@@ -35,6 +35,7 @@ import { toKobo } from "../flutterwave";
 import { subKobo, koboToNumber } from "../money";
 import { postPlatformPair } from "../ledgerPost";
 import { computeInboundFee } from "../fees";
+import { recordInboundOrigin, type OriginDecision } from "../transactions/inboundOrigin";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { balanceCapForWallet } from "../limits";
 import { parsePsbUpgradedTier } from "../psb-format";
@@ -1278,16 +1279,42 @@ export async function processInboundEvent(opts: {
       }
     }
 
+    /*
+     * ── 9. Who it came from ────────────────────────────────────────────────────
+     *
+     * After the credit and its fee have committed, and outside both: it changes no money, so its
+     * failure must not reach the delivery's outcome. See transactions/inboundOrigin.ts for when a
+     * sender counts as another PulsePay customer.
+     */
+    let origin: OriginDecision | null = null;
+    const creditTxId = Number(updated?.transaction?.id);
+    if (evt.kind === "bank_credit" && Number.isSafeInteger(creditTxId) && creditTxId > 0) {
+      try {
+        origin = await recordInboundOrigin({
+          creditTransactionId: creditTxId,
+          recipientUserId: userId,
+          grossAmount: amount,
+          destinationAccount: evt.accountNumber,
+          senderName: evt.senderName,
+          senderAccountNumber: evt.senderAccountNumber,
+          senderBank: evt.senderBank,
+          providerRef: evt.providerRef,
+        });
+      } catch (originErr: any) {
+        console.warn(`${tag} origin not recorded for ref=${evt.providerRef}: ${originErr?.message ?? originErr}`);
+      }
+    }
+
     // Payment-source telemetry for reconciliation (Module 4 §4).
     console.log(
       `${tag} 💰 ref=${evt.providerRef} user=${userId} sender="${evt.senderName ?? "?"}" ` +
         `senderAcct=${evt.senderAccountNumber ?? "?"} senderBank=${evt.senderBank ?? "?"} ` +
-        `credited=₦${netCredit}`,
+        `credited=₦${netCredit} origin=${origin?.peerKind ?? "unrecorded"}/${origin?.matchMethod ?? "-"}`,
     );
     await markLog("processed");
     await markQueue("done");
 
-    await notifyCredit(userId, netCredit, evt, updated).catch(() => {});
+    await notifyCredit(userId, netCredit, evt, updated, origin).catch(() => {});
   } catch (err: any) {
     console.error(`${tag} Async processing error:`, err?.stack ?? err?.message);
     await markLog("failed", "exception");
@@ -2088,6 +2115,7 @@ async function notifyCredit(
   amount: number,
   evt: NormalizedInboundEvent,
   updated: any,
+  origin: OriginDecision | null = null,
 ): Promise<void> {
   const [u] = await db
     .select({ email: users.email, firstName: users.firstName, phone: users.phone })
@@ -2097,7 +2125,18 @@ async function notifyCredit(
   const balance = updated?.wallet?.balance ?? updated?.balance ?? "0";
   const fmtAmt = `₦${amount.toLocaleString("en-NG")}`;
   const isCard = evt.kind === "card_credit";
-  const source = evt.senderName || evt.senderBank || "Bank Transfer";
+  // A PulsePay sender is named from their own profile, not from what the sending bank typed.
+  let peerName: string | null = null;
+  if (origin?.peerKind === "pulsepay" && origin.peerUserId) {
+    const [peer] = await db
+      .select({ firstName: users.firstName, lastName: users.lastName })
+      .from(users)
+      .where(eq(users.id, origin.peerUserId))
+      .catch(() => [] as { firstName: string | null; lastName: string | null }[]);
+    const full = [peer?.firstName, peer?.lastName].map((p) => String(p ?? "").trim()).filter(Boolean).join(" ");
+    peerName = full ? `${full} on PulsePay` : "a PulsePay user";
+  }
+  const source = peerName || evt.senderName || evt.senderBank || "Bank Transfer";
 
   /*
    * Push and the in-app row FIRST, and above the email guard below.

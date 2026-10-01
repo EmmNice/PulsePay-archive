@@ -67,6 +67,7 @@ export interface Transaction {
   counterpartyName?: string | null;
   counterpartyBank?: string | null;
   counterpartyAccountNumber?: string | null;
+  counterpartyIsPulsePay?: boolean | null;
   displayTitle?: string | null;
   meterToken?: string | null;
 }

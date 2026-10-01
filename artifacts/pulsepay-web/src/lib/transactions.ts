@@ -77,7 +77,10 @@ const TYPE_ICONS: Readonly<Record<string, ComponentType<{ className?: string }>>
 
 export function classifyTransaction(tx: RawTransaction, myWalletId?: number | null): TxMeta {
   const meta = classifyShared(tx, myWalletId);
-  const icon =
-    TYPE_ICONS[transactionTypeKey(tx)] ?? (meta.direction === "in" ? ArrowDownLeft : ArrowUpRight);
+  // A bank-rail row the server proved was PulsePay-to-PulsePay is drawn as the transfer it is.
+  const peer = tx.counterpartyIsPulsePay === true && meta.category === "transfer";
+  const icon = peer
+    ? (meta.direction === "in" ? ArrowDownLeft : ArrowUpRight)
+    : TYPE_ICONS[transactionTypeKey(tx)] ?? (meta.direction === "in" ? ArrowDownLeft : ArrowUpRight);
   return { ...meta, icon };
 }

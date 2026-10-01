@@ -1,7 +1,7 @@
 import PDFDocument from "pdfkit";
 import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { db } from "./db";
-import { transactions, platformRevenue, virtualAccounts, users, wallets, bankTransfers, VIRTUAL_ACCOUNT_PROVIDER_PSB } from "@workspace/db";
+import { transactions, platformRevenue, virtualAccounts, users, wallets, bankTransfers, transactionOrigins, VIRTUAL_ACCOUNT_PROVIDER_PSB } from "@workspace/db";
 import { DatabaseStorage } from "./storage";
 import { recordStatementIssue } from "./statement-verification";
 import {
@@ -344,6 +344,38 @@ export async function assembleStatement(params: {
     }
   }
 
+  /*
+   * Who each inbound credit came from, as recorded when it arrived (transactions/inboundOrigin.ts).
+   * A bank-rail credit the server proved was from another PulsePay customer reads "Ada Obi ·
+   * PulsePay" — the same name history shows. Scoped to this customer's own rows. Labels only:
+   * nothing here changes an amount, a balance or a total.
+   */
+  const originLabelByTx = new Map<number, string>();
+  if (page.length > 0) {
+    const originRows = await db
+      .select({
+        transactionId: transactionOrigins.transactionId,
+        peerKind: transactionOrigins.peerKind,
+        peerName: transactionOrigins.peerName,
+        peerBank: transactionOrigins.peerBank,
+        firstName: users.firstName,
+        lastName: users.lastName,
+      })
+      .from(transactionOrigins)
+      .leftJoin(users, eq(users.id, transactionOrigins.peerUserId))
+      .where(and(
+        eq(transactionOrigins.userId, userId),
+        inArray(transactionOrigins.transactionId, page.map((r) => r.id)),
+      ))
+      .catch(() => [] as never[]);
+    for (const o of originRows as Array<{ transactionId: number; peerKind: string; peerName: string | null; peerBank: string | null; firstName: string | null; lastName: string | null }>) {
+      const label = o.peerKind === "pulsepay"
+        ? [[o.firstName, o.lastName].filter(Boolean).join(" ") || "PulsePay user", "PulsePay"].join(" · ")
+        : [o.peerName, o.peerBank].filter(Boolean).join(" · ");
+      if (label) originLabelByTx.set(o.transactionId, label);
+    }
+  }
+
   const statementRows: StatementRow[] = [];
   const generatedAt = new Date();
   let debits = 0;
@@ -376,7 +408,8 @@ export async function assembleStatement(params: {
       date: r.createdAt,
       description: describe({
         ...r,
-        counterparty: counterpartyFor(r, wallet.id, externalNameByRef, internalNameByWallet),
+        counterparty:
+          originLabelByTx.get(r.id) ?? counterpartyFor(r, wallet.id, externalNameByRef, internalNameByWallet),
       }),
       reference: bankTransferPublicReference ?? r.walletTransactionReference ?? null,
       providerReference: r.type === "bank_transfer" ? null : r.gatewayTransactionReference ?? null,

@@ -15,7 +15,7 @@ export interface MoneyErrorView {
 
 export function useMoneyError(context: ErrorContext = 'transfer') {
   return useCallback(
-    (error: unknown): MoneyErrorView => {
+    (error: unknown, hints: { account?: string | null } = {}): MoneyErrorView => {
       const { action, requiredTier, retryable, mayHaveMoved } =
         classifyRestriction(error);
       const message = toUserMessage(error, context);
@@ -119,7 +119,13 @@ export function useMoneyError(context: ErrorContext = 'transfer') {
             message:
               'Send to this account from the PulsePay tab — it arrives instantly and free.',
             ctaLabel: 'Send within PulsePay',
-            onCta: () => router.replace('/send-internal'),
+            // Carry the account number across, so the customer is not asked to type it again.
+            onCta: () =>
+              router.replace(
+                hints.account
+                  ? { pathname: '/send-internal', params: { account: String(hints.account) } }
+                  : '/send-internal',
+              ),
             canRetry: false,
             mayHaveMoved: false,
           };

@@ -120,13 +120,17 @@ export interface RawTransaction {
   counterpartyName?: string | null;
   counterpartyBank?: string | null;
   counterpartyAccountNumber?: string | null;
+  counterpartyIsPulsePay?: boolean | null;
   displayTitle?: string | null;
 }
 
 export function classifyTransaction(tx: RawTransaction, myWalletId?: number | null): TxMeta {
   const meta = classifyShared(tx, myWalletId);
-  const icon =
-    TYPE_ICONS[transactionTypeKey(tx)] ?? (meta.direction === 'in' ? 'arrow-down-left' : 'arrow-up-right');
+  // A bank-rail row the server proved was PulsePay-to-PulsePay is drawn as the transfer it is.
+  const peer = tx.counterpartyIsPulsePay === true && meta.category === 'transfer';
+  const icon = peer
+    ? (meta.direction === 'in' ? 'arrow-down-left' : 'arrow-up-right')
+    : TYPE_ICONS[transactionTypeKey(tx)] ?? (meta.direction === 'in' ? 'arrow-down-left' : 'arrow-up-right');
   return { ...meta, icon };
 }
 

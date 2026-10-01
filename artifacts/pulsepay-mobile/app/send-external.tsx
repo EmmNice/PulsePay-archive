@@ -337,7 +337,7 @@ function SendExternalScreen() {
         setStep('pending');
       }
     } catch (err: unknown) {
-      const view = describeError(err);
+      const view = describeError(err, { account: accountNumber });
 
       if (view.action === 'retry' || view.action === 'step-up') {
         setPinError(view.message);

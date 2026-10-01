@@ -1,7 +1,7 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { db } from "../db.js";
-import { bankTransfers, users, wallets } from "@workspace/db";
+import { bankTransfers, transactionOrigins, users, wallets } from "@workspace/db";
 import { isInternalReference, sanitizeCustomerNote } from "./customerFacing.js";
 import { customerReference, referenceDate } from "./customerReference.js";
 import { sanitizeProductTitle } from "../bills/productTitle.js";
@@ -20,6 +20,8 @@ export interface Counterparty {
   name: string | null;
   bank?: string | null;
   accountNumber?: string | null;
+  /** The other side is a PulsePay customer — by the internal rail, or proven on the bank rail. */
+  isPulsePay?: boolean;
 }
 
 const WALLET_TO_WALLET = new Set(["transfer_out", "transfer_in"]);
@@ -100,7 +102,7 @@ export async function resolveCounterpartiesAndReferences(
 
     for (const [txId, walletId] of walletIdByTx) {
       const name = nameByWallet.get(walletId) ?? null;
-      if (name) out.set(txId, { name, bank: "PulsePay" });
+      if (name) out.set(txId, { name, bank: "PulsePay", isPulsePay: true });
     }
   }
 
@@ -149,7 +151,76 @@ export async function resolveCounterpartiesAndReferences(
     }
   }
 
+  await applyRecordedOrigins(rows, myWalletId, out);
+
   return { counterparties: out, publicReferences: publicRefByTx };
+}
+
+/**
+ * Origins recorded when the money moved (transactions/inboundOrigin.ts). Scoped to the wallet's
+ * owner in SQL, so a row id cannot be used to read someone else's sender.
+ */
+async function applyRecordedOrigins(
+  rows: readonly CounterpartySource[],
+  myWalletId: number,
+  out: Map<number, Counterparty>,
+): Promise<void> {
+  const ids = rows.map((r) => r.id).filter((id) => Number.isSafeInteger(id));
+  if (!ids.length) return;
+
+  const origins = await db
+    .select({
+      transactionId: transactionOrigins.transactionId,
+      peerKind: transactionOrigins.peerKind,
+      peerUserId: transactionOrigins.peerUserId,
+      peerName: transactionOrigins.peerName,
+      peerBank: transactionOrigins.peerBank,
+      peerAccountLast4: transactionOrigins.peerAccountLast4,
+    })
+    .from(transactionOrigins)
+    .where(
+      and(
+        inArray(transactionOrigins.transactionId, ids),
+        sql`${transactionOrigins.userId} = (SELECT user_id FROM wallets WHERE id = ${myWalletId})`,
+      ),
+    )
+    .catch((err: any) => {
+      console.warn(`[Counterparty] could not read transaction origins: ${err?.message}`);
+      return [] as {
+        transactionId: number;
+        peerKind: string;
+        peerUserId: string | null;
+        peerName: string | null;
+        peerBank: string | null;
+        peerAccountLast4: string | null;
+      }[];
+    });
+  if (!origins.length) return;
+
+  const peerIds = [...new Set(origins.map((o) => o.peerUserId).filter((id): id is string => !!id))];
+  const nameByUser = new Map<string, string | null>();
+  if (peerIds.length) {
+    const people = await db
+      .select({ id: users.id, firstName: users.firstName, lastName: users.lastName })
+      .from(users)
+      .where(inArray(users.id, peerIds))
+      .catch(() => [] as { id: string; firstName: string | null; lastName: string | null }[]);
+    for (const p of people) nameByUser.set(p.id, fullNameOf(p));
+  }
+
+  for (const o of origins) {
+    const masked = o.peerAccountLast4 ? `••••${o.peerAccountLast4}` : null;
+    if (o.peerKind === "pulsepay") {
+      out.set(o.transactionId, {
+        name: (o.peerUserId && nameByUser.get(o.peerUserId)) || "PulsePay user",
+        bank: "PulsePay",
+        accountNumber: masked,
+        isPulsePay: true,
+      });
+    } else if (!out.has(o.transactionId) && (o.peerName || o.peerBank)) {
+      out.set(o.transactionId, { name: o.peerName, bank: o.peerBank, accountNumber: masked });
+    }
+  }
 }
 
 export async function withCounterparties<T extends CounterpartySource>(
@@ -159,6 +230,7 @@ export async function withCounterparties<T extends CounterpartySource>(
   counterpartyName?: string | null;
   counterpartyBank?: string | null;
   counterpartyAccountNumber?: string | null;
+  counterpartyIsPulsePay?: boolean;
   displayTitle?: string;
   customerReference?: string;
 })[]> {
@@ -211,6 +283,7 @@ export async function withCounterparties<T extends CounterpartySource>(
             ...(c.accountNumber !== undefined
               ? { counterpartyAccountNumber: c.accountNumber }
               : {}),
+            ...(c.isPulsePay ? { counterpartyIsPulsePay: true } : {}),
           }
         : {}),
     };

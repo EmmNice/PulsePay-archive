@@ -44,6 +44,7 @@ import { runVirtualAccountProviderMigration } from "./migrate_virtual_account_pr
 import { runProviderTierMigration } from "./migrate_provider_tier";
 import { runAccountUniquenessMigration } from "./migrate_account_uniqueness";
 import { ensureCreditQuarantineTable } from "./migrate_credit_quarantine";
+import { ensureTransactionOriginsTable } from "./migrate_transaction_origins";
 import { ensureDoubleEntryLedger } from "./migrate_double_entry_ledger";
 import { runLedgerBackfill } from "./ledgerBackfill";
 import { verifyLiveLedger, describeVerification } from "./ledgerVerify";
@@ -783,6 +784,15 @@ app.use("/api/", generalApiLimiter);
       { err: e },
       "Credit-quarantine migration FAILED — unattributable inbound credits cannot be recorded",
     );
+  }
+  /*
+   * Who an inbound credit came from — lets a bank-rail credit from another PulsePay customer show
+   * as a PulsePay transfer. A failure here costs labels, never money: credits are written without it.
+   */
+  try {
+    await ensureTransactionOriginsTable();
+  } catch (e) {
+    logger.error({ err: e }, "Transaction-origins migration FAILED — inbound credits will show without their sender");
   }
   /*
    * ── THE DOUBLE-ENTRY JOURNAL ────────────────────────────────────────────────

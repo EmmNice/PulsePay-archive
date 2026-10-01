@@ -2122,6 +2122,50 @@ export const webhookLogs = pgTable("webhook_logs", {
 }));
 export type WebhookLog = typeof webhookLogs.$inferSelect;
 
+// ── Where an inbound credit came from ───────────────────────────────────────
+//
+// One row per ledger row whose counterparty the server established at the time the money
+// moved — today, inbound bank-rail credits. The `transactions` row is unchanged (same type, same
+// amount, same idempotency marker); this table only says WHO it was from, so history, receipts
+// and statements can say "Transfer from Ada Obi · PulsePay" instead of "Money added".
+//
+// `peer_kind = 'pulsepay'` only when the server could prove it: the sender's account number is a
+// PulsePay wallet AND the sending bank is the PulsePay partner bank, or the credit pairs with a
+// PulsePay customer's own outgoing `bank_transfers` row (same destination account, same amount,
+// not already paired). Anything weaker is recorded as an ordinary bank sender.
+export const transactionOrigins = pgTable("transaction_origins", {
+  id: serial("id").primaryKey(),
+  /** The ledger row this describes. One origin per row. */
+  transactionId: integer("transaction_id").notNull().unique(),
+  /** The customer whose row it is. Every read is scoped to this. */
+  userId: varchar("user_id").notNull(),
+  /** 'in' for the receiver's credit, 'out' for the sender's paired debit. */
+  direction: text("direction").notNull(),
+  /** 'pulsepay' (another PulsePay customer) or 'bank' (anyone else). */
+  peerKind: text("peer_kind").notNull(),
+  /** Set only when peer_kind = 'pulsepay'. The name is read from the user at display time. */
+  peerUserId: varchar("peer_user_id"),
+  /** The name the sending bank supplied. Shown only for 'bank' senders. */
+  peerName: text("peer_name"),
+  peerBank: text("peer_bank"),
+  /** Last four digits only — enough to recognise, not enough to reuse. */
+  peerAccountLast4: text("peer_account_last4"),
+  /** 'sender_account', 'bank_transfer_link', 'sender_account+bank_transfer_link' or 'none'. */
+  matchMethod: text("match_method").notNull(),
+  /** The sender's `bank_transfers` row this credit was paired with. Pairs at most once. */
+  linkedBankTransferId: integer("linked_bank_transfer_id"),
+  /** The other side's ledger row, when paired. */
+  linkedTransactionId: integer("linked_transaction_id"),
+  providerRef: text("provider_ref"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => ({
+  byUser: index("transaction_origins_user_idx").on(t.userId),
+  linkedOnce: uniqueIndex("transaction_origins_linked_transfer_idx")
+    .on(t.linkedBankTransferId, t.direction)
+    .where(sql`linked_bank_transfer_id IS NOT NULL`),
+}));
+
+
 // ── Inbound Credit Quarantine (suspense account) ───────────────────────────────
 //
 // Real money that arrived and CANNOT be attributed to exactly one customer.
