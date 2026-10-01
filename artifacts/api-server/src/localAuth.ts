@@ -20,6 +20,7 @@ import { authLimiter, registrationLimiter, otpLimiter, requireRecentActivity, de
 import { foreignBearerFamily, respondUnauthorized } from "./bearerSession";
 import { revokeFamiliesForSession, revokeFamily } from "./refreshTokenStore";
 import { deviceModelFromHeaders } from "./deviceModel";
+import { describeSignInDevice } from "./signInDevice";
 import {
   biometricEnrolmentStatus,
   issueBiometricToken,
@@ -1648,7 +1649,8 @@ export function registerLocalAuthRoutes(app: Express) {
       // Fire login security alert (non-blocking) — standard banking notification
       if (!user.isAdmin && !user.isSuperAdmin) {
         const ip = getClientIp(req) || "Unknown";
-        const ua = ((req.headers["user-agent"] as string) || "Unknown device").slice(0, 80);
+        // The phone or browser, in words — not the app's HTTP library ("okhttp/4.12.0").
+        const ua = describeSignInDevice(req.headers).slice(0, 80);
         const time = new Date().toLocaleString("en-NG", { timeZone: "Africa/Lagos" });
         if (user.email) {
           sendEmail({

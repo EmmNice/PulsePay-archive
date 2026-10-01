@@ -1847,7 +1847,15 @@ export async function logSecurityEvent(
   }
 }
 
+/**
+ * The visitor's address: `req.ip`, which clientAddress.ts resolves through Cloudflare.
+ *
+ * This used to take the LEFT-MOST X-Forwarded-For entry, which is whatever the caller chose to send
+ * — and behind Cloudflare it was the Cloudflare edge for everyone. The header is only a fallback for
+ * hand-built request objects that carry no `ip`.
+ */
 export function getClientIp(req: any): string {
-  const forwarded = req.headers["x-forwarded-for"] as string | undefined;
-  return forwarded?.split(",")[0]?.trim() ?? req.ip ?? "unknown";
+  if (typeof req?.ip === "string" && req.ip) return req.ip;
+  const forwarded = req?.headers?.["x-forwarded-for"] as string | undefined;
+  return forwarded?.split(",")[0]?.trim() || "unknown";
 }

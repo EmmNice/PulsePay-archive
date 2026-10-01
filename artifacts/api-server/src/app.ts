@@ -44,6 +44,7 @@ import { runVirtualAccountProviderMigration } from "./migrate_virtual_account_pr
 import { runProviderTierMigration } from "./migrate_provider_tier";
 import { runAccountUniquenessMigration } from "./migrate_account_uniqueness";
 import { ensureCreditQuarantineTable } from "./migrate_credit_quarantine";
+import { cloudflareClientIp } from "./clientAddress";
 import { ensureTransactionOriginsTable } from "./migrate_transaction_origins";
 import { ensureSupportUploadsTable } from "./migrate_support_uploads";
 import { ensureDoubleEntryLedger } from "./migrate_double_entry_ledger";
@@ -128,6 +129,8 @@ const httpServer = createServer(app);
 // Trust the first proxy layer — required for correct client IP in rate
 // limiters behind any reverse proxy (Railway included).
 app.set("trust proxy", 1);
+// Behind Cloudflare, `req.ip` above is a Cloudflare edge. This makes it the visitor. See clientAddress.ts.
+app.use(cloudflareClientIp);
 
 /*
  * Stop announcing the framework.

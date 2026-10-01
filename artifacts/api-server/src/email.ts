@@ -1085,7 +1085,7 @@ export function loginAlertEmailHtml(firstName: string, userAgent: string, ip: st
     <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, we noticed a new sign-in to your PulsePay account.</p>
     <div style="background:#FFFBEB;border:2px solid #FDE68A;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
       <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Time", time)}
-        ${detailRow("Device / Browser", userAgent.slice(0, 80))}
+        ${detailRow("Device", userAgent.slice(0, 80))}
         ${detailRow("IP Address", ip)}
       </table>
     </div>
