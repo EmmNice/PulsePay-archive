@@ -10,8 +10,10 @@ const codeOnly = (s: string) =>
 const screen = codeOnly(read('artifacts/pulsepay-mobile/app/onboarding/profile.tsx'));
 
 describe('a finished customer can open the address form', () => {
-  it('no longer bounces them to the tabs', () => {
-    expect(screen).not.toContain("router.replace('/(tabs)')");
+  it('no longer bounces them to the tabs — an edit returns before the sign-up hand-off', () => {
+    const success = screen.slice(screen.indexOf('onSuccess:'));
+    expect(success.indexOf('router.back()')).toBeLessThan(success.indexOf("router.replace('/(tabs)')"));
+    expect(success).toMatch(/if \(editing\) \{\s*router\.back\(\);\s*return;/);
   });
 
   it('recognises the completed case instead of refusing it', () => {
@@ -28,8 +30,8 @@ describe('saving an edit returns the customer, never pushes them onward', () => 
     expect(screen).toMatch(/if \(editing\) \{[\s\S]{0,120}?router\.back\(\)/);
   });
 
-  it('keeps the onboarding hand-off for a customer who is genuinely mid-signup', () => {
-    expect(screen).toContain("pathname: '/onboarding/account'");
+  it('finishes registration into the app for a customer who is genuinely mid-signup (no BVN step)', () => {
+    expect(screen).toContain("router.replace('/(tabs)')");
   });
 
   it('refetches card eligibility, or the card screen still asks for the postcode just saved', () => {

@@ -95,12 +95,9 @@ export function mustLeaveForRegistration(
 ): boolean {
   if (!stop) return false;
   const segment = firstSegment ?? '';
-  if ((OPEN_DURING_REGISTRATION as readonly string[]).includes(segment)) return false;
   /*
-   * Registration's last screen offers BVN verification straight away, before the PIN. Only the
-   * PIN is outstanding by then and the server already allows identity checks, so the customer is
-   * not pulled out of it; the PIN screen follows when they reach the app.
+   * BVN verification (`kyc`) is NOT open here. It is a tier upgrade done after registration and
+   * sign-in, never a step of creating the account.
    */
-  if (stop === 'pin' && segment === 'kyc') return false;
-  return true;
+  return !(OPEN_DURING_REGISTRATION as readonly string[]).includes(segment);
 }

@@ -80,9 +80,10 @@ describe('mustLeaveForRegistration: no route into the app is left open', () => {
     }
   });
 
-  it('lets a customer with only the PIN outstanding finish the BVN step registration offers', () => {
-    expect(mustLeaveForRegistration('pin', 'kyc')).toBe(false);
-    expect(mustLeaveForRegistration('pin', '(tabs)')).toBe(true);
+  it('BVN is not part of registration: the Verify screens are closed until registration is done', () => {
+    for (const stop of ['email', 'phone', 'profile', 'pin'] as const) {
+      expect(mustLeaveForRegistration(stop, 'kyc'), stop).toBe(true);
+    }
   });
 
   it('does nothing once registration is complete', () => {
@@ -123,7 +124,16 @@ describe('the gate is wired into every way into the app', () => {
   it('the details screen refreshes the user before moving on, or the gate would bounce them back', () => {
     const profile = read('app', 'onboarding', 'profile.tsx');
     const success = profile.slice(profile.indexOf('onSuccess: async'));
-    expect(success.indexOf('await refreshUser()')).toBeLessThan(success.indexOf("pathname: '/onboarding/account'"));
+    expect(success.indexOf('await refreshUser()')).toBeLessThan(success.indexOf("router.replace('/(tabs)')"));
+  });
+
+  it('registration ends at "About you" — it never sends the customer into BVN', () => {
+    const profile = read('app', 'onboarding', 'profile.tsx');
+    const success = profile.slice(profile.indexOf('onSuccess: async'), profile.indexOf('onError:', profile.indexOf('onSuccess: async')));
+    expect(success).not.toContain('/kyc');
+    expect(success).not.toContain("pathname: '/onboarding/account'");
+    expect(profile).not.toContain('Step 3 of 4');
+    expect(read('app', 'onboarding', 'account.tsx')).not.toContain('Step 4 of 4');
   });
 
   it('no quick sign-in offer in the middle of registration', () => {

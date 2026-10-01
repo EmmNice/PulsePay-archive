@@ -63,7 +63,7 @@ export default function OnboardingAccountScreen() {
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
       <ScreenHeader
         title="Your account"
-        subtitle={provisioned ? 'Ready to use' : 'Step 4 of 4'}
+        subtitle={provisioned ? 'Ready to use' : 'Get your account number'}
       />
 
       <View style={[styles.body, { paddingBottom: insets.bottom + 24 }]}>

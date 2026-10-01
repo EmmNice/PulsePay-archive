@@ -161,10 +161,13 @@ export default function OnboardingProfileScreen() {
         router.back();
         return;
       }
-      router.replace({
-        pathname: '/onboarding/account',
-        params: data.dateOfBirthFromBvn ? { dobFromBvn: '1' } : {},
-      });
+      /*
+       * Registration ends here. BVN is not part of creating an account: it is the tier upgrade a
+       * customer does after signing in, from the Verify screen. So this goes to the app — whose
+       * first stop is still the PIN setup if there is no PIN yet — never into a BVN step.
+       */
+      void data;
+      router.replace('/(tabs)');
     },
     onError: (err) => setError(toUserMessage(err, 'auth')),
   });
@@ -223,7 +226,7 @@ export default function OnboardingProfileScreen() {
         subtitle={
           editing
             ? 'Used for your card. Your postcode is checked when a card is issued.'
-            : 'Step 3 of 4 — required by Nigerian banking rules'
+            : 'Last step — required by Nigerian banking rules'
         }
       />
 
