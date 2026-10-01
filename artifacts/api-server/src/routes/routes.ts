@@ -7,6 +7,7 @@ import { storage, transferLedgerReference, TRANSACTION_PAGE_DEFAULT, TRANSACTION
 import { generatePublicReference, transferProviderReference } from "../transfers/publicReference";
 import { resolveRecipientBankName } from "../transfers/bankName";
 import { withCounterparties } from "../transactions/counterparty.js";
+import { photosForSavedRecipients } from "../transfers/recipientPhotos.js";
 import { db, executeRows, pool } from "../db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, vaultPayouts, vaultAutoFundSchedules, vaultAutoFundOccurrences, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, disputes, type Dispute, type InsertDispute, adminPricingTiers, referrals } from "@workspace/db";
 import { eq, desc, asc, and, or, sql, gte, lte, lt, isNull, isNotNull, gt, ne, inArray, notInArray } from "drizzle-orm";
@@ -8356,6 +8357,20 @@ export async function registerRoutes(
     await handleInboundWebhook(provider, req, res);
   });
 
+
+  /*
+   * Photos of the PulsePay people the caller has already paid, for the send screen. Scoped to the
+   * caller's own saved beneficiaries; see transfers/recipientPhotos.ts for what is and is not shown.
+   */
+  app.get("/api/transfers/beneficiaries/photos", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const photos = await photosForSavedRecipients(getUserId(req));
+      res.setHeader("Cache-Control", "private, max-age=300");
+      res.json({ photos });
+    } catch (e: any) {
+      internalError(res, e, "Failed to load recipient photos");
+    }
+  });
 
   app.get("/api/transfers/beneficiaries", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {

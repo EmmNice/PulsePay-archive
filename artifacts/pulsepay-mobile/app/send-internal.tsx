@@ -26,6 +26,7 @@ import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
 
 import { Banner } from '@/components/StateViews';
+import { Avatar } from '@/components/Avatar';
 import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';
 import { toUserMessage } from '@/lib/errors';
 import { ReceiptCard } from '@/components/ReceiptCard';
@@ -114,6 +115,21 @@ function SendInternalScreen() {
     () => recentBeneficiaries((beneficiariesQ.data ?? []).filter(isInternalBeneficiary), 8),
     [beneficiariesQ.data],
   );
+
+  /*
+   * Faces for the people this customer has already paid. The server returns photos only for the
+   * caller's own saved PulsePay recipients (api-server transfers/recipientPhotos.ts), so a first-time
+   * account number never shows a face. No photo, or a failed load: initials, exactly as before.
+   */
+  const photosQ = useQuery({
+    queryKey: ['beneficiary-photos'],
+    queryFn: () => api.get<{ photos: Record<string, string> }>('/api/transfers/beneficiaries/photos'),
+    enabled: recentInternal.length > 0,
+    staleTime: 10 * 60 * 1000,
+    retry: false,
+  });
+  const photoFor = (accountNumber: string | null | undefined): string | null =>
+    (accountNumber && photosQ.data?.photos?.[accountNumber]) || null;
 
   /**
    * An account number handed over by the bank-transfer screen.
@@ -528,14 +544,23 @@ function SendInternalScreen() {
                             },
                           ]}
                         >
-                          <Text
-                            style={[
-                              styles.stripInitials,
-                              { color: active ? colors.primaryForeground : colors.primary },
-                            ]}
-                          >
-                            {recipientInitials(b.recipientAccountName)}
-                          </Text>
+                          {photoFor(b.recipientAccountNumber) ? (
+                            <Avatar
+                              url={photoFor(b.recipientAccountNumber)}
+                              size={46}
+                              radius={23}
+                              fallback={recipientInitials(b.recipientAccountName)}
+                            />
+                          ) : (
+                            <Text
+                              style={[
+                                styles.stripInitials,
+                                { color: active ? colors.primaryForeground : colors.primary },
+                              ]}
+                            >
+                              {recipientInitials(b.recipientAccountName)}
+                            </Text>
+                          )}
                         </View>
                         <Text
                           style={[
@@ -642,11 +667,11 @@ function SendInternalScreen() {
             ) : recipient ? (
               <View style={{ gap: 12 }}>
                 <View style={[styles.recipientCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
-                  <View style={[styles.recipientAvatar, { backgroundColor: `${colors.primary}18` }]}>
-                    <Text style={[styles.recipientInitial, { color: colors.primary }]}>
-                      {recipient.name?.[0] ?? '?'}
-                    </Text>
-                  </View>
+                  <RecipientFace
+                    photo={photoFor(recipient.accountNumber)}
+                    name={recipient.name}
+                    tint={colors.primary}
+                  />
                   <View>
                     <Text style={[styles.recipientName, { color: colors.foreground }]}>{recipient.name}</Text>
                     <Text style={[styles.recipientId, { color: colors.mutedForeground }]}>
@@ -671,11 +696,11 @@ function SendInternalScreen() {
         {step === 'amount' && recipient && (
           <View style={styles.section}>
             <View style={[styles.recipientCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
-              <View style={[styles.recipientAvatar, { backgroundColor: `${colors.primary}18` }]}>
-                <Text style={[styles.recipientInitial, { color: colors.primary }]}>
-                  {recipient.name?.[0] ?? '?'}
-                </Text>
-              </View>
+              <RecipientFace
+                photo={photoFor(recipient.accountNumber)}
+                name={recipient.name}
+                tint={colors.primary}
+              />
               <View>
                 <Text style={[styles.recipientName, { color: colors.foreground }]}>{recipient.name}</Text>
                 <Text style={[styles.recipientId, { color: colors.mutedForeground }]}>{recipient.accountNumber}</Text>
@@ -829,6 +854,16 @@ function SendInternalScreen() {
         sourceBalance={availableBalance ?? undefined}
       />
     </KeyboardAvoidingView>
+  );
+}
+
+/** A saved recipient's photo, or their initial — the confirmed name beside it is still what matters. */
+function RecipientFace({ photo, name, tint }: { photo: string | null; name?: string; tint: string }) {
+  if (photo) return <Avatar url={photo} size={44} radius={22} fallback={name?.[0] ?? '?'} />;
+  return (
+    <View style={[styles.recipientAvatar, { backgroundColor: `${tint}18` }]}>
+      <Text style={[styles.recipientInitial, { color: tint }]}>{name?.[0] ?? '?'}</Text>
+    </View>
   );
 }
 
