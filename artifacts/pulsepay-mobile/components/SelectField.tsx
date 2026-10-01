@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   FlatList,
   Modal,
@@ -39,6 +39,17 @@ export function SelectField({
   const insets = useSafeAreaInsets();
   const [open, setOpen] = useState(false);
   const selected = options.find((o) => o.value === value);
+  const listRef = useRef<FlatList<SelectOption>>(null);
+  const selectedIndex = options.findIndex((o) => o.value === value);
+
+  // Open on the current choice, not the top of a long list (24 hours, 37 states, 28 days).
+  useEffect(() => {
+    if (!open || selectedIndex <= 0) return;
+    const timer = setTimeout(() => {
+      listRef.current?.scrollToIndex({ index: selectedIndex, viewPosition: 0.4, animated: false });
+    }, 50);
+    return () => clearTimeout(timer);
+  }, [open, selectedIndex]);
 
   return (
     <View style={styles.wrapper}>
@@ -107,7 +118,11 @@ export function SelectField({
           </View>
 
           <FlatList
+            ref={listRef}
             data={options}
+            onScrollToIndexFailed={(info) =>
+              listRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false })
+            }
             keyExtractor={(o) => o.value}
             style={styles.list}
             renderItem={({ item }) => {

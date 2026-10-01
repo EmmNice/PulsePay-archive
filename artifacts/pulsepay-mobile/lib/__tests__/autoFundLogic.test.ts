@@ -255,14 +255,21 @@ describe('the form fits on a phone, measured rather than assumed', () => {
     expect(styleNumber('chip', 'minWidth')).toBeGreaterThanOrEqual(44);
   });
 
-  it('scrolls the 24 hour chips horizontally instead of wrapping them', () => {
-    expect(FORM).toMatch(/<ScrollView\s+horizontal/);
-    const hourChip = styleNumber('chipHour', 'minWidth');
-    expect(hourChip).not.toBeNull();
-    expect((hourChip ?? 0) * 24, 'the hour row is wider than any phone, so it must scroll').toBeGreaterThan(390);
+  it('picks the day and time from compact lists, not a 28-button grid and a sideways row of hours', () => {
+    expect(FORM).not.toMatch(/<ScrollView\s+horizontal/);
+    expect(FORM).toContain('label="Day of the month"');
+    expect(FORM).toContain('label="Time"');
+    expect(FORM).toContain('label: timeLabel(h)');
+    expect(FORM).toContain('label: ordinal(d)');
   });
 
-  it('keeps the day-of-month grid to the server-supplied count', () => {
+  it('keeps frequency as one segmented control and the week on one row', () => {
+    expect(FORM).toContain('accessibilityRole="tablist"');
+    expect(styleNumber('segmentItem', 'minHeight')).toBeGreaterThanOrEqual(40);
+    expect(FORM).toContain('styles.weekRow');
+  });
+
+  it('keeps the day-of-month choices to the server-supplied count', () => {
     expect(FORM).toContain('Array.from({ length: maxMonthlyDay }');
     expect(FORM, 'the cap must not be hardcoded in the form').not.toMatch(/length: 28 \}/);
   });

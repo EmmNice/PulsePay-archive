@@ -1,12 +1,15 @@
 import React from 'react';
-import { ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { CurrencyInput } from '@/components/CurrencyInput';
 import { DateField } from '@/components/DateField';
+import { SelectField } from '@/components/SelectField';
 import { formatReadableDate } from '@/lib/displayFormatters';
 import {
   cadenceSentence,
+  ordinal,
+  timeLabel,
   toDateInput,
   WEEKDAYS,
   type AutoFundDraft,
@@ -65,29 +68,35 @@ export function VaultAutoFundForm({
 
       <View style={styles.field}>
         <Text style={[styles.label, { color: colors.mutedForeground }]}>How often</Text>
-        <View style={styles.chipRow}>
-          {(['daily', 'weekly', 'monthly'] as const).map((f) => (
-            <TouchableOpacity
-              key={f}
-              onPress={() => setFrequency(f)}
-              disabled={disabled}
-              accessibilityRole="button"
-              accessibilityState={{ selected: draft.frequency === f }}
-              style={[...chip(draft.frequency === f), styles.chipWide]}
-              testID={`autofund-frequency-${f}`}
-            >
-              <Text style={chipText(draft.frequency === f)}>
-                {f === 'daily' ? 'Daily' : f === 'weekly' ? 'Weekly' : 'Monthly'}
-              </Text>
-            </TouchableOpacity>
-          ))}
+        {/* One segmented control rather than three separate buttons. */}
+        <View
+          style={[styles.segment, { backgroundColor: colors.card, borderColor: colors.border }]}
+          accessibilityRole="tablist"
+        >
+          {(['daily', 'weekly', 'monthly'] as const).map((f) => {
+            const on = draft.frequency === f;
+            return (
+              <TouchableOpacity
+                key={f}
+                onPress={() => setFrequency(f)}
+                disabled={disabled}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: on }}
+                style={[styles.segmentItem, on && { backgroundColor: colors.primary }]}
+                testID={`autofund-frequency-${f}`}
+              >
+                <Text style={chipText(on)}>{f === 'daily' ? 'Daily' : f === 'weekly' ? 'Weekly' : 'Monthly'}</Text>
+              </TouchableOpacity>
+            );
+          })}
         </View>
       </View>
 
       {draft.frequency === 'weekly' ? (
         <View style={styles.field}>
           <Text style={[styles.label, { color: colors.mutedForeground }]}>Which day</Text>
-          <View style={styles.chipRow}>
+          {/* Seven equal slots, always one row. */}
+          <View style={styles.weekRow}>
             {WEEKDAYS.map((d) => (
               <TouchableOpacity
                 key={d.value}
@@ -96,7 +105,7 @@ export function VaultAutoFundForm({
                 accessibilityRole="button"
                 accessibilityLabel={d.long}
                 accessibilityState={{ selected: draft.executionDay === d.value }}
-                style={chip(draft.executionDay === d.value)}
+                style={[...chip(draft.executionDay === d.value), styles.weekChip]}
                 testID={`autofund-weekday-${d.value}`}
               >
                 <Text style={chipText(draft.executionDay === d.value)}>{d.short}</Text>
@@ -106,56 +115,40 @@ export function VaultAutoFundForm({
         </View>
       ) : null}
 
-      {draft.frequency === 'monthly' ? (
-        <View style={styles.field}>
-          <Text style={[styles.label, { color: colors.mutedForeground }]}>Which day of the month</Text>
-          <View style={styles.chipRow}>
-            {Array.from({ length: maxMonthlyDay }, (_, i) => i + 1).map((d) => (
-              <TouchableOpacity
-                key={d}
-                onPress={() => set({ executionDay: d })}
-                disabled={disabled}
-                accessibilityRole="button"
-                accessibilityState={{ selected: draft.executionDay === d }}
-                style={[...chip(draft.executionDay === d), styles.chipDay]}
-                testID={`autofund-monthday-${d}`}
-              >
-                <Text style={chipText(draft.executionDay === d)}>{d}</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-          {}
-          <Text style={[styles.hint, { color: colors.mutedForeground }]}>
-            Up to the {maxMonthlyDay}th, so the date exists in every month.
-          </Text>
-        </View>
-      ) : null}
-
-      <View style={styles.field}>
-        <Text style={[styles.label, { color: colors.mutedForeground }]}>What time</Text>
-        {}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.hourRow}
-        >
-          {Array.from({ length: 24 }, (_, h) => h).map((h) => (
-            <TouchableOpacity
-              key={h}
-              onPress={() => set({ executionHour: h })}
+      {/*
+        Day and time as two compact pickers, side by side, instead of a 28-button grid and a row of
+        24 hours that scrolled the chosen time out of sight. Each opens a list on the current choice.
+      */}
+      <View style={styles.pickerRow}>
+        {draft.frequency === 'monthly' ? (
+          <View style={styles.pickerCell}>
+            <SelectField
+              label="Day of the month"
+              value={String(draft.executionDay ?? 1)}
               disabled={disabled}
-              accessibilityRole="button"
-              accessibilityState={{ selected: draft.executionHour === h }}
-              style={[...chip(draft.executionHour === h), styles.chipHour]}
-              testID={`autofund-hour-${h}`}
-            >
-              <Text style={chipText(draft.executionHour === h)}>
-                {String(h).padStart(2, '0')}:00
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
+              onChange={(v) => set({ executionDay: Number(v) })}
+              options={Array.from({ length: maxMonthlyDay }, (_, i) => i + 1).map((d) => ({
+                value: String(d),
+                label: ordinal(d),
+              }))}
+            />
+          </View>
+        ) : null}
+        <View style={styles.pickerCell}>
+          <SelectField
+            label="Time"
+            value={String(draft.executionHour)}
+            disabled={disabled}
+            onChange={(v) => set({ executionHour: Number(v) })}
+            options={Array.from({ length: 24 }, (_, h) => ({ value: String(h), label: timeLabel(h) }))}
+          />
+        </View>
       </View>
+      {draft.frequency === 'monthly' ? (
+        <Text style={[styles.hint, { color: colors.mutedForeground, marginTop: -10 }]}>
+          Up to the {ordinal(maxMonthlyDay)}, so the date exists in every month.
+        </Text>
+      ) : null}
 
       <View style={styles.field}>
         <View style={styles.switchRow}>
@@ -225,8 +218,12 @@ const styles = StyleSheet.create({
   field: { gap: 8 },
   label: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
   hint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17 },
-  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  hourRow: { flexDirection: 'row', gap: 8, paddingRight: 8 },
+  segment: { flexDirection: 'row', borderWidth: 1, borderRadius: 999, padding: 4, gap: 4 },
+  segmentItem: { flex: 1, minHeight: 40, borderRadius: 999, alignItems: 'center', justifyContent: 'center' },
+  weekRow: { flexDirection: 'row', gap: 6 },
+  weekChip: { flex: 1, minWidth: 0, paddingHorizontal: 0 },
+  pickerRow: { flexDirection: 'row', gap: 12 },
+  pickerCell: { flex: 1 },
   chip: {
     minWidth: 44,
     minHeight: 40,
@@ -236,9 +233,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  chipWide: { flexGrow: 1 },
-  chipDay: { minWidth: 44, paddingHorizontal: 8 },
-  chipHour: { minWidth: 62 },
   chipText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
   switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   switchLabel: { flex: 1 },
