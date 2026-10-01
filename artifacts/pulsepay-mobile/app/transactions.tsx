@@ -25,11 +25,13 @@ import {
   lagosToday,
   presetRange,
   resolveStatementPeriod,
+  statementFilename,
   statementPeriodLabel,
   type StatementPresetId,
 } from '@workspace/statement-period';
 import { api, formatNaira } from '@/lib/api';
 import { ApiError } from '@/lib/api';
+import { downloadAndShare } from '@/lib/fileShare';
 import {
   categoryLabel,
   FILTERABLE_CATEGORIES,
@@ -356,6 +358,30 @@ function StatementModal({
     },
   });
 
+  /*
+   * Download, on the phone. The PDF is the server's own — the same document the email carries and
+   * the web downloads, from GET /api/transactions/statement.pdf, with its opening and closing
+   * balances read from the ledger and its verification reference and QR. The app sends only the
+   * dates; it computes nothing.
+   */
+  const [downloading, setDownloading] = useState(false);
+  const download = async () => {
+    if (!period.ok || downloading) return;
+    setError(null);
+    setDownloading(true);
+    try {
+      const result = await downloadAndShare({
+        path: `/api/transactions/statement.pdf?startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`,
+        fallbackName: statementFilename(period.from, period.to),
+        expectPdf: true,
+        dialogTitle: 'Save or share your statement',
+      });
+      if (!result.ok) setError(result.message);
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   const close = () => {
     setDone(false);
     setError(null);
@@ -370,7 +396,7 @@ function StatementModal({
             <View style={{ flex: 1 }}>
               <Text style={[styles.modalTitle, { color: colors.foreground }]}>Bank statement</Text>
               <Text style={[styles.modalSub, { color: colors.mutedForeground }]}>
-                Emailed to you as a PDF
+                Download it, or have it emailed — as a PDF
               </Text>
             </View>
             <TouchableOpacity onPress={close} hitSlop={10} accessibilityLabel="Close">
@@ -456,7 +482,7 @@ function StatementModal({
               )}
               {periodLabel && (
                 <Text style={[styles.destHint, { color: colors.mutedForeground }]} testID="stmt-period-summary">
-                  Statement for {periodLabel}, attached as a PDF.
+                  Statement for {periodLabel}, as a PDF.
                 </Text>
               )}
 
@@ -473,10 +499,18 @@ function StatementModal({
               {error && <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text>}
 
               <Button
+                title="Download PDF"
+                onPress={download}
+                loading={downloading}
+                disabled={downloading || mutation.isPending || !period.ok}
+                testID="button-download-statement"
+              />
+              <Button
                 title="Email my statement"
+                variant="outline"
                 onPress={() => mutation.mutate()}
                 loading={mutation.isPending}
-                disabled={!email || mutation.isPending || !period.ok}
+                disabled={!email || mutation.isPending || downloading || !period.ok}
               />
             </>
           )}

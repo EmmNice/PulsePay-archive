@@ -7,6 +7,8 @@ import { computeSignatureHeaders, getStoredSigningSecret } from '@/lib/requestSi
 import { noteServerDate, serverNow } from '@/lib/serverClock';
 import { extractSessionCookie, isKnownSessionCookie } from '@/lib/sessionCookie';
 import { isReplayable } from '@/lib/replayPolicy';
+import { filenameFromDisposition } from '@/lib/contentDisposition';
+export { filenameFromDisposition };
 import { isSessionRejected } from '@/lib/authFailure';
 import { notifySessionExpired } from '@/lib/sessionExpiry';
 import { type PlatformConstantsLike, pickDeviceModel } from '@/lib/deviceModelSource';
@@ -906,6 +908,50 @@ async function apiRequest<T>(
   }
 
   return body as T;
+}
+
+export interface DownloadedFile {
+  bytes: Uint8Array;
+  contentType: string;
+  /** From the server's Content-Disposition, when it sent one. */
+  filename: string | null;
+}
+
+/**
+ * GET a file (a PDF statement, an attachment) with the same credentials, refresh and session
+ * handling as every JSON request — the JSON helpers parse the body, so they cannot carry bytes.
+ *
+ * One refresh-and-retry on a dead access token, exactly as `apiRequest`; a failure is thrown as
+ * the same ApiError, carrying the server's own message.
+ */
+export async function apiDownload(path: string, opts: { timeoutMs?: number } = {}): Promise<DownloadedFile> {
+  const options: RequestOptions = {
+    method: 'GET',
+    ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+  };
+  let response = await apiFetch(path, options);
+
+  if (!response.ok) {
+    let body = await readBody(response);
+    const code = typeof body.code === 'string' ? body.code : null;
+    const pair = await getTokenPair().catch(() => null);
+    if (shouldAttemptRefresh(response.status, code, !!pair?.refreshToken) && (await refreshBearerTokens())) {
+      response = await apiFetch(path, { ...options, skipAuthRefresh: true });
+      if (!response.ok) body = await readBody(response);
+    }
+    if (!response.ok) {
+      const failure = errorFrom(response.status, body);
+      if (response.status === 401 && isSessionRejected(failure)) notifySessionExpired();
+      throw failure;
+    }
+  }
+
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  return {
+    bytes,
+    contentType: response.headers.get('content-type') ?? 'application/octet-stream',
+    filename: filenameFromDisposition(response.headers.get('content-disposition')),
+  };
 }
 
 export const api = {
