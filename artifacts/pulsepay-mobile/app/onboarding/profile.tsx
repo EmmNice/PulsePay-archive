@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -8,12 +8,24 @@ import { ScreenHeader } from '@/components/ScreenHeader';
 import { Banner, ErrorState, LoadingState } from '@/components/StateViews';
 import { Button } from '@/components/Button';
 import { FormInput } from '@/components/FormInput';
+import { DatePickerField } from '@/components/DatePickerField';
+import { AppDialog } from '@/components/AppDialog';
+import { useAuth } from '@/context/AuthContext';
+import { registrationHref } from '@/lib/registrationGate';
+import {
+  clearProfileDraft,
+  loadProfileDraft,
+  mergeDraft,
+  saveProfileDraft,
+} from '@/lib/onboardingDraft';
 import { SelectField } from '@/components/SelectField';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { toUserMessage } from '@/lib/errors';
 import { onboardingApi } from '@/lib/onboarding';
 import {
+  dateOfBirthBounds,
   isProfileComplete,
+  normaliseDateOfBirth,
   validateDateOfBirth,
   validateStreet,
 } from '@/lib/onboardingLogic';
@@ -22,6 +34,9 @@ export default function OnboardingProfileScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
+  const { user, refreshUser, logout } = useAuth();
+  const [leaving, setLeaving] = useState(false);
+  const dobBounds = useRef(dateOfBirthBounds()).current;
 
   const statusQ = useQuery({
     queryKey: ['onboarding-status'],
@@ -44,19 +59,61 @@ export default function OnboardingProfileScreen() {
 
   const editing = statusQ.data?.complete === true;
 
+  /*
+   * Not past the contact codes yet? Then this is the wrong screen. The server would refuse the
+   * form ("Verify your email address and phone number before continuing") after the customer had
+   * filled it all in — send them to the code they still owe instead.
+   */
+  const step = statusQ.data?.step;
+  const contactsPending = !editing && (step === 'ACCOUNT' || step === 'VERIFY');
+  useEffect(() => {
+    if (!contactsPending || !statusQ.data) return;
+    const emailVerified = statusQ.data.contact.emailVerified;
+    router.replace(registrationHref(emailVerified ? 'phone' : 'email', user?.email ?? ''));
+  }, [contactsPending, statusQ.data, user?.email]);
+
   useEffect(() => {
     const status = statusQ.data;
     if (!status || prefilled) return;
+    let cancelled = false;
 
-    setDateOfBirth(status.personal.dateOfBirth ?? '');
-    setGender(status.personal.gender ?? '');
-    setStreet(status.address.street ?? '');
-    setCity(status.address.city ?? '');
-    setPostalCode(status.address.postalCode ?? '');
-    setState(status.address.state ?? '');
-    setLga(status.address.lga ?? '');
-    setPrefilled(true);
-  }, [statusQ.data, prefilled]);
+    void (async () => {
+      const server = {
+        dateOfBirth: normaliseDateOfBirth(status.personal.dateOfBirth ?? ''),
+        gender: status.personal.gender ?? '',
+        street: status.address.street ?? '',
+        city: status.address.city ?? '',
+        postalCode: status.address.postalCode ?? '',
+        state: status.address.state ?? '',
+        lga: status.address.lga ?? '',
+      };
+      // Anything typed before the app was closed or the connection dropped fills the gaps.
+      const draft = !editing && user ? await loadProfileDraft(user.id) : null;
+      if (cancelled) return;
+      const form = mergeDraft(server, draft);
+      setDateOfBirth(form.dateOfBirth ?? '');
+      setGender(form.gender ?? '');
+      setStreet(form.street ?? '');
+      setCity(form.city ?? '');
+      setPostalCode(status.address.postalCode || form.postalCode || '');
+      setState(form.state ?? '');
+      setLga(form.lga ?? '');
+      setPrefilled(true);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [statusQ.data, prefilled, editing, user]);
+
+  // Keep what has been typed, so a lost connection or a closed app does not cost it.
+  useEffect(() => {
+    if (!prefilled || editing || !user) return;
+    const timer = setTimeout(() => {
+      void saveProfileDraft(user.id, { dateOfBirth, gender, street, city, postalCode, state, lga });
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [prefilled, editing, user, dateOfBirth, gender, street, city, postalCode, state, lga]);
 
   const withStored = (fetched: readonly string[] | undefined, stored: string) => {
     const list = [...(fetched ?? [])];
@@ -92,7 +149,11 @@ export default function OnboardingProfileScreen() {
       setError(null);
       setFieldError(null);
     },
-    onSuccess: (data) => {
+    onSuccess: async (data) => {
+      await clearProfileDraft();
+      // The registration gate reads the signed-in user; it must see COMPLETE before we move on,
+      // or it would send the customer straight back here.
+      await refreshUser();
       queryClient.invalidateQueries({ queryKey: ['onboarding-status'] });
       queryClient.invalidateQueries({ queryKey: ['auth-user'] });
       queryClient.invalidateQueries({ queryKey: ['cards-eligibility'] });
@@ -130,7 +191,7 @@ export default function OnboardingProfileScreen() {
     submit.mutate();
   };
 
-  if (statusQ.isLoading) {
+  if (statusQ.isLoading || contactsPending) {
     return (
       <View style={[styles.flex, { backgroundColor: colors.background }]}>
         <ScreenHeader title="About you" />
@@ -157,6 +218,7 @@ export default function OnboardingProfileScreen() {
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
       {}
       <ScreenHeader
+        onBack={editing ? undefined : () => setLeaving(true)}
         title={editing ? 'Address and postcode' : 'About you'}
         subtitle={
           editing
@@ -179,17 +241,18 @@ export default function OnboardingProfileScreen() {
           />
         ) : null}
 
-        <FormInput
+        <DatePickerField
           label="Date of birth"
-          placeholder="YYYY-MM-DD"
+          placeholder="Select your date of birth"
           value={dateOfBirth}
-          onChangeText={(t) => {
-            setDateOfBirth(t);
+          min={dobBounds.min}
+          max={dobBounds.max}
+          onChange={(iso) => {
+            setDateOfBirth(iso);
             if (fieldError) setFieldError(null);
           }}
-          keyboardType="numbers-and-punctuation"
-          maxLength={10}
-          editable={!dobFromBvn}
+          disabled={dobFromBvn}
+          testID="input-date-of-birth"
         />
 
         <SelectField
@@ -287,7 +350,34 @@ export default function OnboardingProfileScreen() {
           We are required to collect these details before opening an account for
           you.
         </Text>
+
+        {!editing ? (
+          <TouchableOpacity onPress={() => setLeaving(true)} accessibilityRole="button" hitSlop={8}>
+            <Text style={[styles.leave, { color: colors.mutedForeground }]}>Finish later and sign out</Text>
+          </TouchableOpacity>
+        ) : null}
       </KeyboardAwareScrollViewCompat>
+
+      <AppDialog
+        visible={leaving}
+        tone="info"
+        title="Finish later?"
+        message="What you have typed is saved on this phone. Sign in again any time and you will continue from this step."
+        actions={[
+          { label: 'Keep going' },
+          {
+            label: 'Sign out',
+            quiet: true,
+            onPress: () => {
+              void (async () => {
+                await logout();
+                router.replace('/(auth)/login');
+              })();
+            },
+          },
+        ]}
+        onDismiss={() => setLeaving(false)}
+      />
     </View>
   );
 }
@@ -296,6 +386,12 @@ const styles = StyleSheet.create({
   retry: { fontSize: 14, fontWeight: '700', marginTop: 6 },
   flex: { flex: 1 },
   content: { paddingHorizontal: 20, gap: 14 },
+  leave: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    fontSize: 13,
+    textAlign: 'center',
+    paddingVertical: 8,
+  },
   footnote: {
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 12,

@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -9,18 +9,16 @@ import { Banner, LoadingState } from '@/components/StateViews';
 import { Button } from '@/components/Button';
 import { FormInput } from '@/components/FormInput';
 import { SelectField } from '@/components/SelectField';
+import { DatePickerField } from '@/components/DatePickerField';
+import { useAuth } from '@/context/AuthContext';
+import { identityOnFile, localPhoneNumber } from '@/lib/kycPrefill';
+import { dateOfBirthBounds, validateDateOfBirth } from '@/lib/onboardingLogic';
+import { formatLongDate } from '@/lib/datePicker';
 import { OtpInput } from '@/components/OtpInput';
 import { useSuppressAppLock } from '@/hooks/useSuppressAppLock';
 import { SelfieCapture } from '@/components/SelfieCapture';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { toUserMessage } from '@/lib/errors';
-import {
-  DATE_INPUT_MAX_LENGTH,
-  DATE_INPUT_PLACEHOLDER,
-  DATE_OF_BIRTH_RULE,
-  formatDateInput,
-  parseDateInput,
-} from '@/lib/dateInput';
 import {
   hasExpired,
   isExpiredOtpSession,
@@ -37,13 +35,24 @@ export default function BvnScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
+  const { user } = useAuth();
+
+  /*
+   * Registration already collected the date of birth and gender. They are shown, not asked for
+   * again — the server reads them from the account — unless the customer chooses to correct them
+   * (they must match the BVN record) or the account has none.
+   */
+  const onFile = identityOnFile(user);
+  const [editIdentity, setEditIdentity] = useState(false);
+  const askIdentity = !onFile.complete || editIdentity;
+  const dobBounds = useRef(dateOfBirthBounds()).current;
 
   const [step, setStep] = useState<Step>('form');
   useSuppressAppLock(step === 'otp');
   const [bvn, setBvn] = useState('');
-  const [dob, setDob] = useState('');
-  const [phone, setPhone] = useState('');
-  const [gender, setGender] = useState('');
+  const [dob, setDob] = useState(onFile.dateOfBirth);
+  const [phone, setPhone] = useState(() => localPhoneNumber(user?.phone));
+  const [gender, setGender] = useState<string>(onFile.gender);
   const [formError, setFormError] = useState<string | null>(null);
   const [selfie, setSelfie] = useState<string | null>(null);
 
@@ -110,7 +119,15 @@ export default function BvnScreen() {
         adopt(data);
         return;
       }
-      finish();
+      /*
+       * Only a server that says it granted the tier counts. Anything else is not a success,
+       * whatever its HTTP status — the screen must never show "verified" on a guess.
+       */
+      if (data.success === true && typeof data.kycTier === 'number' && data.kycTier >= 1) {
+        finish();
+        return;
+      }
+      setFormError('We could not confirm your identity yet. Please try again.');
     },
     onError: (error) => {
       if (isVerificationInProgress(error as never)) {
@@ -176,22 +193,27 @@ export default function BvnScreen() {
       setFormError('Your BVN is 11 digits.');
       return;
     }
-    const parsedDob = parseDateInput(dob, DATE_OF_BIRTH_RULE);
-    if (!parsedDob.ok) {
-      setFormError(parsedDob.error);
-      return;
+    if (askIdentity) {
+      const dobProblem = validateDateOfBirth(dob);
+      if (dobProblem) {
+        setFormError(dobProblem);
+        return;
+      }
     }
     if (phone.replace(/\D/g, '').length < 11) {
       setFormError('Enter the phone number registered to your BVN.');
       return;
     }
+    // Gender is prefilled from registration; it is required either way, because 9PSB refuses to
+    // open an account without it.
     if (!gender) {
       setFormError('Select your gender — we need it to open your account.');
       return;
     }
     tier1.mutate({
       bvn: cleanBvn,
-      dateOfBirth: parsedDob.iso,
+      // Sent only when asked for here; otherwise the server uses what registration saved.
+      ...(askIdentity ? { dateOfBirth: dob } : {}),
       phone: phone.trim(),
       ...(gender ? { gender } : {}),
       ...(selfie ? { image: selfie } : {}),
@@ -243,15 +265,41 @@ export default function BvnScreen() {
               maxLength={11}
             />
 
-            {}
-            <FormInput
-              label="Date of birth"
-              placeholder={DATE_INPUT_PLACEHOLDER}
-              value={dob}
-              onChangeText={(t) => setDob(formatDateInput(t))}
-              keyboardType="number-pad"
-              maxLength={DATE_INPUT_MAX_LENGTH}
-            />
+            {!askIdentity ? (
+              <View
+                style={[
+                  styles.onFile,
+                  { borderColor: colors.border, backgroundColor: colors.card, borderRadius: colors.radius },
+                ]}
+              >
+                <View style={styles.onFileText}>
+                  <Text style={[styles.onFileLabel, { color: colors.mutedForeground }]}>
+                    From your registration
+                  </Text>
+                  <Text style={[styles.onFileValue, { color: colors.foreground }]}>
+                    {formatLongDate(onFile.dateOfBirth)} · {onFile.gender === 'male' ? 'Male' : 'Female'}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  onPress={() => setEditIdentity(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Change date of birth or gender"
+                  hitSlop={8}
+                >
+                  <Text style={[styles.onFileEdit, { color: colors.primary }]}>Change</Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <DatePickerField
+                label="Date of birth"
+                placeholder="Select your date of birth"
+                value={dob}
+                min={dobBounds.min}
+                max={dobBounds.max}
+                onChange={setDob}
+                testID="input-bvn-date-of-birth"
+              />
+            )}
 
             <FormInput
               label="Phone number registered to your BVN"
@@ -261,22 +309,27 @@ export default function BvnScreen() {
               keyboardType="phone-pad"
             />
 
-            {}
-            <SelectField
-              label="Gender"
-              placeholder="Select your gender"
-              value={gender}
-              onChange={setGender}
-              options={[
-                { value: 'male', label: 'Male' },
-                { value: 'female', label: 'Female' },
-              ]}
-            />
+            {askIdentity ? (
+              <SelectField
+                label="Gender"
+                placeholder="Select your gender"
+                value={gender}
+                onChange={setGender}
+                options={[
+                  { value: 'male', label: 'Male' },
+                  { value: 'female', label: 'Female' },
+                ]}
+              />
+            ) : null}
 
             {}
             <View style={styles.selfieBlock}>
               <Text style={[styles.selfieTitle, { color: colors.foreground }]}>
-                Verify instantly with a selfie
+                Confirm it's you
+              </Text>
+              <Text style={[styles.selfieBody, { color: colors.mutedForeground }]}>
+                Take a selfie to be confirmed straight away. Without one, we text a 6-digit code to
+                the phone on your BVN record, and you must enter it to finish.
               </Text>
               <SelfieCapture
                 value={selfie}
@@ -285,14 +338,14 @@ export default function BvnScreen() {
                   setFormError(null);
                 }}
                 onClear={() => setSelfie(null)}
-                hint="Optional. With a selfie we can confirm you straight away instead of sending you a code."
+                hint={selfie ? 'Selfie added — we will match it to your BVN photo.' : 'Recommended — fastest way to verify.'}
               />
             </View>
 
             {formError ? <Banner tone="error" message={formError} /> : null}
 
             <Button
-              title="Verify my identity"
+              title={selfie ? 'Verify with my selfie' : 'Send me a code'}
               onPress={submitForm}
               loading={tier1.isPending}
               size="lg"
@@ -406,6 +459,19 @@ const styles = StyleSheet.create({
   otpBlock: { marginTop: 4, marginBottom: 2 },
   selfieBlock: { gap: 8, marginTop: 2 },
   selfieTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 14.5 },
+  selfieBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18 },
+  onFile: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1.5,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 10,
+  },
+  onFileText: { flex: 1, gap: 2 },
+  onFileLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12 },
+  onFileValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
+  onFileEdit: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
   footnote: {
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 12,

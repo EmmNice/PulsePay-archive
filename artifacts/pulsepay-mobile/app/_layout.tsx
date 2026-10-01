@@ -33,6 +33,7 @@ import { AppDialogHost } from '@/components/AppDialogHost';
 import { LaunchReveal } from '@/components/LaunchReveal';
 import { DeviceIntegrityGate } from '@/components/DeviceIntegrityGate';
 import { useNotificationTaps } from '@/hooks/useNotificationTaps';
+import { useRegistrationGate } from '@/hooks/useRegistrationGate';
 import { useOtaUpdates } from '@/hooks/useOtaUpdates';
 import { configureNotifications } from '@/lib/notifications';
 import { loadServerClockOffset } from '@/lib/serverClock';
@@ -47,6 +48,7 @@ SplashScreen.preventAutoHideAsync();
 function RootLayoutNav() {
   const colors = useColors();
   useNotificationTaps();
+  useRegistrationGate();
 
   return (
     <Stack

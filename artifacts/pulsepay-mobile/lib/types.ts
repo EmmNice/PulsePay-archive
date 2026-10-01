@@ -13,7 +13,19 @@ export interface User {
   walletBalance?: number;
   phone?: string;
   phoneVerified?: boolean;
+  /** Email verified. */
+  isVerified?: boolean;
+  /** Server registration step: ACCOUNT | VERIFY | PROFILE | COMPLETE (legacy PERSONAL/ADDRESS). */
+  onboardingStep?: string;
   dateOfBirth?: string;
+  gender?: string | null;
+  address?: string | null;
+  city?: string | null;
+  state?: string | null;
+  lga?: string | null;
+  postalCode?: string | null;
+  placeOfBirth?: string | null;
+  bvnVerified?: boolean;
   profileImageUrl?: string | null;
   allowNameEdit?: boolean;
   effectiveLimits?: {

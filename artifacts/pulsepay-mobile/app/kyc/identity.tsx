@@ -11,21 +11,14 @@ import { Button } from '@/components/Button';
 import { FormInput } from '@/components/FormInput';
 import { SelectField } from '@/components/SelectField';
 import { DocumentCapture } from '@/components/DocumentCapture';
+import { DatePickerField } from '@/components/DatePickerField';
+import { useAuth } from '@/context/AuthContext';
+import { tier2AddressOnFile } from '@/lib/kycPrefill';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { toUserMessage } from '@/lib/errors';
 import { kycApi, type KycIdType } from '@/lib/kyc';
 import { onboardingApi } from '@/lib/onboarding';
 import { ApiError } from '@/lib/api';
-import {
-  DATE_INPUT_MAX_LENGTH,
-  DATE_INPUT_PLACEHOLDER,
-  ID_EXPIRY_DATE_RULE,
-  ID_ISSUE_DATE_RULE,
-  formatDateInput,
-  parseDateInput,
-  toDateInputDisplay,
-  type DateInputRule,
-} from '@/lib/dateInput';
 import {
   buildTier2Documents,
   emptyTier2Draft,
@@ -54,8 +47,25 @@ export default function IdentityScreen() {
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
 
+  const { user } = useAuth();
   const [step, setStep] = useState<Tier2Step>('identity');
-  const [draft, setDraft] = useState<Tier2Draft>(() => emptyTier2Draft());
+  /*
+   * The address is not typed again. Registration saved it, so the residence step opens filled in
+   * and the customer only checks it against their utility bill and adds what is genuinely new
+   * (the nearest landmark, and a house number if their street line had none).
+   */
+  const onFile = useMemo(() => tier2AddressOnFile(user), [user]);
+  const reusedAddress = !!(onFile.streetName || onFile.state);
+  const [draft, setDraft] = useState<Tier2Draft>(() => ({
+    ...emptyTier2Draft(),
+    houseNumber: onFile.houseNumber,
+    streetName: onFile.streetName,
+    city: onFile.city,
+    state: onFile.state,
+    localGovernment: onFile.lga,
+    postalCode: onFile.postalCode,
+    placeOfBirth: onFile.placeOfBirth,
+  }));
   const [showErrors, setShowErrors] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -108,24 +118,15 @@ export default function IdentityScreen() {
     setSubmitError(null);
   };
 
-  const [dateText, setDateText] = useState<Record<'idIssueDate' | 'idExpiryDate', string>>({
-    idIssueDate: toDateInputDisplay(draft.idIssueDate),
-    idExpiryDate: toDateInputDisplay(draft.idExpiryDate),
-  });
-
-  const onDateChange = (field: 'idIssueDate' | 'idExpiryDate', typed: string) => {
-    const display = formatDateInput(typed);
-    setDateText((prev) => ({ ...prev, [field]: display }));
-    const rule = field === 'idIssueDate' ? ID_ISSUE_DATE_RULE : ID_EXPIRY_DATE_RULE;
-    const parsed = parseDateInput(display, rule);
-    set(field, parsed.ok ? parsed.iso : '');
-  };
-
-  const dateErr = (field: 'idIssueDate' | 'idExpiryDate', rule: DateInputRule) => {
-    if (!showErrors) return undefined;
-    const parsed = parseDateInput(dateText[field], rule);
-    return parsed.ok ? undefined : parsed.error;
-  };
+  // Picked, not typed: an issue date cannot be in the future, an expiry date not in the past.
+  const dateBounds = useMemo(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    const inTwentyYears = `${new Date().getUTCFullYear() + 20}-12-31`;
+    return {
+      issue: { min: '1950-01-01', max: today },
+      expiry: { min: today, max: inTwentyYears },
+    };
+  }, []);
 
   const setImage = (field: (typeof TIER2_IMAGE_FIELDS)[number], image: CapturedImage | undefined) => {
     setDraft((d) => {
@@ -341,24 +342,26 @@ export default function IdentityScreen() {
               </>
             )}
             {}
-            <FormInput
+            <DatePickerField
               label="Issue date"
-              placeholder={DATE_INPUT_PLACEHOLDER}
-              value={dateText.idIssueDate}
-              onChangeText={(t) => onDateChange('idIssueDate', t)}
-              keyboardType="number-pad"
-              maxLength={DATE_INPUT_MAX_LENGTH}
-              error={dateErr('idIssueDate', ID_ISSUE_DATE_RULE)}
+              placeholder="Select the issue date"
+              value={draft.idIssueDate}
+              min={dateBounds.issue.min}
+              max={dateBounds.issue.max}
+              onChange={(iso) => set('idIssueDate', iso)}
+              error={err('idIssueDate')}
+              testID="input-id-issue-date"
             />
             {requiresExpiry(draft.idType) && (
-              <FormInput
+              <DatePickerField
                 label="Expiry date"
-                placeholder={DATE_INPUT_PLACEHOLDER}
-                value={dateText.idExpiryDate}
-                onChangeText={(t) => onDateChange('idExpiryDate', t)}
-                keyboardType="number-pad"
-                maxLength={DATE_INPUT_MAX_LENGTH}
-                error={dateErr('idExpiryDate', ID_EXPIRY_DATE_RULE)}
+                placeholder="Select the expiry date"
+                value={draft.idExpiryDate}
+                min={dateBounds.expiry.min}
+                max={dateBounds.expiry.max}
+                onChange={(iso) => set('idExpiryDate', iso)}
+                error={err('idExpiryDate')}
+                testID="input-id-expiry-date"
               />
             )}
             <Text style={[styles.footnote, { color: colors.mutedForeground }]}>
@@ -398,6 +401,12 @@ export default function IdentityScreen() {
               title="Where you live"
               body="This must match the address on the utility bill you attach below."
             />
+            {reusedAddress ? (
+              <Banner
+                tone="info"
+                message="We filled this in from your registration. Check it matches your utility bill, then add your nearest landmark."
+              />
+            ) : null}
             <FormInput
               label="House number"
               placeholder="e.g. 14B"
@@ -436,7 +445,7 @@ export default function IdentityScreen() {
               onChange={(next) => {
                 setDraft((d) => ({ ...d, state: next, localGovernment: '' }));
               }}
-              options={(statesQ.data?.states ?? []).map((s) => ({ value: s, label: s }))}
+              options={withStored(statesQ.data?.states, draft.state)}
               error={err('state')}
             />
             <SelectField
@@ -444,7 +453,7 @@ export default function IdentityScreen() {
               placeholder={draft.state ? 'Select your LGA' : 'Select a state first'}
               value={draft.localGovernment}
               onChange={(next) => set('localGovernment', next)}
-              options={(lgaQ.data?.lgas ?? []).map((l) => ({ value: l, label: l }))}
+              options={withStored(lgaQ.data?.lgas, draft.localGovernment)}
               disabled={!draft.state || lgaQ.isLoading}
               error={err('localGovernment')}
             />
@@ -561,6 +570,13 @@ export default function IdentityScreen() {
       </KeyboardAwareScrollViewCompat>
     </View>
   );
+}
+
+/** The list, with the saved value included, so a prefilled choice shows before the list loads. */
+function withStored(fetched: readonly string[] | undefined, stored: string) {
+  const list = [...(fetched ?? [])];
+  if (stored && !list.includes(stored)) list.unshift(stored);
+  return list.map((v) => ({ value: v, label: v }));
 }
 
 function StepIntro({ title, body }: { title: string; body: string }) {

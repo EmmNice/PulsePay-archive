@@ -3,6 +3,7 @@ import { Redirect } from 'expo-router';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useAuth } from '@/context/AuthContext';
+import { registrationHref, registrationStop } from '@/lib/registrationGate';
 import { useColors } from '@/hooks/useColors';
 import { runProbes } from '@/lib/diagnostics';
 import {
@@ -34,6 +35,9 @@ export default function Index() {
   }
 
   if (!user) return <Redirect href="/(auth)/login" />;
+  // Back to the exact registration step they stopped at, never the dashboard. See registrationGate.ts.
+  const stop = registrationStop(user);
+  if (stop) return <Redirect href={registrationHref(stop, user.email)} />;
   return <Redirect href="/(tabs)" />;
 }
 

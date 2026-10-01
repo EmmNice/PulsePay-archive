@@ -10,6 +10,7 @@ import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { FinMark } from '@/components/brand/FinMark';
 import { useAuth } from '@/context/AuthContext';
 import { needsPinSetup, PIN_SETUP_REQUIRED_HREF } from '@/lib/pinSetupGate';
+import { registrationHref, registrationStop } from '@/lib/registrationGate';
 
 const tabLabel =
   (label: string) =>
@@ -44,6 +45,9 @@ export default function TabLayout() {
    * place that catches them all. The server already refuses every payment from an account with no PIN;
    * this stops the customer reaching an app that would then refuse them at the last step.
    */
+  // Unfinished registration first (email, phone, details), then the PIN — the same order sign-up runs.
+  const stop = registrationStop(user);
+  if (stop && stop !== 'pin' && user) return <Redirect href={registrationHref(stop, user.email)} />;
   if (needsPinSetup(user)) return <Redirect href={PIN_SETUP_REQUIRED_HREF} />;
 
   return (

@@ -130,7 +130,8 @@ export const kycApi = {
 
   tier1: (
     body:
-      | { bvn: string; dateOfBirth: string; phone: string; gender?: string; image?: string }
+      // Date of birth and gender are omitted when registration already holds them; the server reads them from the account.
+      | { bvn: string; dateOfBirth?: string; phone: string; gender?: string; image?: string }
       | { resume: true },
   ) => api.post<Tier1Response>('/api/kyc/tier1', body),
 

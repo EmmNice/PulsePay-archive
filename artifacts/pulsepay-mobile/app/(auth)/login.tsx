@@ -138,7 +138,8 @@ export default function LoginScreen() {
     try {
       const result = await login(email.trim().toLowerCase(), password);
       if (result.type === 'success') {
-        await offerQuickSignIn();
+        // Not while registration is unfinished: the next screen is a registration step, not the app.
+        if (!result.registrationPending) await offerQuickSignIn();
         router.replace('/(tabs)');
       } else if (result.type === 'otp_required') {
         router.push({ pathname: '/(auth)/otp', params: { email: email.trim() } });

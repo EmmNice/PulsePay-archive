@@ -69,28 +69,18 @@ export interface PasswordUnlockResult {
 }
 
 export type LoginResult =
-  | { type: 'success' }
+  | { type: 'success'; registrationPending?: boolean }
   | { type: 'otp_required' }
   | { type: 'device_conflict'; userId: string; maskedEmail?: string; cbnCeiling: boolean }
   | { type: 'email_unverified' }
   | { type: 'facial_required'; userId: string; maskedEmail?: string };
 
-export type OnboardingStep = 'ACCOUNT' | 'VERIFY' | 'PROFILE' | 'COMPLETE';
-
-export function normaliseOnboardingStep(value: unknown): OnboardingStep {
-  switch (value) {
-    case 'VERIFY':
-      return 'VERIFY';
-    case 'PERSONAL':
-    case 'ADDRESS':
-    case 'PROFILE':
-      return 'PROFILE';
-    case 'COMPLETE':
-      return 'COMPLETE';
-    default:
-      return 'ACCOUNT';
-  }
-}
+import {
+  normaliseOnboardingStep,
+  registrationStop,
+  type OnboardingStep,
+} from '@/lib/registrationGate';
+export { normaliseOnboardingStep, type OnboardingStep };
 
 export interface SignupResult {
   pendingVerification: boolean;
@@ -403,7 +393,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     settleAfterSignIn(((body?.user as User | undefined)?.email) ?? email);
 
-    return { type: 'success' };
+    // The server sends the user flat (older builds wrapped it in `user`).
+    const signedIn = (body?.user ?? (body?.id !== undefined ? body : null)) as User | null;
+    const stop = registrationStop(signedIn);
+    return { type: 'success', registrationPending: stop !== null && stop !== 'pin' };
   }, [refreshUser, settleAfterSignIn]);
 
   const biometricLogin = useCallback(async (): Promise<BiometricLoginResult> => {

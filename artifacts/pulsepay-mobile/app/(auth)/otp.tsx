@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -8,6 +8,7 @@ import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/Button';
 import { Banner } from '@/components/StateViews';
 import { OtpInput } from '@/components/OtpInput';
+import { AppDialog } from '@/components/AppDialog';
 import { useSuppressAppLock } from '@/hooks/useSuppressAppLock';
 import { toUserMessage } from '@/lib/errors';
 import {
@@ -23,7 +24,7 @@ import {
 export default function OtpScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { verifyOtp, verifyPhone, resendOtp } = useAuth();
+  const { user, verifyOtp, verifyPhone, resendOtp, logout } = useAuth();
 
   const params = useLocalSearchParams<{
     email: string;
@@ -31,11 +32,12 @@ export default function OtpScreen() {
     masked?: string;
     sandboxCode?: string;
     undeliverable?: string;
+    resume?: string;
   }>();
 
   useSuppressAppLock();
 
-  const email = params.email || '';
+  const email = params.email || user?.email || '';
   const channel: VerificationChannel = params.channel === 'phone' ? 'phone' : 'email';
 
   const [code, setCode] = useState('');
@@ -57,6 +59,33 @@ export default function OtpScreen() {
   }, []);
 
   const secondsLeft = secondsRemaining(issuedAt, now);
+
+  /*
+   * Coming back to an unfinished registration (a relaunch, or signing in again) lands here with
+   * no code in flight, so one is sent — once per visit, not on every render.
+   */
+  const resumeSent = useRef(false);
+  useEffect(() => {
+    if (params.resume !== '1' || resumeSent.current || !email) return;
+    resumeSent.current = true;
+    void handleResend();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params.resume, email]);
+
+  /*
+   * Signed in but not finished (the phone step): "back" has nowhere safe to go — the app is closed
+   * to them until this is done. Offer to finish later instead, which signs out; their progress is
+   * on the server and they resume here at the next sign-in.
+   */
+  const [leaving, setLeaving] = useState(false);
+  const goBack = () => {
+    if (user) {
+      setLeaving(true);
+      return;
+    }
+    if (router.canGoBack()) router.back();
+    else router.replace('/(auth)/login');
+  };
 
   useEffect(() => {
     if (secondsLeft === 0) setExpired(true);
@@ -179,7 +208,7 @@ export default function OtpScreen() {
         ]}
       >
         <TouchableOpacity
-          onPress={() => (router.canGoBack() ? router.back() : router.replace('/(auth)/login'))}
+          onPress={goBack}
           style={styles.back}
           hitSlop={10}
         >
@@ -224,6 +253,27 @@ export default function OtpScreen() {
             message="Text delivery is unavailable right now. Tap Resend to try again, or contact support if it keeps failing."
           />
         ) : null}
+
+        <AppDialog
+          visible={leaving}
+          tone="info"
+          title="Finish later?"
+          message="Your progress is saved. Sign in again any time and you will continue from this step."
+          actions={[
+            { label: 'Keep going' },
+            {
+              label: 'Sign out',
+              quiet: true,
+              onPress: () => {
+                void (async () => {
+                  await logout();
+                  router.replace('/(auth)/login');
+                })();
+              },
+            },
+          ]}
+          onDismiss={() => setLeaving(false)}
+        />
 
         <OtpInput
           value={code}
