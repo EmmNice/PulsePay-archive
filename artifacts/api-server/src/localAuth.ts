@@ -17,8 +17,8 @@ import { emailConfig } from "./email/config.js";
 import { sendEmail, emailDeliverable, otpEmailHtml, passwordResetEmailHtml, loginAlertEmailHtml, passwordChangedEmailHtml, accountClosureRequestedEmailHtml } from "./email";
 import { sendSms, smsOtp, smsLoginAlert, smsPasswordChanged, smsAccountLocked } from "./sms";
 import { authLimiter, registrationLimiter, otpLimiter, requireRecentActivity, describeSessionDevice } from "./security";
-import { respondUnauthorized } from "./bearerSession";
-import { revokeFamiliesForSession } from "./refreshTokenStore";
+import { foreignBearerFamily, respondUnauthorized } from "./bearerSession";
+import { revokeFamiliesForSession, revokeFamily } from "./refreshTokenStore";
 import { deviceModelFromHeaders } from "./deviceModel";
 import {
   biometricEnrolmentStatus,
@@ -223,6 +223,32 @@ function regenerateSession(req: any): Promise<"ok" | "error" | "timeout"> {
       }
     });
   });
+}
+
+/**
+ * Shut down another account's token family that this sign-in arrived carrying.
+ *
+ * Called on every path that signs someone in, after their new session is saved. A handset
+ * that still holds the previous account's bearer pair would otherwise keep authenticating
+ * as that account after the new one signed in — see `foreignBearerFamily` in
+ * bearerSession.ts for how. Awaited, so the old refresh token is dead before the response
+ * reaches the app that might try it. Never fails the sign-in: the customer has already
+ * proved who they are, and this is cleanup of someone else's credential.
+ */
+async function retireForeignBearerFamily(req: any, userId: string, endpoint: string): Promise<void> {
+  const familyId = foreignBearerFamily(req.headers?.authorization, userId);
+  if (!familyId) return;
+  try {
+    await revokeFamily(familyId, "other_account_signed_in");
+    logSecurityEvent("bearer_family_retired_on_account_switch", {
+      userId,
+      ipAddress: getClientIp(req),
+      endpoint,
+      details: "Sign-in carried another account's token; that token family was revoked",
+    }).catch(() => {});
+  } catch (err) {
+    console.warn("[auth] could not retire the previous account's token family", err);
+  }
 }
 
 /**
@@ -655,6 +681,8 @@ export function registerLocalAuthRoutes(app: Express) {
         return;
       }
 
+      await retireForeignBearerFamily(req, user.id, "/api/auth/verify-otp");
+
       const nextStep = await advanceIfContactsVerified(user.id);
 
       logSecurityEvent("signup_verified", { userId: user.id, ipAddress: getClientIp(req), endpoint: "/api/auth/verify-otp", details: "Email verified" });
@@ -755,6 +783,8 @@ export function registerLocalAuthRoutes(app: Express) {
         res.status(500).json({ message: "Session could not be persisted. Please try again." });
         return;
       }
+
+      await retireForeignBearerFamily(req, updatedUser.id, "/api/auth/test-verify");
 
       logSecurityEvent("signup_verified", { userId: updatedUser.id, ipAddress: getClientIp(req), endpoint: "/api/auth/test-verify", details: "Test-mode auto-verify" });
       const safeUser = toSafeUser(updatedUser as any);
@@ -1534,6 +1564,8 @@ export function registerLocalAuthRoutes(app: Express) {
         { res.status(503).json({ message: "Login service temporarily unavailable. Please try again in a moment." }); return; }
       }
 
+      await retireForeignBearerFamily(req, user.id, "/api/auth/login");
+
       // CBN: bind device + kill all other sessions BEFORE responding.
       // Doing this after res.json() (old approach) created a race window where
       // a concurrent login from a second device could succeed before the first
@@ -1828,6 +1860,8 @@ export function registerLocalAuthRoutes(app: Express) {
         res.status(503).json({ message: "Login service temporarily unavailable. Please try again in a moment." });
         return;
       }
+
+      await retireForeignBearerFamily(req, user.id, "/api/auth/biometric/login");
 
       let signingSecret: string | null = null;
       try {
@@ -2983,6 +3017,8 @@ export function registerLocalAuthRoutes(app: Express) {
       if (saveResult !== "ok") {
         { res.status(503).json({ message: "Verification service temporarily unavailable. Please try again in a moment." }); return; }
       }
+
+      await retireForeignBearerFamily(req, user.id, "/api/auth/reactivate");
 
       // Record active session after save (fire-and-forget, non-blocking)
       try {

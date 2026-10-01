@@ -16,8 +16,10 @@ import {
   getAccessToken,
   getTokenPair,
   setTokenPair,
+  tokenGeneration,
 } from '@/lib/tokenStore';
 import {
+  type TokenPair,
   isRefreshTokenExpired,
   parseTokenPair,
   shouldAttemptRefresh,
@@ -276,7 +278,15 @@ export async function getStoredSession(): Promise<string | null> {
 
 export async function clearSession(): Promise<void> {
   sessionCache = null;
-  await storage.remove(COOKIE_KEY);
+  try {
+    await storage.remove(COOKIE_KEY);
+  } catch {
+    /*
+     * Not a reason to keep the bearer pair. A storage failure here used to skip the line
+     * below entirely, and the pair it left behind is what authenticated the next sign-in
+     * as this account.
+     */
+  }
   /*
    * The bearer pair goes with the cookie.
    *
@@ -321,6 +331,8 @@ async function refreshBearerTokens(): Promise<boolean> {
   if (refreshPromise) return refreshPromise;
 
   refreshPromise = (async () => {
+    // The pair this refresh produces belongs to whoever was signed in NOW. See tokenStore.ts.
+    const startedIn = tokenGeneration();
     const pair = await getTokenPair();
     if (!pair || isRefreshTokenExpired(pair)) return false;
 
@@ -348,7 +360,8 @@ async function refreshBearerTokens(): Promise<boolean> {
        * token because of a deploy is the exact bug `lib/authFailure.ts` was written to
        * stop, and this is the same mistake in a new place.
        */
-      if (response.status === 401 || response.status === 403) {
+      // Only if nothing has replaced the pair meanwhile — a newer one is not this one.
+      if ((response.status === 401 || response.status === 403) && tokenGeneration() === startedIn) {
         await clearTokenPair();
       }
       return false;
@@ -356,8 +369,7 @@ async function refreshBearerTokens(): Promise<boolean> {
 
     const next = parseTokenPair(await readBody(response));
     if (!next) return false;
-    await setTokenPair(next);
-    return true;
+    return setTokenPair(next, startedIn);
   })().finally(() => {
     // Cleared on both paths so the next 401 can start a fresh attempt.
     refreshPromise = null;
@@ -379,6 +391,7 @@ async function refreshBearerTokens(): Promise<boolean> {
  * this rollout reversible.
  */
 export async function enrolBearerTokens(): Promise<boolean> {
+  const startedIn = tokenGeneration();
   const existing = await getTokenPair();
   if (existing && !isRefreshTokenExpired(existing)) return true;
 
@@ -390,10 +403,60 @@ export async function enrolBearerTokens(): Promise<boolean> {
     if (!response.ok) return false;
     const pair = parseTokenPair(await readBody(response));
     if (!pair) return false;
-    await setTokenPair(pair);
-    return true;
+    return await setTokenPair(pair, startedIn);
   } catch {
     return false;
+  }
+}
+
+/** How long a sign-in waits for the previous account's token to be revoked. */
+const PREVIOUS_ACCOUNT_REVOKE_TIMEOUT_MS = 4_000;
+
+/**
+ * Forget the bearer pair of whoever was signed in before. Call before EVERY sign-in.
+ *
+ * ## The bug this exists for
+ *
+ * A customer created a new account, signed in, and found themselves inside their OLD
+ * account. The sign-in itself worked and set the new account's cookie. But this client
+ * sends the bearer token alongside the cookie, the server prefers the bearer token, and
+ * the stored pair still belonged to the old account — `enrolBearerTokens` returned early
+ * because "a live pair is already held". From then on every request, and every refresh,
+ * authenticated as the old account.
+ *
+ * ## Why the cookie is NOT cleared here
+ *
+ * The device-reactivation step keeps a pre-authentication marker in the cookie's session
+ * between the password and the emailed code, and every sign-in issues a fresh session id
+ * anyway, so the cookie cannot carry the old account forward. The bearer pair is the only
+ * credential that outlives a sign-in, so it is the one that goes.
+ *
+ * ## Order
+ *
+ * Cleared locally FIRST, so no request from here on can carry it — including a pre-emptive
+ * refresh, which would otherwise rotate it and rebuild the old account's session. Then
+ * revoked server-side with a short bound: a sign-in must not wait on a slow network for
+ * the sake of a credential that is already gone from the handset. The server also revokes
+ * it if the sign-in arrives carrying it, so a missed revoke is covered.
+ */
+export async function forgetPreviousAccountTokens(): Promise<void> {
+  let previous: TokenPair | null = null;
+  try {
+    previous = await getTokenPair();
+  } catch {
+    previous = null;
+  }
+  await clearTokenPair();
+  if (!previous?.refreshToken) return;
+  try {
+    await apiFetch('/api/auth/revoke', {
+      method: 'POST',
+      body: JSON.stringify({ refreshToken: previous.refreshToken }),
+      skipAuthRefresh: true,
+      timeoutMs: PREVIOUS_ACCOUNT_REVOKE_TIMEOUT_MS,
+    });
+  } catch {
+    /* Already gone locally; the server-side revoke is a courtesy. */
   }
 }
 

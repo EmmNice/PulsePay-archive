@@ -1,6 +1,7 @@
 import { Platform } from "react-native";
 import { checkBiometricAvailability } from "./appLock";
 import {
+  biometricHintIsForAnotherAccount,
   biometricLabel as labelFor,
   type BiometricKind,
   type MobileOs,
@@ -94,6 +95,28 @@ export async function clearBiometricToken(): Promise<void> {
     await (await asyncStorage()).removeItem(HINT_KEY);
   } catch {
   }
+}
+
+/**
+ * Retire this handset's quick sign-in when it belongs to someone other than `email`.
+ *
+ * Local only. The server-side token belongs to the other account, and the revoke endpoint
+ * acts on whoever is signed in now — calling it here would revoke the wrong account's
+ * enrolment. The other account's token is simply forgotten on this device.
+ */
+export async function forgetBiometricLoginIfForAnotherAccount(
+  email: string | null | undefined,
+): Promise<boolean> {
+  if (!isNative) return false;
+  let hint: string | null = null;
+  try {
+    hint = await (await asyncStorage()).getItem(HINT_KEY);
+  } catch {
+    return false;
+  }
+  if (!biometricHintIsForAnotherAccount(hint, email)) return false;
+  await clearBiometricToken().catch(() => {});
+  return true;
 }
 
 export { maskEmailForDisplay, type BiometricKind } from "./biometricLoginDisplay";

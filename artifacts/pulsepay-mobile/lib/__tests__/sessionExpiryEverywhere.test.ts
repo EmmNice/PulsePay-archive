@@ -217,7 +217,9 @@ describe('Fin comes back with a new conversation, not the old one', () => {
   it('settles up on EVERY sign-in path, not just the password one', () => {
     expect(auth).toContain('const settleAfterSignIn = useCallback(');
 
-    const calls = [...auth.matchAll(/settleAfterSignIn\(\);/g)];
+    // Called with the signed-in email on the password, OTP and reactivation paths (it retires
+    // another account's quick sign-in), and bare on the biometric one.
+    const calls = [...auth.matchAll(/^\s*settleAfterSignIn\(.*\);$/gm)];
     expect(
       calls.length,
       'every sign-in completion must settle up: password, biometric, OTP and reactivation',
@@ -232,7 +234,7 @@ describe('Fin comes back with a new conversation, not the old one', () => {
       const start = auth.indexOf(fn);
       expect(start, fn).toBeGreaterThan(-1);
       const body = auth.slice(start, auth.indexOf('}, [', start));
-      expect(body, `${fn} must settle up on success`).toContain('settleAfterSignIn();');
+      expect(body, `${fn} must settle up on success`).toMatch(/settleAfterSignIn\(.*\);/);
     }
 
     const helper = auth.slice(auth.indexOf('const settleAfterSignIn = useCallback('));

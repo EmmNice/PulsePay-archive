@@ -260,7 +260,10 @@ describe('api.ts wiring', () => {
   });
 
   it('discards the refresh token only when the server has rejected it', () => {
-    expect(src).toMatch(/if \(response\.status === 401 \|\| response\.status === 403\) \{\s*await clearTokenPair\(\)/);
+    // …and only if no sign-in has replaced the pair while the refresh was in flight.
+    expect(src).toMatch(
+      /if \(\(response\.status === 401 \|\| response\.status === 403\) && tokenGeneration\(\) === startedIn\) \{\s*await clearTokenPair\(\)/,
+    );
   });
 
   it('drops the bearer pair whenever the cookie is dropped', () => {
@@ -272,7 +275,8 @@ describe('api.ts wiring', () => {
   });
 
   it('exchanges a live cookie for tokens rather than asking for a password', () => {
-    const enrol = src.slice(src.indexOf('export async function enrolBearerTokens'));
+    const start = src.indexOf('export async function enrolBearerTokens');
+    const enrol = src.slice(start, src.indexOf('\n}\n', start));
     expect(enrol).toContain("'/api/auth/token'");
     expect(enrol).not.toContain('password');
   });

@@ -147,6 +147,32 @@ export function registerBearerAuthRoutes(app: Express): void {
     }
 
     const current = req.session as unknown as { userId?: string; id?: string };
+
+    /*
+     * The request is already signed in as SOMEONE ELSE. Refuse; do not rebuild.
+     *
+     * This is the second half of the account mix-up described at `foreignBearerFamily`
+     * (bearerSession.ts). A handset signed in to account B while still holding account A's
+     * refresh token. Without this check the refresh below found B's session "not
+     * reusable", regenerated it — destroying B's sign-in — and seeded a fresh session for
+     * A, whose cookie the app then stored. The customer was moved back into A without
+     * typing anything.
+     *
+     * Cookie and token pair are always minted for the same account (`/api/auth/token`
+     * exchanges the cookie's own session), so a mismatch only ever means a leftover from a
+     * previous account. The leftover family is revoked and B's session is left alone; the
+     * app discards the pair on this 401 and carries on as B on its cookie.
+     */
+    if (current?.userId && current.userId !== rotation.userId) {
+      await revokeFamily(rotation.familyId, "other_account_signed_in").catch((err) => {
+        console.warn("[BearerAuth] could not revoke a leftover family", err);
+      });
+      return res.status(401).json({
+        code: "SESSION_REVOKED",
+        message: "Your session has ended. Please sign in again.",
+      });
+    }
+
     const reusable = !!current?.id && current.userId === rotation.userId;
 
     if (!reusable) {

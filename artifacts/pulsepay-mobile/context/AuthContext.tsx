@@ -15,6 +15,7 @@ import {
   apiFetch,
   clearSession,
   enrolBearerTokens,
+  forgetPreviousAccountTokens,
   getOrCreateDeviceId,
 } from '@/lib/api';
 import { LAUNCH_SESSION_CHECK_TIMEOUT_MS } from '@/lib/apiTimeouts';
@@ -27,6 +28,7 @@ import {
 import { getCachedPushToken } from '@/lib/notifications';
 import {
   clearBiometricToken,
+  forgetBiometricLoginIfForAnotherAccount,
   persistRotatedToken,
   readBiometricToken,
   storeBiometricToken,
@@ -307,8 +309,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => sub.remove();
   }, [user?.id, refreshUser, resetFinThreadAfterAbsence]);
 
-  const settleAfterSignIn = useCallback(() => {
+  /*
+   * `signedInEmail` retires a quick sign-in left by a DIFFERENT account on this handset, so
+   * the login screen stops offering Face ID for an account the customer has moved away from.
+   * Omitted by the biometric path, which has just rotated that very credential.
+   */
+  const settleAfterSignIn = useCallback((signedInEmail?: string | null) => {
     resetSessionExpiryLatch();
+
+    if (signedInEmail) void forgetBiometricLoginIfForAnotherAccount(signedInEmail).catch(() => {});
 
     void resetFinThread();
   }, []);
@@ -316,6 +325,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = useCallback(async (email: string, password: string): Promise<LoginResult> => {
     const deviceId = await getOrCreateDeviceId();
 
+    /*
+     * Before anything is sent. A pair left by the previous account would ride along on this
+     * request and on every one after it, and the server trusts it over the cookie this
+     * sign-in is about to set — so the customer would land in the account they left.
+     */
+    await forgetPreviousAccountTokens();
     await clearQueryCacheForAuthChange();
 
     const response = await apiFetch('/api/auth/login', {
@@ -386,7 +401,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (body?.user) setUser(body.user as User);
     else await refreshUser();
 
-    settleAfterSignIn();
+    settleAfterSignIn(((body?.user as User | undefined)?.email) ?? email);
 
     return { type: 'success' };
   }, [refreshUser, settleAfterSignIn]);
@@ -397,6 +412,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const token = await readBiometricToken();
     if (!token) return { type: 'unavailable' };
 
+    await forgetPreviousAccountTokens();
     await clearQueryCacheForAuthChange();
 
     const response = await apiFetch('/api/auth/biometric/login', {
@@ -474,14 +490,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const verifyOtp = useCallback(
     async (email: string, code: string): Promise<VerifyEmailResult> => {
+      /*
+       * Verifying the email IS the new account's first sign-in. This is the path the
+       * account mix-up was reported on: create an account, verify, and land in the old one.
+       */
+      await forgetPreviousAccountTokens();
       await clearQueryCacheForAuthChange();
       const result = await api.post<Record<string, unknown>>('/api/auth/verify-otp', {
         email,
         code,
       });
 
+      // The other sign-in paths enrol here; this one never did, so a new account ran on
+      // its cookie alone until the next cold start.
+      void enrolBearerTokens().catch(() => {});
+
       setUser(result as unknown as User);
-      settleAfterSignIn();
+      settleAfterSignIn(email);
 
       return {
         onboardingStep: normaliseOnboardingStep(result.onboardingStep),
@@ -526,6 +551,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const reactivate = useCallback(async (userId: string, otp: string) => {
     const deviceId = await getOrCreateDeviceId();
+    await forgetPreviousAccountTokens();
     await clearQueryCacheForAuthChange();
     const result = await api.post<Record<string, unknown>>('/api/auth/reactivate', {
       userId,
@@ -540,7 +566,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (result?.user) setUser(result.user as User);
     else await refreshUser();
 
-    settleAfterSignIn();
+    settleAfterSignIn((result?.user as User | undefined)?.email);
   }, [refreshUser, settleAfterSignIn]);
 
   const logout = useCallback(async () => {

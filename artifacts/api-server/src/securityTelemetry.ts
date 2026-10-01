@@ -942,6 +942,13 @@ export type SecurityEventType =
   /* The customer turned quick sign-in off, or a credential change revoked it. */
   | "biometric_login_revoked"
   /*
+   * A sign-in arrived carrying a different account's bearer token, and that account's token
+   * family was revoked so it cannot keep authenticating on this handset. Expected once per
+   * account switch on an app build that predates the client-side fix; a steady stream after
+   * that build is out means something is still leaving the old pair behind.
+   */
+  | "bearer_family_retired_on_account_switch"
+  /*
    * ── Biometric approval of the TRANSACTION PIN (see biometricPin.ts) ────────
    *
    * A separate credential from quick sign-in above, and a more consequential one:
@@ -1348,6 +1355,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   biometric_login_refused: "low",
   biometric_login_success: "low",
   biometric_login_revoked: "low",
+  bearer_family_retired_on_account_switch: "low",
   /*
    * Biometric approval of the transaction PIN. Enrolling and revoking are "medium"
    * where the sign-in equivalents are "low": these change what can move money
