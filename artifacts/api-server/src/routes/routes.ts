@@ -702,16 +702,11 @@ const isAuthenticated = async (req: any, res: any, next: any) => {
       return next();
     }
   }
-  if (req.isAuthenticated && req.isAuthenticated()) {
-    const oidcUser = req.user as any;
-    if (oidcUser?.expires_at) {
-      const now = Math.floor(Date.now() / 1000);
-      if (now <= oidcUser.expires_at) {
-        req.localUser = null;
-        return next();
-      }
-    }
-  }
+  /*
+   * No second door. A passport/OIDC identity used to be accepted here with `localUser = null`, which
+   * skipped the registration gate above and every check that reads the user row. PulsePay has no
+   * SSO, so only a PulsePay session counts.
+   */
   return respondUnauthorized(req, res);
 };
 
@@ -15840,7 +15835,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const requirement = pinSetRequirement({
         hasExistingPin,
         forcesPinReset: isPinReset,
-        hasPassword: !!u?.passwordHash,
       });
 
       if (requirement.proof === "CURRENT_PIN") {
@@ -15850,10 +15844,15 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         if (!result.valid) { res.status(401).json({ code: "WRONG_PIN", message: "Incorrect current PIN.", attemptsLeft: result.attemptsLeft }); return; }
       } else {
         // No current PIN to prove — a first PIN, or one cleared by a forced reset.
-        if (requirement.proof === "EMAIL_CODE" || !u?.passwordHash) {
+        /*
+         * Every PulsePay account registers with a password; there is no SSO. A row without one is
+         * an anomaly, and the PulsePay way out of it is the normal one — "Forgot password" sets a
+         * password — never a PIN set on the session alone.
+         */
+        if (!u?.passwordHash) {
           res.status(403).json({
-            code: "PIN_SET_EMAIL_CODE_REQUIRED",
-            message: "To set your PIN, confirm it is you with a code sent to your email.",
+            code: "PASSWORD_NOT_SET",
+            message: "Set a password for your account with \"Forgot password\" on the sign-in screen, then set your PIN.",
           });
           return;
         }
@@ -16082,8 +16081,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       let userId: string | undefined;
       if (req.session?.userId) {
         userId = req.session.userId;
-      } else if (req.isAuthenticated && req.isAuthenticated() && req.user?.claims?.sub) {
-        userId = req.user.claims.sub;
       }
       if (!userId) {
         { res.json({ valid: false, error: "Session expired. Please log in again." }); return; }

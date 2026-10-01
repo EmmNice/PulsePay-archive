@@ -68,9 +68,12 @@ describe('the setup screen', () => {
   });
 
   it('handles every refusal the server can give for the password', () => {
-    for (const code of ['PASSWORD_REQUIRED', 'WRONG_PASSWORD', 'PIN_SET_EMAIL_CODE_REQUIRED']) {
+    for (const code of ['PASSWORD_REQUIRED', 'WRONG_PASSWORD']) {
       expect(screen, code).toContain(`err.code === '${code}'`);
     }
+    // No SSO: there is no emailed-code PIN path and nothing sends the customer to support.
+    expect(screen).not.toContain('PIN_SET_EMAIL_CODE_REQUIRED');
+    expect(screen).not.toMatch(/[Cc]ontact support/);
   });
 
   it('keeps a PIN already typed twice when the server asks for the password afterwards', () => {

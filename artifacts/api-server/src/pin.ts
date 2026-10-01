@@ -39,7 +39,11 @@ export async function setTransferPin(userId: string, pin: string): Promise<void>
  * the events that most call for one. A genuinely first PIN gets no pause: the password is its
  * protection, and a new customer should not wait half a day for their first transfer.
  */
-export type PinSetProof = "CURRENT_PIN" | "PASSWORD" | "EMAIL_CODE";
+/*
+ * Two proofs, and only two. PulsePay has no SSO: every customer registers with an email and a
+ * password, so a first PIN (or one after a forced reset) is always proven with that password.
+ */
+export type PinSetProof = "CURRENT_PIN" | "PASSWORD";
 
 export interface PinSetRequirement {
   proof: PinSetProof;
@@ -54,13 +58,12 @@ export interface PinSetRequirement {
 export function pinSetRequirement(account: {
   hasExistingPin: boolean;
   forcesPinReset: boolean;
-  hasPassword: boolean;
 }): PinSetRequirement {
   if (account.hasExistingPin && !account.forcesPinReset) {
     return { proof: "CURRENT_PIN", holdReason: "PIN_CHANGED" };
   }
   const holdReason = account.forcesPinReset ? "PIN_CHANGED" : null;
-  return { proof: account.hasPassword ? "PASSWORD" : "EMAIL_CODE", holdReason };
+  return { proof: "PASSWORD", holdReason };
 }
 
 export interface PinVerifyResult {

@@ -29,28 +29,28 @@ const handler = (): string => {
 
 describe("what must be proved to set a PIN", () => {
   it("changing a known PIN needs the current PIN, and pauses transfers", () => {
-    expect(pinSetRequirement({ hasExistingPin: true, forcesPinReset: false, hasPassword: true })).toEqual({
+    expect(pinSetRequirement({ hasExistingPin: true, forcesPinReset: false })).toEqual({
       proof: "CURRENT_PIN",
       holdReason: "PIN_CHANGED",
     });
   });
 
   it("a FIRST PIN needs the account password — the session is not enough", () => {
-    expect(pinSetRequirement({ hasExistingPin: false, forcesPinReset: false, hasPassword: true }).proof).toBe(
+    expect(pinSetRequirement({ hasExistingPin: false, forcesPinReset: false }).proof).toBe(
       "PASSWORD",
     );
   });
 
   it("a first PIN does not pause transfers, so a new customer is not made to wait", () => {
     expect(
-      pinSetRequirement({ hasExistingPin: false, forcesPinReset: false, hasPassword: true }).holdReason,
+      pinSetRequirement({ hasExistingPin: false, forcesPinReset: false }).holdReason,
     ).toBeNull();
   });
 
   it("a PIN cleared by a forced reset needs the password AND pauses transfers", () => {
     // An admin reset clears the hash, so this used to look exactly like a first PIN: no proof, no pause.
     // The pause is a CHANGE pause — proven in this session, so this session survives and others end.
-    expect(pinSetRequirement({ hasExistingPin: false, forcesPinReset: true, hasPassword: true })).toEqual({
+    expect(pinSetRequirement({ hasExistingPin: false, forcesPinReset: true })).toEqual({
       proof: "PASSWORD",
       holdReason: "PIN_CHANGED",
     });
@@ -58,27 +58,22 @@ describe("what must be proved to set a PIN", () => {
 
   it("a forced reset that kept the old hash (device compromise) still needs the password, not the old PIN", () => {
     // The old PIN is the thing that may be compromised; proving it proves nothing.
-    expect(pinSetRequirement({ hasExistingPin: true, forcesPinReset: true, hasPassword: true })).toEqual({
+    expect(pinSetRequirement({ hasExistingPin: true, forcesPinReset: true })).toEqual({
       proof: "PASSWORD",
       holdReason: "PIN_CHANGED",
     });
   });
 
-  it("an account with no password is sent to the emailed-code reset, never let through", () => {
-    for (const forcesPinReset of [false, true]) {
-      expect(pinSetRequirement({ hasExistingPin: false, forcesPinReset, hasPassword: false }).proof).toBe(
-        "EMAIL_CODE",
-      );
-    }
+  it("has no SSO or emailed-code branch — PulsePay accounts always have a password", () => {
+    expect(readFileSync(join(__dirname, "../pin.ts"), "utf8")).not.toContain("EMAIL_CODE");
+    expect(handler()).not.toContain("PIN_SET_EMAIL_CODE_REQUIRED");
   });
 
   it("never lets a PIN be set with no proof at all", () => {
     for (const hasExistingPin of [false, true]) {
       for (const forcesPinReset of [false, true]) {
-        for (const hasPassword of [false, true]) {
-          const { proof } = pinSetRequirement({ hasExistingPin, forcesPinReset, hasPassword });
-          expect(["CURRENT_PIN", "PASSWORD", "EMAIL_CODE"]).toContain(proof);
-        }
+        const { proof } = pinSetRequirement({ hasExistingPin, forcesPinReset });
+        expect(["CURRENT_PIN", "PASSWORD"]).toContain(proof);
       }
     }
   });
@@ -102,7 +97,7 @@ describe("the route enforces it", () => {
     const body = handler();
     expect(body).toContain('"PASSWORD_REQUIRED"');
     expect(body).toContain('"WRONG_PASSWORD"');
-    expect(body).toContain('"PIN_SET_EMAIL_CODE_REQUIRED"');
+    expect(body).toContain('"PASSWORD_NOT_SET"');
     expect(body).toContain('"pin_set_password_rejected"');
   });
 

@@ -100,14 +100,6 @@ export default function PinSetupScreen() {
           setLoading(false);
           return;
         }
-        if (err.code === 'PIN_SET_EMAIL_CODE_REQUIRED') {
-          reset(
-            'This account signs in without a password, so we need to confirm it is you another way. ' +
-              'Contact support from the Help screen and we will help you set your PIN.',
-          );
-          setLoading(false);
-          return;
-        }
         if (err.code === 'OLD_PIN_REQUIRED') {
           setStep('current');
           setCurrentPin('');
