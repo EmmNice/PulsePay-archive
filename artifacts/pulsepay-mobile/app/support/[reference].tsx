@@ -26,6 +26,10 @@ import {
   type TicketMessage,
   type TicketTone,
 } from '@/lib/supportLogic';
+import { AttachmentList } from '@/components/AttachmentList';
+import { useAttachmentPicker } from '@/hooks/useAttachmentPicker';
+import { downloadAndShare } from '@/lib/fileShare';
+import { attachmentPath, attachmentProblem, MAX_ATTACHMENTS_PER_REPORT } from '@/lib/supportAttachments';
 
 function toneColor(tone: TicketTone, colors: ReturnType<typeof useColors>): string {
   if (tone === 'success') return colors.success;
@@ -43,7 +47,14 @@ export default function TicketDetailScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const qc = useQueryClient();
-  const { reference } = useLocalSearchParams<{ reference: string }>();
+  const { reference, uploadFailed } = useLocalSearchParams<{ reference: string; uploadFailed?: string }>();
+  const pickAttachment = useAttachmentPicker();
+  const [openingId, setOpeningId] = useState<string | null>(null);
+  const [attachNotice, setAttachNotice] = useState<string | null>(
+    uploadFailed && Number(uploadFailed) > 0
+      ? `${uploadFailed} ${Number(uploadFailed) === 1 ? 'photo' : 'photos'} could not be attached. Your report was sent — attach ${Number(uploadFailed) === 1 ? 'it' : 'them'} again below.`
+      : null,
+  );
 
   const [reopenReason, setReopenReason] = useState('');
   const [showReopen, setShowReopen] = useState(false);
@@ -92,6 +103,39 @@ export default function TicketDetailScreen() {
     },
     onError,
   });
+
+  const addAttachment = useMutation({
+    mutationFn: async () => {
+      const picked = await pickAttachment();
+      if (!picked) return null;
+      const problem = attachmentProblem(picked, ticket?.attachments?.length ?? 0);
+      if (problem) throw new Error(problem);
+      return api.upload(attachmentPath(reference!), 'file', { uri: picked.uri, name: picked.name, type: picked.type });
+    },
+    onSuccess: (done) => {
+      if (!done) return;
+      setAttachNotice(null);
+      setActionError(null);
+      refresh();
+    },
+    onError: (e) => setActionError(e instanceof Error ? e.message : 'Could not attach that file.'),
+  });
+
+  const openAttachment = async (id: string) => {
+    const file = ticket?.attachments?.find((a) => String(a.id) === id);
+    if (!file || !reference) return;
+    setOpeningId(id);
+    try {
+      const result = await downloadAndShare({
+        path: attachmentPath(reference, file.id),
+        fallbackName: file.filename,
+        dialogTitle: file.filename,
+      });
+      if (!result.ok) setActionError(result.message);
+    } finally {
+      setOpeningId(null);
+    }
+  };
 
   const reopen = useMutation({
     mutationFn: () => api.post(`/api/support/tickets/${reference}/reopen`, { reason: reopenReason.trim() }),
@@ -249,6 +293,28 @@ export default function TicketDetailScreen() {
         )}
 
         {}
+        {(ticket.attachments !== undefined || attachNotice) && (
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={[styles.cardHeading, { color: colors.foreground }]}>Photos on this case</Text>
+            {attachNotice ? (
+              <Text style={[styles.error, { color: colors.warning }]}>{attachNotice}</Text>
+            ) : null}
+            <AttachmentList
+              items={(ticket.attachments ?? []).map((a) => ({
+                key: String(a.id),
+                name: a.filename,
+                sizeBytes: a.sizeBytes,
+                isPdf: a.contentType === 'application/pdf',
+              }))}
+              onOpen={(key) => void openAttachment(key)}
+              busyKey={openingId}
+              canAdd={!ticket.isClosed && (ticket.attachments?.length ?? 0) < MAX_ATTACHMENTS_PER_REPORT && !addAttachment.isPending}
+              onAdd={() => addAttachment.mutate()}
+              addLabel={addAttachment.isPending ? 'Attaching…' : 'Attach a photo'}
+            />
+          </View>
+        )}
+
         {ticket.resolution && (
           <View
             style={[

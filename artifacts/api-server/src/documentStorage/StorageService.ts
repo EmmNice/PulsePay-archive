@@ -19,6 +19,13 @@ export function documentKey(userId: string, originalName: string): string {
   return `${KYC_KEY_PREFIX}/${safeUser}/${crypto.randomUUID()}${ext}`;
 }
 
+/** Where a customer's report attachments live — apart from KYC documents, under their own prefix. */
+export const SUPPORT_KEY_PREFIX = "support-attachments";
+
+export function supportAttachmentKey(userId: string, originalName: string): string {
+  return documentKey(userId, originalName).replace(/^[^/]+\//, `${SUPPORT_KEY_PREFIX}/`);
+}
+
 export function resolveStoredKey(storedValue: string): string {
   const trimmed = storedValue.trim();
   if (trimmed.includes("/")) return trimmed.replace(/^\/+/, "");
@@ -70,6 +77,17 @@ export const StorageService = {
         ? contentTypeForKey(key)
         : contentType ?? "application/octet-stream",
     });
+    return key;
+  },
+
+  async putSupportAttachment(
+    userId: string,
+    body: Buffer,
+    originalName: string,
+    contentType: string,
+  ): Promise<string> {
+    const key = supportAttachmentKey(userId, originalName);
+    await active().put({ key, body, contentType });
     return key;
   },
 

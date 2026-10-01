@@ -61,6 +61,8 @@ export interface SupportTicket {
 export interface SupportTicketDetail extends SupportTicket {
   messages: TicketMessage[];
   timeline: TicketTimelineEntry[];
+  /** Files the customer attached. Absent from older servers. */
+  attachments?: import('./supportAttachments').TicketAttachment[];
 }
 
 export interface SupportIssue {

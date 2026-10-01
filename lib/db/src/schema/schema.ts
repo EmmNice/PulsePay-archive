@@ -2909,6 +2909,7 @@ export const supportTicketMessages = pgTable(
   ],
 );
 
+
 /**
  * Inbound email attachments — metadata only, deliberately.
  *
@@ -6002,3 +6003,23 @@ export const cardLedgerReversals = pgTable("card_ledger_reversals", {
 ]);
 
 export type CardLedgerReversal = typeof cardLedgerReversals.$inferSelect;
+
+
+// ── Files a CUSTOMER attached to their own report ──────────────────────────
+//
+// Separate from `support_ticket_attachments`, which is metadata about inbound EMAIL attachments
+// held by the email provider. These bytes are PulsePay's: stored through StorageService under
+// `support-attachments/<user>/`, and served only to the ticket's owner (scoped to ticket AND
+// user) or to staff. Images and PDFs only, content-sniffed, 5 MB each, five per ticket.
+export const supportTicketUploads = pgTable("support_ticket_uploads", {
+  id: serial("id").primaryKey(),
+  ticketId: integer("ticket_id").notNull(),
+  userId: varchar("user_id").notNull(),
+  storageKey: text("storage_key").notNull(),
+  filename: text("filename").notNull(),
+  contentType: text("content_type").notNull(),
+  sizeBytes: integer("size_bytes").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => ({
+  byTicket: index("support_ticket_uploads_ticket_idx").on(t.ticketId),
+}));

@@ -25,6 +25,10 @@ import {
   type SupportTicket,
 } from '@/lib/supportLogic';
 import type { Transaction } from '@/lib/types';
+import { AttachmentList } from '@/components/AttachmentList';
+import { useAttachmentPicker } from '@/hooks/useAttachmentPicker';
+import type { PickedProof } from '@/lib/proofPicker';
+import { attachmentPath, attachmentProblem, MAX_ATTACHMENTS_PER_REPORT } from '@/lib/supportAttachments';
 
 export default function CreateTicketScreen() {
   const colors = useColors();
@@ -59,6 +63,20 @@ export default function CreateTicketScreen() {
   const [description, setDescription] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [pickingCategory, setPickingCategory] = useState(!presetCategory);
+  const [files, setFiles] = useState<PickedProof[]>([]);
+  const pickAttachment = useAttachmentPicker();
+
+  const addFile = async () => {
+    const picked = await pickAttachment();
+    if (!picked) return;
+    const problem = attachmentProblem(picked, files.length);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setError(null);
+    setFiles((current) => [...current, picked]);
+  };
 
   const category = categories.find((c) => c.id === categoryId);
   const issues = category?.issues ?? [];
@@ -74,9 +92,29 @@ export default function CreateTicketScreen() {
         subject: subject.trim() || undefined,
         ...(hasTransaction ? { transactionId: txId } : {}),
       }),
-    onSuccess: (ticket) => {
+    onSuccess: async (ticket) => {
+      /*
+       * Files go up after the report exists, one at a time, to the report's own endpoint — which
+       * checks the report is this customer's. A file that fails does not lose the report: the case
+       * screen says so and offers to attach it again.
+       */
+      let failed = 0;
+      for (const file of files) {
+        try {
+          await api.upload(attachmentPath(ticket.reference), 'file', {
+            uri: file.uri,
+            name: file.name,
+            type: file.type,
+          });
+        } catch {
+          failed += 1;
+        }
+      }
       qc.invalidateQueries({ queryKey: ['support', 'tickets'] });
-      router.replace({ pathname: '/support/[reference]', params: { reference: ticket.reference } });
+      router.replace({
+        pathname: '/support/[reference]',
+        params: { reference: ticket.reference, ...(failed ? { uploadFailed: String(failed) } : {}) },
+      });
     },
     onError: (e) => {
       setError(e instanceof ApiError ? e.message : 'Could not create your ticket. Please try again.');
@@ -281,6 +319,16 @@ export default function CreateTicketScreen() {
                   ? `${validation.descriptionLength} characters`
                   : 'A little more detail helps us resolve this faster.'}
               </Text>
+
+              <Text style={[styles.fieldLabel, { color: colors.foreground, marginTop: 6 }]}>
+                Photos (optional)
+              </Text>
+              <AttachmentList
+                items={files.map((f, i) => ({ key: String(i), name: f.name, sizeBytes: f.size, isPdf: f.type === 'application/pdf' }))}
+                canAdd={files.length < MAX_ATTACHMENTS_PER_REPORT && !create.isPending}
+                onAdd={() => void addFile()}
+                onRemove={(key) => setFiles((current) => current.filter((_, i) => String(i) !== key))}
+              />
 
               {error && <Text style={[styles.error, { color: colors.destructive }]}>{error}</Text>}
 

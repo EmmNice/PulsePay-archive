@@ -4,7 +4,10 @@ import { and, eq, notInArray, sql } from "drizzle-orm";
 import { AIService } from "../ai/index.js";
 import { attributeLedgerRow } from "../admin/attributeLedger.js";
 import { db, executeRows } from "../db.js";
-import { bankTransfers, supportTicketAttachments, supportTickets, transactions, users } from "@workspace/db";
+import { bankTransfers, supportTicketAttachments, supportTicketUploads, supportTickets, transactions, users } from "@workspace/db";
+import { kycUpload } from "../kyc.js";
+import { StorageService } from "../documentStorage/StorageService.js";
+import { contentTypeForFormat, sniffDocumentFormat, validateDocumentBytes } from "../documentBytes.js";
 import { isPublicReference, transferProviderReference } from "../transfers/publicReference.js";
 import { activeEmailProviderName, inboundEmailEnabled } from "../email/send.js";
 import { activeEmailProvider } from "../email/registry.js";
@@ -571,12 +574,14 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
   app.get("/api/support/tickets/:reference", isAuthenticated, async (req: any, res) => {
     const ticket = await loadOwnTicket(req, res);
     if (!ticket) return;
-    const [messages, events] = await Promise.all([
+    const [messages, events, uploads] = await Promise.all([
       TicketService.messages(ticket.id, { includeInternal: false }),
       TicketService.events(ticket.id),
+      listOwnUploads(ticket.id, getUserId(req)),
     ]);
     res.json({
       ...(await toCustomerTicket(ticket)),
+      attachments: uploads,
       messages: messages.map((m) => ({
         id: m.id,
         author: m.authorType,
@@ -595,6 +600,139 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
           createdAt: e.createdAt,
         })),
     });
+  });
+
+  // ── Customer: attachments on their own report ──────────────────────────
+  //
+  // A screenshot of the error, the debit alert from another bank, a receipt. Ownership is the
+  // ticket's: `loadOwnTicket` scopes by reference AND the signed-in customer, and every attachment
+  // read is scoped by ticket AND user again, so neither a reference nor an attachment id can reach
+  // another customer's file — an unknown id and someone else's id are the same 404.
+  async function listOwnUploads(ticketId: number, userId: string) {
+    const rows = await db
+      .select({
+        id: supportTicketUploads.id,
+        filename: supportTicketUploads.filename,
+        contentType: supportTicketUploads.contentType,
+        sizeBytes: supportTicketUploads.sizeBytes,
+        createdAt: supportTicketUploads.createdAt,
+      })
+      .from(supportTicketUploads)
+      .where(and(eq(supportTicketUploads.ticketId, ticketId), eq(supportTicketUploads.userId, userId)))
+      .catch(() => []);
+    return rows;
+  }
+
+  const MAX_UPLOADS_PER_TICKET = 5;
+
+  const acceptOneFile: RequestHandler = (req, res, next) => {
+    kycUpload.single("file")(req, res, (err: any) => {
+      if (!err) return next();
+      const tooBig = err?.code === "LIMIT_FILE_SIZE";
+      res.status(tooBig ? 413 : 400).json({
+        code: tooBig ? "ATTACHMENT_TOO_LARGE" : "ATTACHMENT_REJECTED",
+        message: tooBig ? "That file is larger than 5 MB." : "Attach a photo (JPG, PNG, WebP) or a PDF.",
+      });
+    });
+  };
+
+  app.post(
+    "/api/support/tickets/:reference/attachments",
+    isAuthenticated,
+    supportChatLimiter,
+    acceptOneFile,
+    async (req: any, res) => {
+      const ticket = await loadOwnTicket(req, res);
+      if (!ticket) return;
+      const userId = getUserId(req);
+      const file = req.file as { buffer: Buffer; originalname: string; size: number } | undefined;
+      if (!file?.buffer?.length) {
+        res.status(400).json({ code: "ATTACHMENT_REQUIRED", message: "Choose a file to attach." });
+        return;
+      }
+
+      // The bytes decide what the file is, not its name.
+      const problem = validateDocumentBytes(file.buffer, file.originalname);
+      const format = sniffDocumentFormat(file.buffer);
+      if (problem || !format) {
+        res.status(400).json({ code: problem?.code ?? "ATTACHMENT_REJECTED", message: problem?.message ?? "Attach a photo or a PDF." });
+        return;
+      }
+
+      const existing = await listOwnUploads(ticket.id, userId);
+      if (existing.length >= MAX_UPLOADS_PER_TICKET) {
+        res.status(409).json({
+          code: "ATTACHMENT_LIMIT",
+          message: `A report can have up to ${MAX_UPLOADS_PER_TICKET} files.`,
+        });
+        return;
+      }
+
+      try {
+        const safeName =
+          String(file.originalname ?? "attachment").replace(/[^A-Za-z0-9._ -]/g, "_").slice(0, 100) || "attachment";
+        const contentType = contentTypeForFormat(format);
+        const storageKey = await StorageService.putSupportAttachment(userId, file.buffer, safeName, contentType);
+        const [row] = await db
+          .insert(supportTicketUploads)
+          .values({ ticketId: ticket.id, userId, storageKey, filename: safeName, contentType, sizeBytes: file.buffer.length })
+          .returning({
+            id: supportTicketUploads.id,
+            filename: supportTicketUploads.filename,
+            contentType: supportTicketUploads.contentType,
+            sizeBytes: supportTicketUploads.sizeBytes,
+            createdAt: supportTicketUploads.createdAt,
+          });
+        res.status(201).json({ attachment: row });
+      } catch (e: any) {
+        console.error("[Support] attachment upload failed:", e?.code ?? "", e?.message);
+        res.status(503).json({ code: "ATTACHMENT_STORAGE_UNAVAILABLE", message: "We couldn't save that file. Please try again." });
+      }
+    },
+  );
+
+  async function sendUpload(res: any, row: { storageKey: string; filename: string; contentType: string }) {
+    let doc;
+    try {
+      doc = await StorageService.getDocument(row.storageKey);
+    } catch {
+      res.status(503).json({ message: "File storage is unavailable. Try again shortly." });
+      return;
+    }
+    if (!doc) {
+      res.status(404).json({ message: "Attachment not found" });
+      return;
+    }
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("Content-Type", row.contentType);
+    res.setHeader("Content-Length", String(doc.body.length));
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Disposition", `attachment; filename="${row.filename.replace(/["\\\r\n]/g, "_")}"`);
+    res.send(doc.body);
+  }
+
+  app.get("/api/support/tickets/:reference/attachments/:id", isAuthenticated, async (req: any, res) => {
+    const ticket = await loadOwnTicket(req, res);
+    if (!ticket) return;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(404).json({ message: "Attachment not found" });
+      return;
+    }
+    const [row] = await db
+      .select()
+      .from(supportTicketUploads)
+      .where(and(
+        eq(supportTicketUploads.id, id),
+        eq(supportTicketUploads.ticketId, ticket.id),
+        eq(supportTicketUploads.userId, getUserId(req)),
+      ))
+      .limit(1);
+    if (!row) {
+      res.status(404).json({ message: "Attachment not found" });
+      return;
+    }
+    await sendUpload(res, row);
   });
 
   // ── Customer: reply ─────────────────────────────────────────────────────
@@ -925,6 +1063,18 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         .select()
         .from(supportTicketAttachments)
         .where(eq(supportTicketAttachments.ticketId, ticket.id)),
+      // Files the customer attached in the app. Served by /api/admin/support/customer-attachments/:id.
+      customerAttachments: await db
+        .select({
+          id: supportTicketUploads.id,
+          filename: supportTicketUploads.filename,
+          contentType: supportTicketUploads.contentType,
+          sizeBytes: supportTicketUploads.sizeBytes,
+          createdAt: supportTicketUploads.createdAt,
+        })
+        .from(supportTicketUploads)
+        .where(eq(supportTicketUploads.ticketId, ticket.id))
+        .catch(() => []),
       // The live linked transaction (provider investigation + refund/reversal state). Null
       // when the case is not attached to a transaction.
       linkedTransaction,
@@ -949,6 +1099,21 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         }, {}),
       },
     });
+  });
+
+  /** A file a customer attached in the app. Staff only; always downloaded, never rendered inline. */
+  app.get("/api/admin/support/customer-attachments/:id", isAdminMiddleware, async (req: any, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ message: "Invalid attachment id" });
+      return;
+    }
+    const [row] = await db.select().from(supportTicketUploads).where(eq(supportTicketUploads.id, id)).limit(1);
+    if (!row) {
+      res.status(404).json({ message: "Attachment not found" });
+      return;
+    }
+    await sendUpload(res, row);
   });
 
   /**

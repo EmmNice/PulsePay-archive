@@ -708,6 +708,31 @@ function TicketWorkspace({
 
         {}
         <div className="space-y-4">
+          {/*
+            Files the customer attached in the app. Downloaded, never rendered here: they are
+            customer-supplied content. Served only to staff by the admin route.
+          */}
+          {Array.isArray((data as any).customerAttachments) && (data as any).customerAttachments.length > 0 && (
+            <div className="rounded-xl border border-border/60 bg-card p-4" data-testid="admin-ticket-customer-attachments">
+              <p className="text-sm font-semibold text-foreground">Attached by the customer</p>
+              <ul className="mt-2 space-y-1.5 text-xs">
+                {(data as any).customerAttachments.map((f: any) => (
+                  <li key={f.id} className="flex items-center justify-between gap-2">
+                    <a
+                      className="truncate text-primary underline-offset-2 hover:underline"
+                      href={`/api/admin/support/customer-attachments/${f.id}`}
+                      download
+                    >
+                      {f.filename}
+                    </a>
+                    <span className="shrink-0 text-muted-foreground">
+                      {Math.max(1, Math.round(Number(f.sizeBytes ?? 0) / 1024))} KB
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           <div className="rounded-xl border border-border/60 bg-card p-4">
             <p className="text-sm font-semibold text-foreground">Customer</p>
             <dl className="mt-2 space-y-1.5 text-xs">
