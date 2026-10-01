@@ -26,7 +26,8 @@ vi.mock("../db", () => ({ get db() { return testDb; }, pool, executeRows: async 
 vi.mock("../db.js", () => ({ get db() { return testDb; }, pool, executeRows: async () => [] }));
 vi.mock("../email", async (orig) => ({ ...(await orig<Record<string, unknown>>()), sendEmail: async () => ({ ok: true }) }));
 vi.mock("../sms", async (orig) => ({ ...(await orig<Record<string, unknown>>()), sendSms: async () => ({ ok: true }) }));
-vi.mock("../fees", async (orig) => ({ ...(await orig<Record<string, unknown>>()), computeInboundFee: async () => 0 }));
+const inboundFee = { value: 0 };
+vi.mock("../fees", async (orig) => ({ ...(await orig<Record<string, unknown>>()), computeInboundFee: async () => inboundFee.value }));
 
 const { users, wallets, virtualAccounts, transactions, bankTransfers, transactionOrigins } = schema;
 const { processInboundEvent } = await import("../webhooks/handleInboundWebhook.js");
@@ -300,5 +301,22 @@ describe("the statement agrees with the ledger and names the PulsePay sender", (
     expect(peerRow!.credit).toBe(5000);
     // The other bank's sender keeps its own label.
     expect(data.rows.some((r) => r.description.includes("ADA OBI · GTBank"))).toBe(true);
+  });
+});
+
+describe("a PulsePay-to-PulsePay credit is not charged the from-other-banks inbound fee", () => {
+  it("the bank sender pays the inbound fee; the PulsePay sender's credit lands in full", async () => {
+    inboundFee.value = 25;
+    try {
+      await deliver({ providerRef: "NIP-FEE-BANK", senderName: "SOMEONE", senderAccountNumber: "0123456789", senderBank: "GTBank" }, "1000.00");
+      await deliver({ providerRef: "NIP-FEE-PEER", senderName: "ADA OBI", senderAccountNumber: ADA_ACCT, senderBank: "9PSB" }, "1000.00");
+    } finally {
+      inboundFee.value = 0;
+    }
+    const [bank] = await credits("NIP-FEE-BANK");
+    const [peer] = await credits("NIP-FEE-PEER");
+    expect(Number(bank!.amount)).toBe(975);
+    expect(Number(peer!.amount)).toBe(1000);
+    expect(await originOf(peer!.id)).toMatchObject({ peerKind: "pulsepay" });
   });
 });

@@ -373,7 +373,7 @@ import { floatEvidenceReport } from "../vas/providerFloatEvidence";
 import { verifyLiveLedger, describeVerification } from "../ledgerVerify";
 import { replayDeferredCardEvents } from "../cards/deferredCardEvents";
 import * as cardLedgerReversal from "../cards/ledgerReversal";
-import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPricingTiers, auditPricingTiers, logPricingTierAudit, MINIMUM_TRANSFER_NGN, PRICING_BRACKETS, minimumFeeForAmountRange } from "../pricing";
+import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPricingTiers, auditPricingTiers, logPricingTierAudit, MINIMUM_TRANSFER_NGN, PRICING_BRACKETS, minimumFeeForAmountRange, applyP2PTransferFee, previewP2PTransferFee, loadP2PPricing, P2P_FEE_TRANSACTION_TYPE } from "../pricing";
 import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
 import { postPlatformPair } from "../ledgerPost";
 import { internalError } from "../http-errors";
@@ -8432,6 +8432,9 @@ export async function registerRoutes(
       let senderNewBalance = 0;
       let recipientNewBalance = 0;
       let persistedRef = "";
+      let p2pQuote: Awaited<ReturnType<typeof applyP2PTransferFee>> | null = null;
+      let p2pFee = 0;
+      let p2pTotal = parsed;
       await db.transaction(async (tx) => {
         await assertSpendWithinLimits(tx, {
           userId: senderId,
@@ -8439,16 +8442,31 @@ export async function registerRoutes(
           amount: parsed,
         });
 
+        /*
+         * PulsePay-to-PulsePay pricing, as configured by admins (pricing.ts, controls.ts p2p_*).
+         * Decided here, after the per-customer spend lock and before the debit, so the free-allowance
+         * count cannot be raced. The recipient always receives `parsed`; the fee is the sender's.
+         */
+        p2pQuote = await applyP2PTransferFee(senderWallet.id, tx);
+        p2pFee = p2pQuote.fee;
+        p2pTotal = koboToNumber(addKobo(toKobo(parsed), toKobo(p2pFee)));
+
         const [senderUpdated] = await tx
           .update(wallets)
-          .set({ balance: sql`${wallets.balance} - ${parsed.toFixed(2)}::numeric` })
-          .where(sql`${wallets.id} = ${senderWallet.id} AND ${wallets.balance} >= ${parsed.toFixed(2)}::numeric`)
+          .set({ balance: sql`${wallets.balance} - ${p2pTotal.toFixed(2)}::numeric` })
+          .where(sql`${wallets.id} = ${senderWallet.id} AND ${wallets.balance} >= ${p2pTotal.toFixed(2)}::numeric`)
           .returning();
         if (!senderUpdated) {
           const [existing] = await tx.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.id, senderWallet.id));
-          throw new Error(`Insufficient balance. Available: ₦${parseFloat(existing?.balance || "0").toLocaleString()}`);
+          throw new Error(
+            p2pFee > 0
+              ? `Insufficient balance. This transfer needs ₦${p2pTotal.toLocaleString()} (amount + ₦${p2pFee.toLocaleString()} PulsePay fee). Available: ₦${parseFloat(existing?.balance || "0").toLocaleString()}`
+              : `Insufficient balance. Available: ₦${parseFloat(existing?.balance || "0").toLocaleString()}`,
+          );
         }
         senderNewBalance = parseFloat(senderUpdated.balance);
+        // The sender's balance after the transfer leg and before the fee leg.
+        const afterTransferLeg = koboToNumber(addKobo(toKobo(senderUpdated.balance), toKobo(p2pFee))).toFixed(2);
 
         const recipientCap = await balanceCapForWallet(tx, recipientWallet.id);
         const [recipientUpdated] = await tx
@@ -8464,11 +8482,30 @@ export async function registerRoutes(
         recipientNewBalance = parseFloat(recipientUpdated.balance);
         const inserted = await tx.insert(transactions).values([
           { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_out", status: "completed", note: note || `Transfer to user`,
-            ...runningBalance(senderUpdated.balance, parsed.toFixed(2), "DEBIT") },
+            ...runningBalance(afterTransferLeg, parsed.toFixed(2), "DEBIT") },
           { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_in", status: "completed", note: note || `Transfer received`,
             ...runningBalance(recipientUpdated.balance, parsed.toFixed(2), "CREDIT") },
-        ]).returning({ ref: transactions.walletTransactionReference });
+        ]).returning({ id: transactions.id, ref: transactions.walletTransactionReference });
         persistedRef = inserted[0]?.ref ?? "";
+
+        if (p2pFee > 0) {
+          // Its own ledger row, so history, statements and the journal (income:fees) show it.
+          await tx.insert(transactions).values({
+            fromWalletId: senderWallet.id,
+            toWalletId: null,
+            amount: p2pFee.toFixed(2),
+            type: P2P_FEE_TRANSACTION_TYPE,
+            status: "completed",
+            note: "PulsePay transfer fee",
+            ...runningBalance(senderUpdated.balance, p2pFee.toFixed(2), "DEBIT"),
+          });
+          await tx.insert(platformRevenue).values({
+            type: P2P_FEE_TRANSACTION_TYPE,
+            amount: p2pFee.toFixed(2),
+            referenceId: String(inserted[0]?.id ?? ""),
+            description: `PulsePay transfer fee (${p2pQuote!.feeType}, ${p2pQuote!.usedInWindow} sent in window)`,
+          });
+        }
       });
 
       const [senderUser, recipientUser] = await Promise.all([
@@ -8508,10 +8545,13 @@ export async function registerRoutes(
                 reference: persistedRef,
                 type: "PulsePay Transfer",
                 amount: parsed,
+                fee: p2pFee,
+                total: p2pTotal,
                 recipient: recipientName,
                 destination: "PulsePay Wallet",
                 timestamp: new Date().toISOString(),
               },
+              pricing: p2pQuote,
             },
           };
         },
@@ -8709,7 +8749,8 @@ export async function registerRoutes(
         res.status(409).json({
           code: "ACCOUNT_IS_INTERNAL",
           message:
-            "This account belongs to a PulsePay customer. Use a PulsePay transfer instead — it's instant and free.",
+            // Not "and free": whether it is free is an admin setting now (p2p_pricing_mode).
+            "This account belongs to a PulsePay customer. Use a PulsePay transfer instead — it arrives instantly.",
           toUserId: ownAccount.user.id,
         });
         return;
@@ -16643,6 +16684,20 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       const userId = getUserId(req);
       const amount = parseFloat(String(req.query.amount || "0"));
       if (isNaN(amount) || amount <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
+      /*
+       * `type=pulsepay` quotes the PulsePay-to-PulsePay rule; anything else (and no type, which is
+       * what every existing client sends) quotes the bank-transfer brackets exactly as before.
+       */
+      if (String(req.query.type ?? "").toLowerCase() === "pulsepay") {
+        const wallet = await getOrCreateWallet(userId);
+        const quote = await previewP2PTransferFee(wallet.id);
+        res.json({
+          ...quote,
+          amount,
+          total: koboToNumber(addKobo(toKobo(amount), toKobo(quote.fee))),
+        });
+        return;
+      }
       const result = await previewTransferFee(userId, amount);
       res.json({
         ...result,
@@ -16654,6 +16709,33 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
+
+  /*
+   * The PulsePay-to-PulsePay rule as it stands, in words, for the admin panel's status line. Edited
+   * through the generic PATCH /api/admin/controls/:key (super admin, audit-logged) like every other
+   * control — this only reads.
+   */
+  app.get("/api/admin/pricing/pulsepay", isAdminMiddleware, async (_req, res) => {
+    try {
+      const config = await loadP2PPricing();
+      const free = config.mode === "free" || (config.feeAfterAllowance === 0);
+      const naira = (n: number) => `₦${n.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`;
+      const window = config.reset === "lagos_day" ? "per day (resets at midnight, Lagos time)" : "per rolling 24 hours";
+      res.json({
+        ...config,
+        effectivelyFree: free,
+        status:
+          config.mode === "free"
+            ? "Completely free — unlimited PulsePay-to-PulsePay transfers, no fee."
+            : config.feeAfterAllowance === 0
+              ? `Free in practice — the allowance is ${config.freePerDay} ${window}, but the fee after it is ₦0.`
+              : config.freePerDay === 0
+                ? `Every PulsePay-to-PulsePay transfer costs ${naira(config.feeAfterAllowance)}.`
+                : `${config.freePerDay} free ${window}, then ${naira(config.feeAfterAllowance)} per transfer.`,
+        bankTransfersUnaffected: true,
+      });
+    } catch (e: any) { internalError(res, e); }
+  });
 
   app.get("/api/admin/referrals/summary", isAdminMiddleware, async (_req, res) => {
     try {

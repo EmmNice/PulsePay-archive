@@ -286,6 +286,8 @@ export const PLATFORM_FEE_TYPES = [
   "card_fee_recovery",
   "card_reversal_recovery",
   "kyc_lookup_fee",
+  // A fee on a PulsePay transfer is not a second transfer: it must not eat into the daily limit.
+  "p2p_transfer_fee",
 ] as const;
 
 export const INTERNAL_MOVEMENT_TYPES = ["vault_deposit"] as const;

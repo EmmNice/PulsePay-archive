@@ -69,6 +69,11 @@ describe("every default matches the server, in the right direction", () => {
     const engineWritten = new Set(["referral_cash_paid_ngn"]);
     const managedElsewhere: Record<string, string> = {
       vas_convenience_fees: "components/admin/UtilityFeeSettings.tsx",
+      // PulsePay-to-PulsePay pricing has its own panel on the pricing tab.
+      p2p_pricing_mode: "components/admin/PulsePayPricingPanel.tsx",
+      p2p_free_daily_allowance: "components/admin/PulsePayPricingPanel.tsx",
+      p2p_fee_after_allowance: "components/admin/PulsePayPricingPanel.tsx",
+      p2p_allowance_reset: "components/admin/PulsePayPricingPanel.tsx",
     };
 
     const missing = [...DEFAULTS.keys()].filter(

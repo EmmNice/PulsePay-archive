@@ -121,6 +121,27 @@ export default function Transfer() {
     },
   });
 
+  /*
+   * The PulsePay-to-PulsePay fee, as the server quotes it under the admin-configured rule (free, or
+   * N free a day then a fee). Display only — the server charges what it decides. A server without
+   * PulsePay pricing answers with bank brackets, not marked `transferType: "pulsepay"`: that means free.
+   */
+  const [p2pPreview, setP2pPreview] = useState<{ fee: number; summary: string | null } | null>(null);
+  useEffect(() => {
+    const amt = parseFloat(internalAmount);
+    if (!amt || amt <= 0) { setP2pPreview(null); return; }
+    const controller = new AbortController();
+    fetch(`${API_BASE}/api/pricing/fee-preview?type=pulsepay&amount=${amt}`, { credentials: "include", signal: controller.signal })
+      .then(r => r.json())
+      .then(d => setP2pPreview(
+        d?.transferType === "pulsepay"
+          ? { fee: Number(d.fee) > 0 ? Number(d.fee) : 0, summary: typeof d.summary === "string" ? d.summary : null }
+          : { fee: 0, summary: null },
+      ))
+      .catch(() => {});
+    return () => controller.abort();
+  }, [internalAmount]);
+
   useEffect(() => {
     const amt = parseFloat(externalAmount);
     if (!amt || amt <= 0) { setFeePreview(null); return; }
@@ -225,7 +246,7 @@ export default function Transfer() {
         setInternalSwitchNotice(
           data.isSelf
             ? "This is your own account."
-            : "This is a PulsePay account — send instantly and free instead?",
+            : "This is a PulsePay account — send it instantly within PulsePay instead?",
         );
         return;
       }
@@ -365,7 +386,7 @@ export default function Transfer() {
         setStep("review");
         toast({
           title: "This is a PulsePay account",
-          description: "We've switched this to a PulsePay transfer — it's instant and free. Please confirm again.",
+          description: "We've switched this to a PulsePay transfer — it arrives instantly. Please confirm again.",
         });
         return;
       }
@@ -418,7 +439,8 @@ export default function Transfer() {
         status: "success",
         type: "internal",
         amount: parseFloat(String(internalAmount).replace(/,/g, "")),
-        fee: 0,
+        // What the server actually charged, from its receipt.
+        fee: Number(receipt?.fee) > 0 ? Number(receipt.fee) : 0,
         reference: receipt?.reference ?? `PP-INT-${Date.now()}`,
         timestamp: receipt?.timestamp ?? new Date().toISOString(),
         recipientName: resolvedUser?.accountName || "Recipient",
@@ -539,7 +561,7 @@ export default function Transfer() {
   const numericAmount = transferType === "internal"
     ? parseFloat(internalAmount) || 0
     : parseFloat(externalAmount) || 0;
-  const fee = transferType === "external" ? (feePreview?.fee ?? 0) : 0;
+  const fee = transferType === "external" ? (feePreview?.fee ?? 0) : (p2pPreview?.fee ?? 0);
   const totalDebit = numericAmount + fee;
   const insufficient = numericAmount > 0 && totalDebit > balance;
 
@@ -1113,6 +1135,16 @@ export default function Transfer() {
                   {feePreview.fee === 0 ? "Free" : `₦${feePreview.fee.toLocaleString()}`}
                   {feePreview.feeType === "token" && feePreview.tokensRemaining > 0 && <span className="ml-1 opacity-70">({feePreview.tokensRemaining} left)</span>}
                 </span>
+              </div>
+            )}
+
+            {transferType === "internal" && p2pPreview?.summary && numericAmount > 0 && (
+              <div
+                className={`flex items-center justify-between rounded-xl px-3 py-2 text-xs ${p2pPreview.fee === 0 ? "bg-success-surface border border-success/20 text-success" : "bg-muted border border-border/60 text-muted-foreground"}`}
+                data-testid="p2p-fee-summary"
+              >
+                <span>{p2pPreview.summary}</span>
+                <span className="font-semibold">{p2pPreview.fee === 0 ? "Free" : `₦${p2pPreview.fee.toLocaleString()}`}</span>
               </div>
             )}
 

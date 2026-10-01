@@ -64,6 +64,7 @@ export const FEE_LABELS: Readonly<Record<string, string>> = {
   kyc_lookup_fee: "Identity verification fee",
   utility_convenience_fee: "Bill payment convenience fee",
   transfer_margin: "Transfer fee",
+  p2p_transfer_fee: "PulsePay transfer fee",
 };
 
 export interface FeeCharge {

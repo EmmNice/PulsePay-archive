@@ -27,6 +27,7 @@ import { CheckoutSheet } from '@/components/CheckoutSheet';
 
 import { Banner } from '@/components/StateViews';
 import { Avatar } from '@/components/Avatar';
+import { p2pQuotePath, readP2PQuote, type P2PQuoteResponse } from '@/lib/p2pFee';
 import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';
 import { toUserMessage } from '@/lib/errors';
 import { ReceiptCard } from '@/components/ReceiptCard';
@@ -304,6 +305,20 @@ function SendInternalScreen() {
     return () => clearTimeout(timer);
   }, [identifier]);
 
+  /*
+   * What this PulsePay transfer costs — the server's answer under the admin-configured rule (free,
+   * or N free a day then a fee). Shown on the confirm sheet; the server charges what it decides.
+   */
+  const quotedAmount = parseAmount(amount) ?? 0;
+  const feeQuoteQ = useQuery({
+    queryKey: ['p2p-fee-preview', quotedAmount],
+    queryFn: () => api.get<P2PQuoteResponse>(p2pQuotePath(quotedAmount)),
+    enabled: step === 'amount' && quotedAmount > 0,
+    staleTime: 0,
+    retry: 1,
+  });
+  const p2pQuote = feeQuoteQ.data ? readP2PQuote(feeQuoteQ.data, quotedAmount) : null;
+
   const handleAmountNext = () => {
     const num = parseFloat(amount.replace(/,/g, ''));
     if (!num || num <= 0) { setError('Enter a valid amount'); return; }
@@ -320,10 +335,18 @@ function SendInternalScreen() {
      * An unknown balance does NOT block — see lib/affordability.ts. The server is the real
      * gate; this is only faster, kinder feedback.
      *
-     * Internal transfers carry no fee, so the amount IS the total. If that ever changes this
-     * must be passed the total instead, which is why `checkAffordability` documents that.
+     * Checked against the TOTAL — amount plus the server-quoted PulsePay fee, which is ₦0 while
+     * PulsePay transfers are free or the day's free allowance lasts.
      */
-    const affordability = checkAffordability(num, availableBalance);
+    if (feeQuoteQ.isError) {
+      setError('We could not confirm the transfer fee just now. Check your connection and try again.');
+      return;
+    }
+    if (!p2pQuote) {
+      setError('Confirming the fee — one moment.');
+      return;
+    }
+    const affordability = checkAffordability(p2pQuote.total, availableBalance);
     if (!affordability.affordable) {
       setError(
         `Insufficient wallet balance. You need ${formatNaira(affordability.shortfall)} more to send this.`,
@@ -849,8 +872,11 @@ function SendInternalScreen() {
             : []),
           ...(recipient?.tag ? [{ label: 'PulsePay tag', value: `@${recipient.tag}` }] : []),
           ...(narration.trim() ? [{ label: 'Note', value: narration.trim() }] : []),
-          { label: 'Fee', value: 'Free', muted: true },
+          ...(p2pQuote && p2pQuote.fee > 0 ? [] : [{ label: 'Fee', value: 'Free', muted: true }]),
+          ...(p2pQuote?.summary ? [{ label: 'PulsePay transfers', value: p2pQuote.summary, muted: true }] : []),
         ]}
+        utilityFee={p2pQuote && p2pQuote.fee > 0 ? p2pQuote.fee : undefined}
+        feeLabels={{ base: 'Transfer amount', fee: 'PulsePay fee', total: 'Total to be debited' }}
         sourceBalance={availableBalance ?? undefined}
       />
     </KeyboardAvoidingView>

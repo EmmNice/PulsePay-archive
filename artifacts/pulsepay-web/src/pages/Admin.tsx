@@ -23,6 +23,7 @@ import { RiskPanel } from "@/components/admin/RiskPanel";
 import { BrandsPanel } from "@/components/admin/BrandsPanel";
 import { BillerPricingPanel } from "@/components/admin/BillerPricingPanel";
 import KillSwitchPanel from "@/components/admin/KillSwitchPanel";
+import PulsePayPricingPanel from "@/components/admin/PulsePayPricingPanel";
 import { EmailBroadcastPanel } from "@/components/admin/EmailBroadcastPanel";
 import { EmailCompose } from "@/components/admin/email/EmailCompose";
 import { EmailCampaigns } from "@/components/admin/email/EmailCampaigns";
@@ -6425,6 +6426,9 @@ export default function Admin() {
                 </div>
               );
             })()}
+
+            {/* PulsePay-to-PulsePay: its own rule, separate from the bank-transfer brackets below. */}
+            <PulsePayPricingPanel canEdit={isSuperAdmin} />
 
             {}
             <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">

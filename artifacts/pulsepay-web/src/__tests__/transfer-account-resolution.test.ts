@@ -55,7 +55,9 @@ describe("the external flow does not comment on what the account is not", () => 
     ["web Transfer", WEB],
     ["mobile send-external", MOBILE_EXTERNAL],
   ])("%s offers the free route rather than stating a fact about the account", (_n, src) => {
-    expect(src).toContain("This is a PulsePay account — send instantly and free instead?");
+    // Not "and free": whether a PulsePay transfer is free is an admin setting (p2p_pricing_mode).
+    expect(src).toContain("This is a PulsePay account — send it instantly within PulsePay instead?");
+    expect(src).not.toContain("instantly and free");
     expect(src).not.toContain("PulsePay account — instant and free.");
   });
 });

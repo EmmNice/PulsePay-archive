@@ -211,6 +211,7 @@ export const POSTING_RULES: Array<{
   { txnType: "vault_deposit", walletSide: "DEBIT", counterCode: "liability:vault", note: "Wallet money locked into a vault." },
   { txnType: "vault_break_penalty", walletSide: "DEBIT", counterCode: "income:fees", note: "Early vault break penalty." },
   { txnType: "kyc_lookup_fee", walletSide: "DEBIT", counterCode: "income:fees", note: "BVN/NIN lookup fee." },
+  { txnType: "p2p_transfer_fee", walletSide: "DEBIT", counterCode: "income:fees", note: "PulsePay-to-PulsePay transfer fee (after the free allowance)." },
   {
     txnType: "debit",
     walletSide: "DEBIT",

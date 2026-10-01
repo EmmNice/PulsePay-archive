@@ -117,7 +117,7 @@ export function useMoneyError(context: ErrorContext = 'transfer') {
             action,
             title: 'This is a PulsePay account',
             message:
-              'Send to this account from the PulsePay tab — it arrives instantly and free.',
+              'Send to this account from the PulsePay tab — it arrives instantly.',
             ctaLabel: 'Send within PulsePay',
             // Carry the account number across, so the customer is not asked to type it again.
             onCta: () =>

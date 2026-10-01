@@ -98,6 +98,7 @@ const TYPE_ICONS: Readonly<Record<string, string>> = {
   vault_break_penalty: 'file-text',
   subscription: 'repeat',
   kyc_lookup_fee: 'shield',
+  p2p_transfer_fee: 'file-text',
   fee: 'file-text',
   reversal: 'rotate-ccw',
   debit: 'arrow-up-right',

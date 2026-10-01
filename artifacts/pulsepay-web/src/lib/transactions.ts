@@ -70,6 +70,7 @@ const TYPE_ICONS: Readonly<Record<string, ComponentType<{ className?: string }>>
   vault_break_penalty: Receipt,
   subscription: Repeat,
   kyc_lookup_fee: ShieldCheck,
+  p2p_transfer_fee: Receipt,
   fee: Receipt,
   reversal: RefreshCw,
   debit: ArrowUpRight,

@@ -33,6 +33,19 @@ export interface BankControlDefaults {
   absorb_kyc_costs: boolean;
   kyc_lookup_fee: number;
   outbound_fee_flat_rate: number;
+  /*
+   * PulsePay-to-PulsePay pricing — its own transfer type, priced apart from bank transfers
+   * (admin_pricing_tiers / outbound_fee_flat_rate are untouched by these). See pricing.ts
+   * `quoteP2PTransferFee`. Defaults keep today's behaviour: every PulsePay transfer is free.
+   *   p2p_pricing_mode          "free" (unlimited, no fee ever) | "allowance"
+   *   p2p_free_daily_allowance  free PulsePay transfers per customer per day, in "allowance" mode
+   *   p2p_fee_after_allowance   naira charged per transfer once the day's allowance is used
+   *   p2p_allowance_reset       "lagos_day" (resets at midnight, Lagos time) | "rolling_24h"
+   */
+  p2p_pricing_mode: string;
+  p2p_free_daily_allowance: number;
+  p2p_fee_after_allowance: number;
+  p2p_allowance_reset: string;
   airtime_commission_percent: number;
   data_commission_percent: number;
   referral_cash_reward_ngn: number;
@@ -70,6 +83,10 @@ const DEFAULTS: BankControlDefaults = {
   float_alert_threshold_usd: 0,
   inbound_fee_enabled: false,
   inbound_fee_type: "flat",
+  p2p_pricing_mode: "free",
+  p2p_free_daily_allowance: 5,
+  p2p_fee_after_allowance: 0,
+  p2p_allowance_reset: "lagos_day",
   inbound_flat_rate: 25,
   inbound_percentage_rate: 0.5,
   inbound_cap: 50,
@@ -125,7 +142,29 @@ export function validateControlValue(
     if (key.endsWith("_percent") && n > 100) {
       return { ok: false, error: `${key} is a percentage and cannot exceed 100` };
     }
+    if (key === "p2p_free_daily_allowance" && (!Number.isInteger(n) || n > 1000)) {
+      return { ok: false, error: `${key} must be a whole number of transfers between 0 and 1000` };
+    }
+    if (key === "p2p_fee_after_allowance" && (n > 1000 || Math.round(n * 100) !== n * 100)) {
+      return { ok: false, error: `${key} must be a naira amount between 0 and 1,000, to the kobo` };
+    }
     return { ok: true, value: String(n) };
+  }
+
+  if (key === "p2p_pricing_mode") {
+    const t = str.toLowerCase();
+    if (t !== "free" && t !== "allowance") {
+      return { ok: false, error: `p2p_pricing_mode must be "free" or "allowance", got "${str}"` };
+    }
+    return { ok: true, value: t };
+  }
+
+  if (key === "p2p_allowance_reset") {
+    const t = str.toLowerCase();
+    if (t !== "lagos_day" && t !== "rolling_24h") {
+      return { ok: false, error: `p2p_allowance_reset must be "lagos_day" or "rolling_24h", got "${str}"` };
+    }
+    return { ok: true, value: t };
   }
 
   if (key === "inbound_fee_type") {

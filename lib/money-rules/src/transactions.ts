@@ -97,6 +97,7 @@ export const TRANSACTION_TYPES: Readonly<Record<string, TxClassification>> = {
 
   subscription: { label: "Subscription", category: "subscription", direction: "out" },
   kyc_lookup_fee: { label: "Verification fee", category: "fees", direction: "out" },
+  p2p_transfer_fee: { label: "PulsePay transfer fee", category: "fees", direction: "out" },
   fee: { label: "Fee", category: "fees", direction: "out" },
   reversal: { label: "Reversal", category: "refund", direction: "in" },
   debit: { label: "Debit", category: "other", direction: "out" },

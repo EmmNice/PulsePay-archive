@@ -209,7 +209,7 @@ function SendExternalScreen() {
         setInternalOffer(
           res.isSelf
             ? 'This is your own PulsePay account.'
-            : 'This is a PulsePay account — send instantly and free instead?',
+            : 'This is a PulsePay account — send it instantly within PulsePay instead?',
         );
         const internalName = String(res.accountName ?? '').trim();
         if (internalName) setAccountName(internalName);
@@ -281,7 +281,7 @@ function SendExternalScreen() {
       return;
     }
     if (internalOffer) {
-      setError('This is a PulsePay account — use "Send instantly and free" above to avoid the transfer fee.');
+      setError('This is a PulsePay account — use "Send within PulsePay" above instead of a bank transfer.');
       return;
     }
     setError('');
@@ -694,7 +694,7 @@ function SendExternalScreen() {
                   message={internalOffer}
                 />
                 <Button
-                  title="Send instantly and free"
+                  title="Send within PulsePay"
                   onPress={() =>
                     router.replace({ pathname: '/send-internal', params: { account: accountNumber } })
                   }

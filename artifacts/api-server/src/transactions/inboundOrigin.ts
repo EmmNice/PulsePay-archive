@@ -173,11 +173,13 @@ export interface RecordInboundOriginInput {
   now?: Date;
 }
 
+export type AssessOriginInput = Omit<RecordInboundOriginInput, "creditTransactionId">;
+
 /**
- * Work out and store where a committed inbound credit came from. Idempotent: a row that already
- * has an origin keeps it. Returns the decision so the caller can word its notification.
+ * Where an inbound credit came from — read-only, so it can be decided BEFORE the credit (the
+ * pipeline uses it to keep a PulsePay-to-PulsePay credit off the from-other-banks inbound fee).
  */
-export async function recordInboundOrigin(input: RecordInboundOriginInput): Promise<OriginDecision> {
+export async function assessInboundOrigin(input: AssessOriginInput): Promise<OriginDecision> {
   const now = input.now ?? new Date();
   const senderAccountOwner = await ownerOfSenderAccount(input.senderAccountNumber);
   const knownSender = typeof senderAccountOwner === "object" ? senderAccountOwner.userId : null;
@@ -190,12 +192,23 @@ export async function recordInboundOrigin(input: RecordInboundOriginInput): Prom
     now,
   });
 
-  const decision = decideInboundOrigin({
+  return decideInboundOrigin({
     recipientUserId: input.recipientUserId,
     senderAccountOwner,
     senderBankIsPartner: isPartnerBankName(input.senderBank),
     bankLink,
   });
+}
+
+/**
+ * Store where a committed inbound credit came from. Idempotent: a row that already has an origin
+ * keeps it. Pass the decision made before the credit, so the label always matches how it was priced.
+ */
+export async function recordInboundOrigin(
+  input: RecordInboundOriginInput,
+  assessed?: OriginDecision | null,
+): Promise<OriginDecision> {
+  const decision = assessed ?? (await assessInboundOrigin(input));
 
   const isPeer = decision.peerKind === "pulsepay";
   await db

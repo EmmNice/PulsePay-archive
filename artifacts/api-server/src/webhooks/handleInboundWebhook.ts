@@ -35,7 +35,7 @@ import { toKobo } from "../flutterwave";
 import { subKobo, koboToNumber } from "../money";
 import { postPlatformPair } from "../ledgerPost";
 import { computeInboundFee } from "../fees";
-import { recordInboundOrigin, type OriginDecision } from "../transactions/inboundOrigin";
+import { assessInboundOrigin, recordInboundOrigin, type OriginDecision } from "../transactions/inboundOrigin";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { balanceCapForWallet } from "../limits";
 import { parsePsbUpgradedTier } from "../psb-format";
@@ -1020,8 +1020,27 @@ export async function processInboundEvent(opts: {
       return;
     }
 
-    // Module 1: inbound funding fee (0 unless an admin enables it).
-    const inboundFee = await computeInboundFee(amount);
+    /*
+     * Who sent it, decided before pricing. A credit the server can prove came from another PulsePay
+     * customer is a PulsePay-to-PulsePay transfer: it is priced by the PulsePay rule (charged, if at
+     * all, to the sender — pricing.ts), never by the from-other-banks inbound fee below. Best-effort:
+     * if it cannot be assessed, the credit is treated as an ordinary bank credit.
+     */
+    let assessedOrigin: OriginDecision | null = null;
+    if (evt.kind === "bank_credit") {
+      assessedOrigin = await assessInboundOrigin({
+        recipientUserId: userId,
+        grossAmount: amount,
+        destinationAccount: evt.accountNumber,
+        senderName: evt.senderName,
+        senderAccountNumber: evt.senderAccountNumber,
+        senderBank: evt.senderBank,
+        providerRef: evt.providerRef,
+      }).catch(() => null);
+    }
+
+    // Module 1: inbound funding fee from other banks (0 unless an admin enables it).
+    const inboundFee = assessedOrigin?.peerKind === "pulsepay" ? 0 : await computeInboundFee(amount);
     // Integer kobo. `(amount - fee).toFixed(2)` in floats can land a kobo away
     // from the figure the fee was recorded as, so the credit and the revenue row
     // would not reconcile against the gross.
@@ -1299,7 +1318,7 @@ export async function processInboundEvent(opts: {
           senderAccountNumber: evt.senderAccountNumber,
           senderBank: evt.senderBank,
           providerRef: evt.providerRef,
-        });
+        }, assessedOrigin);
       } catch (originErr: any) {
         console.warn(`${tag} origin not recorded for ref=${evt.providerRef}: ${originErr?.message ?? originErr}`);
       }

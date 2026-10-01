@@ -59,6 +59,7 @@ export const FEE_TYPES: ReadonlySet<string> = new Set([
   "kyc_lookup_fee",
   "utility_convenience_fee",
   "transfer_margin",
+  "p2p_transfer_fee",
 ]);
 
 const BY_TYPE: Readonly<Record<string, Category>> = {
@@ -85,6 +86,7 @@ const BY_TYPE: Readonly<Record<string, Category>> = {
   card_reversal_recovery: { key: "fees", label: "Fees and charges", flow: "out" },
   card_fee_recovery: { key: "fees", label: "Fees and charges", flow: "out" },
   kyc_lookup_fee: { key: "fees", label: "Fees and charges", flow: "out" },
+  p2p_transfer_fee: { key: "fees", label: "Fees and charges", flow: "out" },
   utility_convenience_fee: { key: "fees", label: "Fees and charges", flow: "out" },
   transfer_margin: { key: "fees", label: "Fees and charges", flow: "out" },
   vault_break_penalty: { key: "fees", label: "Fees and charges", flow: "out" },

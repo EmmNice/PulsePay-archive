@@ -155,6 +155,7 @@ const FEE_TRANSACTION_TYPES = new Set([
   "vault_break_penalty",
   "kyc_lookup_fee",
   "utility_convenience_fee",
+  "p2p_transfer_fee",
 ]);
 
 export function presentableBankName(raw: string | null): string | null {
