@@ -4,10 +4,12 @@ import { useColors } from '@/hooks/useColors';
 import { useThemePreference } from '@/context/ThemeContext';
 import { Feather } from '@expo/vector-icons';
 import { BlurView } from 'expo-blur';
-import { Tabs } from 'expo-router';
+import { Redirect, Tabs } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { FinMark } from '@/components/brand/FinMark';
+import { useAuth } from '@/context/AuthContext';
+import { needsPinSetup, PIN_SETUP_REQUIRED_HREF } from '@/lib/pinSetupGate';
 
 const tabLabel =
   (label: string) =>
@@ -34,6 +36,15 @@ export default function TabLayout() {
   const isIOS = Platform.OS === 'ios';
   const isWeb = Platform.OS === 'web';
   const { tabBarHeight, bottomPad } = useScreenLayout();
+  const { user } = useAuth();
+
+  /*
+   * The app is not usable until the transaction PIN is set. Every route into the app — sign-in,
+   * sign-up, a restored session, a notification deep link — lands on these tabs, so this is the one
+   * place that catches them all. The server already refuses every payment from an account with no PIN;
+   * this stops the customer reaching an app that would then refuse them at the last step.
+   */
+  if (needsPinSetup(user)) return <Redirect href={PIN_SETUP_REQUIRED_HREF} />;
 
   return (
     <Tabs

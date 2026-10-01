@@ -280,8 +280,9 @@ describe("session lifecycle", () => {
   it("revokes other sessions when the transaction PIN changes", () => {
     const routes = read("routes/routes.ts");
     const pinSetIdx = routes.indexOf('app.post("/api/user/pin/set"');
-    const window = routes.slice(pinSetIdx, pinSetIdx + 3500);
-    expect(window).toContain("applyTransferHold(userId, TRANSFER_HOLD_REASON.PIN_CHANGED");
+    const window = routes.slice(pinSetIdx, routes.indexOf("\n  app.", pinSetIdx + 10));
+    expect(window).toContain("applyTransferHold(");
+    expect(window).toContain("TRANSFER_HOLD_REASON.PIN_CHANGED");
     expect(window).toContain("currentSid:");
   });
 

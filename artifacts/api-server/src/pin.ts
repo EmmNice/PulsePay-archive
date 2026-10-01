@@ -23,6 +23,46 @@ export async function setTransferPin(userId: string, pin: string): Promise<void>
     .where(eq(users.id, userId));
 }
 
+/**
+ * What a customer must prove to set a transaction PIN, and whether transfers then pause.
+ *
+ * The PIN is the second factor on every money-out route, so setting it is itself a money decision.
+ *
+ *   - Changing a PIN they know: prove the current PIN.
+ *   - No current PIN to prove — a first PIN, or one cleared by a forced reset: prove the account
+ *     password. This used to need only the session, so anyone holding an open session on an account
+ *     without a PIN could set their own and send the balance away.
+ *   - No password on the account (single sign-on): use the emailed-code reset instead.
+ *
+ * Transfers pause for 12 hours after a change and after a forced reset. A forced reset clears the old
+ * PIN, so it used to look like a first PIN and get no pause — after a lockout or a reported compromise,
+ * the events that most call for one. A genuinely first PIN gets no pause: the password is its
+ * protection, and a new customer should not wait half a day for their first transfer.
+ */
+export type PinSetProof = "CURRENT_PIN" | "PASSWORD" | "EMAIL_CODE";
+
+export interface PinSetRequirement {
+  proof: PinSetProof;
+  /**
+   * Always `PIN_CHANGED` when a pause applies — never `PIN_RESET`. `PIN_RESET` means an emailed-code
+   * recovery, where no session is trusted and every one is ended. A PIN set here is proven inside a
+   * live session (current PIN or password), so that session is kept and the others are ended.
+   */
+  holdReason: "PIN_CHANGED" | null;
+}
+
+export function pinSetRequirement(account: {
+  hasExistingPin: boolean;
+  forcesPinReset: boolean;
+  hasPassword: boolean;
+}): PinSetRequirement {
+  if (account.hasExistingPin && !account.forcesPinReset) {
+    return { proof: "CURRENT_PIN", holdReason: "PIN_CHANGED" };
+  }
+  const holdReason = account.forcesPinReset ? "PIN_CHANGED" : null;
+  return { proof: account.hasPassword ? "PASSWORD" : "EMAIL_CODE", holdReason };
+}
+
 export interface PinVerifyResult {
   valid: boolean;
   locked: boolean;

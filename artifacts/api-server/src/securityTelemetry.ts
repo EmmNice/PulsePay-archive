@@ -664,6 +664,8 @@ export type SecurityEventType =
   | "account_deletion_cancelled"
   | "account_restricted"
   | "pin_set"
+  /** A wrong password while setting a PIN with no current PIN to prove. Repeats mean someone is guessing. */
+  | "pin_set_password_rejected"
   | "pin_reset_otp_sent"
   | "pin_reset"
   | "compliance_override"
@@ -1296,6 +1298,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   account_deletion_cancelled: "medium",
   account_restricted: "medium",
   pin_set: "low",
+  pin_set_password_rejected: "medium",
   pin_reset_otp_sent: "low",
   pin_reset: "low",
   compliance_override: "high",

@@ -7,6 +7,8 @@ import {
 import { Layout } from "@/components/Layout";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 
 function PinDots({ filled, total = 4 }: { filled: number; total?: number }) {
   return (
@@ -84,6 +86,7 @@ function NumKeypad({ onDigit, onDelete, disabled }: {
 }
 
 type PinPhase =
+  | "enter-password"
   | "enter-new"
   | "confirm-new"
   | "enter-old"
@@ -94,6 +97,7 @@ type PinPhase =
   | "confirm-reset-new";
 
 const PIN_META: Record<PinPhase, { title: string; sub: string }> = {
+  "enter-password":     { title: "Confirm it's you",   sub: "Your PIN authorises every payment, so enter your account password first" },
   "enter-new":          { title: "Set Transfer PIN",   sub: "Choose a secure 4-digit PIN for all transfers" },
   "confirm-new":        { title: "Confirm Your PIN",   sub: "Re-enter the same 4 digits to confirm" },
   "enter-old":          { title: "Change Transfer PIN", sub: "Enter your current PIN to continue" },
@@ -110,7 +114,13 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
   const hasPin = !!(user?.hasPin);
   const forceReset = !!(user?.forcesPinReset);
 
-  const [phase, setPhase] = useState<PinPhase>(!forceReset && hasPin ? "enter-old" : "enter-new");
+  /*
+   * With no current PIN to prove — a first PIN, or after a forced reset — the server asks for the
+   * account password: the PIN authorises every payment, so a session alone must not choose it.
+   */
+  const proveWithPassword = forceReset || !hasPin;
+  const [phase, setPhase] = useState<PinPhase>(proveWithPassword ? "enter-password" : "enter-old");
+  const [password, setPassword] = useState("");
   const [entry, setEntry] = useState("");
   const [firstEntry, setFirstEntry] = useState("");
   const [oldPin, setOldPin] = useState("");
@@ -121,6 +131,17 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
   const [otpSending, setOtpSending] = useState(false);
 
   const isOtpPhase = phase === "enter-otp";
+  const isPasswordPhase = phase === "enter-password";
+
+  function confirmPassword() {
+    if (!password) {
+      setError("Enter your account password.");
+      return;
+    }
+    setError("");
+    setEntry("");
+    setPhase("enter-new");
+  }
   const maxLen = isOtpPhase ? 6 : 4;
   const meta = PIN_META[phase];
 
@@ -217,13 +238,25 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
   async function submitSet(pin: string, old: string | undefined) {
     setIsLoading(true);
     try {
-      await apiRequest("POST", "/api/user/pin/set", { pin, ...(old ? { oldPin: old } : {}) });
+      await apiRequest("POST", "/api/user/pin/set", {
+        pin,
+        ...(old ? { oldPin: old } : {}),
+        ...(password ? { password } : {}),
+      });
       await queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
       toast({ title: old ? "PIN changed!" : "PIN set!", description: "Your transfer PIN is active." });
       onBack();
     } catch (e: any) {
       const msg = e.message || "Failed to save PIN";
+      const code = e?.code;
       setError(msg);
+      if (code === "PASSWORD_REQUIRED" || code === "WRONG_PASSWORD") {
+        setPassword("");
+        setFirstEntry("");
+        setEntry("");
+        setPhase("enter-password");
+        return;
+      }
       if (msg.includes("WRONG_PIN") || msg.toLowerCase().includes("incorrect")) {
         setPhase("enter-old");
       }
@@ -269,7 +302,8 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
     }
   }
 
-  const isForceSetup = forceReset && (phase === "enter-new" || phase === "confirm-new");
+  const isForceSetup =
+    forceReset && (phase === "enter-password" || phase === "enter-new" || phase === "confirm-new");
 
   return (
     <Layout onBack={onBack} hideBack={isForceSetup}>
@@ -295,6 +329,34 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
         )}
 
         {}
+        {isPasswordPhase ? (
+          <div className="flex-1 flex flex-col gap-4 pt-4 px-1">
+            <Input
+              type="password"
+              autoComplete="current-password"
+              autoFocus
+              value={password}
+              onChange={(e) => { setPassword(e.target.value); if (error) setError(""); }}
+              onKeyDown={(e) => { if (e.key === "Enter") confirmPassword(); }}
+              className="h-12 rounded-xl"
+              placeholder="Account password"
+              data-testid="input-pin-setup-password"
+            />
+            {error && (
+              <p className="text-sm text-destructive font-medium flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 shrink-0" /> {error}
+              </p>
+            )}
+            <Button
+              className="w-full rounded-xl h-12"
+              onClick={confirmPassword}
+              disabled={!password}
+              data-testid="button-pin-setup-password"
+            >
+              Continue
+            </Button>
+          </div>
+        ) : (
         <div className="flex-1 flex flex-col items-center pt-4">
           {isOtpPhase
             ? <OtpDots filled={entry.length} />
@@ -350,6 +412,7 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
             </button>
           )}
         </div>
+        )}
       </div>
     </Layout>
   );

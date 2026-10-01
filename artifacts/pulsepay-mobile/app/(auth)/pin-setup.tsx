@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Feather } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColors } from '@/hooks/useColors';
@@ -9,8 +10,10 @@ import { Banner } from '@/components/StateViews';
 import { useAuth } from '@/context/AuthContext';
 import { toUserMessage } from '@/lib/errors';
 import { describePinWeakness } from '@/lib/pinPolicy';
+import { FormInput } from '@/components/FormInput';
+import { Button } from '@/components/Button';
 
-type Step = 'current' | 'enter' | 'confirm';
+type Step = 'password' | 'current' | 'enter' | 'confirm';
 
 interface PinSetResponse {
   success: boolean;
@@ -23,12 +26,26 @@ interface PinSetResponse {
 export default function PinSetupScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { refreshUser } = useAuth();
-  const params = useLocalSearchParams<{ mode?: string }>();
+  const { refreshUser, logout } = useAuth();
+  const params = useLocalSearchParams<{ mode?: string; required?: string }>();
 
   const isChange = params.mode === 'change';
+  /** Sent here by the app's PIN gate: there is no way into the app until a PIN is set. */
+  const isRequired = params.required === '1';
 
-  const [step, setStep] = useState<Step>(isChange ? 'current' : 'enter');
+  /*
+   * Setting a PIN with no current PIN to prove — a first PIN, or after a forced reset — needs the
+   * account password. The PIN authorises every payment, so a signed-in session alone must not be able
+   * to choose it. The password is asked for FIRST so a wrong one cannot cost the customer a PIN they
+   * have just typed twice.
+   */
+  const firstStep: Step = isChange ? 'current' : 'password';
+
+  const [step, setStep] = useState<Step>(firstStep);
+  const [password, setPassword] = useState('');
+  const [passwordError, setPasswordError] = useState('');
+  /** A PIN already chosen and confirmed, waiting on a password the server asked for afterwards. */
+  const [pendingPin, setPendingPin] = useState('');
   const [currentPin, setCurrentPin] = useState('');
   const [firstPin, setFirstPin] = useState('');
   const [error, setError] = useState('');
@@ -39,8 +56,15 @@ export default function PinSetupScreen() {
   const reset = (message: string) => {
     setError(message);
     setFirstPin('');
-    setStep(isChange ? 'current' : 'enter');
+    setStep(isChange ? 'current' : password ? 'enter' : 'password');
     setCurrentPin('');
+  };
+
+  const askForPassword = (message: string, pinToKeep: string) => {
+    setPassword('');
+    setPasswordError(message);
+    setPendingPin(pinToKeep);
+    setStep('password');
   };
 
   const submit = async (pin: string) => {
@@ -50,6 +74,7 @@ export default function PinSetupScreen() {
       const result = await api.post<PinSetResponse>('/api/user/pin/set', {
         pin,
         ...(isChange && currentPin ? { oldPin: currentPin } : {}),
+        ...(password ? { password } : {}),
       });
       await refreshUser();
 
@@ -64,6 +89,25 @@ export default function PinSetupScreen() {
       if (err instanceof ApiError) {
         const data = (err.data ?? {}) as Record<string, unknown>;
 
+        if (err.code === 'PASSWORD_REQUIRED') {
+          // A change of a PIN that was force-reset: the server wants the password, not the old PIN.
+          askForPassword('Enter your account password to confirm it is you.', pin);
+          setLoading(false);
+          return;
+        }
+        if (err.code === 'WRONG_PASSWORD') {
+          askForPassword('That password is not right. Try again.', pin);
+          setLoading(false);
+          return;
+        }
+        if (err.code === 'PIN_SET_EMAIL_CODE_REQUIRED') {
+          reset(
+            'This account signs in without a password, so we need to confirm it is you another way. ' +
+              'Contact support from the Help screen and we will help you set your PIN.',
+          );
+          setLoading(false);
+          return;
+        }
         if (err.code === 'OLD_PIN_REQUIRED') {
           setStep('current');
           setCurrentPin('');
@@ -132,9 +176,26 @@ export default function PinSetupScreen() {
     await submit(pin);
   };
 
+  const confirmPassword = async () => {
+    if (!password) {
+      setPasswordError('Enter your account password.');
+      return;
+    }
+    setPasswordError('');
+    if (pendingPin) {
+      const pin = pendingPin;
+      setPendingPin('');
+      await submit(pin);
+      return;
+    }
+    setStep('enter');
+  };
+
   const title = isChange ? 'Change your PIN' : 'Set your transaction PIN';
   const subtitle =
-    step === 'current'
+    step === 'password'
+      ? 'Your PIN authorises every payment, so confirm it is you first.'
+      : step === 'current'
       ? 'Enter your current 4-digit PIN'
       : step === 'enter'
         ? 'Choose a 4-digit PIN to authorise payments'
@@ -181,6 +242,42 @@ export default function PinSetupScreen() {
         ) : null}
       </ScrollView>
 
+      {step === 'password' ? (
+        <View style={styles.passwordContainer}>
+          <FormInput
+            label="Account password"
+            placeholder="••••••••"
+            value={password}
+            onChangeText={(v) => {
+              setPassword(v);
+              if (passwordError) setPasswordError('');
+            }}
+            secureTextEntry
+            autoComplete="current-password"
+            autoFocus
+            error={passwordError || undefined}
+            leftIcon={<Feather name="lock" size={16} color={colors.mutedForeground} />}
+            onSubmitEditing={confirmPassword}
+            returnKeyType="next"
+            testID="input-pin-setup-password"
+          />
+          <Button
+            title={pendingPin ? 'Confirm and set PIN' : 'Continue'}
+            onPress={confirmPassword}
+            loading={loading}
+            disabled={loading || !password}
+            size="lg"
+            testID="button-pin-setup-password"
+          />
+          <TouchableOpacity
+            onPress={() => router.push('/(auth)/forgot-password')}
+            hitSlop={8}
+            style={styles.linkRow}
+          >
+            <Text style={[styles.link, { color: colors.primary }]}>Forgot password?</Text>
+          </TouchableOpacity>
+        </View>
+      ) : (
       <View style={styles.padContainer}>
         <PinPad
           key={step}
@@ -196,6 +293,25 @@ export default function PinSetupScreen() {
           loading={loading}
         />
       </View>
+      )}
+
+      {isRequired ? (
+        /*
+         * No back button into the app: there is nothing usable there without a PIN. Signing out is
+         * the way to leave, so the customer is never stuck on this screen.
+         */
+        <TouchableOpacity
+          onPress={async () => {
+            await logout();
+            router.replace('/(auth)/login');
+          }}
+          hitSlop={8}
+          style={styles.linkRow}
+          testID="button-pin-setup-sign-out"
+        >
+          <Text style={[styles.link, { color: colors.mutedForeground }]}>Sign out</Text>
+        </TouchableOpacity>
+      ) : null}
     </View>
   );
 }
@@ -217,4 +333,7 @@ const styles = StyleSheet.create({
     lineHeight: 22,
   },
   padContainer: { width: '100%', marginTop: 16, flexShrink: 0 },
+  passwordContainer: { width: '100%', marginTop: 16, gap: 14 },
+  linkRow: { alignSelf: 'center', paddingVertical: 8 },
+  link: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
 });

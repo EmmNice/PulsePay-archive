@@ -5,6 +5,7 @@ import { Shield, CheckCircle2, Loader2, Eye, EyeOff } from "lucide-react";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
+import { Input } from "@/components/ui/input";
 
 interface PinSetupModalProps {
   open: boolean;
@@ -14,7 +15,7 @@ interface PinSetupModalProps {
   hasPin?: boolean;
 }
 
-type Step = "old" | "enter" | "confirm" | "success";
+type Step = "password" | "old" | "enter" | "confirm" | "success";
 
 function PinInput({
   value,
@@ -90,7 +91,14 @@ function PinInput({
 }
 
 export function PinSetupModal({ open, onClose, onSuccess, isReset, hasPin }: PinSetupModalProps) {
-  const initialStep: Step = hasPin ? "old" : "enter";
+  /*
+   * With no current PIN to prove — a first PIN, or after a forced reset — the server asks for the
+   * account password, because the PIN authorises every payment and a session alone must not choose it.
+   * Asked for first, so a wrong password cannot cost the customer a PIN they have just typed twice.
+   */
+  const proveWithPassword = !hasPin || !!isReset;
+  const initialStep: Step = proveWithPassword ? "password" : "old";
+  const [password, setPassword] = useState("");
   const [step, setStep] = useState<Step>(initialStep);
   const [oldPin, setOldPin] = useState("");
   const [pin, setPin] = useState("");
@@ -101,7 +109,8 @@ export function PinSetupModal({ open, onClose, onSuccess, isReset, hasPin }: Pin
   const queryClient = useQueryClient();
 
   const reset = () => {
-    setStep(hasPin ? "old" : "enter");
+    setStep(initialStep);
+    setPassword("");
     setOldPin("");
     setPin("");
     setConfirmPin("");
@@ -113,8 +122,17 @@ export function PinSetupModal({ open, onClose, onSuccess, isReset, hasPin }: Pin
   }, [open]);
 
   useEffect(() => {
-    setStep(hasPin ? "old" : "enter");
-  }, [hasPin]);
+    setStep(initialStep);
+  }, [initialStep]);
+
+  const handlePasswordNext = () => {
+    if (!password) {
+      setError("Enter your account password");
+      return;
+    }
+    setError("");
+    setStep("enter");
+  };
 
   const handleOldPinNext = () => {
     if (oldPin.length !== 4) {
@@ -149,13 +167,22 @@ export function PinSetupModal({ open, onClose, onSuccess, isReset, hasPin }: Pin
     setError("");
     try {
       const body: any = { pin };
-      if (hasPin && oldPin) body.oldPin = oldPin;
+      if (!proveWithPassword && oldPin) body.oldPin = oldPin;
+      if (password) body.password = password;
       await apiRequest("POST", "/api/user/pin/set", body);
       await queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
       setStep("success");
     } catch (e: any) {
       const msg = e.message || "Failed to set PIN. Please try again.";
+      const code = e?.code ?? e?.body?.code;
       setError(msg);
+      if (code === "PASSWORD_REQUIRED" || code === "WRONG_PASSWORD") {
+        setStep("password");
+        setPassword("");
+        setPin("");
+        setConfirmPin("");
+        return;
+      }
       if (msg.toLowerCase().includes("current pin") || msg.toLowerCase().includes("wrong") || msg.toLowerCase().includes("incorrect")) {
         setStep("old");
         setOldPin("");
@@ -211,6 +238,37 @@ export function PinSetupModal({ open, onClose, onSuccess, isReset, hasPin }: Pin
                 Continue
               </Button>
             </div>
+          ) : step === "password" ? (
+            <div className="space-y-5">
+              <p className="text-center text-sm text-muted-foreground">
+                Your PIN authorises every payment, so confirm it is you with your <strong>account password</strong>.
+              </p>
+              <Input
+                type="password"
+                autoComplete="current-password"
+                autoFocus
+                value={password}
+                onChange={(e) => { setPassword(e.target.value); if (error) setError(""); }}
+                onKeyDown={(e) => { if (e.key === "Enter") handlePasswordNext(); }}
+                className="h-12 rounded-xl"
+                placeholder="Account password"
+                data-testid="input-pin-setup-password"
+              />
+              {error && <p className="text-sm text-destructive text-center">{error}</p>}
+              <div className="space-y-2">
+                <Button
+                  className="w-full rounded-xl h-12"
+                  onClick={handlePasswordNext}
+                  disabled={!password}
+                  data-testid="button-pin-setup-password"
+                >
+                  Continue
+                </Button>
+                <Button variant="ghost" className="w-full rounded-xl" onClick={onClose}>
+                  Cancel
+                </Button>
+              </div>
+            </div>
           ) : step === "old" ? (
             <div className="space-y-5">
               <p className="text-center text-sm text-muted-foreground">
@@ -248,8 +306,8 @@ export function PinSetupModal({ open, onClose, onSuccess, isReset, hasPin }: Pin
                 >
                   Continue
                 </Button>
-                <Button variant="ghost" className="w-full rounded-xl" onClick={hasPin ? () => { setStep("old"); setPin(""); setError(""); } : onClose}>
-                  {hasPin ? "Back" : "Cancel"}
+                <Button variant="ghost" className="w-full rounded-xl" onClick={() => { setStep(initialStep); setPin(""); setError(""); }}>
+                  Back
                 </Button>
               </div>
             </div>

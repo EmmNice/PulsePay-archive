@@ -49,7 +49,7 @@ import { insertSupportMessageSchema } from "@workspace/db";
 import { registerLocalAuthRoutes, normalizeNgPhone } from "../localAuth";
 import { registerBearerAuthRoutes } from "../bearerAuthRoutes";
 import { respondUnauthorized } from "../bearerSession";
-import { setTransferPin, verifyTransferPin, verifyPinForRead, checkLockout } from "../pin";
+import { setTransferPin, verifyTransferPin, verifyPinForRead, checkLockout, pinSetRequirement } from "../pin";
 import { checkPinForDebit, requirePinForDebit, consumeBiometricAuthorization, consumeWebauthnAuthorization } from "../pinGate";
 import { describePinWeakness, CARD_PIN_MUST_DIFFER_MESSAGE } from "@workspace/pin-policy";
 import { requireSignedRequestIfEnrolled } from "../requestSigning";
@@ -15805,38 +15805,87 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.post("/api/user/pin/set", isAuthenticated, checkSuspension, async (req: any, res) => {
+  app.post("/api/user/pin/set", isAuthenticated, checkSuspension, financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const { pin, oldPin } = req.body;
+      const { pin, oldPin, password } = req.body;
       if (!pin || typeof pin !== "string" || !/^\d{4}$/.test(pin)) {
         { res.status(400).json({ message: "PIN must be exactly 4 digits." }); return; }
       }
       const [u] = await db.select({
         transferPinHash: users.transferPinHash,
         forcesPinReset: users.forcesPinReset,
+        passwordHash: users.passwordHash,
       }).from(users).where(eq(users.id, userId));
 
       const hasExistingPin = !!u?.transferPinHash;
       const isPinReset = !!u?.forcesPinReset;
+      // What must be proved, and whether transfers pause afterwards. See `pinSetRequirement` for why.
+      const requirement = pinSetRequirement({
+        hasExistingPin,
+        forcesPinReset: isPinReset,
+        hasPassword: !!u?.passwordHash,
+      });
 
-      if (hasExistingPin && !isPinReset) {
+      if (requirement.proof === "CURRENT_PIN") {
         if (!oldPin) { res.status(400).json({ code: "OLD_PIN_REQUIRED", message: "Your current PIN is required to change it." }); return; }
         const result = await verifyTransferPin(userId, oldPin);
         if (result.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Account locked. Too many failed attempts.", lockedUntil: result.lockedUntil }); return; }
         if (!result.valid) { res.status(401).json({ code: "WRONG_PIN", message: "Incorrect current PIN.", attemptsLeft: result.attemptsLeft }); return; }
+      } else {
+        // No current PIN to prove — a first PIN, or one cleared by a forced reset.
+        if (requirement.proof === "EMAIL_CODE" || !u?.passwordHash) {
+          res.status(403).json({
+            code: "PIN_SET_EMAIL_CODE_REQUIRED",
+            message: "To set your PIN, confirm it is you with a code sent to your email.",
+          });
+          return;
+        }
+        if (typeof password !== "string" || password.length === 0) {
+          res.status(400).json({
+            code: "PASSWORD_REQUIRED",
+            message: "Enter your account password to set your transaction PIN.",
+          });
+          return;
+        }
+        const passwordOk = await bcrypt.compare(password, u.passwordHash);
+        if (!passwordOk) {
+          logSecurityEvent("pin_set_password_rejected", {
+            userId,
+            ipAddress: getClientIp(req),
+            endpoint: req.path,
+            details: isPinReset
+              ? "Wrong password while setting a PIN after a forced reset"
+              : "Wrong password while setting a first transaction PIN",
+          });
+          res.status(401).json({ code: "WRONG_PASSWORD", message: "That password is not right." });
+          return;
+        }
       }
 
       await setTransferPin(userId, pin);
 
-      logSecurityEvent("pin_set", { userId, ipAddress: getClientIp(req), details: hasExistingPin ? "Transfer PIN changed" : "Transfer PIN set for first time" });
+      logSecurityEvent("pin_set", {
+        userId,
+        ipAddress: getClientIp(req),
+        details:
+          requirement.proof === "CURRENT_PIN"
+            ? "Transfer PIN changed"
+            : isPinReset
+              ? "Transfer PIN set after a forced reset (password confirmed)"
+              : "Transfer PIN set for first time (password confirmed)",
+      });
 
       let holdUntil: Date | null = null;
-      if (hasExistingPin) {
-        holdUntil = await applyTransferHold(userId, TRANSFER_HOLD_REASON.PIN_CHANGED, {
-          ip: getClientIp(req),
-          currentSid: String((req as any).sessionID ?? "") || undefined,
-        });
+      if (requirement.holdReason) {
+        holdUntil = await applyTransferHold(
+          userId,
+          TRANSFER_HOLD_REASON.PIN_CHANGED,
+          {
+            ip: getClientIp(req),
+            currentSid: String((req as any).sessionID ?? "") || undefined,
+          },
+        );
       }
 
       res.json({
