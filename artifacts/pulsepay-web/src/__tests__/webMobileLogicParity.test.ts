@@ -4,17 +4,9 @@ import path from "node:path";
 
 import * as webTx from "@/lib/transactions";
 import * as webErrors from "@/lib/errors";
-import * as webAfford from "@/lib/affordability";
-import * as webDiscount from "@/lib/discountLogic";
-import * as webAmount from "@/lib/amountInput";
-import * as webReferrals from "@/lib/referralsLogic";
 
 import * as mobTx from "../../../pulsepay-mobile/lib/transactionsLogic";
 import * as mobErrors from "../../../pulsepay-mobile/lib/errors";
-import * as mobAfford from "../../../pulsepay-mobile/lib/affordability";
-import * as mobDiscount from "../../../pulsepay-mobile/lib/discountLogic";
-import * as mobAmount from "../../../pulsepay-mobile/lib/amountInput";
-import * as mobReferrals from "../../../pulsepay-mobile/lib/referralsLogic";
 
 const REPO = path.resolve(process.cwd(), "../..");
 
@@ -129,158 +121,6 @@ describe("isSettled", () => {
   });
 });
 
-describe("checkAffordability agrees on both platforms", () => {
-  const CASES: Array<[number | null | undefined, number | null | undefined]> = [
-    [1000, 5000],
-    [5000, 5000],
-    [5001, 5000],
-    [20950, 20800],
-    [20750, 20800],
-    [0, 5000],
-    [-5, 5000],
-    [1000, 0],
-    [0.1 + 0.2, 0.3],
-    [1000.005, 1000.01],
-    [19000.01, 19000],
-    [1000, null],
-    [1000, undefined],
-    [null, 5000],
-    [undefined, 5000],
-    [NaN, 5000],
-    [1000, NaN],
-    [Infinity, 5000],
-    [1000, Infinity],
-  ];
-
-  it.each(CASES)("payable=%s balance=%s", (payable, balance) => {
-    expect(webAfford.checkAffordability(payable, balance)).toEqual(
-      mobAfford.checkAffordability(payable, balance),
-    );
-  });
-
-  it("web additionally accepts the string balance the browser is actually sent", () => {
-    expect(webAfford.checkAffordability("20950", "20800")).toEqual(
-      mobAfford.checkAffordability(20950, 20800),
-    );
-    expect(webAfford.checkAffordability("1000.00", "5000.00")).toEqual(
-      mobAfford.checkAffordability(1000, 5000),
-    );
-  });
-
-  it("a non-numeric string is unknown on web, not zero", () => {
-    expect(webAfford.checkAffordability(1000, "")).toEqual({
-      known: false,
-      affordable: true,
-      shortfall: 0,
-    });
-    expect(webAfford.checkAffordability(1000, "abc")).toEqual({
-      known: false,
-      affordable: true,
-      shortfall: 0,
-    });
-  });
-});
-
-describe("quoteDiscount agrees on both platforms", () => {
-  const RULES = {
-    airtime: { MTN: 2, GLO: 0, AIRTEL: 2.5 },
-    data: { "mtn-1.5gb-30": 20, "MTN:mtn-1.5gb-30": 25 },
-    cable: { DSTV: 100, "DSTV:dstv-compact": 150 },
-    electricity: { IKEDC: 50 },
-  } as any;
-
-  const CASES: Array<{ label: string; input: any }> = [
-    { label: "airtime percent", input: { kind: "airtime", faceValue: 1000, biller: "MTN", rules: RULES } },
-    { label: "airtime fractional percent", input: { kind: "airtime", faceValue: 1000, biller: "AIRTEL", rules: RULES } },
-    { label: "airtime zero rule", input: { kind: "airtime", faceValue: 1000, biller: "GLO", rules: RULES } },
-    { label: "airtime unknown biller", input: { kind: "airtime", faceValue: 1000, biller: "NINEMOBILE", rules: RULES } },
-    { label: "data plan flat", input: { kind: "data", faceValue: 1200, planId: "mtn-1.5gb-30", rules: RULES } },
-    { label: "data biller:plan wins", input: { kind: "data", faceValue: 1200, planId: "mtn-1.5gb-30", biller: "MTN", rules: RULES } },
-    { label: "cable flat", input: { kind: "cable", faceValue: 20750, biller: "DSTV", rules: RULES } },
-    { label: "cable biller:plan", input: { kind: "cable", faceValue: 20750, biller: "DSTV", planId: "dstv-compact", rules: RULES } },
-    { label: "electricity flat", input: { kind: "electricity", faceValue: 5000, biller: "IKEDC", rules: RULES } },
-
-    { label: "discount exceeds face", input: { kind: "cable", faceValue: 50, biller: "DSTV", rules: RULES } },
-    { label: "discount equals face", input: { kind: "cable", faceValue: 100, biller: "DSTV", rules: RULES } },
-    { label: "percent over 100", input: { kind: "airtime", faceValue: 1000, biller: "MTN", rules: { airtime: { MTN: 250 } } } },
-
-    { label: "zero face", input: { kind: "airtime", faceValue: 0, biller: "MTN", rules: RULES } },
-    { label: "negative face", input: { kind: "airtime", faceValue: -100, biller: "MTN", rules: RULES } },
-    { label: "NaN face", input: { kind: "airtime", faceValue: NaN, biller: "MTN", rules: RULES } },
-    { label: "no rules at all", input: { kind: "airtime", faceValue: 1000, biller: "MTN" } },
-    { label: "empty rules", input: { kind: "data", faceValue: 1000, planId: "x", rules: {} } },
-
-    { label: "rounding", input: { kind: "airtime", faceValue: 333.33, biller: "AIRTEL", rules: RULES } },
-  ];
-
-  it.each(CASES)("$label", ({ input }) => {
-    expect(webDiscount.quoteDiscount(input)).toEqual(mobDiscount.quoteDiscount(input));
-  });
-
-  it("discountBadge is deliberately NOT held to parity", () => {
-    const webSrc = fs.readFileSync(
-      path.join(REPO, "artifacts/pulsepay-web/src/lib/discountLogic.ts"),
-      "utf8",
-    );
-    expect(webSrc).toContain("export function discountBadge");
-
-    const callers = fs
-      .readdirSync(path.join(REPO, "artifacts/pulsepay-web/src/pages"))
-      .filter((f) => f.endsWith(".tsx"))
-      .filter((f) =>
-        fs
-          .readFileSync(path.join(REPO, "artifacts/pulsepay-web/src/pages", f), "utf8")
-          .includes("discountBadge("),
-      );
-    expect(callers).toEqual([]);
-  });
-});
-
-describe("the amount formatter agrees on both platforms", () => {
-  const INPUTS = [
-    "",
-    "0",
-    "1",
-    "100000",
-    "100,000",
-    "1,234,567.89",
-    "₦ 5,000",
-    "  2500  ",
-    "1.2.3",
-    "1500.",
-    "1500.5",
-    "1500.567",
-    ".5",
-    "abc",
-    "20000abc",
-    "-500",
-    "00012",
-    "999999999999",
-  ];
-
-  it.each(INPUTS)("sanitiseAmountInput(%j)", (raw) => {
-    expect(webAmount.sanitiseAmountInput(raw)).toBe(mobAmount.sanitiseAmountInput(raw));
-  });
-
-  it.each(INPUTS)("groupAmountInput(sanitise(%j))", (raw) => {
-    const clean = webAmount.sanitiseAmountInput(raw);
-    expect(webAmount.groupAmountInput(clean)).toBe(mobAmount.groupAmountInput(clean));
-  });
-
-  it.each(INPUTS)("parseAmountInput(sanitise(%j))", (raw) => {
-    const clean = webAmount.sanitiseAmountInput(raw);
-    expect(webAmount.parseAmountInput(clean)).toBe(mobAmount.parseAmountInput(clean));
-  });
-
-  it("both round-trip a grouped value, which is what the field hands back each keystroke", () => {
-    for (const raw of ["100000", "1234567.89", "20000"]) {
-      const grouped = webAmount.groupAmountInput(raw);
-      expect(webAmount.sanitiseAmountInput(grouped)).toBe(raw);
-      expect(mobAmount.sanitiseAmountInput(grouped)).toBe(raw);
-    }
-  });
-});
-
 describe("toUserMessage agrees on both platforms", () => {
   const CONTEXTS = ["generic", "transfer", "airtime", "login"] as const;
 
@@ -334,61 +174,64 @@ describe("toUserMessage agrees on both platforms", () => {
   });
 });
 
-describe("referral copy and figures agree on both platforms", () => {
-  it("the fallbacks are the same numbers", () => {
-    expect(webReferrals.FALLBACK_REWARD_NGN).toBe(mobReferrals.FALLBACK_REWARD_NGN);
-    expect(webReferrals.FALLBACK_FUNDING_THRESHOLD_NGN).toBe(
-      mobReferrals.FALLBACK_FUNDING_THRESHOLD_NGN,
-    );
-  });
+/*
+ * Money and security rules are no longer copied between the apps, so "both copies agree" is replaced
+ * by the stronger property: there is only one copy. Each rule lives in a shared package and neither app
+ * may grow its own again.
+ */
+describe("business rules have one implementation", () => {
+  const SHARED: Array<{ rule: string; pkg: string; mustNotExist: string[] }> = [
+    {
+      rule: "amount input, affordability, discounts, utility fees, referrals",
+      pkg: "@workspace/money-rules",
+      mustNotExist: [
+        "artifacts/pulsepay-web/src/lib/amountInput.ts",
+        "artifacts/pulsepay-web/src/lib/affordability.ts",
+        "artifacts/pulsepay-web/src/lib/discountLogic.ts",
+        "artifacts/pulsepay-web/src/lib/referralsLogic.ts",
+        "artifacts/pulsepay-mobile/lib/amountInput.ts",
+        "artifacts/pulsepay-mobile/lib/affordability.ts",
+        "artifacts/pulsepay-mobile/lib/referralsLogic.ts",
+      ],
+    },
+  ];
 
-  it("formatNgn renders identically", () => {
-    for (const n of [0, 1, 500, 1000, 1500.5, 250000, 1234567]) {
-      expect(webReferrals.formatNgn(n), String(n)).toBe(mobReferrals.formatNgn(n));
+  it.each(SHARED)("$rule live in $pkg and nowhere else", ({ mustNotExist }) => {
+    for (const file of mustNotExist) {
+      expect(fs.existsSync(path.join(REPO, file)), `${file} is a second copy of a shared rule`).toBe(false);
     }
   });
 
-  it("every copy helper produces the same string", () => {
-    const reward = 500;
-    const threshold = 1000;
-
-    expect(webReferrals.rewardHeadline(reward)).toBe(mobReferrals.rewardHeadline(reward));
-    expect(webReferrals.qualifyingCriteria(threshold)).toBe(
-      mobReferrals.qualifyingCriteria(threshold),
-    );
-    expect(webReferrals.paidTotalLabel(2500)).toBe(mobReferrals.paidTotalLabel(2500));
-    expect(webReferrals.howItWorksSteps(reward, threshold)).toEqual(
-      mobReferrals.howItWorksSteps(reward, threshold),
-    );
-    expect(webReferrals.payoutExplainer(reward, threshold)).toBe(
-      mobReferrals.payoutExplainer(reward, threshold),
-    );
-  });
-
-  it("referralDisplay derives the same figures from the same payload", () => {
-    const PAYLOADS = [
-      undefined,
-      null,
-      {},
-      { code: "PULSE123", totalReferred: 0, qualified: 0, rewardNgn: 500 },
-      { code: "PULSE123", totalReferred: 5, qualified: 3, earnedNgn: 1500, rewardNgn: 500 },
-      { code: "PULSE123", totalReferred: 2, qualified: 2, earnedNgn: 0, rewardNgn: 500 },
+  it("neither app re-implements a shared money rule under its own name", () => {
+    const RULES = [
+      "function checkAffordability",
+      "function quoteDiscount",
+      "function sanitiseAmountInput",
+      "function parseAmountInput",
+      "function utilityTotal",
+      "function utilityCharge",
+      "function canQuoteTotal",
+      "function referralShareLink",
+      "function referralDisplay",
+      "function historyTotals",
+      "TRANSACTION_TYPES",
+      "function pendingRequest",
+      "function shouldLockAfterBackground(input",
     ];
-
-    for (const info of PAYLOADS) {
-      expect(webReferrals.referralDisplay(info as any)).toEqual(
-        mobReferrals.referralDisplay(info as any),
-      );
-    }
-  });
-
-  it("reviewNotice says the same thing, or nothing, on both", () => {
-    for (const d of [
-      { earned: 0, earnedNgn: 0 },
-      { earned: 3, earnedNgn: 1500 },
-      { earned: 1, earnedNgn: 0 },
-    ]) {
-      expect(webReferrals.reviewNotice(d as any)).toBe(mobReferrals.reviewNotice(d as any));
-    }
+    const roots = ["artifacts/pulsepay-web/src", "artifacts/pulsepay-mobile"].map((r) => path.join(REPO, r));
+    const offenders: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === "node_modules" || entry.name === "__tests__" || entry.name.startsWith(".")) continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.(ts|tsx)$/.test(entry.name)) {
+          const src = fs.readFileSync(full, "utf8");
+          for (const rule of RULES) if (src.includes(rule)) offenders.push(`${path.relative(REPO, full)}: ${rule}`);
+        }
+      }
+    };
+    roots.forEach(walk);
+    expect(offenders, "move the rule into the shared package instead").toEqual([]);
   });
 });

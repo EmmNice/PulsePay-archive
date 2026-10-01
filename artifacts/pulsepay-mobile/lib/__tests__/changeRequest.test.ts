@@ -108,33 +108,30 @@ describe('the mirror has not drifted', () => {
     DOCUMENT_ACCEPT_ATTRIBUTE: 'web',
   };
 
-  it('keeps the same rule set as the web copy', () => {
+  it('has one rule set, and both apps take it from the shared package', () => {
+    /*
+     * The two copies had drifted: web did not know PROCESSING, the status the server sets while an
+     * administrator applies a request, so it treated an in-flight request as finished. The rules now
+     * live once, in @workspace/change-requests. Each app keeps only its own upload code.
+     */
     const web = read('artifacts/pulsepay-web/src/features/profile/changeRequestLogic.ts');
     const mobile = read('artifacts/pulsepay-mobile/lib/changeRequestLogic.ts');
-
-    const exportsOf = (source: string): string[] =>
-      [...source.matchAll(/^export (?:const|function|type|interface) (\w+)/gm)]
-        .map((m) => m[1]!)
-        .sort();
-
-    const shared = (source: string): string[] =>
-      exportsOf(source).filter((name) => !PLATFORM_ONLY[name]);
-
-    expect(shared(mobile)).toEqual(shared(web));
-    expect(shared(mobile).length).toBeGreaterThan(8);
-
+    for (const [name, src] of [['web', web], ['mobile', mobile]] as const) {
+      expect(src, name).toContain('export * from "@workspace/change-requests";');
+      // No rule may be re-declared alongside the re-export.
+      expect(src, name).not.toMatch(/export function (pendingRequest|statusPresentation|validateDocument)\b/);
+      expect(src, name).not.toMatch(/export const (DOCUMENT_MAX_BYTES|REQUESTABLE_FIELDS)\b/);
+    }
     for (const [name, platform] of Object.entries(PLATFORM_ONLY)) {
       const owner = platform === 'web' ? web : mobile;
       const other = platform === 'web' ? mobile : web;
-      expect(exportsOf(owner), `${name} should be exported by ${platform}`).toContain(name);
-      expect(exportsOf(other), `${name} should NOT be exported by the other client`).not.toContain(
-        name,
-      );
+      expect(owner, `${name} should be exported by ${platform}`).toContain(`export const ${name}`);
+      expect(other, `${name} should NOT be exported by the other client`).not.toContain(`export const ${name}`);
     }
   });
 
   it('shares the document rules with the web copy, value for value', () => {
-    const web = read('artifacts/pulsepay-web/src/features/profile/changeRequestLogic.ts');
+    const web = read('lib/change-requests/src/index.ts');
     expect(web).toContain('export const DOCUMENT_MAX_BYTES = 5 * 1024 * 1024;');
     expect(DOCUMENT_MAX_BYTES).toBe(5 * 1024 * 1024);
 
@@ -478,8 +475,8 @@ describe('the notice on a request in flight', () => {
     }
   });
 
-  it('reads identically to the web copy', () => {
-    const web = read('artifacts/pulsepay-web/src/features/profile/changeRequestLogic.ts');
+  it('reads identically on web, because both use the shared package', () => {
+    const web = read('lib/change-requests/src/index.ts');
     expect(web).toContain('and is currently under review by our compliance team.');
     expect(web).toContain('and has been approved. We are applying it to your account now.');
   });

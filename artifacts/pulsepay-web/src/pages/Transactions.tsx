@@ -2,6 +2,8 @@ import { useState, useMemo } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Layout } from "@/components/Layout";
 import { useAuth } from "@/hooks/use-auth";
+import { useWallet } from "@/hooks/use-wallet";
+import { historyTotals, txDirection } from "@workspace/money-rules";
 import { apiRequest, API_BASE } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { format, startOfMonth, endOfMonth, subMonths, isWithinInterval, parseISO } from "date-fns";
@@ -49,13 +51,21 @@ function typeIcon(t: string, isIn: boolean) {
   return <ArrowUpRight className="w-4 h-4 text-muted-foreground" />;
 }
 
-function isIncoming(t: any) {
-  return t.type === "topup" || t.type === "credit" || t.direction === "credit";
+/*
+ * Direction comes from the shared rules. This page had its own test — "topup", "credit", or a
+ * lower-case "credit" direction — which missed `transfer_in` and every upper-case ledger direction, so
+ * money RECEIVED by transfer was drawn as money out and added to "Spent".
+ */
+function isIncoming(t: any, walletId: number | null) {
+  return txDirection(t, walletId) === "in";
 }
 
 export default function Transactions() {
   const { user } = useAuth();
   const { toast } = useToast();
+
+  const { data: wallet } = useWallet();
+  const walletId: number | null = (wallet as { id?: number } | null | undefined)?.id ?? null;
 
   const { data: transactions = [], isLoading } = useQuery<any[]>({
     queryKey: ["/api/transactions"],
@@ -175,15 +185,12 @@ export default function Transactions() {
     });
   }, [transactions, viewYear, viewMonth, typeFilter, search]);
 
+  // Settled money only, in kobo. A failed or pending transfer, or a move into a vault or onto a card,
+  // is not money spent — the old loop counted all three.
   const summary = useMemo(() => {
-    let inflow = 0, outflow = 0;
-    filtered.forEach(t => {
-      const amt = parseFloat(t.amount || "0");
-      if (isIncoming(t)) inflow += amt;
-      else outflow += amt;
-    });
-    return { inflow, outflow, net: inflow - outflow, count: filtered.length };
-  }, [filtered]);
+    const t = historyTotals(filtered, walletId);
+    return { inflow: t.moneyIn, outflow: t.moneyOut, net: t.net, count: filtered.length };
+  }, [filtered, walletId]);
 
   const isCurrentMonth = viewYear === now.getFullYear() && viewMonth === now.getMonth();
 
@@ -286,7 +293,7 @@ export default function Transactions() {
         ) : (
           <div className="rounded-2xl border border-border bg-card overflow-hidden shadow-sm">
             {filtered.map((t, idx) => {
-              const incoming = isIncoming(t);
+              const incoming = isIncoming(t, walletId);
               const amt = parseFloat(t.amount || "0");
               const date = t.createdAt ? new Date(t.createdAt) : null;
               const recipient = t.recipientName || t.displayTitle || t.note || typeLabel(t.type);

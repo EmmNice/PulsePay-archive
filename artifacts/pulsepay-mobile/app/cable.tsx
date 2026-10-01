@@ -37,7 +37,7 @@ import { CustomerVerifyBar } from '@/components/CustomerVerifyBar';
 import { useUtilityFee } from '@/hooks/useUtilityFee';
 import { useBillerCatalogue, packageName } from '@/hooks/useBillerCatalogue';
 import { isPackagePurchasable, packageUnavailableLabel } from '@/lib/packageAvailability';
-import { canQuoteTotal, utilityCharge } from '@/lib/utilityFee';
+import { canQuoteTotal, utilityCharge } from '@workspace/money-rules';
 import { ProviderMark } from '@/components/ProviderMark';
 import { CABLE_BRANDS } from '@/lib/providerBrands';
 import { isIndeterminateOutcome, pinErrorText } from '@/lib/errors';

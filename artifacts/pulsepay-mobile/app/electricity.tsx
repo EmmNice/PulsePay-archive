@@ -42,7 +42,7 @@ import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 import { PurchaseResult } from '@/components/PurchaseResult';
 import { ScheduleResult } from '@/components/ScheduleResult';
 import { useUtilityFee } from '@/hooks/useUtilityFee';
-import { canQuoteTotal, utilityCharge } from '@/lib/utilityFee';
+import { canQuoteTotal, utilityCharge } from '@workspace/money-rules';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
   describePurchaseOutcome,

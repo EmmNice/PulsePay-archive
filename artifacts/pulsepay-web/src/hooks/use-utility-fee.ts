@@ -2,21 +2,16 @@ import { useQuery } from "@tanstack/react-query";
 
 import { API_BASE } from "@/lib/queryClient";
 
+/*
+ * The fee arithmetic — whether a total can be quoted, and what it is — is `canQuoteTotal` and
+ * `utilityTotal` in @workspace/money-rules, shared with mobile. This file is only how web fetches it.
+ */
+
 export interface UtilityFeeState {
   fee: number | null;
   loading: boolean;
   unavailable: boolean;
   refetch: () => void;
-}
-
-export function canQuoteTotal(fee: number | null): fee is number {
-  return typeof fee === "number" && Number.isFinite(fee) && fee >= 0;
-}
-
-export function utilityTotal(base: number, fee: number | null): number | null {
-  if (!canQuoteTotal(fee)) return null;
-  if (!Number.isFinite(base)) return null;
-  return (Math.round(base * 100) + Math.round(fee * 100)) / 100;
 }
 
 export function useUtilityFee(

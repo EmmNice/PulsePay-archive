@@ -24,7 +24,7 @@ import {
   groupAmountInput,
   parseAmountInput,
   sanitiseAmountInput,
-} from '@/lib/amountInput';
+} from '@workspace/money-rules';
 
 const DEPOSIT_PRESETS = [5000, 10000, 20000, 50000] as const;
 

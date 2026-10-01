@@ -19,7 +19,7 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { api, formatNaira, newIdempotencyKey, parseAmount } from '@/lib/api';
-import { checkAffordability } from '@/lib/affordability';
+import { checkAffordability } from '@workspace/money-rules';
 import { CurrencyInput } from '@/components/CurrencyInput';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';

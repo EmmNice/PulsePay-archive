@@ -1,7 +1,7 @@
 import { Layout } from "@/components/Layout";
 import { useWallet } from "@/hooks/use-wallet";
-import { useUtilityFee, utilityTotal } from "@/hooks/use-utility-fee";
-import { checkAffordability } from "@/lib/affordability";
+import { useUtilityFee } from "@/hooks/use-utility-fee";
+import { checkAffordability, utilityTotal } from "@workspace/money-rules";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CustomerVerifyField, verifyBlocksPayment, type VerifyStateKind } from "@/components/CustomerVerifyField";

@@ -33,7 +33,7 @@ import { forwardRef, useCallback, useLayoutEffect, useRef, useState } from "reac
 import { amountToWords } from "@workspace/statement-period";
 
 import { cn } from "@/lib/utils";
-import { groupAmountInput, parseAmountInput, sanitiseAmountInput } from "@/lib/amountInput";
+import { groupAmountInput, parseAmountInput, sanitiseAmountInput } from "@workspace/money-rules";
 
 export interface CurrencyInputProps
   extends Omit<React.InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "type"> {

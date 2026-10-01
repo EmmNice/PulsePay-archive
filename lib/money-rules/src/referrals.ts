@@ -1,5 +1,22 @@
+/**
+ * Referral rewards: what the programme pays, and how it is described to the customer.
+ *
+ * Shared because these sentences state money amounts and conditions. A customer told "₦500 each" on
+ * one platform and something else on the other has been given two different offers.
+ */
+
+/** Used only when the server omits the figures. The server's values always win. */
 export const FALLBACK_REWARD_NGN = 500;
 export const FALLBACK_FUNDING_THRESHOLD_NGN = 1000;
+
+/**
+ * The public sign-up page a referral link points at.
+ *
+ * Matches what the server itself sends as `shareLink`. Mobile used to fall back to the API base URL,
+ * which is the production site only by coincidence — on a staging or development build it handed
+ * customers a link to an API host instead of a sign-up page.
+ */
+export const PUBLIC_SIGNUP_URL = "https://pulsepay.com.ng/signup";
 
 export interface ReferralStats {
   pending?: number | null;
@@ -61,6 +78,7 @@ export function referralDisplay(info: ReferralInfo | undefined | null): Referral
   };
 }
 
+/** `₦500` for whole naira, `₦1,500.50` only when there are kobo to show. */
 export function formatNgn(amount: number): string {
   const value = Number.isFinite(amount) ? amount : 0;
   const hasKobo = Math.round(value * 100) % 100 !== 0;
@@ -73,7 +91,7 @@ export function formatNgn(amount: number): string {
 export function referralShareLink(info: ReferralInfo | undefined | null, code: string): string {
   const provided = (info?.shareLink ?? "").trim();
   if (provided) return provided;
-  return `https://pulsepay.com.ng/signup?ref=${encodeURIComponent(code)}`;
+  return `${PUBLIC_SIGNUP_URL}?ref=${encodeURIComponent(code)}`;
 }
 
 export function referralShareMessage(code: string, link: string, rewardNgn: number): string {

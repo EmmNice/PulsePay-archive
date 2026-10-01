@@ -9,7 +9,7 @@ import { ScreenHeader } from '@/components/ScreenHeader';
 import { Button } from '@/components/Button';
 import { FormInput } from '@/components/FormInput';
 import { CurrencyInput } from '@/components/CurrencyInput';
-import { parseAmountInput } from '@/lib/amountInput';
+import { parseAmountInput } from '@workspace/money-rules';
 import { formatQrAmount, type QrCodeSummary } from '@/lib/qrCode';
 
 export default function QrRequestScreen() {

@@ -1,4 +1,13 @@
-export type BillKind = 'airtime' | 'data' | 'cable' | 'electricity';
+import { fromKobo, toKobo } from "./kobo";
+
+/**
+ * What a bill costs after any discount the operator has configured.
+ *
+ * The badge that ADVERTISES a discount is deliberately not here. Its wording is product copy and is
+ * allowed to differ per platform ("Save 2%" on mobile, "2% off" on web). The amount the customer pays
+ * is not copy, and must never differ.
+ */
+export type BillKind = "airtime" | "data" | "cable" | "electricity";
 
 export interface DiscountRules {
   airtime?: Record<string, number>;
@@ -11,10 +20,11 @@ export interface DiscountQuote {
   faceValue: number;
   discount: number;
   payable: number;
+  /** Set for a percentage discount (airtime), so the badge can say so. Null for a flat amount. */
   percent: number | null;
 }
 
-const normalise = (s: string) => s.trim().toLowerCase().replace(/[\s_-]+/g, '');
+const normalise = (s: string) => s.trim().toLowerCase().replace(/[\s_-]+/g, "");
 
 function lookup(
   table: Record<string, number> | undefined,
@@ -31,9 +41,6 @@ function lookup(
   return 0;
 }
 
-const kobo = (naira: number) => Math.round(naira * 100);
-const toNaira = (k: number) => Math.round(k) / 100;
-
 export function quoteDiscount(input: {
   kind: BillKind;
   faceValue: number;
@@ -47,11 +54,11 @@ export function quoteDiscount(input: {
     return { faceValue: 0, discount: 0, payable: 0, percent: null };
   }
 
-  const faceKobo = kobo(face);
+  const faceKobo = toKobo(face);
   let discountKobo = 0;
   let percent: number | null = null;
 
-  if (input.kind === 'airtime') {
+  if (input.kind === "airtime") {
     const pct = lookup(rules.airtime, input.biller);
     if (pct > 0) {
       percent = Math.min(pct, 100);
@@ -59,30 +66,26 @@ export function quoteDiscount(input: {
     }
   } else {
     const table =
-      input.kind === 'data' ? rules.data : input.kind === 'cable' ? rules.cable : rules.electricity;
+      input.kind === "data" ? rules.data : input.kind === "cable" ? rules.cable : rules.electricity;
+    // Most specific first: a rule for this biller's plan, then the plan, then the biller.
     const flat = lookup(
       table,
       input.planId && input.biller ? `${input.biller}:${input.planId}` : null,
       input.planId,
       input.biller,
     );
-    if (flat > 0) discountKobo = kobo(flat);
+    if (flat > 0) discountKobo = toKobo(flat);
   }
 
+  // Never free: a misconfigured discount larger than the bill would otherwise vend for nothing.
   const maxDiscount = Math.max(0, faceKobo - 1);
   if (discountKobo > maxDiscount) discountKobo = maxDiscount;
   if (discountKobo < 0) discountKobo = 0;
 
   return {
-    faceValue: toNaira(faceKobo),
-    discount: toNaira(discountKobo),
-    payable: toNaira(faceKobo - discountKobo),
+    faceValue: fromKobo(faceKobo),
+    discount: fromKobo(discountKobo),
+    payable: fromKobo(faceKobo - discountKobo),
     percent,
   };
-}
-
-export function discountBadge(quote: DiscountQuote): string | null {
-  if (quote.discount <= 0) return null;
-  if (quote.percent) return `${quote.percent}% off`;
-  return `₦${quote.discount.toLocaleString('en-NG')} off`;
 }

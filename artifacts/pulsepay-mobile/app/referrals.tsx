@@ -29,7 +29,7 @@ import {
   reviewNotice,
   rewardHeadline,
   type ReferralInfo,
-} from '@/lib/referralsLogic';
+} from '@workspace/money-rules';
 
 function ReferralsScreen() {
   const colors = useColors();

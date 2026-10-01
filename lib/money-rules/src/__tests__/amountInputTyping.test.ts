@@ -1,6 +1,4 @@
 import { describe, it, expect } from "vitest";
-import fs from "node:fs";
-import path from "node:path";
 
 import {
   canonicalAmountLabel,
@@ -101,51 +99,4 @@ describe("the canonical confirmation label", () => {
     expect(canonicalAmountLabel("")).toBeNull();
     expect(canonicalAmountLabel("0")).toBeNull();
   });
-});
-
-describe("web and mobile do not drift", () => {
-  function exportedBodies(absPath: string): string {
-    return fs
-      .readFileSync(absPath, "utf8")
-      .replace(/\/\*[\s\S]*?\*\//g, "")
-      .replace(/^\s*\/\/.*$/gm, "")
-      .replace(/\s+/g, " ")
-      .trim();
-  }
-
-  const WEB = path.join(__dirname, "..", "amountInput.ts");
-  const MOBILE = path.join(
-    __dirname,
-    "..",
-    "..",
-    "..",
-    "..",
-    "pulsepay-mobile",
-    "lib",
-    "amountInput.ts",
-  );
-
-  it("finds both files", () => {
-    expect(fs.existsSync(WEB)).toBe(true);
-    expect(fs.existsSync(MOBILE)).toBe(true);
-  });
-
-  it.each(["sanitiseAmountInput", "groupAmountInput", "parseAmountInput", "canonicalAmountLabel"])(
-    "%s has the same body on both platforms",
-    (fnName) => {
-      const bodyOf = (source: string) => {
-        const at = source.indexOf(`export function ${fnName}`);
-        expect(at, `${fnName} should be exported`).toBeGreaterThan(-1);
-        const nextExport = source.indexOf("export function ", at + 1);
-        return source.slice(at, nextExport === -1 ? undefined : nextExport);
-      };
-
-      expect(
-        bodyOf(exportedBodies(WEB)),
-        `${fnName} differs between web and mobile. The same customer's ₦20,000 must look ` +
-          `identical on both platforms, and an admin adjusting a ledger is reading a figure ` +
-          `that customer sees in the app. Change both, in the same commit.`,
-      ).toBe(bodyOf(exportedBodies(MOBILE)));
-    },
-  );
 });

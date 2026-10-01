@@ -22,9 +22,13 @@ import { ProviderMark } from '@/components/ProviderMark';
 import { formatNaira } from '@/lib/api';
 import { useTxnBiometricStepUp, type TxnBiometricScope } from '@/hooks/useTxnBiometricStepUp';
 import { useDiscountRules } from '@/hooks/useDiscountRules';
-import { utilityCharge, utilityFeeRows } from '@/lib/utilityFee';
-import { checkAffordability } from '@/lib/affordability';
-import { quoteDiscount, type BillKind as DiscountKind } from '@/lib/discountLogic';
+import { utilityFeeRows } from '@/lib/utilityFee';
+import {
+  checkAffordability,
+  quoteDiscount,
+  utilityCharge,
+  type BillKind as DiscountKind,
+} from '@workspace/money-rules';
 import type { BillerKind } from '@/lib/providerBrands';
 
 const PIN_LENGTH = SHARED_PIN_LENGTH;

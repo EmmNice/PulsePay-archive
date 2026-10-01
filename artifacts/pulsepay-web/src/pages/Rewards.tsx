@@ -8,7 +8,7 @@ import {
   payoutExplainer,
   referralDisplay,
   type ReferralInfo,
-} from "@/lib/referralsLogic";
+} from "@workspace/money-rules";
 
 export default function Rewards() {
   const { data: referral } = useQuery<ReferralInfo>({

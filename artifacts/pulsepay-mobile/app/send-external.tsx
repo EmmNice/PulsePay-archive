@@ -23,7 +23,7 @@ import { api, formatNaira, newIdempotencyKey, parseAmount } from '@/lib/api';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
-import { groupAmountInput, sanitiseAmountInput } from '@/lib/amountInput';
+import { groupAmountInput, sanitiseAmountInput } from '@workspace/money-rules';
 import { amountToWords } from '@workspace/statement-period';
 import { Banner } from '@/components/StateViews';
 import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';

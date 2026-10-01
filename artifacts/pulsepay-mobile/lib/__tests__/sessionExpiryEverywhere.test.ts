@@ -154,8 +154,14 @@ describe('the app lock is untouched by any of this', () => {
   it('the lock still measures only what the customer chose', () => {
     const policy = code('lib', 'lockPolicy.ts');
     expect(policy).toContain('DEFAULT_LOCK_MODE');
+    // The modes are a shared security rule now (@workspace/app-lock); mobile re-exports them.
+    expect(policy).toContain("from '@workspace/app-lock'");
+    const shared = fs.readFileSync(
+      path.join(__dirname, '../../../../lib/app-lock/src/index.ts'),
+      'utf8',
+    );
     for (const mode of ['immediately', '5min', '30min', 'never']) {
-      expect(policy, `LOCK_MODES should still offer ${mode}`).toContain(mode);
+      expect(shared, `LOCK_MODES should still offer ${mode}`).toContain(mode);
     }
   });
 

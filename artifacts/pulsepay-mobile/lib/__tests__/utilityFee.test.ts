@@ -2,65 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { canQuoteTotal, utilityCharge, utilityFeeRows } from '../utilityFee';
+import { utilityCharge } from '@workspace/money-rules';
 
-describe('utilityCharge adds the fee', () => {
-  it('adds a ₦200 fee to the real DSTV package prices', () => {
-    expect(utilityCharge(2150, 200).total).toBe(2350);
-    expect(utilityCharge(2950, 200).total).toBe(3150);
-    expect(utilityCharge(5300, 200).total).toBe(5500);
-  });
+import { utilityFeeRows } from '../utilityFee';
 
-  it('never produces a total below the base — the whole point', () => {
-    for (const base of [500, 1100, 2150, 9000, 24500]) {
-      for (const fee of [0, 50, 100, 200]) {
-        expect(utilityCharge(base, fee).total).toBeGreaterThanOrEqual(base);
-      }
-    }
-  });
-
-  it('itemises the parts so a sheet can show them separately', () => {
-    expect(utilityCharge(2150, 200)).toEqual({ base: 2150, fee: 200, total: 2350 });
-  });
-
-  it('leaves the total equal to the base when the fee is off', () => {
-    expect(utilityCharge(2150, 0)).toEqual({ base: 2150, fee: 0, total: 2150 });
-  });
-
-  it('treats a negative fee as zero rather than as a discount', () => {
-    expect(utilityCharge(2150, -200)).toEqual({ base: 2150, fee: 0, total: 2150 });
-  });
-
-  it('ignores a non-finite or missing fee', () => {
-    expect(utilityCharge(2150, Number.NaN).total).toBe(2150);
-    expect(utilityCharge(2150, null).total).toBe(2150);
-    expect(utilityCharge(2150, undefined).total).toBe(2150);
-  });
-
-  it('computes in kobo, so a fractional fee cannot drift from the debit', () => {
-    expect(utilityCharge(1000.1, 0.2).total).toBe(1000.3);
-    expect(utilityCharge(2150.55, 100.05).total).toBe(2250.6);
-  });
-
-  it('floors a nonsense base at zero rather than propagating it', () => {
-    expect(utilityCharge(-50, 200).total).toBe(200);
-    expect(utilityCharge(Number.NaN, 200).base).toBe(0);
-  });
-});
-
-describe('canQuoteTotal', () => {
-  it('accepts a known fee, including zero', () => {
-    expect(canQuoteTotal(0)).toBe(true);
-    expect(canQuoteTotal(200)).toBe(true);
-  });
-
-  it('rejects an unknown fee, so a total is never guessed', () => {
-    expect(canQuoteTotal(null)).toBe(false);
-    expect(canQuoteTotal(undefined)).toBe(false);
-    expect(canQuoteTotal(Number.NaN)).toBe(false);
-  });
-});
-
+/*
+ * utilityCharge and canQuoteTotal are tested where they now live, in @workspace/money-rules. What
+ * remains here is mobile's own: the itemised rows the sheet renders, and the screens' wiring.
+ */
 describe('utilityFeeRows', () => {
   const rows = utilityFeeRows(utilityCharge(2150, 200), {
     base: 'Package price',

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
@@ -16,7 +16,7 @@ import {
   reviewNotice,
   rewardHeadline,
   type ReferralInfo,
-} from "@/lib/referralsLogic";
+} from "@workspace/money-rules";
 
 const SRC = join(__dirname, "..");
 const read = (rel: string) => readFileSync(join(SRC, rel), "utf8");
@@ -47,7 +47,7 @@ describe("customer-facing copy no longer promises free transfers", () => {
 
   it("both surfaces derive their copy from the shared logic module", () => {
     for (const [name, source] of [["ReferralCard", referralCard], ["Rewards", rewardsPage]] as const) {
-      expect(source, `${name} should use referralsLogic`).toMatch(/from "@\/lib\/referralsLogic"/);
+      expect(source, `${name} should use the shared referral rules`).toMatch(/from "@workspace\/money-rules"/);
     }
     expect(stripComments(referralCard)).not.toMatch(/₦500/);
     expect(stripComments(rewardsPage)).not.toMatch(/₦500/);
@@ -228,14 +228,20 @@ describe("copy helpers", () => {
   });
 });
 
-describe("web and mobile stay in step", () => {
-  it("exports the same helper surface as the mobile module", () => {
-    const mobile = readFileSync(
-      join(SRC, "..", "..", "pulsepay-mobile", "lib", "referralsLogic.ts"),
-      "utf8",
-    );
-    const exportsOf = (s: string) =>
-      [...s.matchAll(/export (?:function|const) (\w+)/g)].map((m) => m[1]).sort();
-    expect(exportsOf(mobile)).toEqual(exportsOf(read("lib/referralsLogic.ts")));
+/*
+ * "Web and mobile stay in step" is now structural: both import the referral rules from
+ * @workspace/money-rules, so there is one module rather than two to compare.
+ */
+describe("web and mobile share one referral module", () => {
+  const REPO = join(SRC, "..", "..", "..");
+
+  it("neither app keeps its own copy", () => {
+    expect(existsSync(join(REPO, "artifacts/pulsepay-web/src/lib/referralsLogic.ts"))).toBe(false);
+    expect(existsSync(join(REPO, "artifacts/pulsepay-mobile/lib/referralsLogic.ts"))).toBe(false);
+  });
+
+  it("mobile's referral screen reads the same module", () => {
+    const screen = readFileSync(join(REPO, "artifacts/pulsepay-mobile/app/referrals.tsx"), "utf8");
+    expect(screen).toContain("from '@workspace/money-rules'");
   });
 });

@@ -1,7 +1,8 @@
+/*
+ * The cases web added: the API's string balances, and the fee-inclusive comparison the bill
+ * screens make. Kept as their own file so the two original suites stay legible.
+ */
 import { describe, it, expect } from "vitest";
-import fs from "node:fs";
-import path from "node:path";
-
 import { checkAffordability } from "../affordability";
 
 describe("the fee-inclusive comparison this replaces", () => {
@@ -73,52 +74,5 @@ describe("the boundary", () => {
   it("does not refuse a zero or negative total", () => {
     expect(checkAffordability(0, 0).affordable).toBe(true);
     expect(checkAffordability(-5, 0).affordable).toBe(true);
-  });
-});
-
-describe("web and mobile agree", () => {
-  const MOBILE = path.join(
-    __dirname,
-    "..",
-    "..",
-    "..",
-    "..",
-    "pulsepay-mobile",
-    "lib",
-    "affordability.ts",
-  );
-
-  it("finds mobile's copy", () => {
-    expect(fs.existsSync(MOBILE)).toBe(true);
-  });
-
-  it("shares the kobo-integer rule", () => {
-    const mobile = fs.readFileSync(MOBILE, "utf8");
-    expect(mobile).toMatch(/Math\.round\(naira \* 100\)/);
-    const web = fs.readFileSync(path.join(__dirname, "..", "affordability.ts"), "utf8");
-    expect(web).toMatch(/Math\.round\(naira \* 100\)/);
-  });
-
-  it("shares the unknown-never-blocks rule", () => {
-    const mobile = fs.readFileSync(MOBILE, "utf8");
-    expect(mobile).toMatch(/known: false; affordable: true/);
-    const web = fs.readFileSync(path.join(__dirname, "..", "affordability.ts"), "utf8");
-    expect(web).toMatch(/known: false; affordable: true/);
-  });
-
-  it("agrees on every case in a shared table", () => {
-    const cases: Array<[number, number, boolean, number]> = [
-      [20_950, 20_800, false, 150],
-      [20_950, 21_000, true, 0],
-      [7_310, 7_310, true, 0],
-      [7_310.01, 7_310, false, 0.01],
-      [100, 0, false, 100],
-      [0, 0, true, 0],
-    ];
-    for (const [payable, balance, affordable, shortfall] of cases) {
-      const result = checkAffordability(payable, balance);
-      expect(result.affordable, `${payable} vs ${balance}`).toBe(affordable);
-      expect(result.shortfall).toBeCloseTo(shortfall, 10);
-    }
   });
 });

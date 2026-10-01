@@ -532,6 +532,12 @@ importers:
       '@workspace/api-client-react':
         specifier: workspace:*
         version: link:../../lib/api-client-react
+      '@workspace/app-lock':
+        specifier: workspace:*
+        version: link:../../lib/app-lock
+      '@workspace/change-requests':
+        specifier: workspace:*
+        version: link:../../lib/change-requests
       '@workspace/date-input':
         specifier: workspace:*
         version: link:../../lib/date-input
@@ -541,6 +547,9 @@ importers:
       '@workspace/launch-sequence':
         specifier: workspace:*
         version: link:../../lib/launch-sequence
+      '@workspace/money-rules':
+        specifier: workspace:*
+        version: link:../../lib/money-rules
       '@workspace/nigeria':
         specifier: workspace:*
         version: link:../../lib/nigeria
@@ -725,6 +734,12 @@ importers:
       '@simplewebauthn/browser':
         specifier: 13.3.0
         version: 13.3.0
+      '@workspace/app-lock':
+        specifier: workspace:*
+        version: link:../../lib/app-lock
+      '@workspace/change-requests':
+        specifier: workspace:*
+        version: link:../../lib/change-requests
       '@workspace/date-input':
         specifier: workspace:*
         version: link:../../lib/date-input
@@ -734,6 +749,9 @@ importers:
       '@workspace/launch-sequence':
         specifier: workspace:*
         version: link:../../lib/launch-sequence
+      '@workspace/money-rules':
+        specifier: workspace:*
+        version: link:../../lib/money-rules
       '@workspace/nigeria':
         specifier: workspace:*
         version: link:../../lib/nigeria
@@ -955,6 +973,18 @@ importers:
         specifier: 'catalog:'
         version: 3.25.76
 
+  lib/app-lock:
+    devDependencies:
+      vitest:
+        specifier: ^4.1.10
+        version: 4.1.10(@types/node@25.9.4)(jiti@2.7.0)(lightningcss@1.32.0)(terser@5.48.0)(tsx@4.22.4)(yaml@2.9.0)
+
+  lib/change-requests:
+    devDependencies:
+      vitest:
+        specifier: ^4.1.10
+        version: 4.1.10(@types/node@25.9.4)(jiti@2.7.0)(lightningcss@1.32.0)(terser@5.48.0)(tsx@4.22.4)(yaml@2.9.0)
+
   lib/date-input: {}
 
   lib/db:
@@ -988,6 +1018,12 @@ importers:
   lib/kyc-tier2: {}
 
   lib/launch-sequence: {}
+
+  lib/money-rules:
+    devDependencies:
+      vitest:
+        specifier: ^4.1.10
+        version: 4.1.10(@types/node@25.9.4)(jiti@2.7.0)(lightningcss@1.32.0)(terser@5.48.0)(tsx@4.22.4)(yaml@2.9.0)
 
   lib/nigeria:
     devDependencies:

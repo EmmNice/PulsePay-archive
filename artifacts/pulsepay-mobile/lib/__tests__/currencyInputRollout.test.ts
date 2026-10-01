@@ -3,7 +3,7 @@ import path from 'path';
 
 import { describe, it, expect } from 'vitest';
 
-import { parseAmountInput, sanitiseAmountInput } from '../amountInput';
+import { parseAmountInput, sanitiseAmountInput } from '@workspace/money-rules';
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');

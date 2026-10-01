@@ -14,7 +14,7 @@ import {
   reviewNotice,
   rewardHeadline,
   type ReferralInfo,
-} from "@/lib/referralsLogic";
+} from "@workspace/money-rules";
 
 export function ReferralCard() {
   const { toast } = useToast();

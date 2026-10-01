@@ -3,7 +3,7 @@ import { StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-na
 import { amountToWords } from '@workspace/statement-period';
 
 import { useColors } from '@/hooks/useColors';
-import { groupAmountInput, parseAmountInput, sanitiseAmountInput } from '@/lib/amountInput';
+import { groupAmountInput, parseAmountInput, sanitiseAmountInput } from '@workspace/money-rules';
 
 export interface CurrencyInputProps
   extends Omit<TextInputProps, 'value' | 'onChangeText' | 'keyboardType'> {

@@ -17,6 +17,15 @@
     },
     {
       "path": "./lib/nigeria"
+    },
+    {
+      "path": "./lib/money-rules"
+    },
+    {
+      "path": "./lib/change-requests"
+    },
+    {
+      "path": "./lib/app-lock"
     }
   ]
 }

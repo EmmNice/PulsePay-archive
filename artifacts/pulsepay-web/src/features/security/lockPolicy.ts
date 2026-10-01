@@ -1,3 +1,10 @@
+import {
+  isLockMode,
+  lockDelayFor,
+  shouldLockAfterBackground as sharedShouldLockAfterBackground,
+  type LockMode as SharedLockMode,
+} from "@workspace/app-lock";
+
 export const LOCK_MODE_STORAGE_KEY = "pulsepay_lock_mode";
 
 export const LOCKED_STORAGE_KEY = "pulsepay_app_locked";
@@ -6,7 +13,13 @@ export const HIDDEN_AT_STORAGE_KEY = "pulsepay_lock_hidden_at";
 
 export const LOCK_MODE_CHANGED_EVENT = "pulsepay:lock-mode-changed";
 
-export type LockMode = "immediately" | "1min" | "5min" | "15min" | "30min" | "never";
+/*
+ * WHEN to lock is a security rule shared with mobile through @workspace/app-lock. This file keeps only
+ * what is web's own: which delays the browser offers, its default, and where it stores them.
+ */
+
+/** The delays web offers. A subset of the shared modes — web does not offer "3min". */
+export type LockMode = Exclude<SharedLockMode, "3min">;
 
 export const LOCK_OPTIONS: {
   value: LockMode;
@@ -30,7 +43,7 @@ export function readLockMode(): LockMode {
   try {
     const stored = localStorage.getItem(LOCK_MODE_STORAGE_KEY);
     if (!stored) return DEFAULT_LOCK_MODE;
-    if (LOCK_OPTIONS.some((o) => o.value === stored)) return stored as LockMode;
+    if (isLockMode(stored) && LOCK_OPTIONS.some((o) => o.value === stored)) return stored as LockMode;
     const migrated = LEGACY_MODES[stored];
     if (migrated) {
       localStorage.setItem(LOCK_MODE_STORAGE_KEY, migrated);
@@ -59,15 +72,7 @@ export function lockModeSummary(): string {
 }
 
 export function lockAfterMs(mode: LockMode = readLockMode()): number | null {
-  switch (mode) {
-    case "immediately": return 0;
-    case "1min":        return 60_000;
-    case "5min":        return 5 * 60_000;
-    case "15min":       return 15 * 60_000;
-    case "30min":       return 30 * 60_000;
-    case "never":       return null;
-    default:            return 0;
-  }
+  return lockDelayFor(mode);
 }
 
 export function markBackgrounded(at: number = Date.now()): void {
@@ -101,13 +106,17 @@ export function writePersistedLock(locked: boolean): void {
   }
 }
 
+/**
+ * Delegates to the shared rule, which fails CLOSED when the backgrounded-at time is missing.
+ *
+ * This copy used to fail open: a missing timestamp meant "do not lock". Call it only when the tab was
+ * actually hidden — `CustomerApp` tracks that — so a fresh page load, which has no timestamp because
+ * nothing was ever hidden, is not mistaken for a lost one.
+ */
 export function shouldLockAfterBackground(args: {
   mode: LockMode;
   backgroundedAt: number | null;
   now: number;
 }): boolean {
-  const ms = lockAfterMs(args.mode);
-  if (ms === null) return false;
-  if (args.backgroundedAt === null) return false;
-  return args.now - args.backgroundedAt >= ms;
+  return sharedShouldLockAfterBackground(args);
 }

@@ -178,6 +178,26 @@ describe('monthlySummary', () => {
     const s = monthlySummary([tx({ type: 'transfer_in', amount: '0.1' }), tx({ type: 'transfer_in', amount: '0.2' })]);
     expect(s.inflow).toBe(0.3);
   });
+
+  it('does not count a failed or pending transfer as money spent', () => {
+    // It used to: a ₦50,000 transfer that failed showed up in "Spent".
+    const s = monthlySummary([
+      tx({ type: 'transfer_out', amount: '50000', status: 'failed' }),
+      tx({ type: 'transfer_out', amount: '20000', status: 'pending' }),
+      tx({ type: 'airtime', amount: '200' }),
+    ]);
+    expect(s.outflow).toBe(200);
+    expect(s.count, 'the list still shows every row').toBe(3);
+  });
+
+  it('does not count saving into a vault, or funding a card, as spending', () => {
+    const s = monthlySummary([
+      tx({ type: 'vault_deposit', amount: '50000' }),
+      tx({ type: 'card_funding', amount: '10000' }),
+    ]);
+    expect(s.outflow).toBe(0);
+    expect(s.net).toBe(0);
+  });
 });
 
 describe('filterTransactions', () => {

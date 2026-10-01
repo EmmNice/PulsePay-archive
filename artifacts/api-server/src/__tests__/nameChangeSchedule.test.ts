@@ -27,10 +27,8 @@ describe("the delay is one hour", () => {
 
   it("the client's copy of the constant agrees with this one", () => {
     const root = join(__dirname, "../../../..");
-    for (const rel of [
-      "artifacts/pulsepay-mobile/lib/changeRequestLogic.ts",
-      "artifacts/pulsepay-web/src/features/profile/changeRequestLogic.ts",
-    ]) {
+    // Both clients take the constant from the shared change-request rules.
+    for (const rel of ["lib/change-requests/src/index.ts"]) {
       const source = readFileSync(join(root, rel), "utf8");
       const match = source.match(/export const NAME_CHANGE_DELAY_MS = ([^;]+);/);
       expect(match, `NAME_CHANGE_DELAY_MS missing from ${rel}`).toBeTruthy();

@@ -2,7 +2,7 @@ import { Layout } from "@/components/Layout";
 import { useWallet } from "@/hooks/use-wallet";
 import { Button } from "@/components/ui/button";
 import { useDiscountRules } from "@/hooks/use-discount-rules";
-import { quoteDiscount } from "@/lib/discountLogic";
+import { quoteDiscount } from "@workspace/money-rules";
 import { Input } from "@/components/ui/input";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";

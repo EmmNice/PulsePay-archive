@@ -78,9 +78,12 @@
   },
   "dependencies": {
     "@simplewebauthn/browser": "13.3.0",
+    "@workspace/app-lock": "workspace:*",
+    "@workspace/change-requests": "workspace:*",
     "@workspace/date-input": "workspace:*",
-    "@workspace/launch-sequence": "workspace:*",
     "@workspace/kyc-tier2": "workspace:*",
+    "@workspace/launch-sequence": "workspace:*",
+    "@workspace/money-rules": "workspace:*",
     "@workspace/nigeria": "workspace:*",
     "@workspace/onboarding-profile": "workspace:*",
     "@workspace/pin-policy": "workspace:*",

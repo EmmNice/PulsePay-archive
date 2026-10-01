@@ -77,10 +77,15 @@ describe("reading the stored preference", () => {
 describe("elapsed background time decides the lock", () => {
   const now = 1_800_000_000_000;
 
-  it("locks immediately when that is the chosen mode", () => {
+  it("locks immediately when that is the chosen mode, past a two-second glance", () => {
+    // On web "Immediately" also locks the moment the tab is hidden (CustomerApp's onHidden); this is
+    // the check made on return, which shares mobile's grace for a system dialog.
     expect(
-      shouldLockAfterBackground({ mode: "immediately", backgroundedAt: now, now }),
+      shouldLockAfterBackground({ mode: "immediately", backgroundedAt: now - 2_000, now }),
     ).toBe(true);
+    expect(
+      shouldLockAfterBackground({ mode: "immediately", backgroundedAt: now - 500, now }),
+    ).toBe(false);
   });
 
   it("does not lock before the configured period has elapsed", () => {
@@ -104,10 +109,12 @@ describe("elapsed background time decides the lock", () => {
     ).toBe(false);
   });
 
-  it("does not lock when the app was never backgrounded", () => {
+  it("LOCKS when the tab was hidden but the hidden-at time was lost", () => {
+    // This copy used to fail open. Not knowing how long the customer was away is a reason to ask
+    // again. A page that was never hidden is kept unlocked by CustomerApp, which does not ask.
     expect(
       shouldLockAfterBackground({ mode: "1min", backgroundedAt: null, now }),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("still locks when a long absence spans a page load", () => {
@@ -119,10 +126,10 @@ describe("elapsed background time decides the lock", () => {
     ).toBe(true);
   });
 
-  it("tolerates a clock that has moved backwards", () => {
+  it("locks when the clock has moved backwards, since the absence cannot be measured", () => {
     expect(
       shouldLockAfterBackground({ mode: "5min", backgroundedAt: now + 10 * MIN, now }),
-    ).toBe(false);
+    ).toBe(true);
   });
 });
 
@@ -148,5 +155,15 @@ describe("the persisted timestamp", () => {
 describe("unknown modes fail secure", () => {
   it("treats an unrecognised mode as lock-immediately", () => {
     expect(lockAfterMs("something-else" as LockMode)).toBe(0);
+  });
+});
+
+describe("a fresh page load is not mistaken for a lost timestamp", () => {
+  it("CustomerApp only applies the fail-closed rule on return from a hide", () => {
+    const fs = require("node:fs") as typeof import("node:fs");
+    const path = require("node:path") as typeof import("node:path");
+    const src = fs.readFileSync(path.join(__dirname, "../../../CustomerApp.tsx"), "utf8");
+    expect(src).toContain("if (backgroundedAt === null && !returningFromHide) return;");
+    expect(src).toContain("evaluate(true);");
   });
 });

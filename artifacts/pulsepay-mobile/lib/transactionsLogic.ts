@@ -1,44 +1,35 @@
-export type TxDirection = 'in' | 'out';
+import {
+  CARD_TX_TYPES,
+  FILTERABLE_CATEGORIES,
+  categoryLabel,
+  classifyTransaction as classifyShared,
+  historyTotals,
+  humaniseType,
+  isSettled,
+  transactionTypeKey,
+  type TxCategory,
+  type TxClassification,
+  type TxDirection,
+} from '@workspace/money-rules';
 
-export type TxCategory =
-  | 'transfer'
-  | 'airtime'
-  | 'data'
-  | 'electricity'
-  | 'cable'
-  | 'cards'
-  | 'savings'
-  | 'subscription'
-  | 'funding'
-  | 'fees'
-  | 'refund'
-  | 'other';
-
-export interface TxMeta {
-  label: string;
-  category: TxCategory;
-  direction: TxDirection;
-  icon: string;
-  internal?: boolean;
-}
-
-const CATEGORY_LABELS: Record<TxCategory, string> = {
-  transfer: 'Transfers',
-  airtime: 'Airtime',
-  data: 'Data',
-  electricity: 'Electricity',
-  cable: 'Cable TV',
-  cards: 'Cards',
-  savings: 'Pulse Vault',
-  subscription: 'Subscriptions',
-  funding: 'Money added',
-  fees: 'Fees',
-  refund: 'Refunds',
-  other: 'Other',
+/*
+ * What a transaction IS — its label, category, direction, and whether it is a move between the
+ * customer's own balances — is decided once, in @workspace/money-rules, and shared with web. This file
+ * adds only what is mobile's own: Feather icon names, and the screen-level helpers built on top.
+ */
+export {
+  CARD_TX_TYPES,
+  FILTERABLE_CATEGORIES,
+  categoryLabel,
+  humaniseType,
+  isSettled,
+  type TxCategory,
+  type TxDirection,
 };
 
-export function categoryLabel(category: TxCategory): string {
-  return CATEGORY_LABELS[category];
+export interface TxMeta extends TxClassification {
+  /** A Feather glyph name. */
+  icon: string;
 }
 
 export type CategoryTone = 'primary' | 'success' | 'warning' | 'muted';
@@ -86,56 +77,31 @@ export const SERVER_CATEGORY_KEYS: readonly string[] = [
   'transfers', 'fees', 'income', 'savings', 'card',
 ];
 
-export const FILTERABLE_CATEGORIES: TxCategory[] = [
-  'transfer',
-  'funding',
-  'airtime',
-  'data',
-  'electricity',
-  'cable',
-  'cards',
-  'savings',
-  'subscription',
-  'fees',
-  'refund',
-  'other',
-];
-
-const TX_META: Record<string, TxMeta> = {
-  transfer_out: { label: 'Transfer sent', category: 'transfer', direction: 'out', icon: 'arrow-up-right' },
-  bank_transfer: { label: 'Bank transfer', category: 'transfer', direction: 'out', icon: 'send' },
-
-  transfer_in: { label: 'Transfer received', category: 'transfer', direction: 'in', icon: 'arrow-down-left' },
-  credit: { label: 'Money added', category: 'funding', direction: 'in', icon: 'plus-circle' },
-  funding: { label: 'Money added', category: 'funding', direction: 'in', icon: 'plus-circle' },
-  topup: { label: 'Money added', category: 'funding', direction: 'in', icon: 'plus-circle' },
-
-  airtime: { label: 'Airtime', category: 'airtime', direction: 'out', icon: 'smartphone' },
-  data: { label: 'Data bundle', category: 'data', direction: 'out', icon: 'wifi' },
-  electricity: { label: 'Electricity', category: 'electricity', direction: 'out', icon: 'zap' },
-  cable: { label: 'Cable TV', category: 'cable', direction: 'out', icon: 'tv' },
-  bill_refund: { label: 'Bill refund', category: 'refund', direction: 'in', icon: 'rotate-ccw' },
-
-  card_funding: { label: 'Card funded', category: 'cards', direction: 'out', icon: 'credit-card', internal: true },
-  card_withdrawal: { label: 'Card withdrawal', category: 'cards', direction: 'in', icon: 'credit-card', internal: true },
-  card_maintenance_fee: { label: 'Card fee', category: 'fees', direction: 'out', icon: 'file-text' },
-
-  vault_deposit: { label: 'Vault deposit', category: 'savings', direction: 'out', icon: 'target', internal: true },
-  vault_withdrawal: { label: 'Vault withdrawal', category: 'savings', direction: 'in', icon: 'target', internal: true },
-  vault_maturity: { label: 'Vault matured', category: 'savings', direction: 'in', icon: 'target', internal: true },
-  vault_break_penalty: { label: 'Early withdrawal fee', category: 'fees', direction: 'out', icon: 'file-text' },
-
-  subscription: { label: 'Subscription', category: 'subscription', direction: 'out', icon: 'repeat' },
-  kyc_lookup_fee: { label: 'Verification fee', category: 'fees', direction: 'out', icon: 'shield' },
-  fee: { label: 'Fee', category: 'fees', direction: 'out', icon: 'file-text' },
-  reversal: { label: 'Reversal', category: 'refund', direction: 'in', icon: 'rotate-ccw' },
-  debit: { label: 'Debit', category: 'other', direction: 'out', icon: 'arrow-up-right' },
+const TYPE_ICONS: Readonly<Record<string, string>> = {
+  transfer_out: 'arrow-up-right',
+  bank_transfer: 'send',
+  transfer_in: 'arrow-down-left',
+  credit: 'plus-circle',
+  funding: 'plus-circle',
+  topup: 'plus-circle',
+  airtime: 'smartphone',
+  data: 'wifi',
+  electricity: 'zap',
+  cable: 'tv',
+  bill_refund: 'rotate-ccw',
+  card_funding: 'credit-card',
+  card_withdrawal: 'credit-card',
+  card_maintenance_fee: 'file-text',
+  vault_deposit: 'target',
+  vault_withdrawal: 'target',
+  vault_maturity: 'target',
+  vault_break_penalty: 'file-text',
+  subscription: 'repeat',
+  kyc_lookup_fee: 'shield',
+  fee: 'file-text',
+  reversal: 'rotate-ccw',
+  debit: 'arrow-up-right',
 };
-
-const FALLBACK_OUT: TxMeta = { label: 'Debit', category: 'other', direction: 'out', icon: 'arrow-up-right' };
-const FALLBACK_IN: TxMeta = { label: 'Credit', category: 'other', direction: 'in', icon: 'arrow-down-left' };
-
-export const CARD_TX_TYPES = ['card_funding', 'card_withdrawal', 'card_maintenance_fee'] as const;
 
 export interface RawTransaction {
   id?: number;
@@ -158,33 +124,14 @@ export interface RawTransaction {
 }
 
 export function classifyTransaction(tx: RawTransaction, myWalletId?: number | null): TxMeta {
-  const key = String(tx.type ?? '').trim().toLowerCase();
-  const mapped = TX_META[key];
-  if (mapped) return mapped;
-
-  const dir = String(tx.direction ?? '').trim().toUpperCase();
-  if (dir === 'CREDIT') return { ...FALLBACK_IN, label: humaniseType(tx.type) };
-  if (dir === 'DEBIT') return { ...FALLBACK_OUT, label: humaniseType(tx.type) };
-
-  if (myWalletId != null && tx.toWalletId === myWalletId && tx.fromWalletId !== myWalletId) {
-    return { ...FALLBACK_IN, label: humaniseType(tx.type) };
-  }
-  return { ...FALLBACK_OUT, label: humaniseType(tx.type) };
-}
-
-export function humaniseType(type: unknown): string {
-  const s = String(type ?? '').replace(/[_-]+/g, ' ').trim();
-  if (!s) return 'Transaction';
-  return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+  const meta = classifyShared(tx, myWalletId);
+  const icon =
+    TYPE_ICONS[transactionTypeKey(tx)] ?? (meta.direction === 'in' ? 'arrow-down-left' : 'arrow-up-right');
+  return { ...meta, icon };
 }
 
 export function txDirection(tx: RawTransaction, myWalletId?: number | null): TxDirection {
-  return classifyTransaction(tx, myWalletId).direction;
-}
-
-export function isSettled(tx: RawTransaction): boolean {
-  const s = String(tx.status ?? '').trim().toLowerCase();
-  return s === 'completed' || s === 'success' || s === 'successful' || s === 'delivered';
+  return classifyShared(tx, myWalletId).direction;
 }
 
 export function parseAmount(amount: string | number | null | undefined): number {
@@ -251,19 +198,20 @@ export interface MonthlySummary {
   inflow: number;
   outflow: number;
   net: number;
+  /** Every row in the list, settled or not — it is the list's length, not the totals' basis. */
   count: number;
 }
 
+/**
+ * Spent / Received / Net for the history screen.
+ *
+ * This used to total every row in the list: a failed transfer counted as money spent, a pending one as
+ * money gone, and moving savings into a vault or onto a card as spending. It now uses the shared
+ * `historyTotals`, which counts only settled money that actually left or reached the customer.
+ */
 export function monthlySummary(txs: RawTransaction[], myWalletId?: number | null): MonthlySummary {
-  let inflow = 0;
-  let outflow = 0;
-  for (const tx of txs) {
-    const amt = Math.abs(parseAmount(tx.amount));
-    if (txDirection(tx, myWalletId) === 'in') inflow += amt;
-    else outflow += amt;
-  }
-  const r = (n: number) => Math.round(n * 100) / 100;
-  return { inflow: r(inflow), outflow: r(outflow), net: r(inflow - outflow), count: txs.length };
+  const totals = historyTotals(txs, myWalletId);
+  return { inflow: totals.moneyIn, outflow: totals.moneyOut, net: totals.net, count: txs.length };
 }
 
 export interface TxFilter {
@@ -339,76 +287,4 @@ export function txSubtitle(tx: RawTransaction, formattedDate: string, myWalletId
 
 export function txDescription(tx: RawTransaction, myWalletId?: number | null): string {
   return txNarration(tx) ?? classifyTransaction(tx, myWalletId).label;
-}
-
-export interface MoneySummary {
-  moneyIn: number;
-  moneyOut: number;
-  net: number;
-  unsettledCount: number;
-  internalCount: number;
-}
-
-export function summariseMoney(txs: RawTransaction[], myWalletId?: number | null): MoneySummary {
-  let moneyIn = 0;
-  let moneyOut = 0;
-  let unsettledCount = 0;
-  let internalCount = 0;
-
-  for (const tx of txs) {
-    if (!isSettled(tx)) {
-      unsettledCount++;
-      continue;
-    }
-    const meta = classifyTransaction(tx, myWalletId);
-    if (meta.internal) {
-      internalCount++;
-      continue;
-    }
-    const amt = Math.abs(parseAmount(tx.amount));
-    if (meta.direction === 'in') moneyIn += amt;
-    else moneyOut += amt;
-  }
-
-  const r = (n: number) => Math.round(n * 100) / 100;
-  return {
-    moneyIn: r(moneyIn),
-    moneyOut: r(moneyOut),
-    net: r(moneyIn - moneyOut),
-    unsettledCount,
-    internalCount,
-  };
-}
-
-export interface CategorySpend {
-  category: TxCategory;
-  label: string;
-  total: number;
-  count: number;
-  percent: number;
-}
-
-export function spendByCategory(txs: RawTransaction[], myWalletId?: number | null): CategorySpend[] {
-  const buckets = new Map<TxCategory, { total: number; count: number }>();
-
-  for (const tx of txs) {
-    if (!isSettled(tx)) continue;
-    const meta = classifyTransaction(tx, myWalletId);
-    if (meta.internal || meta.direction !== 'out') continue;
-    const amt = Math.abs(parseAmount(tx.amount));
-    const existing = buckets.get(meta.category) ?? { total: 0, count: 0 };
-    buckets.set(meta.category, { total: existing.total + amt, count: existing.count + 1 });
-  }
-
-  const grand = Array.from(buckets.values()).reduce((acc, b) => acc + b.total, 0);
-
-  return Array.from(buckets.entries())
-    .map(([category, b]) => ({
-      category,
-      label: categoryLabel(category),
-      total: Math.round(b.total * 100) / 100,
-      count: b.count,
-      percent: grand > 0 ? Math.round((b.total / grand) * 1000) / 10 : 0,
-    }))
-    .sort((a, b) => b.total - a.total);
 }
