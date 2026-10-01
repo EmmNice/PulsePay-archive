@@ -136,7 +136,7 @@ export function toStoppedAutoFund(raw: RawStoppedAutoFund | null | undefined): S
 export function stoppedReasonSentence(stopped: StoppedAutoFund): string {
   switch (stopped.reason) {
     case 'vault_cancelled':
-      return 'We stopped this when the vault was closed. Nothing is moving into it now.';
+      return 'We stopped this when the vault was withdrawn or closed. Nothing is moving into it now.';
     case 'vault_completed':
       return 'We stopped this once the vault reached its target. Nothing more is moving into it.';
     case 'past_end_date':

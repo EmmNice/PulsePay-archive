@@ -121,6 +121,12 @@ function VaultDetailScreen() {
   const vault = vaultQ.data
     ? withPendingPayouts([vaultQ.data], payouts)[0]
     : undefined;
+  /*
+   * Emptied: withdrawn (money on its way, or already in the wallet). `withPendingPayouts` relabels a
+   * withdrawn vault as 'withdrawing', so this reads the server's own state, not the relabelled one —
+   * otherwise a withdrawn vault was offered "Set up automatic funding" and a red "Remaining" figure.
+   */
+  const emptied = vaultQ.data?.status === 'broken' || !!pending;
 
   const quoteQ = useQuery<WithdrawQuote>({
     queryKey: ['vault', params.id, 'withdraw-preview'],
@@ -495,8 +501,8 @@ function VaultDetailScreen() {
                 </Text>
                 <Text style={[styles.pendingBody, { color: colors.mutedForeground }]}>
                   {pending.penalty > 0
-                    ? `${formatNaira(pending.gross)} left this vault, less a ${formatNaira(pending.penalty)} early-break penalty. We've emailed you the details.`
-                    : `${formatNaira(pending.gross)} left this vault and is on its way to your wallet. We've emailed you the details.`}
+                    ? `On its way to your wallet — ${formatNaira(pending.gross)} less a ${formatNaira(pending.penalty)} early-break penalty.`
+                    : 'On its way to your wallet.'}
                 </Text>
                 {pending.cancellable ? (
                   <>
@@ -508,8 +514,8 @@ function VaultDetailScreen() {
                       testID="button-cancel-payout"
                     />
                     <Text style={[styles.pendingFine, { color: colors.mutedForeground }]}>
-                      Cancelling puts the full {formatNaira(pending.gross)} straight back into this
-                      vault. No penalty is charged.
+                      Changed your mind? Cancel and the full {formatNaira(pending.gross)} goes back
+                      into this vault, with no penalty.
                     </Text>
                   </>
                 ) : (
@@ -546,6 +552,8 @@ function VaultDetailScreen() {
               truncate, it holds any amount the product can produce, and it still works when the
               customer has OS font scaling turned up.
             */}
+            {/* Not on an emptied vault: "₦0 saved, ₦20,000 remaining" in red says nothing true about it. */}
+            {!emptied ? (
             <View style={[styles.statsCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
               {[
                 { label: 'Saved', value: formatNaira(vault.balance), tint: colors.foreground },
@@ -579,6 +587,7 @@ function VaultDetailScreen() {
                 </View>
               ))}
             </View>
+            ) : null}
 
             {}
             {vault.status === 'broken' ? (
@@ -610,7 +619,14 @@ function VaultDetailScreen() {
             )}
 
             {}
-            {vault.status !== 'broken' ? (
+            {emptied ? (
+              <EmptiedVaultFunding
+                pending={!!pending}
+                stoppedAt={stoppedSchedule?.stoppedAt ?? null}
+                hadSchedule={!!(schedule || stoppedSchedule)}
+                occurrences={occurrences}
+              />
+            ) : (
               <View
                 style={[
                   styles.autoFundCard,
@@ -779,7 +795,7 @@ function VaultDetailScreen() {
                   </View>
                 ) : null}
               </View>
-            ) : null}
+            )}
           </>
         )}
 
@@ -983,7 +999,69 @@ function VaultDetailScreen() {
   );
 }
 
+/**
+ * Automatic funding on a vault that has been emptied: one line saying what happened, and the funding
+ * history as a short list — no "Set up" button on a vault that is being, or has been, withdrawn.
+ *
+ * While the withdrawal is still pending the schedule is only paused: cancelling the withdrawal
+ * reinstates it (api-server vault/autoFund.ts reinstateSchedulesForVault), so the copy says so.
+ */
+function EmptiedVaultFunding({
+  pending,
+  stoppedAt,
+  hadSchedule,
+  occurrences,
+}: {
+  pending: boolean;
+  stoppedAt: string | Date | null;
+  hadSchedule: boolean;
+  occurrences: ReturnType<typeof toAutoFundOccurrences>;
+}) {
+  const colors = useColors();
+  const funded = occurrences.filter((o) => occurrenceTone(o) === 'positive');
+  if (!hadSchedule && funded.length === 0) return null;
+
+  const line = pending
+    ? 'Automatic funding is paused while this withdrawal is on its way. Cancel the withdrawal and it starts again.'
+    : `Automatic funding stopped when you withdrew from this vault${stoppedAt ? ` on ${formatReadableDate(stoppedAt)}` : ''}.`;
+
+  return (
+    <View
+      style={[styles.autoFundCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}
+      testID="vault-auto-fund-emptied"
+    >
+      <View style={styles.autoFundHead}>
+        <Feather name="repeat" size={16} color={colors.mutedForeground} />
+        <Text style={[styles.autoFundTitle, { color: colors.foreground }]}>Automatic funding</Text>
+        <View style={[styles.pill, { backgroundColor: `${colors.mutedForeground}1F` }]}>
+          <Text style={[styles.pillText, { color: colors.mutedForeground }]}>{pending ? 'Paused' : 'Stopped'}</Text>
+        </View>
+      </View>
+      {hadSchedule ? (
+        <Text style={[styles.autoFundStopped, { color: colors.mutedForeground }]} testID="autofund-emptied-line">
+          {line}
+        </Text>
+      ) : null}
+      {funded.length > 0 ? (
+        <View style={styles.occList}>
+          <Text style={[styles.occHeading, { color: colors.mutedForeground }]}>Recent funding</Text>
+          {funded.slice(0, 3).map((occ) => (
+            <View key={occ.id} style={styles.occRowCompact}>
+              <Text style={[styles.occDate, { color: colors.mutedForeground }]}>
+                {occ.scheduledFor ? formatReadableDate(occ.scheduledFor) : '—'}
+              </Text>
+              <Text style={[styles.occAmount, { color: colors.foreground }]}>{formatNaira(occ.amount)}</Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  occRowCompact: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 2 },
+  occAmount: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
   stateWrap: { paddingVertical: 40, alignItems: 'center', gap: 10 },
   stateTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   stateBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, textAlign: 'center', lineHeight: 18 },
