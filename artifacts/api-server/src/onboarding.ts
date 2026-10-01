@@ -85,6 +85,58 @@ export function onboardingComplete(step: string | null | undefined): boolean {
 }
 
 /**
+ * The only parts of the API a customer may reach before finishing registration.
+ *
+ * Reported: "I stopped during registration, left, and could still open the app." Signing in
+ * checked only that the email was verified, and nothing on the server looked at
+ * `onboardingStep` except account-number creation — so a customer who verified their email
+ * and quit at the phone code could sign in and use everything else. Hiding screens in the app
+ * is not enough: the server must refuse too.
+ *
+ * Open: signing in and out and the verification codes (`/api/auth/`), the registration steps
+ * themselves (`/api/onboarding/`), help (`/api/support/`), registering this handset for
+ * notifications (`/api/push/`). Admin routes carry their own, stricter, authorisation.
+ */
+export const OPEN_BEFORE_ONBOARDING_PREFIXES = [
+  "/api/auth/",
+  "/api/onboarding/",
+  "/api/support/",
+  "/api/push/",
+  "/api/admin/",
+] as const;
+
+export interface OnboardingGateUser {
+  onboardingStep?: string | null;
+  isAdmin?: boolean | null;
+  isSuperAdmin?: boolean | null;
+}
+
+/**
+ * Whether an authenticated request must be refused because registration is unfinished.
+ *
+ * A row with no `onboardingStep` at all is not judged: the column is NOT NULL with a default,
+ * so only a hand-built object (a test double) lacks it, and refusing those would block nothing
+ * real. Staff accounts are never gated by a customer's registration state.
+ */
+export function onboardingGateBlocks(user: OnboardingGateUser | null | undefined, path: string): boolean {
+  if (!user) return false;
+  if (user.isAdmin || user.isSuperAdmin) return false;
+  if (typeof user.onboardingStep !== "string") return false;
+  if (onboardingComplete(normaliseStep(user.onboardingStep))) return false;
+  const bare = String(path ?? "").split("?")[0];
+  return !OPEN_BEFORE_ONBOARDING_PREFIXES.some((prefix) => bare.startsWith(prefix));
+}
+
+/** The refusal body. `onboardingStep` lets the app send the customer back to where they stopped. */
+export function onboardingIncompleteBody(step: string | null | undefined) {
+  return {
+    code: "ONBOARDING_INCOMPLETE",
+    onboardingStep: normaliseStep(step),
+    message: "Finish setting up your account to continue.",
+  };
+}
+
+/**
  * A date of birth that is plausibly a living adult's.
  *
  * 9PSB rejects a mismatched DOB against the BVN record, but it will happily

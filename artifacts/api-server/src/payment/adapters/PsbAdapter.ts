@@ -77,6 +77,32 @@ import type {
 
 const PROVIDER: ProviderName = "psb" as ProviderName;
 
+/**
+ * What an `identity/initiate` answer proves about the customer.
+ *
+ * Reported: a customer skipped the selfie on "Verify your BVN", tapped Verify, and went straight
+ * to the dashboard with an account number — no selfie, and no code. The adapter treated ANY
+ * `SUCCESS` as verified, including one for a request made in OTP mode, and treated a missing
+ * `validated` flag as true. In OTP mode the code sent to the BVN phone IS the proof that the
+ * person holding the app owns the BVN; a `SUCCESS` that skips it proves nothing about who is
+ * holding the phone, only that the BVN exists.
+ *
+ * So:
+ *  - FACIAL counts only with an explicit `validated: true` — the selfie matched the BVN photo.
+ *  - OTP never completes here. A `SUCCESS` is downgraded to `PENDING`, so the customer is asked
+ *    for the code, and verification completes only through identity/verify-otp.
+ *  - Anything else passes through unchanged.
+ */
+export function bvnInitiateOutcome(
+  requested: "OTP" | "FACIAL",
+  status: "SUCCESS" | "PENDING" | "FAILED",
+  validated: boolean | undefined,
+): "SUCCESS" | "PENDING" | "FAILED" {
+  if (status !== "SUCCESS") return status;
+  if (requested === "OTP") return "PENDING";
+  return validated === true ? "SUCCESS" : "FAILED";
+}
+
 export class PsbAdapter implements IPaymentProvider {
   readonly providerName: ProviderName = PROVIDER;
 
@@ -227,14 +253,15 @@ export class PsbAdapter implements IPaymentProvider {
       });
 
       const d = r.identityData;
+      const status = bvnInitiateOutcome(params.image ? "FACIAL" : "OTP", r.status, d?.validated);
       return {
         bvn:         params.bvn,
         firstName:   d?.firstName ?? "",
         lastName:    d?.lastName ?? "",
         dateOfBirth: d?.dateOfBirth ?? "",
         phoneNumber: d?.phoneNumber ?? params.mobileNo,
-        verified:    r.status === "SUCCESS" && (d?.validated ?? true),
-        status:      r.status,
+        verified:    status === "SUCCESS",
+        status,
         message:     r.message,
         meta: {
           transactionRef: r.transactionRef ?? ref,

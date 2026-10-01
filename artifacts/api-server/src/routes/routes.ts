@@ -650,7 +650,7 @@ import * as issuerLedgerMatch from "../cards/issuerLedgerMatch";
 import * as inboundFundingReconciler from "../inbound/fundingReconciler";
 import * as cardObligations from "../cards/obligations";
 import { enforceRecoveryRestriction } from "../cards/obligations";
-import { registerOnboardingRoutes, onboardingComplete, buildOnboardingStatus, isCurrentProviderAccount } from "../onboarding";
+import { registerOnboardingRoutes, onboardingComplete, buildOnboardingStatus, isCurrentProviderAccount, onboardingGateBlocks, onboardingIncompleteBody } from "../onboarding";
 import { VIRTUAL_ACCOUNT_PROVIDER_PSB } from "@workspace/db";
 import { enforceFraudControls } from "../fraud/middleware";
 import * as fraudEngine from "../fraud/engine";
@@ -695,6 +695,10 @@ const isAuthenticated = async (req: any, res: any, next: any) => {
     const [user] = await db.select().from(users).where(eq(users.id, req.session.userId));
     if (user) {
       req.localUser = user;
+      // Signed in is not the same as registered. See onboardingGateBlocks (onboarding.ts).
+      if (onboardingGateBlocks(user, req.originalUrl ?? req.url ?? "")) {
+        return res.status(403).json(onboardingIncompleteBody(user.onboardingStep));
+      }
       return next();
     }
   }
@@ -715,6 +719,9 @@ const getUserId = (req: any): string => {
   if (req.localUser) return req.localUser.id;
   return req.user?.claims?.sub;
 };
+
+/** Exported for the end-to-end registration flow test, which drives the real gate over HTTP. */
+export { isAuthenticated, getUserId };
 
 const loadRequestUser = async (req: any) => {
   if (req.localUser) return req.localUser;
@@ -5563,8 +5570,17 @@ export async function registerRoutes(
         requestedGender = recovered.gender;
       }
 
+      /*
+       * Entered once, used everywhere. Registration already collected the date of birth and gender
+       * ("About you"), so the BVN screen no longer asks again; it sends them only when the customer
+       * has none on file. The BVN-linked phone is still asked for: 9PSB sends the code to the
+       * number on the BVN record, which is not necessarily the one they signed up with.
+       */
+      if (!dateOfBirth) dateOfBirth = readDateOfBirth(user) ?? undefined;
+      if (!requestedGender && user.gender) requestedGender = user.gender;
+
       if (!bvn || bvn.length !== 11) { res.status(400).json({ message: "BVN must be 11 digits" }); return; }
-      if (!dateOfBirth) { res.status(400).json({ message: "Date of birth is required (YYYY-MM-DD)" }); return; }
+      if (!dateOfBirth) { res.status(400).json({ code: "DATE_OF_BIRTH_REQUIRED", message: "Date of birth is required (YYYY-MM-DD)" }); return; }
       if (!phone) { res.status(400).json({ message: "Phone number is required" }); return; }
 
       let resolvedGender = normalizeGenderLabel(requestedGender);

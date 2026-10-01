@@ -3084,6 +3084,26 @@ export class DatabaseStorage implements IStorage {
     `);
   }
 
+  /**
+   * Stop sending a previous account's notifications to a phone someone else has signed in on.
+   *
+   * A push token is registered per handset. When a customer signs out, the app deletes it — but
+   * only if it is online at that moment. If not, the previous account's transaction alerts
+   * (amounts, names, balances) kept arriving on a phone that now belonged to a different signed-in
+   * customer, until that customer's app happened to re-register the same token. Every sign-in now
+   * retires the other accounts' registrations for its device id; the new account re-registers its
+   * own as usual. Returns how many rows were retired.
+   */
+  async disablePushDevicesOfOtherUsers(deviceId: string, userId: string): Promise<number> {
+    if (!deviceId || !userId) return 0;
+    const result = await db.execute(sql`
+      UPDATE push_devices
+      SET disabled_at = now(), disabled_reason = 'other_account_signed_in'
+      WHERE device_id = ${deviceId} AND user_id <> ${userId} AND disabled_at IS NULL
+    `);
+    return Number((result as any)?.rowCount ?? 0);
+  }
+
   /** Reachable devices only. A disabled token is an address that no longer exists. */
   async getLivePushTokens(userId: string): Promise<{ token: string; platform: string }[]> {
     const rows = await db.execute(sql`

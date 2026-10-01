@@ -236,6 +236,20 @@ function regenerateSession(req: any): Promise<"ok" | "error" | "timeout"> {
  * proved who they are, and this is cleanup of someone else's credential.
  */
 async function retireForeignBearerFamily(req: any, userId: string, endpoint: string): Promise<void> {
+  /*
+   * And the previous account's notifications. Push registrations are per handset; see
+   * storage.disablePushDevicesOfOtherUsers. Best-effort: a sign-in never fails over this.
+   */
+  const deviceHeader = req.headers?.["x-device-id"];
+  const deviceId = String((Array.isArray(deviceHeader) ? deviceHeader[0] : deviceHeader) ?? req.body?.deviceId ?? "").trim();
+  if (deviceId && deviceId.length <= 128) {
+    try {
+      await storage.disablePushDevicesOfOtherUsers(deviceId, userId);
+    } catch (err) {
+      console.warn("[auth] could not retire other accounts' push registrations", err);
+    }
+  }
+
   const familyId = foreignBearerFamily(req.headers?.authorization, userId);
   if (!familyId) return;
   try {

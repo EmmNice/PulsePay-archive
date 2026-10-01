@@ -83,11 +83,21 @@ describe("an unauthenticated caller is turned away before ownership is considere
     routes.indexOf("const getUserId = (req: any): string =>"),
   );
 
-  it("has a shared auth middleware whose only rejection is 401", () => {
+  it("has a shared auth middleware whose only rejection of an unauthenticated caller is 401", () => {
     expect(authMiddleware.length).toBeGreaterThan(0);
     expect(authMiddleware).toContain("respondUnauthorized(req, res)");
-    expect(authMiddleware).not.toContain("res.status(403)");
     expect(authMiddleware).not.toContain("redirect(");
+    /*
+     * The one 403 is for a SIGNED-IN account that has not finished registering (onboardingGateBlocks),
+     * and it is reached only after the session's user row was found. Anyone without a session still
+     * falls through to the 401 at the end.
+     */
+    const forbidden = [...authMiddleware.matchAll(/res\.status\(403\)/g)];
+    expect(forbidden).toHaveLength(1);
+    const gateAt = authMiddleware.indexOf("onboardingGateBlocks(user,");
+    expect(gateAt).toBeGreaterThan(authMiddleware.indexOf("if (user) {"));
+    expect(authMiddleware.indexOf("res.status(403)")).toBeGreaterThan(gateAt);
+    expect(authMiddleware.indexOf("res.status(403).json(onboardingIncompleteBody(")).toBeGreaterThan(-1);
   });
 
   it("delegates that rejection to a helper that cannot answer anything but 401", () => {
