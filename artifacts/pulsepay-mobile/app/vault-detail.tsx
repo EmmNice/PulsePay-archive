@@ -51,6 +51,7 @@ import {
   toVaultPayouts,
   withPendingPayouts,
   type RawVault,
+  lockTermsLine,
 } from '@/lib/vaultLogic';
 
 type Mode = 'detail' | 'deposit' | 'withdraw' | 'auto-fund';
@@ -552,6 +553,21 @@ function VaultDetailScreen() {
               truncate, it holds any amount the product can produce, and it still works when the
               customer has OS font scaling turned up.
             */}
+            {/*
+              The lock terms, always visible. Without this a customer could not tell a flexible
+              vault (no penalty, by design) from a locked one, and read "no 2.5% taken" as a bug.
+            */}
+            {!emptied ? (
+              <View style={styles.lockTerms} testID="vault-lock-terms">
+                <Feather
+                  name={lockTermsLine(vault).tone === 'locked' ? 'lock' : 'unlock'}
+                  size={14}
+                  color={lockTermsLine(vault).tone === 'locked' ? colors.warning : colors.mutedForeground}
+                />
+                <Text style={[styles.lockTermsText, { color: colors.mutedForeground }]}>{lockTermsLine(vault).text}</Text>
+              </View>
+            ) : null}
+
             {/* Not on an emptied vault: "₦0 saved, ₦20,000 remaining" in red says nothing true about it. */}
             {!emptied ? (
             <View style={[styles.statsCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
@@ -917,6 +933,14 @@ function VaultDetailScreen() {
                       </Text>
                     </View>
                   ) : null}
+                  {quote.penalty <= 0 ? (
+                    <View style={styles.quoteRow}>
+                      <Text style={[styles.quoteLabel, { color: colors.mutedForeground }]}>
+                        {quote.lockUntil ? 'No penalty — the lock has ended' : 'No penalty — flexible vault'}
+                      </Text>
+                      <Text style={[styles.quoteValue, { color: colors.mutedForeground }]}>{formatNaira(0)}</Text>
+                    </View>
+                  ) : null}
                   <View style={[styles.quoteRow, styles.quoteTotal, { borderTopColor: colors.border }]}>
                     <Text style={[styles.quoteTotalLabel, { color: colors.foreground }]}>You'll receive</Text>
                     <Text style={[styles.quoteTotalValue, { color: colors.foreground }]}>{formatNaira(quote.payout)}</Text>
@@ -1060,6 +1084,8 @@ function EmptiedVaultFunding({
 }
 
 const styles = StyleSheet.create({
+  lockTerms: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, paddingHorizontal: 4 },
+  lockTermsText: { flex: 1, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18 },
   occRowCompact: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 2 },
   occAmount: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
   stateWrap: { paddingVertical: 40, alignItems: 'center', gap: 10 },

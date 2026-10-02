@@ -170,6 +170,9 @@ export interface Vault {
   currency?: string;
   status?: string;
   createdAt?: string;
+  /** Lock terms, from the server. A vault with no lock is flexible: no early-break penalty. */
+  isLocked?: boolean;
+  lockUntil?: string | null;
 }
 
 export interface Bank {

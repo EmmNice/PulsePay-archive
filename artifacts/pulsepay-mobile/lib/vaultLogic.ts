@@ -41,7 +41,31 @@ export function toVault(raw: RawVault): Vault {
     currency: raw.currency ?? 'NGN',
     status: vaultStatus(raw),
     createdAt: raw.createdAt ?? undefined,
+    isLocked: !!raw.isLocked,
+    lockUntil: raw.lockUntil ?? null,
   };
+}
+
+/**
+ * The vault's lock terms in one sentence — the same rule the server prices with (api-server
+ * vault/policy.ts quoteVaultBreak): a penalty only while a vault is locked AND before its date.
+ * Display only: the figure charged is always the server's withdraw-preview quote.
+ */
+export function lockTermsLine(
+  vault: { isLocked?: boolean; lockUntil?: string | null },
+  now: Date = new Date(),
+): { tone: 'locked' | 'open'; text: string } {
+  const until = vault.lockUntil ? new Date(vault.lockUntil) : null;
+  if (vault.isLocked && until && !Number.isNaN(until.getTime()) && now < until) {
+    return {
+      tone: 'locked',
+      text: `Locked until ${formatReadableDate(until.toISOString())}. Withdrawing before then costs a ${EARLY_BREAK_RATE_COPY} early-break penalty.`,
+    };
+  }
+  if (vault.isLocked && until) {
+    return { tone: 'open', text: 'The lock has ended. Withdraw any time, with no penalty.' };
+  }
+  return { tone: 'open', text: 'Flexible vault — no lock date. Withdraw any time, with no penalty.' };
 }
 
 export function toVaults(raw: unknown): Vault[] {
