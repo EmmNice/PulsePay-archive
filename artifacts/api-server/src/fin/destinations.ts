@@ -106,6 +106,9 @@ export interface DestinationVault {
   hasSchedule?: boolean;
 }
 
+// Callers pass only Vaults that can take Auto Fund: locked ones, plus Flexible ones that already had a
+// schedule before Auto Fund became locked-only (so "change my auto fund" still reaches them).
+
 /**
  * Offer to finish setting up automatic saving on a particular Vault.
  *
@@ -123,6 +126,16 @@ export function autoFundDestination(vault: DestinationVault): OfferedDestination
       : `Open ${vault.name} to set how much goes in automatically, and on which day.`,
     vaultId: vault.id,
     vaultName: vault.name,
+  };
+}
+
+/** Offer the create screen, for automatic saving when no locked Vault exists to attach it to. */
+export function lockedVaultCreateDestination(): OfferedDestination {
+  return {
+    destination: "vault_create",
+    label: "Open a locked Vault",
+    summary:
+      "Automatic funding is for locked Vaults. Open one, choose how long to lock it, then set the amount that goes in automatically.",
   };
 }
 
@@ -170,7 +183,7 @@ export interface DestinationInput {
  * merely asked what they had saved would be the same unhelpful redirection in a new costume.
  */
 const AUTOMATIC_SAVING_INTENT =
-  /\b(?:auto\s*-?\s*fund|autofund|automatic(?:ally)?|standing\s+order|direct\s+debit|every\s+(?:day|week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|each\s+(?:day|week|month)|daily|weekly|monthly|recurring|schedule[sd]?|scheduling)\b/i;
+  /\b(?:auto\s*-?\s*fund|autofund|automatic(?:ally)?|standing\s+order|direct\s+debit|every\s+(?:day|week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|each\s+(?:day|week|month)|(?:a|per)\s+(?:day|week|month)|daily|weekly|monthly|recurring|schedule[sd]?|scheduling)\b/i;
 
 /**
  * The words that make it about saving rather than about a bill or a subscription.
@@ -180,6 +193,10 @@ const AUTOMATIC_SAVING_INTENT =
  */
 const SAVING_CONTEXT =
   /\b(save|saving|savings|vault|put\s+aside|set\s+aside|aside|auto\s*-?\s*fund|autofund)\b/i;
+
+/** Asking for a separate Vault, not the one they have — so the create screen, not an existing Vault. */
+const NEW_VAULT_INTENT =
+  /\b(?:new|another|separate|additional|extra|second)\s+(?:save|saving|savings|vault|pot)\b|\b(?:start|open|create|set\s+up)\s+(?:a|another)\s+(?:new\s+)?(?:save|saving|savings|vault)\b/i;
 
 /** Asking to stop or pause is a change to a live mandate, and still belongs on the Vault screen. */
 const SCHEDULE_CHANGE_INTENT =
@@ -282,14 +299,21 @@ export function proposeDestinations(input: DestinationInput): OfferedDestination
    */
   if (input.offeringVaultCreation) return [];
 
-  // The lookup failed, or they have none. Either way no single Vault can be named, and the list is
-  // the honest destination — it is also where the create button lives.
-  if (!input.vaults || input.vaults.length === 0) {
+  // The lookup failed. No single Vault can be named, and the list is the honest destination — it is
+  // also where the create button lives.
+  if (!input.vaults) {
     return [
       vaultListDestination(
         "Open your Vaults to set up saving that happens automatically, without you doing it each time.",
       ),
     ];
+  }
+
+  // No Vault that can take Auto Fund — they have none, or only Flexible ones. Automatic funding is for
+  // locked vaults, and the lock is chosen on the create screen with its terms in view, so that is
+  // where they go. Fin never picks a lock for them: a lock carries the early-break penalty.
+  if (input.vaults.length === 0 || NEW_VAULT_INTENT.test(message)) {
+    return [lockedVaultCreateDestination()];
   }
 
   if (input.vaults.length === 1) return [autoFundDestination(input.vaults[0]!)];

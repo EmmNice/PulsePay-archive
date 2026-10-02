@@ -595,8 +595,10 @@ import {
   AUTOFUND_CANCELLED,
   AUTOFUND_PAUSED,
   firstOccurrenceAtOrAfter,
+  FLEXIBLE_VAULT_AUTOFUND_MESSAGE,
   MAX_MONTHLY_DAY,
   validateCadence,
+  vaultAcceptsNewAutoFund,
 } from "../vault/autoFundPolicy";
 import { sweepMaturedVaults } from "../vault/sweep";
 import { settleDuePayouts } from "../vault/settle";
@@ -11578,6 +11580,10 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           });
           return;
         }
+        if (msg === FLEXIBLE_VAULT_AUTOFUND_MESSAGE) {
+          res.status(409).json({ code: "AUTOFUND_FLEXIBLE_VAULT", message: msg });
+          return;
+        }
         const status = /not found|already closed/i.test(msg)
           ? 404
           : /reached its target/i.test(msg)
@@ -14856,6 +14862,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
             if (claimed.kind !== "create_vault") return {};
             const vaultId = Number(outcome.record?.id);
             if (!Number.isInteger(vaultId) || vaultId <= 0) return {};
+            // A Flexible vault cannot take Auto Fund, so offering its setup would be a dead end.
+            if (outcome.record?.locked !== true) return {};
             return {
               destination: autoFundDestination({
                 id: vaultId,
@@ -15020,8 +15028,14 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           }
         }
 
+        // Auto Fund is for locked vaults only. A Flexible vault is still eligible when it already has
+        // a live schedule from before that rule, so "change my auto fund" can reach it — but Fin never
+        // points somebody at a Flexible vault to START one, because the server would refuse it.
         eligibleVaults = vaultRows
           .filter((v) => !v.isCompleted && !v.isBroken && typeof v.id === "number")
+          .filter(
+            (v) => vaultAcceptsNewAutoFund(v) || liveScheduleByVault.has(v.id as number),
+          )
           .map((v) => ({
             id: v.id as number,
             name: String(v.name ?? "").trim() || "Vault",

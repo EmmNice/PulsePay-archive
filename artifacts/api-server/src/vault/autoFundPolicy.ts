@@ -26,6 +26,24 @@ export type SkipReason =
 
 export const MAX_MONTHLY_DAY = 28;
 
+/**
+ * Auto Fund is offered on LOCKED vaults only.
+ *
+ * A Flexible vault can be emptied at any time with no penalty, so a standing instruction to keep
+ * moving money into it is a product the owner chose not to offer. Enforced at the one place a
+ * schedule is created (`createAutoFundSchedule`), so the Vault screen, Fin and any old app build all
+ * meet the same rule.
+ *
+ * Schedules that were already set up on a Flexible vault before this rule are left running and stay
+ * manageable — pause, resume, edit and cancel all still work. Only starting a NEW one is refused.
+ */
+export function vaultAcceptsNewAutoFund(vault: { isLocked: boolean | null | undefined }): boolean {
+  return vault.isLocked === true;
+}
+
+export const FLEXIBLE_VAULT_AUTOFUND_MESSAGE =
+  "Automatic funding is only available on locked vaults. You can still deposit into this vault any time.";
+
 export const ISO_MONDAY = 1;
 export const ISO_SUNDAY = 7;
 

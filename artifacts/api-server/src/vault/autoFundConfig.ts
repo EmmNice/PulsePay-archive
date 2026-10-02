@@ -41,8 +41,10 @@ import {
   AUTOFUND_ACTIVE,
   AUTOFUND_CANCELLED,
   AUTOFUND_PAUSED,
+  FLEXIBLE_VAULT_AUTOFUND_MESSAGE,
   firstOccurrenceAtOrAfter,
   validateCadence,
+  vaultAcceptsNewAutoFund,
   type CadenceInput,
 } from "./autoFundPolicy.js";
 
@@ -214,6 +216,9 @@ export async function createAutoFundSchedule(
       throw new AutoFundConfigError(
         "This vault has reached its target. Raise the target to keep funding it.",
       );
+    }
+    if (!vaultAcceptsNewAutoFund(vault)) {
+      throw new AutoFundConfigError(FLEXIBLE_VAULT_AUTOFUND_MESSAGE, 409);
     }
 
     const anchor = startDate.getTime() > now.getTime() ? startDate : now;

@@ -51,6 +51,8 @@ import {
   toVaultPayouts,
   withPendingPayouts,
   type RawVault,
+  canStartAutoFund,
+  FLEXIBLE_AUTOFUND_COPY,
   lockTermsLine,
 } from '@/lib/vaultLogic';
 
@@ -128,6 +130,8 @@ function VaultDetailScreen() {
    * otherwise a withdrawn vault was offered "Set up automatic funding" and a red "Remaining" figure.
    */
   const emptied = vaultQ.data?.status === 'broken' || !!pending;
+  /** Locked vaults only. A Flexible vault keeps a schedule it already had, but cannot start one. */
+  const autoFundAllowed = canStartAutoFund(vaultQ.data);
 
   const quoteQ = useQuery<WithdrawQuote>({
     queryKey: ['vault', params.id, 'withdraw-preview'],
@@ -252,13 +256,16 @@ function VaultDetailScreen() {
 
   useEffect(() => {
     if (!wantsAutoFundStep || autoFundStepOpened.current) return;
-    if (!autoFundQ.isSuccess) return;
+    if (!autoFundQ.isSuccess || !vaultQ.isSuccess) return;
     autoFundStepOpened.current = true;
+    // A Flexible vault with no schedule cannot start one, so it stays on the detail view, where the
+    // Automatic funding card says why, instead of opening a form the server would refuse.
+    if (!schedule && !autoFundAllowed) return;
     startAutoFund();
     // `startAutoFund` is stable for this purpose and re-running on its identity would defeat the
     // once-only guard above.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wantsAutoFundStep, autoFundQ.isSuccess]);
+  }, [wantsAutoFundStep, autoFundQ.isSuccess, vaultQ.isSuccess]);
 
   const confirmAutoFund = () => {
     const check = checkDraft(draft, maxMonthlyDay);
@@ -747,14 +754,23 @@ function VaultDetailScreen() {
                         ? ` Stopped on ${formatReadableDate(stoppedSchedule.stoppedAt)}.`
                         : ''}
                     </Text>
-                    <Button
-                      title="Set up automatic funding"
-                      variant="outline"
-                      onPress={startAutoFund}
-                      testID="button-autofund-start"
-                    />
+                    {autoFundAllowed ? (
+                      <Button
+                        title="Set up automatic funding"
+                        variant="outline"
+                        onPress={startAutoFund}
+                        testID="button-autofund-start"
+                      />
+                    ) : (
+                      <Text
+                        style={[styles.autoFundLine, { color: colors.mutedForeground }]}
+                        testID="autofund-flexible-unavailable"
+                      >
+                        {FLEXIBLE_AUTOFUND_COPY}
+                      </Text>
+                    )}
                   </>
-                ) : (
+                ) : autoFundAllowed ? (
                   <>
                     <Text style={[styles.autoFundLine, { color: colors.mutedForeground }]}>
                       Move a set amount into this vault on a schedule, so you do not have to remember.
@@ -766,6 +782,13 @@ function VaultDetailScreen() {
                       testID="button-autofund-start"
                     />
                   </>
+                ) : (
+                  <Text
+                    style={[styles.autoFundLine, { color: colors.mutedForeground }]}
+                    testID="autofund-flexible-unavailable"
+                  >
+                    {FLEXIBLE_AUTOFUND_COPY}
+                  </Text>
                 )}
 
                 {}

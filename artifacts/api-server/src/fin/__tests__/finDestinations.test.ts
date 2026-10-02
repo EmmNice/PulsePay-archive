@@ -162,12 +162,27 @@ describe("automatic saving on a Vault", () => {
     }
   });
 
-  it("falls back to the Vault list when there is no single Vault to name", () => {
-    for (const vaults of [undefined, []]) {
-      const [d] = proposeDestinations({ message: "I want to save automatically", vaults });
-      expect(d!.destination).toBe("vault_list");
-      expect(d!.vaultId).toBeUndefined();
-    }
+  it("falls back to the Vault list when the Vaults could not be read", () => {
+    const [d] = proposeDestinations({ message: "I want to save automatically", vaults: undefined });
+    expect(d!.destination).toBe("vault_list");
+    expect(d!.vaultId).toBeUndefined();
+  });
+
+  it("sends them to open a locked Vault when none can take automatic funding", () => {
+    // `vaults` holds only Vaults that can take Auto Fund. Empty means none, or only Flexible ones —
+    // and Auto Fund is for locked Vaults, whose lock is chosen on the create screen.
+    const [d] = proposeDestinations({ message: "I want to save automatically", vaults: [] });
+    expect(d!.destination).toBe("vault_create");
+    expect(d!.vaultId).toBeUndefined();
+    expect(d!.summary).toMatch(/locked/i);
+  });
+
+  it("sends a request for a NEW automatic saving to the create screen", () => {
+    const [d] = proposeDestinations({
+      message: "open a new vault and save 5000 every week",
+      vaults: [RENT],
+    });
+    expect(d!.destination).toBe("vault_create");
   });
 
   it("does not guess between several Vaults", () => {

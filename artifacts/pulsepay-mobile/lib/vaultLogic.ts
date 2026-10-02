@@ -68,6 +68,18 @@ export function lockTermsLine(
   return { tone: 'open', text: 'Flexible vault — no lock date. Withdraw any time, with no penalty.' };
 }
 
+/**
+ * Automatic funding can be STARTED on locked vaults only — the server refuses it on a Flexible one
+ * (409 `AUTOFUND_FLEXIBLE_VAULT`). A schedule that already exists on a Flexible vault, from before
+ * that rule, is still shown and can still be paused, edited or cancelled.
+ */
+export function canStartAutoFund(vault: { isLocked?: boolean } | null | undefined): boolean {
+  return vault?.isLocked === true;
+}
+
+export const FLEXIBLE_AUTOFUND_COPY =
+  'Automatic funding is only available on locked vaults. You can deposit into this flexible vault any time.';
+
 export function toVaults(raw: unknown): Vault[] {
   if (!Array.isArray(raw)) return [];
   return raw.filter((r) => r && typeof r === 'object').map((r) => toVault(r as RawVault));

@@ -75,15 +75,20 @@ describe("the reported case: an existing schedule and no stated intent", () => {
 });
 
 describe("stated intent is obeyed rather than second-guessed", () => {
-  it("offers a new Vault when the customer says new", () => {
+  it("sends a request for a new automatic saving to the create screen, where the lock is chosen", () => {
+    // Auto Fund is for locked Vaults only and every Vault Fin opens is Flexible, so Fin opens none for
+    // a stated cadence. The customer picks the lock themselves, with its penalty in view.
     for (const message of [
       "I want a new save of 5000 every week",
       "open another vault saving 5000 weekly",
       "create a separate savings of 5000 every week",
       "set up a second vault for 5000 a week",
     ]) {
-      const kinds = propose(message, RENT_WITH_SCHEDULE).map((a) => a.kind);
-      expect(kinds, message).toContain("create_vault");
+      expect(propose(message, RENT_WITH_SCHEDULE).map((a) => a.kind), message).not.toContain(
+        "create_vault",
+      );
+      const [destination] = destinationsFor(message, RENT_WITH_SCHEDULE);
+      expect(destination!.destination, message).toBe("vault_create");
     }
   });
 
@@ -122,15 +127,19 @@ describe("stated intent is obeyed rather than second-guessed", () => {
 });
 
 describe("no dead ends", () => {
-  it("offers a Vault when the customer has none, instead of sending them away", () => {
-    expect(propose("I want to save 5000 every week", []).map((a) => a.kind)).toContain(
-      "create_vault",
-    );
+  it("offers the create screen when the customer has no Vault that can take automatic funding", () => {
+    // No button — a Vault Fin opens is Flexible and could not take it — but not a dead end either.
+    expect(propose("I want to save 5000 every week", [])).toEqual([]);
+    const [destination] = destinationsFor("I want to save 5000 every week", []);
+    expect(destination!.destination).toBe("vault_create");
+    expect(destination!.summary).toMatch(/locked/i);
   });
 
-  it("offers a Vault when the vault list could not be loaded", () => {
-    // `eligibleVaults` omitted entirely — the read failed. Creating one needs nothing from it.
-    expect(propose("I want to save 5000 every week").map((a) => a.kind)).toContain("create_vault");
+  it("offers the Vault list when the vault list could not be loaded", () => {
+    // `eligibleVaults` omitted entirely — the read failed.
+    expect(propose("I want to save 5000 every week")).toEqual([]);
+    const [destination] = destinationsFor("I want to save 5000 every week");
+    expect(destination!.destination).toBe("vault_list");
   });
 
   it("hands an unfunded Vault to the screen that can schedule it", () => {
@@ -148,22 +157,19 @@ describe("no dead ends", () => {
     expect(destinationsFor("save 5000 every week", [], true)).toEqual([]);
   });
 
-  it("offers the Vault list when there is no Vault to name", () => {
+  it("offers the create screen when there is no Vault to name", () => {
     const [destination] = destinationsFor("I want to save automatically every month", []);
-    expect(destination!.destination).toBe("vault_list");
+    expect(destination!.destination).toBe("vault_create");
   });
 });
 
 describe("the new Vault proposal discloses everything it decided", () => {
-  const create = propose("I want a new save of 5,000 every week", RENT_WITH_SCHEDULE).find(
+  const create = propose("help me save 260000 for school fees", RENT_WITH_SCHEDULE).find(
     (a) => a.kind === "create_vault",
   )!;
 
-  it("states the target and where it came from", () => {
-    // 5,000 a week for a year. Disclosed in the confirmation rather than hidden in a payload, so the
-    // customer approves a figure they can see.
+  it("states the target", () => {
     expect(create.summary).toContain("₦260,000.00 target");
-    expect(create.summary).toMatch(/adds up to in a year/i);
     expect(create.payload.targetAmount).toBe(260_000);
   });
 
@@ -172,28 +178,24 @@ describe("the new Vault proposal discloses everything it decided", () => {
     expect(create.summary).toMatch(/nothing is taken today/i);
   });
 
-  it("says where the automatic part is set, instead of implying it is included", () => {
-    expect(create.summary).toMatch(/automatic part on the Vault screen/i);
+  it("never promises automatic funding on the Flexible Vault it opens", () => {
+    expect(create.summary).not.toMatch(/automatic/i);
   });
 
   it("needs no PIN, because it carries no mandate", () => {
     expect(create.requiresPin).toBe(false);
   });
 
-  it("carries no schedule in the payload", () => {
+  it("carries no schedule and no lock in the payload", () => {
     expect(create.payload.autoFund).toBeUndefined();
+    expect(create.payload.lockDays).toBeUndefined();
     expect(Object.keys(create.payload).sort()).toEqual(["name", "targetAmount"]);
   });
 
-  it("derives a yearly target from the stated cadence", () => {
-    const daily = propose("new vault saving 1000 every day", []).find(
-      (a) => a.kind === "create_vault",
-    )!;
-    expect(daily.payload.targetAmount).toBe(365_000);
-    const monthly = propose("new vault saving 20000 every month", []).find(
-      (a) => a.kind === "create_vault",
-    )!;
-    expect(monthly.payload.targetAmount).toBe(240_000);
+  it("opens no Vault for a stated cadence", () => {
+    for (const message of ["new vault saving 1000 every day", "new vault saving 20000 every month"]) {
+      expect(propose(message, []).map((a) => a.kind), message).not.toContain("create_vault");
+    }
   });
 });
 
@@ -218,7 +220,7 @@ describe("the Vault name comes from the customer, or is left plain", () => {
   });
 
   it("uses the name in the proposal", () => {
-    const create = propose("new vault saving 5000 weekly for school fees", []).find(
+    const create = propose("help me save 50000 for school fees", []).find(
       (a) => a.kind === "create_vault",
     )!;
     expect(create.payload.name).toBe("School fees");
@@ -318,14 +320,16 @@ describe("the action keeps every existing guarantee", () => {
   });
 
   it("confirms against its own id like every other action", () => {
-    for (const a of propose("new vault saving 5000 weekly", [])) {
+    const offered = propose("help me save 50000", []);
+    expect(offered.length).toBeGreaterThan(0);
+    for (const a of offered) {
       expect(a.endpoint).toBe(`/api/fin/actions/${a.id}/confirm`);
       expect(a.body).toEqual({});
     }
   });
 
   it("carries no credential in the payload", () => {
-    const create = propose("new vault saving 5000 weekly", []).find(
+    const create = propose("help me save 50000", []).find(
       (a) => a.kind === "create_vault",
     )!;
     const serialised = JSON.stringify(create.payload).toLowerCase();

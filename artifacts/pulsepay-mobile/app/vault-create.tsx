@@ -171,7 +171,7 @@ function VaultCreateScreen() {
           {}
           <Text style={[styles.lockHint, { color: lockDays === 0 ? colors.mutedForeground : colors.warning }]}>
             {lockDays === 0
-              ? 'Flexible. Save or withdraw any time, with no penalty.'
+              ? 'Flexible. Save or withdraw any time, with no penalty. Automatic funding needs a locked vault.'
               : `Locked for ${lockDays} ${lockDays === 1 ? 'day' : 'days'}, until ${
                   formatLockDate(customDate ?? lockUnlockDate(lockDays)!)
                 }. Breaking it early costs a ${EARLY_BREAK_RATE_COPY} penalty on your savings.`}

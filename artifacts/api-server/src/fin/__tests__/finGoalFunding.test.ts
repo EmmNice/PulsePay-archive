@@ -125,9 +125,11 @@ describe("it stays quiet when there is nothing to fix", () => {
     expect(actions.filter((a) => a.kind === "delete_goal").length).toBeGreaterThan(1);
   });
 
-  it("does not duplicate a Vault already offered for a stated amount and cadence", () => {
+  it("offers no Flexible Vault for a stated amount and cadence, even with goals to fund", () => {
+    // A stated cadence asks for automatic saving, which only a locked Vault can take. Every Vault Fin
+    // opens is Flexible, so none is offered as the answer — the create screen is, via destinations.
     const actions = propose("save 5000 every week");
-    expect(actions.filter((a) => a.kind === "create_vault")).toHaveLength(1);
+    expect(actions.filter((a) => a.kind === "create_vault")).toHaveLength(0);
   });
 });
 

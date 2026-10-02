@@ -288,7 +288,7 @@ async function execCreateVault(
     message:
       `Your Vault ${vault.name} is open, with a ${money(target)} target. It starts empty — ` +
       `nothing has been moved into it${goalNote}.`,
-    record: { id: vault.id, name: vault.name, target, linkedGoal, createdGoal },
+    record: { id: vault.id, name: vault.name, target, linkedGoal, createdGoal, locked: Boolean(vault.isLocked) },
   };
 }
 

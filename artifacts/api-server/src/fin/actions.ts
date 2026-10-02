@@ -229,12 +229,6 @@ const AUTO_SAVE_INTENT =
 const CHANGE_INTENT =
   /\b(change|update|edit|adjust|increase|reduce|raise|lower|reset|modify|instead|make\s+(?:it|my|the)|move\s+it\s+to|switch\s+it\s+to)\b/i;
 
-/** The customer is asking for a separate arrangement, not an edit to an existing one. */
-const NEW_INTENT =
-  /\b(new|another|separate|different|additional|extra|second|start\s+a|open\s+a|create\s+a|set\s+up\s+a)\b/i;
-
-/** Occurrences in a year, for describing what a cadence adds up to. */
-const PER_YEAR: Readonly<Record<string, number>> = { daily: 365, weekly: 52, monthly: 12 };
 
 /**
  * A name for a Vault, taken from the customer's own words where they gave one.
@@ -399,28 +393,18 @@ export function proposeActions(input: ProposalInput): ProposedAction[] {
    * Vault already there, creating a second one is not what "save ₦20,000 a week" means, and the
    * useful thing is the handoff to the one they have.
    */
-  if (AUTO_SAVE_INTENT.test(lower) && amount !== null && cadence !== null) {
-    const vaults = input.eligibleVaults ?? [];
-    const wantsNew = NEW_INTENT.test(lower);
-
-    if (wantsNew || vaults.length === 0) {
-      const perYear = PER_YEAR[cadence.frequency] ?? 12;
-      const target = amount * perYear;
-      const name = vaultNameFor(input);
-      out.push(
-        action({
-          kind: "create_vault",
-          label: "Create this Vault",
-          summary:
-            `Open a new Vault called ${name} with a ${money(target)} target — that is what ` +
-            `${money(amount)} ${cadence.phrase} adds up to in a year. It starts empty and nothing ` +
-            `is taken today. You set the automatic part on the Vault screen afterwards.`,
-          requiresPin: false,
-          payload: { name, targetAmount: target },
-        }),
-      );
-    }
-  }
+  /*
+   * ## Why this branch no longer opens a Vault
+   *
+   * Auto Fund is now offered on LOCKED vaults only (see `vaultAcceptsNewAutoFund`). A Vault opened
+   * here is Flexible — Fin does not choose a lock for anybody, because a lock carries the early-break
+   * penalty and that is the customer's decision to make on the create screen, with the terms in
+   * front of them. A Flexible Vault cannot take the automatic part they asked for, so opening one and
+   * saying "you set the automatic part afterwards" would be a promise the server then refuses.
+   *
+   * So a stated cadence produces no button. `fin/destinations.ts` offers the create screen (where the
+   * lock is chosen) or the locked Vault they already have.
+   */
 
   // A savings GOAL is a target with no mechanism. Skipped when a Vault is already being offered
   // above, because the customer made one request and two buttons for it is a worse answer.
@@ -542,7 +526,14 @@ export function proposeActions(input: ProposalInput): ProposedAction[] {
     /\b(delete|remove|clear|cancel|get\s+rid\s+of|take\s+off|drop)\b/i.test(lower) &&
     /\b(goal|goals|target|targets)\b/i.test(lower);
 
-  if (!alreadyOfferingAVault && !wantsGoalRemoved && (mentionsGoals || AUTO_SAVE_INTENT.test(lower))) {
+  // A stated cadence is a request for automatic saving, which a Flexible Vault cannot take — so the
+  // goal-funding Vaults (Flexible, like every Vault Fin opens) are not offered as the answer to it.
+  if (
+    !alreadyOfferingAVault &&
+    !wantsGoalRemoved &&
+    !cadenceWasStated &&
+    (mentionsGoals || AUTO_SAVE_INTENT.test(lower))
+  ) {
     const unlinked = (input.existingGoals ?? []).filter((g) => g.vaultId === null);
     // Largest first: the goal most worth acting on, and at most two so the reply is not a wall of
     // buttons.

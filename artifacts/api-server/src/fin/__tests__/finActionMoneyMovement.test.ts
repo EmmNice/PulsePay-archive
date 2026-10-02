@@ -346,17 +346,16 @@ describe("nothing Fin can do requires a PIN", () => {
 });
 
 describe("a Vault Fin opens is a name and a target, and nothing else", () => {
-  it("is offered for a stated cadence, at what that cadence adds up to in a year", () => {
-    // The amount is a CONTRIBUTION, not a target. A Vault has only a target, so ₦20,000 a week is
-    // recorded as the ₦1,040,000 plan the customer described rather than a ₦20,000 one.
+  it("opens no Vault for a stated cadence, because a Vault Fin opens is Flexible", () => {
+    // Auto Fund is for locked vaults only, and Fin never chooses a lock (it carries the early-break
+    // penalty). A Flexible Vault cannot take the weekly saving they asked for, so opening one would
+    // promise something the server then refuses. fin/destinations.ts offers the create screen.
     const actions = proposeActions({
       message: "I want to save ₦20,000 every week for school fees",
       now: NOW,
       eligibleVaults: [],
     });
-    const vault = actions.find((a) => a.kind === "create_vault");
-    expect(vault).toBeTruthy();
-    expect(vault!.payload).toMatchObject({ name: "School fees", targetAmount: 20_000 * 52 });
+    expect(actions.some((a) => a.kind === "create_vault")).toBe(false);
   });
 
   it("carries no schedule in the payload", () => {
@@ -371,16 +370,6 @@ describe("a Vault Fin opens is a name and a target, and nothing else", () => {
     }
   });
 
-  it("says the automatic part is set on the Vault screen", () => {
-    const actions = proposeActions({
-      message: "save 20000 every week for rent",
-      now: NOW,
-      eligibleVaults: [],
-    });
-    expect(actions[0]!.summary).toMatch(/automatic part on the Vault screen/i);
-    expect(actions[0]!.summary).toMatch(/nothing is taken today/i);
-  });
-
   it("does not offer a second Vault to somebody who already has one", () => {
     // "Save ₦20,000 a week" with a Vault already open is not a request for another Vault. The useful
     // answer is the handoff to the one they have, which fin/destinations.ts supplies.
@@ -392,13 +381,13 @@ describe("a Vault Fin opens is a name and a target, and nothing else", () => {
     expect(actions.some((a) => a.kind === "create_vault")).toBe(false);
   });
 
-  it("does offer one when they ask for a new one", () => {
+  it("does not open a Flexible one even when they ask for a new one", () => {
     const actions = proposeActions({
       message: "start a new vault and save 20000 every week for a car",
       now: NOW,
       eligibleVaults: [{ id: 1, name: "Rent", scheduleId: null }],
     });
-    expect(actions.some((a) => a.kind === "create_vault")).toBe(true);
+    expect(actions.some((a) => a.kind === "create_vault")).toBe(false);
   });
 });
 
