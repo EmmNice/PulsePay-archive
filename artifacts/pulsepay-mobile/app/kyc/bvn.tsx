@@ -61,6 +61,7 @@ export default function BvnScreen() {
   const [otpError, setOtpError] = useState<string | null>(null);
 
   const [clock, setClock] = useState(() => Date.now());
+  const autoResumeAttempt = useRef<string | null>(null);
 
   const sessionQ = useQuery({
     queryKey: ['kyc-identity-session'],
@@ -129,7 +130,23 @@ export default function BvnScreen() {
       }
       setFormError('We could not confirm your identity yet. Please try again.');
     },
-    onError: (error) => {
+    onError: async (error) => {
+      /*
+       * The handset can time out before 9PSB answers while the server safely keeps
+       * processing the same idempotent identity session. Re-read that durable state
+       * before showing a failure so a customer is taken to OTP/recovery instead of
+       * re-sending their BVN request and seeing an endless button spinner.
+       */
+      try {
+        const refreshed = await sessionQ.refetch();
+        if (refreshed.data && refreshed.data.status !== 'NONE') {
+          adopt(refreshed.data);
+          return;
+        }
+      } catch {
+        // The original error below remains the useful message when reconciliation fails too.
+      }
+
       if (isVerificationInProgress(error as never)) {
         adopt({
           status: 'RECOVERING',
@@ -145,6 +162,24 @@ export default function BvnScreen() {
       setFormError(toUserMessage(error, 'kyc'));
     },
   });
+
+  useEffect(() => {
+    if (
+      step !== 'recovering' ||
+      !session?.transactionRef ||
+      secondsUntil(session.retryAt, clock) > 0 ||
+      tier1.isPending
+    ) {
+      return;
+    }
+
+    const attemptKey = `${session.transactionRef}:${session.retryAt ?? ''}`;
+    if (autoResumeAttempt.current === attemptKey) return;
+    autoResumeAttempt.current = attemptKey;
+
+    const timer = setTimeout(() => tier1.mutate({ resume: true }), 0);
+    return () => clearTimeout(timer);
+  }, [step, session?.transactionRef, session?.retryAt, clock, tier1.isPending]);
 
   const verifyOtp = useMutation({
     mutationFn: () => kycApi.verifyOtp(session?.transactionRef ?? '', otp),
@@ -341,6 +376,13 @@ export default function BvnScreen() {
                 hint={selfie ? 'Selfie added — we will match it to your BVN photo.' : 'Recommended — fastest way to verify.'}
               />
             </View>
+
+            {tier1.isPending ? (
+              <Banner
+                tone="info"
+                message="Contacting your bank… please keep this screen open. We will safely continue with your code if the request finishes after your connection times out."
+              />
+            ) : null}
 
             {formError ? <Banner tone="error" message={formError} /> : null}
 

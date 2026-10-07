@@ -5661,12 +5661,37 @@ export async function registerRoutes(
         } catch (e: any) {
           console.error("[KYC Tier1] 9PSB identity/initiate error:", e.message, e.code ? `(code: ${e.code})` : "");
           const mapped = mapKycErrorToUserMessage(e);
-          if (String(e?.message ?? "").toLowerCase().includes("duplicate") || mapped.status >= 500) {
+          const isProviderDuplicate =
+            String(e?.code ?? "") === "DUPLICATE_TRANSACTION" ||
+            String(e?.message ?? "").toLowerCase().includes("duplicate");
+          if (isProviderDuplicate) {
+            /*
+             * 9PSB has already accepted this reference (and therefore owns the
+             * OTP lifecycle). Retrying initiate only receives the same duplicate
+             * error forever, leaving the mobile button on a spinner. Continue at
+             * the OTP proof step using the reference we sent instead.
+             */
+            const session = await markIdentityPending(
+              userId,
+              idRef,
+              attemptVersion,
+              idRef,
+            );
+            res.status(202).json({
+              ...identitySessionResponse(session),
+              message:
+                "A verification code is already in progress for this BVN. Enter the code sent to the phone registered on your BVN."
+                + sandboxOtpHintSuffix(),
+              sandboxOtp: sandboxOtpForClient(),
+            });
+            return;
+          }
+          if (mapped.status >= 500) {
             const session = await markIdentityRecovering(
               userId,
               idRef,
               attemptVersion,
-              mapped.status === 409 ? "PROVIDER_DUPLICATE" : "PROVIDER_UNAVAILABLE",
+              "PROVIDER_UNAVAILABLE",
             );
             { res.status(202).json(identitySessionResponse(session)); return; }
           }
@@ -13905,10 +13930,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         });
         return;
       }
-      if (!dateOfBirth || !/^\d{2}\/\d{2}\/\d{4}$/.test(String(dateOfBirth))) {
+      if (!dateOfBirth || !/^\d{4}\/\d{2}\/\d{2}$/.test(String(dateOfBirth))) {
         res.status(400).json({
           code: "DOB_REQUIRED",
-          message: "dateOfBirth is required in dd/MM/yyyy form, which is what §3 specifies.",
+          message: "dateOfBirth is required in YYYY/MM/DD form.",
         });
         return;
       }
@@ -14008,7 +14033,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           if (!s) return "";
           if (isSelf) return s;
           if (kind === "digits") return s.slice(0, 2) + "X".repeat(Math.max(0, s.length - 2));
-          if (kind === "date") return s.replace(/^\d{2}\/\d{2}\//, "XX/XX/");
+          if (kind === "date") return s.replace(/^\d{4}\/\d{2}\//, "XXXX/XX/");
           return `<${s.length} chars>`;
         };
 
