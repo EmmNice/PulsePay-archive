@@ -73,6 +73,24 @@ describe("the logo header", () => {
   });
 });
 
+describe("onboarding emails describe only capabilities that exist", () => {
+  it("does not claim an account number or bank-transfer receipt before BVN verification", () => {
+    const html = email.welcomeEmailHtml("Godson");
+    expect(html).toContain("registration is complete");
+    expect(html).toContain("Until that account number appears");
+    expect(html).not.toContain("Your account is open");
+    expect(html).not.toContain("you can receive money but not send");
+  });
+
+  it("does not claim provisioning succeeded merely because BVN verification did", () => {
+    const html = email.bvnVerifiedEmailHtml("Godson");
+    expect(html).toContain("We can now request your dedicated NGN account number");
+    expect(html).not.toContain("account numbers generated");
+    expect(html).not.toContain("unlimited inbound");
+    expect(html).not.toContain("₦300,000");
+  });
+});
+
 describe("one accent colour, used for one thing", () => {
   it("puts the amount in ink on a hairline panel, not white on a coloured slab", () => {
     for (const [name, html] of allReceipts()) {

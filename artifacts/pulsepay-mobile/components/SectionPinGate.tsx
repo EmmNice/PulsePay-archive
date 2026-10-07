@@ -20,7 +20,9 @@ export function SectionPinGate({
   summary: string;
 }) {
   const { user } = useAuth();
-  const hasPin = !!(user as { hasPin?: boolean } | null)?.hasPin;
+  const hasPin = user?.hasPin === true;
+  const pinResetRequired = user?.pinResetRequired === true;
+  const canUnlockWithExistingPin = hasPin && !pinResetRequired;
 
   const { unlocked, unlock } = useCardSession();
 
@@ -34,6 +36,7 @@ export function SectionPinGate({
   const [biometricRunning, setBiometricRunning] = useState(false);
 
   const runBiometric = useCallback(async () => {
+    if (!canUnlockWithExistingPin) return;
     setBiometricRunning(true);
     const failOpenToPin = setTimeout(() => setBiometricRunning(false), 12_000);
     try {
@@ -50,12 +53,12 @@ export function SectionPinGate({
       clearTimeout(failOpenToPin);
       setBiometricRunning(false);
     }
-  }, [unlock]);
+  }, [canUnlockWithExistingPin, unlock]);
 
-  const gated = hasPin && !unlocked;
+  const gated = (hasPin || pinResetRequired) && !unlocked;
 
   useEffect(() => {
-    if (!gated) return;
+    if (!gated || !canUnlockWithExistingPin) return;
     let cancelled = false;
     void (async () => {
       const availability = await checkBiometricAvailability();
@@ -69,16 +72,16 @@ export function SectionPinGate({
     return () => {
       cancelled = true;
     };
-  }, [gated]);
+  }, [canUnlockWithExistingPin, gated]);
 
   const attempted = useRef(false);
   useFocusEffect(
     useCallback(() => {
-      if (!gated || !biometric?.available) return;
+      if (!gated || !canUnlockWithExistingPin || !biometric?.available) return;
       if (attempted.current) return;
       attempted.current = true;
       void runBiometric();
-    }, [gated, biometric?.available, runBiometric]),
+    }, [canUnlockWithExistingPin, gated, biometric?.available, runBiometric]),
   );
 
   const submit = async (pin: string) => {
@@ -102,7 +105,7 @@ export function SectionPinGate({
         return;
       }
       if (res?.noPinSet) {
-        unlock();
+        setError('Create or reset your transaction PIN to continue.');
         return;
       }
       if (res?.locked) {

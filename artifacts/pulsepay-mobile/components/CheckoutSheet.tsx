@@ -14,6 +14,8 @@ import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColors } from '@/hooks/useColors';
+import { useAuth } from '@/context/AuthContext';
+import { needsPinSetup } from '@/lib/pinSetupGate';
 import { usePinDigits } from '@/hooks/usePinDigits';
 import { SHEET_BOTTOM_BREATHING_ROOM } from '@/lib/layout';
 import { Button } from '@/components/Button';
@@ -92,6 +94,7 @@ export function CheckoutSheet({
 }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const { user } = useAuth();
 
   const [mode, setMode] = useState<'review' | 'pin'>('review');
 
@@ -400,7 +403,16 @@ export function CheckoutSheet({
                 ) : (
                   <Button
                     title={confirmLabel ?? `Confirm & Pay ${formatNaira(payable)}`}
-                    onPress={() => setMode('pin')}
+                    onPress={() => {
+                      if (needsPinSetup(user)) {
+                        router.push({
+                          pathname: '/(auth)/pin-setup',
+                          params: { returnToTransaction: '1' },
+                        });
+                        return;
+                      }
+                      setMode('pin');
+                    }}
                     size="lg"
                     testID="checkout-confirm"
                   />

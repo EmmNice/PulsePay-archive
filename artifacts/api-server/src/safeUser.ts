@@ -59,6 +59,7 @@ export function toSafeUser<T extends Record<string, any>>(user: T): Record<strin
   for (const field of SECRET_USER_FIELDS) delete safe[field];
 
   safe.hasPin = !!user.transferPinHash;
+  safe.pinResetRequired = !!user.forcesPinReset;
   safe.pinReady = !!user.transferPinHash && !user.forcesPinReset;
   safe.hasPassword = !!user.passwordHash;
   safe.bvnOnFile = !!user.bvnEncrypted;

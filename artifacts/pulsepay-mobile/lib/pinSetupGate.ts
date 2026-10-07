@@ -1,16 +1,11 @@
-import type { Href } from 'expo-router';
-
 /**
- * Whether a signed-in customer must set their transaction PIN before using the app.
+ * Whether a customer needs to create or reset their transaction PIN before authorising a
+ * transaction. This is intentionally not a registration gate: customers may browse PulsePay and
+ * receive an account number without a PIN, then create one when they first choose to move money.
  *
- * A customer could leave sign-up before choosing a PIN, sign in later, and land in the app as normal.
- * No money could move — the server refuses every payment from an account without a PIN — but nothing
- * sent them back to finish, so they met that refusal only at the last step of their first payment. A
- * PIN cleared by a forced reset (after a lockout, or a reported device compromise) behaved the same.
- *
- * Reads `pinReady` (a PIN exists and no reset is pending) and falls back to `hasPin` for an older
- * server that sends only that. If neither field is present, it does not trap the customer: the server
- * still refuses the payment either way.
+ * `pinReady` is authoritative because it is false during a forced reset even if an old hash remains.
+ * `hasPin` is the compatibility fallback for older API responses. Missing state never traps the
+ * customer; the server still refuses an unauthorised transaction.
  */
 export function needsPinSetup(
   user: { pinReady?: boolean | null; hasPin?: boolean | null } | null | undefined,
@@ -20,6 +15,3 @@ export function needsPinSetup(
   if (typeof user.hasPin === 'boolean') return !user.hasPin;
   return false;
 }
-
-/** Where the gate sends them. `required=1` tells the screen there is no going back without a PIN. */
-export const PIN_SETUP_REQUIRED_HREF = '/(auth)/pin-setup?required=1' as Href;

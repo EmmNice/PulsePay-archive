@@ -91,6 +91,7 @@ describe("the two columns that actually leaked", () => {
     const safe = toSafeUser({ ...row, forcesPinReset: true });
     expect(safe.hasPin).toBe(true);
     expect(safe.pinReady).toBe(false);
+    expect(safe.pinResetRequired).toBe(true);
   });
 
   it("survives a null user rather than throwing on a logged-out path", () => {

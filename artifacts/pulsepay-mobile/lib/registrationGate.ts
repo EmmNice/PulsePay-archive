@@ -1,5 +1,4 @@
 import type { Href } from 'expo-router';
-import { needsPinSetup } from './pinSetupGate';
 
 export type OnboardingStep = 'ACCOUNT' | 'VERIFY' | 'PROFILE' | 'COMPLETE';
 
@@ -32,17 +31,19 @@ export function normaliseOnboardingStep(value: unknown): OnboardingStep {
  * Read from the server's own record, so progress survives the app being closed, a lost
  * connection, a reinstall or a different phone — nothing is guessed from local state.
  *
- * Order matters: email, then phone, then the "About you" details, then the transaction PIN.
+ * Order matters: email, then phone, then the "About you" details. A transaction PIN is created
+ * only when the customer first attempts a transaction; it is not part of registration.
  * A user object from an older server without `onboardingStep` is not trapped; the server
  * gate still applies to it.
  */
-export type RegistrationStop = 'email' | 'phone' | 'profile' | 'pin';
+export type RegistrationStop = 'email' | 'phone' | 'profile';
 
 export function registrationStop(
   user:
     | {
         isVerified?: boolean | null;
         onboardingStep?: string | null;
+        /** Accepted for compatibility but deliberately ignored by registration routing. */
         pinReady?: boolean | null;
         hasPin?: boolean | null;
       }
@@ -56,7 +57,6 @@ export function registrationStop(
     if (step === 'ACCOUNT' || step === 'VERIFY') return user.isVerified === true ? 'phone' : 'email';
     if (step === 'PROFILE') return 'profile';
   }
-  if (needsPinSetup(user)) return 'pin';
   return null;
 }
 
@@ -75,8 +75,6 @@ export function registrationHref(stop: RegistrationStop, email: string): Href {
       } as unknown as Href;
     case 'profile':
       return '/onboarding/profile' as Href;
-    case 'pin':
-      return '/(auth)/pin-setup?required=1' as Href;
   }
 }
 

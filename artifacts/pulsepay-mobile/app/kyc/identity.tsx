@@ -55,7 +55,6 @@ export default function IdentityScreen() {
    * (the nearest landmark, and a house number if their street line had none).
    */
   const onFile = useMemo(() => tier2AddressOnFile(user), [user]);
-  const reusedAddress = !!(onFile.streetName || onFile.state);
   const [draft, setDraft] = useState<Tier2Draft>(() => ({
     ...emptyTier2Draft(),
     houseNumber: onFile.houseNumber,
@@ -68,6 +67,24 @@ export default function IdentityScreen() {
   }));
   const [showErrors, setShowErrors] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+
+  /*
+   * AuthContext may finish refreshing after this screen mounts. Merge saved registration values
+   * only into empty draft fields: they remain provider payload data without replacing anything the
+   * customer has just entered on this screen.
+   */
+  useEffect(() => {
+    setDraft((current) => ({
+      ...current,
+      houseNumber: current.houseNumber || onFile.houseNumber,
+      streetName: current.streetName || onFile.streetName,
+      city: current.city || onFile.city,
+      state: current.state || onFile.state,
+      localGovernment: current.localGovernment || onFile.lga,
+      postalCode: current.postalCode || onFile.postalCode,
+      placeOfBirth: current.placeOfBirth || onFile.placeOfBirth,
+    }));
+  }, [onFile]);
 
   const typesQ = useQuery({
     queryKey: ['kyc-id-types'],
@@ -399,29 +416,27 @@ export default function IdentityScreen() {
           <>
             <StepIntro
               title="Where you live"
-              body="This must match the address on the utility bill you attach below."
+              body="We’ll use the address details already saved during registration. Add only the remaining details needed for this verification."
             />
-            {reusedAddress ? (
-              <Banner
-                tone="info"
-                message="We filled this in from your registration. Check it matches your utility bill, then add your nearest landmark."
+            {!onFile.houseNumber ? (
+              <FormInput
+                label="House number"
+                placeholder="e.g. 14B"
+                value={draft.houseNumber}
+                onChangeText={(t) => set('houseNumber', t)}
+                error={err('houseNumber')}
               />
             ) : null}
-            <FormInput
-              label="House number"
-              placeholder="e.g. 14B"
-              value={draft.houseNumber}
-              onChangeText={(t) => set('houseNumber', t)}
-              error={err('houseNumber')}
-            />
-            <FormInput
-              label="Street name"
-              placeholder="e.g. Adeola Odeku Street"
-              value={draft.streetName}
-              onChangeText={(t) => set('streetName', t)}
-              autoCapitalize="words"
-              error={err('streetName')}
-            />
+            {!onFile.streetName ? (
+              <FormInput
+                label="Street name"
+                placeholder="e.g. Adeola Odeku Street"
+                value={draft.streetName}
+                onChangeText={(t) => set('streetName', t)}
+                autoCapitalize="words"
+                error={err('streetName')}
+              />
+            ) : null}
             <FormInput
               label="Nearest landmark"
               placeholder="e.g. Opposite Zenith Bank"
@@ -430,51 +445,60 @@ export default function IdentityScreen() {
               autoCapitalize="sentences"
               error={err('nearestLandmark')}
             />
-            <FormInput
-              label="City / town"
-              placeholder="e.g. Victoria Island"
-              value={draft.city}
-              onChangeText={(t) => set('city', t)}
-              autoCapitalize="words"
-              error={err('city')}
-            />
-            <SelectField
-              label="State"
-              placeholder="Select your state"
-              value={draft.state}
-              onChange={(next) => {
-                setDraft((d) => ({ ...d, state: next, localGovernment: '' }));
-              }}
-              options={withStored(statesQ.data?.states, draft.state)}
-              error={err('state')}
-            />
-            <SelectField
-              label="Local government area"
-              placeholder={draft.state ? 'Select your LGA' : 'Select a state first'}
-              value={draft.localGovernment}
-              onChange={(next) => set('localGovernment', next)}
-              options={withStored(lgaQ.data?.lgas, draft.localGovernment)}
-              disabled={!draft.state || lgaQ.isLoading}
-              error={err('localGovernment')}
-            />
-            {}
-            <FormInput
-              label="Postcode"
-              placeholder="e.g. 100001"
-              value={draft.postalCode}
-              onChangeText={(t) => set('postalCode', t.replace(/[^0-9]/g, '').slice(0, 6))}
-              keyboardType="number-pad"
-              maxLength={6}
-              help="Six digits, for your area — not your street. It's required to issue a card, so entering it now means you won't be asked again when you create one."
-              error={err('postalCode')}
-            />
-            <FormInput
-              label="Place of birth (optional)"
-              placeholder="e.g. Enugu"
-              value={draft.placeOfBirth}
-              onChangeText={(t) => set('placeOfBirth', t)}
-              autoCapitalize="words"
-            />
+            {!onFile.city ? (
+              <FormInput
+                label="City / town"
+                placeholder="e.g. Victoria Island"
+                value={draft.city}
+                onChangeText={(t) => set('city', t)}
+                autoCapitalize="words"
+                error={err('city')}
+              />
+            ) : null}
+            {!onFile.state ? (
+              <SelectField
+                label="State"
+                placeholder="Select your state"
+                value={draft.state}
+                onChange={(next) => {
+                  setDraft((d) => ({ ...d, state: next, localGovernment: '' }));
+                }}
+                options={withStored(statesQ.data?.states, draft.state)}
+                error={err('state')}
+              />
+            ) : null}
+            {!onFile.lga ? (
+              <SelectField
+                label="Local government area"
+                placeholder={draft.state ? 'Select your LGA' : 'Select a state first'}
+                value={draft.localGovernment}
+                onChange={(next) => set('localGovernment', next)}
+                options={withStored(lgaQ.data?.lgas, draft.localGovernment)}
+                disabled={!draft.state || lgaQ.isLoading}
+                error={err('localGovernment')}
+              />
+            ) : null}
+            {!onFile.postalCode ? (
+              <FormInput
+                label="Postcode"
+                placeholder="e.g. 100001"
+                value={draft.postalCode}
+                onChangeText={(t) => set('postalCode', t.replace(/[^0-9]/g, '').slice(0, 6))}
+                keyboardType="number-pad"
+                maxLength={6}
+                help="Six digits for your area — not your street. It's required to issue a card, so entering it now means you won't be asked again when you create one."
+                error={err('postalCode')}
+              />
+            ) : null}
+            {!onFile.placeOfBirth ? (
+              <FormInput
+                label="Place of birth (optional)"
+                placeholder="e.g. Enugu"
+                value={draft.placeOfBirth}
+                onChangeText={(t) => set('placeOfBirth', t)}
+                autoCapitalize="words"
+              />
+            ) : null}
             {}
             <StepImages
               fields={TIER2_STEP_IMAGES.residence}
@@ -641,19 +665,10 @@ function SubmitSummary({
     if (!missing.length) return `${fields.length} attached`;
     return `${missing.map((f) => TIER2_IMAGE_SPEC[f].label).join(', ')} missing`;
   };
-  const addressLine =
-    [draft.houseNumber, draft.streetName].filter(Boolean).join(' ') +
-    [draft.city, draft.state]
-      .filter(Boolean)
-      .map((part) => `, ${part}`)
-      .join('');
-
   const rows: [string, string, (() => void)?][] = [
     [idTypeLabel, draft.idNumber || '—', onEditIdentity],
     ['ID photos', imageSummary(TIER2_STEP_IMAGES.identity), onEditIdentity],
     ['Photo & signature', imageSummary(TIER2_STEP_IMAGES.selfie), onEditSelfie],
-    ['Address', addressLine || '—'],
-    ['Local government', draft.localGovernment || '—'],
     ['Utility bill', imageSummary(TIER2_STEP_IMAGES.residence)],
     ['Politically exposed', draft.pep === 'true' ? 'Yes' : draft.pep === 'false' ? 'No' : '—'],
   ];

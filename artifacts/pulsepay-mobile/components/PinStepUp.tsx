@@ -1,7 +1,11 @@
 import React from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
+import { router } from 'expo-router';
 import { useColors } from '@/hooks/useColors';
+import { useAuth } from '@/context/AuthContext';
+import { needsPinSetup } from '@/lib/pinSetupGate';
+import { Button } from '@/components/Button';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { SHEET_BOTTOM_BREATHING_ROOM } from '@/lib/layout';
 import { usePinDigits } from '@/hooks/usePinDigits';
@@ -11,21 +15,7 @@ import { useTxnBiometricStepUp, type TxnBiometricScope } from '@/hooks/useTxnBio
 
 const DEFAULT_PIN_TITLE = 'Confirm with your transaction PIN';
 
-export function PinStepUp({
-  title = DEFAULT_PIN_TITLE,
-  summary,
-  onComplete,
-  error,
-  loading,
-  attemptsLeft,
-  note,
-  footer,
-  biometricScope,
-  onBiometricAuthorized,
-  sheetContext = 'payment',
-  onBack,
-  belowKeypad,
-}: {
+interface PinStepUpProps {
   title?: string;
   summary: string;
   onComplete: (pin: string) => void;
@@ -39,7 +29,82 @@ export function PinStepUp({
   sheetContext?: 'payment' | 'gate';
   onBack?: () => void;
   belowKeypad?: React.ReactNode;
-}) {
+}
+
+/**
+ * A PIN is requested only after the customer chooses a transaction. If this is their first one,
+ * replace the keypad with the one-time setup handoff rather than forcing setup during registration.
+ */
+export function PinStepUp(props: PinStepUpProps) {
+  const { user } = useAuth();
+  const colors = useColors();
+  const { tabBarClearance, bottomPad } = useScreenLayout();
+
+  if (!needsPinSetup(user)) return <ReadyPinStepUp {...props} />;
+
+  const sheetBottomInset =
+    props.sheetContext === 'gate' ? tabBarClearance : bottomPad + SHEET_BOTTOM_BREATHING_ROOM;
+
+  return (
+    <View style={styles.sheetFill}>
+      <View style={styles.sheetSpacer} />
+      <View
+        style={[
+          styles.sheetPanel,
+          {
+            backgroundColor: colors.background,
+            borderColor: colors.border,
+            paddingBottom: sheetBottomInset,
+          },
+        ]}
+      >
+        <View style={[styles.grabber, { backgroundColor: colors.border }]} />
+        <View style={styles.setupPrompt}>
+          <View style={[styles.setupIcon, { backgroundColor: `${colors.primary}18` }]}>
+            <Feather name="lock" size={22} color={colors.primary} />
+          </View>
+          <Text style={[styles.setupTitle, { color: colors.foreground }]}>
+            {user?.pinResetRequired ? 'Reset your transaction PIN' : 'Create your transaction PIN'}
+          </Text>
+          <Text style={[styles.setupBody, { color: colors.mutedForeground }]}>
+            {user?.pinResetRequired
+              ? 'Your PIN must be reset before this transaction can continue.'
+              : 'Before your first transaction, create a 4-digit PIN to authorise payments and protect money leaving your account.'}
+          </Text>
+          <Button
+            title={user?.pinResetRequired ? 'Reset transaction PIN' : 'Create transaction PIN'}
+            onPress={() =>
+              router.push({
+                pathname: '/(auth)/pin-setup',
+                params: { returnToTransaction: '1' },
+              })
+            }
+            size="lg"
+          />
+          {props.onBack ? (
+            <Button title="Not now" variant="ghost" onPress={props.onBack} />
+          ) : null}
+        </View>
+      </View>
+    </View>
+  );
+}
+
+function ReadyPinStepUp({
+  title = DEFAULT_PIN_TITLE,
+  summary,
+  onComplete,
+  error,
+  loading,
+  attemptsLeft,
+  note,
+  footer,
+  biometricScope,
+  onBiometricAuthorized,
+  sheetContext = 'payment',
+  onBack,
+  belowKeypad,
+}: PinStepUpProps) {
   const colors = useColors();
   const { tabBarClearance, bottomPad } = useScreenLayout();
 
@@ -199,6 +264,26 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     gap: 18,
     flexShrink: 1,
+  },
+  setupPrompt: { gap: 14, paddingTop: 4 },
+  setupIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    alignSelf: 'center',
+  },
+  setupTitle: {
+    fontFamily: 'Outfit_600SemiBold',
+    fontSize: 20,
+    textAlign: 'center',
+  },
+  setupBody: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 13.5,
+    lineHeight: 20,
+    textAlign: 'center',
   },
   sheetCopy: { flexGrow: 0, flexShrink: 0, maxHeight: 140 },
   sheetCopyContent: { gap: 18, width: '100%' },

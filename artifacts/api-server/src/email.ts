@@ -152,7 +152,7 @@ export function otpEmailHtml(firstName: string, code: string): string {
   return emailWrapper(
     section(
       headline("Verify your email address") +
-        lede(`Hi ${escapeHtml(firstName)}, enter this code to confirm your PulsePay account.`) +
+        lede(`Hi ${escapeHtml(firstName)}, enter this code to confirm your email address and continue your PulsePay registration.`) +
         codePanel("Expires in 5 minutes", code) +
         securityNotice(
           "Do not share this code with anyone. PulsePay will never ask you for it — not by email, " +
@@ -191,13 +191,15 @@ export function welcomeEmailHtml(firstName: string): string {
     section(
       headline(`Welcome to PulsePay, ${firstName}`) +
         lede(
-          `Your account is open. PulsePay is operated by ${OPERATING_COMPANY} and powered by a licensed ` +
-            "financial institution, so your money is held under the same protections as a bank account.",
+          `Your PulsePay registration is complete. PulsePay is operated by ${OPERATING_COMPANY}. ` +
+            "Banking services are provided through a licensed financial institution.",
         ) +
         notice(
           "caution",
-          "Open the PulsePay app and verify your BVN. Until you do, you can receive money but not " +
-            "send transfers, withdraw to a bank, or create a USD card. It takes about two minutes.",
+          "Open PulsePay and verify your BVN. After your identity is confirmed, we will request " +
+            "your dedicated NGN account number. Until that account number appears in the app, " +
+            "you cannot receive bank transfers or fund your PulsePay wallet by bank transfer. " +
+            "USD cards require additional Tier 2 identity verification.",
           { title: "Your next step" },
         ) +
         securityNotice(
@@ -206,7 +208,7 @@ export function welcomeEmailHtml(firstName: string): string {
         ) +
         closingNote("We are glad you are here."),
     ),
-    "Your PulsePay account is open — verify your BVN to start sending money",
+    "Your PulsePay registration is complete — verify your BVN to get your account number",
   );
 }
 
@@ -486,16 +488,13 @@ export function bvnVerifiedEmailHtml(firstName: string): string {
   return emailWrapper(`
   <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};text-align:center;">BVN Verified Successfully</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${firstName}, your Bank Verification Number (BVN) has been confirmed. Your account is now upgraded to <strong>Tier 1</strong>.
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${escapeHtml(firstName)}, your Bank Verification Number (BVN) has been confirmed. Your identity is now verified to <strong>Tier 1</strong>.
     </p>
     <div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
-      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#047857;">Your new capabilities:</p>
-      <ul style="margin:0;padding-left:20px;font-size:14px;color:#047857;line-height:1.8;">
-        <li>Dedicated NUBAN bank account numbers generated</li>
-        <li>Receive unlimited inbound bank transfers</li>
-        <li>Daily transfer limit increased to ₦300,000</li>
-      </ul>
+      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#047857;">Your account number is next</p>
+      <p style="margin:0;font-size:14px;color:#047857;line-height:1.8;">We can now request your dedicated NGN account number. Check the PulsePay home screen. If it is not shown, tap the account-number message there to create or retry it.</p>
     </div>
+    <p style="margin:0;font-size:13px;color:#6b7280;line-height:1.6;text-align:center;">Your current transfer and wallet limits are always shown in the app. USD cards require Tier 2 verification with a government ID.</p>
   </td></tr>`);
 }
 
