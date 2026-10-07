@@ -1,4 +1,5 @@
 import { paymentConfig } from "../config/PaymentConfig.js";
+import { toProviderDateOfBirth } from "../../providerDateFormat.js";
 import {
   UnsupportedOperationError,
   ValidationError,
@@ -379,6 +380,16 @@ export class SwervAdapter implements IPaymentProvider {
     phone: string;
   }): Promise<CustomerDTO> {
     const op = "createCustomer";
+    let dateOfBirth: string;
+    try {
+      dateOfBirth = toProviderDateOfBirth(params.dateOfBirth);
+    } catch (err) {
+      throw new ValidationError(
+        PROVIDER,
+        err instanceof Error ? err.message : "dateOfBirth is invalid",
+      );
+    }
+
     try {
       const created = await swervClient.request<SwervCustomer>("POST", "/customers", {
         firstname: params.firstName,
@@ -401,7 +412,7 @@ export class SwervAdapter implements IPaymentProvider {
             tier: "1",
             information: {
               bvn: params.bvn,
-              date_of_birth: params.dateOfBirth,
+              date_of_birth: dateOfBirth,
               phone_number: params.phone,
               country: "NG",
             },
@@ -510,10 +521,20 @@ export class SwervAdapter implements IPaymentProvider {
         );
       }
 
+      let dateOfBirth: string;
+      try {
+        dateOfBirth = toProviderDateOfBirth(profile.dateOfBirth!);
+      } catch (err) {
+        throw new ValidationError(
+          PROVIDER,
+          err instanceof Error ? err.message : "dateOfBirth is invalid",
+        );
+      }
+
       const information: Record<string, unknown> = {
         country: profile.country ?? "NG",
         bvn: profile.bvn,
-        date_of_birth: profile.dateOfBirth,
+        date_of_birth: dateOfBirth,
         phone_number: profile.phone,
         address: profile.address!.street,
         city: profile.address!.city,
