@@ -34,6 +34,7 @@ import { getProviderCustomerId } from "../providerCustomers.js";
 import { exactProviderTransactionId } from "../providerTransactionId.js";
 import { swervClient, toPaymentError } from "./swerv/SwervClient.js";
 import { fromWireAmount, toWireAmount } from "./swerv/amounts.js";
+import { toSwervNigerianPhone } from "./swerv/phone.js";
 import {
   classifyFundResponse,
   confirmFundingInLedger,
@@ -381,12 +382,14 @@ export class SwervAdapter implements IPaymentProvider {
   }): Promise<CustomerDTO> {
     const op = "createCustomer";
     let dateOfBirth: string;
+    let phoneNumber: string;
     try {
       dateOfBirth = toProviderDateOfBirth(params.dateOfBirth);
+      phoneNumber = toSwervNigerianPhone(params.phone);
     } catch (err) {
       throw new ValidationError(
         PROVIDER,
-        err instanceof Error ? err.message : "dateOfBirth is invalid",
+        err instanceof Error ? err.message : "Customer identity details are invalid",
       );
     }
 
@@ -413,7 +416,7 @@ export class SwervAdapter implements IPaymentProvider {
             information: {
               bvn: params.bvn,
               date_of_birth: dateOfBirth,
-              phone_number: params.phone,
+              phone_number: phoneNumber,
               country: "NG",
             },
           },
@@ -522,12 +525,14 @@ export class SwervAdapter implements IPaymentProvider {
       }
 
       let dateOfBirth: string;
+      let phoneNumber: string;
       try {
         dateOfBirth = toProviderDateOfBirth(profile.dateOfBirth!);
+        phoneNumber = toSwervNigerianPhone(profile.phone!);
       } catch (err) {
         throw new ValidationError(
           PROVIDER,
-          err instanceof Error ? err.message : "dateOfBirth is invalid",
+          err instanceof Error ? err.message : "Customer identity details are invalid",
         );
       }
 
@@ -535,7 +540,7 @@ export class SwervAdapter implements IPaymentProvider {
         country: profile.country ?? "NG",
         bvn: profile.bvn,
         date_of_birth: dateOfBirth,
-        phone_number: profile.phone,
+        phone_number: phoneNumber,
         address: profile.address!.street,
         city: profile.address!.city,
         state: profile.address!.state,
@@ -574,10 +579,16 @@ export class SwervAdapter implements IPaymentProvider {
     changes: { email?: string; phone?: string },
   ): Promise<void> {
     try {
+      const body = {
+        ...(changes.email !== undefined ? { email: changes.email } : {}),
+        ...(changes.phone !== undefined
+          ? { phone_number: toSwervNigerianPhone(changes.phone) }
+          : {}),
+      };
       await swervClient.request<SwervSuccessResponse>(
         "POST",
         `/customers/${encodeURIComponent(customerId)}/update`,
-        { email: changes.email, phone_number: changes.phone },
+        body,
       );
     } catch (err) {
       throw this.fail(err, "updateCustomerContact");

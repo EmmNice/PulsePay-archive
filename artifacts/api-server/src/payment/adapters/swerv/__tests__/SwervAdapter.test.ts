@@ -655,7 +655,7 @@ describe("createCustomer", () => {
     expect(request.mock.calls[1][1]).toBe("/customers/cus_1/kyc");
     expect(request.mock.calls[1][2]).toMatchObject({
       tier: "1",
-      information: { bvn: "22222222222", date_of_birth: "1994/04/12", phone_number: "08012345678" },
+      information: { bvn: "22222222222", date_of_birth: "1994/04/12", phone_number: "+2348012345678" },
     });
 
     expect(customer.customerId).toBe("cus_1");
@@ -704,7 +704,7 @@ describe("createCustomer", () => {
     await expect(
       adapter.createCustomer({
         firstName: "J", lastName: "D", email: "j@d.co",
-        bvn: "1", dateOfBirth: "1990-01-01", phone: "080",
+        bvn: "1", dateOfBirth: "1990-01-01", phone: "08012345678",
       }),
     ).rejects.toBeInstanceOf(ValidationError);
   });
