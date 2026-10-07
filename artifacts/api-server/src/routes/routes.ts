@@ -13930,10 +13930,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         });
         return;
       }
-      if (!dateOfBirth || !/^\d{4}\/\d{2}\/\d{2}$/.test(String(dateOfBirth))) {
+      if (!dateOfBirth || !/^\d{2}\/\d{2}\/\d{4}$/.test(String(dateOfBirth))) {
         res.status(400).json({
           code: "DOB_REQUIRED",
-          message: "dateOfBirth is required in YYYY/MM/DD form.",
+          message: "dateOfBirth is required in DD/MM/YYYY form.",
         });
         return;
       }
@@ -14033,7 +14033,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           if (!s) return "";
           if (isSelf) return s;
           if (kind === "digits") return s.slice(0, 2) + "X".repeat(Math.max(0, s.length - 2));
-          if (kind === "date") return s.replace(/^\d{4}\/\d{2}\//, "XXXX/XX/");
+          if (kind === "date") return s.replace(/^\d{2}\/\d{2}\//, "XX/XX/");
           return `<${s.length} chars>`;
         };
 
