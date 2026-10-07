@@ -131,7 +131,7 @@ export class PsbAdapter implements IPaymentProvider {
     customerName:     string;
     bvn?:             string;
     // Extended fields passed through metadata by PulsePay registration flow:
-    /** ISO `yyyy-MM-dd`, `yyyy/MM/dd`, or legacy `dd/MM/yyyy` — converted to the provider's `yyyy/MM/dd` wire format here. */
+    /** ISO `yyyy-MM-dd`, `yyyy/MM/dd`, or legacy `dd/MM/yyyy` — converted to 9PSB's `dd/MM/yyyy` wire format here. */
     dateOfBirth?:     string;
     /** 9PSB code: 0 = Male, 1 = Female. */
     gender?:          number;
@@ -159,7 +159,7 @@ export class PsbAdapter implements IPaymentProvider {
       const otherNames = params.otherNames ?? nameParts.slice(0, -1).join(" ") ?? "";
 
       // Format conversion happens HERE, at the provider boundary — the app
-      // stores ISO dates and human-readable genders; 9PSB expects `YYYY/MM/DD`
+      // stores ISO dates and human-readable genders; 9PSB requires `DD/MM/YYYY`
       // and 0=Male/1=Female. Both throw rather than guess, because a silently
       // wrong DOB or gender is a KYC data-integrity failure.
       const dateOfBirth = toPsbDateOfBirth(params.dateOfBirth ?? "");

@@ -49,7 +49,7 @@ describe("open_wallet gender probe", () => {
     expect(body).not.toMatch(/from\(users\)/);
   });
 
-  it("requires an 11-digit BVN and a YYYY/MM/DD date, rather than forwarding junk", () => {
+  it("requires an 11-digit BVN and a DD/MM/YYYY date, rather than forwarding junk", () => {
     expect(body).toMatch(/\/\^\\d\{11\}\$\//);
     expect(body).toContain("BVN_REQUIRED");
     expect(body).toContain("DOB_REQUIRED");

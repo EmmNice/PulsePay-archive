@@ -391,7 +391,7 @@ export async function testConnection(): Promise<{ ok: boolean; message: string }
 
 export interface OpenWalletParams {
   bvn:                    string;
-  dateOfBirth:            string; // "YYYY/MM/DD" — 9PSB production wire format (not ISO)
+  dateOfBirth:            string; // "DD/MM/YYYY" — verified by 9PSB open_wallet response (not ISO)
   gender:                 number; // 0 = Male, 1 = Female — per WAAS doc §3 exactly as documented
   lastName:               string;
   otherNames:             string;

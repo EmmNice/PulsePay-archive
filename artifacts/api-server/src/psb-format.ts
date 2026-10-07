@@ -1,7 +1,24 @@
-import { toProviderDateOfBirth } from "./providerDateFormat.js";
-
 export function toPsbDateOfBirth(input: string): string {
-  return toProviderDateOfBirth(input);
+  const raw = (input ?? "").trim();
+  if (!raw) throw new Error("dateOfBirth is required for 9PSB wallet creation");
+
+  const dayFirst = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(raw);
+  if (dayFirst) {
+    const [, day, month, year] = dayFirst;
+    assertRealDate(Number(year), Number(month), Number(day), raw);
+    return raw;
+  }
+
+  const yearFirst = /^(\d{4})[-/](\d{2})[-/](\d{2})$/.exec(raw);
+  if (yearFirst) {
+    const [, year, month, day] = yearFirst;
+    assertRealDate(Number(year), Number(month), Number(day), raw);
+    return `${day}/${month}/${year}`;
+  }
+
+  throw new Error(
+    `dateOfBirth "${raw}" is not a recognised format — expected YYYY-MM-DD, YYYY/MM/DD, or DD/MM/YYYY`,
+  );
 }
 
 function assertRealDate(y: number, m: number, d: number, raw: string): void {
