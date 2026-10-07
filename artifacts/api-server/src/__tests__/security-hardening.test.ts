@@ -15,6 +15,7 @@ afterEach(() => {
 
 let lockoutState: any = { locked: false };
 let pinHash: string | null = "$2a$10$fakehashfakehashfakehashfa";
+let forcesPinReset = false;
 let verifyResult: any = { valid: true, locked: false };
 
 vi.mock("../pin.js", () => ({
@@ -27,7 +28,7 @@ vi.mock("../db.js", () => ({
   db: {
     select: () => ({
       from: () => ({
-        where: async () => (pinHash === null ? [{ transferPinHash: null }] : [{ transferPinHash: pinHash }]),
+        where: async () => [{ transferPinHash: pinHash, forcesPinReset }],
       }),
     }),
   },
@@ -44,12 +45,22 @@ describe("transaction PIN gate — the only door money leaves through", () => {
   beforeEach(() => {
     lockoutState = { locked: false };
     pinHash = "$2a$10$fakehashfakehashfakehashfa";
+    forcesPinReset = false;
     verifyResult = { valid: true, locked: false };
   });
 
   it("REFUSES a debit when the account has no PIN configured", async () => {
     pinHash = null;
     const outcome = await checkPinForDebit("user-1", undefined);
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.status).toBe(403);
+    expect(outcome.body.code).toBe(PIN_GATE_CODES.setupRequired);
+  });
+
+  it("refuses a debit while a PIN reset is required, even if the old hash remains", async () => {
+    forcesPinReset = true;
+    const outcome = await checkPinForDebit("user-1", "1234", { biometricAuthorized: true });
     expect(outcome.ok).toBe(false);
     if (outcome.ok) return;
     expect(outcome.status).toBe(403);

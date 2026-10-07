@@ -35,14 +35,14 @@ describe('registrationStop: where an unfinished customer resumes', () => {
     expect(registrationStop({ ...done, onboardingStep: 'VERIFY', pinReady: false, hasPin: false })).toBe('phone');
   });
 
-  it('then the "About you" details — before the PIN, the order sign-up runs', () => {
+  it('then the "About you" details — the final registration step', () => {
     expect(registrationStop({ ...done, onboardingStep: 'PROFILE', pinReady: false, hasPin: false })).toBe('profile');
     expect(registrationStop({ ...done, onboardingStep: 'PERSONAL' })).toBe('profile');
     expect(registrationStop({ ...done, onboardingStep: 'ADDRESS' })).toBe('profile');
   });
 
-  it('then the PIN', () => {
-    expect(registrationStop({ ...done, pinReady: false, hasPin: false })).toBe('pin');
+  it('does not make a transaction PIN part of registration', () => {
+    expect(registrationStop({ ...done, pinReady: false, hasPin: false })).toBeNull();
   });
 
   it('does not trap anyone on a response that carries no step at all', () => {
@@ -63,7 +63,6 @@ describe('registrationHref', () => {
       params: { email: 'a@b.co', channel: 'phone', resume: '1' },
     });
     expect(registrationHref('profile', 'a@b.co')).toBe('/onboarding/profile');
-    expect(registrationHref('pin', 'a@b.co')).toBe('/(auth)/pin-setup?required=1');
   });
 });
 
@@ -81,7 +80,7 @@ describe('mustLeaveForRegistration: no route into the app is left open', () => {
   });
 
   it('BVN is not part of registration: the Verify screens are closed until registration is done', () => {
-    for (const stop of ['email', 'phone', 'profile', 'pin'] as const) {
+    for (const stop of ['email', 'phone', 'profile'] as const) {
       expect(mustLeaveForRegistration(stop, 'kyc'), stop).toBe(true);
     }
   });
@@ -102,9 +101,11 @@ describe('the gate is wired into every way into the app', () => {
     expect(read('hooks', 'useRegistrationGate.ts')).toContain('mustLeaveForRegistration(stop, first)');
   });
 
-  it('the tabs send unfinished registration back before asking for the PIN', () => {
+  it('the tabs send unfinished registration back but do not force PIN setup', () => {
     const tabs = read('app', '(tabs)', '_layout.tsx');
-    expect(tabs.indexOf('registrationHref(stop, user.email)')).toBeLessThan(tabs.indexOf('needsPinSetup(user)) return'));
+    expect(tabs).toContain('registrationHref(stop, user.email)');
+    expect(tabs).not.toContain('needsPinSetup');
+    expect(tabs).not.toContain('pin-setup');
   });
 
   it('the code screen sends a fresh code when resuming, and offers "finish later" instead of a dead back button', () => {

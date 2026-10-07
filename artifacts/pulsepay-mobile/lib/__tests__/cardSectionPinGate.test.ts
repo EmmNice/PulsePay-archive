@@ -33,16 +33,17 @@ describe('the Cards tab is behind the gate', () => {
   });
 });
 
-describe('the gate only applies to customers who have a PIN', () => {
-  it('renders the section untouched when no PIN is set', () => {
-    expect(GATE).toContain('const gated = hasPin && !unlocked;');
+describe('the gate protects existing cards and forced PIN resets', () => {
+  it('stays open for a new customer with no PIN, but closes during a forced reset', () => {
+    expect(GATE).toContain('const gated = (hasPin || pinResetRequired) && !unlocked;');
     expect(GATE).toContain('if (!gated) return <>{children}</>;');
   });
 
-  it('treats a server "no PIN set" as open, not as a failure', () => {
-    expect(GATE).toContain('noPinSet');
+  it('never treats a server "no PIN set" response as authorization', () => {
+    expect(GATE).toContain('res?.noPinSet');
     const branch = GATE.slice(GATE.indexOf('res?.noPinSet'));
-    expect(branch.slice(0, 200)).toContain('unlock()');
+    expect(branch.slice(0, 200)).not.toContain('unlock()');
+    expect(branch.slice(0, 200)).toContain('Create or reset your transaction PIN');
   });
 });
 
@@ -72,7 +73,10 @@ describe('a read-only screen cannot be bricked by the money lockout', () => {
     expect(focusEffect).toContain('attempted.current');
 
     const effectStart = GATE.indexOf('let cancelled = false');
-    const effectBody = GATE.slice(effectStart, GATE.indexOf('}, [gated]', effectStart));
+    const effectBody = GATE.slice(
+      effectStart,
+      GATE.indexOf('}, [canUnlockWithExistingPin, gated]', effectStart),
+    );
     expect(effectBody, 'the availability effect must not summon the OS sheet').not.toContain('runBiometric');
 
     expect(GATE).not.toContain('autoPrompted');
@@ -120,7 +124,7 @@ describe('the unlock is a session that survives navigation inside the section', 
   it('the gate reads the unlock from the session, not from its own state', () => {
     expect(GATE).toContain('useCardSession');
     expect(GATE).toMatch(/const \{ unlocked, unlock \} = useCardSession\(\)/);
-    expect(GATE).toContain('const gated = hasPin && !unlocked;');
+    expect(GATE).toContain('const gated = (hasPin || pinResetRequired) && !unlocked;');
     expect(GATE).toContain('if (!gated) return <>{children}</>;');
   });
 
@@ -177,7 +181,10 @@ describe('the card section never raises an unbidden biometric sheet', () => {
 
   it('does not summon the biometric from the availability effect', () => {
     const effectStart = GATE.indexOf('let cancelled = false');
-    const effectBody = GATE.slice(effectStart, GATE.indexOf('}, [gated]', effectStart));
+    const effectBody = GATE.slice(
+      effectStart,
+      GATE.indexOf('}, [canUnlockWithExistingPin, gated]', effectStart),
+    );
     expect(effectBody).not.toContain('runBiometric');
   });
 

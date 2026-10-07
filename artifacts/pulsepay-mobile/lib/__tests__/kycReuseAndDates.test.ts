@@ -57,9 +57,16 @@ describe('registration details are reused, not re-asked', () => {
     expect(splitStreetAddress('')).toEqual({ houseNumber: '', streetName: '' });
   });
 
-  it('carries the whole saved address into Tier 2', () => {
+  it('carries the canonical saved street into Tier 2 without duplicating the composed address', () => {
     expect(
-      tier2AddressOnFile({ address: '14 Adeola Odeku Street', city: 'Victoria Island', state: 'Lagos', lga: 'Eti-Osa', postalCode: '101241' }),
+      tier2AddressOnFile({
+        streetAddress: '14 Adeola Odeku Street',
+        address: '14 Adeola Odeku Street, Victoria Island, Eti-Osa, Lagos',
+        city: 'Victoria Island',
+        state: 'Lagos',
+        lga: 'Eti-Osa',
+        postalCode: '101241',
+      }),
     ).toEqual({
       houseNumber: '14',
       streetName: 'Adeola Odeku Street',
@@ -69,6 +76,15 @@ describe('registration details are reused, not re-asked', () => {
       postalCode: '101241',
       placeOfBirth: '',
     });
+    expect(
+      tier2AddressOnFile({
+        address: '14 Adeola Odeku Street, Victoria Island, Eti-Osa, Lagos',
+        city: 'Victoria Island',
+        state: 'Lagos',
+        lga: 'Eti-Osa',
+        postalCode: '101241',
+      }).streetName,
+    ).toBe('Adeola Odeku Street');
   });
 
   it('the BVN screen no longer asks for what registration holds', () => {
@@ -79,11 +95,15 @@ describe('registration details are reused, not re-asked', () => {
     expect(bvn).toContain('localPhoneNumber(user?.phone)');
   });
 
-  it('the Tier 2 screen opens with the saved address', () => {
+  it('keeps registration address values in the Tier 2 payload but hides their completed inputs', () => {
     const tier2 = read('app', 'kyc', 'identity.tsx');
     expect(tier2).toContain('tier2AddressOnFile(user)');
     expect(tier2).toContain('streetName: onFile.streetName');
     expect(tier2).toContain('localGovernment: onFile.lga');
+    for (const field of ['houseNumber', 'streetName', 'city', 'state', 'lga', 'postalCode']) {
+      expect(tier2).toContain(`!onFile.${field}`);
+    }
+    expect(tier2).toContain('documents: buildTier2Documents(draft)');
   });
 });
 

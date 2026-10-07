@@ -15,6 +15,7 @@ export interface RegistrationDetails {
   dateOfBirth?: string | null;
   gender?: string | null;
   phone?: string | null;
+  streetAddress?: string | null;
   address?: string | null;
   city?: string | null;
   state?: string | null;
@@ -71,6 +72,26 @@ export function splitStreetAddress(street: string | null | undefined): {
   return { houseNumber: '', streetName: raw };
 }
 
+/**
+ * Prefer the canonical registration street line. Older API responses exposed only the composed
+ * display address, so remove trailing city/LGA/state components when they exactly match the saved
+ * structured fields before splitting house and street.
+ */
+function registrationStreet(user: RegistrationDetails | null | undefined): string {
+  const canonical = String(user?.streetAddress ?? '').trim();
+  if (canonical) return canonical;
+
+  const parts = String(user?.address ?? '')
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  for (const value of [user?.state, user?.lga, user?.city]) {
+    const expected = String(value ?? '').trim().toLowerCase();
+    if (expected && parts.at(-1)?.toLowerCase() === expected) parts.pop();
+  }
+  return parts.join(', ');
+}
+
 /** The Tier 2 address fields the account already holds. Missing ones come back empty. */
 export function tier2AddressOnFile(user: RegistrationDetails | null | undefined): {
   houseNumber: string;
@@ -81,7 +102,7 @@ export function tier2AddressOnFile(user: RegistrationDetails | null | undefined)
   postalCode: string;
   placeOfBirth: string;
 } {
-  const { houseNumber, streetName } = splitStreetAddress(user?.address);
+  const { houseNumber, streetName } = splitStreetAddress(registrationStreet(user));
   return {
     houseNumber,
     streetName,

@@ -27,7 +27,11 @@ export default function PinSetupScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { refreshUser, logout } = useAuth();
-  const params = useLocalSearchParams<{ mode?: string; required?: string }>();
+  const params = useLocalSearchParams<{
+    mode?: string;
+    required?: string;
+    returnToTransaction?: string;
+  }>();
 
   const isChange = params.mode === 'change';
   /** Sent here by the app's PIN gate: there is no way into the app until a PIN is set. */
@@ -83,6 +87,7 @@ export default function PinSetupScreen() {
         params: {
           changed: isChange ? '1' : '0',
           holdMessage: result.transferHoldMessage ?? '',
+          returnToTransaction: params.returnToTransaction === '1' ? '1' : '0',
         },
       });
     } catch (err) {

@@ -10,6 +10,7 @@ export interface User {
   pinSet?: boolean;
   hasPin?: boolean;
   pinReady?: boolean;
+  pinResetRequired?: boolean;
   walletBalance?: number;
   phone?: string;
   phoneVerified?: boolean;
@@ -19,6 +20,8 @@ export interface User {
   onboardingStep?: string;
   dateOfBirth?: string;
   gender?: string | null;
+  /** Canonical registration street line; `address` is the derived display string. */
+  streetAddress?: string | null;
   address?: string | null;
   city?: string | null;
   state?: string | null;

@@ -1,7 +1,11 @@
 import React, { useEffect } from 'react';
 import { Modal, Pressable, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
+import { router } from 'expo-router';
 
+import { useAuth } from '@/context/AuthContext';
+import { needsPinSetup } from '@/lib/pinSetupGate';
+import { Button } from '@/components/Button';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { usePinDigits } from '@/hooks/usePinDigits';
@@ -32,6 +36,8 @@ export function PinSheet({
 }) {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
+  const { user } = useAuth();
+  const setupRequired = needsPinSetup(user);
 
   const { pin, setPin, reset } = usePinDigits({ busy: loading, error });
 
@@ -70,28 +76,55 @@ export function PinSheet({
             <Feather name="lock" size={17} color={colors.primary} />
           </View>
 
-          <Text style={[styles.title, { color: colors.foreground }]}>{label}</Text>
-          {subtitle ? (
-            <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>{subtitle}</Text>
-          ) : null}
+          <Text style={[styles.title, { color: colors.foreground }]}>
+            {setupRequired
+              ? user?.pinResetRequired
+                ? 'Reset your transaction PIN'
+                : 'Create your transaction PIN'
+              : label}
+          </Text>
+          {setupRequired ? (
+            <View style={styles.setupBlock}>
+              <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>
+                {user?.pinResetRequired
+                  ? 'Your PIN must be reset before you can continue.'
+                  : 'Create a 4-digit PIN before your first transaction.'}
+              </Text>
+              <Button
+                title={user?.pinResetRequired ? 'Reset transaction PIN' : 'Create transaction PIN'}
+                onPress={() =>
+                  router.push({
+                    pathname: '/(auth)/pin-setup',
+                    params: { returnToTransaction: '1' },
+                  })
+                }
+                size="lg"
+              />
+            </View>
+          ) : (
+            <>
+              {subtitle ? (
+                <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>{subtitle}</Text>
+              ) : null}
 
-          <View style={styles.pad}>
-            {}
-            <PinKeypad
-              value={pin}
-              onChange={setPin}
-              onComplete={onComplete}
-              disabled={loading}
-              error={error}
-              testIDPrefix="pin-sheet"
-            />
-          </View>
+              <View style={styles.pad}>
+                <PinKeypad
+                  value={pin}
+                  onChange={setPin}
+                  onComplete={onComplete}
+                  disabled={loading}
+                  error={error}
+                  testIDPrefix="pin-sheet"
+                />
+              </View>
 
-          {typeof attemptsLeft === 'number' && attemptsLeft > 0 ? (
-            <Text style={[styles.attempts, { color: colors.warning }]}>
-              {attemptsLeft} {attemptsLeft === 1 ? 'attempt' : 'attempts'} left
-            </Text>
-          ) : null}
+              {typeof attemptsLeft === 'number' && attemptsLeft > 0 ? (
+                <Text style={[styles.attempts, { color: colors.warning }]}>
+                  {attemptsLeft} {attemptsLeft === 1 ? 'attempt' : 'attempts'} left
+                </Text>
+              ) : null}
+            </>
+          )}
 
           <TouchableOpacity
             onPress={onDismiss}
@@ -147,6 +180,7 @@ const styles = StyleSheet.create({
     marginTop: 4,
     paddingHorizontal: 8,
   },
+  setupBlock: { alignSelf: 'stretch', gap: 14, marginTop: 4 },
   pad: { alignSelf: 'stretch', marginTop: 14 },
   attempts: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5, marginTop: 6 },
   cancel: { paddingVertical: 14, alignItems: 'center', alignSelf: 'stretch' },

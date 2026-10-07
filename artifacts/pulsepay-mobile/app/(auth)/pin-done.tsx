@@ -10,9 +10,14 @@ import { Banner } from '@/components/StateViews';
 export default function PinDoneScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ changed?: string; holdMessage?: string }>();
+  const params = useLocalSearchParams<{
+    changed?: string;
+    holdMessage?: string;
+    returnToTransaction?: string;
+  }>();
 
   const changed = params.changed === '1';
+  const returnToTransaction = params.returnToTransaction === '1';
   const holdMessage = typeof params.holdMessage === 'string' ? params.holdMessage : '';
 
   return (
@@ -49,7 +54,11 @@ export default function PinDoneScreen() {
         ) : null}
       </View>
 
-      <Button title="Done" onPress={() => router.replace('/(tabs)')} size="lg" />
+      <Button
+        title={returnToTransaction ? 'Continue transaction' : 'Done'}
+        onPress={() => (returnToTransaction ? router.back() : router.replace('/(tabs)'))}
+        size="lg"
+      />
     </View>
   );
 }

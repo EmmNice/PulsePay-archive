@@ -5502,7 +5502,7 @@ export async function registerRoutes(
         message: account
           ? "Identity verified and your account number is ready."
           : provisioningError
-            ?? "Identity verified. Your account number is being created — check back shortly.",
+            ?? "Identity verified, but no account number was created. Open Home and tap the account-number message to try again.",
         account,
         ...(provisioningError ? { accountProvisioningError: provisioningError } : {}),
       }); return; }

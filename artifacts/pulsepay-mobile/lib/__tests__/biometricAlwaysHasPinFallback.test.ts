@@ -61,7 +61,10 @@ describe('the money step-up prompts biometrics first, then falls back', () => {
 describe('the card privacy gate keeps the PIN reachable — PIN-first, biometric optional', () => {
   it('does not auto-fire the biometric on entry', () => {
     expect(GATE).not.toContain('autoPrompted');
-    const effect = GATE.slice(GATE.indexOf('let cancelled = false'), GATE.indexOf('}, [gated]'));
+    const effect = GATE.slice(
+      GATE.indexOf('let cancelled = false'),
+      GATE.indexOf('}, [canUnlockWithExistingPin, gated]'),
+    );
     expect(effect).toContain('checkBiometricAvailability');
     expect(effect).not.toContain('runBiometric');
   });

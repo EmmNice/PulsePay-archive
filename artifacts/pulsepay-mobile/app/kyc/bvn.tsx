@@ -187,7 +187,7 @@ export default function BvnScreen() {
     onSuccess: (data) => {
       if (data.accountProvisioningError) {
         finish(
-          'Identity verified. Your account number is still being created — it will appear shortly.',
+          'Identity verified, but no account number was created. Check Home and tap the account-number message to try again.',
         );
         return;
       }
@@ -273,7 +273,7 @@ export default function BvnScreen() {
         subtitle={
           step === 'otp'
             ? 'Enter the code we sent you'
-            : 'Unlocks transfers and your account number'
+            : 'Required to create your account number and enable transfers'
         }
       />
 

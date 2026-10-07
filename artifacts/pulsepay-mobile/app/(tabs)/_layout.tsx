@@ -9,7 +9,6 @@ import { SymbolView } from 'expo-symbols';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { FinMark } from '@/components/brand/FinMark';
 import { useAuth } from '@/context/AuthContext';
-import { needsPinSetup, PIN_SETUP_REQUIRED_HREF } from '@/lib/pinSetupGate';
 import { registrationHref, registrationStop } from '@/lib/registrationGate';
 
 const tabLabel =
@@ -40,15 +39,11 @@ export default function TabLayout() {
   const { user } = useAuth();
 
   /*
-   * The app is not usable until the transaction PIN is set. Every route into the app — sign-in,
-   * sign-up, a restored session, a notification deep link — lands on these tabs, so this is the one
-   * place that catches them all. The server already refuses every payment from an account with no PIN;
-   * this stops the customer reaching an app that would then refuse them at the last step.
+   * Registration ends after verified contact details and the About You profile. Transaction-PIN
+   * setup is deliberately deferred until the customer first confirms a transaction.
    */
-  // Unfinished registration first (email, phone, details), then the PIN — the same order sign-up runs.
   const stop = registrationStop(user);
-  if (stop && stop !== 'pin' && user) return <Redirect href={registrationHref(stop, user.email)} />;
-  if (needsPinSetup(user)) return <Redirect href={PIN_SETUP_REQUIRED_HREF} />;
+  if (stop && user) return <Redirect href={registrationHref(stop, user.email)} />;
 
   return (
     <Tabs

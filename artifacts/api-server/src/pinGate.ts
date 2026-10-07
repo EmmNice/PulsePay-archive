@@ -57,17 +57,20 @@ export async function checkPinForDebit(
   }
 
   const [rec] = await db
-    .select({ transferPinHash: users.transferPinHash })
+    .select({
+      transferPinHash: users.transferPinHash,
+      forcesPinReset: users.forcesPinReset,
+    })
     .from(users)
     .where(eq(users.id, userId));
-  if (!rec?.transferPinHash) {
+  if (!rec?.transferPinHash || rec.forcesPinReset) {
     return {
       ok: false,
       status: 403,
       body: {
         code: PIN_GATE_CODES.setupRequired,
         message:
-          "Set your 4-digit transaction PIN before sending money. Your funds are safe — this is a one-time setup.",
+          "Create or reset your 4-digit transaction PIN before moving money. Your funds are safe — this is a one-time security step.",
       },
     };
   }

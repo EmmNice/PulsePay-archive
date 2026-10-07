@@ -396,7 +396,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // The server sends the user flat (older builds wrapped it in `user`).
     const signedIn = (body?.user ?? (body?.id !== undefined ? body : null)) as User | null;
     const stop = registrationStop(signedIn);
-    return { type: 'success', registrationPending: stop !== null && stop !== 'pin' };
+    return { type: 'success', registrationPending: stop !== null };
   }, [refreshUser, settleAfterSignIn]);
 
   const biometricLogin = useCallback(async (): Promise<BiometricLoginResult> => {
@@ -646,8 +646,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const verifyPin = useCallback(async (pin: string): Promise<PinVerifyResult> => {
     try {
-      await api.post('/api/pin/verify', { pin });
-      return { valid: true };
+      const data = await api.post<{
+        valid?: boolean;
+        noPinSet?: boolean;
+        locked?: boolean;
+        lockedUntil?: string;
+        attemptsLeft?: number;
+        error?: string;
+        message?: string;
+      }>('/api/pin/verify', { pin });
+
+      if (data.valid === true) return { valid: true };
+      const code = data.noPinSet
+        ? 'PIN_SETUP_REQUIRED'
+        : data.locked
+          ? 'ACCOUNT_LOCKED'
+          : 'WRONG_PIN';
+      return {
+        valid: false,
+        code,
+        message:
+          data.message ??
+          data.error ??
+          (data.noPinSet
+            ? 'Create your transaction PIN to continue.'
+            : data.locked
+              ? 'Money-out transactions are temporarily paused.'
+              : 'Incorrect transaction PIN.'),
+        attemptsLeft: data.attemptsLeft,
+        locked: data.locked === true,
+        restrictedUntil: data.lockedUntil,
+      };
     } catch (err) {
       if (err instanceof ApiError) {
         const data = (err.data ?? {}) as Record<string, unknown>;
