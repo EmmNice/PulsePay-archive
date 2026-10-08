@@ -1,4 +1,5 @@
 import { lazyProviderBaseUrl, looksLikeSandboxUrl } from "./env";
+import { configuredPsbReferenceEra, psbReferenceEraIssue } from "./psb-reference-era.js";
 
 const psbVasBaseUrl = lazyProviderBaseUrl(
   "PSB_VAS_BASE_URL",
@@ -16,12 +17,11 @@ const PSB_VAS_DEBIT_ACCOUNT =
   normalizeAccountNumber(process.env.PSB_VAS_DEBIT_ACCOUNT) ??
   normalizeAccountNumber(process.env.PSB_WAAS_DEBIT_ACCOUNT);
 
-// Phase-one rollback safety: an era belongs to binaries that can mint namespaced
-// references. If this legacy binary sees one, stop new 9PSB vends rather than
-// silently resuming collision-prone legacy references.
-const PSB_VAS_REFERENCE_ERA_PRESENT = !!(process.env.PSB_VAS_REFERENCE_ERA ?? "").trim();
-export const psbVasEnabled =
-  !!(PSB_VAS_API_KEY && PSB_VAS_SECRET_KEY) && !PSB_VAS_REFERENCE_ERA_PRESENT;
+export const psbVasRecoveryEnabled = !!(PSB_VAS_API_KEY && PSB_VAS_SECRET_KEY);
+export const psbVasReferenceEra = configuredPsbReferenceEra();
+export const psbVasReferenceEraIssue = psbReferenceEraIssue(process.env.PSB_VAS_REFERENCE_ERA);
+/** New vends require credentials plus an era; recovery requires only credentials. */
+export const psbVasEnabled = !!(psbVasRecoveryEnabled && psbVasReferenceEra);
 
 export const psbVasDebitAccountIssue: string | null = (() => {
   const raw = process.env.PSB_VAS_DEBIT_ACCOUNT ?? process.env.PSB_WAAS_DEBIT_ACCOUNT;
@@ -136,7 +136,7 @@ let inFlightAuth: Promise<string> | null = null;
 
 async function getToken(): Promise<string> {
   if (cachedToken && Date.now() < cachedToken.expiresAt) return cachedToken.token;
-  if (!psbVasEnabled) throw new Error("9PSB VAS credentials not configured");
+  if (!psbVasRecoveryEnabled) throw new Error("9PSB VAS credentials not configured");
   if (inFlightAuth) return inFlightAuth;
 
   inFlightAuth = authenticate().finally(() => {

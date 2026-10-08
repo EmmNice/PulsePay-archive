@@ -17,9 +17,11 @@ vi.mock("../db", () => ({
 
 const getTopupStatus = vi.fn();
 const getBillsPaymentStatus = vi.fn();
+let recoveryEnabled = true;
 
 vi.mock("../psb-vas", () => ({
-  psbVasEnabled: true,
+  psbVasEnabled: false,
+  get psbVasRecoveryEnabled() { return recoveryEnabled; },
   vasSandboxMode: () => true,
   toPsbNetworkName: (n: string) => n.trim().toUpperCase(),
   purchaseAirtime: vi.fn(),
@@ -93,6 +95,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  recoveryEnabled = true;
   getTopupStatus.mockReset();
   getBillsPaymentStatus.mockReset();
   await client.exec(`
@@ -125,6 +128,23 @@ async function seedProcessing(opts: {
   return { walletId, txId: t.rows[0]!.id };
 }
 
+async function seedRefundedMissingCredit() {
+  const w = await client.query<{ id: number }>(
+    `INSERT INTO wallets (user_id, balance) VALUES ('u-refund', '500.00') RETURNING id`,
+  );
+  const walletId = w.rows[0]!.id;
+  const t = await client.query<{ id: number }>(
+    `INSERT INTO transactions
+       (from_wallet_id, amount, type, status, direction, note, bill_provider,
+        gateway_transaction_reference, created_at)
+     VALUES ($1, '100.00', 'airtime', 'refunded', 'DEBIT', 'Airtime', 'psb',
+             '9PAR80000000000001', now() - interval '10 minutes')
+     RETURNING id`,
+    [walletId],
+  );
+  return { walletId, txId: t.rows[0]!.id };
+}
+
 const rowOf = async (txId: number) =>
   (
     await client.query<{
@@ -151,6 +171,20 @@ const refundRows = async (txId: number) =>
     await client.query(`SELECT id FROM transactions WHERE gateway_transaction_reference = $1`, [
       `REFUND-${txId}`,
     ])
+  ).rows;
+
+const refundDetails = async (txId: number) =>
+  (
+    await client.query<{
+      amount: string;
+      type: string;
+      direction: string;
+      to_wallet_id: number;
+    }>(
+      `SELECT amount, type, direction, to_wallet_id
+         FROM transactions WHERE gateway_transaction_reference = $1`,
+      [`REFUND-${txId}`],
+    )
   ).rows;
 
 async function waitOutBackoff(txId: number): Promise<void> {
@@ -375,5 +409,47 @@ describe("scope", () => {
     await seedProcessing({ minutesOld: 1 });
     await reconcilePendingBills();
     expect(getTopupStatus).not.toHaveBeenCalled();
+  });
+});
+
+describe("database-only missing refund repair", () => {
+  it("credits a refunded debit even when recovery credentials are unavailable", async () => {
+    recoveryEnabled = false;
+    const { walletId, txId } = await seedRefundedMissingCredit();
+
+    await reconcilePendingBills();
+
+    expect(getTopupStatus).not.toHaveBeenCalled();
+    expect(getBillsPaymentStatus).not.toHaveBeenCalled();
+    expect(await balanceOf(walletId)).toBe("600.00");
+    expect(await refundDetails(txId)).toEqual([
+      {
+        amount: "100.00",
+        type: "bill_refund",
+        direction: "CREDIT",
+        to_wallet_id: walletId,
+      },
+    ]);
+  });
+
+  it("is idempotent across sequential sweeps", async () => {
+    recoveryEnabled = false;
+    const { walletId, txId } = await seedRefundedMissingCredit();
+
+    await reconcilePendingBills();
+    await reconcilePendingBills();
+
+    expect(await balanceOf(walletId)).toBe("600.00");
+    expect(await refundRows(txId)).toHaveLength(1);
+  });
+
+  it("is idempotent across concurrent sweeps", async () => {
+    recoveryEnabled = false;
+    const { walletId, txId } = await seedRefundedMissingCredit();
+
+    await Promise.all([reconcilePendingBills(), reconcilePendingBills()]);
+
+    expect(await balanceOf(walletId)).toBe("600.00");
+    expect(await refundRows(txId)).toHaveLength(1);
   });
 });

@@ -190,10 +190,13 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
   const base = { source: "provider" as const, fetchedAt: now.toISOString() };
 
   const chain = providersFor("bills");
-  const psbInChain = chain.includes("psb");
+  const psbEligible = chain.includes("psb") && psbVas.psbVasEnabled;
+  const vtpassEligible = chain.includes("vtpass");
 
-  if (!psbInChain) {
-    const routed = networkForFallback(await networkNameFor(phone), phone);
+  if (!psbEligible) {
+    const routed = vtpassEligible
+      ? networkForFallback(await networkNameFor(phone), phone)
+      : null;
     const plans = routed
       ? await vtpassMnoDataPlans(routed).catch((e: any) => {
           console.warn(`[DataPlans] VTpass catalogue failed for ${routed}: ${e?.message}`);
@@ -202,7 +205,7 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
       : [];
     if (plans.length) {
       console.log(
-        `[DataPlans] bills chain is [${chain.join(" → ")}] — 9PSB is not in it, ` +
+        `[DataPlans] bills chain is [${chain.join(" → ")}] — 9PSB is absent or not eligible, ` +
           `so ${routed} bundles come from VTpass (${plans.length}).`,
       );
       cache.set(routed ?? `phone:${phone}`, { plans, fetchedAt: Date.now() });
@@ -215,18 +218,6 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
         ? `We do not sell data bundles for ${routed} yet.`
         : "We could not load data bundles just now. Please try again shortly.",
       network: routed,
-      plans: [],
-      buckets: [],
-    };
-  }
-
-  if (!psbVas.psbVasEnabled) {
-    return {
-      ...base,
-      available: false,
-      reason:
-        "Data bundles are unavailable right now. Please try again shortly.",
-      network: null,
       plans: [],
       buckets: [],
     };
@@ -267,7 +258,7 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
       const named = typeof network === "string" ? network.trim() : "";
       const unsupportedNetwork = named !== "" && !supported.includes(named.toUpperCase());
 
-      if (isVtpassOnlyNetwork(named)) {
+      if (vtpassEligible && isVtpassOnlyNetwork(named)) {
         const vtplans = await vtpassDataPlans(named).catch((e: any) => {
           console.warn(`[DataPlans] VTpass fallback failed for ${named}: ${e?.message}`);
           return [] as NormalisedDataPlan[];
@@ -295,7 +286,7 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
   } catch (err: any) {
     recordProviderFailure("psb-vas", "getDataPlans", err);
 
-    const fallbackNetwork = networkForFallback(network, phone);
+    const fallbackNetwork = vtpassEligible ? networkForFallback(network, phone) : null;
     if (fallbackNetwork) {
       const vtplans = await vtpassMnoDataPlans(fallbackNetwork).catch((e: any) => {
         console.warn(`[DataPlans] VTpass MNO fallback failed for ${fallbackNetwork}: ${e?.message}`);

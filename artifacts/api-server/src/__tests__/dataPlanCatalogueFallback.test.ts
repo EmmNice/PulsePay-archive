@@ -5,8 +5,9 @@ const getDataPlans = vi.fn(async () => {
 });
 const getPhoneNetwork = vi.fn(async () => "Airtel");
 
+let vasEnabled = true;
 vi.mock("../psb-vas", () => ({
-  psbVasEnabled: true,
+  get psbVasEnabled() { return vasEnabled; },
   vasSandboxMode: false,
   getDataPlans: (...a: unknown[]) => getDataPlans(...(a as [])),
   getPhoneNetwork: (...a: unknown[]) => getPhoneNetwork(...(a as [])),
@@ -37,8 +38,13 @@ const { VTPASS_PLAN_TAG } = await import("../billers/vtpassPlanTag.js");
 const { invalidateVtpassCatalogue } = await import("../billers/vtpassCatalogue.js");
 
 const PHONE = "08031234567";
+const ORIGINAL_PROVIDER_BILLS = process.env.PROVIDER_BILLS;
+const ORIGINAL_BILL_PROVIDER = process.env.BILL_PROVIDER;
 
 beforeEach(() => {
+  process.env.PROVIDER_BILLS = "psb,vtpass,flutterwave";
+  delete process.env.BILL_PROVIDER;
+  vasEnabled = true;
   resetDataPlanCache();
   invalidateVtpassCatalogue();
   getDataPlans.mockClear();
@@ -48,6 +54,37 @@ beforeEach(() => {
   serviceVariations.mockImplementation(async (serviceID: string) =>
     serviceID === "airtel-data" ? AIRTEL_VARIATIONS : [],
   );
+});
+
+afterEach(() => {
+  if (ORIGINAL_PROVIDER_BILLS === undefined) delete process.env.PROVIDER_BILLS;
+  else process.env.PROVIDER_BILLS = ORIGINAL_PROVIDER_BILLS;
+  if (ORIGINAL_BILL_PROVIDER === undefined) delete process.env.BILL_PROVIDER;
+  else process.env.BILL_PROVIDER = ORIGINAL_BILL_PROVIDER;
+});
+
+describe("when 9PSB is unavailable for new vends", () => {
+  it("uses VTpass directly when the reference-era gate disables 9PSB", async () => {
+    vasEnabled = false;
+    const c = await getDataPlanCatalogue("08021234567");
+    expect(c.available).toBe(true);
+    expect(c.plans).toHaveLength(3);
+    expect(getDataPlans).not.toHaveBeenCalled();
+    expect(serviceVariations).toHaveBeenCalled();
+  });
+
+  it("does not advertise VTpass plans when VTpass is absent from the vend chain", async () => {
+    delete process.env.PROVIDER_BILLS;
+    delete process.env.BILL_PROVIDER;
+    vasEnabled = false;
+
+    const c = await getDataPlanCatalogue("08021234567");
+
+    expect(c.available).toBe(false);
+    expect(c.plans).toEqual([]);
+    expect(getDataPlans).not.toHaveBeenCalled();
+    expect(serviceVariations).not.toHaveBeenCalled();
+  });
 });
 
 describe("when 9PSB's catalogue call throws", () => {
@@ -144,17 +181,11 @@ describe("the fallback does not fabricate a catalogue", () => {
 });
 
 describe("the catalogue honours the configured bills chain", () => {
-  const ENV = process.env;
-
   beforeEach(() => {
     resetDataPlanCache();
     invalidateVtpassCatalogue();
     delete process.env.PROVIDER_BILLS;
     delete process.env.BILL_PROVIDER;
-  });
-
-  afterEach(() => {
-    process.env = ENV;
   });
 
   it("does not ask 9PSB at all when it is not in the chain", async () => {
