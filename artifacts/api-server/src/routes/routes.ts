@@ -2767,6 +2767,135 @@ export async function registerRoutes(
     });
   });
 
+  app.post("/api/internal/diag/psb-live-electricity-probe", async (req, res) => {
+    const expectedToken = String(process.env.PSB_LIVE_DIAGNOSTIC_TOKEN ?? "");
+    const suppliedToken = String(req.get("x-pulsepay-diagnostic-token") ?? "");
+    const expiresAt = String(process.env.PSB_LIVE_DIAGNOSTIC_EXPIRES_AT ?? "");
+    if (
+      process.env.PSB_LIVE_BILL_PROBE_ENABLED !== "true" ||
+      !livePsbDiagnosticAuthorized(expectedToken, suppliedToken, expiresAt)
+    ) {
+      return res.status(404).json({ message: "Not found" });
+    }
+    if (!psbVas.vasSandboxMode()) {
+      return res.status(409).json({ code: "PROBE_SANDBOX_ONLY" });
+    }
+
+    const reference = String(process.env.PSB_LIVE_BILL_PROBE_REFERENCE ?? "").trim().toUpperCase();
+    if (!/^9PE\d{15}$/.test(reference)) {
+      return res.status(503).json({ code: "PROBE_CONFIGURATION_INVALID" });
+    }
+
+    const billerId = "CW-01";
+    const customerId = "12345678910";
+    const itemId = "E01E";
+    const amount = 1_000;
+    const customerPhone = "08012345678";
+    const validation = await psbVas.validateBillerInputs({
+      billerId,
+      customerId,
+      itemId,
+      amount,
+    }).catch(() => null);
+    if (!validation?.customerName || !validation.otherField) {
+      return res.status(409).json({ code: "DOCUMENTED_ELECTRICITY_FIXTURE_NOT_VERIFIED" });
+    }
+
+    const [claim] = await db
+      .insert(webhookLogs)
+      .values({
+        provider: "psb-live-electricity-probe",
+        eventRef: reference,
+        eventType: `${billerId}:${itemId}`,
+        status: "claimed",
+      })
+      .onConflictDoNothing({ target: [webhookLogs.provider, webhookLogs.eventRef] })
+      .returning({ id: webhookLogs.id });
+    const mode = claim ? "vend-once" as const : "status-only" as const;
+
+    let vend:
+      | { ok: true; status: string; messageCategory: string; tokenPresent: boolean }
+      | { ok: false; errorCategory: string; responseCode: string | null }
+      | { ok: null; status: "NOT_REPEATED" };
+    if (claim) {
+      try {
+        const result = await psbVas.initiateBillsPayment({
+          customerId,
+          billerId,
+          itemId,
+          customerPhone,
+          customerName: validation.customerName,
+          otherField: validation.otherField,
+          amount,
+          transactionReference: reference,
+        });
+        vend = {
+          ok: true,
+          status: safePsbDiagnosticStatus(result.status),
+          messageCategory: classifyPsbDiagnosticMessage(result.message),
+          tokenPresent: !!result.token,
+        };
+      } catch (error: any) {
+        vend = {
+          ok: false,
+          errorCategory: classifyPsbDiagnosticMessage(error?.message ?? error),
+          responseCode: safePsbDiagnosticResponseCode(psbVas.vasResponseCode(error)),
+        };
+      }
+    } else {
+      vend = { ok: null, status: "NOT_REPEATED" };
+    }
+
+    const status = await psbVas.getBillsPaymentStatus(reference)
+      .then((result) => ({
+        ok: true as const,
+        status: safePsbDiagnosticStatus(result.status),
+        descriptionCategory: classifyPsbDiagnosticMessage(result.description),
+      }))
+      .catch((error: any) => ({
+        ok: false as const,
+        errorCategory: classifyPsbDiagnosticMessage(error?.message ?? error),
+        responseCode: safePsbDiagnosticResponseCode(psbVas.vasResponseCode(error)),
+      }));
+
+    if (claim) {
+      const vendSucceeded = vend.ok === true && vend.status === "SUCCESS";
+      const vendDefinitivelyFailed =
+        vend.ok === false && ["300", "400", "401", "403", "404"].includes(vend.responseCode ?? "");
+      const statusSucceeded = status.ok && status.status === "SUCCESS";
+      const statusFailed = status.ok && status.status === "FAILED";
+      await db
+        .update(webhookLogs)
+        .set({
+          status:
+            vendSucceeded || statusSucceeded
+              ? "processed"
+              : vendDefinitivelyFailed || statusFailed
+                ? "failed"
+                : "pending",
+          processedAt: new Date(),
+        })
+        .where(eq(webhookLogs.id, claim.id));
+    }
+
+    console.info(
+      `[9PSB Live Electricity Probe] ${reference} mode=${mode} ` +
+        `vend=${vend.ok === true ? vend.status : vend.ok === false ? vend.errorCategory : vend.status} ` +
+        `status=${status.ok ? status.status : status.errorCategory}`,
+    );
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({
+      reference,
+      mode,
+      billerId,
+      itemId,
+      amount,
+      validation: { ok: true },
+      vend,
+      status,
+    });
+  });
+
   app.post("/api/internal/diag/vtpass-live-probe/:kind", async (req, res) => {
     const expectedToken = String(process.env.PSB_LIVE_DIAGNOSTIC_TOKEN ?? "");
     const suppliedToken = String(req.get("x-pulsepay-diagnostic-token") ?? "");
