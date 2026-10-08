@@ -2223,6 +2223,8 @@ export async function registerRoutes(
         providerStatus: transactions.providerStatus,
         reconciliationStatus: transactions.reconciliationStatus,
         reconciliationNote: transactions.reconciliationNote,
+        note: transactions.note,
+        amount: transactions.amount,
         createdAt: transactions.createdAt,
       })
       .from(transactions)
@@ -2266,6 +2268,56 @@ export async function registerRoutes(
       }),
     );
 
+    const configuredProbeSourceId = Number.parseInt(
+      String(process.env.PSB_LIVE_PROBE_SOURCE_TX ?? ""),
+      10,
+    );
+    const latestAirtime = recent.find(
+      (row) => row.type === "airtime" && row.id === configuredProbeSourceId,
+    );
+    const airtimeNote = String(latestAirtime?.note ?? "");
+    const airtimeParts = /^Airtime top-up \(([^)]+)\) for (.+)$/.exec(airtimeNote);
+    const probePhone = airtimeParts ? normalizeNgPhone(airtimeParts[2] ?? "") : null;
+    const selectedNetwork = airtimeParts
+      ? psbVas.toPsbNetworkName(airtimeParts[1] ?? "")
+      : null;
+    const safeNetwork = (value: string | null): string | null =>
+      value && ["MTN", "AIRTEL", "GLO", "9MOBILE"].includes(value) ? value : value ? "OTHER" : null;
+
+    const destinationChecks = probePhone && latestAirtime
+      ? await Promise.all([
+          psbVas.getPhoneNetwork(probePhone)
+            .then((network) => ({
+              ok: true as const,
+              network: safeNetwork(psbVas.toPsbNetworkName(network)),
+            }))
+            .catch((error: any) => ({
+              ok: false as const,
+              category: classifyPsbDiagnosticMessage(error?.message ?? error),
+              responseCode: safePsbDiagnosticResponseCode(psbVas.vasResponseCode(error)),
+            })),
+          psbVas.getDataPlans(probePhone)
+            .then((plans) => ({ ok: true as const, planCount: plans.length }))
+            .catch((error: any) => ({
+              ok: false as const,
+              category: classifyPsbDiagnosticMessage(error?.message ?? error),
+              responseCode: safePsbDiagnosticResponseCode(psbVas.vasResponseCode(error)),
+            })),
+        ]).then(([network, dataPlans]) => ({
+          sourceTransactionId: latestAirtime.id,
+          destinationNormalizes: true,
+          selectedNetwork: safeNetwork(selectedNetwork),
+          network,
+          dataPlans,
+        }))
+      : {
+          sourceTransactionId: latestAirtime?.id ?? null,
+          destinationNormalizes: false,
+          selectedNetwork: safeNetwork(selectedNetwork),
+          network: null,
+          dataPlans: null,
+        };
+
     const [authResult, categories] = await Promise.all([
       psbVas.testConnection().catch((error: any) => ({
         ok: false,
@@ -2276,7 +2328,7 @@ export async function registerRoutes(
         .catch((error: any) => ({
           ok: false as const,
           category: classifyPsbDiagnosticMessage(error?.message ?? error),
-          responseCode: psbVas.vasResponseCode(error),
+          responseCode: safePsbDiagnosticResponseCode(psbVas.vasResponseCode(error)),
         })),
     ]);
     const auth = authResult.ok
@@ -2303,6 +2355,7 @@ export async function registerRoutes(
       },
       auth,
       categories,
+      destinationChecks,
       recent: recent.map((row) => ({
         transactionId: row.id,
         type: row.type,
@@ -2315,6 +2368,167 @@ export async function registerRoutes(
         createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : null,
       })),
       providerStatuses,
+    });
+  });
+
+  app.post("/api/internal/diag/psb-live-probe", async (req, res) => {
+    const expectedToken = String(process.env.PSB_LIVE_DIAGNOSTIC_TOKEN ?? "");
+    const suppliedToken = String(req.get("x-pulsepay-diagnostic-token") ?? "");
+    const expiresAt = String(process.env.PSB_LIVE_DIAGNOSTIC_EXPIRES_AT ?? "");
+    if (
+      process.env.PSB_LIVE_PROBE_ENABLED !== "true" ||
+      !livePsbDiagnosticAuthorized(expectedToken, suppliedToken, expiresAt)
+    ) {
+      return res.status(404).json({ message: "Not found" });
+    }
+
+    if (!psbVas.vasSandboxMode()) {
+      return res.status(409).json({ code: "PROBE_SANDBOX_ONLY" });
+    }
+
+    const sourceTransactionId = Number.parseInt(
+      String(process.env.PSB_LIVE_PROBE_SOURCE_TX ?? ""),
+      10,
+    );
+    const reference = String(process.env.PSB_LIVE_PROBE_REFERENCE ?? "").trim().toUpperCase();
+    const amount = Number.parseInt(String(process.env.PSB_LIVE_PROBE_AMOUNT ?? ""), 10);
+    if (
+      !Number.isSafeInteger(sourceTransactionId) ||
+      sourceTransactionId <= 0 ||
+      !/^9PA\d{15}$/.test(reference) ||
+      !Number.isSafeInteger(amount) ||
+      amount !== 100
+    ) {
+      return res.status(503).json({ code: "PROBE_CONFIGURATION_INVALID" });
+    }
+
+    const [source] = await db
+      .select({
+        id: transactions.id,
+        type: transactions.type,
+        status: transactions.status,
+        note: transactions.note,
+        billProvider: transactions.billProvider,
+      })
+      .from(transactions)
+      .where(eq(transactions.id, sourceTransactionId))
+      .limit(1);
+    const [refund] = await db
+      .select({ id: transactions.id })
+      .from(transactions)
+      .where(eq(transactions.gatewayTransactionReference, `REFUND-${sourceTransactionId}`))
+      .limit(1);
+
+    const noteParts = /^Airtime top-up \(([^)]+)\) for (.+)$/.exec(String(source?.note ?? ""));
+    const phone = noteParts ? normalizeNgPhone(noteParts[2] ?? "") : null;
+    const network = noteParts ? psbVas.toPsbNetworkName(noteParts[1] ?? "") : "";
+    if (
+      !source ||
+      source.type !== "airtime" ||
+      source.status !== "refunded" ||
+      source.billProvider !== "psb" ||
+      !refund ||
+      !phone ||
+      !["MTN", "AIRTEL", "GLO", "9MOBILE"].includes(network)
+    ) {
+      return res.status(409).json({ code: "SOURCE_TRANSACTION_NOT_SAFE" });
+    }
+
+    res.setHeader("Cache-Control", "no-store");
+
+    // The unique (provider,eventRef) index is the cross-process/restart one-time gate.
+    // A prior claim always becomes status-only recovery; it can never vend again.
+    const [claim] = await db
+      .insert(webhookLogs)
+      .values({
+        provider: "psb-live-probe",
+        eventRef: reference,
+        eventType: "airtime_probe",
+        status: "claimed",
+      })
+      .onConflictDoNothing({
+        target: [webhookLogs.provider, webhookLogs.eventRef],
+      })
+      .returning({ id: webhookLogs.id });
+    const mode = claim ? "vend-once" as const : "status-only" as const;
+
+    let vend:
+      | { ok: true; status: string; messageCategory: string }
+      | { ok: false; errorCategory: string; responseCode: string | null }
+      | { ok: null; status: "NOT_REPEATED" };
+    if (claim) {
+      try {
+        const result = await psbVas.purchaseAirtime({
+          phoneNumber: phone,
+          network,
+          amount,
+          transactionReference: reference,
+        });
+        vend = {
+          ok: true,
+          status: safePsbDiagnosticStatus(result.status),
+          messageCategory: classifyPsbDiagnosticMessage(result.message),
+        };
+      } catch (error: any) {
+        vend = {
+          ok: false,
+          errorCategory: classifyPsbDiagnosticMessage(error?.message ?? error),
+          responseCode: safePsbDiagnosticResponseCode(psbVas.vasResponseCode(error)),
+        };
+      }
+    } else {
+      vend = { ok: null, status: "NOT_REPEATED" };
+    }
+
+    const status = await psbVas.getTopupStatus(reference)
+      .then((result) => ({
+        ok: true as const,
+        status: safePsbDiagnosticStatus(result.status),
+        descriptionCategory: classifyPsbDiagnosticMessage(result.description),
+      }))
+      .catch((error: any) => ({
+        ok: false as const,
+        errorCategory: classifyPsbDiagnosticMessage(error?.message ?? error),
+        responseCode: safePsbDiagnosticResponseCode(psbVas.vasResponseCode(error)),
+      }));
+
+    if (claim) {
+      const vendSucceeded = vend.ok === true && vend.status === "SUCCESS";
+      const vendDefinitivelyFailed =
+        vend.ok === false &&
+        ["300", "400", "401", "403", "404"].includes(vend.responseCode ?? "");
+      const statusSucceeded = status.ok && status.status === "SUCCESS";
+      const statusFailed = status.ok && status.status === "FAILED";
+      const auditStatus =
+        vendSucceeded || statusSucceeded
+          ? "processed"
+          : vendDefinitivelyFailed || statusFailed
+            ? "failed"
+            : "pending";
+      await db
+        .update(webhookLogs)
+        .set({ status: auditStatus, processedAt: new Date() })
+        .where(eq(webhookLogs.id, claim.id));
+    }
+
+    const vendSummary = vend.ok === true
+      ? vend.status
+      : vend.ok === false
+        ? vend.errorCategory
+        : vend.status;
+    console.info(
+      `[9PSB Live Probe] ${reference} mode=${mode} vend=${vendSummary} ` +
+        `status=${status.ok ? status.status : status.errorCategory}`,
+    );
+    return res.json({
+      sourceTransactionId,
+      reference,
+      referenceFormat: "historical-18-character-numeric",
+      network,
+      amount,
+      mode,
+      vend,
+      status,
     });
   });
 
