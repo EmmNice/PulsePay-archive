@@ -2451,12 +2451,26 @@ export async function registerRoutes(
       String(process.env.PSB_LIVE_PROBE_SOURCE_TX ?? ""),
       10,
     );
-    const reference = String(process.env.PSB_LIVE_PROBE_REFERENCE ?? "").trim().toUpperCase();
+    const referenceIndex = Number.parseInt(String(req.query.referenceIndex ?? ""), 10);
+    const configuredReferences = String(process.env.PSB_LIVE_PROBE_REFERENCES ?? "")
+      .split(",")
+      .map((value) => value.trim().toUpperCase())
+      .filter(Boolean);
+    const reference = configuredReferences[referenceIndex] ?? "";
     const amount = Number.parseInt(String(process.env.PSB_LIVE_PROBE_AMOUNT ?? ""), 10);
+    const documentedReferenceShape =
+      /^9PA\d{15}$/.test(reference) ||
+      /^VAS29PSBA\d{9,16}$/.test(reference) ||
+      /^\d{18,25}$/.test(reference);
     if (
       !Number.isSafeInteger(sourceTransactionId) ||
       sourceTransactionId <= 0 ||
-      !/^9PA\d{15}$/.test(reference) ||
+      !Number.isSafeInteger(referenceIndex) ||
+      referenceIndex < 0 ||
+      referenceIndex >= configuredReferences.length ||
+      !documentedReferenceShape ||
+      reference.length < 18 ||
+      reference.length > 25 ||
       !Number.isSafeInteger(amount) ||
       amount !== 100
     ) {
@@ -2592,8 +2606,13 @@ export async function registerRoutes(
     );
     return res.json({
       sourceTransactionId,
+      referenceIndex,
       reference,
-      referenceFormat: "historical-18-character-numeric",
+      referenceFormat: /^\d+$/.test(reference)
+        ? "provider-documented-numeric"
+        : reference.startsWith("VAS29PSBA")
+          ? "provider-documented-vas29psba"
+          : "pulsepay-historical-9pa",
       destinationMode: useHistoricalFixture ? "historical-sandbox-fixture" : "refunded-source",
       network,
       amount,
