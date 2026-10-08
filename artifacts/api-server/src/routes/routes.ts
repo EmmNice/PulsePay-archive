@@ -297,6 +297,7 @@ import bcrypt from "bcryptjs";
 import * as transfers from "../transfers";
 import * as bills from "../bills";
 import * as psbWaas from "../psb-waas";
+import { buildPsbDiagnostic } from "../psb-diagnostic.js";
 import * as billerBrandService from "../billers/brandService";
 import {
   customerFacingDiscountRules,
@@ -966,6 +967,7 @@ export async function registerRoutes(
     res.json(computeReadiness(process.env, {
       psbWaasEnabled: psbWaas.psbWaasEnabled,
       psbVasEnabled: psbVas.psbVasEnabled,
+      psbVasRecoveryEnabled: psbVas.psbVasRecoveryEnabled,
       psbVasDebitAccountConfigured: psbVas.psbVasDebitAccountConfigured,
       vtpassEnabled: paymentConfig.vtpass.enabled,
       swervEnabled: paymentConfig.swerv.enabled,
@@ -2191,30 +2193,17 @@ export async function registerRoutes(
   });
 
   app.get(["/api/diag/psb", "/api/admin/diag/psb"], isAdminMiddleware, async (_req, res) => {
-    const waasConfigured = psbWaas.psbWaasEnabled;
-    const vasConfigured = psbVas.psbVasEnabled;
-    const [waasAuth, vasAuth] = await Promise.all([
-      waasConfigured ? psbWaas.testConnection() : Promise.resolve({ ok: false, message: "not configured" }),
-      vasConfigured ? psbVas.testConnection() : Promise.resolve({ ok: false, message: "not configured" }),
-    ]);
-    res.json({
-      waasConfigured,
-      waasAuthOk: waasAuth.ok,
-      waasAuthMessage: waasAuth.message,
-      vasConfigured,
-      vasAuthOk: vasAuth.ok,
-      vasAuthMessage: vasAuth.message,
+    res.json(await buildPsbDiagnostic({
+      waasConfigured: psbWaas.psbWaasEnabled,
+      waasTestConnection: psbWaas.testConnection,
+      vasRecoveryConfigured: psbVas.psbVasRecoveryEnabled,
+      vasNewVendsEnabled: psbVas.psbVasEnabled,
+      vasTestConnection: psbVas.testConnection,
       vasDebitAccountConfigured: psbVas.psbVasDebitAccountConfigured,
-      ...(psbVas.psbVasDebitAccountIssue ? { vasDebitAccountIssue: psbVas.psbVasDebitAccountIssue } : {}),
-      billsReady:
-        vasConfigured && vasAuth.ok && psbVas.psbVasDebitAccountConfigured &&
-        !psbVas.psbVasDebitAccountIssue,
-      ...(psbVas.psbVasDebitAccountConfigured ? {} : {
-        vasDebitAccountHint:
-          "Set PSB_VAS_DEBIT_ACCOUNT (falls back to PSB_WAAS_DEBIT_ACCOUNT). " +
-          "Without it airtime, data, electricity and cable all fail at vend time.",
-      }),
-    });
+      vasDebitAccountIssue: psbVas.psbVasDebitAccountIssue,
+      vasReferenceEraConfigured: !!psbVas.psbVasReferenceEra,
+      vasReferenceEraIssue: psbVas.psbVasReferenceEraIssue,
+    }));
   });
 
   app.get(["/api/diag/kyc-provider", "/api/admin/diag/kyc-provider"], isAdminMiddleware, async (_req, res) => {

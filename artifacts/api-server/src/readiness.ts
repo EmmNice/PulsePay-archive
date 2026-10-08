@@ -47,6 +47,7 @@ export type ReadinessCheck =
   | "psbWaas"
   | "psbVas"
   | "psbVasDebitAccount"
+  | "psbVasReferenceEra"
   | "vtpass"
   | "suregifts"
   | "suregiftsWebhook"
@@ -96,6 +97,11 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
   psbVasDebitAccount: {
     envVars: ["PSB_VAS_DEBIT_ACCOUNT"],
     breaks: "Airtime, data, electricity and cable all throw at vend time, even though the VAS keys authenticate.",
+    blocking: true,
+  },
+  psbVasReferenceEra: {
+    envVars: ["PSB_VAS_REFERENCE_ERA"],
+    breaks: "Fresh database transaction IDs can reuse old 9PSB references, so new vends are disabled until a unique era is configured.",
     blocking: true,
   },
   vtpass: {
@@ -214,6 +220,8 @@ export interface ProviderFlags {
   recentBillVends?: { at: string | null; kind: string; provider: string | null; status: string }[];
   psbWaasEnabled: boolean;
   psbVasEnabled: boolean;
+  /** Credentials can remain usable for recovery while new vending is disabled by a missing era. */
+  psbVasRecoveryEnabled?: boolean;
   psbVasDebitAccountConfigured: boolean;
   vtpassEnabled: boolean;
   swervEnabled: boolean;
@@ -307,8 +315,11 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
   const configured: Record<ReadinessCheck, boolean> = {
     database: !!(env.PRIMARY_DATABASE_URL || env.DATABASE_URL),
     psbWaas: flags.psbWaasEnabled,
-    psbVas: flags.psbVasEnabled,
+    psbVas: flags.psbVasRecoveryEnabled ?? flags.psbVasEnabled,
     psbVasDebitAccount: flags.psbVasDebitAccountConfigured,
+    psbVasReferenceEra:
+      !(flags.psbVasRecoveryEnabled ?? flags.psbVasEnabled) ||
+      /^[A-Z][A-Z0-9]$/.test((env.PSB_VAS_REFERENCE_ERA ?? "").trim().toUpperCase()),
     vtpass: flags.vtpassEnabled,
     suregifts: !!(env.SUREGIFTS_PUBLIC_KEY && env.SUREGIFTS_SECRET_KEY),
     suregiftsWebhook: !!env.SUREGIFTS_WEBHOOK_SECRET,
@@ -422,7 +433,7 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
       walletsAndTransfers: configured.database && configured.psbWaas,
       inboundBankFunding: configured.psbWaas && configured.psbInboundWebhook,
       bills:
-        (configured.psbVas && configured.psbVasDebitAccount) ||
+        (configured.psbVas && configured.psbVasDebitAccount && configured.psbVasReferenceEra) ||
         configured.vtpass ||
         configured.flutterwave,
       cardFunding: configured.flutterwave && configured.flutterwaveWebhookSecret,

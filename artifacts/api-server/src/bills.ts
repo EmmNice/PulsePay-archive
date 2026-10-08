@@ -256,18 +256,28 @@ export const getVtpassProductMap = () => vtpass.getProductMap();
 export const setVtpassProductMap = (map: vtpass.VtpassProductMap) => vtpass.setProductMap(map);
 export const getVtpassVariations = (serviceID: string) => vtpassApi.serviceVariations(serviceID);
 
-const BILL_RECONCILERS: Partial<Record<ProviderName, () => Promise<void>>> = {
-  psb: () => psb.reconcilePendingBills(),
-  vtpass: () => vtpass.reconcilePendingBills(),
-  flutterwave: () => flw.reconcilePendingBills(),
+type BillReconciler = {
+  run: () => Promise<void>;
+  /** Maintenance still has useful work when this provider cannot accept new vends. */
+  runWhenVendingDisabled?: boolean;
+};
+
+const BILL_RECONCILERS: Partial<Record<ProviderName, BillReconciler>> = {
+  psb: {
+    run: () => psb.reconcilePendingBills(),
+    // Repairs database-only missing refunds and can recover stored historical references.
+    runWhenVendingDisabled: true,
+  },
+  vtpass: { run: () => vtpass.reconcilePendingBills() },
+  flutterwave: { run: () => flw.reconcilePendingBills() },
 };
 
 export const reconcilePendingBills = async () => {
-  for (const [name, reconcile] of Object.entries(BILL_RECONCILERS) as Array<
-    [ProviderName, () => Promise<void>]
+  for (const [name, reconciler] of Object.entries(BILL_RECONCILERS) as Array<
+    [ProviderName, BillReconciler]
   >) {
-    if (!billProviderEligible(name)) continue;
-    await reconcile().catch((e: any) =>
+    if (!reconciler.runWhenVendingDisabled && !billProviderEligible(name)) continue;
+    await reconciler.run().catch((e: any) =>
       console.error(`[BillRecon] ${name} pass failed:`, e?.message),
     );
   }

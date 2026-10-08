@@ -4,6 +4,7 @@ process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 process.env.PSB_VAS_API_KEY = "test-key";
 process.env.PSB_VAS_SECRET_KEY = "test-secret";
 process.env.PSB_VAS_DEBIT_ACCOUNT = "1100011303";
+process.env.PSB_VAS_REFERENCE_ERA = "T1";
 
 const realFetch = globalThis.fetch;
 

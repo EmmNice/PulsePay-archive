@@ -162,3 +162,41 @@ describe("a sandbox provider host is blocking in production", () => {
     expect(breaks).toMatch(/debited and refunded/i);
   });
 });
+
+describe("the 9PSB VAS reference era survives fresh database sequences", () => {
+  it("reports the era separately while credentials remain available for recovery", () => {
+    for (const era of [undefined, "", "1A", "ABC", "A-"]) {
+      const r = computeReadiness(
+        { ...(era === undefined ? {} : { PSB_VAS_REFERENCE_ERA: era }) } as NodeJS.ProcessEnv,
+        flags({
+          psbVasEnabled: false,
+          psbVasRecoveryEnabled: true,
+          psbVasDebitAccountConfigured: true,
+        }),
+      );
+      expect(r.checks.psbVas.configured, String(era)).toBe(true);
+      expect(r.checks.psbVasReferenceEra.configured, String(era)).toBe(false);
+      expect(r.features.bills, String(era)).toBe(false);
+      expect(blockingChecks(r)).toContain("psbVasReferenceEra");
+    }
+  });
+
+  it("accepts the staged era and does not demand one when no VAS credentials exist", () => {
+    const enabled = computeReadiness(
+      { PSB_VAS_REFERENCE_ERA: "r8" } as NodeJS.ProcessEnv,
+      flags({
+        psbVasEnabled: true,
+        psbVasRecoveryEnabled: true,
+        psbVasDebitAccountConfigured: true,
+      }),
+    );
+    expect(enabled.checks.psbVasReferenceEra.configured).toBe(true);
+    expect(enabled.features.bills).toBe(true);
+
+    const disabled = computeReadiness(
+      {} as NodeJS.ProcessEnv,
+      flags({ psbVasEnabled: false, psbVasRecoveryEnabled: false }),
+    );
+    expect(disabled.checks.psbVasReferenceEra.configured).toBe(true);
+  });
+});

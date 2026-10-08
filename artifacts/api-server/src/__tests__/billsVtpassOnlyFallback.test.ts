@@ -33,10 +33,12 @@ vi.mock("../psb-vas", () => ({
   psbVasDebitAccountConfigured: true,
 }));
 
+const stampWhere = vi.fn(async () => []);
+const stampSet = vi.fn(() => ({ where: stampWhere }));
+const stampUpdate = vi.fn(() => ({ set: stampSet }));
+
 vi.mock("../db", () => ({
-  get db(): never {
-    throw new Error("the database must not be touched — no wallet movement is owed here");
-  },
+  db: { update: stampUpdate },
   pool: {},
 }));
 vi.mock("../storage", () => ({
@@ -65,6 +67,9 @@ function opts(kind: "airtime" | "data", productKey: string) {
 beforeEach(() => {
   purchaseData.mockClear();
   purchaseAirtime.mockClear();
+  stampUpdate.mockClear();
+  stampSet.mockClear();
+  stampWhere.mockClear();
 });
 
 describe("psbSellsNetwork", () => {
@@ -108,6 +113,7 @@ describe("9PSB reports unconfigured for a product it cannot sell", () => {
     await deliverBill(opts("data", "spectranet:vt-1000"));
     expect(purchaseData).not.toHaveBeenCalled();
     expect(purchaseAirtime).not.toHaveBeenCalled();
+    expect(stampUpdate).not.toHaveBeenCalled();
   });
 
   it("still refuses a malformed data key, without reaching the provider", async () => {
@@ -128,6 +134,7 @@ describe("a VTpass-sourced bundle for a network 9PSB DOES sell", () => {
     await deliverBill(opts("data", "MTN:vt:mtn-1gb-1000"));
     expect(purchaseData).not.toHaveBeenCalled();
     expect(purchaseAirtime).not.toHaveBeenCalled();
+    expect(stampUpdate).not.toHaveBeenCalled();
   });
 
   it("honours the tag for every network 9PSB sells", async () => {

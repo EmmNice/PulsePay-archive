@@ -29,36 +29,44 @@ const vtpassDeliver = vi.fn(
 const flwDeliver = vi.fn(
   async (_opts: Attempt): Promise<ProviderResult> => ({ status: "unconfigured" }),
 );
+const psbReconcile = vi.fn(async () => {});
+const vtpassReconcile = vi.fn(async () => {});
+const flwReconcile = vi.fn(async () => {});
+let psbEnabled = true;
+let vtpassEnabled = true;
+let flwEnabled = false;
 
 vi.mock("../psb-bills", () => ({
   deliverBill: (o: Attempt) => psbDeliver(o),
   getProductMap: vi.fn(),
   setProductMap: vi.fn(),
   verifyBillerCustomer: vi.fn(),
-  reconcilePendingBills: vi.fn(),
+  reconcilePendingBills: () => psbReconcile(),
 }));
 vi.mock("../vtpass-bills", () => ({
   deliverBill: (o: Attempt) => vtpassDeliver(o),
-  billProviderEnabled: () => true,
+  billProviderEnabled: () => vtpassEnabled,
   getProductMap: vi.fn(),
   setProductMap: vi.fn(),
-  reconcilePendingBills: vi.fn(),
+  reconcilePendingBills: () => vtpassReconcile(),
 }));
 vi.mock("../flutterwave-bills", () => ({
   deliverBill: (o: Attempt) => flwDeliver(o),
   getProductMap: vi.fn(),
   setProductMap: vi.fn(),
-  reconcilePendingBills: vi.fn(),
+  reconcilePendingBills: () => flwReconcile(),
   getBillerCategories: vi.fn(),
   getElectricityBillers: vi.fn(),
 }));
 vi.mock("../psb-vas", () => ({
-  psbVasEnabled: true,
+  get psbVasEnabled() { return psbEnabled; },
   getCategories: vi.fn(),
   getCategoryBillers: vi.fn(),
   getBillerFields: vi.fn(),
 }));
-vi.mock("../flutterwave", () => ({ flutterwaveEnabled: false }));
+vi.mock("../flutterwave", () => ({
+  get flutterwaveEnabled() { return flwEnabled; },
+}));
 vi.mock("../vtpass", () => ({ serviceVariations: vi.fn() }));
 vi.mock("../billers/vtpassCatalogue", () => ({ verifyVtpassCustomer: vi.fn() }));
 vi.mock("../refundGuard", () => ({ isDuplicateRefund: () => false }));
@@ -91,10 +99,16 @@ function opts(transactionId: number) {
 }
 
 beforeEach(() => {
+  psbEnabled = true;
+  vtpassEnabled = true;
+  flwEnabled = false;
   resetBillProviderHealth();
   psbDeliver.mockClear();
   vtpassDeliver.mockClear();
   flwDeliver.mockClear();
+  psbReconcile.mockClear();
+  vtpassReconcile.mockClear();
+  flwReconcile.mockClear();
   process.env.PROVIDER_BILLS = "psb,vtpass";
 });
 
@@ -213,5 +227,19 @@ describe("the same rule applies to VTpass", () => {
     await bills.deliverBill(opts(7002));
     expect(psbDeliver).toHaveBeenCalledTimes(1);
     expect(vtpassDeliver).not.toHaveBeenCalled();
+  });
+});
+
+describe("bill reconciliation scheduler policy", () => {
+  it("runs maintenance that opts in while all new vending is disabled", async () => {
+    psbEnabled = false;
+    vtpassEnabled = false;
+    flwEnabled = false;
+
+    await bills.reconcilePendingBills();
+
+    expect(psbReconcile).toHaveBeenCalledOnce();
+    expect(vtpassReconcile).not.toHaveBeenCalled();
+    expect(flwReconcile).not.toHaveBeenCalled();
   });
 });

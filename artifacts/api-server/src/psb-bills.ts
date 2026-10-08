@@ -33,6 +33,7 @@ import { claimBillRefund, markBillRefunded } from "./bills/outcomeRecord.js";
 import { catalogueBillerId } from "./billerCatalogue.js";
 import {
   psbVasEnabled,
+  psbVasRecoveryEnabled,
   toPsbNetworkName,
   purchaseAirtime,
   purchaseData,
@@ -125,9 +126,10 @@ export function namespacedBillReference(kind: BillKind, txId: number, eraInput: 
   return ref;
 }
 
-/** Phase-one compatibility release: production keeps legacy generation until every reader is ready. */
+/** Generates legacy references only when no era is configured (tests and historical tooling). */
 export function billReference(kind: BillKind, txId: number): string {
-  return legacyBillReference(kind, txId);
+  const era = process.env.PSB_VAS_REFERENCE_ERA;
+  return era ? namespacedBillReference(kind, txId, era) : legacyBillReference(kind, txId);
 }
 
 /**
@@ -1218,14 +1220,15 @@ const SANDBOX_TERMINAL_MS = parseInt(process.env.PSB_VAS_SANDBOX_STUCK_MS ?? "18
 const PRODUCTION_ESCALATE_MS = 24 * 60 * 60 * 1000;
 
 export async function reconcilePendingBills(): Promise<void> {
-  if (!psbVasEnabled) return;
   const now = Date.now();
   const olderThan = new Date(now - 3 * 60 * 1000);
   const sandbox = vasSandboxMode();
   const terminalAfterMs = sandbox ? SANDBOX_TERMINAL_MS : PRODUCTION_ESCALATE_MS;
   const escalateBefore = new Date(now - terminalAfterMs);
 
-  const stale = await db.select().from(transactions).where(and(
+  const canRequeryProvider = psbVasRecoveryEnabled ?? psbVasEnabled;
+  const stale = canRequeryProvider
+    ? await db.select().from(transactions).where(and(
     eq(transactions.status, "processing"),
     inArray(transactions.type, BILL_TYPES as unknown as string[]),
     lt(transactions.createdAt, olderThan),
@@ -1245,7 +1248,8 @@ export async function reconcilePendingBills(): Promise<void> {
      * refund branch.
      */
     or(isNull(transactions.billProvider), eq(transactions.billProvider, "psb")),
-  ));
+  ))
+    : [];
   /*
    * NOT an early return any more.
    *

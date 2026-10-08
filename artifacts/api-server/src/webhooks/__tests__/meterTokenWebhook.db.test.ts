@@ -378,10 +378,16 @@ describe("decoding a 9PSB bill reference back to a transaction", () => {
     }
   });
 
-  it("changes the provider identity when a fresh database era reuses the same row ids", () => {
-    expect(billReference("airtime", 2)).toBe("9PA000000000000002");
-    expect(namespacedBillReference("airtime", 2, "R8")).toBe("9PAR80000000000002");
-    expect(namespacedBillReference("data", 4, "R8")).toBe("9PDR80000000000004");
+  it("activates the configured database era for new provider identities", () => {
+    const previous = process.env.PSB_VAS_REFERENCE_ERA;
+    process.env.PSB_VAS_REFERENCE_ERA = "R8";
+    try {
+      expect(billReference("airtime", 2)).toBe("9PAR80000000000002");
+      expect(billReference("data", 4)).toBe("9PDR80000000000004");
+    } finally {
+      if (previous === undefined) delete process.env.PSB_VAS_REFERENCE_ERA;
+      else process.env.PSB_VAS_REFERENCE_ERA = previous;
+    }
   });
 
   it("strips 9PSB's PPY- prefix, in any casing", () => {
