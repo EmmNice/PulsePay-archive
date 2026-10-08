@@ -2495,17 +2495,22 @@ export async function registerRoutes(
       .limit(1);
 
     const noteParts = /^Airtime top-up \(([^)]+)\) for (.+)$/.exec(String(source?.note ?? ""));
+    const useDocumentedFixture = process.env.PSB_LIVE_PROBE_USE_DOCUMENTED_FIXTURE === "true";
     const useHistoricalFixture = process.env.PSB_LIVE_PROBE_USE_HISTORICAL_FIXTURE === "true";
-    const phone = useHistoricalFixture
-      ? "09124455555"
-      : noteParts
-        ? normalizeNgPhone(noteParts[2] ?? "")
-        : null;
-    const network = useHistoricalFixture
-      ? "AIRTEL"
-      : noteParts
-        ? psbVas.toPsbNetworkName(noteParts[1] ?? "")
-        : "";
+    const phone = useDocumentedFixture
+      ? "08012345678"
+      : useHistoricalFixture
+        ? "09124455555"
+        : noteParts
+          ? normalizeNgPhone(noteParts[2] ?? "")
+          : null;
+    const network = useDocumentedFixture
+      ? "MTN"
+      : useHistoricalFixture
+        ? "AIRTEL"
+        : noteParts
+          ? psbVas.toPsbNetworkName(noteParts[1] ?? "")
+          : "";
     if (
       !source ||
       source.type !== "airtime" ||
@@ -2613,10 +2618,150 @@ export async function registerRoutes(
         : reference.startsWith("VAS29PSBA")
           ? "provider-documented-vas29psba"
           : "pulsepay-historical-9pa",
-      destinationMode: useHistoricalFixture ? "historical-sandbox-fixture" : "refunded-source",
+      destinationMode: useDocumentedFixture
+        ? "provider-documented-sandbox-fixture"
+        : useHistoricalFixture
+          ? "historical-sandbox-fixture"
+          : "refunded-source",
       network,
       amount,
       mode,
+      vend,
+      status,
+    });
+  });
+
+  app.post("/api/internal/diag/psb-live-data-probe", async (req, res) => {
+    const expectedToken = String(process.env.PSB_LIVE_DIAGNOSTIC_TOKEN ?? "");
+    const suppliedToken = String(req.get("x-pulsepay-diagnostic-token") ?? "");
+    const expiresAt = String(process.env.PSB_LIVE_DIAGNOSTIC_EXPIRES_AT ?? "");
+    if (
+      process.env.PSB_LIVE_DATA_PROBE_ENABLED !== "true" ||
+      !livePsbDiagnosticAuthorized(expectedToken, suppliedToken, expiresAt)
+    ) {
+      return res.status(404).json({ message: "Not found" });
+    }
+    if (!psbVas.vasSandboxMode()) {
+      return res.status(409).json({ code: "PROBE_SANDBOX_ONLY" });
+    }
+
+    const reference = String(process.env.PSB_LIVE_DATA_PROBE_REFERENCE ?? "").trim().toUpperCase();
+    if (!/^9PD\d{15}$/.test(reference)) {
+      return res.status(503).json({ code: "PROBE_CONFIGURATION_INVALID" });
+    }
+
+    const phone = "08012345678";
+    const amount = 500;
+    const plans = await psbVas.getDataPlans(phone);
+    const plan = plans.find(
+      (item) =>
+        /^[-A-Za-z0-9_.]+$/.test(String(item.productId ?? "")) &&
+        Number.parseFloat(String(item.amount ?? "")) === amount,
+    );
+    if (!plan) {
+      return res.status(409).json({ code: "DOCUMENTED_PLAN_AMOUNT_NOT_AVAILABLE" });
+    }
+
+    const [claim] = await db
+      .insert(webhookLogs)
+      .values({
+        provider: "psb-live-data-probe",
+        eventRef: reference,
+        eventType: plan.productId,
+        status: "claimed",
+      })
+      .onConflictDoNothing({ target: [webhookLogs.provider, webhookLogs.eventRef] })
+      .returning({ id: webhookLogs.id });
+    const [existing] = claim
+      ? [{ id: claim.id, productId: plan.productId }]
+      : await db
+          .select({ id: webhookLogs.id, productId: webhookLogs.eventType })
+          .from(webhookLogs)
+          .where(
+            and(
+              eq(webhookLogs.provider, "psb-live-data-probe"),
+              eq(webhookLogs.eventRef, reference),
+            ),
+          )
+          .limit(1);
+    if (!existing?.productId || !/^[-A-Za-z0-9_.]+$/.test(existing.productId)) {
+      return res.status(409).json({ code: "PROBE_CLAIM_UNRECOVERABLE" });
+    }
+
+    const mode = claim ? "vend-once" as const : "status-only" as const;
+    let vend:
+      | { ok: true; status: string; messageCategory: string }
+      | { ok: false; errorCategory: string; responseCode: string | null }
+      | { ok: null; status: "NOT_REPEATED" };
+    if (claim) {
+      try {
+        const result = await psbVas.purchaseData({
+          phoneNumber: phone,
+          network: "MTN",
+          productId: existing.productId,
+          amount,
+          transactionReference: reference,
+        });
+        vend = {
+          ok: true,
+          status: safePsbDiagnosticStatus(result.status),
+          messageCategory: classifyPsbDiagnosticMessage(result.message),
+        };
+      } catch (error: any) {
+        vend = {
+          ok: false,
+          errorCategory: classifyPsbDiagnosticMessage(error?.message ?? error),
+          responseCode: safePsbDiagnosticResponseCode(psbVas.vasResponseCode(error)),
+        };
+      }
+    } else {
+      vend = { ok: null, status: "NOT_REPEATED" };
+    }
+
+    const status = await psbVas.getTopupStatus(reference)
+      .then((result) => ({
+        ok: true as const,
+        status: safePsbDiagnosticStatus(result.status),
+        descriptionCategory: classifyPsbDiagnosticMessage(result.description),
+      }))
+      .catch((error: any) => ({
+        ok: false as const,
+        errorCategory: classifyPsbDiagnosticMessage(error?.message ?? error),
+        responseCode: safePsbDiagnosticResponseCode(psbVas.vasResponseCode(error)),
+      }));
+
+    if (claim) {
+      const vendSucceeded = vend.ok === true && vend.status === "SUCCESS";
+      const vendDefinitivelyFailed =
+        vend.ok === false && ["300", "400", "401", "403", "404"].includes(vend.responseCode ?? "");
+      const statusSucceeded = status.ok && status.status === "SUCCESS";
+      const statusFailed = status.ok && status.status === "FAILED";
+      await db
+        .update(webhookLogs)
+        .set({
+          status:
+            vendSucceeded || statusSucceeded
+              ? "processed"
+              : vendDefinitivelyFailed || statusFailed
+                ? "failed"
+                : "pending",
+          processedAt: new Date(),
+        })
+        .where(eq(webhookLogs.id, claim.id));
+    }
+
+    console.info(
+      `[9PSB Live Data Probe] ${reference} mode=${mode} ` +
+        `vend=${vend.ok === true ? vend.status : vend.ok === false ? vend.errorCategory : vend.status} ` +
+        `status=${status.ok ? status.status : status.errorCategory}`,
+    );
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({
+      reference,
+      mode,
+      network: "MTN",
+      productId: existing.productId,
+      amount,
       vend,
       status,
     });

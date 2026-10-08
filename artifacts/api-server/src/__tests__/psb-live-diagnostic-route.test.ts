@@ -7,9 +7,12 @@ const start = source.indexOf('app.get("/api/internal/diag/psb-live-contract"');
 const end = source.indexOf('app.post("/api/internal/diag/psb-live-probe"', start);
 const route = source.slice(start, end);
 const probeStart = end;
-const probeEnd = source.indexOf('app.post("/api/internal/diag/vtpass-live-probe/:kind"', probeStart);
+const probeEnd = source.indexOf('app.post("/api/internal/diag/psb-live-data-probe"', probeStart);
 const probeRoute = source.slice(probeStart, probeEnd);
-const vtpassProbeStart = probeEnd;
+const dataProbeStart = probeEnd;
+const dataProbeEnd = source.indexOf('app.post("/api/internal/diag/vtpass-live-probe/:kind"', dataProbeStart);
+const dataProbeRoute = source.slice(dataProbeStart, dataProbeEnd);
+const vtpassProbeStart = dataProbeEnd;
 const vtpassProbeEnd = source.indexOf('app.get(["/api/diag/psb"', vtpassProbeStart);
 const vtpassProbeRoute = source.slice(vtpassProbeStart, vtpassProbeEnd);
 
@@ -62,8 +65,11 @@ describe("one-time monetary 9PSB probe safety contract", () => {
     expect(probeRoute).toContain("!psbVas.vasSandboxMode()");
     expect(probeRoute).toContain("PSB_LIVE_PROBE_SOURCE_TX");
     expect(probeRoute).toContain("PSB_LIVE_PROBE_USE_HISTORICAL_FIXTURE");
+    expect(probeRoute).toContain("PSB_LIVE_PROBE_USE_DOCUMENTED_FIXTURE");
     expect(probeRoute).toContain('"09124455555"');
+    expect(probeRoute).toContain('"08012345678"');
     expect(probeRoute).toContain('"AIRTEL"');
+    expect(probeRoute).toContain('"MTN"');
     expect(probeRoute).toContain("PSB_LIVE_PROBE_REFERENCES");
     expect(probeRoute).toContain("/^9PA\\d{15}$/");
     expect(probeRoute).toContain("/^VAS29PSBA\\d{9,16}$/");
@@ -154,6 +160,50 @@ describe("one-time VTpass bill-contract probes", () => {
       "update(wallets)",
     ]) {
       expect(vtpassProbeRoute, forbidden).not.toContain(forbidden);
+    }
+  });
+});
+
+
+describe("exact provider-documented 9PSB data flow", () => {
+  it("fetches a current ₦500 plan before sending the documented payload fields", () => {
+    expect(dataProbeStart).toBeGreaterThan(-1);
+    expect(dataProbeEnd).toBeGreaterThan(dataProbeStart);
+    expect(dataProbeRoute).toContain('PSB_LIVE_DATA_PROBE_ENABLED !== "true"');
+    expect(dataProbeRoute).toContain("!psbVas.vasSandboxMode()");
+    expect(dataProbeRoute).toContain('const phone = "08012345678"');
+    expect(dataProbeRoute).toContain("const amount = 500");
+    expect(dataProbeRoute).toContain("psbVas.getDataPlans(phone)");
+    expect(dataProbeRoute).toContain("psbVas.purchaseData");
+    expect(dataProbeRoute).toContain('network: "MTN"');
+    expect(dataProbeRoute).toContain("productId: existing.productId");
+    expect(dataProbeRoute).toContain("transactionReference: reference");
+  });
+
+  it("claims the exact reference before one data vend and makes repeats status-only", () => {
+    const claimAt = dataProbeRoute.indexOf(".onConflictDoNothing");
+    const vendAt = dataProbeRoute.indexOf("psbVas.purchaseData");
+    expect(claimAt).toBeGreaterThan(-1);
+    expect(vendAt).toBeGreaterThan(claimAt);
+    expect(dataProbeRoute).toContain('provider: "psb-live-data-probe"');
+    expect(dataProbeRoute).toContain('mode = claim ? "vend-once"');
+    expect(dataProbeRoute).toContain("getTopupStatus(reference)");
+    expect(dataProbeRoute.match(/purchaseData/g)).toHaveLength(1);
+  });
+
+  it("does not touch a customer transaction or wallet", () => {
+    for (const forbidden of [
+      "creditWallet",
+      "debitWallet",
+      "refundOnce",
+      "purchaseAirtime",
+      "initiateBillsPayment",
+      "insert(transactions)",
+      "update(transactions)",
+      "insert(wallets)",
+      "update(wallets)",
+    ]) {
+      expect(dataProbeRoute, forbidden).not.toContain(forbidden);
     }
   });
 });
