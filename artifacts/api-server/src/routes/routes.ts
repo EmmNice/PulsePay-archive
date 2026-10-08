@@ -328,6 +328,12 @@ import { vtpassCatalogueStatus } from "../billers/vtpassCatalogue";
 import { broadbandCatalogue, broadbandProviders, resolveBroadbandPlan } from "../broadband";
 import { paymentConfig } from "../payment/config/PaymentConfig.js";
 import { PaymentError } from "../payment/types/errors";
+import {
+  classifyPsbDiagnosticMessage,
+  livePsbDiagnosticAuthorized,
+  safePsbDiagnosticResponseCode,
+  safePsbDiagnosticStatus,
+} from "../psb-live-diagnostic.js";
 import { recordProviderFailure, recentProviderFailures, scrubProviderMessage } from "../providerDiag";
 import { VirtualAccountConflictError } from "../virtualAccountIntegrity";
 import { timingReport, timingTotals } from "../requestTiming";
@@ -2189,6 +2195,126 @@ export async function registerRoutes(
         "host is handing out DYNAMIC egress addresses (Railway does this): whitelisting a single " +
         "IP will break on the next redeploy. For reliable whitelisting the platform must be " +
         "given a STATIC/dedicated egress IP and that one address whitelisted.",
+    });
+  });
+
+  app.get("/api/internal/diag/psb-live-contract", async (req, res) => {
+    const expectedToken = String(process.env.PSB_LIVE_DIAGNOSTIC_TOKEN ?? "");
+    const suppliedToken = String(req.get("x-pulsepay-diagnostic-token") ?? "");
+    const expiresAt = String(process.env.PSB_LIVE_DIAGNOSTIC_EXPIRES_AT ?? "");
+    if (!livePsbDiagnosticAuthorized(expectedToken, suppliedToken, expiresAt)) {
+      return res.status(404).json({ message: "Not found" });
+    }
+
+    res.setHeader("Cache-Control", "no-store");
+
+    const endpoint = psbVas.psbVasEndpointReport();
+
+    const debitAccount = String(
+      process.env.PSB_VAS_DEBIT_ACCOUNT ?? process.env.PSB_WAAS_DEBIT_ACCOUNT ?? "",
+    ).trim();
+
+    const recent = await db
+      .select({
+        id: transactions.id,
+        type: transactions.type,
+        status: transactions.status,
+        providerReference: transactions.gatewayTransactionReference,
+        providerStatus: transactions.providerStatus,
+        reconciliationStatus: transactions.reconciliationStatus,
+        reconciliationNote: transactions.reconciliationNote,
+        createdAt: transactions.createdAt,
+      })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.billProvider, "psb"),
+          inArray(transactions.type, ["airtime", "data", "electricity", "cable"]),
+        ),
+      )
+      .orderBy(desc(transactions.createdAt))
+      .limit(5);
+
+    const refundRefs = recent.map((row) => `REFUND-${row.id}`);
+    const refundRows = refundRefs.length
+      ? await db
+          .select({ reference: transactions.gatewayTransactionReference })
+          .from(transactions)
+          .where(inArray(transactions.gatewayTransactionReference, refundRefs))
+      : [];
+    const recordedRefunds = new Set(refundRows.map((row) => row.reference));
+
+    const providerStatuses = await Promise.all(
+      recent.map(async (row) => {
+        if (!row.providerReference) return { transactionId: row.id, status: "not queried: no reference" };
+        try {
+          const result = row.type === "airtime" || row.type === "data"
+            ? await psbVas.getTopupStatus(row.providerReference)
+            : await psbVas.getBillsPaymentStatus(row.providerReference);
+          return {
+            transactionId: row.id,
+            status: safePsbDiagnosticStatus(result.status),
+            descriptionCategory: classifyPsbDiagnosticMessage(result.description),
+          };
+        } catch (error: any) {
+          return {
+            transactionId: row.id,
+            errorCategory: classifyPsbDiagnosticMessage(error?.message ?? error),
+            responseCode: safePsbDiagnosticResponseCode(psbVas.vasResponseCode(error)),
+          };
+        }
+      }),
+    );
+
+    const [authResult, categories] = await Promise.all([
+      psbVas.testConnection().catch((error: any) => ({
+        ok: false,
+        message: error?.message ?? String(error),
+      })),
+      psbVas.getCategories()
+        .then((items) => ({ ok: true as const, count: items.length }))
+        .catch((error: any) => ({
+          ok: false as const,
+          category: classifyPsbDiagnosticMessage(error?.message ?? error),
+          responseCode: psbVas.vasResponseCode(error),
+        })),
+    ]);
+    const auth = authResult.ok
+      ? { ok: true as const }
+      : {
+          ok: false as const,
+          category: classifyPsbDiagnosticMessage(authResult.message),
+        };
+
+    return res.json({
+      endpoint: {
+        ...endpoint,
+        explicitVasBaseConfigured: !!process.env.PSB_VAS_BASE_URL,
+        fallbackBaseConfigured: !!process.env.PSB_BASE_URL,
+        sandboxLike: psbVas.vasSandboxMode(),
+        providerEnvironment: String(process.env.PROVIDER_ENV ?? "").trim() || null,
+      },
+      credentialsConfigured: psbVas.psbVasRecoveryEnabled,
+      debitAccount: {
+        configured: psbVas.psbVasDebitAccountConfigured,
+        issue: psbVas.psbVasDebitAccountIssue,
+        digitLength: /^\d+$/.test(debitAccount) ? debitAccount.length : null,
+        matchesLastKnownSandboxAccount: debitAccount === "1100011303",
+      },
+      auth,
+      categories,
+      recent: recent.map((row) => ({
+        transactionId: row.id,
+        type: row.type,
+        pulsepayStatus: row.status,
+        providerReference: row.providerReference,
+        providerStatusCategory: classifyPsbDiagnosticMessage(row.providerStatus),
+        reconciliationStatus: row.reconciliationStatus,
+        reconciliationNoteCategory: classifyPsbDiagnosticMessage(row.reconciliationNote),
+        refundRecorded: recordedRefunds.has(`REFUND-${row.id}`),
+        createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : null,
+      })),
+      providerStatuses,
     });
   });
 

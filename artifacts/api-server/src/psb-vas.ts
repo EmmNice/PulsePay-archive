@@ -97,6 +97,25 @@ export function vasSandboxMode(): boolean {
   return looksLikeSandboxUrl(psbVasBaseUrl());
 }
 
+/** The effective endpoint without path, credentials, query parameters, or secrets. */
+export function psbVasEndpointReport(): {
+  protocol: string | null;
+  host: string | null;
+  sandboxLike: boolean;
+} {
+  const effective = psbVasBaseUrl();
+  try {
+    const parsed = new URL(effective);
+    return {
+      protocol: parsed.protocol,
+      host: parsed.host,
+      sandboxLike: looksLikeSandboxUrl(effective),
+    };
+  } catch {
+    return { protocol: null, host: null, sandboxLike: looksLikeSandboxUrl(effective) };
+  }
+}
+
 async function vasFetchText(
   url: string,
   init: RequestInit,
