@@ -289,6 +289,13 @@ describe("funded end-to-end bill certification account", () => {
     expect(certificationRoutes).toContain("req.session.userId = userId");
   });
 
+  it("can reissue only the same active isolated account session within the certification window", () => {
+    expect(certificationRoutes).toContain('app.post("/api/internal/diag/bill-e2e-account/session"');
+    expect(certificationRoutes).toContain("CERTIFICATION_ACCOUNT_NOT_RESUMABLE");
+    expect(certificationRoutes).toContain("account.isSuspended");
+    expect(certificationRoutes).toContain("req.session.regenerate");
+  });
+
   it("cleanup refuses active work, suspends all sessions, and quarantines residual evidence", () => {
     expect(certificationRoutes).toContain('inArray(transactions.status, ["processing", "pending"])');
     expect(certificationRoutes).toContain("state IN ('in_progress', 'indeterminate')");
