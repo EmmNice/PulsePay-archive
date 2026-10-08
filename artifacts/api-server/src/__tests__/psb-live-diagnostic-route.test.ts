@@ -61,6 +61,9 @@ describe("one-time monetary 9PSB probe safety contract", () => {
     expect(probeRoute).toContain("livePsbDiagnosticAuthorized");
     expect(probeRoute).toContain("!psbVas.vasSandboxMode()");
     expect(probeRoute).toContain("PSB_LIVE_PROBE_SOURCE_TX");
+    expect(probeRoute).toContain("PSB_LIVE_PROBE_USE_HISTORICAL_FIXTURE");
+    expect(probeRoute).toContain('"09124455555"');
+    expect(probeRoute).toContain('"AIRTEL"');
     expect(probeRoute).toContain("PSB_LIVE_PROBE_REFERENCE");
     expect(probeRoute).toContain("/^9PA\\d{15}$/");
     expect(probeRoute).toContain("amount !== 100");
