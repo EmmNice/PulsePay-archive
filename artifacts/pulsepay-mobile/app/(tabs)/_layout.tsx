@@ -43,7 +43,8 @@ export default function TabLayout() {
    * setup is deliberately deferred until the customer first confirms a transaction.
    */
   const stop = registrationStop(user);
-  if (stop && user) return <Redirect href={registrationHref(stop, user.email)} />;
+  if (!user) return <Redirect href="/(auth)/login" />;
+  if (stop) return <Redirect href={registrationHref(stop, user.email)} />;
 
   return (
     <Tabs

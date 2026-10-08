@@ -205,6 +205,12 @@ async function countFailedPasswordAttempt(userId: string): Promise<number> {
  * authenticated one.
  */
 function regenerateSession(req: any): Promise<"ok" | "error" | "timeout"> {
+  if (req.__previousAuthSession === undefined) {
+    req.__previousAuthSession = {
+      sessionId: typeof req.session?.id === "string" ? req.session.id : null,
+      userId: typeof req.session?.userId === "string" ? req.session.userId : null,
+    };
+  }
   return new Promise((resolve) => {
     if (typeof req.session?.regenerate !== "function") {
       resolve("ok");
@@ -248,6 +254,20 @@ async function retireForeignBearerFamily(req: any, userId: string, endpoint: str
       await storage.disablePushDevicesOfOtherUsers(deviceId, userId);
     } catch (err) {
       console.warn("[auth] could not retire other accounts' push registrations", err);
+    }
+  }
+
+  const previous = req.__previousAuthSession as
+    | { sessionId?: string | null; userId?: string | null }
+    | undefined;
+  if (previous?.sessionId && previous.userId && previous.userId !== userId) {
+    try {
+      await revokeFamiliesForSession(previous.sessionId, "other_account_signed_in");
+      await db
+        .delete(activeSessions)
+        .where(eq(activeSessions.sessionToken, previous.sessionId));
+    } catch (err) {
+      console.warn("[auth] could not retire the previous cookie session family", err);
     }
   }
 
