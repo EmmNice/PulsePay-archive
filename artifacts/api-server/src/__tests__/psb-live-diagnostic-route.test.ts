@@ -10,9 +10,12 @@ const probeStart = end;
 const probeEnd = source.indexOf('app.post("/api/internal/diag/psb-live-data-probe"', probeStart);
 const probeRoute = source.slice(probeStart, probeEnd);
 const dataProbeStart = probeEnd;
-const dataProbeEnd = source.indexOf('app.post("/api/internal/diag/vtpass-live-probe/:kind"', dataProbeStart);
+const dataProbeEnd = source.indexOf('app.post("/api/internal/diag/psb-live-electricity-probe"', dataProbeStart);
 const dataProbeRoute = source.slice(dataProbeStart, dataProbeEnd);
-const vtpassProbeStart = dataProbeEnd;
+const electricityProbeStart = dataProbeEnd;
+const electricityProbeEnd = source.indexOf('app.post("/api/internal/diag/vtpass-live-probe/:kind"', electricityProbeStart);
+const electricityProbeRoute = source.slice(electricityProbeStart, electricityProbeEnd);
+const vtpassProbeStart = electricityProbeEnd;
 const vtpassProbeEnd = source.indexOf('app.get(["/api/diag/psb"', vtpassProbeStart);
 const vtpassProbeRoute = source.slice(vtpassProbeStart, vtpassProbeEnd);
 
@@ -205,5 +208,41 @@ describe("exact provider-documented 9PSB data flow", () => {
     ]) {
       expect(dataProbeRoute, forbidden).not.toContain(forbidden);
     }
+  });
+});
+
+
+describe("exact provider-documented 9PSB electricity flow", () => {
+  it("validates the committed fixture and forwards every required pay field", () => {
+    expect(electricityProbeStart).toBeGreaterThan(-1);
+    expect(electricityProbeEnd).toBeGreaterThan(electricityProbeStart);
+    expect(electricityProbeRoute).toContain('PSB_LIVE_BILL_PROBE_ENABLED !== "true"');
+    expect(electricityProbeRoute).toContain("!psbVas.vasSandboxMode()");
+    expect(electricityProbeRoute).toContain('const billerId = "CW-01"');
+    expect(electricityProbeRoute).toContain('const customerId = "12345678910"');
+    expect(electricityProbeRoute).toContain('const itemId = "E01E"');
+    expect(electricityProbeRoute).toContain('const customerPhone = "08012345678"');
+    expect(electricityProbeRoute).toContain("validateBillerInputs");
+    expect(electricityProbeRoute).toContain("initiateBillsPayment");
+    expect(electricityProbeRoute).toContain("customerName: validation.customerName");
+    expect(electricityProbeRoute).toContain("otherField: validation.otherField");
+  });
+
+  it("claims before the only payment and requeries the same reference", () => {
+    const claimAt = electricityProbeRoute.indexOf(".onConflictDoNothing");
+    const vendAt = electricityProbeRoute.indexOf("psbVas.initiateBillsPayment");
+    expect(claimAt).toBeGreaterThan(-1);
+    expect(vendAt).toBeGreaterThan(claimAt);
+    expect(electricityProbeRoute).toContain('provider: "psb-live-electricity-probe"');
+    expect(electricityProbeRoute).toContain('mode = claim ? "vend-once"');
+    expect(electricityProbeRoute).toContain("getBillsPaymentStatus(reference)");
+    expect(electricityProbeRoute.match(/initiateBillsPayment/g)).toHaveLength(1);
+  });
+
+  it("does not expose returned customer identity or token values", () => {
+    expect(electricityProbeRoute).toContain("validation: { ok: true }");
+    expect(electricityProbeRoute).toContain("tokenPresent: !!result.token");
+    expect(electricityProbeRoute).not.toMatch(/return res\.json\([\s\S]*customerName/);
+    expect(electricityProbeRoute).not.toMatch(/return res\.json\([\s\S]*customerPhone/);
   });
 });
