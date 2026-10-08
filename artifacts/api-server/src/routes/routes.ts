@@ -2481,8 +2481,17 @@ export async function registerRoutes(
       .limit(1);
 
     const noteParts = /^Airtime top-up \(([^)]+)\) for (.+)$/.exec(String(source?.note ?? ""));
-    const phone = noteParts ? normalizeNgPhone(noteParts[2] ?? "") : null;
-    const network = noteParts ? psbVas.toPsbNetworkName(noteParts[1] ?? "") : "";
+    const useHistoricalFixture = process.env.PSB_LIVE_PROBE_USE_HISTORICAL_FIXTURE === "true";
+    const phone = useHistoricalFixture
+      ? "09124455555"
+      : noteParts
+        ? normalizeNgPhone(noteParts[2] ?? "")
+        : null;
+    const network = useHistoricalFixture
+      ? "AIRTEL"
+      : noteParts
+        ? psbVas.toPsbNetworkName(noteParts[1] ?? "")
+        : "";
     if (
       !source ||
       source.type !== "airtime" ||
@@ -2585,6 +2594,7 @@ export async function registerRoutes(
       sourceTransactionId,
       reference,
       referenceFormat: "historical-18-character-numeric",
+      destinationMode: useHistoricalFixture ? "historical-sandbox-fixture" : "refunded-source",
       network,
       amount,
       mode,
