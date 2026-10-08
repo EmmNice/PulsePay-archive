@@ -62,13 +62,11 @@ const KIND_PREFIX: Record<BillKind, string> = {
 };
 
 /**
- * Deterministic, unique-per-transaction reference, EXACTLY 18 characters.
+ * Deterministic, provider-global transaction reference.
  *
- * The 9PSB VAS doc marks `transactionReference` as mandatory with Length 18. It
- * does not say whether that is a maximum or an exact requirement — and in the
- * same tables `phoneNumber` Length 11 is clearly exact. Producing exactly 18
- * satisfies both readings, so the ambiguity cannot bite us: an 18-char value is
- * valid under a max-18 rule too.
+ * The 9PSB VAS contract originally recorded `transactionReference` as Length
+ * 18. Live probing established that 9PSB accepts a range instead, so reference
+ * identity can include a durable PulsePay namespace without exceeding it.
  *
  * ── MEASURED: 9PSB REQUIRES 18-25, NOT "MAX 18" ──────────────────────────────
  *
@@ -90,11 +88,22 @@ const KIND_PREFIX: Record<BillKind, string> = {
  * prefix. We send and requery the bare form and that works, but it matters when reading their
  * dashboard or reconciling against a statement: the reference there will not string-match ours.
  *
- * New layout: "9P" + kind + two-character data era + 13-digit transaction id = 18.
- * Legacy `9P<kind><15 digits>` references remain readable for delayed callbacks and reconciliation.
- * The era changes only when a fresh database can reuse transaction IDs; normal deploys keep it stable.
+ * ── PROVIDER-GLOBAL NAMESPACE ──────────────────────────────────────────────
+ *
+ * 9PSB deduplicates references beyond one PulsePay database. The historical
+ * 18-character references and the first two-character R8 namespace therefore
+ * remain readable only; neither is globally unique enough for future vends.
+ *
+ * New layout: "9P" + kind + fixed eight-character permanent namespace +
+ * 13-digit transaction id = 24 characters. It stays within 9PSB's measured
+ * 18–25 range while making the namespace boundary unambiguous during callback
+ * parsing. The configured value must be allocated once and never rotated.
  */
-export const PSB_REFERENCE_LENGTH = 18;
+export const PSB_LEGACY_REFERENCE_LENGTH = 18;
+export const PSB_REFERENCE_MIN_LENGTH = 18;
+export const PSB_REFERENCE_MAX_LENGTH = 25;
+export const PSB_REFERENCE_NAMESPACE_LENGTH = 8;
+export const PSB_NAMESPACED_REFERENCE_LENGTH = 3 + PSB_REFERENCE_NAMESPACE_LENGTH + 13;
 
 function checkedTransactionId(txId: number): string {
   if (!Number.isSafeInteger(txId) || txId <= 0) {
@@ -106,30 +115,36 @@ function checkedTransactionId(txId: number): string {
 /** Legacy format retained only for parsing and reconciliation of pre-namespace rows. */
 export function legacyBillReference(kind: BillKind, txId: number): string {
   const prefix = `9P${KIND_PREFIX[kind]}`;
-  const ref = `${prefix}${checkedTransactionId(txId).padStart(PSB_REFERENCE_LENGTH - prefix.length, "0")}`;
-  if (ref.length !== PSB_REFERENCE_LENGTH) {
+  const ref = `${prefix}${checkedTransactionId(txId).padStart(PSB_LEGACY_REFERENCE_LENGTH - prefix.length, "0")}`;
+  if (ref.length !== PSB_LEGACY_REFERENCE_LENGTH) {
     throw new Error(`9PSB legacy bill reference overflow for txId ${txId}`);
   }
   return ref;
 }
 
-export function namespacedBillReference(kind: BillKind, txId: number, eraInput: string): string {
-  const era = eraInput.trim().toUpperCase();
-  if (!/^[A-Z][A-Z0-9]$/.test(era)) {
-    throw new Error("9PSB bill reference era must be two alphanumeric characters and start with a letter");
+/** Generates the permanent provider-global identity for a new 9PSB vend. */
+export function namespacedBillReference(kind: BillKind, txId: number, namespaceInput: string): string {
+  const namespace = namespaceInput.trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9]{7}$/.test(namespace)) {
+    throw new Error(
+      "9PSB bill reference namespace must be eight alphanumeric characters and start with a letter",
+    );
   }
-  const prefix = `9P${KIND_PREFIX[kind]}${era}`;
-  const ref = `${prefix}${checkedTransactionId(txId).padStart(PSB_REFERENCE_LENGTH - prefix.length, "0")}`;
-  if (ref.length !== PSB_REFERENCE_LENGTH) {
+  const prefix = `9P${KIND_PREFIX[kind]}${namespace}`;
+  const ref = `${prefix}${checkedTransactionId(txId).padStart(PSB_NAMESPACED_REFERENCE_LENGTH - prefix.length, "0")}`;
+  if (ref.length !== PSB_NAMESPACED_REFERENCE_LENGTH) {
     throw new Error(`9PSB namespaced bill reference overflow for txId ${txId}`);
+  }
+  if (ref.length < PSB_REFERENCE_MIN_LENGTH || ref.length > PSB_REFERENCE_MAX_LENGTH) {
+    throw new Error(`9PSB namespaced bill reference must be ${PSB_REFERENCE_MIN_LENGTH}-${PSB_REFERENCE_MAX_LENGTH} characters`);
   }
   return ref;
 }
 
-/** Generates legacy references only when no era is configured (tests and historical tooling). */
+/** Generates legacy references only when no namespace is configured (tests and historical tooling). */
 export function billReference(kind: BillKind, txId: number): string {
-  const era = process.env.PSB_VAS_REFERENCE_ERA;
-  return era ? namespacedBillReference(kind, txId, era) : legacyBillReference(kind, txId);
+  const namespace = process.env.PSB_VAS_REFERENCE_ERA;
+  return namespace ? namespacedBillReference(kind, txId, namespace) : legacyBillReference(kind, txId);
 }
 
 /**
@@ -163,15 +178,24 @@ function parseBillReference(raw: string | null | undefined): {
   bareReference: string;
 } | null {
   const bareReference = String(raw ?? "").trim().replace(/^PPY-/i, "").toUpperCase();
-  if (bareReference.length !== PSB_REFERENCE_LENGTH) return null;
+  if (
+    bareReference.length < PSB_REFERENCE_MIN_LENGTH ||
+    bareReference.length > PSB_REFERENCE_MAX_LENGTH
+  ) return null;
 
   const legacy = /^9P([ADEC])(\d{15})$/.exec(bareReference);
-  const namespaced = /^9P([ADEC])([A-Z][A-Z0-9])(\d{13})$/.exec(bareReference);
-  const match = namespaced ?? legacy;
+  // Historical phase-two R8 references remain readable for delayed callbacks.
+  const shortNamespace = /^9P([ADEC])([A-Z][A-Z0-9])(\d{13})$/.exec(bareReference);
+  const permanentNamespace = /^9P([ADEC])([A-Z][A-Z0-9]{7})(\d{13})$/.exec(bareReference);
+  const match = permanentNamespace ?? shortNamespace ?? legacy;
   if (!match) return null;
 
   const letter = match[1]!;
-  const digits = namespaced ? namespaced[3]! : legacy![2]!;
+  const digits = permanentNamespace
+    ? permanentNamespace[3]!
+    : shortNamespace
+      ? shortNamespace[3]!
+      : legacy![2]!;
   const transactionId = Number.parseInt(digits, 10);
   if (!Number.isSafeInteger(transactionId) || transactionId <= 0) return null;
 

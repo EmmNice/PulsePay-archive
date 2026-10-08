@@ -453,3 +453,30 @@ describe("database-only missing refund repair", () => {
     expect(await refundRows(txId)).toHaveLength(1);
   });
 });
+
+
+describe("permanent reference namespace recovery", () => {
+  it("requeries the exact stored 24-character reference after the namespace changes", async () => {
+    await seedProcessing({
+      minutesOld: 5,
+      providerReference: "9PAN7Q4K2X90000000000001",
+    });
+    getTopupStatus.mockResolvedValue({ status: "success" });
+
+    await reconcilePendingBills();
+
+    expect(getTopupStatus).toHaveBeenCalledWith("9PAN7Q4K2X90000000000001");
+  });
+
+  it("continues to requery a historical R8 reference exactly", async () => {
+    await seedProcessing({
+      minutesOld: 5,
+      providerReference: "9PAR80000000000001",
+    });
+    getTopupStatus.mockResolvedValue({ status: "success" });
+
+    await reconcilePendingBills();
+
+    expect(getTopupStatus).toHaveBeenCalledWith("9PAR80000000000001");
+  });
+});

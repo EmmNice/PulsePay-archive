@@ -118,3 +118,28 @@ conversation while debugging. Rotate all three; none of them can be considered p
 - **Card controls (online payments, contactless, spending limit) are PulsePay-side only.** Swerv
   exposes no per-card controls API, so these are enforced by PulsePay's own checks and the copy says
   so. Freezing the card is the only control that reaches the issuer.
+
+## 9PSB VAS transaction-reference namespace — permanent production identity
+
+**`PSB_VAS_REFERENCE_ERA` retains its legacy name, but it is no longer a short database era.**
+It is PulsePay's permanent, provider-global 9PSB VAS namespace. 9PSB accepts references from 18 to
+25 characters and deduplicates them beyond a single PulsePay database; a fresh database can otherwise
+reuse a local transaction id and receive response code `300` for an already-known provider reference.
+
+- Allocate exactly **eight uppercase alphanumeric characters beginning with a letter**, for example
+  `N7Q4K2X9`. Record the allocation outside the database and **never reuse or rotate it** for another
+  PulsePay deployment/database.
+- New vends are `9P` + product letter + namespace + 13-digit local transaction id (24 characters).
+  Example airtime reference: `9PAN7Q4K2X90000000000010`.
+- Legacy 18-character references and historical two-character `R8` references stay readable for
+  delayed status checks and callbacks. They must never be generated for a new vend.
+- A blank, short, malformed, or otherwise invalid nonempty value disables new 9PSB vends while
+  credential-backed recovery remains available. Verify `/api/diag/readiness` shows both
+  `psbVasReferenceEra.configured: true` and `features.bills: true` before re-enabling traffic.
+- For rollback, leave the variable nonempty. The rollback precursor deliberately treats any nonblank
+  value as a kill switch, preventing an older binary from minting collision-prone legacy references.
+
+When investigating 9PSB, search provider logs and statements by both the bare reference and its
+provider-side `PPY-` prefixed form. A `300` result is terminal in PulsePay's current integration and
+is refunded immediately; do not manually credit again unless the matching `REFUND-<transaction-id>`
+ledger credit is absent.

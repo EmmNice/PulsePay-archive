@@ -155,11 +155,11 @@ export function describeReference(reference: string | null | undefined): Referen
     return { rail: "Unknown", basis: "no reference recorded", confidence: "unknown" };
   }
 
-  if (/^(?:PPY-)?9P[ADEC](?:\d{15}|[A-Z][A-Z0-9]\d{13})$/.test(ref.toUpperCase())) {
+  if (/^(?:PPY-)?9P[ADEC](?:\d{15}|[A-Z][A-Z0-9]\d{13}|[A-Z][A-Z0-9]{7}\d{13})$/.test(ref.toUpperCase())) {
     return {
       rail: "9PSB",
       confidence: "proven",
-      basis: "an 18-character 9P<kind><id> bill reference, the format psb-bills.ts mints",
+      basis: "a legacy, historical R8, or permanent-namespaced 9PSB bill reference",
     };
   }
 

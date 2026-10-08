@@ -9,6 +9,7 @@ import {
   PROVIDER_URL_FALLBACKS,
 } from "./env";
 import { providerEnvironmentReport } from "./payment/config/providerEnvironment";
+import { psbReferenceEraIssue } from "./psb-reference-era";
 import { recentProviderFailures } from "./providerDiag";
 
 type BillsRouting = {
@@ -319,7 +320,7 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     psbVasDebitAccount: flags.psbVasDebitAccountConfigured,
     psbVasReferenceEra:
       !(flags.psbVasRecoveryEnabled ?? flags.psbVasEnabled) ||
-      /^[A-Z][A-Z0-9]$/.test((env.PSB_VAS_REFERENCE_ERA ?? "").trim().toUpperCase()),
+      psbReferenceEraIssue(env.PSB_VAS_REFERENCE_ERA) === null,
     vtpass: flags.vtpassEnabled,
     suregifts: !!(env.SUREGIFTS_PUBLIC_KEY && env.SUREGIFTS_SECRET_KEY),
     suregiftsWebhook: !!env.SUREGIFTS_WEBHOOK_SECRET,
