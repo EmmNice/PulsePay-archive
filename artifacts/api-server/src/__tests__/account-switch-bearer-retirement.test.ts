@@ -205,7 +205,21 @@ describe("cookie-only account switching", () => {
   it("captures the pre-regeneration cookie principal and revokes all families for its SID", () => {
     const source = readFileSync(join(__dirname, "../localAuth.ts"), "utf8");
     expect(source).toContain("req.__previousAuthSession");
-    expect(source).toContain('revokeFamiliesForSession(previous.sessionId, "other_account_signed_in")');
+    expect(source).toContain('revokeFamiliesForSession(retirementSessionId, "other_account_signed_in")');
+    expect(source).toContain("Could not complete account switch securely");
     expect(source).toContain("previous.userId !== userId");
+  });
+});
+
+
+describe("pending cookie-family retirement", () => {
+  it("persists the old SID, blocks every authenticated path, and retries it on the next sign-in", () => {
+    const source = readFileSync(join(__dirname, "../localAuth.ts"), "utf8");
+    const routes = readFileSync(join(__dirname, "../routes/routes.ts"), "utf8");
+    expect(source).toContain("pendingRetirementSessionId = retirementSessionId");
+    expect(source).toContain("Could not persist account-switch retirement");
+    expect(source).toContain("previous?.pendingRetirementSessionId");
+    expect(source).toContain("req.session?.pendingRetirementSessionId");
+    expect(routes).toContain("req.session?.pendingRetirementSessionId");
   });
 });

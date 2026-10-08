@@ -704,6 +704,9 @@ function formatAmount(amount: number): string {
 }
 
 const isAuthenticated = async (req: any, res: any, next: any) => {
+  if (req.session?.pendingRetirementSessionId) {
+    return res.status(401).json({ code: "SESSION_SWITCH_PENDING", message: "Please sign in again." });
+  }
   if (req.session?.userId) {
     const bearer = req.bearerAuth as
       | { userId?: string; sessionId?: string; familyId?: string }

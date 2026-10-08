@@ -19,3 +19,11 @@ export function isKnownSessionCookie(stored: string | null | undefined): boolean
   if (!stored) return false;
   return SESSION_COOKIE_NAMES.some((name) => stored.startsWith(`${name}=`));
 }
+
+/** A rolling response may update its cookie only if it belongs to the currently held session. */
+export function mayPersistSessionCookie(
+  requestSession: string | null,
+  currentSession: string | null,
+): boolean {
+  return requestSession === currentSession;
+}

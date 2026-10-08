@@ -5,7 +5,7 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { secureStore } from '@/lib/secureStorage';
 import { computeSignatureHeaders, getStoredSigningSecret } from '@/lib/requestSigning';
 import { noteServerDate, serverNow } from '@/lib/serverClock';
-import { extractSessionCookie, isKnownSessionCookie } from '@/lib/sessionCookie';
+import { extractSessionCookie, isKnownSessionCookie, mayPersistSessionCookie } from '@/lib/sessionCookie';
 import { isReplayable } from '@/lib/replayPolicy';
 import { filenameFromDisposition } from '@/lib/contentDisposition';
 export { filenameFromDisposition };
@@ -484,8 +484,15 @@ export async function revokeBearerTokens(): Promise<void> {
   }
 }
 
-async function persistCookieFromResponse(headers: Headers, startedEpoch: number): Promise<void> {
+async function persistCookieFromResponse(
+  headers: Headers,
+  startedEpoch: number,
+  requestSession: string | null,
+): Promise<void> {
   if (!authCommitIsCurrent(startedEpoch)) return;
+  // A rolling response may arrive after logout or another account has replaced
+  // this request's session. It must never resurrect the request's old cookie.
+  if (!mayPersistSessionCookie(requestSession, await getStoredSession())) return;
   const setCookie =
     headers.get('set-cookie') || headers.get('Set-Cookie') || '';
   if (!setCookie) return;
@@ -810,7 +817,7 @@ export async function apiFetch(
    * Synchronous and non-throwing; any persistence it does is fire-and-forget.
    */
   noteServerDate(response.headers.get('date'));
-  await persistCookieFromResponse(response.headers, startedEpoch);
+  await persistCookieFromResponse(response.headers, startedEpoch, session);
   return response;
 }
 

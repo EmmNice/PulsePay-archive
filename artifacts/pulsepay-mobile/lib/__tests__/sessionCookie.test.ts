@@ -4,6 +4,7 @@ import {
   SESSION_COOKIE_NAMES,
   extractSessionCookie,
   isKnownSessionCookie,
+  mayPersistSessionCookie,
 } from '../sessionCookie';
 
 describe('extracting the session cookie', () => {
@@ -69,5 +70,17 @@ describe('recognising a stored cookie', () => {
     expect(isKnownSessionCookie('')).toBe(false);
     expect(isKnownSessionCookie('sid=value')).toBe(false);
     expect(isKnownSessionCookie('pulse_admin_session=value')).toBe(false);
+  });
+});
+
+describe('rolling cookie principal binding', () => {
+  it('rejects a late A cookie response after the current session becomes B', () => {
+    expect(mayPersistSessionCookie('pulse_user_session=A', 'pulse_user_session=B')).toBe(false);
+  });
+
+  it('accepts only a response issued under the currently held session', () => {
+    expect(mayPersistSessionCookie('pulse_user_session=A', 'pulse_user_session=A')).toBe(true);
+    expect(mayPersistSessionCookie(null, null)).toBe(true);
+    expect(mayPersistSessionCookie('pulse_user_session=A', null)).toBe(false);
   });
 });

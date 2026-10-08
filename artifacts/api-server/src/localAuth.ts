@@ -209,6 +209,10 @@ function regenerateSession(req: any): Promise<"ok" | "error" | "timeout"> {
     req.__previousAuthSession = {
       sessionId: typeof req.session?.id === "string" ? req.session.id : null,
       userId: typeof req.session?.userId === "string" ? req.session.userId : null,
+      pendingRetirementSessionId:
+        typeof req.session?.pendingRetirementSessionId === "string"
+          ? req.session.pendingRetirementSessionId
+          : null,
     };
   }
   return new Promise((resolve) => {
@@ -258,16 +262,32 @@ async function retireForeignBearerFamily(req: any, userId: string, endpoint: str
   }
 
   const previous = req.__previousAuthSession as
-    | { sessionId?: string | null; userId?: string | null }
+    | { sessionId?: string | null; userId?: string | null; pendingRetirementSessionId?: string | null }
     | undefined;
-  if (previous?.sessionId && previous.userId && previous.userId !== userId) {
+  const retirementSessionId =
+    previous?.pendingRetirementSessionId ??
+    (previous?.userId && previous.userId !== userId ? previous.sessionId : null);
+  if (retirementSessionId) {
+    // Persist the old SID before its family is revoked. A retry after a transient
+    // database failure will retry this exact cleanup instead of forgetting A.
+    req.session.pendingRetirementSessionId = retirementSessionId;
+    if ((await saveSession(req)) !== "ok") {
+      await new Promise<void>((resolve) => req.session.destroy(() => resolve()));
+      throw new Error("Could not persist account-switch retirement");
+    }
     try {
-      await revokeFamiliesForSession(previous.sessionId, "other_account_signed_in");
+      await revokeFamiliesForSession(retirementSessionId, "other_account_signed_in");
       await db
         .delete(activeSessions)
-        .where(eq(activeSessions.sessionToken, previous.sessionId));
+        .where(eq(activeSessions.sessionToken, retirementSessionId));
+      delete req.session.pendingRetirementSessionId;
+      if ((await saveSession(req)) !== "ok") {
+        throw new Error("Could not complete account switch securely");
+      }
     } catch (err) {
-      console.warn("[auth] could not retire the previous cookie session family", err);
+      // The pending marker stays on B's session and isAuthenticated blocks use
+      // until a retried sign-in completes the old-family retirement.
+      throw new Error("Could not complete account switch securely");
     }
   }
 
@@ -3159,6 +3179,10 @@ export function registerLocalAuthRoutes(app: Express) {
    */
   app.delete("/api/auth/account", authLimiter, async (req: any, res) => {
     try {
+      if (req.session?.pendingRetirementSessionId) {
+        res.status(401).json({ code: "SESSION_SWITCH_PENDING", message: "Please sign in again." });
+        return;
+      }
       const userId = req.session?.userId || req.localUser?.id;
       if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
 
@@ -3228,6 +3252,10 @@ export function registerLocalAuthRoutes(app: Express) {
   /** Cancel a pending closure. */
   app.post("/api/auth/account/cancel-deletion", authLimiter, async (req: any, res) => {
     try {
+      if (req.session?.pendingRetirementSessionId) {
+        res.status(401).json({ code: "SESSION_SWITCH_PENDING", message: "Please sign in again." });
+        return;
+      }
       const userId = req.session?.userId || req.localUser?.id;
       if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
       const cancelled = await cancelDeletion(userId);
@@ -3251,6 +3279,10 @@ export function registerLocalAuthRoutes(app: Express) {
   /** Current lifecycle state, so the UI can show a pending closure and offer cancel. */
   app.get("/api/auth/account/deletion-status", async (req: any, res) => {
     try {
+      if (req.session?.pendingRetirementSessionId) {
+        res.status(401).json({ code: "SESSION_SWITCH_PENDING", message: "Please sign in again." });
+        return;
+      }
       const userId = req.session?.userId || req.localUser?.id;
       if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
       res.json(await deletionStatus(userId));
@@ -3308,6 +3340,10 @@ export function registerLocalAuthRoutes(app: Express) {
   // Does NOT create a new session; confirms the user's identity for the current session.
   app.post("/api/auth/verify-password", authLimiter, async (req: any, res) => {
     try {
+      if (req.session?.pendingRetirementSessionId) {
+        res.status(401).json({ valid: false, code: "SESSION_SWITCH_PENDING", message: "Please sign in again." });
+        return;
+      }
       const userId = req.session?.userId;
       if (!userId) {
         { res.status(401).json({ valid: false, message: "Session expired. Please sign in again." }); return; }
@@ -3404,6 +3440,10 @@ export function registerLocalAuthRoutes(app: Express) {
   // Get current local user
   app.get("/api/auth/me", async (req: any, res) => {
     try {
+      if (req.session?.pendingRetirementSessionId) {
+        res.status(401).json({ code: "SESSION_SWITCH_PENDING", message: "Please sign in again." });
+        return;
+      }
       if (!req.session?.userId) {
         { res.status(401).json({ message: "Not authenticated" }); return; }
       }
@@ -3437,6 +3477,9 @@ export function registerLocalAuthRoutes(app: Express) {
  * what happens to the step-up gate when a bearer path skips the session.
  */
 export const isLocalAuthenticated = async (req: any, res: any, next: any) => {
+  if (req.session?.pendingRetirementSessionId) {
+    return res.status(401).json({ code: "SESSION_SWITCH_PENDING", message: "Please sign in again." });
+  }
   // Local session auth
   if (req.session?.userId) {
     const [user] = await db.select().from(users).where(eq(users.id, req.session.userId));
