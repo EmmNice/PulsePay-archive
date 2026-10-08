@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
-const { sandboxPhoneCode, phoneVerificationEnforced, DEFAULT_SANDBOX_PHONE_CODE } =
+const { sandboxPhoneCode, phoneVerificationEnforced } =
   await import("../contactVerification.js");
 const { computeReadiness } = await import("../readiness.js");
 
@@ -29,66 +29,61 @@ describe("phone verification is unconditional", () => {
 });
 
 describe("sandbox phone code — activation", () => {
-  it("defaults to a six-digit code when there is no SMS provider", () => {
+  const enableSandbox = () => {
+    process.env.NODE_ENV = "test";
+    process.env.ALLOW_TEST_MODE = "true";
     delete process.env.TERMII_API_KEY;
-    delete process.env.SANDBOX_PHONE_OTP;
-    expect(sandboxPhoneCode()).toBe(DEFAULT_SANDBOX_PHONE_CODE);
-    expect(DEFAULT_SANDBOX_PHONE_CODE).toMatch(/^\d{6}$/);
-  });
+  };
 
-  it("is overridden by an explicitly set six-digit value", () => {
-    delete process.env.TERMII_API_KEY;
+  it("requires an explicit six-digit value and explicit non-production test mode", () => {
+    enableSandbox();
+    delete process.env.SANDBOX_PHONE_OTP;
+    expect(sandboxPhoneCode()).toBeNull();
     process.env.SANDBOX_PHONE_OTP = "654321";
     expect(sandboxPhoneCode()).toBe("654321");
   });
 
-  it("DISARMS ITSELF the moment a real SMS provider is configured", () => {
+  it("is refused on production and hosted deployments", () => {
+    process.env.SANDBOX_PHONE_OTP = "123456";
+    process.env.ALLOW_TEST_MODE = "true";
+    process.env.NODE_ENV = "production";
+    expect(sandboxPhoneCode()).toBeNull();
+
+    delete process.env.NODE_ENV;
+    process.env.RAILWAY_SERVICE_ID = "service-id";
+    expect(sandboxPhoneCode()).toBeNull();
+
+    for (const nodeEnv of ["test", "development"]) {
+      process.env.NODE_ENV = nodeEnv;
+      expect(sandboxPhoneCode(), nodeEnv).toBeNull();
+    }
+  });
+
+  it("disarms itself when SMS is configured or the explicit value is invalid", () => {
+    enableSandbox();
     process.env.SANDBOX_PHONE_OTP = "123456";
     process.env.TERMII_API_KEY = "live-termii-key";
     expect(sandboxPhoneCode()).toBeNull();
-  });
 
-  it("treats a blank or whitespace Termii key as unconfigured", () => {
-    process.env.SANDBOX_PHONE_OTP = "123456";
-    process.env.TERMII_API_KEY = "   ";
-    expect(sandboxPhoneCode()).toBe("123456");
-  });
-
-  it("falls back to the default rather than disabling verification on a bad value", () => {
     delete process.env.TERMII_API_KEY;
     for (const bad of ["", "   ", "abcd", "12", "1234567", "12a4", "0x12"]) {
       process.env.SANDBOX_PHONE_OTP = bad;
-      expect(sandboxPhoneCode(), `${JSON.stringify(bad)} should fall back`).toBe(
-        DEFAULT_SANDBOX_PHONE_CODE,
-      );
+      expect(sandboxPhoneCode(), JSON.stringify(bad)).toBeNull();
     }
-  });
-
-  it("accepts SIX digits only — a shorter code cannot be typed into the web form", () => {
-    delete process.env.TERMII_API_KEY;
-
-    process.env.SANDBOX_PHONE_OTP = "123456";
-    expect(sandboxPhoneCode()).toBe("123456");
-
-    for (const tooShort of ["1234", "12345"]) {
-      process.env.SANDBOX_PHONE_OTP = tooShort;
-      expect(sandboxPhoneCode(), `${tooShort} is not enterable in a 6-box form`).toBe(
-        DEFAULT_SANDBOX_PHONE_CODE,
-      );
-    }
-  });
-
-  it("is the same length as a real code, so it works wherever a real one does", () => {
-    expect(DEFAULT_SANDBOX_PHONE_CODE).toHaveLength(6);
   });
 });
 
 describe("sandbox phone code — visibility", () => {
   it("is reported by readiness while it is active", () => {
     delete process.env.TERMII_API_KEY;
-    const r = report({ SANDBOX_PHONE_OTP: "123456", TERMII_API_KEY: undefined });
+    const r = report({
+      NODE_ENV: "test",
+      ALLOW_TEST_MODE: "true",
+      SANDBOX_PHONE_OTP: "123456",
+      TERMII_API_KEY: undefined,
+    });
     expect(r.fabricatedDataSwitches.sandboxPhoneOtpActive).toBe(true);
-    expect(r.fabricatedDataSwitches.anyActive).toBe(false);
+    expect(r.fabricatedDataSwitches.anyActive).toBe(true);
   });
 
   it("stops being reported once Termii is configured", () => {
@@ -96,9 +91,9 @@ describe("sandbox phone code — visibility", () => {
     expect(r.fabricatedDataSwitches.sandboxPhoneOtpActive).toBe(false);
   });
 
-  it("is reported active whenever no SMS provider exists, configured or not", () => {
+  it("is inactive when no explicit sandbox code is configured", () => {
     const r = report({ SANDBOX_PHONE_OTP: undefined, TERMII_API_KEY: undefined });
-    expect(r.fabricatedDataSwitches.sandboxPhoneOtpActive).toBe(true);
+    expect(r.fabricatedDataSwitches.sandboxPhoneOtpActive).toBe(false);
   });
 });
 

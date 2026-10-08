@@ -5,7 +5,6 @@ import { runningBalance, toKobo, subKobo, koboToNumber } from "./money";
 import { isDuplicateRefund } from "./refundGuard";
 import { notifyUser } from "./notifications/notifyUser";
 import { assertSpendWithinLimits } from "./limits";
-import { looksLikeSandboxUrl } from "./env";
 import { quoteVaultBreak } from "./vault/policy";
 import { deactivateSchedulesForVault, reinstateSchedulesForVault } from "./vault/autoFund";
 /*
@@ -551,42 +550,23 @@ export class DatabaseStorage implements IStorage {
         });
       }
 
+      // Lock the row to prevent race conditions / double-spend
+      await tx.execute(sql`SELECT id FROM wallets WHERE id = ${walletId} FOR UPDATE`);
 
+      /*
+       * Test actors hold synthetic balances for controlled verification. Their marker is
+       * durable, so quarantine the money unconditionally rather than depending on a
+       * temporary route, provider mode, account name, or deployment flag.
+       */
       const [walletOwner] = await tx
         .select({ isTestActor: users.isTestActor })
         .from(wallets)
         .innerJoin(users, eq(wallets.userId, users.id))
         .where(eq(wallets.id, walletId))
         .limit(1);
-      if (walletOwner?.isTestActor) {
-        const allowedType = ["airtime", "data", "electricity", "cable"].includes(type);
-        if (!allowedType) throw new Error("TEST_ACCOUNT_DEBIT_NOT_ALLOWED");
+      if (!walletOwner) throw new Error("Wallet not found");
+      if (walletOwner.isTestActor) throw new Error("TEST_ACCOUNT_DEBIT_NOT_ALLOWED");
 
-        const expiresAt = Date.parse(String(process.env.BILL_E2E_CERT_EXPIRES_AT ?? ""));
-        const providerChain = String(process.env.PROVIDER_BILLS ?? "")
-          .split(",")
-          .map((value) => value.trim().toLowerCase())
-          .filter(Boolean)
-          .join(",");
-        const psbBase = String(
-          process.env.PSB_VAS_BASE_URL ?? process.env.PSB_BASE_URL ?? "",
-        );
-        const flwKey = String(process.env.FLW_SECRET_KEY ?? "");
-        const flutterwaveLive = flwKey.startsWith("FLWSECK-") && !flwKey.includes("_TEST");
-        if (
-          process.env.BILL_E2E_CERT_ENABLED !== "true" ||
-          !Number.isFinite(expiresAt) ||
-          Date.now() >= expiresAt ||
-          providerChain !== "psb,flutterwave" ||
-          !looksLikeSandboxUrl(psbBase) ||
-          flutterwaveLive
-        ) {
-          throw new Error("TEST_ACCOUNT_PROVIDER_MODE_NOT_ALLOWED");
-        }
-      }
-
-      // Lock the row to prevent race conditions / double-spend
-      await tx.execute(sql`SELECT id FROM wallets WHERE id = ${walletId} FOR UPDATE`);
       /*
        * ── WHY `> 0` IS IN THE SQL AND NOT ONLY IN JAVASCRIPT ──────────────────
        *

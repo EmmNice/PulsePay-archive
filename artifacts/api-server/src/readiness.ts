@@ -246,7 +246,11 @@ export interface ProviderFlags {
 }
 
 function sandboxPhoneOtpIsActive(env: NodeJS.ProcessEnv): boolean {
-  return !smsCredentialPresent(env);
+  return (
+    !smsCredentialPresent(env) &&
+    isTestModeAllowed(env) &&
+    /^\d{6}$/.test((env.SANDBOX_PHONE_OTP ?? "").trim())
+  );
 }
 
 const SMS_PROVIDER_ENV_VARS: Readonly<Record<string, readonly string[]>> = {

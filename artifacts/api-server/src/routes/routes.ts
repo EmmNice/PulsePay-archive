@@ -1,6 +1,6 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
-import { createHash, randomBytes, timingSafeEqual, randomInt } from "crypto";
+import { randomBytes, timingSafeEqual, randomInt } from "crypto";
 import path from "path";
 import fs from "fs";
 import { storage, transferLedgerReference, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
@@ -329,13 +329,6 @@ import { vtpassCatalogueStatus } from "../billers/vtpassCatalogue";
 import { broadbandCatalogue, broadbandProviders, resolveBroadbandPlan } from "../broadband";
 import { paymentConfig } from "../payment/config/PaymentConfig.js";
 import { PaymentError } from "../payment/types/errors";
-import {
-  classifyPsbDiagnosticMessage,
-  livePsbDiagnosticAuthorized,
-  safePsbDiagnosticResponseCode,
-  safePsbDiagnosticStatus,
-  safeVtpassDiagnosticStatus,
-} from "../psb-live-diagnostic.js";
 import { recordProviderFailure, recentProviderFailures, scrubProviderMessage } from "../providerDiag";
 import { VirtualAccountConflictError } from "../virtualAccountIntegrity";
 import { timingReport, timingTotals } from "../requestTiming";
@@ -2029,6 +2022,25 @@ export async function registerRoutes(
     next();
   };
 
+  const requireNonSuperAdminTarget = (param: "userId" | "id") =>
+    async (req: any, res: any, next: any) => {
+      const targetId = String(req.params?.[param] ?? "").trim();
+      const [target] = await db
+        .select({ id: users.id, isSuperAdmin: users.isSuperAdmin })
+        .from(users)
+        .where(eq(users.id, targetId));
+      if (!target) {
+        return res.status(404).json({ message: "User not found" });
+      }
+      if (target.isSuperAdmin || isBootstrapSuperAdmin(targetId)) {
+        return res.status(403).json({
+          code: "SUPER_ADMIN_TARGET_PROTECTED",
+          message: "The super-admin identity cannot be modified through customer controls.",
+        });
+      }
+      next();
+    };
+
   const requireAdminRole = (
     roleLabel: string,
     hasRole: (user: any) => boolean,
@@ -2212,1245 +2224,6 @@ export async function registerRoutes(
         "host is handing out DYNAMIC egress addresses (Railway does this): whitelisting a single " +
         "IP will break on the next redeploy. For reliable whitelisting the platform must be " +
         "given a STATIC/dedicated egress IP and that one address whitelisted.",
-    });
-  });
-
-  app.post("/api/internal/diag/bill-e2e-account", async (req: any, res) => {
-    const expectedToken = String(process.env.BILL_E2E_CERT_TOKEN ?? "");
-    const suppliedToken = String(req.get("x-pulsepay-certification-token") ?? "");
-    const expiresAt = String(process.env.BILL_E2E_CERT_EXPIRES_AT ?? "");
-    if (
-      process.env.BILL_E2E_CERT_ENABLED !== "true" ||
-      !livePsbDiagnosticAuthorized(expectedToken, suppliedToken, expiresAt)
-    ) {
-      return res.status(404).json({ message: "Not found" });
-    }
-    if (!psbVas.vasSandboxMode() || flutterwave.flutterwaveIsLive) {
-      return res.status(409).json({ code: "CERTIFICATION_PROVIDERS_MUST_BE_TEST" });
-    }
-    const certificationChain = bills.activeBillProviders();
-    if (
-      !psbVas.psbVasEnabled ||
-      !flutterwave.flutterwaveEnabled ||
-      certificationChain.join(",") !== "psb,flutterwave"
-    ) {
-      return res.status(409).json({ code: "CERTIFICATION_PROVIDER_CHAIN_NOT_READY" });
-    }
-
-    const runId = String(process.env.BILL_E2E_CERT_RUN_ID ?? "").trim().toUpperCase();
-    if (!/^[A-Z0-9]{8}$/.test(runId)) {
-      return res.status(503).json({ code: "CERTIFICATION_CONFIGURATION_INVALID" });
-    }
-
-    const userId = `e2e-bills-${runId.toLowerCase()}`;
-    const now = new Date();
-    const pinHash = await bcrypt.hash("4321", 12);
-    const accountDigits = String(
-      (Number.parseInt(createHash("sha256").update(runId).digest("hex").slice(0, 10), 16) %
-        100_000_000) +
-        99_000_000_00,
-    ).slice(-10);
-    const fundingReference = `E2E-FUND-${runId}`;
-
-    const { walletId } = await db.transaction(async (tx) => {
-      const [account] = await tx
-        .insert(users)
-        .values({
-          id: userId,
-          email: `bill-cert-${runId.toLowerCase()}@example.invalid`,
-          firstName: "Bill",
-          lastName: "Certification",
-          phone: "08012345678",
-          transferPinHash: pinHash,
-          authProvider: "local",
-          isTestActor: true,
-          canFundWallet: false,
-          canUseWallet: false,
-          canBuyAirtime: true,
-          canBuyData: true,
-          canPayElectricity: true,
-          canPayCableTV: true,
-          isVerified: true,
-          emailVerifiedAt: now,
-          phoneVerified: true,
-          phoneVerifiedAt: now,
-          onboardingStep: "COMPLETE",
-          termsAcceptedAt: now,
-          termsVersion: "e2e-certification",
-          termsAcceptedIp: "127.0.0.1",
-          kycTier: 1,
-          bvnVerified: true,
-          identityStatus: "VERIFIED",
-          gender: "male",
-          streetAddress: "1 Certification Street",
-          city: "Ikeja",
-          state: "Lagos",
-          lga: "Ikeja",
-          address: "1 Certification Street, Ikeja, Lagos",
-        })
-        .onConflictDoNothing({ target: users.id })
-        .returning({ id: users.id });
-      if (!account) throw new Error("CERTIFICATION_RUN_ID_ALREADY_USED");
-
-      const [wallet] = await tx
-        .insert(wallets)
-        .values({ userId, balance: "0.00", currency: "NGN" })
-        .returning({ id: wallets.id });
-      if (!wallet) throw new Error("CERTIFICATION_WALLET_MISSING");
-
-      await tx.insert(virtualAccounts).values({
-        userId,
-        accountReference: `E2E-${runId}`,
-        accountName: "PulsePay Bill Certification",
-        accountNumber: accountDigits,
-        bankName: "PulsePay Certification",
-        bankCode: null,
-        provider: "synthetic",
-        currencyCode: "NGN",
-        isActive: true,
-        allAccounts: "[]",
-      });
-
-      const [fundingClaim] = await tx
-        .insert(webhookLogs)
-        .values({
-          provider: "bill-e2e-certification",
-          eventRef: fundingReference,
-          eventType: userId,
-          status: "claimed",
-        })
-        .onConflictDoNothing({ target: [webhookLogs.provider, webhookLogs.eventRef] })
-        .returning({ id: webhookLogs.id });
-      if (!fundingClaim) throw new Error("CERTIFICATION_FUNDING_ALREADY_CLAIMED");
-      await storage.creditWallet(
-        wallet.id,
-        50_000,
-        `Synthetic bill certification funding (${runId})`,
-        "test_certification_funding",
-        { gatewayReference: fundingReference, tx },
-      );
-      await tx
-        .update(webhookLogs)
-        .set({ status: "processed", processedAt: new Date() })
-        .where(eq(webhookLogs.id, fundingClaim.id));
-      return { walletId: wallet.id };
-    });
-
-    await new Promise<void>((resolve, reject) => {
-      req.session.regenerate((error: unknown) => {
-        if (error) return reject(error);
-        req.session.userId = userId;
-        req.session.authProvider = "local";
-        req.session.save((saveError: unknown) => (saveError ? reject(saveError) : resolve()));
-      });
-    });
-
-    const [funded] = await db
-      .select({ balance: wallets.balance })
-      .from(wallets)
-      .where(eq(wallets.id, walletId))
-      .limit(1);
-    res.setHeader("Cache-Control", "no-store");
-    return res.json({
-      runId,
-      userId,
-      walletId,
-      balance: funded?.balance ?? null,
-      transactionPin: "4321",
-      sessionReady: true,
-    });
-  });
-
-  app.post("/api/internal/diag/bill-e2e-account/session", async (req: any, res) => {
-    const expectedToken = String(process.env.BILL_E2E_CERT_TOKEN ?? "");
-    const suppliedToken = String(req.get("x-pulsepay-certification-token") ?? "");
-    const expiresAt = String(process.env.BILL_E2E_CERT_EXPIRES_AT ?? "");
-    if (!livePsbDiagnosticAuthorized(expectedToken, suppliedToken, expiresAt)) {
-      return res.status(404).json({ message: "Not found" });
-    }
-    const runId = String(process.env.BILL_E2E_CERT_RUN_ID ?? "").trim().toUpperCase();
-    if (!/^[A-Z0-9]{8}$/.test(runId)) {
-      return res.status(503).json({ code: "CERTIFICATION_CONFIGURATION_INVALID" });
-    }
-    const userId = `e2e-bills-${runId.toLowerCase()}`;
-    const [account] = await db
-      .select({
-        email: users.email,
-        isTestActor: users.isTestActor,
-        isSuspended: users.isSuspended,
-        canFundWallet: users.canFundWallet,
-        canUseWallet: users.canUseWallet,
-      })
-      .from(users)
-      .where(eq(users.id, userId))
-      .limit(1);
-    if (
-      !account?.isTestActor ||
-      account.isSuspended ||
-      account.canFundWallet ||
-      account.canUseWallet ||
-      account.email !== `bill-cert-${runId.toLowerCase()}@example.invalid`
-    ) {
-      return res.status(409).json({ code: "CERTIFICATION_ACCOUNT_NOT_RESUMABLE" });
-    }
-    await new Promise<void>((resolve, reject) => {
-      req.session.regenerate((error: unknown) => {
-        if (error) return reject(error);
-        req.session.userId = userId;
-        req.session.authProvider = "local";
-        req.session.save((saveError: unknown) => (saveError ? reject(saveError) : resolve()));
-      });
-    });
-    res.setHeader("Cache-Control", "no-store");
-    return res.json({ sessionReady: true, runId, userId });
-  });
-
-  app.post("/api/internal/diag/bill-e2e-account/cleanup", async (req: any, res) => {
-    const expectedToken = String(process.env.BILL_E2E_CERT_TOKEN ?? "");
-    const suppliedToken = String(req.get("x-pulsepay-certification-token") ?? "");
-    const expiresAt = String(process.env.BILL_E2E_CERT_EXPIRES_AT ?? "");
-    if (!livePsbDiagnosticAuthorized(expectedToken, suppliedToken, expiresAt)) {
-      return res.status(404).json({ message: "Not found" });
-    }
-    const runId = String(process.env.BILL_E2E_CERT_RUN_ID ?? "").trim().toUpperCase();
-    if (!/^[A-Z0-9]{8}$/.test(runId)) {
-      return res.status(503).json({ code: "CERTIFICATION_CONFIGURATION_INVALID" });
-    }
-    const userId = `e2e-bills-${runId.toLowerCase()}`;
-    const [account] = await db
-      .select({
-        email: users.email,
-        authProvider: users.authProvider,
-        isTestActor: users.isTestActor,
-        isAdmin: users.isAdmin,
-        isSuperAdmin: users.isSuperAdmin,
-        isFinanceAdmin: users.isFinanceAdmin,
-        isSupportAdmin: users.isSupportAdmin,
-        isCardAdmin: users.isCardAdmin,
-        isComplianceAdmin: users.isComplianceAdmin,
-        canFundWallet: users.canFundWallet,
-        canUseWallet: users.canUseWallet,
-        canBuyAirtime: users.canBuyAirtime,
-        canBuyData: users.canBuyData,
-        canPayElectricity: users.canPayElectricity,
-        canPayCableTV: users.canPayCableTV,
-      })
-      .from(users)
-      .where(eq(users.id, userId))
-      .limit(1);
-    const [syntheticAccount] = await db
-      .select({
-        accountReference: virtualAccounts.accountReference,
-        provider: virtualAccounts.provider,
-      })
-      .from(virtualAccounts)
-      .where(eq(virtualAccounts.userId, userId))
-      .limit(1);
-    const [fundingMarker] = await db
-      .select({ id: webhookLogs.id })
-      .from(webhookLogs)
-      .where(
-        and(
-          eq(webhookLogs.provider, "bill-e2e-certification"),
-          eq(webhookLogs.eventRef, `E2E-FUND-${runId}`),
-        ),
-      )
-      .limit(1);
-    if (
-      !account?.isTestActor ||
-      account.email !== `bill-cert-${runId.toLowerCase()}@example.invalid` ||
-      account.authProvider !== "local" ||
-      account.isAdmin ||
-      account.isSuperAdmin ||
-      account.isFinanceAdmin ||
-      account.isSupportAdmin ||
-      account.isCardAdmin ||
-      account.isComplianceAdmin ||
-      account.canFundWallet ||
-      account.canUseWallet ||
-      !account.canBuyAirtime ||
-      !account.canBuyData ||
-      !account.canPayElectricity ||
-      !account.canPayCableTV ||
-      syntheticAccount?.accountReference !== `E2E-${runId}` ||
-      syntheticAccount?.provider !== "synthetic" ||
-      !fundingMarker
-    ) {
-      return res.status(409).json({ code: "CERTIFICATION_ACCOUNT_NOT_ISOLATED" });
-    }
-
-    await db
-      .update(users)
-      .set({ isSuspended: true, suspendedReason: "E2E certification cleanup started" })
-      .where(and(eq(users.id, userId), eq(users.isTestActor, true)));
-    await revokeSessionsForSecurityAction(userId, {
-      ip: getClientIp(req),
-      details: `All sessions revoked for completed bill certification run ${runId}`,
-    });
-
-    const activeKeys = await pool.query(
-      `SELECT id FROM idempotency_keys
-        WHERE user_id = $1 AND state IN ('in_progress', 'indeterminate')
-        LIMIT 1`,
-      [userId],
-    );
-    if (activeKeys.rows.length) {
-      return res.status(409).json({ code: "CERTIFICATION_REQUEST_IN_FLIGHT" });
-    }
-
-    const [wallet] = await db
-      .select({ id: wallets.id, balance: wallets.balance })
-      .from(wallets)
-      .where(eq(wallets.userId, userId))
-      .limit(1);
-    if (!wallet) return res.status(404).json({ code: "CERTIFICATION_ACCOUNT_NOT_FOUND" });
-
-    const [pending] = await db
-      .select({ id: transactions.id })
-      .from(transactions)
-      .where(
-        and(
-          eq(transactions.fromWalletId, wallet.id),
-          inArray(transactions.status, ["processing", "pending"]),
-        ),
-      )
-      .limit(1);
-    if (pending) return res.status(409).json({ code: "CERTIFICATION_TRANSACTION_PENDING" });
-
-    const residual = Number.parseFloat(String(wallet.balance));
-    await db.update(users).set({ isSuspended: true, suspendedReason: "E2E certification complete" }).where(eq(users.id, userId));
-    await db.update(virtualAccounts).set({ isActive: false }).where(eq(virtualAccounts.userId, userId));
-    await new Promise<void>((resolve) => req.session.destroy(() => resolve()));
-    return res.json({
-      cleaned: true,
-      userId,
-      quarantinedBalance: Number.isFinite(residual) ? residual : null,
-      note: "Synthetic balance remains locked on the suspended test actor for ledger evidence.",
-    });
-  });
-
-  app.get("/api/internal/diag/psb-live-contract", async (req, res) => {
-    const expectedToken = String(process.env.PSB_LIVE_DIAGNOSTIC_TOKEN ?? "");
-    const suppliedToken = String(req.get("x-pulsepay-diagnostic-token") ?? "");
-    const expiresAt = String(process.env.PSB_LIVE_DIAGNOSTIC_EXPIRES_AT ?? "");
-    if (!livePsbDiagnosticAuthorized(expectedToken, suppliedToken, expiresAt)) {
-      return res.status(404).json({ message: "Not found" });
-    }
-
-    res.setHeader("Cache-Control", "no-store");
-
-    const endpoint = psbVas.psbVasEndpointReport();
-
-    const debitAccount = String(
-      process.env.PSB_VAS_DEBIT_ACCOUNT ?? process.env.PSB_WAAS_DEBIT_ACCOUNT ?? "",
-    ).trim();
-
-    const recent = await db
-      .select({
-        id: transactions.id,
-        type: transactions.type,
-        status: transactions.status,
-        providerReference: transactions.gatewayTransactionReference,
-        providerStatus: transactions.providerStatus,
-        reconciliationStatus: transactions.reconciliationStatus,
-        reconciliationNote: transactions.reconciliationNote,
-        note: transactions.note,
-        amount: transactions.amount,
-        createdAt: transactions.createdAt,
-      })
-      .from(transactions)
-      .where(
-        and(
-          eq(transactions.billProvider, "psb"),
-          inArray(transactions.type, ["airtime", "data", "electricity", "cable"]),
-        ),
-      )
-      .orderBy(desc(transactions.createdAt))
-      .limit(5);
-
-    const refundRefs = recent.map((row) => `REFUND-${row.id}`);
-    const refundRows = refundRefs.length
-      ? await db
-          .select({ reference: transactions.gatewayTransactionReference })
-          .from(transactions)
-          .where(inArray(transactions.gatewayTransactionReference, refundRefs))
-      : [];
-    const recordedRefunds = new Set(refundRows.map((row) => row.reference));
-
-    const providerStatuses = await Promise.all(
-      recent.map(async (row) => {
-        if (!row.providerReference) return { transactionId: row.id, status: "not queried: no reference" };
-        try {
-          const result = row.type === "airtime" || row.type === "data"
-            ? await psbVas.getTopupStatus(row.providerReference)
-            : await psbVas.getBillsPaymentStatus(row.providerReference);
-          return {
-            transactionId: row.id,
-            status: safePsbDiagnosticStatus(result.status),
-            descriptionCategory: classifyPsbDiagnosticMessage(result.description),
-          };
-        } catch (error: any) {
-          return {
-            transactionId: row.id,
-            errorCategory: classifyPsbDiagnosticMessage(error?.message ?? error),
-            responseCode: safePsbDiagnosticResponseCode(psbVas.vasResponseCode(error)),
-          };
-        }
-      }),
-    );
-
-    const configuredProbeSourceId = Number.parseInt(
-      String(process.env.PSB_LIVE_PROBE_SOURCE_TX ?? ""),
-      10,
-    );
-    const latestAirtime = recent.find(
-      (row) => row.type === "airtime" && row.id === configuredProbeSourceId,
-    );
-    const airtimeNote = String(latestAirtime?.note ?? "");
-    const airtimeParts = /^Airtime top-up \(([^)]+)\) for (.+)$/.exec(airtimeNote);
-    const probePhone = airtimeParts ? normalizeNgPhone(airtimeParts[2] ?? "") : null;
-    const selectedNetwork = airtimeParts
-      ? psbVas.toPsbNetworkName(airtimeParts[1] ?? "")
-      : null;
-    const safeNetwork = (value: string | null): string | null =>
-      value && ["MTN", "AIRTEL", "GLO", "9MOBILE"].includes(value) ? value : value ? "OTHER" : null;
-
-    const destinationChecks = probePhone && latestAirtime
-      ? await Promise.all([
-          psbVas.getPhoneNetwork(probePhone)
-            .then((network) => ({
-              ok: true as const,
-              network: safeNetwork(psbVas.toPsbNetworkName(network)),
-            }))
-            .catch((error: any) => ({
-              ok: false as const,
-              category: classifyPsbDiagnosticMessage(error?.message ?? error),
-              responseCode: safePsbDiagnosticResponseCode(psbVas.vasResponseCode(error)),
-            })),
-          psbVas.getDataPlans(probePhone)
-            .then((plans) => ({ ok: true as const, planCount: plans.length }))
-            .catch((error: any) => ({
-              ok: false as const,
-              category: classifyPsbDiagnosticMessage(error?.message ?? error),
-              responseCode: safePsbDiagnosticResponseCode(psbVas.vasResponseCode(error)),
-            })),
-        ]).then(([network, dataPlans]) => ({
-          sourceTransactionId: latestAirtime.id,
-          destinationNormalizes: true,
-          selectedNetwork: safeNetwork(selectedNetwork),
-          network,
-          dataPlans,
-        }))
-      : {
-          sourceTransactionId: latestAirtime?.id ?? null,
-          destinationNormalizes: false,
-          selectedNetwork: safeNetwork(selectedNetwork),
-          network: null,
-          dataPlans: null,
-        };
-
-    const [authResult, categories] = await Promise.all([
-      psbVas.testConnection().catch((error: any) => ({
-        ok: false,
-        message: error?.message ?? String(error),
-      })),
-      psbVas.getCategories()
-        .then((items) => ({ ok: true as const, count: items.length }))
-        .catch((error: any) => ({
-          ok: false as const,
-          category: classifyPsbDiagnosticMessage(error?.message ?? error),
-          responseCode: safePsbDiagnosticResponseCode(psbVas.vasResponseCode(error)),
-        })),
-    ]);
-    const auth = authResult.ok
-      ? { ok: true as const }
-      : {
-          ok: false as const,
-          category: classifyPsbDiagnosticMessage(authResult.message),
-        };
-
-    const vtpassBase = vtpassApi.vtpassBaseUrl();
-    let vtpassEndpoint: { protocol: string | null; host: string | null } = {
-      protocol: null,
-      host: null,
-    };
-    try {
-      const parsed = new URL(vtpassBase);
-      vtpassEndpoint = { protocol: parsed.protocol, host: parsed.host };
-    } catch {
-      // Report invalid endpoint shape without reflecting its raw value.
-    }
-    const safeVtpassReply = (reply: Awaited<ReturnType<typeof vtpassApi.merchantVerify>>) => {
-      const content = (reply.envelope as { content?: { error?: unknown; errors?: unknown } })?.content;
-      return {
-        httpOk: reply.httpStatus >= 200 && reply.httpStatus < 300,
-        code: reply.code && /^\d{3}$/.test(reply.code) ? reply.code : reply.code ? "OTHER" : null,
-        accepted: reply.code === "000" && !content?.error && !content?.errors,
-      };
-    };
-    const [vtpassBalance, vtpassDataPlans, vtpassCablePlans, vtpassElectricity, vtpassCable] =
-      await Promise.all([
-        vtpassApi.walletBalance()
-          .then((balance) => ({ ok: balance !== null, funded: balance !== null && balance > 0 }))
-          .catch(() => ({ ok: false, funded: false })),
-        vtpassApi.serviceVariations("mtn-data")
-          .then((plans) => ({ ok: true, count: plans.length }))
-          .catch(() => ({ ok: false, count: 0 })),
-        vtpassApi.serviceVariations("dstv")
-          .then((plans) => ({ ok: true, count: plans.length }))
-          .catch(() => ({ ok: false, count: 0 })),
-        vtpassApi.merchantVerify({
-          serviceID: "ikeja-electric",
-          billersCode: "1111111111111",
-          type: "prepaid",
-        }).then(safeVtpassReply).catch(() => ({ httpOk: false, code: null, accepted: false })),
-        vtpassApi.merchantVerify({
-          serviceID: "dstv",
-          billersCode: "1212121212",
-        }).then(safeVtpassReply).catch(() => ({ httpOk: false, code: null, accepted: false })),
-      ]);
-
-    const vtpassProductMap: Awaited<ReturnType<typeof bills.getVtpassProductMap>> =
-      await bills.getVtpassProductMap().catch(() => ({}));
-    const vtpassMappingCounts = Object.fromEntries(
-      (["airtime", "data", "electricity", "cable"] as const).map((kind) => [
-        kind,
-        Object.keys(vtpassProductMap[kind] ?? {}).length,
-      ]),
-    );
-
-    return res.json({
-      endpoint: {
-        ...endpoint,
-        explicitVasBaseConfigured: !!process.env.PSB_VAS_BASE_URL,
-        fallbackBaseConfigured: !!process.env.PSB_BASE_URL,
-        sandboxLike: psbVas.vasSandboxMode(),
-        providerEnvironment: String(process.env.PROVIDER_ENV ?? "").trim() || null,
-      },
-      credentialsConfigured: psbVas.psbVasRecoveryEnabled,
-      debitAccount: {
-        configured: psbVas.psbVasDebitAccountConfigured,
-        issue: psbVas.psbVasDebitAccountIssue,
-        digitLength: /^\d+$/.test(debitAccount) ? debitAccount.length : null,
-        matchesLastKnownSandboxAccount: debitAccount === "1100011303",
-      },
-      auth,
-      categories,
-      vtpass: {
-        endpoint: { ...vtpassEndpoint, sandboxLike: vtpassApi.vtpassSandboxMode() },
-        configured: vtpassApi.vtpassConfigured(),
-        balance: vtpassBalance,
-        dataPlans: vtpassDataPlans,
-        cablePlans: vtpassCablePlans,
-        mappingCounts: vtpassMappingCounts,
-        electricityFixture: vtpassElectricity,
-        cableFixture: vtpassCable,
-      },
-      destinationChecks,
-      recent: recent.map((row) => ({
-        transactionId: row.id,
-        type: row.type,
-        pulsepayStatus: row.status,
-        providerReference: row.providerReference,
-        providerStatusCategory: classifyPsbDiagnosticMessage(row.providerStatus),
-        reconciliationStatus: row.reconciliationStatus,
-        reconciliationNoteCategory: classifyPsbDiagnosticMessage(row.reconciliationNote),
-        refundRecorded: recordedRefunds.has(`REFUND-${row.id}`),
-        createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : null,
-      })),
-      providerStatuses,
-    });
-  });
-
-  app.post("/api/internal/diag/psb-live-probe", async (req, res) => {
-    const expectedToken = String(process.env.PSB_LIVE_DIAGNOSTIC_TOKEN ?? "");
-    const suppliedToken = String(req.get("x-pulsepay-diagnostic-token") ?? "");
-    const expiresAt = String(process.env.PSB_LIVE_DIAGNOSTIC_EXPIRES_AT ?? "");
-    if (
-      process.env.PSB_LIVE_PROBE_ENABLED !== "true" ||
-      !livePsbDiagnosticAuthorized(expectedToken, suppliedToken, expiresAt)
-    ) {
-      return res.status(404).json({ message: "Not found" });
-    }
-
-    if (!psbVas.vasSandboxMode()) {
-      return res.status(409).json({ code: "PROBE_SANDBOX_ONLY" });
-    }
-
-    const sourceTransactionId = Number.parseInt(
-      String(process.env.PSB_LIVE_PROBE_SOURCE_TX ?? ""),
-      10,
-    );
-    const referenceIndex = Number.parseInt(String(req.query.referenceIndex ?? ""), 10);
-    const configuredReferences = String(process.env.PSB_LIVE_PROBE_REFERENCES ?? "")
-      .split(",")
-      .map((value) => value.trim().toUpperCase())
-      .filter(Boolean);
-    const reference = configuredReferences[referenceIndex] ?? "";
-    const amount = Number.parseInt(String(process.env.PSB_LIVE_PROBE_AMOUNT ?? ""), 10);
-    const documentedReferenceShape =
-      /^9PA\d{15}$/.test(reference) ||
-      /^VAS29PSBA\d{9,16}$/.test(reference) ||
-      /^\d{18,25}$/.test(reference);
-    if (
-      !Number.isSafeInteger(sourceTransactionId) ||
-      sourceTransactionId <= 0 ||
-      !Number.isSafeInteger(referenceIndex) ||
-      referenceIndex < 0 ||
-      referenceIndex >= configuredReferences.length ||
-      !documentedReferenceShape ||
-      reference.length < 18 ||
-      reference.length > 25 ||
-      !Number.isSafeInteger(amount) ||
-      amount !== 100
-    ) {
-      return res.status(503).json({ code: "PROBE_CONFIGURATION_INVALID" });
-    }
-
-    const [source] = await db
-      .select({
-        id: transactions.id,
-        type: transactions.type,
-        status: transactions.status,
-        note: transactions.note,
-        billProvider: transactions.billProvider,
-      })
-      .from(transactions)
-      .where(eq(transactions.id, sourceTransactionId))
-      .limit(1);
-    const [refund] = await db
-      .select({ id: transactions.id })
-      .from(transactions)
-      .where(eq(transactions.gatewayTransactionReference, `REFUND-${sourceTransactionId}`))
-      .limit(1);
-
-    const noteParts = /^Airtime top-up \(([^)]+)\) for (.+)$/.exec(String(source?.note ?? ""));
-    const useDocumentedFixture = process.env.PSB_LIVE_PROBE_USE_DOCUMENTED_FIXTURE === "true";
-    const useHistoricalFixture = process.env.PSB_LIVE_PROBE_USE_HISTORICAL_FIXTURE === "true";
-    const phone = useDocumentedFixture
-      ? "08012345678"
-      : useHistoricalFixture
-        ? "09124455555"
-        : noteParts
-          ? normalizeNgPhone(noteParts[2] ?? "")
-          : null;
-    const network = useDocumentedFixture
-      ? "MTN"
-      : useHistoricalFixture
-        ? "AIRTEL"
-        : noteParts
-          ? psbVas.toPsbNetworkName(noteParts[1] ?? "")
-          : "";
-    if (
-      !source ||
-      source.type !== "airtime" ||
-      source.status !== "refunded" ||
-      source.billProvider !== "psb" ||
-      !refund ||
-      !phone ||
-      !["MTN", "AIRTEL", "GLO", "9MOBILE"].includes(network)
-    ) {
-      return res.status(409).json({ code: "SOURCE_TRANSACTION_NOT_SAFE" });
-    }
-
-    res.setHeader("Cache-Control", "no-store");
-
-    // The unique (provider,eventRef) index is the cross-process/restart one-time gate.
-    // A prior claim always becomes status-only recovery; it can never vend again.
-    const [claim] = await db
-      .insert(webhookLogs)
-      .values({
-        provider: "psb-live-probe",
-        eventRef: reference,
-        eventType: "airtime_probe",
-        status: "claimed",
-      })
-      .onConflictDoNothing({
-        target: [webhookLogs.provider, webhookLogs.eventRef],
-      })
-      .returning({ id: webhookLogs.id });
-    const mode = claim ? "vend-once" as const : "status-only" as const;
-
-    let vend:
-      | { ok: true; status: string; messageCategory: string }
-      | { ok: false; errorCategory: string; responseCode: string | null }
-      | { ok: null; status: "NOT_REPEATED" };
-    if (claim) {
-      try {
-        const result = await psbVas.purchaseAirtime({
-          phoneNumber: phone,
-          network,
-          amount,
-          transactionReference: reference,
-        });
-        vend = {
-          ok: true,
-          status: safePsbDiagnosticStatus(result.status),
-          messageCategory: classifyPsbDiagnosticMessage(result.message),
-        };
-      } catch (error: any) {
-        vend = {
-          ok: false,
-          errorCategory: classifyPsbDiagnosticMessage(error?.message ?? error),
-          responseCode: safePsbDiagnosticResponseCode(psbVas.vasResponseCode(error)),
-        };
-      }
-    } else {
-      vend = { ok: null, status: "NOT_REPEATED" };
-    }
-
-    const status = await psbVas.getTopupStatus(reference)
-      .then((result) => ({
-        ok: true as const,
-        status: safePsbDiagnosticStatus(result.status),
-        descriptionCategory: classifyPsbDiagnosticMessage(result.description),
-      }))
-      .catch((error: any) => ({
-        ok: false as const,
-        errorCategory: classifyPsbDiagnosticMessage(error?.message ?? error),
-        responseCode: safePsbDiagnosticResponseCode(psbVas.vasResponseCode(error)),
-      }));
-
-    if (claim) {
-      const vendSucceeded = vend.ok === true && vend.status === "SUCCESS";
-      const vendDefinitivelyFailed =
-        vend.ok === false &&
-        ["300", "400", "401", "403", "404"].includes(vend.responseCode ?? "");
-      const statusSucceeded = status.ok && status.status === "SUCCESS";
-      const statusFailed = status.ok && status.status === "FAILED";
-      const auditStatus =
-        vendSucceeded || statusSucceeded
-          ? "processed"
-          : vendDefinitivelyFailed || statusFailed
-            ? "failed"
-            : "pending";
-      await db
-        .update(webhookLogs)
-        .set({ status: auditStatus, processedAt: new Date() })
-        .where(eq(webhookLogs.id, claim.id));
-    }
-
-    const vendSummary = vend.ok === true
-      ? vend.status
-      : vend.ok === false
-        ? vend.errorCategory
-        : vend.status;
-    console.info(
-      `[9PSB Live Probe] ${reference} mode=${mode} vend=${vendSummary} ` +
-        `status=${status.ok ? status.status : status.errorCategory}`,
-    );
-    return res.json({
-      sourceTransactionId,
-      referenceIndex,
-      reference,
-      referenceFormat: /^\d+$/.test(reference)
-        ? "provider-documented-numeric"
-        : reference.startsWith("VAS29PSBA")
-          ? "provider-documented-vas29psba"
-          : "pulsepay-historical-9pa",
-      destinationMode: useDocumentedFixture
-        ? "provider-documented-sandbox-fixture"
-        : useHistoricalFixture
-          ? "historical-sandbox-fixture"
-          : "refunded-source",
-      network,
-      amount,
-      mode,
-      vend,
-      status,
-    });
-  });
-
-  app.post("/api/internal/diag/psb-live-data-probe", async (req, res) => {
-    const expectedToken = String(process.env.PSB_LIVE_DIAGNOSTIC_TOKEN ?? "");
-    const suppliedToken = String(req.get("x-pulsepay-diagnostic-token") ?? "");
-    const expiresAt = String(process.env.PSB_LIVE_DIAGNOSTIC_EXPIRES_AT ?? "");
-    if (
-      process.env.PSB_LIVE_DATA_PROBE_ENABLED !== "true" ||
-      !livePsbDiagnosticAuthorized(expectedToken, suppliedToken, expiresAt)
-    ) {
-      return res.status(404).json({ message: "Not found" });
-    }
-    if (!psbVas.vasSandboxMode()) {
-      return res.status(409).json({ code: "PROBE_SANDBOX_ONLY" });
-    }
-
-    const reference = String(process.env.PSB_LIVE_DATA_PROBE_REFERENCE ?? "").trim().toUpperCase();
-    if (!/^9PD\d{15}$/.test(reference)) {
-      return res.status(503).json({ code: "PROBE_CONFIGURATION_INVALID" });
-    }
-
-    const phone = "08012345678";
-    const amount = 500;
-    const plans = await psbVas.getDataPlans(phone);
-    const plan = plans.find(
-      (item) =>
-        /^[-A-Za-z0-9_.]+$/.test(String(item.productId ?? "")) &&
-        Number.parseFloat(String(item.amount ?? "")) === amount,
-    );
-    if (!plan) {
-      return res.status(409).json({ code: "DOCUMENTED_PLAN_AMOUNT_NOT_AVAILABLE" });
-    }
-
-    const [claim] = await db
-      .insert(webhookLogs)
-      .values({
-        provider: "psb-live-data-probe",
-        eventRef: reference,
-        eventType: plan.productId,
-        status: "claimed",
-      })
-      .onConflictDoNothing({ target: [webhookLogs.provider, webhookLogs.eventRef] })
-      .returning({ id: webhookLogs.id });
-    const [existing] = claim
-      ? [{ id: claim.id, productId: plan.productId }]
-      : await db
-          .select({ id: webhookLogs.id, productId: webhookLogs.eventType })
-          .from(webhookLogs)
-          .where(
-            and(
-              eq(webhookLogs.provider, "psb-live-data-probe"),
-              eq(webhookLogs.eventRef, reference),
-            ),
-          )
-          .limit(1);
-    if (!existing?.productId || !/^[-A-Za-z0-9_.]+$/.test(existing.productId)) {
-      return res.status(409).json({ code: "PROBE_CLAIM_UNRECOVERABLE" });
-    }
-
-    const mode = claim ? "vend-once" as const : "status-only" as const;
-    let vend:
-      | { ok: true; status: string; messageCategory: string }
-      | { ok: false; errorCategory: string; responseCode: string | null }
-      | { ok: null; status: "NOT_REPEATED" };
-    if (claim) {
-      try {
-        const result = await psbVas.purchaseData({
-          phoneNumber: phone,
-          network: "MTN",
-          productId: existing.productId,
-          amount,
-          transactionReference: reference,
-        });
-        vend = {
-          ok: true,
-          status: safePsbDiagnosticStatus(result.status),
-          messageCategory: classifyPsbDiagnosticMessage(result.message),
-        };
-      } catch (error: any) {
-        vend = {
-          ok: false,
-          errorCategory: classifyPsbDiagnosticMessage(error?.message ?? error),
-          responseCode: safePsbDiagnosticResponseCode(psbVas.vasResponseCode(error)),
-        };
-      }
-    } else {
-      vend = { ok: null, status: "NOT_REPEATED" };
-    }
-
-    const status = await psbVas.getTopupStatus(reference)
-      .then((result) => ({
-        ok: true as const,
-        status: safePsbDiagnosticStatus(result.status),
-        descriptionCategory: classifyPsbDiagnosticMessage(result.description),
-      }))
-      .catch((error: any) => ({
-        ok: false as const,
-        errorCategory: classifyPsbDiagnosticMessage(error?.message ?? error),
-        responseCode: safePsbDiagnosticResponseCode(psbVas.vasResponseCode(error)),
-      }));
-
-    if (claim) {
-      const vendSucceeded = vend.ok === true && vend.status === "SUCCESS";
-      const vendDefinitivelyFailed =
-        vend.ok === false && ["300", "400", "401", "403", "404"].includes(vend.responseCode ?? "");
-      const statusSucceeded = status.ok && status.status === "SUCCESS";
-      const statusFailed = status.ok && status.status === "FAILED";
-      await db
-        .update(webhookLogs)
-        .set({
-          status:
-            vendSucceeded || statusSucceeded
-              ? "processed"
-              : vendDefinitivelyFailed || statusFailed
-                ? "failed"
-                : "pending",
-          processedAt: new Date(),
-        })
-        .where(eq(webhookLogs.id, claim.id));
-    }
-
-    console.info(
-      `[9PSB Live Data Probe] ${reference} mode=${mode} ` +
-        `vend=${vend.ok === true ? vend.status : vend.ok === false ? vend.errorCategory : vend.status} ` +
-        `status=${status.ok ? status.status : status.errorCategory}`,
-    );
-    res.setHeader("Cache-Control", "no-store");
-    return res.json({
-      reference,
-      mode,
-      network: "MTN",
-      productId: existing.productId,
-      amount,
-      vend,
-      status,
-    });
-  });
-
-  app.post("/api/internal/diag/psb-live-electricity-probe", async (req, res) => {
-    const expectedToken = String(process.env.PSB_LIVE_DIAGNOSTIC_TOKEN ?? "");
-    const suppliedToken = String(req.get("x-pulsepay-diagnostic-token") ?? "");
-    const expiresAt = String(process.env.PSB_LIVE_DIAGNOSTIC_EXPIRES_AT ?? "");
-    if (
-      process.env.PSB_LIVE_BILL_PROBE_ENABLED !== "true" ||
-      !livePsbDiagnosticAuthorized(expectedToken, suppliedToken, expiresAt)
-    ) {
-      return res.status(404).json({ message: "Not found" });
-    }
-    if (!psbVas.vasSandboxMode()) {
-      return res.status(409).json({ code: "PROBE_SANDBOX_ONLY" });
-    }
-
-    const reference = String(process.env.PSB_LIVE_BILL_PROBE_REFERENCE ?? "").trim().toUpperCase();
-    if (!/^9PE\d{15}$/.test(reference)) {
-      return res.status(503).json({ code: "PROBE_CONFIGURATION_INVALID" });
-    }
-
-    const billerId = "CW-01";
-    const customerId = "12345678910";
-    const itemId = "E01E";
-    const amount = 1_000;
-    const customerPhone = "08012345678";
-    const validation = await psbVas.validateBillerInputs({
-      billerId,
-      customerId,
-      itemId,
-      amount,
-    }).catch(() => null);
-    if (!validation?.customerName || !validation.otherField) {
-      return res.status(409).json({ code: "DOCUMENTED_ELECTRICITY_FIXTURE_NOT_VERIFIED" });
-    }
-
-    const [claim] = await db
-      .insert(webhookLogs)
-      .values({
-        provider: "psb-live-electricity-probe",
-        eventRef: reference,
-        eventType: `${billerId}:${itemId}`,
-        status: "claimed",
-      })
-      .onConflictDoNothing({ target: [webhookLogs.provider, webhookLogs.eventRef] })
-      .returning({ id: webhookLogs.id });
-    const mode = claim ? "vend-once" as const : "status-only" as const;
-
-    let vend:
-      | { ok: true; status: string; messageCategory: string; tokenPresent: boolean }
-      | { ok: false; errorCategory: string; responseCode: string | null }
-      | { ok: null; status: "NOT_REPEATED" };
-    if (claim) {
-      try {
-        const result = await psbVas.initiateBillsPayment({
-          customerId,
-          billerId,
-          itemId,
-          customerPhone,
-          customerName: validation.customerName,
-          otherField: validation.otherField,
-          amount,
-          transactionReference: reference,
-        });
-        vend = {
-          ok: true,
-          status: safePsbDiagnosticStatus(result.status),
-          messageCategory: classifyPsbDiagnosticMessage(result.message),
-          tokenPresent: !!result.token,
-        };
-      } catch (error: any) {
-        vend = {
-          ok: false,
-          errorCategory: classifyPsbDiagnosticMessage(error?.message ?? error),
-          responseCode: safePsbDiagnosticResponseCode(psbVas.vasResponseCode(error)),
-        };
-      }
-    } else {
-      vend = { ok: null, status: "NOT_REPEATED" };
-    }
-
-    const status = await psbVas.getBillsPaymentStatus(reference)
-      .then((result) => ({
-        ok: true as const,
-        status: safePsbDiagnosticStatus(result.status),
-        descriptionCategory: classifyPsbDiagnosticMessage(result.description),
-      }))
-      .catch((error: any) => ({
-        ok: false as const,
-        errorCategory: classifyPsbDiagnosticMessage(error?.message ?? error),
-        responseCode: safePsbDiagnosticResponseCode(psbVas.vasResponseCode(error)),
-      }));
-
-    if (claim) {
-      const vendSucceeded = vend.ok === true && vend.status === "SUCCESS";
-      const vendDefinitivelyFailed =
-        vend.ok === false && ["300", "400", "401", "403", "404"].includes(vend.responseCode ?? "");
-      const statusSucceeded = status.ok && status.status === "SUCCESS";
-      const statusFailed = status.ok && status.status === "FAILED";
-      await db
-        .update(webhookLogs)
-        .set({
-          status:
-            vendSucceeded || statusSucceeded
-              ? "processed"
-              : vendDefinitivelyFailed || statusFailed
-                ? "failed"
-                : "pending",
-          processedAt: new Date(),
-        })
-        .where(eq(webhookLogs.id, claim.id));
-    }
-
-    console.info(
-      `[9PSB Live Electricity Probe] ${reference} mode=${mode} ` +
-        `vend=${vend.ok === true ? vend.status : vend.ok === false ? vend.errorCategory : vend.status} ` +
-        `status=${status.ok ? status.status : status.errorCategory}`,
-    );
-    res.setHeader("Cache-Control", "no-store");
-    return res.json({
-      reference,
-      mode,
-      billerId,
-      itemId,
-      amount,
-      validation: { ok: true },
-      vend,
-      status,
-    });
-  });
-
-  app.post("/api/internal/diag/vtpass-live-probe/:kind", async (req, res) => {
-    const expectedToken = String(process.env.PSB_LIVE_DIAGNOSTIC_TOKEN ?? "");
-    const suppliedToken = String(req.get("x-pulsepay-diagnostic-token") ?? "");
-    const expiresAt = String(process.env.PSB_LIVE_DIAGNOSTIC_EXPIRES_AT ?? "");
-    const kind = String(req.params.kind ?? "").trim().toLowerCase() as
-      | "airtime"
-      | "data"
-      | "electricity"
-      | "cable";
-    if (
-      process.env.VTPASS_LIVE_PROBE_ENABLED !== "true" ||
-      !livePsbDiagnosticAuthorized(expectedToken, suppliedToken, expiresAt)
-    ) {
-      return res.status(404).json({ message: "Not found" });
-    }
-    let vtpassProbeHost = "";
-    let vtpassProbeProtocol = "";
-    try {
-      const parsedVtpassProbeUrl = new URL(vtpassApi.vtpassBaseUrl());
-      vtpassProbeHost = parsedVtpassProbeUrl.hostname.toLowerCase();
-      vtpassProbeProtocol = parsedVtpassProbeUrl.protocol.toLowerCase();
-    } catch {
-      // Invalid endpoints are refused below.
-    }
-    if (vtpassProbeHost !== "sandbox.vtpass.com" || vtpassProbeProtocol !== "https:") {
-      return res.status(409).json({ code: "PROBE_SANDBOX_ONLY" });
-    }
-    if (!["airtime", "data", "electricity", "cable"].includes(kind)) {
-      return res.status(400).json({ code: "UNSUPPORTED_PROBE_KIND" });
-    }
-
-    const runId = String(process.env.VTPASS_LIVE_PROBE_RUN_ID ?? "").trim().toUpperCase();
-    if (!/^[A-Z0-9]{8}$/.test(runId)) {
-      return res.status(503).json({ code: "PROBE_CONFIGURATION_INVALID" });
-    }
-
-    const phone = "08011111111";
-    let expectedCost: number | null = null;
-    let input: Parameters<typeof vtpassApi.pay>[0];
-    if (kind === "airtime") {
-      expectedCost = 100;
-      input = { requestId: "", serviceID: "mtn", phone, amount: expectedCost };
-    } else if (kind === "data") {
-      const plans = await vtpassApi.serviceVariations("mtn-data");
-      const plan = plans
-        .filter((item) => /^[-A-Za-z0-9_.]+$/.test(String(item.variation_code ?? "")))
-        .filter((item) => ["yes", "true", "1"].includes(String(item.fixedPrice ?? "").trim().toLowerCase()))
-        .map((item) => ({ item, amount: Number.parseFloat(String(item.variation_amount ?? "")) }))
-        .filter(({ amount }) => Number.isFinite(amount) && amount > 0 && amount <= 1_000)
-        .sort((a, b) => a.amount - b.amount)[0];
-      if (!plan) return res.status(409).json({ code: "NO_SAFE_DATA_PLAN" });
-      expectedCost = plan.amount;
-      input = {
-        requestId: "",
-        serviceID: "mtn-data",
-        phone,
-        billersCode: phone,
-        variationCode: plan.item.variation_code,
-      };
-    } else if (kind === "electricity") {
-      const verified = await vtpassApi.merchantVerify({
-        serviceID: "ikeja-electric",
-        billersCode: "1111111111111",
-        type: "prepaid",
-      });
-      const content = (verified.envelope as { content?: { error?: unknown; errors?: unknown } })?.content;
-      if (verified.code !== "000" || content?.error || content?.errors) {
-        return res.status(409).json({ code: "ELECTRICITY_FIXTURE_NOT_VERIFIED" });
-      }
-      expectedCost = 1_000;
-      input = {
-        requestId: "",
-        serviceID: "ikeja-electric",
-        phone,
-        billersCode: "1111111111111",
-        variationCode: "prepaid",
-        amount: expectedCost,
-      };
-    } else {
-      const verified = await vtpassApi.merchantVerify({
-        serviceID: "dstv",
-        billersCode: "1212121212",
-      });
-      const content = (verified.envelope as { content?: { error?: unknown; errors?: unknown } })?.content;
-      if (verified.code !== "000" || content?.error || content?.errors) {
-        return res.status(409).json({ code: "CABLE_FIXTURE_NOT_VERIFIED" });
-      }
-      const plans = await vtpassApi.serviceVariations("dstv");
-      const plan = plans
-        .filter((item) => /^[-A-Za-z0-9_.]+$/.test(String(item.variation_code ?? "")))
-        .filter((item) => ["yes", "true", "1"].includes(String(item.fixedPrice ?? "").trim().toLowerCase()))
-        .map((item) => ({ item, amount: Number.parseFloat(String(item.variation_amount ?? "")) }))
-        .filter(({ amount }) => Number.isFinite(amount) && amount > 0 && amount <= 20_000)
-        .sort((a, b) => a.amount - b.amount)[0];
-      if (!plan) return res.status(409).json({ code: "NO_SAFE_CABLE_PLAN" });
-      expectedCost = plan.amount;
-      input = {
-        requestId: "",
-        serviceID: "dstv",
-        phone,
-        billersCode: "1212121212",
-        variationCode: plan.item.variation_code,
-        subscriptionType: "change",
-      };
-    }
-
-    const claimKey = `${runId}:${kind}`;
-    const probeNumericId =
-      (Number.parseInt(createHash("sha256").update(claimKey).digest("hex").slice(0, 12), 16) %
-        9_000_000_000) +
-      1_000_000_000;
-    const candidateRequestId = vtpassApi.vtpassRequestId(kind, probeNumericId);
-    const [claim] = await db
-      .insert(webhookLogs)
-      .values({
-        provider: "vtpass-live-probe",
-        eventRef: claimKey,
-        eventType: candidateRequestId,
-        status: "claimed",
-      })
-      .onConflictDoNothing({ target: [webhookLogs.provider, webhookLogs.eventRef] })
-      .returning({ id: webhookLogs.id });
-    const [existing] = claim
-      ? [{ id: claim.id, requestId: candidateRequestId, auditStatus: "claimed" }]
-      : await db
-          .select({
-            id: webhookLogs.id,
-            requestId: webhookLogs.eventType,
-            auditStatus: webhookLogs.status,
-          })
-          .from(webhookLogs)
-          .where(
-            and(
-              eq(webhookLogs.provider, "vtpass-live-probe"),
-              eq(webhookLogs.eventRef, claimKey),
-            ),
-          )
-          .limit(1);
-    if (!existing?.requestId || !vtpassApi.isVtpassRequestId(existing.requestId)) {
-      return res.status(409).json({ code: "PROBE_CLAIM_UNRECOVERABLE" });
-    }
-
-    input.requestId = existing.requestId;
-    const mode = claim ? "vend-once" as const : "status-only" as const;
-    const vend = claim
-      ? await vtpassApi.pay(input)
-          .then((reply) => ({
-            attempted: true as const,
-            verdict: reply.verdict,
-            code: reply.code && /^\d{3}$/.test(reply.code) ? reply.code : reply.code ? "OTHER" : null,
-            status: safeVtpassDiagnosticStatus(reply.status),
-            providerCost: reply.cost
-              ? {
-                  faceValue: reply.cost.faceValue,
-                  totalCharged: reply.cost.totalCharged,
-                }
-              : null,
-          }))
-          .catch((error: any) => ({
-            attempted: true as const,
-            verdict: "INDETERMINATE" as const,
-            code: null,
-            status: safeVtpassDiagnosticStatus(error?.code),
-          }))
-      : { attempted: false as const, verdict: "NOT_REPEATED" as const, code: null, status: "UNKNOWN" };
-    const requery = await vtpassApi.requery(existing.requestId)
-      .then((reply) => ({
-        verdict: reply.verdict,
-        code: reply.code && /^\d{3}$/.test(reply.code) ? reply.code : reply.code ? "OTHER" : null,
-        status: safeVtpassDiagnosticStatus(reply.status),
-      }))
-      .catch((error: any) => ({
-        verdict: "INDETERMINATE" as const,
-        code: null,
-        status: safeVtpassDiagnosticStatus(error?.code),
-      }));
-
-    const initialDefinitive = ["DELIVERED", "FAILED", "NO_ATTEMPT"].includes(vend.verdict)
-      ? vend.verdict
-      : null;
-    const requeryDefinitive = ["DELIVERED", "FAILED", "NO_ATTEMPT"].includes(requery.verdict)
-      ? requery.verdict
-      : null;
-    const definitive = initialDefinitive ?? requeryDefinitive;
-    const evidenceCode = initialDefinitive ? vend.code : requery.code;
-    const targetAuditStatus =
-      definitive === "DELIVERED"
-        ? "processed"
-        : definitive === "FAILED"
-          ? `failed:${evidenceCode ?? "none"}`
-          : definitive === "NO_ATTEMPT"
-            ? `rejected:${evidenceCode ?? "none"}`
-            : "pending";
-    if (claim || definitive) {
-      await db
-        .update(webhookLogs)
-        .set({ status: targetAuditStatus, processedAt: new Date() })
-        .where(eq(webhookLogs.id, existing.id));
-    }
-
-    const priorAuditStatus = /^(?:claimed|pending|processed|failed(?::(?:\d{3}|none))?|rejected(?::(?:\d{3}|none))?)$/.test(
-      String(existing.auditStatus ?? ""),
-    )
-      ? existing.auditStatus
-      : "OTHER";
-
-    console.info(
-      `[VTpass Live Probe] run=${runId} kind=${kind} mode=${mode} ` +
-        `vend=${vend.verdict} requery=${requery.verdict}`,
-    );
-    res.setHeader("Cache-Control", "no-store");
-    return res.json({
-      runId,
-      kind,
-      mode,
-      requestId: existing.requestId,
-      product: {
-        serviceID: input.serviceID,
-        variationCode: input.variationCode ?? null,
-        expectedCost,
-      },
-      priorAuditStatus,
-      auditStatus: targetAuditStatus,
-      vend,
-      requery,
     });
   });
 
@@ -4339,7 +3112,7 @@ export async function registerRoutes(
   });
 
 
-  app.patch("/api/admin/users/:userId/pnd", isAdminMiddleware, isComplianceAdminMiddleware, dualControl(DUAL_CONTROL_ACTIONS.USER_PND_LIFT), async (req: any, res) => {
+  app.patch("/api/admin/users/:userId/pnd", isAdminMiddleware, isComplianceAdminMiddleware, requireNonSuperAdminTarget("userId"), dualControl(DUAL_CONTROL_ACTIONS.USER_PND_LIFT), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const restricted = req.body?.restricted === true || req.body?.restricted === "true";
@@ -4352,17 +3125,6 @@ export async function registerRoutes(
         });
         return;
       }
-
-      if (isBootstrapSuperAdmin(userId)) {
-        res.status(403).json({ message: "Cannot apply Post No Debit to the bootstrap super admin" });
-        return;
-      }
-
-      const [target] = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.id, userId));
-      if (!target) { res.status(404).json({ message: "User not found" }); return; }
 
       const [account] = await db
         .select({ accountNumber: virtualAccounts.accountNumber })
@@ -4425,12 +3187,11 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/admin/users/:userId/suspend", isAdminMiddleware, dualControl(DUAL_CONTROL_ACTIONS.USER_UNSUSPEND), async (req: any, res) => {
+  app.patch("/api/admin/users/:userId/suspend", isAdminMiddleware, requireNonSuperAdminTarget("userId"), dualControl(DUAL_CONTROL_ACTIONS.USER_UNSUSPEND), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const { suspend, reason } = req.body;
       const adminId = getUserId(req);
-      if (isBootstrapSuperAdmin(userId)) { res.status(403).json({ message: "Cannot suspend super admin" }); return; }
       const [updated] = await db
         .update(users)
         .set({ isSuspended: !!suspend, suspendedReason: suspend ? (reason || null) : null, updatedAt: new Date() })
@@ -4453,14 +3214,10 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/admin/users/:userId/clear-device", isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/users/:userId/clear-device", isAdminMiddleware, requireNonSuperAdminTarget("userId"), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const adminId = getUserId(req);
-      if (isBootstrapSuperAdmin(userId)) { res.status(403).json({ message: "Cannot clear device binding for super admin" }); return; }
-
-      const [existing] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId));
-      if (!existing) { res.status(404).json({ message: "User not found" }); return; }
 
       await adminClearDeviceBinding(userId, adminId, req);
       await auditLog(req, "CLEAR_DEVICE_BINDING", "user", userId, { note: "Admin override — user must complete enhanced MFA on next login" });
@@ -4471,11 +3228,10 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/admin/users/:userId/permissions", isAdminMiddleware, async (req, res) => {
+  app.patch("/api/admin/users/:userId/permissions", isAdminMiddleware, requireNonSuperAdminTarget("userId"), async (req, res) => {
     try {
       const { userId } = req.params;
       const { canBuyAirtime, canBuyData, canPayElectricity, canPayCableTV, canFundWallet, canUseWallet, restrictionReason } = req.body;
-      if (isBootstrapSuperAdmin(userId)) { res.status(403).json({ message: "Cannot restrict super admin" }); return; }
 
       const updateData: any = { updatedAt: new Date() };
       if (typeof canBuyAirtime === "boolean") updateData.canBuyAirtime = canBuyAirtime;
@@ -5985,7 +4741,7 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/admin/users/:id/unlock-name-edit", isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/users/:id/unlock-name-edit", isAdminMiddleware, requireNonSuperAdminTarget("id"), async (req: any, res) => {
     try {
       const targetId = req.params.id;
       const { allow } = req.body;
@@ -17379,7 +16135,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.post("/api/admin/users/:userId/trigger-pin-reset", isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/users/:userId/trigger-pin-reset", isAdminMiddleware, requireNonSuperAdminTarget("userId"), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const adminId = getUserId(req);
@@ -17399,7 +16155,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.post("/api/admin/users/:userId/unblock", isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/users/:userId/unblock", isAdminMiddleware, requireNonSuperAdminTarget("userId"), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const adminId = getUserId(req);
@@ -17425,7 +16181,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.post("/api/admin/users/:userId/unlock-login", isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/users/:userId/unlock-login", isAdminMiddleware, requireNonSuperAdminTarget("userId"), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const adminId = getUserId(req);
@@ -20617,8 +19373,12 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         { res.status(400).json({ message: "Password must be at least 12 characters" }); return; }
       }
 
+      const ADMIN_EMAIL = (process.env.ADMIN_EMAIL ?? "").trim().toLowerCase();
+      if (!ADMIN_EMAIL) {
+        res.status(503).json({ message: "ADMIN_EMAIL is not configured" });
+        return;
+      }
       const hash = await bcrypt.hash(String(newPassword), 12);
-      const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "info@pulsepay.com.ng").toLowerCase();
 
       const updated = await db.update(users).set({
         passwordHash: hash,
@@ -21198,16 +19958,12 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     }
   });
 
-  app.post("/api/admin/users/:userId/freeze-cards", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/users/:userId/freeze-cards", isAdminMiddleware, isCardAdminMiddleware, requireNonSuperAdminTarget("userId"), async (req: any, res) => {
     try {
       const reason = requireReason(req, res);
       if (!reason) return;
       const { userId } = req.params;
       const adminId = getUserId(req);
-      if (isBootstrapSuperAdmin(userId)) { res.status(403).json({ message: "This account cannot be restricted." }); return; }
-
-      const [target] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId));
-      if (!target) { res.status(404).json({ message: "User not found" }); return; }
 
       const frozen = await cardLifecycle.freezeAllCardsForUser({
         userId,
@@ -21247,15 +20003,12 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     }
   });
 
-  app.post("/api/admin/users/:userId/unfreeze-cards", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/users/:userId/unfreeze-cards", isAdminMiddleware, isCardAdminMiddleware, requireNonSuperAdminTarget("userId"), async (req: any, res) => {
     try {
       const reason = requireReason(req, res);
       if (!reason) return;
       const { userId } = req.params;
       const adminId = getUserId(req);
-
-      const [target] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId));
-      if (!target) { res.status(404).json({ message: "User not found" }); return; }
 
       const targets = await db
         .select({ cardId: virtualCards.cardId })

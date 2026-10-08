@@ -1894,9 +1894,9 @@ export async function corporateStatus(tin: string): Promise<CorporateStatusResul
 //    top-level code when the real outcome is inside the payload.
 //
 // 4. DO NOT TRUST ECHOED REQUEST FIELDS. In 9PSB's own dynamic-QR example the
-//    request sends reference "2024090516230000" and email "leo.panther@tmail.com",
-//    and the response comes back with reference "2024090516140001" and email
-//    "leopanthera64@gmail.com" — neither matches what was sent. Whether that is
+//    request sends reference "EXAMPLE-REQUEST-REF" and email "merchant@example.invalid",
+//    and the response comes back with a different reference and email
+//    "different-merchant@example.invalid" — neither matches what was sent. Whether that is
 //    a documentation slip or real provider behaviour, the safe rule is the same:
 //    OUR reference is the source of truth for correlating a code to our own
 //    records, and theirs is recorded alongside it, never instead of it.

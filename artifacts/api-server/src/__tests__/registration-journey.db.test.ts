@@ -25,6 +25,8 @@ import { drizzle } from "drizzle-orm/pglite";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 process.env.SESSION_SECRET = "j".repeat(48);
+process.env.ALLOW_TEST_MODE = "true";
+process.env.SANDBOX_PHONE_OTP = "654321";
 delete process.env.SMS_PROVIDER;
 
 const schema = await import("@workspace/db");
@@ -204,7 +206,8 @@ describe("a customer who stops mid-registration cannot use the product", () => {
   it("verifying the phone moves them to the details step — still not the product", async () => {
     const resent = await handset.call("POST", "/api/auth/resend-otp", { email: ada.email, channel: "phone" });
     expect(resent.status, JSON.stringify(resent.body)).toBeLessThan(300);
-    const code = resent.body?.sandboxCode ?? "123456";
+    const code = resent.body?.sandboxCode;
+    expect(code).toBe(process.env.SANDBOX_PHONE_OTP);
     const verified = await handset.call("POST", "/api/auth/verify-phone", { email: ada.email, code });
     expect(verified.status, JSON.stringify(verified.body)).toBe(200);
     expect(verified.body.onboardingStep).toBe("PROFILE");

@@ -370,6 +370,7 @@ describe("the wiring", () => {
   const appendOnly = readFileSync(join(__dirname, "../migrate_fraud.ts"), "utf8");
 
   for (const [route, key] of [
+    ['app.patch("/api/admin/users/:userId/pnd"', "USER_PND_LIFT"],
     ['app.patch("/api/admin/users/:userId/suspend"', "USER_UNSUSPEND"],
     ['app.patch("/api/admin/velocity"', "VELOCITY_LIMITS_UPDATE"],
   ] as const) {

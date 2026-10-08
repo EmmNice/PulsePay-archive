@@ -21,12 +21,16 @@ const DESTRUCTIVE = [
   "admin-balance-debit",
   "admin-suspend-btn",
   "admin-unsuspend-btn",
+  "admin-pnd-apply-btn",
+  "admin-pnd-lift-btn",
   "admin-permissions-save",
   "admin-restriction-reason",
   "admin-trigger-pin-reset-btn",
   "admin-unblock-btn",
   "admin-unlock-login-btn",
   "admin-clear-device-btn",
+  "admin-freeze-cards-btn",
+  "admin-unfreeze-cards-btn",
   "admin-kyc-tier-0",
   "rbac-toggle-",
   "admin-unlock-name-edit",
@@ -92,7 +96,8 @@ describe("the controls exist once, not once per tab", () => {
       ADMIN.indexOf("const renderCustomerDetail = "),
       ADMIN.indexOf('{tab === "users" && ('),
     );
-    expect(fn).toContain("userDetail.user?.id !== SUPER_ADMIN_ID");
+    expect(fn).toContain("userDetail.user?.isSuperAdmin !== true");
+    expect(fn).not.toContain("SUPER_ADMIN_ID");
   });
 
   it("keeps the masked-by-default contact reveal", () => {

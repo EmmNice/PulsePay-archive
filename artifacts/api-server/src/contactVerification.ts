@@ -8,6 +8,7 @@ import { emailConfig } from "./email/config.js";
 import { sendSms, smsDeliverable, smsOtp } from "./sms.js";
 import { recordProviderFailure } from "./providerDiag.js";
 import { logSecurityEvent } from "./securityTelemetry.js";
+import { isTestModeAllowed } from "./env.js";
 
 export type Channel = "EMAIL" | "PHONE" | "PIN_RESET";
 
@@ -27,20 +28,17 @@ export function phoneVerificationEnforced(): boolean {
 }
 
 export function sandboxPhoneCode(): string | null {
-  if (smsDeliverable()) return null;
+  if (smsDeliverable() || !isTestModeAllowed(process.env)) return null;
 
   const configured = (process.env.SANDBOX_PHONE_OTP ?? "").trim();
   if (configured && /^\d{6}$/.test(configured)) return configured;
   if (configured) {
     console.error(
-      `[ContactVerification] SANDBOX_PHONE_OTP must be exactly 6 digits to be enterable in ` +
-        `the web signup form; got ${configured.length}. Falling back to ${DEFAULT_SANDBOX_PHONE_CODE}.`,
+      `[ContactVerification] SANDBOX_PHONE_OTP must be exactly 6 digits; got ${configured.length}.`,
     );
   }
-  return DEFAULT_SANDBOX_PHONE_CODE;
+  return null;
 }
-
-export const DEFAULT_SANDBOX_PHONE_CODE = "123456";
 
 function generateCode(): string {
   return String(crypto.randomInt(100000, 1000000));
