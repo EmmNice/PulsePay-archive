@@ -2345,6 +2345,50 @@ export async function registerRoutes(
     });
   });
 
+  app.post("/api/internal/diag/bill-e2e-account/session", async (req: any, res) => {
+    const expectedToken = String(process.env.BILL_E2E_CERT_TOKEN ?? "");
+    const suppliedToken = String(req.get("x-pulsepay-certification-token") ?? "");
+    const expiresAt = String(process.env.BILL_E2E_CERT_EXPIRES_AT ?? "");
+    if (!livePsbDiagnosticAuthorized(expectedToken, suppliedToken, expiresAt)) {
+      return res.status(404).json({ message: "Not found" });
+    }
+    const runId = String(process.env.BILL_E2E_CERT_RUN_ID ?? "").trim().toUpperCase();
+    if (!/^[A-Z0-9]{8}$/.test(runId)) {
+      return res.status(503).json({ code: "CERTIFICATION_CONFIGURATION_INVALID" });
+    }
+    const userId = `e2e-bills-${runId.toLowerCase()}`;
+    const [account] = await db
+      .select({
+        email: users.email,
+        isTestActor: users.isTestActor,
+        isSuspended: users.isSuspended,
+        canFundWallet: users.canFundWallet,
+        canUseWallet: users.canUseWallet,
+      })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    if (
+      !account?.isTestActor ||
+      account.isSuspended ||
+      account.canFundWallet ||
+      account.canUseWallet ||
+      account.email !== `bill-cert-${runId.toLowerCase()}@example.invalid`
+    ) {
+      return res.status(409).json({ code: "CERTIFICATION_ACCOUNT_NOT_RESUMABLE" });
+    }
+    await new Promise<void>((resolve, reject) => {
+      req.session.regenerate((error: unknown) => {
+        if (error) return reject(error);
+        req.session.userId = userId;
+        req.session.authProvider = "local";
+        req.session.save((saveError: unknown) => (saveError ? reject(saveError) : resolve()));
+      });
+    });
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ sessionReady: true, runId, userId });
+  });
+
   app.post("/api/internal/diag/bill-e2e-account/cleanup", async (req: any, res) => {
     const expectedToken = String(process.env.BILL_E2E_CERT_TOKEN ?? "");
     const suppliedToken = String(req.get("x-pulsepay-certification-token") ?? "");
