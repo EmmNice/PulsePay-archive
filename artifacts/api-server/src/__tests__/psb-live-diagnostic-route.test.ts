@@ -7,8 +7,11 @@ const start = source.indexOf('app.get("/api/internal/diag/psb-live-contract"');
 const end = source.indexOf('app.post("/api/internal/diag/psb-live-probe"', start);
 const route = source.slice(start, end);
 const probeStart = end;
-const probeEnd = source.indexOf('app.get(["/api/diag/psb"', probeStart);
+const probeEnd = source.indexOf('app.post("/api/internal/diag/vtpass-live-probe/:kind"', probeStart);
 const probeRoute = source.slice(probeStart, probeEnd);
+const vtpassProbeStart = probeEnd;
+const vtpassProbeEnd = source.indexOf('app.get(["/api/diag/psb"', vtpassProbeStart);
+const vtpassProbeRoute = source.slice(vtpassProbeStart, vtpassProbeEnd);
 
 describe("live 9PSB diagnostic route safety contract", () => {
   it("exists, expires, and authorizes before database or provider access", () => {
@@ -93,6 +96,59 @@ describe("one-time monetary 9PSB probe safety contract", () => {
       "update(wallets)",
     ]) {
       expect(probeRoute, forbidden).not.toContain(forbidden);
+    }
+  });
+});
+
+
+describe("one-time VTpass bill-contract probes", () => {
+  it("requires sandbox, explicit enablement, and expiring authorization", () => {
+    expect(vtpassProbeStart).toBeGreaterThan(-1);
+    expect(vtpassProbeEnd).toBeGreaterThan(vtpassProbeStart);
+    expect(vtpassProbeRoute).toContain('VTPASS_LIVE_PROBE_ENABLED !== "true"');
+    expect(vtpassProbeRoute).toContain("livePsbDiagnosticAuthorized");
+    expect(vtpassProbeRoute).toContain('vtpassProbeHost !== "sandbox.vtpass.com"');
+    expect(vtpassProbeRoute).toContain('vtpassProbeProtocol !== "https:"');
+  });
+
+  it("covers current real catalogues and verified sandbox fixtures for every bill kind", () => {
+    for (const kind of ["airtime", "data", "electricity"]) {
+      expect(vtpassProbeRoute).toContain(`kind === "${kind}"`);
+    }
+    expect(vtpassProbeRoute).toContain('["airtime", "data", "electricity", "cable"]');
+    expect(vtpassProbeRoute).toContain('serviceVariations("mtn-data")');
+    expect(vtpassProbeRoute).toContain('serviceVariations("dstv")');
+    expect(vtpassProbeRoute).toContain('billersCode: "1111111111111"');
+    expect(vtpassProbeRoute).toContain('billersCode: "1212121212"');
+    expect(vtpassProbeRoute).toContain("item.fixedPrice");
+    expect(vtpassProbeRoute).toContain("expectedCost");
+  });
+
+  it("atomically claims each kind before one pay and makes repeats status-only", () => {
+    const claimAt = vtpassProbeRoute.indexOf(".onConflictDoNothing");
+    const payAt = vtpassProbeRoute.indexOf("vtpassApi.pay(input)");
+    expect(claimAt).toBeGreaterThan(-1);
+    expect(payAt).toBeGreaterThan(claimAt);
+    expect(vtpassProbeRoute).toContain('provider: "vtpass-live-probe"');
+    expect(vtpassProbeRoute).toContain('mode = claim ? "vend-once"');
+    expect(vtpassProbeRoute).toContain("vtpassApi.requery(existing.requestId)");
+    expect(vtpassProbeRoute).toContain("if (claim || definitive)");
+    expect(vtpassProbeRoute).toContain('definitive === "NO_ATTEMPT"');
+    expect(vtpassProbeRoute).toContain("providerCost: reply.cost");
+    expect(vtpassProbeRoute.match(/vtpassApi\.pay\(input\)/g)).toHaveLength(1);
+  });
+
+  it("never changes a customer transaction or wallet", () => {
+    for (const forbidden of [
+      "creditWallet",
+      "debitWallet",
+      "refundOnce",
+      "insert(transactions)",
+      "update(transactions)",
+      "insert(wallets)",
+      "update(wallets)",
+    ]) {
+      expect(vtpassProbeRoute, forbidden).not.toContain(forbidden);
     }
   });
 });

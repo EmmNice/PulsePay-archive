@@ -46,6 +46,15 @@ export function safePsbDiagnosticResponseCode(input: unknown): string | null {
     : "OTHER";
 }
 
+export function safeVtpassDiagnosticStatus(input: unknown): string {
+  const value = String(input ?? "").trim().toUpperCase();
+  return ["DELIVERED", "PENDING", "INITIATED", "FAILED", "REVERSED"].includes(value)
+    ? value
+    : value
+      ? "OTHER"
+      : "UNKNOWN";
+}
+
 export function safePsbDiagnosticStatus(input: unknown): string {
   const value = String(input ?? "").trim().toUpperCase();
   return ["SUCCESS", "FAILED", "PENDING", "PROCESSING", "IN_PROGRESS", "404"].includes(value)

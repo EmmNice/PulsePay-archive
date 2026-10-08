@@ -333,6 +333,7 @@ import {
   livePsbDiagnosticAuthorized,
   safePsbDiagnosticResponseCode,
   safePsbDiagnosticStatus,
+  safeVtpassDiagnosticStatus,
 } from "../psb-live-diagnostic.js";
 import { recordProviderFailure, recentProviderFailures, scrubProviderMessage } from "../providerDiag";
 import { VirtualAccountConflictError } from "../virtualAccountIntegrity";
@@ -2338,6 +2339,56 @@ export async function registerRoutes(
           category: classifyPsbDiagnosticMessage(authResult.message),
         };
 
+    const vtpassBase = vtpassApi.vtpassBaseUrl();
+    let vtpassEndpoint: { protocol: string | null; host: string | null } = {
+      protocol: null,
+      host: null,
+    };
+    try {
+      const parsed = new URL(vtpassBase);
+      vtpassEndpoint = { protocol: parsed.protocol, host: parsed.host };
+    } catch {
+      // Report invalid endpoint shape without reflecting its raw value.
+    }
+    const safeVtpassReply = (reply: Awaited<ReturnType<typeof vtpassApi.merchantVerify>>) => {
+      const content = (reply.envelope as { content?: { error?: unknown; errors?: unknown } })?.content;
+      return {
+        httpOk: reply.httpStatus >= 200 && reply.httpStatus < 300,
+        code: reply.code && /^\d{3}$/.test(reply.code) ? reply.code : reply.code ? "OTHER" : null,
+        accepted: reply.code === "000" && !content?.error && !content?.errors,
+      };
+    };
+    const [vtpassBalance, vtpassDataPlans, vtpassCablePlans, vtpassElectricity, vtpassCable] =
+      await Promise.all([
+        vtpassApi.walletBalance()
+          .then((balance) => ({ ok: balance !== null, funded: balance !== null && balance > 0 }))
+          .catch(() => ({ ok: false, funded: false })),
+        vtpassApi.serviceVariations("mtn-data")
+          .then((plans) => ({ ok: true, count: plans.length }))
+          .catch(() => ({ ok: false, count: 0 })),
+        vtpassApi.serviceVariations("dstv")
+          .then((plans) => ({ ok: true, count: plans.length }))
+          .catch(() => ({ ok: false, count: 0 })),
+        vtpassApi.merchantVerify({
+          serviceID: "ikeja-electric",
+          billersCode: "1111111111111",
+          type: "prepaid",
+        }).then(safeVtpassReply).catch(() => ({ httpOk: false, code: null, accepted: false })),
+        vtpassApi.merchantVerify({
+          serviceID: "dstv",
+          billersCode: "1212121212",
+        }).then(safeVtpassReply).catch(() => ({ httpOk: false, code: null, accepted: false })),
+      ]);
+
+    const vtpassProductMap: Awaited<ReturnType<typeof bills.getVtpassProductMap>> =
+      await bills.getVtpassProductMap().catch(() => ({}));
+    const vtpassMappingCounts = Object.fromEntries(
+      (["airtime", "data", "electricity", "cable"] as const).map((kind) => [
+        kind,
+        Object.keys(vtpassProductMap[kind] ?? {}).length,
+      ]),
+    );
+
     return res.json({
       endpoint: {
         ...endpoint,
@@ -2355,6 +2406,16 @@ export async function registerRoutes(
       },
       auth,
       categories,
+      vtpass: {
+        endpoint: { ...vtpassEndpoint, sandboxLike: vtpassApi.vtpassSandboxMode() },
+        configured: vtpassApi.vtpassConfigured(),
+        balance: vtpassBalance,
+        dataPlans: vtpassDataPlans,
+        cablePlans: vtpassCablePlans,
+        mappingCounts: vtpassMappingCounts,
+        electricityFixture: vtpassElectricity,
+        cableFixture: vtpassCable,
+      },
       destinationChecks,
       recent: recent.map((row) => ({
         transactionId: row.id,
@@ -2529,6 +2590,234 @@ export async function registerRoutes(
       mode,
       vend,
       status,
+    });
+  });
+
+  app.post("/api/internal/diag/vtpass-live-probe/:kind", async (req, res) => {
+    const expectedToken = String(process.env.PSB_LIVE_DIAGNOSTIC_TOKEN ?? "");
+    const suppliedToken = String(req.get("x-pulsepay-diagnostic-token") ?? "");
+    const expiresAt = String(process.env.PSB_LIVE_DIAGNOSTIC_EXPIRES_AT ?? "");
+    const kind = String(req.params.kind ?? "").trim().toLowerCase() as
+      | "airtime"
+      | "data"
+      | "electricity"
+      | "cable";
+    if (
+      process.env.VTPASS_LIVE_PROBE_ENABLED !== "true" ||
+      !livePsbDiagnosticAuthorized(expectedToken, suppliedToken, expiresAt)
+    ) {
+      return res.status(404).json({ message: "Not found" });
+    }
+    let vtpassProbeHost = "";
+    let vtpassProbeProtocol = "";
+    try {
+      const parsedVtpassProbeUrl = new URL(vtpassApi.vtpassBaseUrl());
+      vtpassProbeHost = parsedVtpassProbeUrl.hostname.toLowerCase();
+      vtpassProbeProtocol = parsedVtpassProbeUrl.protocol.toLowerCase();
+    } catch {
+      // Invalid endpoints are refused below.
+    }
+    if (vtpassProbeHost !== "sandbox.vtpass.com" || vtpassProbeProtocol !== "https:") {
+      return res.status(409).json({ code: "PROBE_SANDBOX_ONLY" });
+    }
+    if (!["airtime", "data", "electricity", "cable"].includes(kind)) {
+      return res.status(400).json({ code: "UNSUPPORTED_PROBE_KIND" });
+    }
+
+    const runId = String(process.env.VTPASS_LIVE_PROBE_RUN_ID ?? "").trim().toUpperCase();
+    if (!/^[A-Z0-9]{8}$/.test(runId)) {
+      return res.status(503).json({ code: "PROBE_CONFIGURATION_INVALID" });
+    }
+
+    const phone = "08011111111";
+    let expectedCost: number | null = null;
+    let input: Parameters<typeof vtpassApi.pay>[0];
+    if (kind === "airtime") {
+      expectedCost = 100;
+      input = { requestId: "", serviceID: "mtn", phone, amount: expectedCost };
+    } else if (kind === "data") {
+      const plans = await vtpassApi.serviceVariations("mtn-data");
+      const plan = plans
+        .filter((item) => /^[-A-Za-z0-9_.]+$/.test(String(item.variation_code ?? "")))
+        .filter((item) => ["yes", "true", "1"].includes(String(item.fixedPrice ?? "").trim().toLowerCase()))
+        .map((item) => ({ item, amount: Number.parseFloat(String(item.variation_amount ?? "")) }))
+        .filter(({ amount }) => Number.isFinite(amount) && amount > 0 && amount <= 1_000)
+        .sort((a, b) => a.amount - b.amount)[0];
+      if (!plan) return res.status(409).json({ code: "NO_SAFE_DATA_PLAN" });
+      expectedCost = plan.amount;
+      input = {
+        requestId: "",
+        serviceID: "mtn-data",
+        phone,
+        billersCode: phone,
+        variationCode: plan.item.variation_code,
+      };
+    } else if (kind === "electricity") {
+      const verified = await vtpassApi.merchantVerify({
+        serviceID: "ikeja-electric",
+        billersCode: "1111111111111",
+        type: "prepaid",
+      });
+      const content = (verified.envelope as { content?: { error?: unknown; errors?: unknown } })?.content;
+      if (verified.code !== "000" || content?.error || content?.errors) {
+        return res.status(409).json({ code: "ELECTRICITY_FIXTURE_NOT_VERIFIED" });
+      }
+      expectedCost = 1_000;
+      input = {
+        requestId: "",
+        serviceID: "ikeja-electric",
+        phone,
+        billersCode: "1111111111111",
+        variationCode: "prepaid",
+        amount: expectedCost,
+      };
+    } else {
+      const verified = await vtpassApi.merchantVerify({
+        serviceID: "dstv",
+        billersCode: "1212121212",
+      });
+      const content = (verified.envelope as { content?: { error?: unknown; errors?: unknown } })?.content;
+      if (verified.code !== "000" || content?.error || content?.errors) {
+        return res.status(409).json({ code: "CABLE_FIXTURE_NOT_VERIFIED" });
+      }
+      const plans = await vtpassApi.serviceVariations("dstv");
+      const plan = plans
+        .filter((item) => /^[-A-Za-z0-9_.]+$/.test(String(item.variation_code ?? "")))
+        .filter((item) => ["yes", "true", "1"].includes(String(item.fixedPrice ?? "").trim().toLowerCase()))
+        .map((item) => ({ item, amount: Number.parseFloat(String(item.variation_amount ?? "")) }))
+        .filter(({ amount }) => Number.isFinite(amount) && amount > 0 && amount <= 20_000)
+        .sort((a, b) => a.amount - b.amount)[0];
+      if (!plan) return res.status(409).json({ code: "NO_SAFE_CABLE_PLAN" });
+      expectedCost = plan.amount;
+      input = {
+        requestId: "",
+        serviceID: "dstv",
+        phone,
+        billersCode: "1212121212",
+        variationCode: plan.item.variation_code,
+        subscriptionType: "change",
+      };
+    }
+
+    const claimKey = `${runId}:${kind}`;
+    const probeNumericId =
+      (Number.parseInt(createHash("sha256").update(claimKey).digest("hex").slice(0, 12), 16) %
+        9_000_000_000) +
+      1_000_000_000;
+    const candidateRequestId = vtpassApi.vtpassRequestId(kind, probeNumericId);
+    const [claim] = await db
+      .insert(webhookLogs)
+      .values({
+        provider: "vtpass-live-probe",
+        eventRef: claimKey,
+        eventType: candidateRequestId,
+        status: "claimed",
+      })
+      .onConflictDoNothing({ target: [webhookLogs.provider, webhookLogs.eventRef] })
+      .returning({ id: webhookLogs.id });
+    const [existing] = claim
+      ? [{ id: claim.id, requestId: candidateRequestId, auditStatus: "claimed" }]
+      : await db
+          .select({
+            id: webhookLogs.id,
+            requestId: webhookLogs.eventType,
+            auditStatus: webhookLogs.status,
+          })
+          .from(webhookLogs)
+          .where(
+            and(
+              eq(webhookLogs.provider, "vtpass-live-probe"),
+              eq(webhookLogs.eventRef, claimKey),
+            ),
+          )
+          .limit(1);
+    if (!existing?.requestId || !vtpassApi.isVtpassRequestId(existing.requestId)) {
+      return res.status(409).json({ code: "PROBE_CLAIM_UNRECOVERABLE" });
+    }
+
+    input.requestId = existing.requestId;
+    const mode = claim ? "vend-once" as const : "status-only" as const;
+    const vend = claim
+      ? await vtpassApi.pay(input)
+          .then((reply) => ({
+            attempted: true as const,
+            verdict: reply.verdict,
+            code: reply.code && /^\d{3}$/.test(reply.code) ? reply.code : reply.code ? "OTHER" : null,
+            status: safeVtpassDiagnosticStatus(reply.status),
+            providerCost: reply.cost
+              ? {
+                  faceValue: reply.cost.faceValue,
+                  totalCharged: reply.cost.totalCharged,
+                }
+              : null,
+          }))
+          .catch((error: any) => ({
+            attempted: true as const,
+            verdict: "INDETERMINATE" as const,
+            code: null,
+            status: safeVtpassDiagnosticStatus(error?.code),
+          }))
+      : { attempted: false as const, verdict: "NOT_REPEATED" as const, code: null, status: "UNKNOWN" };
+    const requery = await vtpassApi.requery(existing.requestId)
+      .then((reply) => ({
+        verdict: reply.verdict,
+        code: reply.code && /^\d{3}$/.test(reply.code) ? reply.code : reply.code ? "OTHER" : null,
+        status: safeVtpassDiagnosticStatus(reply.status),
+      }))
+      .catch((error: any) => ({
+        verdict: "INDETERMINATE" as const,
+        code: null,
+        status: safeVtpassDiagnosticStatus(error?.code),
+      }));
+
+    const initialDefinitive = ["DELIVERED", "FAILED", "NO_ATTEMPT"].includes(vend.verdict)
+      ? vend.verdict
+      : null;
+    const requeryDefinitive = ["DELIVERED", "FAILED", "NO_ATTEMPT"].includes(requery.verdict)
+      ? requery.verdict
+      : null;
+    const definitive = initialDefinitive ?? requeryDefinitive;
+    const evidenceCode = initialDefinitive ? vend.code : requery.code;
+    const targetAuditStatus =
+      definitive === "DELIVERED"
+        ? "processed"
+        : definitive === "FAILED"
+          ? `failed:${evidenceCode ?? "none"}`
+          : definitive === "NO_ATTEMPT"
+            ? `rejected:${evidenceCode ?? "none"}`
+            : "pending";
+    if (claim || definitive) {
+      await db
+        .update(webhookLogs)
+        .set({ status: targetAuditStatus, processedAt: new Date() })
+        .where(eq(webhookLogs.id, existing.id));
+    }
+
+    const priorAuditStatus = /^(?:claimed|pending|processed|failed(?::(?:\d{3}|none))?|rejected(?::(?:\d{3}|none))?)$/.test(
+      String(existing.auditStatus ?? ""),
+    )
+      ? existing.auditStatus
+      : "OTHER";
+
+    console.info(
+      `[VTpass Live Probe] run=${runId} kind=${kind} mode=${mode} ` +
+        `vend=${vend.verdict} requery=${requery.verdict}`,
+    );
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({
+      runId,
+      kind,
+      mode,
+      requestId: existing.requestId,
+      product: {
+        serviceID: input.serviceID,
+        variationCode: input.variationCode ?? null,
+        expectedCost,
+      },
+      priorAuditStatus,
+      auditStatus: targetAuditStatus,
+      vend,
+      requery,
     });
   });
 
