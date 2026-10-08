@@ -16,7 +16,12 @@ const PSB_VAS_DEBIT_ACCOUNT =
   normalizeAccountNumber(process.env.PSB_VAS_DEBIT_ACCOUNT) ??
   normalizeAccountNumber(process.env.PSB_WAAS_DEBIT_ACCOUNT);
 
-export const psbVasEnabled = !!(PSB_VAS_API_KEY && PSB_VAS_SECRET_KEY);
+// Phase-one rollback safety: an era belongs to binaries that can mint namespaced
+// references. If this legacy binary sees one, stop new 9PSB vends rather than
+// silently resuming collision-prone legacy references.
+const PSB_VAS_REFERENCE_ERA_PRESENT = !!(process.env.PSB_VAS_REFERENCE_ERA ?? "").trim();
+export const psbVasEnabled =
+  !!(PSB_VAS_API_KEY && PSB_VAS_SECRET_KEY) && !PSB_VAS_REFERENCE_ERA_PRESENT;
 
 export const psbVasDebitAccountIssue: string | null = (() => {
   const raw = process.env.PSB_VAS_DEBIT_ACCOUNT ?? process.env.PSB_WAAS_DEBIT_ACCOUNT;
