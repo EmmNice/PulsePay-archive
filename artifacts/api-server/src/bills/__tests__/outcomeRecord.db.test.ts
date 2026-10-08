@@ -78,7 +78,9 @@ const rowOf = async (id: number) =>
       provider_status: string | null;
       reconciliation_note: string | null;
       reconciliation_status: string | null;
-    }>(`SELECT status, bill_provider, provider_status, reconciliation_note, reconciliation_status
+      gateway_transaction_reference: string | null;
+    }>(`SELECT status, bill_provider, provider_status, reconciliation_note, reconciliation_status,
+               gateway_transaction_reference
         FROM transactions WHERE id = $1`, [id])
   ).rows[0]!;
 
@@ -89,6 +91,7 @@ describe("markBillRefunded", () => {
     await markBillRefunded({
       transactionId: id,
       provider: "vtpass",
+      providerReference: "20261008VTA00000001",
       evidence: "TRANSACTION FAILED (code 016)",
       note: "VTpass declined cable/DSTV:compact (code 016). Wallet refunded in full.",
     });
@@ -97,6 +100,7 @@ describe("markBillRefunded", () => {
     expect(row.status).toBe("refunded");
     expect(row.bill_provider).toBe("vtpass");
     expect(row.provider_status).toBe("TRANSACTION FAILED (code 016)");
+    expect(row.gateway_transaction_reference).toBe("20261008VTA00000001");
     expect(row.reconciliation_note).toContain("VTpass declined cable/DSTV:compact");
   });
 

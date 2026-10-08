@@ -31,7 +31,12 @@ vi.mock("../../psb-waas.js", () => ({
 const { handleInboundWebhook } = await import("../handleInboundWebhook.js");
 const { PsbInboundWebhook } = await import("../PsbInboundWebhook.js");
 const { METER_TOKEN_COLUMNS_SQL } = await import("../../migrate_meter_token.js");
-const { billReference, transactionIdFromBillReference, billKindFromReference } = await import(
+const {
+  billReference,
+  namespacedBillReference,
+  transactionIdFromBillReference,
+  billKindFromReference,
+} = await import(
   "../../psb-bills.js"
 );
 
@@ -326,6 +331,18 @@ describe("the three refusals — each releases the mutex so 9PSB retries", () =>
     expect(await released()).toBe(true);
   });
 
+  it("refuses a callback from a different database era even when id and kind match", async () => {
+    await seedElectricity(8001);
+    const { req, res } = reqRes(
+      meterTokenPayload({ reference: namespacedBillReference("electricity", 8001, "R8") }),
+    );
+    await handleInboundWebhook(provider as any, req, res);
+    await settle();
+
+    expect((await rowOf(8001)).meter_token).toBeNull();
+    expect(await released()).toBe(true);
+  });
+
   it("refuses when the ROW is not electricity, even if the reference says it is", async () => {
     await seedElectricity(8001, { type: "airtime" });
     const { req, res } = reqRes(meterTokenPayload());
@@ -345,13 +362,26 @@ describe("the three refusals — each releases the mutex so 9PSB retries", () =>
 });
 
 describe("decoding a 9PSB bill reference back to a transaction", () => {
-  it("round-trips every product", () => {
+  it("round-trips every product in both legacy and namespaced eras", () => {
     for (const kind of ["airtime", "data", "electricity", "cable"] as const) {
       for (const id of [1, 42, 8001, 999999999]) {
-        expect(transactionIdFromBillReference(billReference(kind, id))).toBe(id);
-        expect(billKindFromReference(billReference(kind, id))).toBe(kind);
+        for (const reference of [
+          billReference(kind, id),
+          namespacedBillReference(kind, id, "R8"),
+        ]) {
+          expect(reference).toHaveLength(18);
+          expect(reference).toMatch(/^[A-Z0-9]+$/);
+          expect(transactionIdFromBillReference(reference)).toBe(id);
+          expect(billKindFromReference(reference)).toBe(kind);
+        }
       }
     }
+  });
+
+  it("changes the provider identity when a fresh database era reuses the same row ids", () => {
+    expect(billReference("airtime", 2)).toBe("9PA000000000000002");
+    expect(namespacedBillReference("airtime", 2, "R8")).toBe("9PAR80000000000002");
+    expect(namespacedBillReference("data", 4, "R8")).toBe("9PDR80000000000004");
   });
 
   it("strips 9PSB's PPY- prefix, in any casing", () => {

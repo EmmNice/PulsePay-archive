@@ -2327,8 +2327,12 @@ async function applyMeterToken(
     return;
   }
 
+  const callbackReference = String(reference ?? "").trim().replace(/^PPY-/i, "").toUpperCase();
+
   /*
-   * Conditional write: the row must exist, be an electricity vend, and NOT already hold a token.
+   * Conditional write: the row must exist, be the exact namespaced electricity vend, and NOT already
+   * hold a token. Matching the full reference prevents a delayed callback from an older database era
+   * attaching its token to a fresh transaction that reused the same numeric id.
    *
    * `isNull(meterToken)` is what makes this idempotent AND what makes it safe against a provider
    * resending a stale notification. The first token recorded for a transaction is the one the customer
@@ -2343,6 +2347,7 @@ async function applyMeterToken(
       and(
         eq(transactions.id, txId),
         eq(transactions.type, "electricity"),
+        eq(transactions.gatewayTransactionReference, callbackReference),
         isNull(transactions.meterToken),
       ),
     )
@@ -2364,7 +2369,12 @@ async function applyMeterToken(
    * responses and answering "processed" to the second would discard a real token.
    */
   const [row] = await db
-    .select({ id: transactions.id, type: transactions.type, existing: transactions.meterToken })
+    .select({
+      id: transactions.id,
+      type: transactions.type,
+      existing: transactions.meterToken,
+      providerReference: transactions.gatewayTransactionReference,
+    })
     .from(transactions)
     .where(eq(transactions.id, txId))
     .limit(1);
@@ -2377,6 +2387,17 @@ async function applyMeterToken(
     );
     await markLog("failed", "no_such_transaction");
     await markQueue("failed", `meterToken names a transaction that does not exist: ${txId}`);
+    return;
+  }
+
+  if (String(row.providerReference ?? "").trim().toUpperCase() !== callbackReference) {
+    console.error(
+      `${tag} CRITICAL: meterToken reference ${reference} does not match the stored reference for ` +
+        `electricity tx ${txId}. Refusing cross-era attribution; token=${fingerprint} remains ` +
+        `encrypted in webhook_queue under ref ${evt.providerRef}.`,
+    );
+    await markLog("failed", "reference_mismatch");
+    await markQueue("failed", `meterToken reference does not match transaction ${txId}`);
     return;
   }
 

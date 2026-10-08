@@ -102,7 +102,12 @@ beforeEach(async () => {
   `);
 });
 
-async function seedProcessing(opts: { minutesOld: number; balance?: string; type?: string }) {
+async function seedProcessing(opts: {
+  minutesOld: number;
+  balance?: string;
+  type?: string;
+  providerReference?: string;
+}) {
   const w = await client.query<{ id: number }>(
     `INSERT INTO wallets (user_id, balance) VALUES ('u-1', $1) RETURNING id`,
     [opts.balance ?? "500.00"],
@@ -110,11 +115,12 @@ async function seedProcessing(opts: { minutesOld: number; balance?: string; type
   const walletId = w.rows[0]!.id;
   const t = await client.query<{ id: number }>(
     `INSERT INTO transactions
-       (from_wallet_id, amount, type, status, direction, note, bill_provider, created_at)
-     VALUES ($1, '100.00', $2, 'processing', 'DEBIT', 'Airtime', 'psb',
+       (from_wallet_id, amount, type, status, direction, note, bill_provider,
+        gateway_transaction_reference, created_at)
+     VALUES ($1, '100.00', $2, 'processing', 'DEBIT', 'Airtime', 'psb', $4,
              now() - ($3 || ' minutes')::interval)
      RETURNING id`,
-    [walletId, opts.type ?? "airtime", String(opts.minutesOld)],
+    [walletId, opts.type ?? "airtime", String(opts.minutesOld), opts.providerReference ?? null],
   );
   return { walletId, txId: t.rows[0]!.id };
 }
@@ -155,6 +161,30 @@ async function waitOutBackoff(txId: number): Promise<void> {
 }
 
 describe("a stated verdict is acted on", () => {
+  it("requeries the stored namespaced reference instead of rebuilding it for the current era", async () => {
+    await seedProcessing({
+      minutesOld: 5,
+      providerReference: "9PAR80000000000001",
+    });
+    getTopupStatus.mockResolvedValue({ status: "success" });
+
+    await reconcilePendingBills();
+
+    expect(getTopupStatus).toHaveBeenCalledWith("9PAR80000000000001");
+  });
+
+  it("refuses a stored reference that identifies a different transaction", async () => {
+    const { txId } = await seedProcessing({
+      minutesOld: 5,
+      providerReference: "9PAR80000000000099",
+    });
+
+    await reconcilePendingBills();
+
+    expect(getTopupStatus).not.toHaveBeenCalled();
+    expect((await rowOf(txId)).status).toBe("processing");
+  });
+
   it("completes a vend 9PSB confirms", async () => {
     const { walletId, txId } = await seedProcessing({ minutesOld: 5 });
     getTopupStatus.mockResolvedValue({ status: "success" });

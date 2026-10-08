@@ -89,25 +89,45 @@ const KIND_PREFIX: Record<BillKind, string> = {
  * prefix. We send and requery the bare form and that works, but it matters when reading their
  * dashboard or reconciling against a statement: the reference there will not string-match ours.
  *
- * Layout: "9P" + kind letter + zero-padded transaction id = 2 + 1 + 15 = 18.
- * The `9P` prefix keeps these distinct from Flutterwave's `FW<KIND><txId>`, so
- * the two providers' references can never collide during a mixed-mode window.
+ * New layout: "9P" + kind + two-character data era + 13-digit transaction id = 18.
+ * Legacy `9P<kind><15 digits>` references remain readable for delayed callbacks and reconciliation.
+ * The era changes only when a fresh database can reuse transaction IDs; normal deploys keep it stable.
  */
 export const PSB_REFERENCE_LENGTH = 18;
 
-export function billReference(kind: BillKind, txId: number): string {
+function checkedTransactionId(txId: number): string {
+  if (!Number.isSafeInteger(txId) || txId <= 0) {
+    throw new Error(`9PSB bill transaction id must be a positive safe integer, got ${txId}`);
+  }
+  return String(txId);
+}
+
+/** Legacy format retained only for parsing and reconciliation of pre-namespace rows. */
+export function legacyBillReference(kind: BillKind, txId: number): string {
   const prefix = `9P${KIND_PREFIX[kind]}`;
-  const digits = String(txId).padStart(PSB_REFERENCE_LENGTH - prefix.length, "0");
-  const ref = `${prefix}${digits}`;
-  // A transaction id big enough to overflow 15 digits would silently produce an
-  // over-length reference that 9PSB could reject or truncate — truncation would
-  // break status lookups and idempotency, so fail loudly instead.
+  const ref = `${prefix}${checkedTransactionId(txId).padStart(PSB_REFERENCE_LENGTH - prefix.length, "0")}`;
   if (ref.length !== PSB_REFERENCE_LENGTH) {
-    throw new Error(
-      `9PSB bill reference must be exactly ${PSB_REFERENCE_LENGTH} chars, got ${ref.length} ("${ref}") for txId ${txId}`,
-    );
+    throw new Error(`9PSB legacy bill reference overflow for txId ${txId}`);
   }
   return ref;
+}
+
+export function namespacedBillReference(kind: BillKind, txId: number, eraInput: string): string {
+  const era = eraInput.trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9]$/.test(era)) {
+    throw new Error("9PSB bill reference era must be two alphanumeric characters and start with a letter");
+  }
+  const prefix = `9P${KIND_PREFIX[kind]}${era}`;
+  const ref = `${prefix}${checkedTransactionId(txId).padStart(PSB_REFERENCE_LENGTH - prefix.length, "0")}`;
+  if (ref.length !== PSB_REFERENCE_LENGTH) {
+    throw new Error(`9PSB namespaced bill reference overflow for txId ${txId}`);
+  }
+  return ref;
+}
+
+/** Phase-one compatibility release: production keeps legacy generation until every reader is ready. */
+export function billReference(kind: BillKind, txId: number): string {
+  return legacyBillReference(kind, txId);
 }
 
 /**
@@ -135,42 +155,36 @@ export function billReference(kind: BillKind, txId: number): string {
  * programming; it is the difference between recognising their notification and dropping it. Matched
  * case-insensitively because their casing is not something we control or have been promised.
  */
+function parseBillReference(raw: string | null | undefined): {
+  kind: BillKind;
+  transactionId: number;
+  bareReference: string;
+} | null {
+  const bareReference = String(raw ?? "").trim().replace(/^PPY-/i, "").toUpperCase();
+  if (bareReference.length !== PSB_REFERENCE_LENGTH) return null;
+
+  const legacy = /^9P([ADEC])(\d{15})$/.exec(bareReference);
+  const namespaced = /^9P([ADEC])([A-Z][A-Z0-9])(\d{13})$/.exec(bareReference);
+  const match = namespaced ?? legacy;
+  if (!match) return null;
+
+  const letter = match[1]!;
+  const digits = namespaced ? namespaced[3]! : legacy![2]!;
+  const transactionId = Number.parseInt(digits, 10);
+  if (!Number.isSafeInteger(transactionId) || transactionId <= 0) return null;
+
+  const entry = Object.entries(KIND_PREFIX).find(([, prefix]) => prefix === letter);
+  if (!entry) return null;
+  return { kind: entry[0] as BillKind, transactionId, bareReference };
+}
+
 export function transactionIdFromBillReference(raw: string | null | undefined): number | null {
-  let ref = String(raw ?? "").trim();
-  if (!ref) return null;
-
-  // Their prefix, if present. Only ONE, and only at the start.
-  ref = ref.replace(/^PPY-/i, "");
-
-  if (ref.length !== PSB_REFERENCE_LENGTH) return null;
-  if (!ref.startsWith("9P")) return null;
-
-  /*
-   * The kind letter must be one we actually mint. An unknown letter means this reference was not built
-   * by `billReference`, and guessing past that point is how a token lands on an unrelated row.
-   */
-  const letter = ref[2]!;
-  const known = Object.values(KIND_PREFIX) as string[];
-  if (!known.includes(letter)) return null;
-
-  const digits = ref.slice(3);
-  // Digits only. `Number("1e5")` is 100000 and `Number(" 12 ")` is 12; neither is a transaction id.
-  if (!/^\d+$/.test(digits)) return null;
-
-  const id = Number.parseInt(digits, 10);
-  if (!Number.isSafeInteger(id) || id <= 0) return null;
-  return id;
+  return parseBillReference(raw)?.transactionId ?? null;
 }
 
 /** Which product a 9PSB reference names, for logging and for refusing a token on a non-electricity row. */
 export function billKindFromReference(raw: string | null | undefined): BillKind | null {
-  let ref = String(raw ?? "").trim().replace(/^PPY-/i, "");
-  if (ref.length !== PSB_REFERENCE_LENGTH || !ref.startsWith("9P")) return null;
-  const letter = ref[2]!;
-  for (const [kind, prefix] of Object.entries(KIND_PREFIX)) {
-    if (prefix === letter) return kind as BillKind;
-  }
-  return null;
+  return parseBillReference(raw)?.kind ?? null;
 }
 
 // ── Product-code mapping (admin-configurable, stored in bank_controls) ─────────
@@ -433,6 +447,35 @@ async function resolveBillsItemId(
 
 // ── Transaction state helpers (identical semantics to flutterwave-bills.ts) ───
 
+async function stampProviderReference(txId: number, providerRef: string): Promise<void> {
+  const statement = db
+    .update(transactions)
+    .set({
+      gatewayTransactionReference: providerRef,
+      billProvider: sql`COALESCE(${transactions.billProvider}, 'psb')`,
+    })
+    .where(
+      and(
+        eq(transactions.id, txId),
+        or(
+          isNull(transactions.gatewayTransactionReference),
+          eq(transactions.gatewayTransactionReference, providerRef),
+        ),
+      ),
+    );
+
+  // Lightweight unit mocks implement the update but not RETURNING. Production Drizzle does, and
+  // uses it to prove that an existing different reference did not silently win.
+  if (typeof (statement as any).returning === "function") {
+    const [claimed] = await (statement as any).returning({ id: transactions.id });
+    if (!claimed) {
+      throw new Error(`BILL_REFERENCE_CONFLICT: transaction ${txId} already has a different provider reference`);
+    }
+  } else {
+    await statement;
+  }
+}
+
 async function markTx(txId: number, status: string, providerRef?: string) {
   const set: Record<string, any> = { status };
   if (providerRef) {
@@ -666,6 +709,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
     await markBillRefunded({
       transactionId: opts.transactionId,
       provider: "psb",
+      providerReference: reference,
       evidence,
       note:
         `9PSB declined ${opts.kind}/${opts.productKey} for ${reference} (${evidence}). ` +
@@ -770,6 +814,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
      * and the failure is then a real one rather than a formatting artefact.
      */
     const recipientNumber = normalizeNgPhone(opts.customerId) ?? opts.customerId;
+    await stampProviderReference(opts.transactionId, reference);
     try {
       let vr;
       if (opts.kind === "airtime") {
@@ -1025,6 +1070,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
     return { status: "unconfigured", message: err?.message };
   }
 
+  await stampProviderReference(opts.transactionId, reference);
   try {
     const vr = await initiateBillsPayment({
       customerId: opts.customerId,
@@ -1233,7 +1279,20 @@ export async function reconcilePendingBills(): Promise<void> {
     }
     try {
       const kind = tx.type as BillKind;
-      const reference = billReference(kind, tx.id);
+      const storedReference = String(tx.gatewayTransactionReference ?? "").trim();
+      const reference = storedReference
+        ? storedReference.replace(/^PPY-/i, "").toUpperCase()
+        : legacyBillReference(kind, tx.id);
+      if (
+        transactionIdFromBillReference(reference) !== tx.id ||
+        billKindFromReference(reference) !== kind
+      ) {
+        console.error(
+          `[9PsbBillRecon] REFUSED tx ${tx.id}: stored reference ${JSON.stringify(storedReference)} ` +
+            `does not identify this ${kind} transaction. Manual reconciliation required.`,
+        );
+        continue;
+      }
       const isTopup = kind === "airtime" || kind === "data";
       const s = isTopup ? await getTopupStatus(reference) : await getBillsPaymentStatus(reference);
       const status = normalizeStatus(s.status);

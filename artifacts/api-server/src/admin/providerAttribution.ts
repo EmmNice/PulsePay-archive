@@ -155,7 +155,7 @@ export function describeReference(reference: string | null | undefined): Referen
     return { rail: "Unknown", basis: "no reference recorded", confidence: "unknown" };
   }
 
-  if (/^9P[ADEC]\d{15}$/.test(ref.toUpperCase())) {
+  if (/^(?:PPY-)?9P[ADEC](?:\d{15}|[A-Z][A-Z0-9]\d{13})$/.test(ref.toUpperCase())) {
     return {
       rail: "9PSB",
       confidence: "proven",
