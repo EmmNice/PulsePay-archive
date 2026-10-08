@@ -18,6 +18,9 @@ describe("CORS trusts the admin console origin", () => {
     expect(appSrc).toContain('"https://pulsepay.com.ng"');
     expect(appSrc).toContain('"https://www.pulsepay.com.ng"');
   });
+  it("allows the idempotency header required by staff balance adjustments", () => {
+    expect(appSrc).toContain("Idempotency-Key");
+  });
 });
 
 describe("WebAuthn (admin second factor) binds to the admin console host", () => {

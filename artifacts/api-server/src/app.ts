@@ -431,9 +431,12 @@ app.use((req, res, next) => {
     // Safari/iOS drop the third-party cookie). They MUST be allowed here or the browser blocks the
     // post-login session check and the console bounces back to the login screen. X-Admin-Token is
     // retained for the deprecated 410 endpoints so an old client gets a clean 410, not a CORS error.
+    // Idempotency-Key is required by the audited balance-adjustment workflow. It is a request
+    // correlation key, not a credential, but omitting it here makes browsers reject the preflight
+    // before the server can enforce exactly-once execution.
     res.setHeader(
       "Access-Control-Allow-Headers",
-      "Content-Type,Authorization,X-Requested-With,X-User-ID,X-Admin-Token,X-Staff-Token,X-Staff-Challenge",
+      "Content-Type,Authorization,Idempotency-Key,X-Requested-With,X-User-ID,X-Admin-Token,X-Staff-Token,X-Staff-Challenge",
     );
     res.setHeader("Vary", "Origin");
   }
