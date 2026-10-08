@@ -683,7 +683,7 @@
               "header": [
                 {
                   "key": "Set-Cookie",
-                  "value": "JSESSIONID=B08D9995EE5086A49042A1F05E0AAE48; Path=/waas; HttpOnly"
+                  "value": "JSESSIONID=<REDACTED-SESSION-ID>; Path=/waas; HttpOnly"
                 },
                 {
                   "key": "X-Frame-Options",
@@ -4986,7 +4986,7 @@
               "header": [
                 {
                   "key": "Set-Cookie",
-                  "value": "JSESSIONID=2B5183B784F1DAB875A5E5303DF55B5D; Path=/waas; HttpOnly"
+                  "value": "JSESSIONID=<REDACTED-SESSION-ID>; Path=/waas; HttpOnly"
                 },
                 {
                   "key": "X-Frame-Options",
@@ -7791,7 +7791,7 @@
               "header": [
                 {
                   "key": "Set-Cookie",
-                  "value": "JSESSIONID=BD70D2B34F33D8D1B7DBA8DD6E8A2107; Path=/; HttpOnly"
+                  "value": "JSESSIONID=<REDACTED-SESSION-ID>; Path=/; HttpOnly"
                 },
                 {
                   "key": "X-Content-Type-Options",
@@ -8380,7 +8380,7 @@
               "header": [
                 {
                   "key": "Set-Cookie",
-                  "value": "JSESSIONID=34F45F3CABCA2EF641DA50938CF3D350; Path=/waas; HttpOnly"
+                  "value": "JSESSIONID=<REDACTED-SESSION-ID>; Path=/waas; HttpOnly"
                 },
                 {
                   "key": "X-Frame-Options",
@@ -8570,7 +8570,7 @@
               "header": [
                 {
                   "key": "Set-Cookie",
-                  "value": "JSESSIONID=3712F2918275F10DFD65B970BE03D35B; Path=/; HttpOnly"
+                  "value": "JSESSIONID=<REDACTED-SESSION-ID>; Path=/; HttpOnly"
                 },
                 {
                   "key": "X-Content-Type-Options",
@@ -10829,7 +10829,7 @@
               "header": [
                 {
                   "key": "Set-Cookie",
-                  "value": "JSESSIONID=D765C1F7487A9BF25BA2964D2DA54CB4; Path=/waas; HttpOnly"
+                  "value": "JSESSIONID=<REDACTED-SESSION-ID>; Path=/waas; HttpOnly"
                 },
                 {
                   "key": "X-Frame-Options",

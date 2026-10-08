@@ -109,6 +109,11 @@ chases callback IPs that a sandbox test does not need.
 Expo (`EXPO_TOKEN`), Railway project token, and the Swerv business id and secret key were shared in
 conversation while debugging. Rotate all three; none of them can be considered private.
 
+**Provider session response samples:** the 9PSB WAAS collection contains only redacted session-cookie
+placeholders. The former samples remain reachable in Git history, so ask 9PSB to invalidate the
+corresponding sessions (or rotate its session-signing state) before closing the exposure. Redacting the
+current file is not a replacement for provider-side invalidation.
+
 ## Known provider limits to design around, not bugs to fix
 
 - **No merchant-token API at Swerv.** "Connected Subscriptions" cannot work for a Swerv-issued card;

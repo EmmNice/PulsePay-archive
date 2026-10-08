@@ -69,7 +69,15 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      # ── Gate 0: dependency vulnerabilities (SCA) ──────────────────────────────
+      # ── Gate 0: committed credentials and tokens (BLOCKING) ─────────────────
+      #
+      # This scans every tracked, text-readable file — including provider collections
+      # and documentation — before the slower workspace suite. Credentials and session
+      # cookies are bearer material: redact/revoke them rather than adding exemptions.
+      - name: Committed credential and token scan (BLOCKING)
+        run: pnpm --filter @workspace/api-server exec vitest run src/__tests__/no-committed-credentials.test.ts
+
+      # ── Gate 1: dependency vulnerabilities (SCA) ──────────────────────────────
       #
       # There was no dependency scanning anywhere — not here, not in verify.sh — so a
       # known-vulnerable transitive package could reach production with every gate green.
