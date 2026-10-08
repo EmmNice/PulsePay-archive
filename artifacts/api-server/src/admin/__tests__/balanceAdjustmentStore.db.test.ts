@@ -19,6 +19,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
+import { sql } from "drizzle-orm";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 const schema = await import("@workspace/db");
@@ -57,6 +58,10 @@ const BASE_DDL = `
     status text NOT NULL DEFAULT 'INVITED',
     roles jsonb NOT NULL DEFAULT '[]'
   );
+  CREATE TABLE adjustment_test_wallet (
+    id integer PRIMARY KEY,
+    balance numeric(18,2) NOT NULL DEFAULT 0
+  );
 `;
 
 const CUSTOMER = "customer-1";
@@ -76,6 +81,8 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await client.exec(`DELETE FROM balance_adjustment_requests`);
+  await client.exec(`DELETE FROM adjustment_test_wallet`);
+  await client.exec(`INSERT INTO adjustment_test_wallet (id, balance) VALUES (1, 0)`);
   await client.exec(`DELETE FROM users`);
   await client.query(`INSERT INTO users (id, email) VALUES ($1, $2), ($3, $4)`, [
     CUSTOMER,
@@ -198,6 +205,45 @@ describe("a request is decided exactly once", () => {
     expect(req.evidence).toBe("transfer #4821, provider responseCode 09");
     expect(new Date(req.expiresAt as any).getTime()).toBeGreaterThan(Date.now());
     expect(req.overrideUsed).toBe(false);
+  });
+
+  it("rolls back money movement when execution recording fails, then allows one clean retry", async () => {
+    const req = await pending();
+
+    await expect(
+      testDb.transaction(async (tx) => {
+        await tx.execute(sql`UPDATE adjustment_test_wallet SET balance = balance + 500 WHERE id = 1`);
+        const recorded = await store.recordExecution({
+          id: req.id,
+          decidedBy: FINANCE_B,
+          executedTransactionId: 9050,
+          simulated: false,
+          overrides: [],
+          tx: tx as any,
+        });
+        expect(recorded?.state).toBe("EXECUTED");
+        throw new Error("injected post-ledger failure");
+      }),
+    ).rejects.toThrow("injected post-ledger failure");
+
+    expect((await raw(`SELECT balance::text FROM adjustment_test_wallet WHERE id=1`))[0].balance).toBe("0.00");
+    expect((await store.getAdjustmentRequest(req.id))?.state).toBe("PENDING");
+
+    await testDb.transaction(async (tx) => {
+      await tx.execute(sql`UPDATE adjustment_test_wallet SET balance = balance + 500 WHERE id = 1`);
+      const recorded = await store.recordExecution({
+        id: req.id,
+        decidedBy: "staff-finance-c",
+        executedTransactionId: 9051,
+        simulated: false,
+        overrides: [],
+        tx: tx as any,
+      });
+      expect(recorded?.state).toBe("EXECUTED");
+    });
+
+    expect((await raw(`SELECT balance::text FROM adjustment_test_wallet WHERE id=1`))[0].balance).toBe("500.00");
+    expect((await store.getAdjustmentRequest(req.id))?.executedTransactionId).toBe(9051);
   });
 
   it("executes once and refuses the second attempt", async () => {

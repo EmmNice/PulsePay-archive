@@ -70,6 +70,8 @@ const sameRoute = (server: string[], client: string[]): boolean => {
 const REACHED_VIA_VARIABLE_ACTION = new Set([
   "/api/admin/pending-actions/:id/approve",
   "/api/admin/pending-actions/:id/reject",
+  "/api/admin/balance-adjustments/:id/approve",
+  "/api/admin/balance-adjustments/:id/reject",
   "/api/admin/transfers/:id/approve-refund",
   "/api/admin/transfers/:id/reject-refund",
 ]);
@@ -91,13 +93,11 @@ const OPS_ONLY: Record<string, string> = {
    * now rather than waiting for a UI, so there is no window where one administrator can still move money
    * on their own say-so.
    */
-  // NOTE: POST /api/admin/balance-adjustments is NOT listed — the transaction trace screen raises
-  // adjustments through it, so it is wired and must stay wired.
-  "/api/admin/balance-adjustments/:id": "four-eyes adjustment workflow; review screen is the next admin build",
-  "/api/admin/balance-adjustments/:id/approve":
-    "four-eyes adjustment approval; review screen is the next admin build",
-  "/api/admin/balance-adjustments/:id/reject":
-    "four-eyes adjustment rejection; review screen is the next admin build",
+  // POST/list/approve/reject balance-adjustment routes are wired into Account Controls and Approvals.
+  "/api/admin/balance-adjustments/:id":
+    "single-request diagnostic; the review queue receives the same fields from the list endpoint",
+  "/api/admin/users/:userId/balance":
+    "retired tombstone; intentionally unreachable so stale clients receive migration guidance",
 
   "/api/admin/me/authority": "operator introspection; permissions panel is the next admin build",
 

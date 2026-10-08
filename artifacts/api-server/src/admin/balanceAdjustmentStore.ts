@@ -2,6 +2,7 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { balanceAdjustmentRequests, users, type BalanceAdjustmentRequest } from "@workspace/db";
 
 import { db } from "../db";
+import type { DbTransaction } from "../storage";
 import type { AdjustmentDirection, OverrideKind } from "./balanceAdjustment";
 
 /** Matches the dual-control TTL: an approval granted last month must not still be spendable today. */
@@ -87,6 +88,7 @@ export interface RecordExecutionInput {
   executedTransactionId: number | null;
   simulated: boolean;
   overrides: OverrideKind[];
+  tx?: DbTransaction;
   now?: Date;
 }
 
@@ -95,14 +97,15 @@ export interface RecordExecutionInput {
  *
  * The `state = 'PENDING'` predicate is what makes this safe to call from a handler that may be retried:
  * the second attempt updates nothing and returns null, rather than stamping a second decision over the
- * first. The money movement itself is guarded independently by `creditWallet`/`debitWallet`, which take
- * a row lock and enforce the cap in the same statement.
+ * first. Callers executing real money pass the same database transaction in `tx`, so the wallet and
+ * ledger mutation cannot commit unless this request reaches EXECUTED in that transaction.
  */
 export async function recordExecution(
   input: RecordExecutionInput,
 ): Promise<BalanceAdjustmentRequest | null> {
   const now = input.now ?? new Date();
-  const [row] = await db
+  const runner = input.tx ?? db;
+  const [row] = await runner
     .update(balanceAdjustmentRequests)
     .set({
       state: "EXECUTED",

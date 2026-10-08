@@ -123,7 +123,8 @@ import { useAdminInactivityLogout } from "@/hooks/use-admin-lock";
 import { Logo } from "@/components/Logo";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { useToast } from "@/hooks/use-toast";
-import { apiRequest, API_BASE } from "@/lib/queryClient";
+import { apiRequest, API_BASE, newIdempotencyKey } from "@/lib/queryClient";
+import { submitBalanceAdjustment } from "@/lib/adminBalanceAdjustment";
 import { Input } from "@/components/ui/input";
 import { CurrencyInput } from "@/components/CurrencyInput";
 import { Button } from "@/components/ui/button";
@@ -2045,6 +2046,7 @@ export default function Admin() {
   const [searchResultUser, setSearchResultUser] = useState<any | null>(null);
   const staffRoles = staffIdentity.roles;
   const isSuperAdmin = staffRoles.includes("super_admin");
+  const isFinanceAdmin = staffRoles.includes("finance");
   const isCardAdmin = staffRoles.includes("technical");
   const isComplianceAdmin = staffRoles.includes("compliance");
   const isSupportAdmin = staffRoles.includes("support");
@@ -2652,9 +2654,14 @@ export default function Admin() {
   const [lookupSubmitted, setLookupSubmitted] = useState("");
   const [balanceAmount, setBalanceAmount] = useState("");
   const [balanceNote, setBalanceNote] = useState("");
+  const [balanceEvidence, setBalanceEvidence] = useState("");
+  const balanceIdempotencyKey = useRef<string | null>(null);
   const [balanceMode, setBalanceMode] = useState<"credit" | "debit">("credit");
   const [creditType, setCreditType] = useState<"System Adjustment" | "Promotional Incentive" | "Reversal Settlement">("System Adjustment");
   const [showBalanceConfirm, setShowBalanceConfirm] = useState(false);
+  useEffect(() => {
+    balanceIdempotencyKey.current = null;
+  }, [balanceAmount, balanceNote, balanceEvidence, balanceMode, selectedUserId]);
   const [showSuspendConfirm, setShowSuspendConfirm] = useState(false);
   const [custTab, setCustTab] = useState<"profile-kyc" | "financial" | "security" | "features">("profile-kyc");
   const [deskConfirm, setDeskConfirm] = useState<
@@ -2791,7 +2798,22 @@ export default function Admin() {
     refetchInterval: 30_000,
   });
 
-  const openApprovalCount = pendingActions.filter((a: any) => a.state === "PENDING" && !a.isExpired).length;
+  const { data: balanceApprovalData = { requests: [] }, refetch: refetchBalanceApprovals } = useQuery<{ requests: any[] }>({
+    queryKey: ["/api/admin/balance-adjustments", "PENDING"],
+    queryFn: async () => {
+      const res = await fetch(`${API_BASE}/api/admin/balance-adjustments?state=PENDING&limit=100`, {
+        credentials: "include",
+      });
+      if (!res.ok) throw new Error("Failed to load balance adjustment approvals");
+      return res.json();
+    },
+    refetchInterval: 30_000,
+    enabled: isSuperAdmin || isFinanceAdmin,
+  });
+  const balanceApprovalRequests = balanceApprovalData.requests ?? [];
+  const openApprovalCount =
+    pendingActions.filter((a: any) => a.state === "PENDING" && !a.isExpired).length +
+    balanceApprovalRequests.filter((a: any) => a.state === "PENDING").length;
 
   const decideApprovalMutation = useMutation({
     mutationFn: async ({ id, decision, reason }: { id: number; decision: "approve" | "reject"; reason?: string }) => {
@@ -2811,6 +2833,46 @@ export default function Admin() {
     onError: (e: any) => toast({ title: "Not done", description: e.message, variant: "destructive" }),
   });
 
+  const decideBalanceApprovalMutation = useMutation({
+    mutationFn: async ({
+      id,
+      decision,
+      reason,
+    }: {
+      id: number;
+      decision: "approve" | "reject";
+      reason?: string;
+    }) => {
+      const res = await apiRequest(
+        "POST",
+        `/api/admin/balance-adjustments/${id}/${decision}`,
+        decision === "reject" ? { reason } : undefined,
+        { idempotencyKey: `balance-review-${id}-${decision}-${staffIdentity.accountId ?? "staff"}` },
+      );
+      return res.json();
+    },
+    onSuccess: (body: any, vars) => {
+      refetchBalanceApprovals();
+      refetchUserDetail();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/transactions"] });
+      toast({
+        title: body?.simulated
+          ? "Rehearsal completed"
+          : vars.decision === "approve"
+            ? "Balance adjustment applied"
+            : "Balance adjustment rejected",
+        description: body?.simulated
+          ? "No real money moved."
+          : vars.decision === "approve"
+            ? "The approved amount has moved and the ledger record is complete."
+            : "The request was closed without moving money.",
+      });
+    },
+    onError: (e: any) =>
+      toast({ title: "Not done", description: e.message, variant: "destructive" }),
+  });
+
   const describeDualControl = async (res: Response): Promise<boolean> => {
     if (res.status !== 202) return false;
     const body = await res.json().catch(() => ({} as any));
@@ -2823,19 +2885,50 @@ export default function Admin() {
   };
 
   const balanceMutation = useMutation({
-    mutationFn: async ({ userId, amount, note }: { userId: string; amount: number; note: string }) => {
-      const res = await apiRequest("PATCH", `/api/admin/users/${userId}/balance`, { amount, note });
-      return { res, awaitingApproval: await describeDualControl(res) };
-    },
-    onSuccess: ({ awaitingApproval }) => {
-      if (awaitingApproval) { setBalanceAmount(""); setBalanceNote(""); return; }
+    mutationFn: async ({
+      userId,
+      amount,
+      reason,
+      evidence,
+      idempotencyKey,
+    }: {
+      userId: string;
+      amount: number;
+      reason: string;
+      evidence: string;
+      idempotencyKey: string;
+    }) =>
+      submitBalanceAdjustment({
+        request: apiRequest,
+        input: { userId, amount, reason, evidence },
+        isSuperAdmin,
+        idempotencyKey,
+      }),
+    onSuccess: (result) => {
+      setBalanceAmount("");
+      setBalanceNote("");
+      setBalanceEvidence("");
+      balanceIdempotencyKey.current = null;
+      if (result.awaitingApproval) {
+        refetchBalanceApprovals();
+        toast({ title: "Sent for approval", description: result.message });
+        return;
+      }
+      if (result.simulated) {
+        toast({
+          title: "Rehearsal completed",
+          description: "The test adjustment was audited without moving real money.",
+        });
+        return;
+      }
       refetchUserDetail();
       queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/stats"] });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/transactions"] });
-      setBalanceAmount("");
-      setBalanceNote("");
-      toast({ title: "Balance updated", description: "Wallet balance adjusted successfully." });
+      toast({
+        title: "Balance updated",
+        description: "Super Admin adjustment applied and recorded as an audited override.",
+      });
     },
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to adjust balance.", variant: "destructive" }),
   });
@@ -3059,7 +3152,12 @@ export default function Admin() {
   const handleBalanceSubmit = () => {
     if (!selectedUserId || !balanceAmount) return;
     const amt = parseFloat(balanceAmount);
-    if (isNaN(amt) || amt <= 0) return;
+    if (
+      isNaN(amt) ||
+      amt <= 0 ||
+      balanceNote.trim().length < 10 ||
+      balanceEvidence.trim().length < 6
+    ) return;
     setShowBalanceConfirm(true);
   };
 
@@ -3068,10 +3166,13 @@ export default function Admin() {
     const amt = parseFloat(balanceAmount);
     if (isNaN(amt) || amt <= 0) return;
     setShowBalanceConfirm(false);
+    balanceIdempotencyKey.current ??= newIdempotencyKey();
     balanceMutation.mutate({
       userId: selectedUserId,
       amount: balanceMode === "credit" ? amt : -amt,
-      note: balanceNote.trim() || (balanceMode === "credit" ? creditType : "System Adjustment"),
+      reason: balanceNote.trim() || (balanceMode === "credit" ? creditType : "System Adjustment"),
+      evidence: balanceEvidence.trim(),
+      idempotencyKey: balanceIdempotencyKey.current,
     });
   };
 
@@ -3474,7 +3575,7 @@ export default function Admin() {
                             </div>
                           )}
 
-                          {custTab === "financial" && userDetail.wallet && (
+                          {custTab === "financial" && userDetail.wallet && (isSuperAdmin || isFinanceAdmin) && (
                             <div className="border-t border-border/50 pt-4 space-y-3">
                               <div>
                                 <p className="text-xs text-muted-foreground">Wallet Balance</p>
@@ -3507,10 +3608,30 @@ export default function Admin() {
                                   </select>
                                 )}
                                 {}
-                                <Input placeholder="Narrative / audit reason (required)" value={balanceNote} onChange={(e) => setBalanceNote(e.target.value)} className="text-sm" data-testid="admin-balance-note" />
-                                <Button onClick={handleBalanceSubmit} disabled={!(balanceAmount && parseFloat(balanceAmount) > 0) || balanceNote.trim().length < 3 || balanceMutation.isPending} className="w-full" data-testid="admin-balance-submit">{balanceMutation.isPending ? "Updating..." : `${balanceMode === "credit" ? "Credit" : "Debit"} Wallet`}</Button>
-                                {balanceNote.trim().length < 3 && (balanceAmount && parseFloat(balanceAmount) > 0) ? (
-                                  <p className="text-micro text-muted-foreground">A narrative is required before you can continue.</p>
+                                <Input placeholder="Narrative / audit reason (minimum 10 characters)" value={balanceNote} onChange={(e) => setBalanceNote(e.target.value)} className="text-sm" data-testid="admin-balance-note" />
+                                <Input placeholder="Evidence: ticket, transaction ID or statement reference" value={balanceEvidence} onChange={(e) => setBalanceEvidence(e.target.value)} className="text-sm" data-testid="admin-balance-evidence" />
+                                <Button
+                                  onClick={handleBalanceSubmit}
+                                  disabled={
+                                    !(balanceAmount && parseFloat(balanceAmount) > 0) ||
+                                    balanceNote.trim().length < 10 ||
+                                    balanceEvidence.trim().length < 6 ||
+                                    balanceMutation.isPending
+                                  }
+                                  className="w-full"
+                                  data-testid="admin-balance-submit"
+                                >
+                                  {balanceMutation.isPending
+                                    ? isSuperAdmin ? "Applying..." : "Sending..."
+                                    : isSuperAdmin
+                                      ? `${balanceMode === "credit" ? "Credit" : "Debit"} Wallet`
+                                      : `Request ${balanceMode === "credit" ? "Credit" : "Debit"}`}
+                                </Button>
+                                {(balanceNote.trim().length < 10 || balanceEvidence.trim().length < 6) &&
+                                balanceAmount && parseFloat(balanceAmount) > 0 ? (
+                                  <p className="text-micro text-muted-foreground">
+                                    Add a clear reason and evidence reference before continuing.
+                                  </p>
                                 ) : null}
                               </div>
                             </div>
@@ -3522,7 +3643,9 @@ export default function Admin() {
                               <AlertDialogHeader>
                                 <AlertDialogTitle>Confirm {balanceMode === "credit" ? "Credit" : "Debit"}</AlertDialogTitle>
                                 <AlertDialogDescription>
-                                  Review the adjustment below. This moves real money and is recorded against your account.
+                                  {isSuperAdmin
+                                    ? "Review the adjustment below. It will be applied immediately using your Super Admin override and fully audited."
+                                    : "Review the request below. A different authorised administrator must approve it before the balance moves."}
                                 </AlertDialogDescription>
                               </AlertDialogHeader>
                               {(() => {
@@ -3553,6 +3676,10 @@ export default function Admin() {
                                       <p className="text-micro font-semibold text-muted-foreground uppercase tracking-wide">Audit reason</p>
                                       <p className="text-xs text-foreground">{balanceNote.trim() || (balanceMode === "credit" ? creditType : "System Adjustment")}</p>
                                     </div>
+                                    <div>
+                                      <p className="text-micro font-semibold text-muted-foreground uppercase tracking-wide">Evidence</p>
+                                      <p className="text-xs text-foreground">{balanceEvidence.trim()}</p>
+                                    </div>
                                   </div>
                                 );
                               })()}
@@ -3561,7 +3688,9 @@ export default function Admin() {
                                   <Button variant="outline" size="sm">Cancel</Button>
                                 </AlertDialogCancel>
                                 <AlertDialogAction asChild>
-                                  <Button size="sm" variant={balanceMode === "debit" ? "destructive" : "default"} onClick={confirmBalanceUpdate} data-testid="balance-confirm-action">Confirm {balanceMode === "credit" ? "Credit" : "Debit"}</Button>
+                                  <Button size="sm" variant={balanceMode === "debit" ? "destructive" : "default"} onClick={confirmBalanceUpdate} data-testid="balance-confirm-action">
+                                    {isSuperAdmin ? "Apply" : "Send request"} {balanceMode === "credit" ? "Credit" : "Debit"}
+                                  </Button>
                                 </AlertDialogAction>
                               </div>
                             </AlertDialogContent>
@@ -5801,7 +5930,72 @@ export default function Admin() {
                 </p>
               </div>
 
-              {pendingActions.length === 0 ? (
+              {balanceApprovalRequests.length > 0 ? (
+                <div className="space-y-3">
+                  <h3 className="text-sm font-bold text-foreground">Balance adjustments</h3>
+                  {balanceApprovalRequests.map((request: any) => {
+                    const ownRequest = request.requestedBy === staffIdentity.accountId;
+                    const needsColleague = ownRequest && !isSuperAdmin;
+                    return (
+                      <div
+                        key={`balance-${request.id}`}
+                        className="bg-card border border-border/60 rounded-2xl p-4 space-y-3"
+                        data-testid={`balance-approval-${request.id}`}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <p className="text-sm font-bold">
+                              {request.direction === "CREDIT" ? "Credit" : "Debit"} ₦{Number(request.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 })}
+                            </p>
+                            <p className="text-micro text-muted-foreground">Customer {request.userId}</p>
+                          </div>
+                          <span className="bg-warning/15 text-warning shrink-0 text-micro font-bold px-2 py-1 rounded-full">
+                            PENDING
+                          </span>
+                        </div>
+                        <div className="rounded-lg bg-muted/50 p-3 text-xs space-y-1">
+                          <p><span className="text-muted-foreground">Reason:</span> {request.reason}</p>
+                          <p><span className="text-muted-foreground">Evidence:</span> {request.evidence}</p>
+                          <p><span className="text-muted-foreground">Requested by:</span> {request.requestedByEmail || request.requestedBy}{ownRequest ? " (you)" : ""}</p>
+                          <p><span className="text-muted-foreground">Expires:</span> {new Date(request.expiresAt).toLocaleString()}</p>
+                        </div>
+                        <div className="flex gap-2">
+                          <Button
+                            size="sm"
+                            className="flex-1"
+                            disabled={needsColleague || decideBalanceApprovalMutation.isPending}
+                            onClick={() => decideBalanceApprovalMutation.mutate({ id: request.id, decision: "approve" })}
+                            data-testid={`balance-approval-approve-${request.id}`}
+                          >
+                            {needsColleague ? "Awaiting a colleague" : isSuperAdmin && ownRequest ? "Apply override" : "Approve & apply"}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="destructive"
+                            className="flex-1"
+                            disabled={decideBalanceApprovalMutation.isPending}
+                            onClick={() => {
+                              const reason = window.prompt("Why is this balance adjustment being rejected?");
+                              if (reason?.trim() && reason.trim().length >= 5) {
+                                decideBalanceApprovalMutation.mutate({
+                                  id: request.id,
+                                  decision: "reject",
+                                  reason: reason.trim(),
+                                });
+                              }
+                            }}
+                            data-testid={`balance-approval-reject-${request.id}`}
+                          >
+                            Reject
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              {pendingActions.length === 0 && balanceApprovalRequests.length === 0 ? (
                 <div className="bg-card border border-border/60 rounded-2xl p-5">
                   <p className="text-sm text-muted-foreground">Nothing is waiting for approval.</p>
                 </div>

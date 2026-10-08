@@ -274,12 +274,20 @@ export async function purgeExpiredIdempotencyKeys(): Promise<number> {
   return deleted.length;
 }
 
+export function shouldParkBoundClaim(status: number, moneyRef: string | null): boolean {
+  return !!moneyRef && status >= 400;
+}
+
 export function idempotent(
   scope: string,
   fingerprintFrom: (req: any) => unknown,
 ): (req: any, res: any, next: any) => Promise<void> {
   return async (req: any, res: any, next: any) => {
-    const userId: string | undefined = req.session?.userId ?? req.localUser?.id ?? req.user?.claims?.sub;
+    const userId: string | undefined =
+      req.staff?.id ??
+      req.session?.userId ??
+      req.localUser?.id ??
+      req.user?.claims?.sub;
     if (!userId) return next();
 
     const clientKey = readIdempotencyKey(req);
@@ -325,7 +333,18 @@ export function idempotent(
     res.json = (body: unknown) => {
       if (!settled) {
         settled = true;
-        void settle(rowId, { status: res.statusCode ?? 200, body });
+        const status = res.statusCode ?? 200;
+        const claimState = req[IDEMPOTENCY_CLAIM] as { moneyRef: string | null } | undefined;
+        const moneyRef = claimState?.moneyRef ?? null;
+        if (shouldParkBoundClaim(status, moneyRef)) {
+          void db
+            .update(idempotencyKeys)
+            .set({ state: "indeterminate", settledAt: new Date() })
+            .where(eq(idempotencyKeys.id, rowId))
+            .catch(() => {});
+        } else {
+          void settle(rowId, { status, body });
+        }
       }
       return originalJson(body);
     };
