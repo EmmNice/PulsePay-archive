@@ -101,6 +101,12 @@ export function describeRefundedError(err: unknown, what: string): PurchaseOutco
   if (data.refunded !== true) return null;
   const serverMessage =
     typeof data.message === "string" && data.message.trim() ? data.message.trim() : null;
+  // Provider names, paths and response codes are operational evidence, not customer guidance. The
+  // server now scrubs these too; this keeps older deployments and future adapters from leaking them.
+  const customerSafeMessage =
+    serverMessage && !/\b9psb\b|response\s*code|\/vas\/api\//i.test(serverMessage)
+      ? serverMessage
+      : null;
   const outcome = refundedOutcome(what);
-  return serverMessage ? { ...outcome, body: serverMessage } : outcome;
+  return customerSafeMessage ? { ...outcome, body: customerSafeMessage } : outcome;
 }
