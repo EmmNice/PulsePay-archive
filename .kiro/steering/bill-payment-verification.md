@@ -6,6 +6,9 @@ inclusion: always
 
 For PulsePay airtime, data, electricity, cable, or other provider bill-payment work:
 
+- The active production bill chain is **9PSB primary → Flutterwave fallback** (`PROVIDER_BILLS=psb,flutterwave`). VTpass is retired from customer routing. Do not enable, restore, recommend, or probe VTpass for customer delivery unless the repository owner explicitly reverses this decision; retained VTpass code exists for historical compatibility/reconciliation only.
+- Treat older commits, deployment notes, and runtime values that mention `vtpass,psb` as superseded evidence, not current provider policy.
+
 - Do not declare a fix successful from mocks, inferred response-code meanings, static analysis, readiness flags, or deployment health alone.
 - Reconstruct and compare the last known working provider configuration and request contract before changing production behavior.
 - Verify the exact deployed provider host/environment, credentials presence, debit/float account, request payload, and provider response without exposing secrets or customer PII.
