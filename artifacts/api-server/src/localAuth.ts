@@ -467,8 +467,8 @@ export function registerLocalAuthRoutes(app: Express) {
       if (!/[0-9]/.test(password)) { res.status(400).json({ message: "Password must contain at least one number" }); return; }
 
       // Admin email is pre-seeded — never allow it through signup
-      const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "info@pulsepay.com.ng").toLowerCase();
-      if (normalEmail === ADMIN_EMAIL) {
+      const ADMIN_EMAIL = (process.env.ADMIN_EMAIL ?? "").trim().toLowerCase();
+      if (ADMIN_EMAIL && normalEmail === ADMIN_EMAIL) {
         { res.status(409).json({ message: "An account with this email already exists" }); return; }
       }
 

@@ -40,7 +40,14 @@ export function mockCardsRefusedIn(env: NodeJS.ProcessEnv): boolean {
 }
 
 function isProductionEnvOf(env: NodeJS.ProcessEnv): boolean {
-  return (env.NODE_ENV ?? "").trim().toLowerCase() === "production";
+  const nodeEnv = (env.NODE_ENV ?? "").trim().toLowerCase();
+  const hosted = !!(
+    env.RAILWAY_ENVIRONMENT ||
+    env.RAILWAY_PROJECT_ID ||
+    env.RAILWAY_SERVICE_ID ||
+    env.RAILWAY_ENVIRONMENT_NAME
+  );
+  return nodeEnv === "production" || hosted;
 }
 
 const SANDBOX_HOST_MARKERS = ["102.216.128.75", "sandbox", "staging", "uat", "localhost", "127.0.0.1"];

@@ -95,8 +95,8 @@ beforeEach(async () => {
     DELETE FROM transactions; DELETE FROM wallets; DELETE FROM users; DELETE FROM card_obligations;
     DELETE FROM wallets_unguarded;
     ALTER SEQUENCE wallets_id_seq RESTART WITH 1;
-    INSERT INTO users (id, is_test_actor) VALUES ('user-1', false);
   `);
+  await client.query(`INSERT INTO users (id, is_test_actor) VALUES ($1, false)`, [USER]);
   const r = await client.query<{ id: number }>(
     `INSERT INTO wallets (user_id, balance) VALUES ($1, $2) RETURNING id`,
     [USER, START],
@@ -210,6 +210,21 @@ describe("a storm of concurrent debits", () => {
   });
 });
 
+describe("synthetic test-account balances are quarantined", () => {
+  it.each(["airtime", "data", "electricity", "cable", "voucher", "transfer"])(
+    "refuses every %s debit without changing money or ledger",
+    async (type) => {
+      await client.query(`UPDATE users SET is_test_actor = true WHERE id = $1`, [USER]);
+
+      await expect(
+        storage.debitWallet(walletId, 100, `blocked ${type}`, type),
+      ).rejects.toThrow("TEST_ACCOUNT_DEBIT_NOT_ALLOWED");
+      expect(await balance()).toBe(START);
+      expect(await ledger()).toHaveLength(0);
+    },
+  );
+});
+
 describe("NEGATIVE CONTROL: the naive implementation really does overdraw", () => {
   it("read-then-write with no lock and no predicate spends money that is not there", async () => {
     const r = await client.query<{ id: number }>(
@@ -272,68 +287,13 @@ describe("debitWallet still has the shape these tests rely on", () => {
     const fn = src.slice(at, src.indexOf("\n  async ", at + 10));
 
     expect(fn).toMatch(/SELECT id FROM wallets WHERE id = \$\{walletId\} FOR UPDATE/);
+    expect(fn).toContain("isTestActor: users.isTestActor");
+    expect(fn).toContain("TEST_ACCOUNT_DEBIT_NOT_ALLOWED");
+    expect(fn.indexOf("walletOwner.isTestActor")).toBeLessThan(fn.indexOf(".update(wallets)"));
     expect(fn.replace(/\s+/g, " ")).toMatch(
       /\$\{wallets\.balance\} >= \$\{amount\.toFixed\(2\)\}::numeric/,
     );
     expect(fn).toMatch(/tx\s*\.update\(wallets\)/);
     expect(fn).toMatch(/tx\.insert\(transactions\)/);
-  });
-});
-
-
-describe("test-actor debit isolation", () => {
-  const certEnv = () => {
-    process.env.BILL_E2E_CERT_ENABLED = "true";
-    process.env.BILL_E2E_CERT_EXPIRES_AT = "2099-01-01T00:00:00.000Z";
-    process.env.PROVIDER_BILLS = "psb,flutterwave";
-    process.env.PSB_BASE_URL = "http://102.216.128.75:9090";
-    process.env.FLW_SECRET_KEY = "FLWSECK_TEST-certification";
-  };
-  const clearCertEnv = () => {
-    for (const key of [
-      "BILL_E2E_CERT_ENABLED",
-      "BILL_E2E_CERT_EXPIRES_AT",
-      "PROVIDER_BILLS",
-      "PSB_BASE_URL",
-      "FLW_SECRET_KEY",
-    ]) delete process.env[key];
-  };
-
-  it("allows an approved bill debit only while test-provider certification is active", async () => {
-    await client.query(`UPDATE users SET is_test_actor = true WHERE id = $1`, [USER]);
-    certEnv();
-    try {
-      await expect(storage.debitWallet(walletId, 100, "cert airtime", "airtime")).resolves.toBeTruthy();
-      expect(await balance()).toBe("9900.00");
-    } finally {
-      clearCertEnv();
-    }
-  });
-
-  it("refuses transfer-shaped debits from a funded test actor", async () => {
-    await client.query(`UPDATE users SET is_test_actor = true WHERE id = $1`, [USER]);
-    certEnv();
-    try {
-      await expect(
-        storage.debitWallet(walletId, 100, "must not escape", "internal_transfer"),
-      ).rejects.toThrow(/TEST_ACCOUNT_DEBIT_NOT_ALLOWED/);
-      expect(await balance()).toBe(START);
-    } finally {
-      clearCertEnv();
-    }
-  });
-
-  it("fails closed after the certification window expires", async () => {
-    await client.query(`UPDATE users SET is_test_actor = true WHERE id = $1`, [USER]);
-    certEnv();
-    process.env.BILL_E2E_CERT_EXPIRES_AT = "2020-01-01T00:00:00.000Z";
-    try {
-      await expect(storage.debitWallet(walletId, 100, "expired", "airtime")).rejects.toThrow(
-        /TEST_ACCOUNT_PROVIDER_MODE_NOT_ALLOWED/,
-      );
-      expect(await balance()).toBe(START);
-    } finally {
-      clearCertEnv();
-    }
   });
 });

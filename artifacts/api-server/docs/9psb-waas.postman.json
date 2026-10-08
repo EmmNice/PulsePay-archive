@@ -657,7 +657,7 @@
                 ],
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"bvn\": \"22316109918\",\n  \"dateOfBirth\": \"29/04/1995\",\n  \"gender\": 0,\n  \"lastName\": \"Mike\",\n  \"otherNames\": \"Deen\",\n  \"phoneNo\": \"08153478565\",\n  \"transactionTrackingRef\": \"QA2024082512010000\",\n  \"accountName\": \"Mike Deen\",\n  \"placeOfBirth\": \"Lagos\",\n  \"address\": \"7, Ikate Elegushi\",\n  \"nationalIdentityNo\": \"22316109918\",\n  \"nextOfKinPhoneNo\": \"09134567894\",\n  \"nextOfKinName\": \"Jane Deen\",\n  \"email\": \"mike.deen@email.com\"\n}",
+                  "raw": "{\n  \"bvn\": \"22222222220\",\n  \"dateOfBirth\": \"29/04/1995\",\n  \"gender\": 0,\n  \"lastName\": \"Customer\",\n  \"otherNames\": \"Example\",\n  \"phoneNo\": \"08012345678\",\n  \"transactionTrackingRef\": \"EXAMPLE-TRACKING-REF\",\n  \"accountName\": \"Example Customer\",\n  \"placeOfBirth\": \"Example City\",\n  \"address\": \"1 Example Street\",\n  \"nationalIdentityNo\": \"22222222220\",\n  \"nextOfKinPhoneNo\": \"08000000000\",\n  \"nextOfKinName\": \"Example Kin\",\n  \"email\": \"customer@example.invalid\"\n}",
                   "options": {
                     "raw": {
                       "headerFamily": "json",
@@ -731,7 +731,7 @@
                 }
               ],
               "cookie": [],
-              "body": "{\n    \"status\": \"SUCCESS\",\n    \"message\": \"Account Opening successful\",\n    \"data\": {\n        \"orderRef\": \"1100032893\",\n        \"customerID\": \"003289\",\n        \"fullName\": \"9PSBQA1/Mike Deen\",\n        \"accountNumber\": \"1100032893\"\n    }\n}"
+              "body": "{\n    \"status\": \"SUCCESS\",\n    \"message\": \"Account Opening successful\",\n    \"data\": {\n        \"orderRef\": \"1100000002\",\n        \"customerID\": \"003289\",\n        \"fullName\": \"9PSBQA1/Example Customer\",\n        \"accountNumber\": \"1100000002\"\n    }\n}"
             }
           ]
         },
@@ -3694,13 +3694,13 @@
                 },
                 {
                   "key": "accountNumber",
-                  "value": "1100041202",
+                  "value": "1100000001",
                   "description": "(Required) ",
                   "type": "text"
                 },
                 {
                   "key": "bvn",
-                  "value": "24416208831",
+                  "value": "22222222222",
                   "description": "(Required) ",
                   "type": "text"
                 },
@@ -3712,7 +3712,7 @@
                 },
                 {
                   "key": "email",
-                  "value": "johndoe@gmail.com",
+                  "value": "customer@example.invalid",
                   "description": "(Required) ",
                   "type": "text"
                 },
@@ -3730,7 +3730,7 @@
                 },
                 {
                   "key": "idNumber",
-                  "value": "22316109918",
+                  "value": "22222222220",
                   "description": "(Required) ",
                   "type": "text"
                 },
@@ -3754,7 +3754,7 @@
                 },
                 {
                   "key": "phoneNumber",
-                  "value": "08153478565",
+                  "value": "08012345678",
                   "description": "(Required) ",
                   "type": "text"
                 },
@@ -3824,7 +3824,7 @@
                 },
                 {
                   "key": "nin",
-                  "value": "65716109918",
+                  "value": "12345678910",
                   "type": "text"
                 }
               ]
@@ -4824,19 +4824,19 @@
                   "formdata": [
                     {
                       "key": "accountName",
-                      "value": "9PSBQA1/Mike Deen",
+                      "value": "9PSBQA1/Example Customer",
                       "description": "(Required) ",
                       "type": "text"
                     },
                     {
                       "key": "accountNumber",
-                      "value": "1100032893",
+                      "value": "1100000002",
                       "description": "(Required) ",
                       "type": "text"
                     },
                     {
                       "key": "bvn",
-                      "value": "22316109918",
+                      "value": "22222222220",
                       "description": "(Required) ",
                       "type": "text"
                     },
@@ -4848,7 +4848,7 @@
                     },
                     {
                       "key": "email",
-                      "value": "mike.deen@rmail.com",
+                      "value": "customer@example.invalid",
                       "description": "(Required) ",
                       "type": "text"
                     },
@@ -4866,7 +4866,7 @@
                     },
                     {
                       "key": "idNumber",
-                      "value": "22316109918",
+                      "value": "22222222220",
                       "description": "(Required) ",
                       "type": "text"
                     },
@@ -4890,7 +4890,7 @@
                     },
                     {
                       "key": "phoneNumber",
-                      "value": "08153478565",
+                      "value": "08012345678",
                       "description": "(Required) ",
                       "type": "text"
                     },

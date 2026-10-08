@@ -51,6 +51,10 @@ describe("an admin cannot unlock their own name", () => {
     expect(body).toContain("NO_SELF_NAME_UNLOCK");
   });
 
+  it("mounts the shared server-side target guard", () => {
+    expect(body).toContain('requireNonSuperAdminTarget("id")');
+  });
+
   it("requires a super admin to unlock a STAFF name", () => {
     expect(body).toContain("target.isAdmin &&");
     expect(body).toContain("SUPER_ADMIN_REQUIRED");
@@ -59,6 +63,14 @@ describe("an admin cannot unlock their own name", () => {
   it("audits it either way", () => {
     expect(body).toMatch(/NAME_EDIT_UNLOCK/);
     expect(body).toMatch(/NAME_EDIT_RELOCK/);
+  });
+});
+
+describe("the super-admin PIN cannot be reset from customer controls", () => {
+  const body = routeBody('app.post("/api/admin/users/:userId/trigger-pin-reset"');
+
+  it("mounts the shared server-side target guard", () => {
+    expect(body).toContain('requireNonSuperAdminTarget("userId")');
   });
 });
 

@@ -2051,7 +2051,6 @@ export default function Admin() {
   const isComplianceAdmin = staffRoles.includes("compliance");
   const isSupportAdmin = staffRoles.includes("support");
   const [emailComposeCategory, setEmailComposeCategory] = useState<string | undefined>(undefined);
-  const SUPER_ADMIN_ID = "61070832";
 
   const [historyDepth, setHistoryDepth] = useState(0);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -3253,7 +3252,7 @@ export default function Admin() {
 
 
   const filterText = search.toLowerCase();
-  const adminUsers = (allUsers ?? []).filter(u => u.isAdmin || u.id === SUPER_ADMIN_ID);
+  const adminUsers = (allUsers ?? []).filter(u => u.isAdmin || u.isSuperAdmin);
 
   const adminMembersSearchResult = adminMembersSearch.trim() 
     ? (allUsers ?? []).find(u => u.email?.toLowerCase() === adminMembersSearch.toLowerCase())
@@ -3529,7 +3528,7 @@ export default function Admin() {
                         {withControls && (
                           <>
                           {}
-                          {custTab === "profile-kyc" && userDetail.user?.id !== SUPER_ADMIN_ID && (
+                          {custTab === "profile-kyc" && userDetail.user?.isSuperAdmin !== true && (
                             <div className="border-t border-border/50 pt-4">
                               <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide mb-2">Name Edit Permission</p>
                               {(userDetail.user as any)?.allowNameEdit ? (
@@ -3696,7 +3695,7 @@ export default function Admin() {
                             </AlertDialogContent>
                           </AlertDialog>
 
-                          {custTab === "security" && userDetail.user?.id !== SUPER_ADMIN_ID && (
+                          {custTab === "security" && userDetail.user?.isSuperAdmin !== true && (
                             <div className="border-t border-border/50 pt-4">
                               {!userDetail.user?.isSuspended ? (
                                 <div className="space-y-2">
@@ -3823,7 +3822,7 @@ export default function Admin() {
                           </AlertDialog>
 
                           {}
-                          {custTab === "security" && userDetail.user?.id !== SUPER_ADMIN_ID && (
+                          {custTab === "security" && userDetail.user?.isSuperAdmin !== true && (
                             <div className="border-t border-border/50 pt-4 space-y-2">
                               <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">PIN Management</p>
                               {userDetail.user?.hasPin ? (
@@ -3844,7 +3843,7 @@ export default function Admin() {
                           )}
 
                           {}
-                          {custTab === "security" && userDetail.user?.id !== SUPER_ADMIN_ID && (userDetail.user?.isManuallyLocked || (userDetail.user?.accountLockedUntil && new Date(userDetail.user.accountLockedUntil) > new Date()) || userDetail.user?.isLoginBlocked) && (
+                          {custTab === "security" && userDetail.user?.isSuperAdmin !== true && (userDetail.user?.isManuallyLocked || (userDetail.user?.accountLockedUntil && new Date(userDetail.user.accountLockedUntil) > new Date()) || userDetail.user?.isLoginBlocked) && (
                             <div className="border-t border-border/50 pt-4 space-y-2">
                               <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Security Locks</p>
                               {(userDetail.user?.isManuallyLocked || (userDetail.user?.accountLockedUntil && new Date(userDetail.user.accountLockedUntil) > new Date())) && (
@@ -3871,7 +3870,7 @@ export default function Admin() {
                           )}
 
                           {}
-                          {custTab === "security" && userDetail.user?.id !== SUPER_ADMIN_ID && (userDetail.user?.boundDeviceId || userDetail.user?.accountState === "PENDING_REACTIVATION") && (
+                          {custTab === "security" && userDetail.user?.isSuperAdmin !== true && (userDetail.user?.boundDeviceId || userDetail.user?.accountState === "PENDING_REACTIVATION") && (
                             <div className="border-t border-border/50 pt-4 space-y-2">
                               <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Device Binding (CBN)</p>
                               {userDetail.user?.accountState === "PENDING_REACTIVATION" ? (
@@ -3909,7 +3908,7 @@ export default function Admin() {
                           )}
 
                           {}
-                          {custTab === "security" && userDetail.user?.id !== SUPER_ADMIN_ID && (
+                          {custTab === "security" && userDetail.user?.isSuperAdmin !== true && (
                             <div className="border-t border-border/50 pt-4 space-y-2">
                               <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Card Access</p>
                               {(() => {
@@ -4006,7 +4005,7 @@ export default function Admin() {
                           )}
 
                           {}
-                          {custTab === "features" && isSuperAdmin && userDetail.user?.id !== SUPER_ADMIN_ID && userDetail.user?.isAdmin && (
+                          {custTab === "features" && isSuperAdmin && userDetail.user?.isSuperAdmin !== true && userDetail.user?.isAdmin && (
                             <div className="border-t border-border/50 pt-4">
                               <h4 className="text-sm font-bold mb-3">Role Permissions (RBAC)</h4>
                               <div className="space-y-2">
@@ -4044,7 +4043,7 @@ export default function Admin() {
                           )}
 
                           {}
-                          {custTab === "features" && userDetail.user?.id !== SUPER_ADMIN_ID && (
+                          {custTab === "features" && userDetail.user?.isSuperAdmin !== true && (
                             <div className="border-t border-border/50 pt-4">
                               <h4 className="text-sm font-bold mb-3">Access Control</h4>
                               <div className="space-y-2">
@@ -4087,7 +4086,7 @@ export default function Admin() {
                           </>
                         )}
                         {}
-                        {!withControls && userDetail.user?.id !== SUPER_ADMIN_ID && (
+                        {!withControls && userDetail.user?.isSuperAdmin !== true && (
                           <div className="border-t border-border/50 pt-4 space-y-2">
                             <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Manage this customer</p>
                             <p className="text-xs text-muted-foreground">
@@ -4467,7 +4466,7 @@ export default function Admin() {
                           <p className="text-xs font-semibold truncate">{u.firstName}</p>
                           <p className="text-micro text-muted-foreground truncate">{u.email}</p>
                         </div>
-                        {(u.isAdmin || u.id === SUPER_ADMIN_ID) && <ShieldCheck className="w-3.5 h-3.5 text-primary shrink-0" />}
+                        {(u.isAdmin || u.isSuperAdmin) && <ShieldCheck className="w-3.5 h-3.5 text-primary shrink-0" />}
                       </button>
                     ))}
                   </div>
@@ -4554,7 +4553,7 @@ export default function Admin() {
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       {u.isSuspended && <Ban className="w-4 h-4 text-destructive" />}
-                      {(u.isAdmin || u.id === SUPER_ADMIN_ID) && <ShieldCheck className="w-4 h-4 text-primary" />}
+                      {(u.isAdmin || u.isSuperAdmin) && <ShieldCheck className="w-4 h-4 text-primary" />}
                       <ChevronRight className="w-4 h-4 text-muted-foreground" />
                     </div>
                   </button>

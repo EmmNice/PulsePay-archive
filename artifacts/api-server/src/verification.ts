@@ -33,7 +33,14 @@ async function checkIDORInvariant(): Promise<VerificationResult> {
 
 async function checkPrivilegeEscalation(): Promise<VerificationResult> {
   try {
-    const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
+    const SUPER_ADMIN_ID = (process.env.ADMIN_USER_ID ?? "").trim();
+    if (!SUPER_ADMIN_ID) {
+      return {
+        check: "Privilege escalation: super-admin count",
+        passed: false,
+        details: "ADMIN_USER_ID is not configured; no hardcoded account is trusted as super-admin.",
+      };
+    }
     const superAdmins = await db
       .select({ id: users.id, email: users.email })
       .from(users)
@@ -54,11 +61,13 @@ async function checkPrivilegeEscalation(): Promise<VerificationResult> {
 
 async function checkRBACConsistency(): Promise<VerificationResult> {
   try {
+    const configuredSuperAdminId = (process.env.ADMIN_USER_ID ?? "").trim();
     const problematic = await db.execute(sql`
       SELECT id, email, is_admin, is_super_admin, is_finance_admin, is_support_admin
       FROM users
       WHERE
-        (is_super_admin = true AND is_admin = false AND id != ${process.env.ADMIN_USER_ID || "61070832"})
+        (is_super_admin = true AND is_admin = false
+          AND (${configuredSuperAdminId} = '' OR id != ${configuredSuperAdminId}))
         OR (is_finance_admin = true AND is_admin = false AND is_super_admin = false)
         OR (is_support_admin = true AND is_admin = false AND is_super_admin = false)
     `);
