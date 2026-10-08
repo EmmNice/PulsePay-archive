@@ -191,3 +191,20 @@ describe('sign-out leaves nothing of the account behind that the next one could 
     expect(logout).toContain('setUser(null);');
   });
 });
+
+describe('credential writes follow the winning principal epoch', () => {
+  it('commits principal before storing account-bound sign-in credentials', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const source = fs.readFileSync(path.resolve(__dirname, '../../context/AuthContext.tsx'), 'utf8');
+    const biometric = source.slice(source.indexOf('const biometricLogin'), source.indexOf('const enableBiometricLogin'));
+    const login = source.slice(source.indexOf('const login'), source.indexOf('const biometricLogin'));
+    const otp = source.slice(source.indexOf('const verifyOtp'), source.indexOf('const verifyPhone'));
+
+    expect(login.indexOf('commitAuthPrincipal(signInEpoch')).toBeLessThan(login.indexOf('persistCredentialsForEpoch'));
+    expect(biometric.indexOf('commitAuthPrincipal(signInEpoch')).toBeLessThan(biometric.indexOf('persistCredentialsForEpoch'));
+    expect(otp.indexOf('commitAuthPrincipal(signInEpoch')).toBeLessThan(otp.indexOf('enrolBearerTokens'));
+    expect(source).toContain('let accountCredentialWrite = Promise.resolve()');
+    expect(source).toContain('if (!authCommitIsCurrent(epoch, userId)) return;');
+  });
+});

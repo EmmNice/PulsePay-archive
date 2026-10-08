@@ -41,7 +41,7 @@ import {
   transientFailureMessage,
 } from '@/lib/authFailure';
 import { clearSigningSecret, storeSigningSecret } from '@/lib/requestSigning';
-import { authEpoch, beginAuthTransition, commitAuthPrincipal } from '@/lib/authEpoch';
+import { authCommitIsCurrent, authEpoch, beginAuthTransition, commitAuthPrincipal } from '@/lib/authEpoch';
 import { clearTxnBiometric } from '@/lib/biometricPinAuth';
 import {
   clearQueryCacheForAuthChange,
@@ -52,6 +52,24 @@ import {
 import { prefetchDashboard } from '@/lib/dashboardPrefetch';
 import { VIRTUAL_ACCOUNT_KEY } from '@/hooks/useAccountNumber';
 import type { User } from '@/lib/types';
+
+let accountCredentialWrite = Promise.resolve();
+
+function persistCredentialsForEpoch(
+  epoch: number,
+  userId: string,
+  credentials: { signingSecret?: string; biometric?: { token: string; email: string } },
+): Promise<void> {
+  accountCredentialWrite = accountCredentialWrite.catch(() => {}).then(async () => {
+    if (!authCommitIsCurrent(epoch, userId)) return;
+    if (credentials.signingSecret) await storeSigningSecret(credentials.signingSecret);
+    if (!authCommitIsCurrent(epoch, userId)) return;
+    if (credentials.biometric) {
+      await persistRotatedToken(credentials.biometric.token, credentials.biometric.email);
+    }
+  });
+  return accountCredentialWrite;
+}
 
 export interface PinVerifyResult {
   valid: boolean;
@@ -396,22 +414,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     const signingSecret = body?.requestSigningSecret as string | undefined;
-    if (signingSecret) await storeSigningSecret(signingSecret);
-
-    void enrolBearerTokens().catch(() => {});
-
-    if (body?.user) {
-      const nextUser = body.user as User;
-      if (!commitAuthPrincipal(signInEpoch, String(nextUser.id))) {
-        throw new ApiError('A newer sign-in replaced this request.', 409);
-      }
-      setUser(nextUser);
-    } else await refreshUser();
-
-    settleAfterSignIn(((body?.user as User | undefined)?.email) ?? email);
-
     // The server sends the user flat (older builds wrapped it in `user`).
     const signedIn = (body?.user ?? (body?.id !== undefined ? body : null)) as User | null;
+    if (signedIn) {
+      if (!commitAuthPrincipal(signInEpoch, String(signedIn.id))) {
+        throw new ApiError('A newer sign-in replaced this request.', 409);
+      }
+      setUser(signedIn);
+      await persistCredentialsForEpoch(signInEpoch, String(signedIn.id), { signingSecret });
+      if (authCommitIsCurrent(signInEpoch, String(signedIn.id))) {
+        void enrolBearerTokens().catch(() => {});
+      }
+    } else {
+      await refreshUser();
+    }
+
+    settleAfterSignIn(signedIn?.email ?? email);
+
     const stop = registrationStop(signedIn);
     return { type: 'success', registrationPending: stop !== null };
   }, [refreshUser, settleAfterSignIn]);
@@ -452,19 +471,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const rotated = body?.biometricToken as string | undefined;
     const email = (body?.email as string | undefined) ?? '';
-    if (rotated) await persistRotatedToken(rotated, email);
-    else await clearBiometricToken().catch(() => {});
-
     const signingSecret = body?.requestSigningSecret as string | undefined;
-    if (signingSecret) await storeSigningSecret(signingSecret);
-
-    void enrolBearerTokens().catch(() => {});
-
     const nextUser = body as unknown as User;
     if (!commitAuthPrincipal(signInEpoch, String(nextUser.id))) {
       return { type: 'unavailable', message: 'A newer sign-in replaced this request.' };
     }
     setUser(nextUser);
+    await persistCredentialsForEpoch(signInEpoch, String(nextUser.id), {
+      signingSecret,
+      biometric: rotated ? { token: rotated, email } : undefined,
+    });
+    if (!rotated && authCommitIsCurrent(signInEpoch, String(nextUser.id))) {
+      await clearBiometricToken().catch(() => {});
+    }
+    if (authCommitIsCurrent(signInEpoch, String(nextUser.id))) {
+      void enrolBearerTokens().catch(() => {});
+    }
     settleAfterSignIn();
     return { type: 'success' };
   }, [settleAfterSignIn]);
@@ -517,15 +539,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         code,
       });
 
-      // The other sign-in paths enrol here; this one never did, so a new account ran on
-      // its cookie alone until the next cold start.
-      void enrolBearerTokens().catch(() => {});
-
       const nextUser = result as unknown as User;
       if (!commitAuthPrincipal(signInEpoch, String(nextUser.id))) {
         throw new ApiError('A newer sign-in replaced this verification.', 409);
       }
       setUser(nextUser);
+      if (authCommitIsCurrent(signInEpoch, String(nextUser.id))) {
+        void enrolBearerTokens().catch(() => {});
+      }
       settleAfterSignIn(email);
 
       return {
@@ -580,14 +601,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       deviceId,
     });
     const signingSecret = result?.requestSigningSecret as string | undefined;
-    if (signingSecret) await storeSigningSecret(signingSecret);
-
-    void enrolBearerTokens().catch(() => {});
-
     if (result?.user) {
       const nextUser = result.user as User;
       if (!commitAuthPrincipal(signInEpoch, String(nextUser.id))) return;
       setUser(nextUser);
+      await persistCredentialsForEpoch(signInEpoch, String(nextUser.id), { signingSecret });
+      if (authCommitIsCurrent(signInEpoch, String(nextUser.id))) {
+        void enrolBearerTokens().catch(() => {});
+      }
     } else await refreshUser();
 
     settleAfterSignIn((result?.user as User | undefined)?.email);
