@@ -103,7 +103,7 @@ export interface IStorage {
   // Wallet
   getWallet(userId: string): Promise<Wallet | undefined>;
   createWallet(userId: string): Promise<Wallet>;
-  debitWallet(walletId: number, amount: number, note: string, type?: string, opts?: { gatewayReference?: string; enforceLimitsForUserId?: string }): Promise<{ wallet: Wallet; transaction: Transaction }>;
+  debitWallet(walletId: number, amount: number, note: string, type?: string, opts?: { gatewayReference?: string; enforceLimitsForUserId?: string; tx?: DbTransaction }): Promise<{ wallet: Wallet; transaction: Transaction }>;
   creditWallet(walletId: number, amount: number, note: string, type?: string, opts?: { gatewayReference?: string; capLimit?: number; tx?: DbTransaction }): Promise<{ wallet: Wallet; transaction: Transaction }>;
   searchUsers(query: string): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null }[]>;
 
@@ -482,7 +482,7 @@ export class DatabaseStorage implements IStorage {
     amount: number,
     note: string,
     type = "debit",
-    opts?: { gatewayReference?: string; enforceLimitsForUserId?: string },
+    opts?: { gatewayReference?: string; enforceLimitsForUserId?: string; tx?: DbTransaction },
   ): Promise<{ wallet: Wallet; transaction: Transaction }> {
     /*
      * `Number.isFinite` FIRST, because `NaN <= 0` is false.
@@ -527,7 +527,7 @@ export class DatabaseStorage implements IStorage {
      */
     await assertNotUnderRecoveryRestriction(db, { walletId, type });
 
-    const result = await db.transaction(async (tx) => {
+    const run = async (tx: DbTransaction): Promise<{ wallet: Wallet; transaction: Transaction }> => {
       /*
        * BINDING daily-limit check, in the same transaction as the debit.
        *
@@ -597,7 +597,8 @@ export class DatabaseStorage implements IStorage {
         ...runningBalance(updated.balance, amount, "DEBIT"),
       }).returning();
       return { wallet: updated, transaction: record };
-    });
+    };
+    const result = opts?.tx ? await run(opts.tx) : await db.transaction(run);
 
     /*
      * ── High-value monitoring, at the chokepoint every wallet debit passes ──────
@@ -617,7 +618,7 @@ export class DatabaseStorage implements IStorage {
      * would also pick up the customer's previous payments.
      */
     const debitedUserId = result.wallet?.userId;
-    if (debitedUserId) {
+    if (debitedUserId && !opts?.tx) {
       void import("./risk/highValue.js")
         .then((risk) => risk.assessHighValue({ userId: debitedUserId, singleNgn: amount }))
         .catch(() => {});

@@ -229,6 +229,7 @@ import {
   recordExecution,
   recordRejection,
 } from "../admin/balanceAdjustmentStore";
+import { assessBalanceAdjustmentAfterCommit } from "../admin/balanceAdjustmentMonitoring";
 import { BUSINESS_TIMEZONE } from "../time/businessDay";
 import {
   approvalReadiness,
@@ -3480,8 +3481,42 @@ export async function registerRoutes(
     isSuspended: false, // staffConsoleAccess already refuses a suspended account upstream
   });
 
+  /** Serializes approval execution across staff accounts so two approvals cannot move money twice. */
+  const serializeBalanceAdjustmentApproval = async (req: any, res: any, next: any) => {
+    const requestId = Number(req.params.id);
+    if (!Number.isInteger(requestId) || requestId <= 0) {
+      res.status(400).json({ message: "Invalid balance adjustment id." });
+      return;
+    }
+
+    const lockClient = await pool.connect();
+    const lockKey = `balance-adjustment:${requestId}`;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      void lockClient
+        .query("SELECT pg_advisory_unlock(hashtext($1))", [lockKey])
+        .finally(() => lockClient.release());
+    };
+
+    try {
+      await lockClient.query("SELECT pg_advisory_lock(hashtext($1))", [lockKey]);
+      res.once("finish", release);
+      res.once("close", release);
+      next();
+    } catch (error) {
+      release();
+      console.error("[BalanceAdjustment] could not acquire approval lock:", error);
+      res.status(503).json({
+        code: "APPROVAL_LOCK_UNAVAILABLE",
+        message: "Could not safely apply this adjustment right now. Please try again.",
+      });
+    }
+  };
+
   // Raise a request. Authorised = Finance Admin or Super Admin; NOT every admin.
-  app.post("/api/admin/balance-adjustments", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/balance-adjustments", isAdminMiddleware, isFinanceAdminMiddleware, idempotent("admin.balance-adjustment.request", fingerprintOf({ body: ["userId", "amount", "reason", "evidence", "sourceTransactionId"] })), async (req: any, res) => {
     try {
       const actor = adjustmentActor(req);
       const permitted = canRequestAdjustment(actor);
@@ -3618,7 +3653,7 @@ export async function registerRoutes(
    * in which an approval exists and the money has not moved is a window in which nobody can say whether
    * the customer was paid.
    */
-  app.post("/api/admin/balance-adjustments/:id/approve", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/balance-adjustments/:id/approve", isAdminMiddleware, isFinanceAdminMiddleware, idempotent("admin.balance-adjustment.approve", fingerprintOf({ params: ["id"] })), serializeBalanceAdjustmentApproval, async (req: any, res) => {
     try {
       const actor = adjustmentActor(req);
       const request = await getAdjustmentRequest(Number(req.params.id));
@@ -3686,53 +3721,65 @@ export async function registerRoutes(
         }
       }
 
-      let executedTransactionId: number | null = null;
-      if (!simulated) {
-        /*
-         * Resolved from the customer, not from the wallet id captured at request time. If those ever
-         * disagree the customer is the authority — an adjustment must land on the balance of the
-         * person it was approved for.
-         */
-        const wallet = await storage.getWallet(request.userId);
-        if (!wallet) { res.status(404).json({ message: "Wallet not found" }); return; }
+      const wallet = simulated ? null : await storage.getWallet(request.userId);
+      if (!simulated && !wallet) { res.status(404).json({ message: "Wallet not found" }); return; }
+      if (!simulated) await bindMoneyInFlight(req, `balance-adjustment:${request.id}`);
 
-        if (request.direction === "CREDIT") {
-          const balanceCap = await balanceCapForWallet(db, wallet.id);
-          const { transaction } = await storage.creditWallet(
-            wallet.id,
-            magnitude,
-            request.reason,
-            "credit",
-            { capLimit: balanceCap },
-          );
-          executedTransactionId = transaction.id;
-        } else {
-          const { transaction } = await storage.debitWallet(wallet.id, magnitude, request.reason, "debit");
-          executedTransactionId = transaction.id;
+      /*
+       * Wallet balance, ledger transaction and request execution are one database transaction.
+       * If any one write fails, all three roll back, so no later staff account or idempotency key can
+       * see PENDING after money has already moved and apply the same adjustment again.
+       */
+      const execution = await db.transaction(async (tx) => {
+        let executedTransactionId: number | null = null;
+        if (!simulated && wallet) {
+          if (request.direction === "CREDIT") {
+            const balanceCap = await balanceCapForWallet(tx, wallet.id);
+            const { transaction } = await storage.creditWallet(
+              wallet.id,
+              magnitude,
+              request.reason,
+              "credit",
+              { capLimit: balanceCap, tx },
+            );
+            executedTransactionId = transaction.id;
+          } else {
+            const { transaction } = await storage.debitWallet(
+              wallet.id,
+              magnitude,
+              request.reason,
+              "debit",
+              { tx },
+            );
+            executedTransactionId = transaction.id;
+          }
         }
-      }
 
-      const recorded = await recordExecution({
-        id: request.id,
-        decidedBy: actor.id,
-        decidedByEmail: actor.email,
-        executedTransactionId,
-        simulated,
-        overrides: verdict.override ? verdict.overrides : [],
-      });
-      if (!recorded) {
-        // Someone decided it between our read and our write. The money movement above is the risk, so
-        // this is loud rather than silent.
-        await logSecurityEvent("admin_suspicious", {
-          severity: "critical",
-          endpoint: req.path,
-          details:
-            `Balance adjustment #${request.id} was decided concurrently after its ledger entry ` +
-            `${executedTransactionId ?? "(simulated)"} was written. Reconcile manually.`,
+        const recorded = await recordExecution({
+          id: request.id,
+          decidedBy: actor.id,
+          decidedByEmail: actor.email,
+          executedTransactionId,
+          simulated,
+          overrides: verdict.override ? verdict.overrides : [],
+          tx,
         });
-        res.status(409).json({ code: "NOT_PENDING", message: adjustmentRefusalMessage("NOT_PENDING") });
-        return;
-      }
+        if (!recorded) throw new Error("ADJUSTMENT_NOT_PENDING");
+        return { recorded, executedTransactionId };
+      });
+      const { recorded, executedTransactionId } = execution;
+
+      void assessBalanceAdjustmentAfterCommit({
+        userId: request.userId,
+        direction: request.direction as "CREDIT" | "DEBIT",
+        amount: magnitude,
+        simulated,
+      }).catch((error) => {
+        console.error(
+          `[BalanceAdjustment] post-commit risk assessment failed for request #${request.id}:`,
+          error,
+        );
+      });
 
       await auditLog(
         req,
@@ -3767,6 +3814,10 @@ export async function registerRoutes(
 
       res.json({ request: recorded, simulated, override: verdict.override, overrides: verdict.overrides });
     } catch (e: any) {
+      if (e?.message === "ADJUSTMENT_NOT_PENDING") {
+        res.status(409).json({ code: "NOT_PENDING", message: adjustmentRefusalMessage("NOT_PENDING") });
+        return;
+      }
       if (e?.message === "CAP_EXCEEDED") {
         res.status(400).json({
           code: "KYC_BALANCE_CAP_EXCEEDED",
@@ -3780,7 +3831,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/admin/balance-adjustments/:id/reject", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/balance-adjustments/:id/reject", isAdminMiddleware, isFinanceAdminMiddleware, idempotent("admin.balance-adjustment.reject", fingerprintOf({ params: ["id"], body: ["reason"] })), serializeBalanceAdjustmentApproval, async (req: any, res) => {
     try {
       const actor = adjustmentActor(req);
       const request = await getAdjustmentRequest(Number(req.params.id));

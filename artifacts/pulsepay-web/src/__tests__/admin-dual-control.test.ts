@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 const WEB = join(import.meta.dirname, "..");
 const admin = readFileSync(join(WEB, "pages", "Admin.tsx"), "utf8");
+const balanceFlow = readFileSync(join(WEB, "lib", "adminBalanceAdjustment.ts"), "utf8");
 
 const approvalsTab = (() => {
   const at = admin.indexOf('{tab === "approvals" && (');
@@ -17,11 +18,15 @@ describe("a 202 is not treated as success", () => {
     expect(admin).toContain("if (res.status !== 202) return false;");
   });
 
-  it("the balance adjustment consults it before claiming the wallet changed", () => {
+  it("the balance adjustment uses the dedicated request workflow", () => {
     const at = admin.indexOf("const balanceMutation = useMutation({");
-    const body = admin.slice(at, admin.indexOf("onError:", at));
-    expect(body).toContain("describeDualControl(res)");
-    expect(body.indexOf("awaitingApproval")).toBeLessThan(body.indexOf("Balance updated"));
+    const body = admin.slice(at, admin.indexOf("const unlockNameEditMutation", at));
+    expect(body).toContain("submitBalanceAdjustment({");
+    expect(body).not.toContain('/api/admin/users/${userId}/balance');
+    expect(balanceFlow).toContain('"/api/admin/balance-adjustments"');
+    expect(balanceFlow).toContain("if (!opts.isSuperAdmin)");
+    expect(balanceFlow).toContain('`/api/admin/balance-adjustments/${requestId}/approve`');
+    expect(balanceFlow).toContain('`${opts.idempotencyKey}:approve`');
   });
 
   it("the suspension change consults it too", () => {
@@ -45,9 +50,11 @@ describe("the approvals queue", () => {
     expect(admin).toContain('pendingActions.filter((a: any) => a.state === "PENDING" && !a.isExpired)');
   });
 
-  it("reads the queue from the server rather than inventing it", () => {
+  it("reads both approval queues from their server workflows", () => {
     expect(admin).toContain('queryKey: ["/api/admin/pending-actions"]');
     expect(admin).toContain("/api/admin/pending-actions");
+    expect(admin).toContain('queryKey: ["/api/admin/balance-adjustments", "PENDING"]');
+    expect(admin).toContain("/api/admin/balance-adjustments?state=PENDING");
   });
 
   it("shows the values being approved, not just the action name", () => {

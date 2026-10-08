@@ -24,6 +24,7 @@ const {
   purgeExpiredIdempotencyKeys,
   countIndeterminateKeys,
   MoneyMayHaveMovedError,
+  shouldParkBoundClaim,
 } = await import("../idempotency");
 
 const USER = "user-1";
@@ -467,5 +468,18 @@ describe("retention", () => {
 
     expect(purged).toBe(1);
     expect(await countIndeterminateKeys()).toBe(1);
+  });
+});
+
+describe("settling a request after money was bound", () => {
+  it("parks every handled error as indeterminate instead of releasing the retry key", () => {
+    expect(shouldParkBoundClaim(400, "balance-adjustment:41")).toBe(true);
+    expect(shouldParkBoundClaim(409, "balance-adjustment:41")).toBe(true);
+    expect(shouldParkBoundClaim(500, "balance-adjustment:41")).toBe(true);
+  });
+
+  it("settles ordinary successes and errors that happened before money was in flight", () => {
+    expect(shouldParkBoundClaim(200, "balance-adjustment:41")).toBe(false);
+    expect(shouldParkBoundClaim(500, null)).toBe(false);
   });
 });
