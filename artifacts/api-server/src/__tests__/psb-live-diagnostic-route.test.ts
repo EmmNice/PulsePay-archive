@@ -3,6 +3,9 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 const source = fs.readFileSync(path.resolve(__dirname, "../routes/routes.ts"), "utf8");
+const certificationStart = source.indexOf('app.post("/api/internal/diag/bill-e2e-account"');
+const certificationEnd = source.indexOf('app.get("/api/internal/diag/psb-live-contract"', certificationStart);
+const certificationRoutes = source.slice(certificationStart, certificationEnd);
 const start = source.indexOf('app.get("/api/internal/diag/psb-live-contract"');
 const end = source.indexOf('app.post("/api/internal/diag/psb-live-probe"', start);
 const route = source.slice(start, end);
@@ -244,5 +247,56 @@ describe("exact provider-documented 9PSB electricity flow", () => {
     expect(electricityProbeRoute).toContain("tokenPresent: !!result.token");
     expect(electricityProbeRoute).not.toMatch(/return res\.json\([\s\S]*customerName/);
     expect(electricityProbeRoute).not.toMatch(/return res\.json\([\s\S]*customerPhone/);
+  });
+});
+
+
+describe("funded end-to-end bill certification account", () => {
+  it("is short-lived, token-gated, test-provider-only and marked as a test actor", () => {
+    expect(certificationStart).toBeGreaterThan(-1);
+    expect(certificationEnd).toBeGreaterThan(certificationStart);
+    expect(certificationRoutes).toContain('BILL_E2E_CERT_ENABLED !== "true"');
+    expect(certificationRoutes).toContain("livePsbDiagnosticAuthorized");
+    expect(certificationRoutes).toContain("!psbVas.vasSandboxMode()");
+    expect(certificationRoutes).toContain("flutterwave.flutterwaveIsLive");
+    expect(certificationRoutes).toContain("!psbVas.psbVasEnabled");
+    expect(certificationRoutes).toContain("!flutterwave.flutterwaveEnabled");
+    expect(certificationRoutes).toContain('certificationChain.join(",") !== "psb,flutterwave"');
+    expect(certificationRoutes).toContain("isTestActor: true");
+    expect(certificationRoutes).toContain("CERTIFICATION_RUN_ID_ALREADY_USED");
+    expect(certificationRoutes).toContain('provider: "synthetic"');
+  });
+
+  it("cannot fund, transfer, or use general wallet products outside the four bill permissions", () => {
+    expect(certificationRoutes).toContain("canFundWallet: false");
+    expect(certificationRoutes).toContain("canUseWallet: false");
+    expect(certificationRoutes).toContain("canBuyAirtime: true");
+    expect(certificationRoutes).toContain("canBuyData: true");
+    expect(certificationRoutes).toContain("canPayElectricity: true");
+    expect(certificationRoutes).toContain("canPayCableTV: true");
+  });
+
+  it("funds exactly once through an audited ledger credit and returns a normal session", () => {
+    const claimAt = certificationRoutes.indexOf('provider: "bill-e2e-certification"');
+    const creditAt = certificationRoutes.indexOf("storage.creditWallet");
+    expect(claimAt).toBeGreaterThan(-1);
+    expect(creditAt).toBeGreaterThan(claimAt);
+    expect(certificationRoutes).toContain("50_000");
+    expect(certificationRoutes).toContain('"test_certification_funding"');
+    expect(certificationRoutes).toContain("await db.transaction(async (tx)");
+    expect(certificationRoutes).toContain("{ gatewayReference: fundingReference, tx }");
+    expect(certificationRoutes).toContain("req.session.regenerate");
+    expect(certificationRoutes).toContain("req.session.userId = userId");
+  });
+
+  it("cleanup refuses active work, suspends all sessions, and quarantines residual evidence", () => {
+    expect(certificationRoutes).toContain('inArray(transactions.status, ["processing", "pending"])');
+    expect(certificationRoutes).toContain("state IN ('in_progress', 'indeterminate')");
+    expect(certificationRoutes).toContain("revokeSessionsForSecurityAction");
+    expect(certificationRoutes).not.toContain('"test_certification_cleanup"');
+    expect(certificationRoutes).toContain("quarantinedBalance");
+    expect(certificationRoutes).toContain("isSuspended: true");
+    expect(certificationRoutes).toContain("isActive: false");
+    expect(certificationRoutes).toContain("req.session.destroy");
   });
 });

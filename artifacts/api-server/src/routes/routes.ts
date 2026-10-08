@@ -2199,6 +2199,276 @@ export async function registerRoutes(
     });
   });
 
+  app.post("/api/internal/diag/bill-e2e-account", async (req: any, res) => {
+    const expectedToken = String(process.env.BILL_E2E_CERT_TOKEN ?? "");
+    const suppliedToken = String(req.get("x-pulsepay-certification-token") ?? "");
+    const expiresAt = String(process.env.BILL_E2E_CERT_EXPIRES_AT ?? "");
+    if (
+      process.env.BILL_E2E_CERT_ENABLED !== "true" ||
+      !livePsbDiagnosticAuthorized(expectedToken, suppliedToken, expiresAt)
+    ) {
+      return res.status(404).json({ message: "Not found" });
+    }
+    if (!psbVas.vasSandboxMode() || flutterwave.flutterwaveIsLive) {
+      return res.status(409).json({ code: "CERTIFICATION_PROVIDERS_MUST_BE_TEST" });
+    }
+    const certificationChain = bills.activeBillProviders();
+    if (
+      !psbVas.psbVasEnabled ||
+      !flutterwave.flutterwaveEnabled ||
+      certificationChain.join(",") !== "psb,flutterwave"
+    ) {
+      return res.status(409).json({ code: "CERTIFICATION_PROVIDER_CHAIN_NOT_READY" });
+    }
+
+    const runId = String(process.env.BILL_E2E_CERT_RUN_ID ?? "").trim().toUpperCase();
+    if (!/^[A-Z0-9]{8}$/.test(runId)) {
+      return res.status(503).json({ code: "CERTIFICATION_CONFIGURATION_INVALID" });
+    }
+
+    const userId = `e2e-bills-${runId.toLowerCase()}`;
+    const now = new Date();
+    const pinHash = await bcrypt.hash("4321", 12);
+    const accountDigits = String(
+      (Number.parseInt(createHash("sha256").update(runId).digest("hex").slice(0, 10), 16) %
+        100_000_000) +
+        99_000_000_00,
+    ).slice(-10);
+    const fundingReference = `E2E-FUND-${runId}`;
+
+    const { walletId } = await db.transaction(async (tx) => {
+      const [account] = await tx
+        .insert(users)
+        .values({
+          id: userId,
+          email: `bill-cert-${runId.toLowerCase()}@example.invalid`,
+          firstName: "Bill",
+          lastName: "Certification",
+          phone: "08012345678",
+          transferPinHash: pinHash,
+          authProvider: "local",
+          isTestActor: true,
+          canFundWallet: false,
+          canUseWallet: false,
+          canBuyAirtime: true,
+          canBuyData: true,
+          canPayElectricity: true,
+          canPayCableTV: true,
+          isVerified: true,
+          emailVerifiedAt: now,
+          phoneVerified: true,
+          phoneVerifiedAt: now,
+          onboardingStep: "COMPLETE",
+          termsAcceptedAt: now,
+          termsVersion: "e2e-certification",
+          termsAcceptedIp: "127.0.0.1",
+          kycTier: 1,
+          bvnVerified: true,
+          identityStatus: "VERIFIED",
+          gender: "male",
+          streetAddress: "1 Certification Street",
+          city: "Ikeja",
+          state: "Lagos",
+          lga: "Ikeja",
+          address: "1 Certification Street, Ikeja, Lagos",
+        })
+        .onConflictDoNothing({ target: users.id })
+        .returning({ id: users.id });
+      if (!account) throw new Error("CERTIFICATION_RUN_ID_ALREADY_USED");
+
+      const [wallet] = await tx
+        .insert(wallets)
+        .values({ userId, balance: "0.00", currency: "NGN" })
+        .returning({ id: wallets.id });
+      if (!wallet) throw new Error("CERTIFICATION_WALLET_MISSING");
+
+      await tx.insert(virtualAccounts).values({
+        userId,
+        accountReference: `E2E-${runId}`,
+        accountName: "PulsePay Bill Certification",
+        accountNumber: accountDigits,
+        bankName: "PulsePay Certification",
+        bankCode: null,
+        provider: "synthetic",
+        currencyCode: "NGN",
+        isActive: true,
+        allAccounts: "[]",
+      });
+
+      const [fundingClaim] = await tx
+        .insert(webhookLogs)
+        .values({
+          provider: "bill-e2e-certification",
+          eventRef: fundingReference,
+          eventType: userId,
+          status: "claimed",
+        })
+        .onConflictDoNothing({ target: [webhookLogs.provider, webhookLogs.eventRef] })
+        .returning({ id: webhookLogs.id });
+      if (!fundingClaim) throw new Error("CERTIFICATION_FUNDING_ALREADY_CLAIMED");
+      await storage.creditWallet(
+        wallet.id,
+        50_000,
+        `Synthetic bill certification funding (${runId})`,
+        "test_certification_funding",
+        { gatewayReference: fundingReference, tx },
+      );
+      await tx
+        .update(webhookLogs)
+        .set({ status: "processed", processedAt: new Date() })
+        .where(eq(webhookLogs.id, fundingClaim.id));
+      return { walletId: wallet.id };
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      req.session.regenerate((error: unknown) => {
+        if (error) return reject(error);
+        req.session.userId = userId;
+        req.session.authProvider = "local";
+        req.session.save((saveError: unknown) => (saveError ? reject(saveError) : resolve()));
+      });
+    });
+
+    const [funded] = await db
+      .select({ balance: wallets.balance })
+      .from(wallets)
+      .where(eq(wallets.id, walletId))
+      .limit(1);
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({
+      runId,
+      userId,
+      walletId,
+      balance: funded?.balance ?? null,
+      transactionPin: "4321",
+      sessionReady: true,
+    });
+  });
+
+  app.post("/api/internal/diag/bill-e2e-account/cleanup", async (req: any, res) => {
+    const expectedToken = String(process.env.BILL_E2E_CERT_TOKEN ?? "");
+    const suppliedToken = String(req.get("x-pulsepay-certification-token") ?? "");
+    const expiresAt = String(process.env.BILL_E2E_CERT_EXPIRES_AT ?? "");
+    if (!livePsbDiagnosticAuthorized(expectedToken, suppliedToken, expiresAt)) {
+      return res.status(404).json({ message: "Not found" });
+    }
+    const runId = String(process.env.BILL_E2E_CERT_RUN_ID ?? "").trim().toUpperCase();
+    if (!/^[A-Z0-9]{8}$/.test(runId)) {
+      return res.status(503).json({ code: "CERTIFICATION_CONFIGURATION_INVALID" });
+    }
+    const userId = `e2e-bills-${runId.toLowerCase()}`;
+    const [account] = await db
+      .select({
+        email: users.email,
+        authProvider: users.authProvider,
+        isTestActor: users.isTestActor,
+        isAdmin: users.isAdmin,
+        isSuperAdmin: users.isSuperAdmin,
+        isFinanceAdmin: users.isFinanceAdmin,
+        isSupportAdmin: users.isSupportAdmin,
+        isCardAdmin: users.isCardAdmin,
+        isComplianceAdmin: users.isComplianceAdmin,
+        canFundWallet: users.canFundWallet,
+        canUseWallet: users.canUseWallet,
+        canBuyAirtime: users.canBuyAirtime,
+        canBuyData: users.canBuyData,
+        canPayElectricity: users.canPayElectricity,
+        canPayCableTV: users.canPayCableTV,
+      })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    const [syntheticAccount] = await db
+      .select({
+        accountReference: virtualAccounts.accountReference,
+        provider: virtualAccounts.provider,
+      })
+      .from(virtualAccounts)
+      .where(eq(virtualAccounts.userId, userId))
+      .limit(1);
+    const [fundingMarker] = await db
+      .select({ id: webhookLogs.id })
+      .from(webhookLogs)
+      .where(
+        and(
+          eq(webhookLogs.provider, "bill-e2e-certification"),
+          eq(webhookLogs.eventRef, `E2E-FUND-${runId}`),
+        ),
+      )
+      .limit(1);
+    if (
+      !account?.isTestActor ||
+      account.email !== `bill-cert-${runId.toLowerCase()}@example.invalid` ||
+      account.authProvider !== "local" ||
+      account.isAdmin ||
+      account.isSuperAdmin ||
+      account.isFinanceAdmin ||
+      account.isSupportAdmin ||
+      account.isCardAdmin ||
+      account.isComplianceAdmin ||
+      account.canFundWallet ||
+      account.canUseWallet ||
+      !account.canBuyAirtime ||
+      !account.canBuyData ||
+      !account.canPayElectricity ||
+      !account.canPayCableTV ||
+      syntheticAccount?.accountReference !== `E2E-${runId}` ||
+      syntheticAccount?.provider !== "synthetic" ||
+      !fundingMarker
+    ) {
+      return res.status(409).json({ code: "CERTIFICATION_ACCOUNT_NOT_ISOLATED" });
+    }
+
+    await db
+      .update(users)
+      .set({ isSuspended: true, suspendedReason: "E2E certification cleanup started" })
+      .where(and(eq(users.id, userId), eq(users.isTestActor, true)));
+    await revokeSessionsForSecurityAction(userId, {
+      ip: getClientIp(req),
+      details: `All sessions revoked for completed bill certification run ${runId}`,
+    });
+
+    const activeKeys = await pool.query(
+      `SELECT id FROM idempotency_keys
+        WHERE user_id = $1 AND state IN ('in_progress', 'indeterminate')
+        LIMIT 1`,
+      [userId],
+    );
+    if (activeKeys.rows.length) {
+      return res.status(409).json({ code: "CERTIFICATION_REQUEST_IN_FLIGHT" });
+    }
+
+    const [wallet] = await db
+      .select({ id: wallets.id, balance: wallets.balance })
+      .from(wallets)
+      .where(eq(wallets.userId, userId))
+      .limit(1);
+    if (!wallet) return res.status(404).json({ code: "CERTIFICATION_ACCOUNT_NOT_FOUND" });
+
+    const [pending] = await db
+      .select({ id: transactions.id })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.fromWalletId, wallet.id),
+          inArray(transactions.status, ["processing", "pending"]),
+        ),
+      )
+      .limit(1);
+    if (pending) return res.status(409).json({ code: "CERTIFICATION_TRANSACTION_PENDING" });
+
+    const residual = Number.parseFloat(String(wallet.balance));
+    await db.update(users).set({ isSuspended: true, suspendedReason: "E2E certification complete" }).where(eq(users.id, userId));
+    await db.update(virtualAccounts).set({ isActive: false }).where(eq(virtualAccounts.userId, userId));
+    await new Promise<void>((resolve) => req.session.destroy(() => resolve()));
+    return res.json({
+      cleaned: true,
+      userId,
+      quarantinedBalance: Number.isFinite(residual) ? residual : null,
+      note: "Synthetic balance remains locked on the suspended test actor for ledger evidence.",
+    });
+  });
+
   app.get("/api/internal/diag/psb-live-contract", async (req, res) => {
     const expectedToken = String(process.env.PSB_LIVE_DIAGNOSTIC_TOKEN ?? "");
     const suppliedToken = String(req.get("x-pulsepay-diagnostic-token") ?? "");
