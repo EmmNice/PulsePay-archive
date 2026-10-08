@@ -3,6 +3,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
+process.env.PSB_VAS_REFERENCE_ERA = "N7Q4K2X9";
 
 const schema = await import("@workspace/db");
 const client = new PGlite();
@@ -33,6 +34,7 @@ const { PsbInboundWebhook } = await import("../PsbInboundWebhook.js");
 const { METER_TOKEN_COLUMNS_SQL } = await import("../../migrate_meter_token.js");
 const {
   billReference,
+  legacyBillReference,
   namespacedBillReference,
   transactionIdFromBillReference,
   billKindFromReference,
@@ -334,7 +336,7 @@ describe("the three refusals — each releases the mutex so 9PSB retries", () =>
   it("refuses a callback from a different database era even when id and kind match", async () => {
     await seedElectricity(8001);
     const { req, res } = reqRes(
-      meterTokenPayload({ reference: namespacedBillReference("electricity", 8001, "R8") }),
+      meterTokenPayload({ reference: "9PER80000000008001" }),
     );
     await handleInboundWebhook(provider as any, req, res);
     await settle();
@@ -362,14 +364,18 @@ describe("the three refusals — each releases the mutex so 9PSB retries", () =>
 });
 
 describe("decoding a 9PSB bill reference back to a transaction", () => {
-  it("round-trips every product in both legacy and namespaced eras", () => {
+  it("round-trips legacy, historical R8, and permanent namespaced references", () => {
     for (const kind of ["airtime", "data", "electricity", "cable"] as const) {
       for (const id of [1, 42, 8001, 999999999]) {
+        const shortR8 = `9P${({ airtime: "A", data: "D", electricity: "E", cable: "C" } as const)[kind]}R8${String(id).padStart(13, "0")}`;
         for (const reference of [
           billReference(kind, id),
-          namespacedBillReference(kind, id, "R8"),
+          namespacedBillReference(kind, id, "N7Q4K2X9"),
+          legacyBillReference(kind, id),
+          shortR8,
         ]) {
-          expect(reference).toHaveLength(18);
+          expect(reference.length).toBeGreaterThanOrEqual(18);
+          expect(reference.length).toBeLessThanOrEqual(25);
           expect(reference).toMatch(/^[A-Z0-9]+$/);
           expect(transactionIdFromBillReference(reference)).toBe(id);
           expect(billKindFromReference(reference)).toBe(kind);
@@ -378,12 +384,12 @@ describe("decoding a 9PSB bill reference back to a transaction", () => {
     }
   });
 
-  it("activates the configured database era for new provider identities", () => {
+  it("activates the configured permanent namespace for new provider identities", () => {
     const previous = process.env.PSB_VAS_REFERENCE_ERA;
-    process.env.PSB_VAS_REFERENCE_ERA = "R8";
+    process.env.PSB_VAS_REFERENCE_ERA = "N7Q4K2X9";
     try {
-      expect(billReference("airtime", 2)).toBe("9PAR80000000000002");
-      expect(billReference("data", 4)).toBe("9PDR80000000000004");
+      expect(billReference("airtime", 2)).toBe("9PAN7Q4K2X90000000000002");
+      expect(billReference("data", 4)).toBe("9PDN7Q4K2X90000000000004");
     } finally {
       if (previous === undefined) delete process.env.PSB_VAS_REFERENCE_ERA;
       else process.env.PSB_VAS_REFERENCE_ERA = previous;
@@ -429,5 +435,20 @@ describe("decoding a 9PSB bill reference back to a transaction", () => {
   it("does not accept exponent or whitespace forms that Number() would", () => {
     expect(transactionIdFromBillReference("9PE0000000000001e5")).toBeNull();
     expect(transactionIdFromBillReference("9PE0000000000 8001")).toBeNull();
+  });
+});
+
+
+describe("9PSB reference width boundaries", () => {
+  it("uses all thirteen transaction-id digits inside the permanent namespace", () => {
+    const reference = namespacedBillReference("airtime", 9_999_999_999_999, "N7Q4K2X9");
+    expect(reference).toBe("9PAN7Q4K2X99999999999999");
+    expect(reference).toHaveLength(24);
+    expect(transactionIdFromBillReference(reference)).toBe(9_999_999_999_999);
+  });
+
+  it("refuses the first fourteen-digit id rather than issuing an overlong provider reference", () => {
+    expect(() => namespacedBillReference("airtime", 10_000_000_000_000, "N7Q4K2X9")).toThrow(/overflow/i);
+    expect(() => legacyBillReference("airtime", 1_000_000_000_000_000)).toThrow(/overflow/i);
   });
 });

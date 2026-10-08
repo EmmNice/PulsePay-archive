@@ -53,18 +53,20 @@ describe.sequential("9PSB VAS reference-era gate", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("disables new vends for malformed eras", async () => {
-    const vas = await load("1A");
-    expect(vas.psbVasRecoveryEnabled).toBe(true);
-    expect(vas.psbVasEnabled).toBe(false);
-    expect(vas.psbVasReferenceEraIssue).toMatch(/start with a letter/i);
+  it("disables new vends for short or malformed namespaces", async () => {
+    for (const namespace of ["1A", "R8", "PULSE01", "PULSE0019", "A-BC1234"]) {
+      const vas = await load(namespace);
+      expect(vas.psbVasRecoveryEnabled, namespace).toBe(true);
+      expect(vas.psbVasEnabled, namespace).toBe(false);
+      expect(vas.psbVasReferenceEraIssue, namespace).toMatch(/eight-character|start with a letter/i);
+    }
   });
 
-  it("enables new vends with the staged stable era", async () => {
-    const vas = await load("r8");
+  it("enables new vends only with a permanent globally unique namespace", async () => {
+    const vas = await load("n7q4k2x9");
     expect(vas.psbVasRecoveryEnabled).toBe(true);
     expect(vas.psbVasEnabled).toBe(true);
-    expect(vas.psbVasReferenceEra).toBe("R8");
+    expect(vas.psbVasReferenceEra).toBe("N7Q4K2X9");
     expect(vas.psbVasReferenceEraIssue).toBeNull();
   });
 });

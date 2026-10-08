@@ -112,11 +112,13 @@ describe("attributing a ledger row to a provider", () => {
 });
 
 describe("what a reference's shape establishes", () => {
-  it("recognises legacy, namespaced and provider-prefixed 9PSB bill references", () => {
+  it("recognises legacy, historical, permanent-namespaced and provider-prefixed 9PSB bill references", () => {
     for (const ref of [
       "9PA000000000000123",
       "9PAR80000000000123",
       "PPY-9PAR80000000000123",
+      "9PAN7Q4K2X90000000000001",
+      "PPY-9PAN7Q4K2X90000000000001",
     ]) {
       const o = describeReference(ref);
       expect(o.rail, ref).toBe("9PSB");

@@ -163,9 +163,9 @@ describe("a sandbox provider host is blocking in production", () => {
   });
 });
 
-describe("the 9PSB VAS reference era survives fresh database sequences", () => {
-  it("reports the era separately while credentials remain available for recovery", () => {
-    for (const era of [undefined, "", "1A", "ABC", "A-"]) {
+describe("the permanent 9PSB VAS reference namespace survives fresh database sequences", () => {
+  it("reports the namespace separately while credentials remain available for recovery", () => {
+    for (const era of [undefined, "", "1A", "R8", "PULSE01", "PULSE0019", "A-BC1234"]) {
       const r = computeReadiness(
         { ...(era === undefined ? {} : { PSB_VAS_REFERENCE_ERA: era }) } as NodeJS.ProcessEnv,
         flags({
@@ -181,9 +181,9 @@ describe("the 9PSB VAS reference era survives fresh database sequences", () => {
     }
   });
 
-  it("accepts the staged era and does not demand one when no VAS credentials exist", () => {
+  it("accepts a permanent namespace and does not demand one when no VAS credentials exist", () => {
     const enabled = computeReadiness(
-      { PSB_VAS_REFERENCE_ERA: "r8" } as NodeJS.ProcessEnv,
+      { PSB_VAS_REFERENCE_ERA: "n7q4k2x9" } as NodeJS.ProcessEnv,
       flags({
         psbVasEnabled: true,
         psbVasRecoveryEnabled: true,
