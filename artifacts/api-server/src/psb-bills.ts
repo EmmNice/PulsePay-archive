@@ -871,7 +871,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
             `(responseCode ${vasResponseCode(err)}) — refunding immediately`,
         );
         return doRefund(
-          err?.message || "We could not complete this top-up. Your wallet has been refunded.",
+          "This top-up did not go through. Your wallet has been refunded in full.",
           `TOPUP rejected: responseCode ${vasResponseCode(err)}` +
             (err?.message ? ` — ${err.message}` : ""),
         );

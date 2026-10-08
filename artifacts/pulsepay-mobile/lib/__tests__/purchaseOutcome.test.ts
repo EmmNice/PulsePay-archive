@@ -22,6 +22,22 @@ describe('a refunded bill error becomes a clean result, not a form error', () =>
     expect(out!.what).toBe(WHAT);
   });
 
+  it('never renders provider paths or response codes as customer instructions', () => {
+    const out = describeRefundedError(
+      {
+        status: 409,
+        data: {
+          refunded: true,
+          message: '9PSB VAS POST /vas/api/v1/topup/airtime failed (responseCode 300)',
+        },
+      },
+      WHAT,
+    );
+    expect(out).not.toBeNull();
+    expect(out!.body).toContain('refunded in full');
+    expect(out!.body).not.toMatch(/9PSB|responseCode|\/vas\/api/i);
+  });
+
   it('is null for a wrong-PIN 4xx, so the PIN keypad still handles it', () => {
     expect(describeRefundedError({ status: 400, data: { code: 'WRONG_PIN' } }, WHAT)).toBeNull();
     expect(describeRefundedError({ status: 409, data: {} }, WHAT)).toBeNull();

@@ -163,6 +163,9 @@ describe("a DEFINITIVE failure", () => {
 
     const result = await deliverBill(opts());
     expect(result.status).toBe("refunded");
+    expect(result.message).toBe("This top-up did not go through. Your wallet has been refunded in full.");
+    expect(result.message).not.toContain("responseCode");
+    expect(result.message).not.toContain("9PSB");
     expect(refunds).toHaveLength(1);
     expect(getTopupStatus).not.toHaveBeenCalled();
   });
