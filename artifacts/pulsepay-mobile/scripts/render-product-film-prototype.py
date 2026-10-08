@@ -1,22 +1,27 @@
 #!/usr/bin/env python3
-"""Render the downloadable PulsePay 72-second motion-storyboard prototype.
+"""Render the downloadable PulsePay 72-second portrait motion prototype.
 
-This intentionally uses only local, illustrative UI renderings. It is not a
-replacement for a filmed / physically rendered production commercial.
+The output is a mobile-first 9:16 MP4 with timed neural English narration. It is
+an illustrative motion storyboard, not a filmed / physically rendered 3D ad.
 """
 
 from __future__ import annotations
 
+import asyncio
 import math
+import subprocess
+import tempfile
 from pathlib import Path
 
+import edge_tts
 import imageio.v2 as imageio
+import imageio_ffmpeg
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "docs" / "pulsepay-product-film-prototype.mp4"
-W, H, FPS, DURATION = 1280, 720, 12, 72
+OUTPUT = ROOT / "docs" / "pulsepay-product-film-mobile-vertical.mp4"
+W, H, FPS, DURATION = 720, 1280, 12, 72
 INK = "#151A21"
 BLUSH = "#FFF6F5"
 CARD = "#FBE8E5"
@@ -69,7 +74,7 @@ def background(t: float) -> Image.Image:
     overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(overlay)
     drift = math.sin(t * 0.35) * 22
-    d.ellipse((170 + drift, 110, 760 + drift, 690), fill=(216, 101, 82, 24))
+    d.ellipse((-120 + drift, 170, 840 + drift, 1160), fill=(216, 101, 82, 24))
     overlay = overlay.filter(ImageFilter.GaussianBlur(95))
     return Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
 
@@ -313,10 +318,10 @@ def tap_position(t: float):
 
 def draw_phone(frame: Image.Image, display: Image.Image, t: float):
     # Physical phone and soft projected shadow.
-    scale = 0.94 + (0.045 * min(t / 8, 1) if t < 8 else 0.02 * math.sin(t * 0.25))
+    scale = 1.42 + (0.07 * min(t / 8, 1) if t < 8 else 0.025 * math.sin(t * 0.25))
     pw, ph = int(408 * scale), int(674 * scale)
     px = (W - pw) // 2 + int(math.sin(t * 0.25) * 8)
-    py = (H - ph) // 2 + 1
+    py = 58 + int(math.sin(t * 0.18) * 5)
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
     shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -366,31 +371,79 @@ def subtitle(frame: Image.Image, t: float):
     words, lines, current = line.split(), [], ""
     for word in words:
         proposed = f"{current} {word}".strip()
-        if d.textbbox((0, 0), proposed, font=font(19, True))[2] <= 700:
+        if d.textbbox((0, 0), proposed, font=font(19, True))[2] <= 610:
             current = proposed
         else:
             lines.append(current); current = word
     if current: lines.append(current)
-    height = len(lines) * 28 + 24
-    rr(d, (W // 2 - 380, H - height - 32, W // 2 + 380, H - 20), 17, (7, 8, 11, 215))
+    height = len(lines) * 30 + 28
+    top = H - height - 34
+    rr(d, (24, top, W - 24, H - 22), 17, (7, 8, 11, 220))
     for i, item in enumerate(lines):
-        text(d, (W // 2, H - height - 20 + i * 28), item, 19, WHITE, True, anchor="ma")
+        text(d, (W // 2, top + 25 + i * 30), item, 19, WHITE, True, anchor="mm")
+
+
+VOICE_ITEMS = [
+    (0.5, "Your money should work around your life — not the other way around."),
+    (8.4, "With Pulse Vault, you can set money aside, stay organized, and keep your goals within reach."),
+    (20.35, "From everyday essentials like airtime, PulsePay keeps payments simple and fast."),
+    (31.35, "Pay your everyday bills directly from your phone, with everything clearly confirmed along the way."),
+    (43.1, "And for recurring bills, you can schedule payments ahead of time — so when the time comes, PulsePay takes care of it automatically."),
+    (58.25, "One app. Everyday payments, organized around you."),
+]
+
+
+async def render_voice_clips(directory: Path) -> list[Path]:
+    clips = []
+    for index, (_, words) in enumerate(VOICE_ITEMS):
+        path = directory / f"voice-{index}.mp3"
+        narration = edge_tts.Communicate(words, voice="en-GB-SoniaNeural", rate="-4%", volume="+4%")
+        await narration.save(str(path))
+        clips.append(path)
+        print(f"Generated voice line {index + 1} / {len(VOICE_ITEMS)}", flush=True)
+    return clips
+
+
+def mux_voice(silent_video: Path, voice_clips: list[Path]):
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    command = [ffmpeg, "-y", "-i", str(silent_video), "-f", "lavfi", "-t", str(DURATION), "-i", "anullsrc=r=48000:cl=stereo"]
+    for clip in voice_clips:
+        command.extend(["-i", str(clip)])
+    delayed = []
+    for index, (start, _) in enumerate(VOICE_ITEMS):
+        delay_ms = round(start * 1000)
+        input_index = index + 2
+        delayed.append(f"[{input_index}:a]adelay={delay_ms}:all=1,volume=1.1[v{index}]")
+    inputs = "[1:a]" + "".join(f"[v{i}]" for i in range(len(VOICE_ITEMS)))
+    filter_graph = ";".join(delayed + [f"{inputs}amix=inputs={len(VOICE_ITEMS) + 1}:duration=first:normalize=0,alimiter=limit=0.95[aout]"])
+    command.extend([
+        "-filter_complex", filter_graph,
+        "-map", "0:v:0", "-map", "[aout]",
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "160k",
+        "-movflags", "+faststart", "-t", str(DURATION), str(OUTPUT),
+    ])
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
 
 def render():
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    writer = imageio.get_writer(str(OUTPUT), fps=FPS, codec="libx264", quality=7, pixelformat="yuv420p", macro_block_size=None)
-    try:
-        for frame_no in range(FPS * DURATION):
-            t = frame_no / FPS
-            frame = background(t).convert("RGBA")
-            draw_phone(frame, screen(t), t)
-            subtitle(frame, t)
-            writer.append_data(__import__("numpy").asarray(frame.convert("RGB")))
-            if frame_no % (FPS * 12) == 0:
-                print(f"Rendered {int(t):02d}s / {DURATION}s", flush=True)
-    finally:
-        writer.close()
+    with tempfile.TemporaryDirectory(prefix="pulsepay-film-") as temp_name:
+        temp = Path(temp_name)
+        silent_video = temp / "silent.mp4"
+        writer = imageio.get_writer(str(silent_video), fps=FPS, codec="libx264", quality=7, pixelformat="yuv420p", macro_block_size=None)
+        try:
+            for frame_no in range(FPS * DURATION):
+                t = frame_no / FPS
+                frame = background(t).convert("RGBA")
+                draw_phone(frame, screen(t), t)
+                subtitle(frame, t)
+                writer.append_data(np.asarray(frame.convert("RGB")))
+                if frame_no % (FPS * 12) == 0:
+                    print(f"Rendered {int(t):02d}s / {DURATION}s", flush=True)
+        finally:
+            writer.close()
+        clips = asyncio.run(render_voice_clips(temp))
+        mux_voice(silent_video, clips)
     print(f"Wrote {OUTPUT}")
 
 
