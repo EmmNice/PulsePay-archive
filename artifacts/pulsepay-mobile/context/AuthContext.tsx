@@ -41,6 +41,8 @@ import {
   transientFailureMessage,
 } from '@/lib/authFailure';
 import { clearSigningSecret, storeSigningSecret } from '@/lib/requestSigning';
+import { authEpoch, beginAuthTransition, commitAuthPrincipal } from '@/lib/authEpoch';
+import { clearTxnBiometric } from '@/lib/biometricPinAuth';
 import {
   clearQueryCacheForAuthChange,
   hydrateQueryCache,
@@ -208,6 +210,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [resetFinThread]);
 
   const initAuth = async () => {
+    const startedEpoch = authEpoch();
     const bioPref = await preferenceStore
       .get(PREFERENCE_KEYS.biometricPreferred)
       .catch(() => null);
@@ -217,10 +220,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const me = await api.get<User>('/api/auth/me', {
         timeoutMs: LAUNCH_SESSION_CHECK_TIMEOUT_MS,
       });
+      if (!commitAuthPrincipal(startedEpoch, String(me.id))) return;
       setUser(me);
       setSessionCheckFailed(false);
 
-      const age = await hydrateQueryCache(me.id);
+      const age = await hydrateQueryCache(me.id, startedEpoch);
       setHydratedCacheAgeMs(age);
       void prefetchDashboard(queryClient);
 
@@ -245,8 +249,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshUser = useCallback(async () => {
+    const startedEpoch = authEpoch();
+    const expectedUserId = userRef.current?.id == null ? null : String(userRef.current.id);
     try {
       const me = await api.get<User>('/api/auth/me');
+      if (!commitAuthPrincipal(startedEpoch, String(me.id))) return;
+      if (expectedUserId && expectedUserId !== String(me.id)) {
+        beginAuthTransition(String(me.id));
+        await clearQueryCacheForAuthChange();
+      }
       /*
        * A changed name invalidates more than this object.
        *
@@ -320,6 +331,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
      * request and on every one after it, and the server trusts it over the cookie this
      * sign-in is about to set — so the customer would land in the account they left.
      */
+    const signInEpoch = beginAuthTransition();
     await forgetPreviousAccountTokens();
     await clearQueryCacheForAuthChange();
 
@@ -388,8 +400,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     void enrolBearerTokens().catch(() => {});
 
-    if (body?.user) setUser(body.user as User);
-    else await refreshUser();
+    if (body?.user) {
+      const nextUser = body.user as User;
+      if (!commitAuthPrincipal(signInEpoch, String(nextUser.id))) {
+        throw new ApiError('A newer sign-in replaced this request.', 409);
+      }
+      setUser(nextUser);
+    } else await refreshUser();
 
     settleAfterSignIn(((body?.user as User | undefined)?.email) ?? email);
 
@@ -405,6 +422,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const token = await readBiometricToken();
     if (!token) return { type: 'unavailable' };
 
+    const signInEpoch = beginAuthTransition();
     await forgetPreviousAccountTokens();
     await clearQueryCacheForAuthChange();
 
@@ -442,7 +460,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     void enrolBearerTokens().catch(() => {});
 
-    setUser(body as unknown as User);
+    const nextUser = body as unknown as User;
+    if (!commitAuthPrincipal(signInEpoch, String(nextUser.id))) {
+      return { type: 'unavailable', message: 'A newer sign-in replaced this request.' };
+    }
+    setUser(nextUser);
     settleAfterSignIn();
     return { type: 'success' };
   }, [settleAfterSignIn]);
@@ -487,6 +509,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
        * Verifying the email IS the new account's first sign-in. This is the path the
        * account mix-up was reported on: create an account, verify, and land in the old one.
        */
+      const signInEpoch = beginAuthTransition();
       await forgetPreviousAccountTokens();
       await clearQueryCacheForAuthChange();
       const result = await api.post<Record<string, unknown>>('/api/auth/verify-otp', {
@@ -498,7 +521,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // its cookie alone until the next cold start.
       void enrolBearerTokens().catch(() => {});
 
-      setUser(result as unknown as User);
+      const nextUser = result as unknown as User;
+      if (!commitAuthPrincipal(signInEpoch, String(nextUser.id))) {
+        throw new ApiError('A newer sign-in replaced this verification.', 409);
+      }
+      setUser(nextUser);
       settleAfterSignIn(email);
 
       return {
@@ -544,6 +571,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const reactivate = useCallback(async (userId: string, otp: string) => {
     const deviceId = await getOrCreateDeviceId();
+    const signInEpoch = beginAuthTransition();
     await forgetPreviousAccountTokens();
     await clearQueryCacheForAuthChange();
     const result = await api.post<Record<string, unknown>>('/api/auth/reactivate', {
@@ -556,13 +584,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     void enrolBearerTokens().catch(() => {});
 
-    if (result?.user) setUser(result.user as User);
-    else await refreshUser();
+    if (result?.user) {
+      const nextUser = result.user as User;
+      if (!commitAuthPrincipal(signInEpoch, String(nextUser.id))) return;
+      setUser(nextUser);
+    } else await refreshUser();
 
     settleAfterSignIn((result?.user as User | undefined)?.email);
   }, [refreshUser, settleAfterSignIn]);
 
   const logout = useCallback(async () => {
+    beginAuthTransition(null);
+    setUser(null);
+    await clearQueryCacheForAuthChange();
+    await clearSigningSecret().catch(() => {});
+    await clearTxnBiometric().catch(() => {});
+
     const withTimeout = <T,>(p: Promise<T>, ms = 3000) =>
       Promise.race([p, new Promise<void>((resolve) => setTimeout(resolve, ms))]);
 
@@ -574,15 +611,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await withTimeout(api.post('/api/auth/logout'));
     } catch {}
     await clearSession();
-    /*
-     * The request-signing secret belongs to the account that is leaving. It was never cleared, so
-     * the next account on this phone signed its payments with the previous account's key until its
-     * own sign-in happened to replace it — and the server refuses a signature made with someone
-     * else's key.
-     */
-    await clearSigningSecret().catch(() => {});
-    await clearQueryCacheForAuthChange();
-    setUser(null);
   }, []);
 
   useEffect(() => {

@@ -10,6 +10,7 @@ import { isReplayable } from '@/lib/replayPolicy';
 import { filenameFromDisposition } from '@/lib/contentDisposition';
 export { filenameFromDisposition };
 import { isSessionRejected } from '@/lib/authFailure';
+import { authCommitIsCurrent, authEpoch } from '@/lib/authEpoch';
 import { notifySessionExpired } from '@/lib/sessionExpiry';
 import { type PlatformConstantsLike, pickDeviceModel } from '@/lib/deviceModelSource';
 import { sanitiseDeviceModel } from '@/lib/securityLogic';
@@ -483,7 +484,8 @@ export async function revokeBearerTokens(): Promise<void> {
   }
 }
 
-async function persistCookieFromResponse(headers: Headers): Promise<void> {
+async function persistCookieFromResponse(headers: Headers, startedEpoch: number): Promise<void> {
+  if (!authCommitIsCurrent(startedEpoch)) return;
   const setCookie =
     headers.get('set-cookie') || headers.get('Set-Cookie') || '';
   if (!setCookie) return;
@@ -597,6 +599,7 @@ export async function apiFetch(
     skipAuthRefresh,
     ...init
   } = options;
+  const startedEpoch = authEpoch();
 
   /*
    * Replace the access token BEFORE sending, if it is about to expire.
@@ -807,7 +810,7 @@ export async function apiFetch(
    * Synchronous and non-throwing; any persistence it does is fire-and-forget.
    */
   noteServerDate(response.headers.get('date'));
-  await persistCookieFromResponse(response.headers);
+  await persistCookieFromResponse(response.headers, startedEpoch);
   return response;
 }
 

@@ -1,4 +1,6 @@
+import { useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { announceAuthTransition, onForeignAuthTransition } from "@/lib/authEpoch";
 import { apiRequest, ApiError } from "@/lib/queryClient";
 import { PERSISTENT_STORAGE_KEYS } from "@/lib/storageKeys";
 // @ts-ignore
@@ -136,6 +138,16 @@ function signInPathForThisApp(): string {
 
 export function useAuth() {
   const queryClient = useQueryClient();
+
+  useEffect(
+    () =>
+      onForeignAuthTransition(() => {
+        queryClient.clear();
+        purgeClientSession();
+        window.location.replace(signInPathForThisApp());
+      }),
+    [queryClient],
+  );
   const { data: user, isLoading, error, refetch } = useQuery<User | null>({
     queryKey: ["/api/auth/user"],
     queryFn: fetchUser,
@@ -160,6 +172,7 @@ export function useAuth() {
   const logoutMutation = useMutation({
     mutationFn: localLogout,
     onSuccess: () => {
+      announceAuthTransition();
       queryClient.setQueryData(["/api/auth/user"], null);
       queryClient.clear();
       purgeClientSession();
@@ -167,6 +180,7 @@ export function useAuth() {
       window.location.replace(signInPathForThisApp());
     },
     onError: () => {
+      announceAuthTransition();
       /*
        * Clear the cache on the FAILURE path too.
        *

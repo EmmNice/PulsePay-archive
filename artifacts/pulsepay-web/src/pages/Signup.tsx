@@ -17,6 +17,7 @@ import { StepRail } from "@/features/onboarding/StepRail";
 import { motion, AnimatePresence } from "framer-motion";
 import { useToast } from "@/hooks/use-toast";
 import { reportError } from "@/lib/errors";
+import { announceAuthTransition } from "@/lib/authEpoch";
 
 const signupSchema = z.object({
   lastName: z.string().min(1, "Surname is required").max(50),
@@ -185,6 +186,7 @@ function OtpSection({
         isEmail ? "/api/auth/verify-otp" : "/api/auth/verify-phone",
         { email, code },
       );
+      if (isEmail) announceAuthTransition();
       onVerified();
     } catch (err) {
       const apiCode = err instanceof ApiError ? err.code : undefined;
@@ -473,9 +475,9 @@ export default function Signup() {
   });
 
   const handleVerificationDone = () => {
-    queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
-    queryClient.invalidateQueries({ queryKey: ["/api/onboarding/status"] });
-    navigate("/onboarding");
+    announceAuthTransition();
+    queryClient.clear();
+    window.location.replace("/onboarding");
   };
 
   if (step === "verify") {

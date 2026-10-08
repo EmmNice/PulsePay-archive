@@ -1,4 +1,5 @@
 import { QueryClient } from '@tanstack/react-query';
+import { authCommitIsCurrent, authEpoch } from './authEpoch';
 
 import { preferenceStore } from './secureStorage';
 import {
@@ -20,7 +21,10 @@ export const queryClient = new QueryClient({
   },
 });
 
-export async function hydrateQueryCache(userId: string | number): Promise<number | null> {
+export async function hydrateQueryCache(
+  userId: string | number,
+  startedEpoch: number = authEpoch(),
+): Promise<number | null> {
   const owner = String(userId ?? '');
   if (!owner) return null;
   try {
@@ -34,6 +38,7 @@ export async function hydrateQueryCache(userId: string | number): Promise<number
     }
 
     for (const entry of result.snapshot.entries) {
+      if (!authCommitIsCurrent(startedEpoch, owner)) return null;
       queryClient.setQueryData([...entry.key], entry.data, {
         updatedAt: entry.dataUpdatedAt,
       });
@@ -44,7 +49,10 @@ export async function hydrateQueryCache(userId: string | number): Promise<number
   }
 }
 
-export async function saveQueryCache(userId: string | number): Promise<void> {
+export async function saveQueryCache(
+  userId: string | number,
+  startedEpoch: number = authEpoch(),
+): Promise<void> {
   const owner = String(userId ?? '');
   if (!owner) return;
   try {
@@ -58,7 +66,9 @@ export async function saveQueryCache(userId: string | number): Promise<void> {
       }));
 
     const payload = serialiseSnapshot({ userId: owner, savedAt: Date.now(), entries });
-    if (payload) await preferenceStore.set(QUERY_SNAPSHOT_KEY, payload);
+    if (payload && authCommitIsCurrent(startedEpoch, owner)) {
+      await preferenceStore.set(QUERY_SNAPSHOT_KEY, payload);
+    }
   } catch {
   }
 }

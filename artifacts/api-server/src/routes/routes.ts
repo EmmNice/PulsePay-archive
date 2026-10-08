@@ -49,6 +49,7 @@ import { setupAuth } from "../integrations/auth";
 import { insertSupportMessageSchema } from "@workspace/db";
 import { registerLocalAuthRoutes, normalizeNgPhone } from "../localAuth";
 import { registerBearerAuthRoutes } from "../bearerAuthRoutes";
+import { isFamilyLive, revokeFamiliesForSession } from "../refreshTokenStore.js";
 import { respondUnauthorized } from "../bearerSession";
 import { setTransferPin, verifyTransferPin, verifyPinForRead, checkLockout, pinSetRequirement } from "../pin";
 import { checkPinForDebit, requirePinForDebit, consumeBiometricAuthorization, consumeWebauthnAuthorization } from "../pinGate";
@@ -704,6 +705,18 @@ function formatAmount(amount: number): string {
 
 const isAuthenticated = async (req: any, res: any, next: any) => {
   if (req.session?.userId) {
+    const bearer = req.bearerAuth as
+      | { userId?: string; sessionId?: string; familyId?: string }
+      | undefined;
+    if (
+      bearer &&
+      (bearer.userId !== req.session.userId ||
+        bearer.sessionId !== req.session.id ||
+        !bearer.familyId ||
+        !(await isFamilyLive(bearer.familyId)))
+    ) {
+      return respondUnauthorized(req, res);
+    }
     const [user] = await db.select().from(users).where(eq(users.id, req.session.userId));
     if (user) {
       req.localUser = user;
@@ -17490,6 +17503,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .from(activeSessions)
         .where(and(eq(activeSessions.id, parseInt(req.params.id)), eq(activeSessions.userId, userId)));
       if (!row) { res.status(404).json({ message: "Session not found" }); return; }
+      await revokeFamiliesForSession(row.sessionToken, "session_revoked_by_user");
       await db.delete(activeSessions).where(eq(activeSessions.id, row.id));
       await db.execute(sql`DELETE FROM sessions WHERE sid = ${row.sessionToken}`);
       logSecurityEvent("session_revoked", { userId, ipAddress: getClientIp(req), details: `Session ${req.params.id} revoked by user` });
@@ -17507,6 +17521,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .where(and(eq(activeSessions.userId, userId)));
       const toRevoke = others.filter(s => s.sessionToken !== currentToken);
       for (const s of toRevoke) {
+        await revokeFamiliesForSession(s.sessionToken, "other_sessions_revoked_by_user");
         await db.delete(activeSessions).where(eq(activeSessions.id, s.id));
         await db.execute(sql`DELETE FROM sessions WHERE sid = ${s.sessionToken}`);
       }

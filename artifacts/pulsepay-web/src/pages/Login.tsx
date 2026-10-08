@@ -5,6 +5,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
+import { announceAuthTransition } from "@/lib/authEpoch";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
@@ -305,6 +306,7 @@ export default function Login() {
        * sit in history behind an authenticated session.
        */
       queryClient.setQueryData(["/api/auth/user"], data);
+      announceAuthTransition();
       window.location.replace("/");
     },
     onError: (err: any) => {
@@ -454,6 +456,7 @@ export default function Login() {
       } catch (_) {
         /* Private mode with storage disabled — the reload still has to happen. */
       }
+      announceAuthTransition();
       window.location.replace("/");
     },
     onError: (err: any) => {

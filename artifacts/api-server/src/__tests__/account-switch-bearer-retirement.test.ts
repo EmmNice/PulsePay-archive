@@ -199,3 +199,13 @@ describe("POST /api/auth/refresh with another account's refresh token", () => {
     expect(revoked).toEqual([]);
   });
 });
+
+
+describe("cookie-only account switching", () => {
+  it("captures the pre-regeneration cookie principal and revokes all families for its SID", () => {
+    const source = readFileSync(join(__dirname, "../localAuth.ts"), "utf8");
+    expect(source).toContain("req.__previousAuthSession");
+    expect(source).toContain('revokeFamiliesForSession(previous.sessionId, "other_account_signed_in")');
+    expect(source).toContain("previous.userId !== userId");
+  });
+});
