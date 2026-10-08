@@ -102,7 +102,8 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
   },
   psbVasReferenceEra: {
     envVars: ["PSB_VAS_REFERENCE_ERA"],
-    breaks: "Fresh database transaction IDs can reuse old 9PSB references, so new vends are disabled until a unique era is configured.",
+    breaks:
+      "Fresh database transaction IDs can reuse old 9PSB references, so new vends are disabled until a permanent globally unique namespace is configured.",
     blocking: true,
   },
   vtpass: {

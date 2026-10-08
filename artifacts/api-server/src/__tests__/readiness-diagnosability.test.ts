@@ -177,6 +177,7 @@ describe("the permanent 9PSB VAS reference namespace survives fresh database seq
       expect(r.checks.psbVas.configured, String(era)).toBe(true);
       expect(r.checks.psbVasReferenceEra.configured, String(era)).toBe(false);
       expect(r.features.bills, String(era)).toBe(false);
+      expect(missingFor(r, "psbVasReferenceEra")?.breaks).toMatch(/permanent globally unique namespace/i);
       expect(blockingChecks(r)).toContain("psbVasReferenceEra");
     }
   });
