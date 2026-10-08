@@ -10,13 +10,13 @@ import {
 describe('extracting the session cookie', () => {
   it('finds the name the server actually issues', () => {
     const header =
-      'pulse_user_session=s%3AabC123.xYz; Path=/; Expires=Thu, 27 Aug 2026 04:00:00 GMT; HttpOnly; Secure; SameSite=None';
-    expect(extractSessionCookie(header)).toBe('pulse_user_session=s%3AabC123.xYz');
+      'pulse_user_session=x; Path=/; Expires=Thu, 27 Aug 2026 04:00:00 GMT; HttpOnly; Secure; SameSite=None';
+    expect(extractSessionCookie(header)).toBe('pulse_user_session=x');
   });
 
   it('still accepts the pre-rename name, for an older deployment', () => {
-    const header = 'connect.sid=s%3Aold.value; Path=/; HttpOnly';
-    expect(extractSessionCookie(header)).toBe('connect.sid=s%3Aold.value');
+    const header = 'connect.sid=x; Path=/; HttpOnly';
+    expect(extractSessionCookie(header)).toBe('connect.sid=x');
   });
 
   it('does not swallow the cookie attributes', () => {
@@ -28,18 +28,18 @@ describe('extracting the session cookie', () => {
 
   it('handles several cookies joined into one header, as React Native does', () => {
     const header =
-      'pulse_admin_session=admin.value; Path=/api/admin; HttpOnly, pulse_user_session=user.value; Path=/; HttpOnly';
-    expect(extractSessionCookie(header)).toBe('pulse_user_session=user.value');
+      'pulse_admin_session=a; Path=/api/admin; HttpOnly, pulse_user_session=b; Path=/; HttpOnly';
+    expect(extractSessionCookie(header)).toBe('pulse_user_session=b');
   });
 
   it('does not mistake the admin cookie for the customer session', () => {
-    const header = 'pulse_admin_session=admin.value; Path=/api/admin; HttpOnly';
+    const header = 'pulse_admin_session=a; Path=/api/admin; HttpOnly';
     expect(extractSessionCookie(header)).toBeNull();
   });
 
   it('prefers the current name when a deploy re-issues both', () => {
-    const header = 'connect.sid=legacy.value, pulse_user_session=current.value';
-    expect(extractSessionCookie(header)).toBe('pulse_user_session=current.value');
+    const header = 'connect.sid=x, pulse_user_session=y';
+    expect(extractSessionCookie(header)).toBe('pulse_user_session=y');
   });
 
   it('is not fooled by a name that merely ends with a known one', () => {

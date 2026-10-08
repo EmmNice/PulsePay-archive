@@ -66,6 +66,10 @@ const PATTERNS: Array<{ name: string; re: RegExp }> = [
     name: "Slack token",
     re: /\bxox[baprs]-[A-Za-z0-9-]{20,}/,
   },
+  {
+    name: "session cookie token",
+    re: /\b(?:JSESSIONID|PHPSESSID|connect\.sid|pulse_user_session|pulse_admin_session|pulse_staff_session)\s*=\s*[A-Za-z0-9%._=-]{8,}/i,
+  },
 ];
 
 const EXEMPT: Array<{ file: RegExp; pattern: string; why: string }> = [
@@ -117,7 +121,6 @@ const scan = (() => {
     } catch {
       continue;
     }
-    if (text.length > 4 * 1024 * 1024) continue;
 
     for (const { name, re } of PATTERNS) {
       if (isExempt(file, name)) continue;
@@ -183,6 +186,10 @@ describe("no committed credentials", () => {
       ["GitHub token", `gh${"p"}_${"A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"}`],
       ["Slack token", `xo${"xb"}-${"1234567890"}-${"0987654321"}-${"abcdefghijABCDEF"}`],
       ["AWS access key id", `AK${"IA"}${"ABCDEFGHIJKLMNOP"}`],
+      ["session cookie token", `JSESSION${"ID"}=${"a".repeat(32)}`],
+      ["session cookie token", `pulse_user_${"session"}=s%3A${"a".repeat(24)}.${"b".repeat(24)}`],
+      ["session cookie token", `connect${".sid"}=s%3A${"a".repeat(24)}.${"b".repeat(24)}`],
+      ["session cookie token", `pulse_staff_${"session"}=s%3A${"a".repeat(24)}.${"b".repeat(24)}`],
       ["JWT / bearer token", ["ey" + "J0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9", "a".repeat(24), "b".repeat(24)].join(".")],
     ];
 

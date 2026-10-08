@@ -81,6 +81,15 @@ uploads/
 !.env.example
 *.env
 
+# Postman environment/globals exports routinely contain live provider variables.
+# Keep shareable collections parameterized; store local values outside Git.
+# These rules are developer hygiene only: the blocking CI content scan remains
+# the enforcement boundary because exports can have arbitrary names or be force-added.
+*.postman_environment.json
+*.postman_environment.*.json
+*.postman_globals.json
+*.postman_globals.*.json
+
 # Private keys and certificates.
 *.pem
 *.p12
