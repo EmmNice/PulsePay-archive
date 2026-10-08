@@ -5,6 +5,7 @@ import {
   livePsbDiagnosticAuthorized,
   safePsbDiagnosticResponseCode,
   safePsbDiagnosticStatus,
+  safeVtpassDiagnosticStatus,
 } from "../psb-live-diagnostic.js";
 
 describe("one-time live 9PSB diagnostic authorization", () => {
@@ -39,5 +40,9 @@ describe("PII-free provider verdict categories", () => {
     expect(safePsbDiagnosticResponseCode("300")).toBe("300");
     expect(safePsbDiagnosticResponseCode("customer@example.com")).toBe("OTHER");
     expect(safePsbDiagnosticResponseCode(undefined)).toBeNull();
+    expect(safeVtpassDiagnosticStatus("delivered")).toBe("DELIVERED");
+    expect(safeVtpassDiagnosticStatus("initiated")).toBe("INITIATED");
+    expect(safeVtpassDiagnosticStatus("reversed")).toBe("REVERSED");
+    expect(safeVtpassDiagnosticStatus("customer@example.com")).toBe("OTHER");
   });
 });
