@@ -552,6 +552,45 @@ describe("USD card eligibility", () => {
     const e = await kycSync.cardEligibilityFor(USER, "USD");
     expect(e.eligible).toBe(false);
     expect(e.code).toBe("ISSUER_CUSTOMER_MISSING");
+    expect(e.retryable).toBe(true);
+  });
+
+  it("stops the spinner when a missing issuer customer has terminal durable KYC work", async () => {
+    await seedUser({ identity_status: "SIMULATED" });
+    await client.exec(`
+      INSERT INTO card_kyc_sync
+        (user_id, provider, tier, status, attempts, next_attempt_at, last_error, created_at, updated_at)
+      VALUES ('${USER}', 'swerv', 2, 'skipped', 1, now(),
+              'identity_simulated: provider submission is prohibited', now(), now());
+    `);
+
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+
+    expect(e).toMatchObject({
+      eligible: false,
+      code: "ISSUER_KYC_ACTION_REQUIRED",
+      terminal: true,
+      retryable: false,
+    });
+    expect(e.message).toMatch(/support/i);
+  });
+
+  it("never exposes a durable KYC refusal to the customer or logs identity values", async () => {
+    await seedUser({ identity_status: "SIMULATED" });
+    await client.exec(`
+      INSERT INTO card_kyc_sync
+        (user_id, provider, tier, status, attempts, next_attempt_at, last_error, created_at, updated_at)
+      VALUES ('${USER}', 'swerv', 2, 'needs_review', 12, now(),
+              'missing_document: NIN 12345678901 must not leave this row', now(), now());
+    `);
+
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+    const warned = vi.mocked(console.warn).mock.calls.flat().join(" ");
+
+    expect(e.code).toBe("ISSUER_KYC_ACTION_REQUIRED");
+    expect(e.message).not.toContain("12345678901");
+    expect(warned).not.toContain("12345678901");
+    expect(warned).toContain("refusal=missing_document");
   });
 
   it("preserves failed customer-creation backoff while checking missing customer recovery", async () => {

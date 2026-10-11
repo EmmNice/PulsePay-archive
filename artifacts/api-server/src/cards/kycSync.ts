@@ -828,12 +828,42 @@ export async function cardEligibilityFor(
   const record = await getProviderCustomer(userId, provider);
 
   if (!record?.customerId) {
-    void enqueueAllApprovedTiers(userId, "eligibility_check_self_heal").catch(() => {});
-    void reviveSkippedCardKycSync(userId, "eligibility_check_self_heal").catch(() => {});
+    // Self-healing must finish before we describe this as temporary. Previously these were
+    // fire-and-forget calls, then the route returned ISSUER_CUSTOMER_MISSING even when the only
+    // durable row was already skipped/abandoned/needs_review. The app consequently showed an
+    // endless spinner while the worker correctly had no due work.
+    await enqueueAllApprovedTiers(userId, "eligibility_check_self_heal");
+    await reviveSkippedCardKycSync(userId, "eligibility_check_self_heal");
+    const queueRows = await cardKycSyncRowsFor(userId);
+    const durable = queueRows.find((row) => row.provider === provider && row.tier >= requiredTier);
+    const terminal = durable?.status === "needs_review"
+      || durable?.status === "abandoned"
+      || durable?.status === "skipped";
+
+    if (terminal || !durable) {
+      // Log only machine state and a refusal category. Never log the KYC payload or provider
+      // wording, which may contain identity numbers.
+      const refusal = (durable?.lastError ?? "queue_missing").split(":", 1)[0]
+        .replace(/[^a-z0-9_-]/gi, "_")
+        .slice(0, 80);
+      console.warn(
+        `[CardEligibility] issuer customer cannot progress automatically: ` +
+          `user=${userId} provider=${provider} tier=${requiredTier} ` +
+          `queue=${durable?.status ?? "missing"} refusal=${refusal}`,
+      );
+      return { ...base, ...ISSUER_ACTION_REQUIRED };
+    }
+
+    const retryAfterMs = Math.max(
+      1_000,
+      (durable.nextAttemptAt?.getTime() ?? Date.now() + 5_000) - Date.now(),
+    );
     return {
       ...base,
       eligible: false,
       code: "ISSUER_CUSTOMER_MISSING",
+      retryable: true,
+      retryAfterMs,
       message:
         "We're setting up your card profile now. This usually takes a couple of minutes — " +
         "check back shortly and you'll be able to create your card.",

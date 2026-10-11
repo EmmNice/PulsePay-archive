@@ -85,4 +85,9 @@ describe('mobile create-card integration', () => {
     expect(cardsSource).toContain('disabled={targetPending}');
     expect(cardsSource).toContain("action.label !== 'Request New Card'");
   });
+
+  it('treats terminal issuer KYC as attention required instead of an endless spinner', () => {
+    expect(createSource).toContain("issuerCode === 'ISSUER_KYC_ACTION_REQUIRED'");
+    expect(createSource).toContain("if (issuerRefused) return 'Card profile needs attention'");
+  });
 });
