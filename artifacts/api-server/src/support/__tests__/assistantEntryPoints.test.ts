@@ -70,3 +70,19 @@ describe("no reply sends the customer to a channel they are already in", () => {
     }
   });
 });
+
+describe("the legacy authenticated chat respects authoritative handover state", () => {
+  const supportRoutes = read("support/routes.ts");
+  const start = supportRoutes.indexOf('app.post("/api/support/chat"');
+  const block = supportRoutes.slice(start, supportRoutes.indexOf('// ── Customer: create', start));
+
+  it("runs AI only while the persisted session remains AI_ACTIVE", () => {
+    expect(block).toMatch(/currentSession\.status !== "AI_ACTIVE"/);
+  });
+
+  it("turns a late AI write race into the current persisted response instead of a 500", () => {
+    expect(block).toMatch(/error instanceof liveChat\.ChatStateError/);
+    expect(block).toMatch(/error\.code === "INVALID_CHAT_STATE"/);
+    expect(block).toMatch(/authoritative = await liveChat\.sessionById/);
+  });
+});

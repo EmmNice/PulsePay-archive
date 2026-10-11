@@ -403,11 +403,13 @@ const EXPECTATIONS = [
      * The handoff table failing is worse and just as quiet. A customer taps "Talk to a
      * human", and the only signal that nobody was told is the absence of a reply.
      */
-    what: "support AI tables (kb entries, handoff queue)",
+    what: "support AI and live-chat tables",
     sql: `SELECT count(*)::int AS n FROM information_schema.tables
-           WHERE table_name IN ('support_kb_entries','support_handoffs')`,
-    expect: (r) => r.n === 2,
-    detail: (r) => `found ${r.n} of 2`,
+           WHERE table_name IN ('support_kb_entries','support_handoffs','support_chat_turns',
+                                'support_chat_sessions','support_chat_escalations',
+                                'support_chat_messages','support_agent_presence')`,
+    expect: (r) => r.n === 7,
+    detail: (r) => `found ${r.n} of 7`,
   },
   {
     /*
@@ -415,15 +417,46 @@ const EXPECTATIONS = [
      * marker is evidence only the migration can produce. If SUPPORT_AI_MIGRATION_MARKER
      * changes in src/migrate_support_ai.ts, change the prefix here.
      */
-    what: "support AI tables annotated by migrate_support_ai",
+    what: "support tables annotated by migrate_support_ai",
     sql: `SELECT count(*)::int AS n
             FROM pg_class c
             JOIN pg_description d ON d.objoid = c.oid AND d.objsubid = 0
-           WHERE c.relname IN ('support_kb_entries','support_handoffs')
+           WHERE c.relname IN ('support_kb_entries','support_handoffs','support_chat_turns',
+                               'support_chat_sessions','support_chat_escalations',
+                               'support_chat_messages','support_agent_presence')
              AND d.description LIKE 'Support AI centre: ensured by migrate_support_ai.ts%'`,
-    expect: (r) => r.n === 2,
+    expect: (r) => r.n === 7,
     detail: (r) =>
-      `${r.n} of 2 annotated — the tables exist but migrate_support_ai did not put them there`,
+      `${r.n} of 7 annotated — the tables exist but migrate_support_ai did not put them there`,
+  },
+  {
+    what: "live-chat authoritative status default and constraint",
+    sql: `SELECT column_default,
+                 (SELECT count(*)::int FROM pg_constraint c
+                   JOIN pg_class t ON t.oid = c.conrelid
+                  WHERE t.relname = 'support_chat_sessions' AND c.contype = 'c'
+                    AND pg_get_constraintdef(c.oid) LIKE '%AI_ACTIVE%'
+                    AND pg_get_constraintdef(c.oid) LIKE '%ESCALATION_PENDING%'
+                    AND pg_get_constraintdef(c.oid) LIKE '%HUMAN_ACTIVE%'
+                    AND pg_get_constraintdef(c.oid) LIKE '%RESOLVED%') AS checks
+            FROM information_schema.columns
+           WHERE table_name = 'support_chat_sessions' AND column_name = 'status'`,
+    expect: (r) => Boolean(r?.column_default?.includes("AI_ACTIVE") && r.checks === 1),
+    detail: (r) => `default=${r?.column_default ?? "missing"}, authoritative checks=${r?.checks ?? 0}`,
+  },
+  {
+    what: "one escalation dossier per live-chat session",
+    sql: `SELECT indexdef FROM pg_indexes WHERE indexname = 'support_chat_escalations_session_idx'`,
+    expect: (r) => Boolean(r?.indexdef?.includes("UNIQUE") && r.indexdef.includes("session_id")),
+    detail: (r) => `indexdef = ${r?.indexdef ?? "missing"}`,
+  },
+  {
+    what: "live-chat message sequence and retry uniqueness",
+    sql: `SELECT count(*)::int AS n FROM pg_indexes
+           WHERE indexname IN ('support_chat_messages_seq_idx','support_chat_messages_token_idx')
+             AND indexdef ILIKE '%UNIQUE%'`,
+    expect: (r) => r.n === 2,
+    detail: (r) => `found ${r.n} of 2 unique indexes`,
   },
   {
     /*

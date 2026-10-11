@@ -5,6 +5,7 @@ export const SUPPORT_AI_TABLES = [
   "support_handoffs",
   "support_chat_turns",
   "support_chat_sessions",
+  "support_chat_escalations",
   "support_chat_messages",
   "support_agent_presence",
 ] as const;
@@ -17,124 +18,173 @@ export const SUPPORT_AI_UNIQUE_INDEXES = [
       "could open the wrong person's request",
   },
   {
+    name: "support_chat_escalations_session_idx",
+    breaks:
+      "one conversation could have competing escalation records instead of one authoritative handover dossier",
+  },
+  {
     name: "support_chat_messages_seq_idx",
     breaks:
-      "two messages in one conversation could share a position, so the order an agent reads " +
-      "would not be the order things were said, and a reconnecting client resuming from a " +
-      "sequence number could silently skip one",
+      "two messages in one conversation could share a position, so reconnecting clients could skip one",
   },
   {
     name: "support_chat_messages_token_idx",
-    breaks:
-      "a send retried after a dropped connection would post the message twice, which reads to " +
-      "the agent as the customer repeating themselves",
+    breaks: "a retried send could post the same message twice",
   },
 ] as const;
 
 export const SUPPORT_AI_MIGRATION_MARKER =
   "Support AI centre: ensured by migrate_support_ai.ts at boot";
 
+/**
+ * Additive, rerunnable support schema evolution. The session status is the only mutable workflow
+ * state; support_chat_escalations stores the durable handover dossier and assignment/resolution
+ * metadata, but intentionally has no competing status column.
+ */
 export function supportAiCommands(): string[] {
   return [
     `CREATE TABLE IF NOT EXISTS support_kb_entries (
-       id            SERIAL PRIMARY KEY,
-       question      TEXT NOT NULL,
-       answer        TEXT NOT NULL,
-       keywords      TEXT NOT NULL DEFAULT '',
-       category      VARCHAR,
-       is_active     BOOLEAN NOT NULL DEFAULT TRUE,
-       priority      INTEGER NOT NULL DEFAULT 0,
-       times_served  INTEGER NOT NULL DEFAULT 0,
-       created_by    VARCHAR,
-       updated_by    VARCHAR,
-       created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-       updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+       id SERIAL PRIMARY KEY, question TEXT NOT NULL, answer TEXT NOT NULL,
+       keywords TEXT NOT NULL DEFAULT '', category VARCHAR, is_active BOOLEAN NOT NULL DEFAULT TRUE,
+       priority INTEGER NOT NULL DEFAULT 0, times_served INTEGER NOT NULL DEFAULT 0,
+       created_by VARCHAR, updated_by VARCHAR,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
      )`,
     `CREATE INDEX IF NOT EXISTS support_kb_entries_active_idx
        ON support_kb_entries (is_active, priority DESC)`,
 
     `CREATE TABLE IF NOT EXISTS support_handoffs (
-       id                   SERIAL PRIMARY KEY,
-       reference            TEXT NOT NULL,
-       user_id              VARCHAR,
-       account_number       VARCHAR,
-       email                VARCHAR,
-       reason               TEXT,
-       transcript           TEXT,
-       status               VARCHAR NOT NULL DEFAULT 'WAITING',
-       claimed_by_admin_id  VARCHAR,
-       claimed_at           TIMESTAMPTZ,
-       resolved_at          TIMESTAMPTZ,
-       resolution_note      TEXT,
-       ticket_id            INTEGER,
-       created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
-       updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
+       id SERIAL PRIMARY KEY, reference TEXT NOT NULL, user_id VARCHAR, account_number VARCHAR,
+       email VARCHAR, reason TEXT, transcript TEXT, status VARCHAR NOT NULL DEFAULT 'WAITING',
+       claimed_by_admin_id VARCHAR, claimed_at TIMESTAMPTZ, resolved_at TIMESTAMPTZ,
+       resolution_note TEXT, ticket_id INTEGER,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
      )`,
-    `CREATE UNIQUE INDEX IF NOT EXISTS support_handoffs_reference_idx
-       ON support_handoffs (reference)`,
-    `CREATE INDEX IF NOT EXISTS support_handoffs_status_idx
-       ON support_handoffs (status, created_at)`,
-    `CREATE INDEX IF NOT EXISTS support_handoffs_account_idx
-       ON support_handoffs (account_number)`,
-    `CREATE INDEX IF NOT EXISTS support_handoffs_user_idx
-       ON support_handoffs (user_id, created_at DESC)`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS support_handoffs_reference_idx ON support_handoffs (reference)`,
+    `CREATE INDEX IF NOT EXISTS support_handoffs_status_idx ON support_handoffs (status, created_at)`,
+    `CREATE INDEX IF NOT EXISTS support_handoffs_account_idx ON support_handoffs (account_number)`,
+    `CREATE INDEX IF NOT EXISTS support_handoffs_user_idx ON support_handoffs (user_id, created_at DESC)`,
 
     `CREATE TABLE IF NOT EXISTS support_chat_turns (
-       id          SERIAL PRIMARY KEY,
-       user_id     VARCHAR NOT NULL,
-       role        VARCHAR NOT NULL CHECK (role IN ('user', 'assistant')),
-       text        TEXT NOT NULL,
-       created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+       id SERIAL PRIMARY KEY, user_id VARCHAR NOT NULL,
+       role VARCHAR NOT NULL CHECK (role IN ('user', 'assistant')),
+       text TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
      )`,
-    `CREATE INDEX IF NOT EXISTS support_chat_turns_user_idx
-       ON support_chat_turns (user_id, created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS support_chat_turns_user_idx ON support_chat_turns (user_id, created_at DESC)`,
 
     `CREATE TABLE IF NOT EXISTS support_chat_sessions (
-       id              SERIAL PRIMARY KEY,
-       user_id         VARCHAR NOT NULL,
-       status          VARCHAR NOT NULL DEFAULT 'AI'
-                       CHECK (status IN ('AI', 'WAITING_AGENT', 'WITH_AGENT', 'CLOSED')),
-       title           TEXT,
-       preview         TEXT,
-       next_seq        INTEGER NOT NULL DEFAULT 0,
-       agent_staff_id  VARCHAR,
-       agent_name      TEXT,
-       waiting_since   TIMESTAMPTZ,
-       claimed_at      TIMESTAMPTZ,
-       closed_at       TIMESTAMPTZ,
-       closed_by       VARCHAR,
-       created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-       updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+       id SERIAL PRIMARY KEY, user_id VARCHAR NOT NULL,
+       status VARCHAR NOT NULL DEFAULT 'AI_ACTIVE'
+              CHECK (status IN ('AI_ACTIVE', 'ESCALATION_PENDING', 'HUMAN_ACTIVE', 'RESOLVED')),
+       title TEXT, preview TEXT, next_seq INTEGER NOT NULL DEFAULT 0,
+       agent_staff_id VARCHAR, agent_name TEXT, waiting_since TIMESTAMPTZ,
+       claimed_at TIMESTAMPTZ, closed_at TIMESTAMPTZ, closed_by VARCHAR,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
      )`,
+    // Existing deployments still carry the original default and generated CHECK name. Drop every
+    // CHECK that constrains status before transforming rows, without assuming its generated name.
+    `ALTER TABLE support_chat_sessions ALTER COLUMN status DROP DEFAULT`,
+    `DO $$
+       DECLARE constraint_name text;
+       BEGIN
+         FOR constraint_name IN
+           SELECT c.conname
+             FROM pg_constraint c
+             JOIN pg_class t ON t.oid = c.conrelid
+             JOIN pg_namespace n ON n.oid = t.relnamespace
+            WHERE t.relname = 'support_chat_sessions'
+              AND n.nspname = current_schema()
+              AND c.contype = 'c'
+              AND pg_get_constraintdef(c.oid) ILIKE '%status%'
+         LOOP
+           EXECUTE format('ALTER TABLE support_chat_sessions DROP CONSTRAINT %I', constraint_name);
+         END LOOP;
+       END $$`,
+    `UPDATE support_chat_sessions
+        SET status = CASE status
+          WHEN 'AI' THEN 'AI_ACTIVE'
+          WHEN 'WAITING_AGENT' THEN 'ESCALATION_PENDING'
+          WHEN 'WITH_AGENT' THEN 'HUMAN_ACTIVE'
+          WHEN 'CLOSED' THEN 'RESOLVED'
+          ELSE status
+        END
+      WHERE status IN ('AI', 'WAITING_AGENT', 'WITH_AGENT', 'CLOSED')`,
+    `ALTER TABLE support_chat_sessions ALTER COLUMN status SET DEFAULT 'AI_ACTIVE'`,
+    `ALTER TABLE support_chat_sessions
+       ADD CONSTRAINT support_chat_sessions_status_check
+       CHECK (status IN ('AI_ACTIVE', 'ESCALATION_PENDING', 'HUMAN_ACTIVE', 'RESOLVED'))`,
     `CREATE INDEX IF NOT EXISTS support_chat_sessions_user_idx
        ON support_chat_sessions (user_id, updated_at DESC)`,
-    `CREATE INDEX IF NOT EXISTS support_chat_sessions_queue_idx
+    `DROP INDEX IF EXISTS support_chat_sessions_queue_idx`,
+    `CREATE INDEX support_chat_sessions_queue_idx
        ON support_chat_sessions (status, waiting_since)
-       WHERE status IN ('WAITING_AGENT', 'WITH_AGENT')`,
+       WHERE status IN ('ESCALATION_PENDING', 'HUMAN_ACTIVE')`,
+
+    `CREATE TABLE IF NOT EXISTS support_chat_escalations (
+       id SERIAL PRIMARY KEY,
+       session_id INTEGER NOT NULL REFERENCES support_chat_sessions(id) ON DELETE CASCADE,
+       category VARCHAR NOT NULL DEFAULT 'general',
+       reference_details JSONB,
+       reference_available BOOLEAN NOT NULL DEFAULT FALSE,
+       issue_description TEXT NOT NULL,
+       troubleshooting_context TEXT,
+       summary TEXT,
+       missing_information TEXT,
+       reason TEXT NOT NULL,
+       priority VARCHAR NOT NULL DEFAULT 'NORMAL'
+                CHECK (priority IN ('LOW', 'NORMAL', 'HIGH', 'URGENT')),
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+       escalated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+       assigned_staff_id VARCHAR,
+       assigned_staff_name TEXT,
+       assigned_at TIMESTAMPTZ,
+       resolved_at TIMESTAMPTZ,
+       resolved_by_staff_id VARCHAR,
+       resolved_by_staff_name TEXT,
+       resolution_code VARCHAR,
+       resolution_notes TEXT,
+       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS support_chat_escalations_session_idx
+       ON support_chat_escalations (session_id)`,
+    `CREATE INDEX IF NOT EXISTS support_chat_escalations_priority_idx
+       ON support_chat_escalations (priority, escalated_at)`,
+
+    // Backfill a minimal dossier for rows deployed in the old waiting/assigned states. This is
+    // deterministic and idempotent; richer AI triage data can subsequently fill the nullable fields.
+    `INSERT INTO support_chat_escalations
+       (session_id, category, reference_available, issue_description, reason, priority,
+        created_at, escalated_at, assigned_staff_id, assigned_staff_name, assigned_at,
+        resolved_at, resolved_by_staff_id, updated_at)
+     SELECT s.id, 'general', FALSE,
+            COALESCE(NULLIF(s.preview, ''), 'Support conversation escalated before handover migration'),
+            'Migrated professional support handover', 'NORMAL',
+            s.created_at, COALESCE(s.waiting_since, s.created_at),
+            s.agent_staff_id, s.agent_name, s.claimed_at,
+            CASE WHEN s.status = 'RESOLVED' AND s.waiting_since IS NOT NULL THEN s.closed_at ELSE NULL END,
+            CASE WHEN s.status = 'RESOLVED' AND s.waiting_since IS NOT NULL THEN s.closed_by ELSE NULL END,
+            s.updated_at
+       FROM support_chat_sessions s
+      WHERE (s.status IN ('ESCALATION_PENDING', 'HUMAN_ACTIVE')
+             OR (s.status = 'RESOLVED' AND s.waiting_since IS NOT NULL))
+     ON CONFLICT (session_id) DO NOTHING`,
 
     `CREATE TABLE IF NOT EXISTS support_agent_presence (
-       staff_id      text PRIMARY KEY,
-       staff_name    text NOT NULL,
-       last_seen_at  timestamptz NOT NULL DEFAULT now()
+       staff_id TEXT PRIMARY KEY, staff_name TEXT NOT NULL,
+       last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now()
      )`,
-
     `CREATE TABLE IF NOT EXISTS support_chat_messages (
-       id              SERIAL PRIMARY KEY,
-       session_id      INTEGER NOT NULL REFERENCES support_chat_sessions(id) ON DELETE CASCADE,
-       seq             INTEGER NOT NULL,
-       author          VARCHAR NOT NULL
-                       CHECK (author IN ('customer', 'assistant', 'agent', 'system')),
-       author_staff_id VARCHAR,
-       author_name     TEXT,
-       text            TEXT NOT NULL,
-       client_token    VARCHAR,
-       created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+       id SERIAL PRIMARY KEY,
+       session_id INTEGER NOT NULL REFERENCES support_chat_sessions(id) ON DELETE CASCADE,
+       seq INTEGER NOT NULL,
+       author VARCHAR NOT NULL CHECK (author IN ('customer', 'assistant', 'agent', 'system')),
+       author_staff_id VARCHAR, author_name TEXT, text TEXT NOT NULL, client_token VARCHAR,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
      )`,
     `CREATE UNIQUE INDEX IF NOT EXISTS support_chat_messages_seq_idx
        ON support_chat_messages (session_id, seq)`,
     `CREATE UNIQUE INDEX IF NOT EXISTS support_chat_messages_token_idx
-       ON support_chat_messages (session_id, client_token)
-       WHERE client_token IS NOT NULL`,
+       ON support_chat_messages (session_id, client_token) WHERE client_token IS NOT NULL`,
   ];
 }
 
@@ -153,8 +203,13 @@ export async function runSupportAiMigration(): Promise<SupportAiMigrationResult>
     );
     const already = new Set(before.rows.map((r) => r.table_name));
 
-    for (const statement of supportAiCommands()) {
-      await client.query(statement);
+    await client.query("BEGIN");
+    try {
+      for (const statement of supportAiCommands()) await client.query(statement);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
     }
 
     const after = await client.query<{ table_name: string }>(
@@ -171,35 +226,23 @@ export async function runSupportAiMigration(): Promise<SupportAiMigrationResult>
         [idx.name],
       );
       const def = found.rows[0]?.indexdef ?? "";
-      if (/UNIQUE/i.test(def)) uniqueIndexesVerified.push(idx.name);
-      else {
-        console.warn(
-          `[Support AI migration] ${idx.name} is missing or not UNIQUE — ${idx.breaks}. ` +
-            `indexdef: ${def || "(none)"}`,
-        );
+      if (!/UNIQUE/i.test(def)) {
+        throw new Error(`${idx.name} is missing or not UNIQUE — ${idx.breaks}`);
       }
+      uniqueIndexesVerified.push(idx.name);
     }
 
     for (const table of present) {
-      try {
-        await client.query(
-          `COMMENT ON TABLE ${table} IS '${SUPPORT_AI_MIGRATION_MARKER.replace(/'/g, "''")}'`,
-        );
-      } catch (err) {
-        console.warn(
-          `[Support AI migration] could not annotate ${table} (cosmetic, ignored):`,
-          err instanceof Error ? err.message : err,
-        );
-      }
+      await client.query(
+        `COMMENT ON TABLE ${table} IS '${SUPPORT_AI_MIGRATION_MARKER.replace(/'/g, "''")}'`,
+      );
     }
 
     if (created.length > 0) console.log(`[Support AI migration] created ${created.join(", ")}`);
     console.log(
-      `[Support AI migration] ${present.length}/${SUPPORT_AI_TABLES.length} tables in place ` +
-        `(${present.join(", ")}); ${uniqueIndexesVerified.length}/` +
-        `${SUPPORT_AI_UNIQUE_INDEXES.length} unique indexes verified.`,
+      `[Support AI migration] ${present.length}/${SUPPORT_AI_TABLES.length} tables in place; ` +
+        `${uniqueIndexesVerified.length}/${SUPPORT_AI_UNIQUE_INDEXES.length} unique indexes verified.`,
     );
-
     return { created, present, uniqueIndexesVerified };
   } finally {
     client.release();

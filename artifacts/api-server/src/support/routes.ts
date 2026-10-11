@@ -14,7 +14,7 @@ import { activeEmailProvider } from "../email/registry.js";
 import { TicketService, type Actor } from "./TicketService.js";
 import { registerLiveChatRoutes } from "./liveChat/routes.js";
 import { assistantReply } from "./liveChat/assistant.js";
-import { publishStatus } from "./liveChat/hub.js";
+import { notifyUser } from "../notifications/notifyUser.js";
 import * as liveChat from "./liveChat/store.js";
 import { normaliseTicketReference } from "./reference.js";
 import {
@@ -411,18 +411,16 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
 
       const session = await liveChat.openSessionFor(userId);
       await liveChat.appendMessage({ sessionId: session.id, author: "customer", text });
+      const currentSession = await liveChat.sessionById(session.id);
 
-      /*
-       * A person already has this conversation, so the assistant stays out of it. Answering here
-       * would have the assistant talking over an agent in the same thread.
-       */
-      if (session.status !== "AI") {
+      /* A person already owns this conversation (or it is queued/resolved), so AI stays out. */
+      if (!currentSession || currentSession.status !== "AI_ACTIVE") {
         res.json({
           reply: null,
-          handover: true,
-          withAgent: true,
+          handover: currentSession?.status === "ESCALATION_PENDING" || currentSession?.status === "HUMAN_ACTIVE",
+          withAgent: currentSession?.status === "HUMAN_ACTIVE",
           sessionId: session.id,
-          sessionStatus: session.status,
+          sessionStatus: currentSession?.status ?? session.status,
         });
         return;
       }
@@ -442,34 +440,63 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
 
       const outcome = await assistantReply({ user, message: text, history });
 
-      /*
-       * A degraded reply reaches the customer but is never stored: keeping it would teach the next
-       * turn that the assistant had said something it did not.
-       */
+      let replyPersisted = false;
       if (!outcome.degraded) {
-        await liveChat.appendMessage({
-          sessionId: session.id,
-          author: "assistant",
-          text: outcome.reply,
-          authorName: "PulsePay Support",
-        });
+        try {
+          await liveChat.appendMessage({
+            sessionId: session.id,
+            author: "assistant",
+            text: outcome.reply,
+            authorName: "PulsePay Support",
+          });
+          replyPersisted = true;
+        } catch (error) {
+          if (!(error instanceof liveChat.ChatStateError && error.code === "INVALID_CHAT_STATE")) throw error;
+          const authoritative = await liveChat.sessionById(session.id);
+          res.json({
+            reply: null,
+            handover: authoritative?.status === "ESCALATION_PENDING" || authoritative?.status === "HUMAN_ACTIVE",
+            withAgent: authoritative?.status === "HUMAN_ACTIVE",
+            sessionId: session.id,
+            sessionStatus: authoritative?.status ?? session.status,
+          });
+          return;
+        }
       }
 
       let status = session.status as string;
-      if (outcome.handover) {
-        const waiting = await liveChat.requestAgent(session.id);
-        status = waiting?.status ?? status;
-        await liveChat.appendMessage({
-          sessionId: session.id,
-          author: "system",
-          text: "You're being connected to a member of our team. They'll join this chat shortly.",
+      let handover = false;
+      if (outcome.handover && replyPersisted) {
+        const dossier = await liveChat.createEscalation(session.id, {
+          category: "general",
+          referenceAvailable: false,
+          issueDescription: text,
+          troubleshootingContext: history.slice(-6).map((turn) => `${turn.role}: ${turn.text}`).join("\n"),
+          summary: outcome.reply || null,
+          reason: "AI requested professional support",
+          priority: "NORMAL",
         });
-        await publishStatus(session.id);
+        status = dossier?.session.status ?? status;
+        handover = dossier?.created ?? false;
+        if (dossier?.created) {
+          await notifyUser({
+            userId,
+            title: "Professional support requested",
+            body: "Your chat is in the support queue. We’ll let you know when a team member joins.",
+            type: "info",
+            channelId: "general",
+            data: { route: "support-chat", sessionId: session.id, status: "ESCALATION_PENDING" },
+            actionType: "INTERNAL_ROUTE",
+            actionTarget: `/support/chat/${session.id}`,
+            actionLabel: "Open chat",
+            dedupeKey: `support-chat-escalated:${session.id}`,
+          });
+        }
       }
 
       res.json({
         reply: outcome.reply,
-        handover: outcome.handover,
+        handover,
         sessionId: session.id,
         sessionStatus: status,
         /*

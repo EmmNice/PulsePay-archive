@@ -1,0 +1,84 @@
+import { afterAll, describe, expect, it } from "vitest";
+import { PGlite } from "@electric-sql/pglite";
+
+process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
+const { supportAiCommands } = await import("../../../migrate_support_ai.js");
+
+const pg = new PGlite();
+
+afterAll(async () => pg.close());
+
+async function apply() {
+  for (const statement of supportAiCommands()) await pg.query(statement);
+}
+
+describe("professional support handover migration", () => {
+  it("transforms deployed rows, replaces the default/check/index, and is rerunnable", async () => {
+    await pg.exec(`
+      CREATE TABLE support_chat_sessions (
+        id SERIAL PRIMARY KEY,
+        user_id VARCHAR NOT NULL,
+        status VARCHAR NOT NULL DEFAULT 'AI'
+          CHECK (status IN ('AI','WAITING_AGENT','WITH_AGENT','CLOSED')),
+        title TEXT, preview TEXT, next_seq INTEGER NOT NULL DEFAULT 0,
+        agent_staff_id VARCHAR, agent_name TEXT, waiting_since TIMESTAMPTZ,
+        claimed_at TIMESTAMPTZ, closed_at TIMESTAMPTZ, closed_by VARCHAR,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX support_chat_sessions_queue_idx ON support_chat_sessions(status, waiting_since)
+        WHERE status IN ('WAITING_AGENT','WITH_AGENT');
+      INSERT INTO support_chat_sessions
+        (user_id,status,preview,waiting_since,agent_staff_id,agent_name,claimed_at,closed_at,closed_by)
+      VALUES
+        ('u-ai','AI','question',NULL,NULL,NULL,NULL,NULL,NULL),
+        ('u-wait','WAITING_AGENT','waiting issue',now(),NULL,NULL,NULL,NULL,NULL),
+        ('u-human','WITH_AGENT','assigned issue',now(),'staff-1','Ada',now(),NULL,NULL),
+        ('u-closed','CLOSED','old issue',now(),'staff-2','Bola',now(),now(),'staff-2');
+    `);
+
+    await apply();
+    await apply();
+
+    const states = await pg.query<{ user_id: string; status: string }>(
+      `SELECT user_id, status FROM support_chat_sessions ORDER BY id`,
+    );
+    expect(states.rows).toEqual([
+      { user_id: "u-ai", status: "AI_ACTIVE" },
+      { user_id: "u-wait", status: "ESCALATION_PENDING" },
+      { user_id: "u-human", status: "HUMAN_ACTIVE" },
+      { user_id: "u-closed", status: "RESOLVED" },
+    ]);
+
+    const dossiers = await pg.query<{ user_id: string; assigned_staff_id: string | null; resolved_by_staff_id: string | null }>(
+      `SELECT s.user_id, e.assigned_staff_id, e.resolved_by_staff_id
+         FROM support_chat_escalations e JOIN support_chat_sessions s ON s.id = e.session_id
+        ORDER BY s.id`,
+    );
+    expect(dossiers.rows).toEqual([
+      { user_id: "u-wait", assigned_staff_id: null, resolved_by_staff_id: null },
+      { user_id: "u-human", assigned_staff_id: "staff-1", resolved_by_staff_id: null },
+      { user_id: "u-closed", assigned_staff_id: "staff-2", resolved_by_staff_id: "staff-2" },
+    ]);
+
+    const defaultRow = await pg.query<{ column_default: string }>(
+      `SELECT column_default FROM information_schema.columns
+        WHERE table_name = 'support_chat_sessions' AND column_name = 'status'`,
+    );
+    expect(defaultRow.rows[0].column_default).toContain("AI_ACTIVE");
+
+    await expect(pg.query(`INSERT INTO support_chat_sessions(user_id,status) VALUES ('bad','AI')`)).rejects.toThrow();
+    const fresh = await pg.query<{ status: string }>(`INSERT INTO support_chat_sessions(user_id) VALUES ('fresh') RETURNING status`);
+    expect(fresh.rows[0].status).toBe("AI_ACTIVE");
+
+    const index = await pg.query<{ indexdef: string }>(
+      `SELECT indexdef FROM pg_indexes WHERE indexname = 'support_chat_sessions_queue_idx'`,
+    );
+    expect(index.rows[0].indexdef).toContain("ESCALATION_PENDING");
+    expect(index.rows[0].indexdef).toContain("HUMAN_ACTIVE");
+
+    await expect(pg.query(
+      `INSERT INTO support_chat_escalations
+         (session_id,issue_description,reason) SELECT id,'duplicate','duplicate' FROM support_chat_sessions WHERE user_id='u-wait'`,
+    )).rejects.toThrow();
+  });
+});

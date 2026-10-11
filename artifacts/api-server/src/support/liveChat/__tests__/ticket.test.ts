@@ -3,7 +3,7 @@ import { beforeEach, afterEach, describe, expect, it } from "vitest";
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 process.env.SESSION_SECRET = "a-test-secret-long-enough-to-sign-with";
 
-const { mintTicket, consumeTicket, resetSpentTickets, TICKET_TTL_MS } = await import("../ticket.js");
+const { mintTicket, mintQueueTicket, consumeTicket, resetSpentTickets, TICKET_TTL_MS } = await import("../ticket.js");
 
 beforeEach(() => resetSpentTickets());
 afterEach(() => {
@@ -22,6 +22,11 @@ describe("a valid ticket", () => {
   it("carries the staff kind separately", () => {
     const claims = consumeTicket(mintTicket("staff", "staff-9", 7)!)!;
     expect(claims).toMatchObject({ kind: "staff", subject: "staff-9", sessionId: 7 });
+  });
+
+  it("supports an authenticated queue audience without inventing a conversation", () => {
+    const claims = consumeTicket(mintQueueTicket("staff-9")!)!;
+    expect(claims).toMatchObject({ kind: "staff_queue", subject: "staff-9", sessionId: 0 });
   });
 });
 

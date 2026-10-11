@@ -1,6 +1,6 @@
 import crypto from "crypto";
 
-export type TicketKind = "customer" | "staff";
+export type TicketKind = "customer" | "staff" | "staff_queue";
 
 const PURPOSE = "live-chat-socket";
 
@@ -54,6 +54,10 @@ export function mintTicket(
   return `${payload}.${sign(payload, secret)}`;
 }
 
+export function mintQueueTicket(subject: string, now = Date.now()): string | null {
+  return mintTicket("staff_queue", subject, 0, now);
+}
+
 export function consumeTicket(ticket: string | undefined, now = Date.now()): TicketClaims | null {
   const secret = getSecret();
   if (!secret || !ticket) return null;
@@ -64,7 +68,7 @@ export function consumeTicket(ticket: string | undefined, now = Date.now()): Tic
     string, string, string, string, string, string, string,
   ];
   if (purpose !== PURPOSE) return null;
-  if (kind !== "customer" && kind !== "staff") return null;
+  if (kind !== "customer" && kind !== "staff" && kind !== "staff_queue") return null;
 
   const expected = sign(
     [purpose, kind, subjectB64, sessionIdStr, expiryStr, nonce].join("."),
