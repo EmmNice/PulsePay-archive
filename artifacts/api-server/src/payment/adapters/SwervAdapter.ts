@@ -1029,7 +1029,11 @@ export class SwervAdapter implements IPaymentProvider {
     if (providerTier === undefined) return undefined;
 
     const fullKyc = providerTier >= 2;
-    if (!fullKyc) return false;
+    // APPROVED/ONE is a transitional sandbox response after FULL KYC submission, not a
+    // rejection. Preserve the tri-state contract: only explicit failed/blacklisted states are
+    // false; a customer below FULL is unknown until Swerv advances or the bounded worker review
+    // expires. Returning false here used to poison provider_customers and stop polling forever.
+    if (!fullKyc) return undefined;
     if (!activeStatuses.has(status)) return undefined;
     return true;
   }

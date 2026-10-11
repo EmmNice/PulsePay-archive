@@ -737,8 +737,20 @@ export async function missingCardDetails(userId: string): Promise<string[]> {
 }
 
 function issuerHasReachedVerdict(status: string | null | undefined): boolean {
-  const trimmed = (status ?? "").trim();
-  return trimmed !== "" && !/^pending$/i.test(trimmed);
+  // "APPROVED" describes the customer record, not a negative card-KYC verdict. Swerv's
+  // sandbox can return APPROVED/ONE for a short period after accepting FULL KYC. Treating every
+  // non-PENDING word as terminal poisoned that legitimate transition into needs_review.
+  // Only explicit negative outcomes stop polling; unknown/transitional states remain bounded by
+  // the worker's existing attempt and 24-hour review limits.
+  const normalized = (status ?? "").trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_");
+  return new Set([
+    "FAILED",
+    "REJECTED",
+    "DECLINED",
+    "BLOCKED",
+    "SUSPENDED",
+    "BLACKLISTED",
+  ]).has(normalized);
 }
 
 const ISSUER_ACTION_REQUIRED = {
