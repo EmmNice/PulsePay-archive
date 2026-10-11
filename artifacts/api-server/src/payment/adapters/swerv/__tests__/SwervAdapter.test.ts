@@ -1207,9 +1207,9 @@ describe("Swerv's tier is a word, not a number", () => {
     expect(customer.cardEligible).toBe(true);
   });
 
-  it("keeps a tier-ONE customer ineligible rather than unknown", async () => {
+  it("keeps an APPROVED / ONE transition unknown while FULL KYC settles", async () => {
     request.mockResolvedValueOnce({ id: "cus_1", status: "APPROVED", tier: "ONE" });
-    expect((await adapter.getCustomer("cus_1")).cardEligible).toBe(false);
+    expect((await adapter.getCustomer("cus_1")).cardEligible).toBeUndefined();
   });
 
   it("still refuses a blacklisted customer whatever the tier says", async () => {

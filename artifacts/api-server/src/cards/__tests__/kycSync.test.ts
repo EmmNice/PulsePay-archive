@@ -45,6 +45,7 @@ vi.mock("../issuer", () => ({
 }));
 
 const kycSync = await import("../kycSync.js");
+const { TRANSITIONAL_APPROVED_KYC_REPAIR_SQL } = await import("../../migrate_swerv.js");
 
 const USER = "user-1";
 
@@ -646,6 +647,41 @@ describe("USD card eligibility", () => {
     expect(e.code).toBe("ISSUER_KYC_PENDING");
   });
 
+  it("keeps APPROVED / ONE transitional state pending after FULL KYC delivery", async () => {
+    await seedUser();
+    await client.exec(`
+      INSERT INTO provider_customers
+        (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible, status, tier)
+      VALUES ('${USER}', 'swerv', 'cus_1', 2, false, 'APPROVED', 'ONE');
+      INSERT INTO card_kyc_sync
+        (user_id, provider, tier, status, attempts, next_attempt_at,
+         provider_call_started_at, provider_accepted_at, review_after, created_at, updated_at)
+      VALUES ('${USER}', 'swerv', 2, 'awaiting_verdict', 1, now() + interval '1 minute',
+              now(), now(), now() + interval '24 hours', now(), now());
+    `);
+
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+
+    expect(e).toMatchObject({ code: "ISSUER_KYC_PENDING", retryable: true });
+    expect(e.code).not.toBe("ISSUER_KYC_ACTION_REQUIRED");
+  });
+
+  it.each(["FAILED", "REJECTED", "DECLINED", "BLOCKED", "SUSPENDED", "BLACKLISTED"])(
+    "keeps explicit issuer outcome %s terminal",
+    async (status) => {
+      await seedUser();
+      await client.exec(`
+        INSERT INTO provider_customers
+          (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible, status, tier)
+        VALUES ('${USER}', 'swerv', 'cus_1', 2, false, '${status}', 'ONE');
+      `);
+      expect(await kycSync.cardEligibilityFor(USER, "USD")).toMatchObject({
+        code: "ISSUER_KYC_ACTION_REQUIRED",
+        terminal: true,
+      });
+    },
+  );
+
   it("reports REJECTED when the issuer reached a verdict and it was no", async () => {
     await seedUser();
     await client.exec(`
@@ -923,6 +959,93 @@ describe("re-reading a verdict that cannot be right", () => {
   });
 });
 
+describe("repairing only the APPROVED / ONE false-positive rollout state", () => {
+  async function seedPoisonedRow(over: {
+    identityStatus?: string;
+    providerStatus?: string;
+    providerTier?: string;
+    queueStatus?: string;
+    lastError?: string;
+    operation?: string;
+    markers?: boolean;
+  } = {}) {
+    await seedUser({ identity_status: over.identityStatus ?? "VERIFIED" });
+    await client.exec(`
+      INSERT INTO provider_customers
+        (user_id,provider,provider_customer_id,status,tier,synced_kyc_tier,card_eligible,created_at,updated_at)
+      VALUES ('${USER}','swerv','cus_1','${over.providerStatus ?? "APPROVED"}',
+              '${over.providerTier ?? "ONE"}',2,false,now(),now());
+      INSERT INTO card_kyc_sync
+        (user_id,provider,tier,status,attempts,next_attempt_at,last_error,operation,
+         provider_call_started_at,provider_accepted_at,review_after,created_at,updated_at)
+      VALUES ('${USER}','swerv',2,'${over.queueStatus ?? "needs_review"}',7,
+              now()+interval '4 hours','${over.lastError ?? "issuer terminal KYC status: APPROVED"}',
+              '${over.operation ?? "submit_kyc_tier_2"}',
+              ${over.markers === false ? "NULL,NULL" : "now(),now()"},
+              now()+interval '4 hours',now(),now());
+    `);
+  }
+
+  it("reopens the exact verified APPROVED / ONE false positive for immediate polling", async () => {
+    await seedPoisonedRow();
+
+    await client.query(TRANSITIONAL_APPROVED_KYC_REPAIR_SQL, ["swerv"]);
+
+    const [row] = await rows("SELECT status,attempts,next_attempt_at<=now() AS due,last_error FROM card_kyc_sync");
+    expect(row).toMatchObject({ status: "awaiting_verdict", attempts: 0, due: true });
+    expect(row.last_error).toContain("reopened transitional");
+  });
+
+  it.each([
+    ["a simulated identity", { identityStatus: "SIMULATED" }],
+    ["an explicit issuer failure", { providerStatus: "FAILED" }],
+    ["a full provider tier", { providerTier: "FULL" }],
+    ["an unrelated operator review", { lastError: "operator review required" }],
+    ["a missing-document refusal", { lastError: "missing_document: verified document unavailable" }],
+    ["an identity collision", { lastError: "BVN has been used by another customer" }],
+    ["an ambiguous customer create", { lastError: "create_customer outcome is uncertain" }],
+  ])("does not reopen %s", async (_label, overrides) => {
+    await seedPoisonedRow(overrides);
+    await client.query(TRANSITIONAL_APPROVED_KYC_REPAIR_SQL, ["swerv"]);
+    expect((await rows("SELECT status FROM card_kyc_sync"))[0].status).toBe("needs_review");
+  });
+
+  it("repairs a markerless pre-durable synced row into poll-only recovery, idempotently", async () => {
+    await seedPoisonedRow({
+      queueStatus: "synced",
+      operation: "submit_kyc_tier_2",
+      markers: false,
+    });
+    const submitOnly = vi.fn().mockResolvedValue(undefined);
+    (issuer as any).submitCustomerKycOnly = submitOnly;
+
+    await client.query(TRANSITIONAL_APPROVED_KYC_REPAIR_SQL, ["swerv"]);
+    const [first] = await rows(
+      "SELECT status,provider_call_started_at,provider_accepted_at,review_after FROM card_kyc_sync",
+    );
+    expect(first.status).toBe("awaiting_verdict");
+    expect(first.provider_call_started_at).toBeTruthy();
+    expect(first.provider_accepted_at).toBeTruthy();
+
+    await client.query(TRANSITIONAL_APPROVED_KYC_REPAIR_SQL, ["swerv"]);
+    const [second] = await rows("SELECT review_after FROM card_kyc_sync");
+    expect(String(second.review_after)).toBe(String(first.review_after));
+
+    issuer.getCustomer.mockResolvedValueOnce({
+      customerId: "cus_1", status: "APPROVED", providerTier: "ONE", cardEligible: false,
+    });
+    await kycSync.drainCardKycSync();
+    expect(submitOnly).not.toHaveBeenCalled();
+    expect(issuer.getCustomer).toHaveBeenCalledTimes(1);
+    expect((await rows("SELECT status FROM card_kyc_sync"))[0].status).toBe("awaiting_verdict");
+
+    await resetDb();
+    await seedPoisonedRow({ queueStatus: "synced", operation: "operator_override", markers: false });
+    await client.query(TRANSITIONAL_APPROVED_KYC_REPAIR_SQL, ["swerv"]);
+    expect((await rows("SELECT status FROM card_kyc_sync"))[0].status).toBe("synced");
+  });
+});
+
 describe("details only the customer can supply", () => {
   it("names a missing postcode instead of blaming the issuer", async () => {
     await seedUser({ postal_code: null });
@@ -1021,6 +1144,36 @@ describe("durable FULL KYC verdict processing", () => {
     expect(row.status).toBe("synced");
     expect(submitOnly).toHaveBeenCalledTimes(1);
     expect(issuer.getCustomer).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps polling APPROVED / ONE after FULL submission and later settles FULL without resubmitting", async () => {
+    await seedUser();
+    await client.exec(`INSERT INTO provider_customers
+      (user_id,provider,provider_customer_id,status,tier,synced_kyc_tier,card_eligible,created_at,updated_at)
+      VALUES ('${USER}','swerv','cus_1','APPROVED','ONE',1,false,now(),now())`);
+    const submitOnly = vi.fn().mockResolvedValue(undefined);
+    (issuer as any).submitCustomerKycOnly = submitOnly;
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 2 });
+
+    await kycSync.drainCardKycSync();
+    issuer.getCustomer.mockResolvedValueOnce({
+      customerId: "cus_1", status: "APPROVED", providerTier: "ONE", cardEligible: false,
+    });
+    await client.exec("UPDATE card_kyc_sync SET next_attempt_at=now() WHERE tier=2");
+    await kycSync.drainCardKycSync();
+    let [row] = await rows("SELECT status,attempts FROM card_kyc_sync WHERE tier=2");
+    expect(row.status).toBe("awaiting_verdict");
+    expect(submitOnly).toHaveBeenCalledTimes(1);
+
+    issuer.getCustomer.mockResolvedValueOnce({
+      customerId: "cus_1", status: "APPROVED", providerTier: "FULL", cardEligible: true,
+    });
+    await client.exec("UPDATE card_kyc_sync SET next_attempt_at=now() WHERE tier=2");
+    await kycSync.drainCardKycSync();
+    [row] = await rows("SELECT status,attempts FROM card_kyc_sync WHERE tier=2");
+    expect(row.status).toBe("synced");
+    expect(submitOnly).toHaveBeenCalledTimes(1);
+    expect(issuer.getCustomer).toHaveBeenCalledTimes(2);
   });
 
   it("does not blindly resubmit after a pre-acceptance crash and bounds ambiguous polling", async () => {

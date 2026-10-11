@@ -140,6 +140,40 @@ export const VERIFIED_KYC_BACKFILL_SQL = `INSERT INTO card_kyc_sync
              AND card_kyc_sync.last_error IS NULL)
             OR card_kyc_sync.last_error ~* 'is not configured')`;
 
+/**
+ * Repair only the false terminal state produced by the durable rollout's old verdict rule.
+ * APPROVED + Tier ONE is transitional, not a refusal. Genuine negative, simulated, document,
+ * duplicate-identity, ambiguous-create, and operator-review rows cannot match this statement.
+ */
+export const TRANSITIONAL_APPROVED_KYC_REPAIR_SQL = `
+  UPDATE card_kyc_sync q
+     SET status='awaiting_verdict', attempts=0, next_attempt_at=now(),
+         last_error='reopened transitional APPROVED/Tier ONE verdict',
+         -- Legacy synced rows predate these markers, but their submit_kyc_tier_* operation was
+         -- written only after the provider call returned. Mark them poll-only before reopening;
+         -- otherwise the durable worker would submit the non-idempotent FULL payload again.
+         provider_call_started_at=COALESCE(q.provider_call_started_at,now()),
+         provider_accepted_at=COALESCE(q.provider_accepted_at,now()),
+         review_after=now()+interval '24 hours', claim_token=NULL, lease_expires_at=NULL,
+         updated_at=now()
+    FROM provider_customers pc, users u
+   WHERE q.user_id=pc.user_id
+     AND q.provider=pc.provider
+     AND u.id=q.user_id
+     AND q.provider=$1
+     AND q.tier>=2
+     AND pc.synced_kyc_tier>=2
+     AND pc.card_eligible IS FALSE
+     AND upper(trim(pc.status))='APPROVED'
+     AND regexp_replace(upper(trim(COALESCE(pc.tier,''))), '[^A-Z0-9]', '', 'g') IN
+         ('ONE','1','TIERONE','TIER1')
+     AND u.bvn_verified IS TRUE
+     AND u.identity_status='VERIFIED'
+     AND ((q.status='needs_review'
+           AND q.last_error='issuer terminal KYC status: APPROVED')
+       OR (q.status='synced'
+           AND q.operation LIKE 'submit_kyc_tier_%'))`;
+
 export async function runSwervMigrations(): Promise<void> {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS provider_customers (
@@ -276,6 +310,13 @@ export async function runSwervMigrations(): Promise<void> {
     configuredStatus = "pending";
   }
   await pool.query(VERIFIED_KYC_BACKFILL_SQL, [configuredStatus, backfillProvider]);
+  const repaired = await pool.query(TRANSITIONAL_APPROVED_KYC_REPAIR_SQL, [backfillProvider]);
+  if ((repaired.rowCount ?? 0) > 0) {
+    console.log(
+      `[Swerv migration] reopened ${repaired.rowCount} transitional APPROVED/Tier ONE ` +
+        `KYC row(s) for durable verdict polling.`,
+    );
+  }
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS card_issuance_attempts (
