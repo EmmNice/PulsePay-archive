@@ -193,6 +193,83 @@ export async function reviveSkippedCardKycSync(userId: string, reason?: string):
   return revived;
 }
 
+export async function reviveAbandonedAuthenticationFailures(
+  userId: string,
+  provider: ProviderName = cardIssuerName(KYC_SYNC_CURRENCY),
+): Promise<number> {
+  try {
+    if (!cardIssuingConfigured(KYC_SYNC_CURRENCY) || provider !== cardIssuerName(KYC_SYNC_CURRENCY)) {
+      return 0;
+    }
+    assertProviderUsable(provider as Parameters<typeof assertProviderUsable>[0]);
+
+    // Authentication failures happen before Swerv accepts POST /customers, but an error can
+    // mention credentials and still contain a timeout/5xx/collision/validation signal. Those
+    // mixed outcomes remain terminal. The operation marker makes this a one-shot recovery, and
+    // durable call fences exclude every request that may have reached customer creation.
+    const candidateResult = await db.execute(sql`
+      SELECT q.id
+        FROM card_kyc_sync q
+        JOIN users u ON u.id=q.user_id
+       WHERE q.user_id=${userId}
+         AND q.provider=${provider}
+         AND q.status='abandoned'
+         AND q.operation IS DISTINCT FROM 'revived_create_customer_auth'
+         AND q.customer_create_started_at IS NULL
+         AND q.customer_create_accepted_at IS NULL
+         AND q.last_error ~* 'createcustomer.*(auth|unauthori[sz]ed|credential|http[[:space:]]*40[13]|(^|[^0-9])40[13]([^0-9]|$))'
+         AND q.last_error !~* '(timeout|timed out|aborted|outcome unknown|rate limit|(^|[^0-9])429([^0-9]|$)|already exist|duplicate|used by another|(^|[^0-9])409([^0-9]|$)|validation|invalid|(^|[^0-9])(400|422)([^0-9]|$)|required|unavailable|could not reach|(^|[^0-9])50[0-9]([^0-9]|$))'
+         AND u.kyc_tier>=q.tier
+         AND u.bvn_verified IS TRUE
+         AND u.identity_status='VERIFIED'
+       LIMIT 3
+    `);
+    if (normaliseRows(candidateResult).length === 0) return 0;
+
+    // Presence of credential strings is not proof they recovered. Require a real, read-only
+    // authentication handshake in this process before resetting the durable retry budget.
+    const issuer = cardIssuerFor(KYC_SYNC_CURRENCY) as ReturnType<typeof cardIssuerFor> & {
+      verifyAuthentication?: () => Promise<void>;
+    };
+    if (typeof issuer.verifyAuthentication !== "function") return 0;
+    await issuer.verifyAuthentication();
+
+    const result = await db.execute(sql`
+      UPDATE card_kyc_sync q
+         SET status='pending', attempts=0, next_attempt_at=now(), last_error=NULL,
+             operation='revived_create_customer_auth', updated_at=now()
+        FROM users u
+       WHERE q.user_id=u.id
+         AND q.user_id=${userId}
+         AND q.provider=${provider}
+         AND q.status='abandoned'
+         AND q.operation IS DISTINCT FROM 'revived_create_customer_auth'
+         AND q.customer_create_started_at IS NULL
+         AND q.customer_create_accepted_at IS NULL
+         AND q.last_error ~* 'createcustomer.*(auth|unauthori[sz]ed|credential|http[[:space:]]*40[13]|(^|[^0-9])40[13]([^0-9]|$))'
+         AND q.last_error !~* '(timeout|timed out|aborted|outcome unknown|rate limit|(^|[^0-9])429([^0-9]|$)|already exist|duplicate|used by another|(^|[^0-9])409([^0-9]|$)|validation|invalid|(^|[^0-9])(400|422)([^0-9]|$)|required|unavailable|could not reach|(^|[^0-9])50[0-9]([^0-9]|$))'
+         AND u.kyc_tier>=q.tier
+         AND u.bvn_verified IS TRUE
+         AND u.identity_status='VERIFIED'
+      RETURNING q.id
+    `);
+    const revived = normaliseRows(result).length;
+    if (revived > 0) {
+      console.warn(
+        `[CardKycSync] revived ${revived} exhausted create-customer authentication row(s) ` +
+          `for user ${userId} after a successful provider authentication probe`,
+      );
+    }
+    return revived;
+  } catch (err) {
+    console.error(
+      `[CardKycSync] exhausted authentication work remains terminal for user ${userId}; ` +
+        `provider authentication probe failed (${err instanceof Error ? err.name : "unknown error"})`,
+    );
+    return 0;
+  }
+}
+
 export type ProfileRefusal =
   | "user_not_found"
   | "tier_not_reached"
@@ -793,12 +870,21 @@ function safeIssuerDiagnosticValue(value: string | null): string {
 
 function safeQueueRefusalCategory(value: string | null | undefined): string {
   const message = value ?? "";
-  const coded = message.match(/^([a-z][a-z0-9_-]{1,79}):/i)?.[1];
-  if (coded) return coded.toLowerCase();
+  // Classify the complete error before falling back to its operation prefix. A persisted Swerv
+  // error commonly begins "createCustomer:", which previously hid whether the exhaustion came
+  // from authentication, validation, an identity collision, or an ambiguous outage.
+  if (/timeout|timed out|aborted|outcome unknown/i.test(message)) return "ambiguous_timeout";
+  if (/rate limit|(^|[^0-9])429([^0-9]|$)/i.test(message)) return "rate_limit";
+  if (/already exist|duplicate|used by another|(^|[^0-9])409([^0-9]|$)/i.test(message)) return "identity_collision";
+  if (/unavailable|could not reach|(^|[^0-9])50[0-9]([^0-9]|$)/i.test(message)) return "provider_unavailable";
+  if (/validation|(^|[^0-9])(400|422)([^0-9]|$)|required/i.test(message)) return "validation";
+  if (/auth|unauthori[sz]ed|credential|(^|[^0-9])40[13]([^0-9]|$)/i.test(message)) return "authentication";
+  if (/invalid/i.test(message)) return "validation";
   if (/issuer terminal KYC status/i.test(message)) return "issuer_terminal_status";
   if (/create_customer outcome is uncertain/i.test(message)) return "customer_create_unknown";
-  if (/used by another customer/i.test(message)) return "identity_collision";
   if (/verdict was not resolved/i.test(message)) return "verdict_timeout";
+  const coded = message.match(/^([a-z][a-z0-9_-]{1,79}):/i)?.[1];
+  if (coded) return coded.toLowerCase();
   return message ? "other" : "none";
 }
 
@@ -862,6 +948,7 @@ export async function cardEligibilityFor(
     // endless spinner while the worker correctly had no due work.
     await enqueueAllApprovedTiers(userId, "eligibility_check_self_heal");
     await reviveSkippedCardKycSync(userId, "eligibility_check_self_heal");
+    await reviveAbandonedAuthenticationFailures(userId, provider);
     const queueRows = await cardKycSyncRowsFor(userId);
     const durable = queueRows.find((row) => row.provider === provider && row.tier >= requiredTier);
     const terminal = durable?.status === "needs_review"

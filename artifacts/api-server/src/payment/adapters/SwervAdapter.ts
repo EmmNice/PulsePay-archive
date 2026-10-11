@@ -405,6 +405,10 @@ export class SwervAdapter implements IPaymentProvider {
     }
   }
 
+  async verifyAuthentication(): Promise<void> {
+    await swervClient.verifyAuthentication();
+  }
+
   async createCustomer(params: {
     firstName: string;
     lastName: string;
