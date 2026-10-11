@@ -72,6 +72,14 @@ export class SwervClient {
     return { cached: true, expiresInMs: Math.max(0, this.token.expiresAtMs - Date.now()) };
   }
 
+  /** Non-mutating credential proof used before reopening a definitive historical auth failure. */
+  async verifyAuthentication(): Promise<void> {
+    // Recovery requires evidence from the current credentials, not a token left in memory after a
+    // business endpoint rejected it. Force a fresh POST /auth exchange and only then refresh cache.
+    const fresh = await this.authenticate();
+    this.token = fresh;
+  }
+
   private async getAccessToken(): Promise<string> {
     const now = Date.now();
     if (this.token && this.token.expiresAtMs - REFRESH_MARGIN_MS > now) {

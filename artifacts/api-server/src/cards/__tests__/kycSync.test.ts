@@ -32,6 +32,7 @@ vi.mock("../../piiCrypto", () => fakeCrypto);
 
 const issuer = {
   configured: true,
+  verifyAuthentication: vi.fn(),
   createCustomer: vi.fn(),
   submitCustomerKyc: vi.fn(),
   getCustomer: vi.fn(),
@@ -169,6 +170,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   delete (issuer as any).submitCustomerKycOnly;
   issuer.configured = true;
+  issuer.verifyAuthentication.mockResolvedValue(undefined);
   issuer.createCustomer.mockResolvedValue({
     customerId: "cus_1",
     firstName: "Jane",
@@ -592,6 +594,163 @@ describe("USD card eligibility", () => {
     expect(e.message).not.toContain("12345678901");
     expect(warned).not.toContain("12345678901");
     expect(warned).toContain("refusal=missing_document");
+  });
+
+  it("revives an exhausted markerless createCustomer authentication failure", async () => {
+    await seedUser();
+    await client.exec(`
+      INSERT INTO card_kyc_sync
+        (user_id, provider, tier, status, attempts, next_attempt_at, last_error, created_at, updated_at)
+      VALUES ('${USER}', 'swerv', 2, 'abandoned', 12, now(),
+              'createCustomer: failed to authenticate business credentials (401)', now(), now());
+      INSERT INTO users (id,kyc_tier,bvn_verified,identity_status)
+      VALUES ('other-recovery-user',2,true,'VERIFIED');
+      INSERT INTO card_kyc_sync
+        (user_id, provider, tier, status, attempts, next_attempt_at, last_error, created_at, updated_at)
+      VALUES ('other-recovery-user', 'swerv', 2, 'abandoned', 12, now(),
+              'createCustomer: unauthorized (401)', now(), now());
+    `);
+
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+    const [row] = await rows(
+      `SELECT status,attempts,last_error,operation FROM card_kyc_sync WHERE tier=2 AND user_id='${USER}'`,
+    );
+
+    expect(e).toMatchObject({ code: "ISSUER_CUSTOMER_MISSING", retryable: true });
+    expect(row).toMatchObject({
+      status: "pending",
+      attempts: 0,
+      last_error: null,
+      operation: "revived_create_customer_auth",
+    });
+    expect((await rows("SELECT status FROM card_kyc_sync WHERE user_id='other-recovery-user'"))[0].status)
+      .toBe("abandoned");
+    expect(issuer.verifyAuthentication).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["an ambiguous timeout", "createCustomer: POST /customers timed out — outcome unknown", "ambiguous_timeout"],
+    ["a provider outage", "createCustomer: POST /customers returned 503", "provider_unavailable"],
+    ["an identity collision", "createCustomer: customer already exists (409)", "identity_collision"],
+    ["a validation refusal", "createCustomer: validation failed (422)", "validation"],
+    ["mixed authentication and timeout", "createCustomer: authentication request timed out — outcome unknown", "ambiguous_timeout"],
+    ["mixed invalid credentials and 5xx", "createCustomer: invalid credentials returned HTTP 503", "provider_unavailable"],
+    ["mixed unauthorized and collision", "createCustomer: unauthorized, customer already exists (409)", "identity_collision"],
+    ["mixed credential and validation", "createCustomer: credential validation failed (422)", "validation"],
+  ])("does not revive %s", async (_label, lastError, expectedCategory) => {
+    await seedUser();
+    await client.exec(`
+      INSERT INTO card_kyc_sync
+        (user_id, provider, tier, status, attempts, next_attempt_at, last_error, created_at, updated_at)
+      VALUES ('${USER}', 'swerv', 2, 'abandoned', 12, now(), '${lastError}', now(), now());
+    `);
+
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+
+    expect(e.code).toBe("ISSUER_KYC_ACTION_REQUIRED");
+    expect((await rows("SELECT status FROM card_kyc_sync WHERE tier=2"))[0].status).toBe("abandoned");
+    expect(vi.mocked(console.warn).mock.calls.flat().join(" "))
+      .toContain(`refusal=${expectedCategory}`);
+  });
+
+  it("does not revive authentication text on a simulated identity", async () => {
+    await seedUser({ identity_status: "SIMULATED" });
+    await client.exec(`
+      INSERT INTO card_kyc_sync
+        (user_id, provider, tier, status, attempts, next_attempt_at, last_error, created_at, updated_at)
+      VALUES ('${USER}', 'swerv', 2, 'abandoned', 12, now(),
+              'createCustomer: unauthorized (401)', now(), now());
+    `);
+
+    expect((await kycSync.cardEligibilityFor(USER, "USD")).code)
+      .toBe("ISSUER_KYC_ACTION_REQUIRED");
+    expect((await rows("SELECT status FROM card_kyc_sync WHERE tier=2"))[0].status).toBe("abandoned");
+    expect(issuer.verifyAuthentication).not.toHaveBeenCalled();
+  });
+
+  it("does not revive a fenced create even when the error says authentication", async () => {
+    await seedUser();
+    await client.exec(`
+      INSERT INTO card_kyc_sync
+        (user_id, provider, tier, status, attempts, next_attempt_at, last_error,
+         customer_create_started_at, created_at, updated_at)
+      VALUES ('${USER}', 'swerv', 2, 'abandoned', 12, now(),
+              'createCustomer: unauthorized (401)', now(), now(), now());
+    `);
+
+    expect((await kycSync.cardEligibilityFor(USER, "USD")).code)
+      .toBe("ISSUER_KYC_ACTION_REQUIRED");
+    expect((await rows("SELECT status FROM card_kyc_sync WHERE tier=2"))[0].status).toBe("abandoned");
+    expect(issuer.verifyAuthentication).not.toHaveBeenCalled();
+  });
+
+  it("keeps the row abandoned when the live authentication probe fails", async () => {
+    await seedUser();
+    issuer.verifyAuthentication.mockRejectedValueOnce(new Error("authentication unavailable"));
+    await client.exec(`
+      INSERT INTO card_kyc_sync
+        (user_id, provider, tier, status, attempts, next_attempt_at, last_error, created_at, updated_at)
+      VALUES ('${USER}', 'swerv', 2, 'abandoned', 12, now(),
+              'createCustomer: unauthorized (401)', now(), now());
+    `);
+
+    expect((await kycSync.cardEligibilityFor(USER, "USD")).code)
+      .toBe("ISSUER_KYC_ACTION_REQUIRED");
+    expect((await rows("SELECT status FROM card_kyc_sync WHERE tier=2"))[0].status).toBe("abandoned");
+    expect(issuer.verifyAuthentication).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails closed when the active adapter has no authentication probe", async () => {
+    await seedUser();
+    await client.exec(`
+      INSERT INTO card_kyc_sync
+        (user_id, provider, tier, status, attempts, next_attempt_at, last_error, created_at, updated_at)
+      VALUES ('${USER}', 'swerv', 2, 'abandoned', 12, now(),
+              'createCustomer: unauthorized (401)', now(), now());
+    `);
+    const saved = issuer.verifyAuthentication;
+    (issuer as any).verifyAuthentication = undefined;
+    try {
+      expect(await kycSync.reviveAbandonedAuthenticationFailures(USER, "swerv")).toBe(0);
+      expect((await rows("SELECT status FROM card_kyc_sync WHERE tier=2"))[0].status)
+        .toBe("abandoned");
+    } finally {
+      (issuer as any).verifyAuthentication = saved;
+    }
+  });
+
+  it("allows only one state transition under concurrent recovery", async () => {
+    await seedUser();
+    await client.exec(`
+      INSERT INTO card_kyc_sync
+        (user_id, provider, tier, status, attempts, next_attempt_at, last_error, created_at, updated_at)
+      VALUES ('${USER}', 'swerv', 2, 'abandoned', 12, now(),
+              'createCustomer: unauthorized (401)', now(), now());
+    `);
+
+    const results = await Promise.all([
+      kycSync.reviveAbandonedAuthenticationFailures(USER, "swerv"),
+      kycSync.reviveAbandonedAuthenticationFailures(USER, "swerv"),
+    ]);
+
+    expect(results.reduce((sum, value) => sum + value, 0)).toBe(1);
+    expect((await rows("SELECT status FROM card_kyc_sync WHERE tier=2"))[0].status).toBe("pending");
+  });
+
+  it("does not reset the budget a second time after the one-shot recovery marker", async () => {
+    await seedUser();
+    await client.exec(`
+      INSERT INTO card_kyc_sync
+        (user_id, provider, tier, status, attempts, next_attempt_at, operation, last_error, created_at, updated_at)
+      VALUES ('${USER}', 'swerv', 2, 'abandoned', 12, now(),
+              'revived_create_customer_auth', 'createCustomer: unauthorized (401)', now(), now());
+    `);
+
+    expect((await kycSync.cardEligibilityFor(USER, "USD")).code)
+      .toBe("ISSUER_KYC_ACTION_REQUIRED");
+    const [row] = await rows("SELECT status,attempts FROM card_kyc_sync WHERE tier=2");
+    expect(row).toMatchObject({ status: "abandoned", attempts: 12 });
+    expect(issuer.verifyAuthentication).not.toHaveBeenCalled();
   });
 
   it("preserves failed customer-creation backoff while checking missing customer recovery", async () => {

@@ -112,6 +112,20 @@ describe("token caching", () => {
     expect(fn).toHaveBeenCalledTimes(4);
   });
 
+  it("forces a fresh auth exchange for recovery even when a token is cached", async () => {
+    const { fn } = mockFetch([
+      { body: tokenBody(Math.floor(Date.now() / 1000) + 3600) },
+      { body: { id: "a" } },
+      { body: tokenBody(Math.floor(Date.now() / 1000) + 3600) },
+    ]);
+
+    await client.request("GET", "/cards/a");
+    await client.verifyAuthentication();
+
+    const authCalls = fn.mock.calls.filter((c) => String(c[0]).endsWith("/auth"));
+    expect(authCalls).toHaveLength(2);
+  });
+
   it("collapses concurrent refreshes into a single /auth call", async () => {
     const { fn } = mockFetch([
       { body: tokenBody(Math.floor(Date.now() / 1000) + 3600) },
