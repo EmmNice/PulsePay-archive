@@ -5,6 +5,7 @@ import { aiConfig } from "./config/AIConfig.js";
 import {
   buildFinFallbackReply,
   buildFinSystemPrompt,
+  buildGroundedAffordabilityReply,
   type FinancialContext,
 } from "./prompts/fin.js";
 import {
@@ -176,7 +177,7 @@ export const AIService = {
     }
 
     const messages: AIMessage[] = [
-      ...(params.history ?? []).slice(-12).map((m) => ({
+      ...(params.history ?? []).map((m) => ({
         role: m.role,
         text: prepareForModel(m.text).text,
       })),
@@ -197,8 +198,8 @@ export const AIService = {
       });
 
       const cleaned = response.text.replace(/\[ESCALATE\]\s*$/i, "").trim();
-
-      const { text: polished, report } = polishFinReply(cleaned);
+      const groundedAffordability = buildGroundedAffordabilityReply(params.context, safeMessage);
+      const { text: polished, report } = polishFinReply(groundedAffordability ?? cleaned);
       if (report.selfCorrected || report.bulletCount > 5) {
         console.warn(
           `[Fin] reply broke the voice standard — selfCorrected=${report.selfCorrected} bullets=${report.bulletCount}`,

@@ -55,12 +55,39 @@ export function looksLikeMoneyMovement(message: string): boolean {
 const AFFORDABILITY_INTENT =
   /\b(can|could|should)\s+i\b|\bdo\s+i\s+have\s+enough\b|\bis\s+it\s+(safe|wise|ok|okay|sensible)\b|\bcan\s+i\s+afford\b|\bafford\b/i;
 
+export function affordabilityAmountInQuestion(message: string): number | null {
+  const text = String(message ?? "");
+  const amount = parseAmount(text);
+  if (amount === null || !AFFORDABILITY_INTENT.test(text) || looksLikeMoneyMovement(text)) return null;
+  return amount;
+}
+
 export function spendAmountInQuestion(message: string): number | null {
   const text = String(message ?? "");
   const amount = parseAmount(text);
   if (amount === null) return null;
   if (!AFFORDABILITY_INTENT.test(text) && !looksLikeMoneyMovement(text)) return null;
   return amount;
+}
+
+const AFFORDABILITY_EXPLANATION_FOLLOW_UP =
+  /^\s*(?:why\b|what do you mean\b|explain\b|how did you (?:work|calculate|decide)\b)/i;
+
+/**
+ * Resolve only a direct explanation follow-up to the immediately preceding affordability turn.
+ * The route rebuilds the assessment from fresh wallet data; it never reuses the old verdict.
+ */
+export function affordabilityAmountForTurn(
+  message: string,
+  history: ReadonlyArray<{ role: "user" | "assistant"; text: string }>,
+): number | null {
+  const direct = spendAmountInQuestion(message);
+  if (direct !== null) return direct;
+  if (!AFFORDABILITY_EXPLANATION_FOLLOW_UP.test(String(message ?? ""))) return null;
+  if (history.at(-1)?.role !== "assistant") return null;
+  const previousUser = history.at(-2);
+  if (previousUser?.role !== "user") return null;
+  return affordabilityAmountInQuestion(previousUser.text);
 }
 
 export function parseAmount(text: string): number | null {

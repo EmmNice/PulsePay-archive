@@ -1,8 +1,8 @@
 import { describe, it, expect } from "vitest";
 
-import { spendAmountInQuestion, parseAmount } from "../actions.js";
+import { spendAmountInQuestion, affordabilityAmountForTurn, parseAmount } from "../actions.js";
 import { buildFinancialContext } from "../../ai/finContext.js";
-import { buildFinSystemPrompt } from "../../ai/prompts/fin.js";
+import { buildFinSystemPrompt, buildGroundedAffordabilityReply } from "../../ai/prompts/fin.js";
 
 const DAY = 86_400_000;
 const NOW = new Date("2026-08-20T12:00:00Z");
@@ -77,6 +77,36 @@ describe("spendAmountInQuestion", () => {
   });
 });
 
+describe("affordability follow-up continuity", () => {
+  const prior = [
+    { role: "user" as const, text: "Can I afford 100k now?" },
+    { role: "assistant" as const, text: "Your current balance does not cover it." },
+  ];
+
+  it("reuses only the immediately preceding affordability amount for an explanation", () => {
+    expect(affordabilityAmountForTurn("Why are you saying this?", prior)).toBe(100_000);
+    expect(affordabilityAmountForTurn("What do you mean?", prior)).toBe(100_000);
+  });
+
+  it("lets an explicit current amount win", () => {
+    expect(affordabilityAmountForTurn("Can I afford 250k instead?", prior)).toBe(250_000);
+  });
+
+  it("does not attach a stale amount to an unrelated or interrupted turn", () => {
+    expect(affordabilityAmountForTurn("Show my transactions", prior)).toBeNull();
+    expect(affordabilityAmountForTurn("Why?", [...prior, { role: "user", text: "Another topic" }]))
+      .toBeNull();
+    expect(affordabilityAmountForTurn("Why?", [
+      ...prior,
+      { role: "assistant", text: "Your Vault was created successfully." },
+    ])).toBeNull();
+    expect(affordabilityAmountForTurn("Why?", [
+      { role: "user", text: "Send 100k to Ada" },
+      { role: "assistant", text: "I can't execute transfers from chat." },
+    ])).toBeNull();
+  });
+});
+
 describe("the assessment reaches the model", () => {
   it("is absent from the context when no amount was named", () => {
     const ctx = contextWith({ balance: 500_000, amount: null });
@@ -107,6 +137,22 @@ describe("the assessment reaches the model", () => {
     expect(ctx.affordability!.verdict).toBe("insufficient-balance");
     const prompt = buildFinSystemPrompt(ctx);
     expect(prompt).toContain("does not cover this amount at all");
+  });
+
+  it("gives a professional shortfall explanation instead of repeating the verdict", () => {
+    const ctx = contextWith({ balance: 19_760, amount: 100_000 });
+    const initial = buildGroundedAffordabilityReply(ctx, "Can I afford 100k now?");
+    const followUp = buildGroundedAffordabilityReply(ctx, "Why are you saying this?");
+
+    expect(initial).toContain("Not from your PulsePay wallet balance right now");
+    expect(initial).toContain("₦80,240.00");
+    expect(followUp).toContain("I'm saying that because I'm comparing");
+    expect(followUp).toContain("₦100,000.00");
+    expect(followUp).toContain("₦19,760.00");
+    expect(followUp).toContain("₦80,240.00");
+    expect(buildGroundedAffordabilityReply(ctx, "Send 100k to Ada")).toBeNull();
+    expect(buildGroundedAffordabilityReply(ctx, "Can I send 100k to Ada?")).toBeNull();
+    expect(buildGroundedAffordabilityReply(ctx, "Could I pay 100k now?")).toBeNull();
   });
 
   it("reports `unknown` rather than approval when the month cannot be projected", () => {
