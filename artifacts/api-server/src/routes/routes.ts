@@ -1,6 +1,6 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
-import { randomBytes, timingSafeEqual, randomInt } from "crypto";
+import { randomBytes, timingSafeEqual, randomInt, randomUUID } from "crypto";
 import path from "path";
 import fs from "fs";
 import { storage, transferLedgerReference, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
@@ -33,6 +33,7 @@ import {
   unfreezeBlockedMessage,
 } from "../cards/status.js";
 import * as cardLifecycle from "../cards/lifecycle";
+import * as issuanceHttp from "../cards/issuanceHttp.js";
 import { CARD_PIN_ATTEMPT_LIMIT } from "../cards/lifecycle";
 import { emailCardCreated, emailCardCreationFailed, emailCardFunded, emailCardUnfrozen } from "../cards/emails";
 import { enqueueEmail } from "../email/outbox";
@@ -472,6 +473,7 @@ import {
   idempotent,
   bindMoneyInFlight,
   readIdempotencyKey,
+  fingerprintRequest,
   fingerprintOf,
   creditNoteTag,
   isDuplicateCreditMarker,
@@ -6059,9 +6061,17 @@ export async function registerRoutes(
             ...(isNin ? { ninVerified: true, ninEncrypted: encryptPii(idNumber) } : {}),
             kycIdType: idTypeCode,
             kycIdNumberEncrypted: encryptPii(idNumber),
+            identityStatus: "VERIFIED",
+            identityPendingSince: null,
             kycTier: 2,
             updatedAt: new Date(),
           }).where(eq(users.id, userId));
+          await cardKycSync.enqueueCardKycSyncStrict(tx as any, {
+            userId, tier: 1, reason: "tier2_backfill",
+          });
+          await cardKycSync.enqueueCardKycSyncStrict(tx as any, {
+            userId, tier: 2, reason: "tier2_document_verified",
+          });
         });
       } catch (feeErr: any) {
         if (feeErr?.message === "INSUFFICIENT_KYC_FEE") {
@@ -6074,13 +6084,6 @@ export async function registerRoutes(
       if (user.email) {
         sendEmail({ to: user.email, subject: "NIN Verified — Tier 2 Unlocked", html: ninVerifiedEmailHtml(user.firstName || "there") }).catch(() => {});
       }
-
-      cardKycSync.enqueueCardKycSync({ userId, tier: 1, reason: "tier2_backfill" }).catch(() => {});
-      cardKycSync.enqueueCardKycSync({
-        userId,
-        tier: 2,
-        reason: "tier2_document_verified",
-      }).catch(() => {});
 
       cardKycSync.retryCardKycNow(userId, "tier2_just_verified").catch(() => {});
 
@@ -9205,7 +9208,12 @@ export async function registerRoutes(
       }
 
       const visible = includeArchived ? cards : cards.filter((c: any) => !c.archivedAt);
-      res.json(visible.map(toSafeCard));
+      const issuance = await import("../cards/issuance.js");
+      const issuanceMetadata = await issuance.issuanceMetadataForOwner(userId);
+      res.json(visible.map((card: any) => ({
+        ...toSafeCard(card),
+        ...(issuanceMetadata.get(String(card.cardId)) ?? {}),
+      })));
     } catch (e: any) {
       internalError(res, e, "Failed to load cards");
     }
@@ -9498,20 +9506,8 @@ export async function registerRoutes(
       const [limitSetting] = await db.select().from(cardSettings)
         .where(eq(cardSettings.key, "max_live_cards_per_currency"));
       const maxPerCurrency = Math.max(1, parseInt(limitSetting?.value ?? "1", 10) || 1);
-      const existing = await storage.getVirtualCards(userId);
-      const liveSameCurrency = existing.filter(
-        (c: any) => c.currency === normalizedCurrency && c.status !== "terminated",
-      );
-      if (liveSameCurrency.length >= maxPerCurrency) {
-        res.status(409).json({
-          code: "CARD_LIMIT_REACHED",
-          message:
-            maxPerCurrency === 1
-              ? `You already have a ${normalizedCurrency} card. Terminate it before creating another.`
-              : `You can hold at most ${maxPerCurrency} ${normalizedCurrency} cards. Terminate one before creating another.`,
-        });
-        return;
-      }
+      // The authoritative card-limit check runs inside prepareCardIssuance's transaction,
+      // after same-key replay is resolved, so a committed 202 can always be replayed.
 
       if (cardIssuer.cardIssuingConfigured(normalizedCurrency) && !cardAdapter.CARDS_ARE_FABRICATED) {
         try {
@@ -9567,142 +9563,46 @@ export async function registerRoutes(
         return;
       }
 
-      let feeCharged = false;
-      if (issuanceFee > 0) {
-        const debited = await db.transaction(async (tx) => {
-          const [row] = await tx
-            .update(wallets)
-            .set({ balance: sql`${wallets.balance} - ${issuanceFee.toFixed(2)}::numeric` })
-            .where(sql`${wallets.id} = ${feeWallet.id} AND ${wallets.balance} >= ${issuanceFee.toFixed(2)}::numeric`)
-            .returning();
-          if (!row) return null;
-          const [feeTransaction] = await tx.insert(transactions).values({
-            fromWalletId: feeWallet.id,
-            toWalletId: null,
-            amount: issuanceFee.toFixed(2),
-            type: "card_issuance_fee",
-            status: "completed",
-            note: `${normalizedCurrency} card issuance fee (${feeLabel})`,
-            ...runningBalance(row.balance, issuanceFee.toFixed(2), "DEBIT"),
-          }).returning({ reference: transactions.walletTransactionReference });
-          return { wallet: row, reference: feeTransaction!.reference };
+      const requestFingerprint = fingerprintRequest({
+        currency: normalizedCurrency,
+        network: chosenNetwork ?? null,
+        expectedNgn,
+      });
+      const idempotencyKey = readIdempotencyKey(req) ?? `auto:${randomUUID()}`;
+      const issuanceWorker = await import("../cards/issuance.js");
+      let queued;
+      try {
+        queued = await issuanceWorker.prepareCardIssuance({
+          userId,
+          currency: normalizedCurrency,
+          network: chosenNetwork,
+          nameOnCard,
+          idempotencyKey,
+          requestFingerprint,
+          quote: { ...issuance, issuanceUsd: issuancePricing.issuanceUsd },
+          issuanceFeeNgn: issuanceFee,
+          feeLabel,
+          maxPerCurrency,
+          walletId: feeWallet.id,
+          issuanceUsd: issuancePricing.issuanceUsd,
         });
-        if (!debited) {
-          const shortfall = issuanceFee - parseFloat(feeWallet.balance);
-          res.status(400).json({
-            code: "INSUFFICIENT_BALANCE_FOR_CARD_FEE",
-            message:
-              `Creating a ${normalizedCurrency} card costs ${feeLabel} (₦${issuanceFee.toLocaleString("en-NG", { minimumFractionDigits: 2 })}). ` +
-              `Top up your wallet with at least ₦${Math.max(0, shortfall).toLocaleString("en-NG", { minimumFractionDigits: 2 })} and try again.`,
-            feeNgn: issuanceFee,
+      } catch (issueErr: any) {
+        if (issueErr instanceof issuanceWorker.IssuanceConflictError) {
+          const insufficient = issueErr.message === "INSUFFICIENT_BALANCE_FOR_CARD_FEE";
+          res.status(insufficient ? 400 : issueErr.code === "IDEMPOTENCY_KEY_REUSED" ? 422 : 409).json({
+            code: insufficient ? "INSUFFICIENT_BALANCE_FOR_CARD_FEE" : issueErr.code,
+            message: insufficient
+              ? `Creating a ${normalizedCurrency} card costs ${feeLabel}. Top up your wallet and try again.`
+              : issueErr.message,
           });
           return;
         }
-        await bindMoneyInFlight(
-          req,
-          `card.create:fee=${debited.reference}`,
-        );
-        feeCharged = true;
-      }
-
-      const refundIssuanceFee = async (reason: string) => {
-        if (!feeCharged) return;
-        try {
-          const refund = await storage.creditWallet(
-            feeWallet.id,
-            issuanceFee,
-            `Refund — ${normalizedCurrency} card issuance fee (${reason})`,
-            "card_issuance_refund",
-          );
-          console.log(`[Cards] Refunded ₦${issuanceFee.toFixed(2)} issuance fee to ${userId}: ${reason}`);
-
-          await emailCardCreationFailed({
-            userId,
-            attemptRef: String(refund.transaction.id),
-            refundedNgn: issuanceFee,
-            newBalanceNgn: parseFloat(refund.wallet.balance),
-            reason,
-          }).catch(() => {});
-        } catch (refundErr: any) {
-          console.error(
-            `[Cards] CRITICAL: issuance fee refund FAILED for user ${userId}, amount ₦${issuanceFee.toFixed(2)} — requires manual credit:`,
-            refundErr?.message,
-          );
-        }
-      };
-
-      let card;
-      try {
-        card = await cardAdapter.createCard({
-          userId,
-          currency: normalizedCurrency,
-          nameOnCard,
-          network: chosenNetwork,
-          cardholder: {
-            phone: verifiedProfile.profile.phone,
-            documentType: verifiedProfile.profile.documentType,
-            documentNumber: verifiedProfile.profile.documentNumber,
-          },
-        });
-      } catch (issueErr) {
-        await refundIssuanceFee("card could not be issued");
         throw issueErr;
       }
-
-      let dbCard;
-      try {
-        dbCard = await storage.createVirtualCard({
-          userId,
-          cardId: card.cardId,
-          maskedNumber: card.maskedNumber,
-          fullCardNumberEncrypted: card.fullCardNumber ? encryptPii(card.fullCardNumber) : undefined,
-          expiryMonth: card.expiryMonth,
-          expiryYear: card.expiryYear,
-          cardType: card.cardType,
-          currency: card.currency,
-          balance: card.balance,
-          nameOnCard,
-          status: card.status,
-          provider: cardAdapter.CARDS_ARE_FABRICATED
-            ? undefined
-            : cardIssuer.cardIssuerName(normalizedCurrency),
-        } as any);
-      } catch (persistErr) {
-        await refundIssuanceFee("card record could not be saved");
-        throw persistErr;
+      if ((queued as any).feeReference) {
+        await bindMoneyInFlight(req, `card.create:issuance=${queued.issuanceId};fee=${(queued as any).feeReference}`);
       }
-
-      if (feeCharged) {
-        await db.insert(cardTransactions).values({
-          cardId: card.cardId,
-          userId,
-          amount: normalizedCurrency === "USD" ? (-issuancePricing.issuanceUsd).toFixed(2) : (-issuanceFee).toFixed(2),
-          currency: normalizedCurrency,
-          type: "FEE",
-          status: "SUCCESS",
-          description: "Card issuance fee",
-          ...(issuance.baseRate !== null
-            ? {
-                sourceAmountNgn: issuanceFee.toFixed(2),
-                fxRate: issuance.baseRate.toFixed(4),
-                fxBaseRate: issuance.baseRate.toFixed(4),
-                fxMarkupRate: "0.000000",
-                fxSpreadNgn: "0.00",
-              }
-            : {}),
-        }).catch((e: any) => console.error(`[Cards] issuance fee card-tx insert failed for ${card.cardId}:`, e.message));
-      }
-
-      void emailCardCreated({
-        userId,
-        cardId: card.cardId,
-        maskedNumber: card.maskedNumber ?? null,
-        currency: normalizedCurrency,
-        initialBalanceUsd: parseFloat(String(card.balance ?? "0")),
-        feeNgn: feeCharged ? issuanceFee : 0,
-      });
-
-      res.json({ ...toSafeCard(dbCard), issuanceFeeNgn: feeCharged ? issuanceFee : 0 });
+      issuanceHttp.sendAcceptedIssuance(res, queued);
     } catch (e: any) {
       if (e instanceof PaymentError) {
         recordProviderFailure(e.provider, "POST /cards", e);
@@ -9719,6 +9619,8 @@ export async function registerRoutes(
       internalError(res, e, "Failed to create card");
     }
   });
+
+  app.get("/api/cards/issuances/:id", isAuthenticated, issuanceHttp.ownerIssuanceStatusHandler((req) => getUserId(req)));
 
   app.post("/api/cards/:cardId/freeze", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
@@ -19821,6 +19723,21 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       internalError(res, e);
     }
   });
+
+  app.get("/api/admin/card-issuances/review", isAdminMiddleware, requirePermission("cards.read"), issuanceHttp.issuanceReviewQueueHandler);
+
+  const issuanceResolutionActor = (req: any) => ({
+    id: String(req.staff?.id ?? getUserId(req)),
+    email: String(req.staff?.email ?? "unknown"),
+    role: String(req.staff?.role ?? adminRoleOf(req.staffFlags) ?? "CARD"),
+    staffId: req.staff?.staffId ? String(req.staff.staffId) : null,
+    ipAddress: getClientIp(req),
+    userAgent: req.headers["user-agent"] ? String(req.headers["user-agent"]) : null,
+  });
+
+  app.post("/api/admin/card-issuances/:issuanceId/link-card", isAdminMiddleware, requirePermission("cards.manage"), issuanceHttp.linkProviderCardHandler(issuanceResolutionActor));
+
+  app.post("/api/admin/card-issuances/:issuanceId/refund", isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("refunds.approve"), issuanceHttp.attestedRefundHandler(issuanceResolutionActor));
 
 
   app.get("/api/admin/card-withdrawals/needs-review", isAdminMiddleware, isCardAdminMiddleware, async (_req, res) => {

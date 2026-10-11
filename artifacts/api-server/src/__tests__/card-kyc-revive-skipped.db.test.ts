@@ -34,6 +34,7 @@ vi.mock("../kyc", async (importOriginal) => ({
 const { reviveSkippedCardKycSync, retryCardKycNow, enqueueCardKycSync } = await import(
   "../cards/kycSync"
 );
+const { VERIFIED_KYC_BACKFILL_SQL } = await import("../migrate_swerv.js");
 
 const USER = "user-xally";
 
@@ -66,11 +67,11 @@ async function seedUser(patch: Record<string, unknown> = {}) {
   );
 }
 
-async function seedRow(patch: { status: string; tier?: number; lastError?: string | null; attempts?: number }) {
+async function seedRow(patch: { status: string; tier?: number; lastError?: string | null; attempts?: number; operation?: string | null }) {
   await client.query(
-    `INSERT INTO card_kyc_sync (user_id, provider, tier, status, attempts, last_error, next_attempt_at, created_at, updated_at)
-     VALUES ($1, 'swerv', $2, $3, $4, $5, now(), now(), now())`,
-    [USER, patch.tier ?? 2, patch.status, patch.attempts ?? 0, patch.lastError ?? null],
+    `INSERT INTO card_kyc_sync (user_id, provider, tier, status, attempts, operation, last_error, next_attempt_at, created_at, updated_at)
+     VALUES ($1, 'swerv', $2, $3, $4, $5, $6, now(), now(), now())`,
+    [USER, patch.tier ?? 2, patch.status, patch.attempts ?? 0, patch.operation ?? null, patch.lastError ?? null],
   );
 }
 
@@ -122,6 +123,11 @@ beforeAll(async () => {
       last_error text,
       next_attempt_at timestamptz,
       synced_at timestamptz,
+      claim_token uuid,
+      lease_expires_at timestamptz,
+      provider_call_started_at timestamptz,
+      provider_accepted_at timestamptz,
+      review_after timestamptz,
       created_at timestamptz NOT NULL DEFAULT now(),
       updated_at timestamptz NOT NULL DEFAULT now(),
       UNIQUE (user_id, provider, tier)
@@ -177,6 +183,22 @@ describe("the reported customer", () => {
 });
 
 describe("what must never be revived", () => {
+  it("revives a genuinely verified legacy backfill row with no stored error", async () => {
+    await seedUser({ identity_status: "VERIFIED" });
+    await seedRow({ status: "skipped", operation: "verified_tier_backfill", lastError: null });
+
+    expect(await reviveSkippedCardKycSync(USER, "configuration_enabled")).toBe(1);
+    expect((await rowState())?.status).toBe("pending");
+  });
+
+  it("does not revive a null-error skipped row without backfill provenance", async () => {
+    await seedUser({ identity_status: "VERIFIED" });
+    await seedRow({ status: "skipped", operation: "operator_hold", lastError: null });
+
+    expect(await reviveSkippedCardKycSync(USER, "configuration_enabled")).toBe(0);
+    expect((await rowState())?.status).toBe("skipped");
+  });
+
   it("leaves an issuer-side identity collision alone", async () => {
     await seedUser({ identity_status: "VERIFIED" });
     await seedRow({
@@ -252,6 +274,29 @@ describe("what must never be revived", () => {
 
     expect(await reviveSkippedCardKycSync(USER, "test")).toBe(1);
     expect((await rowState(3))?.status).toBe("pending");
+  });
+});
+
+describe("deployment backfill conflict revival", () => {
+  it("revives only genuinely verified configuration-skipped conflicts", async () => {
+    await seedUser({ identity_status: "VERIFIED" });
+    await seedRow({ status: "skipped", operation: "verified_tier_backfill", lastError: null, attempts: 7 });
+
+    await client.query(VERIFIED_KYC_BACKFILL_SQL, ["pending", "swerv"]);
+
+    const revived = await rowState();
+    expect(revived).toMatchObject({ status: "pending", attempts: 0, last_error: null, due: true });
+  });
+
+  it("does not revive review or terminal skipped conflicts", async () => {
+    await seedUser({ identity_status: "VERIFIED", kyc_tier: 3 });
+    await seedRow({ status: "needs_review", tier: 2, operation: "verified_tier_backfill", lastError: "operator review" });
+    await seedRow({ status: "skipped", tier: 3, operation: "verified_tier_backfill", lastError: "BVN has been used by another customer" });
+
+    await client.query(VERIFIED_KYC_BACKFILL_SQL, ["pending", "swerv"]);
+
+    expect((await rowState(2))?.status).toBe("needs_review");
+    expect((await rowState(3))?.status).toBe("skipped");
   });
 });
 

@@ -169,6 +169,8 @@ function CardsScreen() {
    * the card the carousel is already showing at index 0.
    */
   const target = activeCard ?? cards[0];
+  const targetPending = target?.status === 'pending';
+  const hasPendingCard = cards.some((card) => card.status === 'pending');
 
   /*
    * The row these belong to only renders when there is at least one card, so
@@ -178,7 +180,7 @@ function CardsScreen() {
    * "Freeze" could open a card-creation flow.
    */
   const openTarget = (params?: Record<string, string>) => {
-    if (!target) return;
+    if (!target || target.status === 'pending') return;
     router.push({ pathname: '/card-detail', params: { cardId: target.cardId, ...params } });
   };
 
@@ -259,6 +261,10 @@ function CardsScreen() {
       onPress: () => router.push('/create-card'),
     },
   ];
+
+  const visibleManageActions = hasPendingCard
+    ? manageActions.filter((action) => action.label !== 'Request New Card')
+    : manageActions;
 
   const hasCards = !isLoading && cards.length > 0;
 
@@ -428,6 +434,17 @@ function CardsScreen() {
               total it replaces was a sum across every card, sitting where it looked like the balance
               of whichever card happened to be on screen.
             */}
+            {targetPending && (
+              <View style={[styles.balanceStrip, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                {target?.issuanceOperatorActionRequired
+                  ? <Feather name="alert-triangle" size={18} color={colors.primary} />
+                  : <ActivityIndicator size="small" color={colors.primary} />}
+                <Text style={[styles.balanceStripLabel, { color: colors.foreground, flex: 1 }]}>
+                  {target?.issuanceMessage ?? 'This card is still being issued. Actions stay unavailable while the server finishes; creating another card will not speed it up.'}
+                </Text>
+              </View>
+            )}
+
             {!!target && (
               <View
                 style={[styles.balanceStrip, { backgroundColor: colors.card, borderColor: colors.border }]}
@@ -472,8 +489,10 @@ function CardsScreen() {
                 return (
                   <TouchableOpacity
                     key={a.label}
+                    disabled={targetPending}
                     style={[
                       styles.primaryAction,
+                      targetPending ? { opacity: 0.45 } : null,
                       filled
                         ? { backgroundColor: colors.primary, borderColor: colors.primary }
                         : { backgroundColor: colors.card, borderColor: colors.border },
@@ -512,11 +531,13 @@ function CardsScreen() {
             <View
               style={[styles.manageList, { backgroundColor: colors.card, borderColor: colors.border }]}
             >
-              {manageActions.map((a, i) => (
+              {visibleManageActions.map((a, i) => (
                 <TouchableOpacity
                   key={a.label}
+                  disabled={targetPending}
                   style={[
                     styles.manageRow,
+                    targetPending ? { opacity: 0.45 } : null,
                     i > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border } : null,
                   ]}
                   onPress={a.onPress}

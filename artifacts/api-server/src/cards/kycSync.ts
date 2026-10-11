@@ -1,4 +1,5 @@
-import { and, asc, eq, lte, sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { eq, sql } from "drizzle-orm";
 import { db } from "../db";
 import { users } from "@workspace/db";
 import { decryptPii } from "../kyc";
@@ -19,6 +20,7 @@ export const FULL_KYC_TIER = 2;
 const RETRY_BACKOFF_MINUTES = [1, 5, 15, 60, 240] as const;
 
 const MAX_ATTEMPTS = 12;
+export const KYC_VERDICT_REVIEW_AFTER_MS = 24 * 60 * 60_000;
 
 // Keep a pass shorter than the scheduler lease even when every Swerv request reaches its
 // timeout (including the one allowed auth retry). This queue creates external identities, so
@@ -31,6 +33,25 @@ function nextAttemptAt(attempts: number): Date {
   return new Date(Date.now() + minutes * 60_000);
 }
 
+type SqlExecutor = { execute(query: unknown): Promise<unknown> };
+
+/** Transaction-aware enqueue used at identity-promotion commit boundaries. Never swallows failure. */
+export async function enqueueCardKycSyncStrict(
+  executor: SqlExecutor,
+  args: { userId: string; tier: number; provider?: ProviderName; reason?: string },
+): Promise<void> {
+  if (!SYNCABLE_TIERS.includes(args.tier)) {
+    throw new Error(`Unsupported card KYC tier ${args.tier}`);
+  }
+  const provider = args.provider ?? cardIssuerName(KYC_SYNC_CURRENCY);
+  const configured = cardIssuingConfigured(KYC_SYNC_CURRENCY);
+  await executor.execute(sql`
+    INSERT INTO card_kyc_sync (user_id, provider, tier, status, next_attempt_at, operation, created_at, updated_at)
+    VALUES (${args.userId}, ${provider}, ${args.tier}, ${configured ? "pending" : "skipped"}, now(), ${args.reason ?? null}, now(), now())
+    ON CONFLICT (user_id, provider, tier) DO NOTHING
+  `);
+}
+
 export async function enqueueCardKycSync(args: {
   userId: string;
   tier: number;
@@ -39,20 +60,13 @@ export async function enqueueCardKycSync(args: {
 }): Promise<void> {
   try {
     if (!SYNCABLE_TIERS.includes(args.tier)) return;
-
     const provider = args.provider ?? cardIssuerName(KYC_SYNC_CURRENCY);
-
     const configured = cardIssuingConfigured(KYC_SYNC_CURRENCY);
-
+    // Best-effort callers retain the old insert-only behavior: they must never pull a failed
+    // worker row ahead of its persisted backoff. Promotion call sites use the strict helper.
     await db.execute(sql`
       INSERT INTO card_kyc_sync (user_id, provider, tier, status, next_attempt_at, operation, created_at, updated_at)
-      VALUES (
-        ${args.userId}, ${provider}, ${args.tier},
-        ${configured ? "pending" : "skipped"},
-        now(),
-        ${args.reason ?? null},
-        now(), now()
-      )
+      VALUES (${args.userId},${provider},${args.tier},${configured ? "pending" : "skipped"},now(),${args.reason ?? null},now(),now())
       ON CONFLICT (user_id, provider, tier) DO NOTHING
     `);
   } catch (err) {
@@ -83,47 +97,6 @@ export async function enqueueAllApprovedTiers(userId: string, reason?: string): 
   }
 }
 
-type IssuerVerdict = {
-  cardEligible?: boolean;
-  status?: string | null;
-};
-
-async function refreshIssuerVerdict(
-  userId: string,
-  provider: ProviderName,
-  customerId: string,
-  currency: CardCurrency,
-): Promise<IssuerVerdict | undefined> {
-  try {
-    const issuer = cardIssuerFor(currency);
-    if (typeof issuer.getCustomer !== "function") return undefined;
-
-    const customer = await issuer.getCustomer(customerId);
-    const verdict = customer.cardEligible;
-
-    await saveProviderCustomer({
-      userId,
-      provider,
-      customerId,
-      status: customer.status,
-      tier: customer.providerTier ?? null,
-      cardEligible: verdict ?? null,
-    });
-
-    console.log(
-      `[CardKycSync] re-read ${provider} customer ${customerId} for user ${userId}: ` +
-        `status ${customer.status}, cardEligible ${verdict ?? "unknown"}`,
-    );
-    return { cardEligible: verdict, status: customer.status };
-  } catch (err) {
-    console.warn(
-      `[CardKycSync] could not re-read the issuer verdict for user ${userId}: ` +
-        `${err instanceof Error ? err.message : String(err)}`,
-    );
-    return undefined;
-  }
-}
-
 export async function retryCardKycNow(userId: string, reason?: string): Promise<void> {
   try {
     const result = await db.execute(sql`
@@ -131,7 +104,7 @@ export async function retryCardKycNow(userId: string, reason?: string): Promise<
          SET next_attempt_at = now(),
              updated_at = now()
        WHERE user_id = ${userId}
-         AND status IN ('pending', 'failed')
+         AND status = 'pending'
          AND next_attempt_at > now()
     `);
     const moved = (result as unknown as { rowCount?: number }).rowCount ?? 0;
@@ -163,7 +136,7 @@ export async function reviveSkippedCardKycSync(userId: string, reason?: string):
   let revived = 0;
   try {
     const rows = await db.execute(sql`
-      SELECT id, tier, provider, last_error
+      SELECT id, tier, provider, operation, last_error
         FROM card_kyc_sync
        WHERE user_id = ${userId}
          AND status = 'skipped'
@@ -173,11 +146,14 @@ export async function reviveSkippedCardKycSync(userId: string, reason?: string):
     for (const row of candidates) {
       const lastError = String(row.last_error ?? "");
       const refusal = REVIVABLE_REFUSALS.find((r) => lastError.startsWith(`${r}:`));
-      const provider = String(row.provider ?? "");
+      const provider = String(row.provider ?? "") as ProviderName;
+      const configurationSkip =
+        (row.operation === "verified_tier_backfill" && !lastError)
+        || lastError.toLowerCase().includes(`${provider.toLowerCase()} is not configured`);
       let configurationRecovered = false;
-      if (provider === "swerv" && /\bswerv is not configured\b/i.test(lastError)) {
+      if (configurationSkip && provider === cardIssuerName(KYC_SYNC_CURRENCY)) {
         try {
-          assertProviderUsable("swerv");
+          assertProviderUsable(provider as Parameters<typeof assertProviderUsable>[0]);
           configurationRecovered = cardIssuingConfigured(KYC_SYNC_CURRENCY);
         } catch {
           configurationRecovered = false;
@@ -416,249 +392,282 @@ export interface SyncStats {
 }
 
 export async function drainCardKycSync(): Promise<SyncStats> {
-  const stats: SyncStats = {
-    considered: 0,
-    synced: 0,
-    retried: 0,
-    abandoned: 0,
-    skipped: 0,
-    advanced: 0,
-  };
-
-  let due: Array<Record<string, unknown>>;
+  const stats: SyncStats = { considered: 0, synced: 0, retried: 0, abandoned: 0, skipped: 0, advanced: 0 };
+  const claimToken = randomUUID();
+  let due: Array<Record<string, unknown>> = [];
   try {
     const result = await db.execute(sql`
-      SELECT id, user_id, provider, tier, attempts
-      FROM card_kyc_sync
-      WHERE status IN ('pending', 'failed') AND next_attempt_at <= now()
-      ORDER BY next_attempt_at ASC
-      LIMIT ${BATCH_SIZE}
+      WITH candidates AS (
+        SELECT id
+          FROM card_kyc_sync
+         WHERE ((status IN ('pending','failed','awaiting_verdict') AND next_attempt_at <= now())
+             OR (status = 'processing' AND lease_expires_at <= now()))
+         ORDER BY next_attempt_at ASC, user_id ASC, tier ASC
+         FOR UPDATE SKIP LOCKED
+         LIMIT ${BATCH_SIZE}
+      )
+      UPDATE card_kyc_sync q
+         SET status = 'processing', claim_token = ${claimToken}::uuid,
+             lease_expires_at = now() + interval '10 minutes', updated_at = now()
+        FROM candidates c
+       WHERE q.id = c.id
+      RETURNING q.id, q.user_id, q.provider, q.tier, q.attempts,
+                q.provider_call_started_at, q.provider_accepted_at,
+                q.customer_create_started_at, q.customer_create_accepted_at,
+                q.review_after
     `);
     due = normaliseRows(result);
   } catch (err) {
-    console.error(
-      `[CardKycSync] could not read the queue: ${err instanceof Error ? err.message : String(err)}`,
-    );
+    console.error(`[CardKycSync] could not claim queue rows: ${err instanceof Error ? err.message : String(err)}`);
     return stats;
   }
 
   stats.considered = due.length;
-
   for (const row of due) {
     const id = Number(row.id);
-    const userId = String(row.user_id);
-    const provider = String(row.provider) as ProviderName;
-    const tier = Number(row.tier);
+    const args = {
+      userId: String(row.user_id),
+      provider: String(row.provider) as ProviderName,
+      tier: Number(row.tier),
+    };
     const attempts = Number(row.attempts ?? 0);
-
     try {
-      const outcome = await syncOne({ userId, provider, tier });
+      if (row.customer_create_started_at && !row.customer_create_accepted_at) {
+        const mapping = await getProviderCustomer(args.userId, args.provider);
+        if (!mapping?.customerId) {
+          // A non-idempotent provider create may already have succeeded. With no provider ID
+          // to read back safely, resubmission could create a second identity, so stop here.
+          await markClaimedNeedsReview(id, claimToken, "create_customer outcome is uncertain after provider call; local mapping is absent and the call was not resubmitted");
+          stats.skipped++;
+          continue;
+        }
+        await db.execute(sql`
+          UPDATE card_kyc_sync SET customer_create_accepted_at=COALESCE(customer_create_accepted_at,now()),updated_at=now()
+           WHERE id=${id} AND status='processing' AND claim_token=${claimToken}::uuid
+        `);
+        if (args.tier > 1) {
+          await markClaimedAdvanced(id, claimToken, attempts, "create_customer_recovered", "customer mapping was already durable; FULL KYC will run on the next claimed pass");
+          stats.advanced++;
+        } else {
+          await markClaimedSynced(id, claimToken, "create_customer_recovered");
+          stats.synced++;
+        }
+        continue;
+      }
+      if (row.provider_call_started_at || row.provider_accepted_at) {
+        const reviewExpired = attempts >= MAX_ATTEMPTS
+          || (!!row.review_after && new Date(String(row.review_after)).getTime() <= Date.now());
+        if (reviewExpired) {
+          await markClaimedNeedsReview(id, claimToken, "issuer KYC verdict was not resolved within the bounded review window");
+          stats.skipped++;
+          continue;
+        }
+        const verdict = await pollVerdict(args);
+        if (verdict.kind === "synced") {
+          await markClaimedSynced(id, claimToken, verdict.operation);
+          stats.synced++;
+        } else if (verdict.kind === "needs_review") {
+          await markClaimedNeedsReview(id, claimToken, verdict.detail);
+          stats.skipped++;
+        } else {
+          await markClaimedAwaiting(id, claimToken, attempts, verdict.detail);
+          stats.retried++;
+        }
+        continue;
+      }
+
+      const outcome = await syncOne(
+        args,
+        async () => {
+          const fenced = normaliseRows(await db.execute(sql`
+            UPDATE card_kyc_sync
+               SET provider_call_started_at=COALESCE(provider_call_started_at,now()),
+                   review_after=COALESCE(review_after,${new Date(Date.now() + KYC_VERDICT_REVIEW_AFTER_MS)}),
+                   lease_expires_at=now()+interval '10 minutes',updated_at=now()
+             WHERE id=${id} AND status='processing' AND claim_token=${claimToken}::uuid
+            RETURNING id
+          `));
+          if (fenced.length === 0) throw new Error("STALE_KYC_CLAIM_BEFORE_PROVIDER_CALL");
+        },
+        async () => {
+          const accepted = normaliseRows(await db.execute(sql`
+            UPDATE card_kyc_sync SET provider_accepted_at=COALESCE(provider_accepted_at,now()),updated_at=now()
+             WHERE id=${id} AND status='processing' AND claim_token=${claimToken}::uuid
+            RETURNING id
+          `));
+          if (accepted.length === 0) {
+            // The call may have succeeded, so this is deliberately handled as ambiguity by
+            // the outer worker; never submit it again merely because the claim moved.
+            throw new Error("STALE_KYC_CLAIM_AFTER_PROVIDER_ACCEPTANCE");
+          }
+        },
+        async () => {
+          const fenced = normaliseRows(await db.execute(sql`
+            UPDATE card_kyc_sync
+               SET customer_create_started_at=COALESCE(customer_create_started_at,now()),
+                   operation='create_customer',review_after=COALESCE(review_after,${new Date(Date.now() + KYC_VERDICT_REVIEW_AFTER_MS)}),
+                   lease_expires_at=now()+interval '10 minutes',updated_at=now()
+             WHERE id=${id} AND status='processing' AND claim_token=${claimToken}::uuid
+            RETURNING id
+          `));
+          if (fenced.length === 0) throw new Error("STALE_CUSTOMER_CREATE_CLAIM_BEFORE_PROVIDER_CALL");
+        },
+        async () => {
+          const accepted = normaliseRows(await db.execute(sql`
+            UPDATE card_kyc_sync SET customer_create_accepted_at=COALESCE(customer_create_accepted_at,now()),updated_at=now()
+             WHERE id=${id} AND status='processing' AND claim_token=${claimToken}::uuid
+            RETURNING id
+          `));
+          if (accepted.length === 0) throw new Error("STALE_CUSTOMER_CREATE_CLAIM_AFTER_MAPPING");
+        },
+      );
       if (outcome.kind === "synced") {
-        await markSynced(id, outcome.operation);
-        stats.synced += 1;
+        await markClaimedSynced(id, claimToken, outcome.operation);
+        stats.synced++;
+      } else if (outcome.kind === "awaiting_verdict") {
+        await markClaimedAwaiting(id, claimToken, attempts, outcome.detail);
+        stats.retried++;
       } else if (outcome.kind === "advanced") {
-        const abandoned = await markAdvanced(id, attempts, outcome.operation, outcome.detail);
-        if (abandoned) stats.abandoned += 1;
-        else stats.advanced += 1;
+        await markClaimedAdvanced(id, claimToken, attempts, outcome.operation, outcome.detail);
+        stats.advanced++;
       } else if (outcome.kind === "skipped") {
-        await markSkipped(id, outcome.detail);
-        stats.skipped += 1;
+        await markClaimedSkipped(id, claimToken, outcome.detail);
+        stats.skipped++;
       } else {
-        const abandoned = await markFailed(id, attempts, outcome.detail);
-        if (abandoned) stats.abandoned += 1;
-        else stats.retried += 1;
+        const abandoned = await markClaimedFailed(id, claimToken, attempts, outcome.detail);
+        if (abandoned) stats.abandoned++; else stats.retried++;
       }
     } catch (err) {
-      const abandoned = await markFailed(
-        id,
-        attempts,
-        err instanceof Error ? err.message : String(err),
-      ).catch(() => false);
-      if (abandoned) stats.abandoned += 1;
-      else stats.retried += 1;
+      const abandoned = await markClaimedFailed(id, claimToken, attempts, err instanceof Error ? err.message : String(err)).catch(() => false);
+      if (abandoned) stats.abandoned++; else stats.retried++;
     }
-  }
-
-  if (stats.considered > 0) {
-    console.log(
-      `[CardKycSync] considered=${stats.considered} synced=${stats.synced} ` +
-        `advanced=${stats.advanced} retried=${stats.retried} ` +
-        `abandoned=${stats.abandoned} skipped=${stats.skipped}`,
-    );
   }
   return stats;
 }
 
 type SyncOutcome =
   | { kind: "synced"; operation: string }
+  | { kind: "awaiting_verdict"; operation: string; detail: string }
   | { kind: "advanced"; operation: string; detail: string }
   | { kind: "skipped"; detail: string }
   | { kind: "failed"; detail: string };
 
-async function syncOne(args: {
-  userId: string;
-  provider: ProviderName;
-  tier: number;
-}): Promise<SyncOutcome> {
-  const { userId, provider, tier } = args;
+type VerdictOutcome =
+  | { kind: "synced"; operation: string }
+  | { kind: "awaiting"; detail: string }
+  | { kind: "needs_review"; detail: string };
 
-  if (!cardIssuingConfigured(KYC_SYNC_CURRENCY)) {
-    return { kind: "skipped", detail: `${provider} is not configured` };
+async function pollVerdict(args: { userId: string; provider: ProviderName; tier: number }): Promise<VerdictOutcome> {
+  const existing = await getProviderCustomer(args.userId, args.provider);
+  if (!existing?.customerId) return { kind: "awaiting", detail: "provider customer mapping is temporarily unavailable" };
+  const customer = await cardIssuerFor(KYC_SYNC_CURRENCY).getCustomer(existing.customerId);
+  await saveProviderCustomer({
+    userId: args.userId, provider: args.provider, customerId: customer.customerId,
+    syncedKycTier: args.tier, status: customer.status, tier: customer.providerTier ?? null,
+    cardEligible: customer.cardEligible ?? null,
+  });
+  if (customer.cardEligible === true) return { kind: "synced", operation: `poll_kyc_tier_${args.tier}` };
+  if (customer.cardEligible === false && issuerHasReachedVerdict(customer.status)) {
+    return { kind: "needs_review", detail: `issuer terminal KYC status: ${customer.status}` };
   }
+  return { kind: "awaiting", detail: `issuer verdict pending (status ${customer.status || "unknown"})` };
+}
 
+async function syncOne(
+  args: { userId: string; provider: ProviderName; tier: number },
+  markProviderCallStarted?: () => Promise<void>,
+  markProviderAccepted?: () => Promise<void>,
+  markCustomerCreateStarted?: () => Promise<void>,
+  markCustomerMappingAccepted?: () => Promise<void>,
+): Promise<SyncOutcome> {
+  const { userId, provider, tier } = args;
+  if (!cardIssuingConfigured(KYC_SYNC_CURRENCY)) return { kind: "skipped", detail: `${provider} is not configured` };
   const built = await buildVerifiedProfile(userId, tier);
-  if (!built.ok) {
-    return { kind: "skipped", detail: `${built.refusal}: ${built.detail}` };
+  if (!built.ok) return { kind: "skipped", detail: `${built.refusal}: ${built.detail}` };
+  if (tier >= FULL_KYC_TIER && !built.profile.address?.postalCode) {
+    return { kind: "skipped", detail: "missing_address: FULL KYC requires street, city, state and postalCode" };
   }
 
   const issuer = cardIssuerFor(KYC_SYNC_CURRENCY);
   const existing = await getProviderCustomer(userId, provider);
-
-  let customer: CustomerDTO;
-  let operation: string;
-  let createdOnly = false;
-
   try {
     if (!existing?.customerId) {
-      customer = await issuer.createCustomer({
-        firstName: built.profile.firstName,
-        lastName: built.profile.lastName,
-        email: built.profile.email,
-        bvn: built.profile.bvn ?? "",
-        dateOfBirth: built.profile.dateOfBirth ?? "",
-        phone: built.profile.phone,
+      // Fence before the external create. If this call times out or the process dies after
+      // provider acceptance, lease recovery goes to review unless a durable mapping exists.
+      await markCustomerCreateStarted?.();
+      const customer = await issuer.createCustomer({
+        firstName: built.profile.firstName, lastName: built.profile.lastName,
+        email: built.profile.email, bvn: built.profile.bvn ?? "",
+        dateOfBirth: built.profile.dateOfBirth ?? "", phone: built.profile.phone,
       });
-      operation = "create_customer";
-      createdOnly = tier > 1;
-    } else {
-      customer = await issuer.submitCustomerKyc({
-        customerId: existing.customerId,
-        profile: built.profile,
-      });
-      operation = `submit_kyc_tier_${tier}`;
+      await saveProviderCustomer({ userId, provider, customerId: customer.customerId, syncedKycTier: 1, status: customer.status, tier: customer.providerTier ?? null, cardEligible: customer.cardEligible ?? null });
+      await markCustomerMappingAccepted?.();
+      if (tier > 1) return { kind: "advanced", operation: "create_customer", detail: `customer created; tier ${tier} FULL KYC is queued for the next claimed pass` };
+      return { kind: "synced", operation: "create_customer" };
     }
+
+    const submitOnly = (issuer as typeof issuer & {
+      submitCustomerKycOnly?: (params: { customerId: string; profile: VerifiedKycProfile }) => Promise<void>;
+    }).submitCustomerKycOnly;
+    if (submitOnly && tier >= FULL_KYC_TIER) {
+      // Persist that the non-idempotent call is about to start. A crash or timeout after
+      // this point is ambiguous, so recovery polls and never blindly re-submits.
+      await markProviderCallStarted?.();
+      await submitOnly.call(issuer, { customerId: existing.customerId, profile: built.profile });
+      // This distinct marker means the provider call returned acceptance.
+      await markProviderAccepted?.();
+      await saveProviderCustomer({ userId, provider, customerId: existing.customerId, syncedKycTier: tier, cardEligible: null });
+      return { kind: "awaiting_verdict", operation: `submit_kyc_tier_${tier}`, detail: "FULL KYC accepted; awaiting issuer verdict" };
+    }
+
+    const customer = await issuer.submitCustomerKyc({ customerId: existing.customerId, profile: built.profile });
+    await saveProviderCustomer({ userId, provider, customerId: customer.customerId, syncedKycTier: tier, status: customer.status, tier: customer.providerTier ?? null, cardEligible: customer.cardEligible ?? null });
+    if (tier >= FULL_KYC_TIER && customer.cardEligible !== true) {
+      return { kind: "awaiting_verdict", operation: `submit_kyc_tier_${tier}`, detail: "KYC submitted; awaiting issuer verdict" };
+    }
+    return { kind: "synced", operation: `submit_kyc_tier_${tier}` };
   } catch (err) {
-    if (err instanceof UnsupportedOperationError) {
-      return { kind: "skipped", detail: err.message };
-    }
+    if (err instanceof UnsupportedOperationError) return { kind: "skipped", detail: err.message };
     const message = err instanceof Error ? err.message : String(err);
-    if (/has been used by another customer/i.test(message)) {
-      return {
-        kind: "skipped",
-        detail:
-          `${message} — the identity on this profile is already registered to a different ` +
-          `customer at ${provider}, so retrying cannot clear it. An operator must free or merge ` +
-          `the duplicate registration before this customer can be verified.`,
-      };
-    }
-    if (/field validation for '?Document'?/i.test(message) || /Tier\d+\.Document/i.test(message)) {
-      return {
-        kind: "skipped",
-        detail:
-          `${message} — ${provider} requires a verified identity document for this tier and ` +
-          `PulsePay has none recorded for this customer. Retrying cannot add one: the document has ` +
-          `to be verified first, and only then will this tier be re-queued.`,
-      };
-    }
+    if (/has been used by another customer/i.test(message)) return { kind: "skipped", detail: `${message} — the identity is already registered at ${provider}; an operator must free or merge that issuer customer before retrying` };
+    if (/field validation for '?Document'?|Tier\d+\.Document/i.test(message)) return { kind: "skipped", detail: message };
     return { kind: "failed", detail: message };
   }
-
-  await saveProviderCustomer({
-    userId,
-    provider,
-    customerId: customer.customerId,
-    syncedKycTier: createdOnly ? 1 : tier,
-    status: customer.status,
-    cardEligible: customer.cardEligible ?? null,
-  });
-
-  if (createdOnly) {
-    console.log(
-      `[CardKycSync] created the ${provider} customer for user ${userId} ` +
-        `(${customer.customerId}); tier ${tier} KYC still to submit`,
-    );
-    return {
-      kind: "advanced",
-      operation,
-      detail:
-        `Customer created at ${provider}; only the tier-1 identity has been delivered. ` +
-        `The tier ${tier} submission needs a second pass, now that a customer id exists.`,
-    };
-  }
-
-  console.log(
-    `[CardKycSync] ${operation} for user ${userId} at ${provider} ` +
-      `(tier ${tier}, provider status ${customer.status})`,
-  );
-  return { kind: "synced", operation };
 }
 
-async function markSynced(id: number, operation: string): Promise<void> {
-  await db.execute(sql`
-    UPDATE card_kyc_sync
-    SET status = 'synced', operation = ${operation}, synced_at = now(),
-        last_error = NULL, updated_at = now()
-    WHERE id = ${id}
-  `);
+async function claimedUpdate(id: number, token: string, fragment: ReturnType<typeof sql>): Promise<void> {
+  await db.execute(sql`UPDATE card_kyc_sync SET ${fragment}, claim_token = NULL, lease_expires_at = NULL, updated_at = now() WHERE id = ${id} AND status = 'processing' AND claim_token = ${token}::uuid`);
 }
-
-async function markSkipped(id: number, detail: string): Promise<void> {
-  await db.execute(sql`
-    UPDATE card_kyc_sync
-    SET status = 'skipped', last_error = ${detail.slice(0, 500)}, updated_at = now()
-    WHERE id = ${id}
-  `);
+async function markClaimedSynced(id: number, token: string, operation: string) {
+  await claimedUpdate(id, token, sql`status='synced', operation=${operation}, synced_at=now(), last_error=NULL`);
 }
-
-async function markAdvanced(
-  id: number,
-  attemptsBefore: number,
-  operation: string,
-  detail: string,
-): Promise<boolean> {
+async function markClaimedSkipped(id: number, token: string, detail: string) {
+  await claimedUpdate(id, token, sql`status='skipped', last_error=${detail.slice(0, 500)}`);
+}
+async function markClaimedNeedsReview(id: number, token: string, detail: string) {
+  await claimedUpdate(id, token, sql`status='needs_review', last_error=${detail.slice(0, 500)}`);
+}
+async function markClaimedAdvanced(id: number, token: string, attemptsBefore: number, operation: string, detail: string) {
+  await claimedUpdate(id, token, sql`status='pending', attempts=${attemptsBefore + 1}, operation=${operation}, next_attempt_at=now(), last_error=${detail.slice(0, 500)}`);
+}
+async function markClaimedAwaiting(id: number, token: string, attemptsBefore: number, detail: string) {
   const attempts = attemptsBefore + 1;
-  const abandon = attempts >= MAX_ATTEMPTS;
-
-  await db.execute(sql`
-    UPDATE card_kyc_sync
-    SET status = ${abandon ? "abandoned" : "pending"},
-        attempts = ${attempts},
-        operation = ${operation},
-        next_attempt_at = ${abandon ? new Date(Date.now() + 24 * 3600_000) : sql`now()`},
-        last_error = ${detail.slice(0, 500)},
-        updated_at = now()
-    WHERE id = ${id}
-  `);
-
-  if (abandon) {
-    console.error(
-      `[CardKycSync] row ${id} abandoned after ${attempts} passes that each created a customer ` +
-        `without ever delivering the tier — needs review: ${detail.slice(0, 200)}`,
-    );
-  }
-  return abandon;
+  await claimedUpdate(id, token, sql`status='awaiting_verdict', attempts=${attempts}, next_attempt_at=${nextAttemptAt(attempts)}, last_error=${detail.slice(0, 500)}`);
+}
+async function markClaimedFailed(id: number, token: string, attemptsBefore: number, detail: string): Promise<boolean> {
+  const attempts = attemptsBefore + 1;
+  const abandoned = attempts >= MAX_ATTEMPTS;
+  await claimedUpdate(id, token, sql`status=${abandoned ? "abandoned" : "failed"}, attempts=${attempts}, next_attempt_at=${abandoned ? new Date(Date.now() + 86_400_000) : nextAttemptAt(attempts)}, last_error=${detail.slice(0, 500)}`);
+  return abandoned;
 }
 
-async function markFailed(id: number, attemptsBefore: number, detail: string): Promise<boolean> {
-  const attempts = attemptsBefore + 1;
-  const abandon = attempts >= MAX_ATTEMPTS;
-
-  await db.execute(sql`
-    UPDATE card_kyc_sync
-    SET status = ${abandon ? "abandoned" : "failed"},
-        attempts = ${attempts},
-        next_attempt_at = ${abandon ? new Date(Date.now() + 24 * 3600_000) : nextAttemptAt(attempts)},
-        last_error = ${detail.slice(0, 500)},
-        updated_at = now()
-    WHERE id = ${id}
-  `);
-
-  if (abandon) {
-    console.error(
-      `[CardKycSync] row ${id} abandoned after ${attempts} attempts — needs review: ${detail.slice(0, 200)}`,
-    );
+/** Webhooks settle the durable queue immediately instead of waiting for the next poll. */
+export async function settleCardKycVerdict(args: { userId: string; provider: ProviderName; cardEligible?: boolean; status?: string | null }): Promise<void> {
+  if (args.cardEligible === true) {
+    await db.execute(sql`UPDATE card_kyc_sync SET status='synced', synced_at=now(), claim_token=NULL, lease_expires_at=NULL, last_error=NULL, updated_at=now() WHERE user_id=${args.userId} AND provider=${args.provider} AND (provider_call_started_at IS NOT NULL OR provider_accepted_at IS NOT NULL) AND status IN ('awaiting_verdict','processing','failed')`);
+  } else if (args.cardEligible === false && issuerHasReachedVerdict(args.status)) {
+    await db.execute(sql`UPDATE card_kyc_sync SET status='needs_review', claim_token=NULL, lease_expires_at=NULL, last_error=${`issuer terminal KYC status: ${args.status ?? "unknown"}`}, updated_at=now() WHERE user_id=${args.userId} AND provider=${args.provider} AND (provider_call_started_at IS NOT NULL OR provider_accepted_at IS NOT NULL) AND status IN ('awaiting_verdict','processing','failed')`);
   }
-  return abandon;
 }
 
 export interface CardKycSyncRow {
@@ -668,12 +677,13 @@ export interface CardKycSyncRow {
   attempts: number;
   lastError: string | null;
   syncedAt: Date | null;
+  nextAttemptAt: Date | null;
 }
 
 export async function cardKycSyncRowsFor(userId: string): Promise<CardKycSyncRow[]> {
   try {
     const result = await db.execute(sql`
-      SELECT tier, provider, status, attempts, last_error, synced_at
+      SELECT tier, provider, status, attempts, last_error, synced_at, next_attempt_at
       FROM card_kyc_sync
       WHERE user_id = ${userId}
       ORDER BY tier DESC
@@ -685,6 +695,7 @@ export async function cardKycSyncRowsFor(userId: string): Promise<CardKycSyncRow
       attempts: Number(r.attempts ?? 0),
       lastError: r.last_error === null || r.last_error === undefined ? null : String(r.last_error),
       syncedAt: r.synced_at ? new Date(String(r.synced_at)) : null,
+      nextAttemptAt: r.next_attempt_at ? new Date(String(r.next_attempt_at)) : null,
     }));
   } catch (err) {
     console.error(
@@ -730,11 +741,13 @@ function issuerHasReachedVerdict(status: string | null | undefined): boolean {
   return trimmed !== "" && !/^pending$/i.test(trimmed);
 }
 
-const ISSUER_REJECTED = {
+const ISSUER_ACTION_REQUIRED = {
   eligible: false as const,
-  code: "ISSUER_KYC_REJECTED" as const,
+  code: "ISSUER_KYC_ACTION_REQUIRED" as const,
+  terminal: true as const,
+  retryable: false as const,
   message:
-    "Your card verification could not be completed. Please contact support@pulsepay.com.ng " +
+    "Your card verification needs attention. Please contact support@pulsepay.com.ng " +
     "and we'll help you sort it out.",
 };
 
@@ -743,6 +756,7 @@ export type CardEligibilityCode =
   | "KYC_TIER_REQUIRED"
   | "ISSUER_CUSTOMER_MISSING"
   | "ISSUER_KYC_PENDING"
+  | "ISSUER_KYC_ACTION_REQUIRED"
   | "ISSUER_KYC_REJECTED"
   | "ISSUER_NOT_CONFIGURED"
   | "CARD_DETAILS_REQUIRED";
@@ -755,6 +769,9 @@ export interface CardEligibility {
   requiredTier: number;
   syncedKycTier: number | null;
   missingDetails?: string[];
+  retryable?: boolean;
+  retryAfterMs?: number;
+  terminal?: boolean;
 }
 
 export async function cardEligibilityFor(
@@ -825,34 +842,26 @@ export async function cardEligibilityFor(
 
   const withSynced = { ...base, syncedKycTier: record.syncedKycTier };
   const tierDelivered = (record.syncedKycTier ?? 0) >= requiredTier;
-
-  // A Tier-1 customer can truthfully be ineligible while their Tier-2 document is still queued.
-  // Treat provider rejection as final only after the required tier was actually delivered.
-  if (tierDelivered && record.cardEligible === false && issuerHasReachedVerdict(record.status)) {
-    return { ...withSynced, ...ISSUER_REJECTED };
+  if (record.cardEligible === true && tierDelivered) {
+    return { ...withSynced, eligible: true, code: "ELIGIBLE", message: "Eligible." };
   }
 
-  if (record.cardEligible !== true || !tierDelivered) {
-    if (tierDelivered) {
-      const refreshed = await refreshIssuerVerdict(userId, provider, record.customerId, currency);
-      if (refreshed?.cardEligible === true) {
-        return { ...withSynced, eligible: true, code: "ELIGIBLE", message: "Eligible." };
-      }
-      if (refreshed?.cardEligible === false && issuerHasReachedVerdict(refreshed.status)) {
-        return { ...withSynced, ...ISSUER_REJECTED };
-      }
-    }
-
-    void retryCardKycNow(userId).catch(() => {});
-    return {
-      ...withSynced,
-      eligible: false,
-      code: "ISSUER_KYC_PENDING",
-      message:
-        `We're still verifying your details. You'll be able to create your ${currency} card as ` +
-        `soon as that's done — there's nothing else for you to do.`,
-    };
+  const queueRows = await cardKycSyncRowsFor(userId);
+  const durable = queueRows.find((row) => row.provider === provider && row.tier >= requiredTier);
+  if (durable?.status === "needs_review" || durable?.status === "abandoned" ||
+      (tierDelivered && record.cardEligible === false && issuerHasReachedVerdict(record.status))) {
+    return { ...withSynced, ...ISSUER_ACTION_REQUIRED };
   }
 
-  return { ...withSynced, eligible: true, code: "ELIGIBLE", message: "Eligible." };
+  const retryAfterMs = Math.max(1_000, (durable?.nextAttemptAt?.getTime() ?? Date.now() + 5_000) - Date.now());
+  return {
+    ...withSynced,
+    eligible: false,
+    code: "ISSUER_KYC_PENDING",
+    retryable: true,
+    retryAfterMs,
+    message:
+      `We're still verifying your details. You'll be able to create your ${currency} card as ` +
+      `soon as that's done — there's nothing else for you to do.`,
+  };
 }

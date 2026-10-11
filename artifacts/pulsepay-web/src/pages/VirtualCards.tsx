@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import { Link, useLocation } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Layout } from "@/components/Layout";
@@ -8,6 +8,18 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, API_BASE, newIdempotencyKey } from "@/lib/queryClient";
+import {
+  isCardIssuanceProjection,
+  isReviewIssuanceStatus,
+  isTerminalIssuanceStatus,
+  issuanceCustomerMessage,
+  issuancePollInterval,
+  loadActiveCardIssuance,
+  saveActiveCardIssuance,
+  clearActiveCardIssuance,
+  type CardIssuanceStatus,
+  type CardIssuanceProjection,
+} from "@/lib/cardIssuance";
 import { PinConfirmSheet } from "@/components/PinConfirmSheet";
 import { WebauthnStepUpChrome } from "@/components/WebauthnStepUpChrome";
 import { useAuth } from "@/hooks/use-auth";
@@ -87,6 +99,10 @@ interface VirtualCard {
   contactlessEnabled?: boolean;
   spendingLimitUsd?: string | null;
   cardPinAttempts?: number;
+  issuanceId?: string;
+  issuanceStatus?: CardIssuanceStatus;
+  issuanceOperatorActionRequired?: boolean;
+  issuanceMessage?: string | null;
 }
 
 function CurrencyBadge({ currency }: { currency: string }) {
@@ -736,6 +752,11 @@ function CardVisual({ card, showDetails, revealedCard }: {
                 <Snowflake className="w-7 h-7 opacity-90" />
                 <span className="text-xs font-bold tracking-[0.15em] uppercase opacity-90">Card Frozen</span>
               </>
+            ) : card.issuanceOperatorActionRequired ? (
+              <>
+                <AlertTriangle className="w-6 h-6 opacity-90" />
+                <span className="text-xs font-bold tracking-[0.08em] uppercase opacity-90">Support review</span>
+              </>
             ) : (
               <>
                 <Loader2 className="w-6 h-6 animate-spin opacity-80" />
@@ -1140,6 +1161,37 @@ export default function VirtualCards() {
    * Naira has no choice to offer: Verve is the only naira scheme the issuer supports.
    */
   const [newNetwork, setNewNetwork] = useState<"MASTERCARD" | "VISA">("MASTERCARD");
+  const [createIdempotencyKey, setCreateIdempotencyKey] = useState<string | null>(null);
+  const [activeIssuance, setActiveIssuance] = useState<CardIssuanceProjection<VirtualCard> | null>(null);
+  const handledTerminalIssuance = useRef<string | null>(null);
+
+  useEffect(() => {
+    const userId = (user as any)?.id;
+    if (!userId || activeIssuance) return;
+    const saved = loadActiveCardIssuance(String(userId));
+    if (!saved) return;
+    setActiveIssuance({
+      code: "CARD_ISSUANCE_QUEUED",
+      issuanceId: saved.issuanceId,
+      currency: saved.currency,
+      status: "QUEUED",
+      issuanceFeeNgn: 0,
+      retryAfterMs: 1_000,
+      card: { id: 0, cardId: `ISSUANCE-${saved.issuanceId}`, cardType: "VISA", currency: saved.currency, balance: "0", status: "pending", alertsEnabled: false },
+    });
+  }, [(user as any)?.id]);
+
+  useEffect(() => {
+    const userId = (user as any)?.id;
+    if (!userId || !activeIssuance || isTerminalIssuanceStatus(activeIssuance.status)) return;
+    saveActiveCardIssuance(String(userId), { issuanceId: activeIssuance.issuanceId, currency: activeIssuance.currency });
+  }, [(user as any)?.id, activeIssuance?.issuanceId, activeIssuance?.currency, activeIssuance?.status]);
+
+  // A key belongs to one confirmed set of card details. Keep it for unchanged retries, but never
+  // carry it across a currency/network change (including a price-change re-confirmation below).
+  useEffect(() => {
+    setCreateIdempotencyKey(null);
+  }, [newCurrency, newNetwork]);
   const [activeCardIdx, setActiveCardIdx] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
@@ -1280,6 +1332,21 @@ export default function VirtualCards() {
   const MIN_CARD_TIER = 2;
   const canCreate = kycTier >= MIN_CARD_TIER;
 
+  const eligibilityQ = useQuery<{ code: string; message?: string; missingDetails?: string[] }>({
+    queryKey: ["/api/cards/eligibility", newCurrency],
+    queryFn: async () =>
+      (await apiRequest("GET", `/api/cards/eligibility?currency=${newCurrency}`)).json(),
+    enabled: canCreate && view.screen === "create",
+    staleTime: 30_000,
+    refetchInterval: (query) => {
+      const code = query.state.data?.code;
+      return code === "ISSUER_KYC_PENDING" || code === "ISSUER_CUSTOMER_MISSING" ? 5_000 : false;
+    },
+  });
+  const eligibilityPending = eligibilityQ.data?.code === "ISSUER_KYC_PENDING"
+    || eligibilityQ.data?.code === "ISSUER_CUSTOMER_MISSING";
+  const eligibilityReady = eligibilityQ.data?.code === "ELIGIBLE";
+
   const { data: cards = [], isLoading } = useQuery<VirtualCard[]>({ queryKey: ["/api/cards"] });
 
   /*
@@ -1407,6 +1474,53 @@ export default function VirtualCards() {
     refetchInterval: 60_000,
   });
 
+  const issuanceQ = useQuery<CardIssuanceProjection<VirtualCard>>({
+    queryKey: ["/api/cards/issuances", activeIssuance?.issuanceId],
+    queryFn: async () =>
+      (await apiRequest(
+        "GET",
+        `/api/cards/issuances/${encodeURIComponent(activeIssuance!.issuanceId)}`,
+      )).json(),
+    enabled: !!activeIssuance?.issuanceId,
+    staleTime: 0,
+    refetchInterval: (query) => issuancePollInterval(query.state.data),
+  });
+  const issuanceProjection = issuanceQ.data ?? activeIssuance;
+  const issuanceInProgress = !!issuanceProjection
+    && !isTerminalIssuanceStatus(issuanceProjection.status);
+
+  useEffect(() => {
+    if (!issuanceQ.data
+      || (!isTerminalIssuanceStatus(issuanceQ.data.status) && !isReviewIssuanceStatus(issuanceQ.data.status))) return;
+    const projection = issuanceQ.data;
+    const terminalKey = `${projection.issuanceId}:${projection.status}`;
+    if (handledTerminalIssuance.current === terminalKey) return;
+    handledTerminalIssuance.current = terminalKey;
+    setActiveIssuance(projection);
+    invalidate();
+
+    if (isTerminalIssuanceStatus(projection.status)) {
+      setCreateIdempotencyKey(null);
+      const userId = (user as any)?.id;
+      if (userId) clearActiveCardIssuance(String(userId));
+    }
+
+    if (projection.status === "SUCCEEDED") {
+      toast({
+        title: `${projection.currency} card created`,
+        description: issuanceCustomerMessage(projection),
+      });
+      // The durable envelope is not a card. Only its nested terminal card enters detail state.
+      setView({ screen: "detail", card: projection.card });
+      return;
+    }
+    toast({
+      title: projection.status === "REFUNDED" ? "Card fee refunded" : "Card request needs attention",
+      description: issuanceCustomerMessage(projection),
+      variant: "destructive",
+    });
+  }, [issuanceQ.data]);
+
   /*
    * The transaction PIN for card creation.
    *
@@ -1429,9 +1543,13 @@ export default function VirtualCards() {
 
   const [createPin, setCreatePin] = useState("");
 
-  const createMutation = useMutation({
-    mutationFn: ({ pin, webauthnAuthorization }: { pin?: string; webauthnAuthorization?: string } = {}) =>
-      apiRequest("POST", "/api/cards/create", {
+  const createMutation = useMutation<VirtualCard | CardIssuanceProjection<VirtualCard>, any, { pin?: string; webauthnAuthorization?: string } | undefined>({
+    mutationFn: ({ pin, webauthnAuthorization }: { pin?: string; webauthnAuthorization?: string } = {}) => {
+      // Confirmation normally mints this before submission. The fallback covers an assistive or
+      // programmatic submit without weakening the rule that retries retain one logical key.
+      const requestKey = createIdempotencyKey ?? newIdempotencyKey();
+      if (!createIdempotencyKey) setCreateIdempotencyKey(requestKey);
+      return apiRequest("POST", "/api/cards/create", {
         currency: newCurrency,
         ...(pin ? { pin } : {}),
         ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
@@ -1446,17 +1564,33 @@ export default function VirtualCards() {
          * amount. Same contract as `expectedUsd` on the funding path.
          */
         ...(issuanceQuote ? { expectedNgn: issuanceQuote.amountNgn } : {}),
-      }).then((r) => r.json()),
-    onSuccess: (card) => {
+      }, { idempotencyKey: requestKey }).then((r) => r.json());
+    },
+    onSuccess: (response) => {
       invalidate();
-      const charged = Number(card?.issuanceFeeNgn ?? 0);
+      setConfirmCreate(false);
+      setCreatePin("");
+      setCreateIdempotencyKey(null);
+
+      if (isCardIssuanceProjection<VirtualCard>(response)) {
+        setActiveIssuance(response);
+        queryClient.setQueryData(["/api/cards/issuances", response.issuanceId], response);
+        toast({
+          title: "Card request accepted",
+          description: issuanceCustomerMessage(response),
+        });
+        return;
+      }
+
+      // Legacy servers can still return an immediate VirtualCard instead of the 202 envelope.
+      const charged = Number((response as VirtualCard & { issuanceFeeNgn?: number }).issuanceFeeNgn ?? 0);
       toast({
         title: `${newCurrency} card created!`,
         description: charged > 0
           ? `₦${charged.toLocaleString("en-NG", { minimumFractionDigits: 2 })} issuance fee debited from your wallet.`
           : undefined,
       });
-      setView({ screen: "detail", card });
+      setView({ screen: "detail", card: response });
     },
     onError: (e: any) => {
       /*
@@ -1468,6 +1602,7 @@ export default function VirtualCards() {
        */
       if (e?.code === "CARD_PRICE_CHANGED") {
         setConfirmCreate(false);
+        setCreateIdempotencyKey(null);
         queryClient.invalidateQueries({ queryKey: ["/api/cards/issuance-quote"] });
         queryClient.invalidateQueries({ queryKey: ["/api/cards/pricing"] });
         toast({
@@ -3447,6 +3582,51 @@ export default function VirtualCards() {
             <p className="text-sm text-muted-foreground mt-1">Choose your card currency type.</p>
           </div>
 
+          {issuanceProjection && (
+            <div
+              className={`rounded-2xl border p-4 flex items-start gap-3 ${
+                issuanceProjection.status === "SUCCEEDED"
+                  ? "border-success/30 bg-success-surface"
+                  : isTerminalIssuanceStatus(issuanceProjection.status)
+                    ? "border-warning/30 bg-warning-surface"
+                    : "border-info/30 bg-info-surface"
+              }`}
+              data-testid="card-issuance-progress"
+            >
+              {issuanceInProgress
+                ? <Loader2 className="w-5 h-5 text-info animate-spin shrink-0" />
+                : issuanceProjection.status === "SUCCEEDED"
+                  ? <CheckCircle2 className="w-5 h-5 text-success shrink-0" />
+                  : <AlertCircle className="w-5 h-5 text-warning shrink-0" />}
+              <div>
+                <p className="text-sm font-bold">
+                  {issuanceInProgress ? "Card creation in progress" : "Card request updated"}
+                </p>
+                <p className="text-xs mt-1 leading-relaxed">{issuanceCustomerMessage(issuanceProjection)}</p>
+                <p className="text-micro text-muted-foreground mt-1">
+                  Request {issuanceProjection.issuanceId.slice(0, 8)} · Leaving this page does not cancel it.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {canCreate && view.screen === "create" && !eligibilityReady && (
+            <div
+              className={`rounded-xl border p-4 text-xs leading-relaxed ${
+                eligibilityQ.isError
+                  ? "border-destructive/30 bg-destructive/10 text-destructive"
+                  : "border-info/30 bg-info-surface text-info"
+              }`}
+              data-testid="card-eligibility-status"
+            >
+              {eligibilityQ.isLoading
+                ? "Checking card eligibility…"
+                : eligibilityPending
+                  ? (eligibilityQ.data?.message ?? "We are setting up your card profile. This page will update automatically.")
+                  : (eligibilityQ.data?.message ?? "Card creation is unavailable until your profile is ready.")}
+            </div>
+          )}
+
           {/*
             Currencies the customer ALREADY holds a live card in are shown as
             taken rather than offered.
@@ -3661,24 +3841,35 @@ export default function VirtualCards() {
 
           <Button
             className="w-full h-11"
-            onClick={() => setConfirmCreate(true)}
+            onClick={() => {
+              if (!createIdempotencyKey) setCreateIdempotencyKey(newIdempotencyKey());
+              setConfirmCreate(true);
+            }}
             disabled={
               createMutation.isPending ||
+              issuanceInProgress ||
               pricingLoading ||
+              quoteLoading ||
               !pricing ||
-              // Mirrors the server: below Tier 2, and one live card per currency.
+              !issuanceQuote ||
+              // Mirrors the server: below Tier 2, eligibility, and one live card per currency.
               !canCreate ||
+              !eligibilityReady ||
               selectedCurrencyHeld
             }
             data-testid="button-confirm-create"
           >
-            {createMutation.isPending || pricingLoading ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Plus className="w-4 h-4 mr-2" />}
-            {pricingLoading
+            {issuanceInProgress || createMutation.isPending || pricingLoading ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Plus className="w-4 h-4 mr-2" />}
+            {issuanceInProgress
+              ? `Creating your ${issuanceProjection?.currency ?? newCurrency} card…`
+              : pricingLoading
               ? "Checking price…"
               : !pricing
                 ? "Pricing unavailable"
                 : !canCreate
                   ? "Tier 2 verification needed"
+                  : !eligibilityReady
+                    ? eligibilityPending ? "Setting up your card profile…" : "Card profile not ready"
                   : selectedCurrencyHeld
                     ? `You already have a ${newCurrency} card`
                     : issuanceFeeNgn === 0
@@ -3698,7 +3889,10 @@ export default function VirtualCards() {
           <div
             className="fixed inset-0 bg-black/50 z-50 flex items-end justify-center p-0 sm:items-center sm:p-4"
             onClick={(e) => {
-              if (e.target === e.currentTarget && !createMutation.isPending) setConfirmCreate(false);
+              if (e.target === e.currentTarget && !createMutation.isPending) {
+                setConfirmCreate(false);
+                setCreateIdempotencyKey(null);
+              }
             }}
           >
             <div className="bg-card border border-border rounded-t-2xl sm:rounded-2xl w-full sm:max-w-sm p-6 space-y-4 shadow-xl" data-testid="dialog-confirm-create">
@@ -3785,6 +3979,7 @@ export default function VirtualCards() {
                   onClick={() => {
                     setConfirmCreate(false);
                     setCreatePin("");
+                    setCreateIdempotencyKey(null);
                   }}
                   data-testid="button-cancel-create"
                 >
@@ -3866,10 +4061,13 @@ export default function VirtualCards() {
             {canCreate ? (
               <Button
                 onClick={() => setView({ screen: "create" })}
-                className="rounded-full bg-white/10 hover:bg-white/20 border border-white/10 text-white shadow-lg text-xs px-4 h-9"
+                disabled={issuanceInProgress}
+                className="rounded-full bg-white/10 hover:bg-white/20 border border-white/10 text-white shadow-lg text-xs px-4 h-9 disabled:opacity-60"
                 data-testid="button-create-card"
               >
-                <Plus className="w-3.5 h-3.5 mr-1.5" /> New Card
+                {issuanceInProgress
+                  ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> Issuing</>
+                  : <><Plus className="w-3.5 h-3.5 mr-1.5" /> New Card</>}
               </Button>
             ) : (
               <span className="text-xs text-white/40 flex items-center gap-1.5 bg-white/5 px-3 py-1.5 rounded-full">
@@ -3922,6 +4120,25 @@ export default function VirtualCards() {
           )}
         </div>
 
+        {issuanceProjection && (
+          <button
+            type="button"
+            onClick={() => setView({ screen: "create" })}
+            className="mb-6 w-full text-left rounded-2xl border border-info/30 bg-info-surface px-4 py-3.5 flex items-start gap-3"
+            data-testid="card-issuance-banner"
+          >
+            {issuanceInProgress
+              ? <Loader2 className="w-5 h-5 text-info animate-spin shrink-0 mt-0.5" />
+              : <AlertCircle className="w-5 h-5 text-warning shrink-0 mt-0.5" />}
+            <span>
+              <span className="block font-bold text-sm">
+                {issuanceInProgress ? `${issuanceProjection.currency} card is being created` : "Card request updated"}
+              </span>
+              <span className="block text-sm mt-0.5">{issuanceCustomerMessage(issuanceProjection)}</span>
+            </span>
+          </button>
+        )}
+
         {/*
           ── An outstanding reversed withdrawal ──
           Above the quick actions, because two of them are the things it blocks. Shown even
@@ -3952,12 +4169,17 @@ export default function VirtualCards() {
           <div className="flex items-center gap-3 mb-6 px-1">
             <button
               onClick={() => setView({ screen: "create" })}
-              className="flex flex-col items-center gap-1.5 flex-1 py-3 rounded-2xl bg-card border border-border/60 hover:border-primary/30 hover:bg-primary/5 transition-all duration-200"
+              disabled={issuanceInProgress}
+              className="flex flex-col items-center gap-1.5 flex-1 py-3 rounded-2xl bg-card border border-border/60 hover:border-primary/30 hover:bg-primary/5 transition-all duration-200 disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <div className="w-9 h-9 rounded-xl bg-primary/10 flex items-center justify-center">
-                <Plus className="w-4 h-4 text-primary" />
+                {issuanceInProgress
+                  ? <Loader2 className="w-4 h-4 text-primary animate-spin" />
+                  : <Plus className="w-4 h-4 text-primary" />}
               </div>
-              <span className="text-caption font-medium text-muted-foreground">Create</span>
+              <span className="text-caption font-medium text-muted-foreground">
+                {issuanceInProgress ? "Issuing" : "Create"}
+              </span>
             </button>
             <button
               onClick={() => {

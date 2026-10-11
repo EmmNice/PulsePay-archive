@@ -52,6 +52,7 @@ const REDACTED_KEYS = [
   "secret",
   "cvv",
   "cardnumber",
+  "providercardid",
   "pan",
   "bvn",
   "nin",
@@ -61,12 +62,21 @@ const REDACTED_KEYS = [
 
 const REDACTED = "[redacted]";
 
+export function redactSensitiveAuditString(value: string): string {
+  return value
+    .replace(/\b[^\s@]+@[^\s@]+\.[^\s@]+\b/gi, REDACTED)
+    .replace(/\b(?:\d[\s().\/-]*){7,19}\b/g, (candidate) =>
+      candidate.replace(/\D/g, "").length >= 7 ? REDACTED : candidate,
+    );
+}
+
 export function redactAuditDetails(value: unknown, depth = 0): unknown {
   if (depth > 4) return "[truncated]";
   if (value === null || value === undefined) return value;
 
   if (typeof value === "string") {
-    return value.length > 512 ? `${value.slice(0, 512)}…[${value.length} chars]` : value;
+    const bounded = value.length > 512 ? `${value.slice(0, 512)}…[${value.length} chars]` : value;
+    return redactSensitiveAuditString(bounded);
   }
   if (typeof value === "number" || typeof value === "boolean") return value;
 

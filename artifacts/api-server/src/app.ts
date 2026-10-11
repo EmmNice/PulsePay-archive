@@ -924,21 +924,11 @@ app.use("/api/", generalApiLimiter);
     logger.error({ err: e }, "Card FX migration FAILED — conversions will not record the rate they used");
   }
   /*
-   * Multi-issuer card provisioning: provider_customers, virtual_cards.provider and
-   * the card_webhook_events audit columns.
-   *
-   * Logged rather than fatal, because nothing currently routed depends on it: USD
-   * cards still resolved to the previous issuer by default, and that path used a pair of
-   * vendor-named columns on `users` which this migration does not touch. What a
-   * failure DOES mean is that Swerv card issuance cannot work — the adapter needs
-   * provider_customers to resolve a customer_id — so it fails visibly at the first
-   * Swerv card request rather than silently.
+   * Swerv customer-sync and durable card-issuance state is required by routed
+   * identity-promotion and money paths. Keep this ordered here, but fail boot closed:
+   * serving without these tables would accept requests that cannot settle safely.
    */
-  try {
-    await runSwervMigrations();
-  } catch (e) {
-    logger.error({ err: e }, "Swerv/multi-issuer migration FAILED — Swerv card issuance will not work");
-  }
+  await runSwervMigrations();
   /*
    * Card balance drift + card funding reconciliation tables.
    *
@@ -2063,6 +2053,22 @@ app.use("/api/", generalApiLimiter);
     async () => {
       const { drainCardKycSync } = await import("./cards/kycSync");
       await drainCardKycSync();
+    },
+  );
+
+  scheduleJob(
+    {
+      name: "card-issuance",
+      intervalMs: 5_000,
+      bootDelayMs: 3_000,
+      jitterMs: 1_000,
+      timeoutMs: 12 * 60_000,
+      critical: true,
+    },
+    async () => {
+      const { drainCardIssuanceAttempts } = await import("./cards/issuance.js");
+      const outcome = await drainCardIssuanceAttempts();
+      return { records: outcome.considered, note: `succeeded=${outcome.succeeded} awaiting=${outcome.awaiting} refunded=${outcome.refunded} unknown=${outcome.unknown}` };
     },
   );
 

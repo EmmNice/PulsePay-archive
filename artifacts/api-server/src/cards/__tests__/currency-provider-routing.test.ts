@@ -404,12 +404,15 @@ describe("getCard returns a constructed object, not the raw DTO", () => {
       [
         "balance",
         "billingAddress",
+        "cardId",
         "cardType",
+        "currency",
         "cvv",
         "expiryMonth",
         "expiryYear",
         "fullCardNumber",
         "maskedNumber",
+        "nameOnCard",
         "status",
       ].sort(),
     );

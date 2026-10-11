@@ -1979,28 +1979,32 @@ export async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: stri
    * customer who has since reached Tier 3. Webhooks arrive late and out of order;
    * a delayed Tier 2 approval must not undo a completed Tier 3 review.
    */
-  const [updated] = await db
-    .update(users)
-    .set({
-      identityStatus: approved ? "VERIFIED" : "FAILED",
-      kycRejectionReason: approved ? null : (evt.upgradeMessage ?? "Upgrade declined by 9PSB"),
-      /*
-       * The upgrade is over either way, so the pending clock stops.
-       *
-       * Left set, it would keep this customer in the reconciler's candidate set — polling
-       * 9PSB hourly about an upgrade that has already concluded, forever.
-       */
-      identityPendingSince: null,
-      ...(approved
-        ? {
-            kycTier: sql`GREATEST(${users.kycTier}, ${grantedTier})`,
-            ninVerified: true,
-          }
-        : {}),
-      updatedAt: new Date(),
-    })
-    .where(eq(users.id, va.userId))
-    .returning({ kycTier: users.kycTier });
+  const promotionUserId = va.userId;
+  const cardKyc = approved ? await import("../cards/kycSync") : null;
+  const updated = await db.transaction(async (tx) => {
+    const [promoted] = await tx
+      .update(users)
+      .set({
+        identityStatus: approved ? "VERIFIED" : "FAILED",
+        kycRejectionReason: approved ? null : (evt.upgradeMessage ?? "Upgrade declined by 9PSB"),
+        identityPendingSince: null,
+        ...(approved
+          ? { kycTier: sql`GREATEST(${users.kycTier}, ${grantedTier})`, ninVerified: true }
+          : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, promotionUserId))
+      .returning({ kycTier: users.kycTier });
+    if (approved) {
+      // Promotion and outbox insertion are one commit: neither can exist without the other.
+      await cardKyc!.enqueueCardKycSyncStrict(tx as any, {
+        userId: promotionUserId,
+        tier: grantedTier,
+        reason: "psb_account_upgrade_approved",
+      });
+    }
+    return promoted;
+  });
 
   console.log(
     `${tag} Account upgrade ${approved ? "APPROVED" : "DECLINED"} for user ${va.userId}` +
@@ -2038,24 +2042,11 @@ export async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: stri
      * provider must not be able to fail a KYC upgrade the customer has earned.
      */
     try {
-      const { enqueueCardKycSync, retryCardKycNow } = await import("../cards/kycSync");
-      await enqueueCardKycSync({
-        userId: va.userId,
-        tier: grantedTier,
-        reason: "psb_account_upgrade_approved",
-      });
-      /*
-       * An enqueue alone is not enough for a customer who has been here before.
-       *
-       * `enqueueCardKycSync` is `ON CONFLICT DO NOTHING`, so if a row for this tier already exists
-       * it changes nothing — and the row that exists may be one that stopped BECAUSE the tier had
-       * not been reached, or because the identity was not verified. Both of those are exactly what
-       * this upgrade just changed. `retryCardKycNow` brings a waiting row forward and revives a
-       * skipped one whose reason no longer holds.
-       */
-      await retryCardKycNow(va.userId, "psb_account_upgrade_approved");
+      // The row was inserted in the promotion transaction above. This only revives an older
+      // recoverable row after commit; it is not part of the durability boundary.
+      await cardKyc!.retryCardKycNow(va.userId, "psb_account_upgrade_approved");
     } catch (e: any) {
-      console.error(`${tag} card KYC sync enqueue failed for ${va.userId}:`, e?.message);
+      console.error(`${tag} card KYC sync wake-up failed for ${va.userId}:`, e?.message);
     }
 
     /*

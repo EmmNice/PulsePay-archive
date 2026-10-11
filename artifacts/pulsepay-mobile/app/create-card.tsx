@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -15,9 +15,24 @@ import { FormInput } from '@/components/FormInput';
 import { isValidNigerianPostcode } from '@/lib/kycTier2';
 import { toUserMessage } from '@/lib/errors';
 import type { Card, CardPricing, IssuanceQuote } from '@/lib/types';
+import {
+  isCardIssuanceProjection,
+  isReviewIssuanceStatus,
+  isTerminalIssuanceStatus,
+  issuanceCustomerMessage,
+  issuancePollInterval,
+  type CardIssuanceProjection,
+} from '@/lib/cardIssuance';
+import {
+  clearActiveCardIssuance,
+  loadActiveCardIssuance,
+  saveActiveCardIssuance,
+  type PersistedCardIssuance,
+} from '@/lib/cardIssuanceStorage';
 import { MastercardMark, VisaMark } from '@/components/CardItem';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import { CARD_SECTION_ROUTES } from '@/context/CardSessionContext';
+import { useAuth } from '@/context/AuthContext';
 
 /**
  * Create a virtual card — a close port of web's create screen.
@@ -70,6 +85,7 @@ function CreateCardScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
+  const { user } = useAuth();
 
   const [currency, setCurrency] = useState<'USD' | 'NGN'>('NGN');
   /*
@@ -105,6 +121,26 @@ function CreateCardScreen() {
   const [reviewOpen, setReviewOpen] = useState(false);
   const [pinError, setPinError] = useState('');
   const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null);
+  const [activeIssuance, setActiveIssuance] = useState<PersistedCardIssuance | null>(null);
+  const handledTerminalIssuance = useRef<string | null>(null);
+
+  // The request survives this component and even an app restart. Restoring only the opaque
+  // owner-checked ID avoids persisting card data while still letting this screen resume progress.
+  useEffect(() => {
+    const userId = user?.id == null ? null : String(user.id);
+    if (!userId) return;
+    let mounted = true;
+    void loadActiveCardIssuance(userId).then((saved) => {
+      if (mounted && saved) setActiveIssuance(saved);
+    });
+    return () => { mounted = false; };
+  }, [user?.id]);
+
+  // A changed quote intent must never reuse the key minted for different card details. An
+  // unchanged retry deliberately keeps it; opening confirmation below mints at most once.
+  useEffect(() => {
+    setIdempotencyKey(null);
+  }, [currency, network]);
 
   const [postcodeOpen, setPostcodeOpen] = useState(false);
   const [postcode, setPostcode] = useState('');
@@ -174,6 +210,39 @@ function CreateCardScreen() {
     refetchInterval: (query) =>
       (query.state.data ?? []).some((c) => c.status === 'pending') ? 5_000 : false,
   });
+
+  const issuanceQ = useQuery<CardIssuanceProjection>({
+    queryKey: ['card-issuance', activeIssuance?.issuanceId],
+    queryFn: () => api.get<CardIssuanceProjection>(
+      `/api/cards/issuances/${encodeURIComponent(activeIssuance!.issuanceId)}`,
+    ),
+    enabled: !!activeIssuance?.issuanceId,
+    staleTime: 0,
+    refetchInterval: (query) => issuancePollInterval(query.state.data),
+  });
+  const issuanceProjection = issuanceQ.data;
+  const issuanceInProgress = !!activeIssuance
+    && (!issuanceProjection || !isTerminalIssuanceStatus(issuanceProjection.status));
+
+  useEffect(() => {
+    if (!issuanceProjection
+      || (!isTerminalIssuanceStatus(issuanceProjection.status) && !isReviewIssuanceStatus(issuanceProjection.status))) return;
+    const terminalKey = `${issuanceProjection.issuanceId}:${issuanceProjection.status}`;
+    if (handledTerminalIssuance.current === terminalKey) return;
+    handledTerminalIssuance.current = terminalKey;
+
+    // Review states remain durably tracked and continue low-frequency owner polling.
+    // Clear only after financial settlement: a usable card or an exactly-once refund.
+    if (isTerminalIssuanceStatus(issuanceProjection.status)) {
+      void clearActiveCardIssuance().catch(() => {});
+      setIdempotencyKey(null);
+    }
+    void queryClient.invalidateQueries({ queryKey: ['cards'] });
+    void queryClient.invalidateQueries({ queryKey: ['wallet'] });
+    if (issuanceProjection.status === 'SUCCEEDED') {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    }
+  }, [issuanceProjection, queryClient]);
 
   const tier = profileQ.data?.kycTier ?? 0;
   const tierKnown = profileQ.data !== undefined;
@@ -330,6 +399,7 @@ function CreateCardScreen() {
     needsDetails ||
     issuerPending ||
     issuerRefused ||
+    issuanceInProgress ||
     selectedHeld ||
     !pricing ||
     !quote ||
@@ -404,7 +474,7 @@ function CreateCardScreen() {
     try {
       const requestIdempotencyKey = idempotencyKey ?? newIdempotencyKey();
       if (!idempotencyKey) setIdempotencyKey(requestIdempotencyKey);
-      await api.post('/api/cards/create', {
+      const response = await api.post<CardIssuanceProjection | Card>('/api/cards/create', {
         currency,
         // USD only. The server ignores it for naira rather than refusing, so an older client works.
         ...(currency === 'USD' ? { network } : {}),
@@ -423,8 +493,25 @@ function CreateCardScreen() {
       }, { idempotencyKey: requestIdempotencyKey });
       setIdempotencyKey(null);
       setReviewOpen(false);
+
+      // New servers acknowledge durable work with 202. Keep its ID, show progress, and do not
+      // celebrate or navigate as though a usable card already exists. Old servers may still return
+      // a VirtualCard directly, which remains a completed legacy success path.
+      if (isCardIssuanceProjection(response)) {
+        const saved = { userId: String(user?.id ?? ''), issuanceId: response.issuanceId, currency: response.currency };
+        setActiveIssuance(saved);
+        queryClient.setQueryData(['card-issuance', response.issuanceId], response);
+        await saveActiveCardIssuance(saved).catch(() => {
+          // Persistence is a resume aid. A storage failure must never turn an already accepted,
+          // fee-debited server request into a client-visible creation failure.
+        });
+        await queryClient.invalidateQueries({ queryKey: ['cards'] });
+        await queryClient.invalidateQueries({ queryKey: ['wallet'] });
+        return;
+      }
+
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      // The list and the wallet both changed — the issuance fee was just debited.
+      // Legacy immediate creation: the list and wallet changed synchronously.
       await queryClient.invalidateQueries({ queryKey: ['cards'] });
       await queryClient.invalidateQueries({ queryKey: ['wallet'] });
       router.replace('/(tabs)/cards');
@@ -438,6 +525,8 @@ function CreateCardScreen() {
        * branch: invalidate the rate query, set an inline error, no toast.
        */
       if (err instanceof ApiError && err.code === 'CARD_PRICE_CHANGED') {
+        setIdempotencyKey(null);
+        setReviewOpen(false);
         await queryClient.invalidateQueries({ queryKey: ['cards-issuance-quote'] });
         await queryClient.invalidateQueries({ queryKey: ['cards-pricing'] });
         setError('The price changed. Please check the new amount and confirm again.');
@@ -475,6 +564,7 @@ function CreateCardScreen() {
   };
 
   const ctaLabel = () => {
+    if (issuanceInProgress) return `Creating your ${activeIssuance?.currency ?? currency} card…`;
     if (readinessLoading) return 'Checking card availability…';
     if (readinessError) return 'Card creation unavailable';
     if (!pricing || !quote) return 'Current price unavailable';
@@ -844,7 +934,46 @@ function CreateCardScreen() {
           rather than what looks like a failure. Checked BEFORE the one-per-currency notice, because
           a pending card is not a card you have yet and must not be described as one.
         */}
-        {pendingCard && !needsTier && (
+        {activeIssuance && (
+          <View
+            style={[
+              styles.notice,
+              {
+                backgroundColor: issuanceProjection?.status === 'SUCCEEDED'
+                  ? `${colors.success}14`
+                  : issuanceProjection && isTerminalIssuanceStatus(issuanceProjection.status)
+                    ? `${colors.warning}14`
+                    : `${colors.primary}14`,
+                borderRadius: 14,
+              },
+            ]}
+            testID="notice-durable-card-issuance"
+          >
+            {issuanceInProgress ? (
+              <ActivityIndicator size="small" color={colors.primary} />
+            ) : (
+              <Feather
+                name={issuanceProjection?.status === 'SUCCEEDED' ? 'check-circle' : 'alert-circle'}
+                size={16}
+                color={issuanceProjection?.status === 'SUCCEEDED' ? colors.success : colors.warning}
+              />
+            )}
+            <View style={{ flex: 1, gap: 3 }}>
+              <Text style={[styles.noticeText, { color: colors.foreground }]}>
+                {issuanceProjection
+                  ? issuanceCustomerMessage(issuanceProjection)
+                  : issuanceQ.isError
+                    ? 'Your card request is still recorded, but we could not refresh its progress. Check your connection; do not create another card.'
+                    : `Restoring your ${activeIssuance.currency} card request…`}
+              </Text>
+              <Text style={[styles.explainText, { color: colors.mutedForeground }]}>
+                Request {activeIssuance.issuanceId.slice(0, 8)} · Leaving this screen does not cancel it.
+              </Text>
+            </View>
+          </View>
+        )}
+
+        {pendingCard && !needsTier && !activeIssuance && (
           <TouchableOpacity
             style={[styles.notice, { backgroundColor: `${colors.primary}14`, borderRadius: 14 }]}
             onPress={() => router.push('/(tabs)/cards')}

@@ -55,6 +55,19 @@ interface DisputeRow {
   createdAt: string | null;
 }
 
+interface IssuanceReviewRow {
+  issuanceId: string;
+  userId: string;
+  provider: string;
+  currency: string;
+  status: "OUTCOME_UNKNOWN" | "NEEDS_REVIEW";
+  issuanceFeeNgn: number;
+  providerCardId: string | null;
+  lastErrorCode: string | null;
+  reason: string | null;
+  updatedAt: string | null;
+}
+
 const money = (amount: string | number, currency?: string | null) => {
   const n = Number(amount ?? 0);
   const symbol = currency === "USD" ? "$" : "₦";
@@ -78,6 +91,33 @@ export function CardSupportPanel({ active }: { active: boolean }) {
     { kind: "refund-to-card" | "reverse-to-wallet"; tx: TxRow } | null
   >(null);
   const [reason, setReason] = useState("");
+  const [issuanceInputs, setIssuanceInputs] = useState<Record<string, { providerCardId: string; attested: boolean }>>({});
+
+  const issuanceReviews = useQuery<{ count: number; attempts: IssuanceReviewRow[] }>({
+    queryKey: ["/api/admin/card-issuances/review"],
+    queryFn: async () => (await apiRequest("GET", "/api/admin/card-issuances/review")).json(),
+    enabled: active,
+    staleTime: 0,
+    refetchInterval: active ? 30_000 : false,
+  });
+
+  const resolveIssuance = useMutation({
+    mutationFn: async (args: { attempt: IssuanceReviewRow; action: "link" | "refund" }) => {
+      const input = issuanceInputs[args.attempt.issuanceId] ?? { providerCardId: "", attested: false };
+      const body = args.action === "link"
+        ? { providerCardId: input.providerCardId.trim(), provider: args.attempt.provider, reason: "PROVIDER_CARD_CONFIRMED" }
+        : { providerDidNotIssue: input.attested, reason: "PROVIDER_CONFIRMED_NOT_ISSUED" };
+      const endpoint = args.action === "link"
+        ? `/api/admin/card-issuances/${args.attempt.issuanceId}/link-card`
+        : `/api/admin/card-issuances/${args.attempt.issuanceId}/refund`;
+      return (await apiRequest("POST", endpoint, body)).json();
+    },
+    onSuccess: () => {
+      toast({ title: "Issuance review resolved" });
+      void issuanceReviews.refetch();
+    },
+    onError: (error: any) => toast({ title: "Resolution failed", description: error.message, variant: "destructive" }),
+  });
 
   const search = useQuery<{ transactions: TxRow[]; cards: CardRow[]; disputes: DisputeRow[] }>({
     queryKey: ["/api/admin/card-support/search", query, searchType],
@@ -136,6 +176,51 @@ export function CardSupportPanel({ active }: { active: boolean }) {
             Find a customer's card and act on a single charge. Never asks for a full card number, CVV, PIN or OTP.
           </p>
         </div>
+      </div>
+
+      <div className="p-4 border-b border-border/50 space-y-3" data-testid="issuance-review-queue">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wide">Issuance review queue</p>
+            <p className="text-micro text-muted-foreground">Ambiguous outcomes are never retried or refunded automatically. Verify the issuer first.</p>
+          </div>
+          <Button size="sm" variant="outline" onClick={() => void issuanceReviews.refetch()} disabled={issuanceReviews.isFetching}>
+            <RefreshCw className={`w-3 h-3 ${issuanceReviews.isFetching ? "animate-spin" : ""}`} /> Refresh
+          </Button>
+        </div>
+        {issuanceReviews.isLoading ? (
+          <Skeleton className="h-20 rounded-xl" />
+        ) : issuanceReviews.isError ? (
+          <p className="text-xs text-destructive">The issuance review queue could not be loaded.</p>
+        ) : (issuanceReviews.data?.attempts.length ?? 0) === 0 ? (
+          <p className="text-xs text-muted-foreground">No card issuances need operator review.</p>
+        ) : (
+          <div className="space-y-3">
+            {issuanceReviews.data!.attempts.map((attempt) => {
+              const values = issuanceInputs[attempt.issuanceId] ?? { providerCardId: "", attested: false };
+              const update = (patch: Partial<typeof values>) => setIssuanceInputs((current) => ({ ...current, [attempt.issuanceId]: { ...values, ...patch } }));
+              return (
+                <div key={attempt.issuanceId} className="p-3 rounded-xl border border-warning/30 bg-warning-surface/30 space-y-2" data-testid={`issuance-review-${attempt.issuanceId}`}>
+                  <div className="flex flex-wrap justify-between gap-2 text-xs">
+                    <div><span className="font-bold">{attempt.status}</span> · {attempt.currency} · {attempt.provider}</div>
+                    <div className="font-mono text-micro">{attempt.issuanceId}</div>
+                  </div>
+                  <p className="text-micro text-muted-foreground">Customer {attempt.userId} · fee {money(attempt.issuanceFeeNgn, "NGN")} · {attempt.lastErrorCode ?? "review required"}</p>
+                  <input value={values.providerCardId} onChange={(event) => update({ providerCardId: event.target.value })} placeholder="Confirmed provider card ID (never enter PAN)" className="w-full h-9 rounded-lg border border-input bg-background px-3 text-sm" />
+                  <p className="text-micro text-muted-foreground">Resolution reasons are controlled audit codes; free-text customer details are not collected.</p>
+                  <label className="flex items-center gap-2 text-micro text-muted-foreground">
+                    <input type="checkbox" checked={values.attested} onChange={(event) => update({ attested: event.target.checked })} />
+                    I checked the provider and attest that no card was issued (required for refund).
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" variant="outline" disabled={resolveIssuance.isPending || !values.providerCardId.trim()} onClick={() => resolveIssuance.mutate({ attempt, action: "link" })}>Link confirmed card</Button>
+                    <Button size="sm" variant="destructive" disabled={resolveIssuance.isPending || !values.attested} onClick={() => resolveIssuance.mutate({ attempt, action: "refund" })}>Approve attested refund</Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {}

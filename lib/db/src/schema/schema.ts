@@ -873,6 +873,19 @@ export const cardKycSync = pgTable("card_kyc_sync", {
   status: text("status").default("pending").notNull(),
   attempts: integer("attempts").default(0).notNull(),
   nextAttemptAt: timestamp("next_attempt_at").defaultNow().notNull(),
+  /** Per-row claim. A crashed worker's lease expires and another worker can recover it. */
+  claimToken: uuid("claim_token"),
+  leaseExpiresAt: timestamp("lease_expires_at"),
+  /** Set immediately before the non-idempotent FULL KYC provider call. */
+  providerCallStartedAt: timestamp("provider_call_started_at"),
+  /** Set only after that provider call returns acceptance. */
+  providerAcceptedAt: timestamp("provider_accepted_at"),
+  /** Distinct fence for non-idempotent customer creation; recovery never resubmits after start. */
+  customerCreateStartedAt: timestamp("customer_create_started_at"),
+  /** Set after the customer mapping has been durably persisted locally. */
+  customerCreateAcceptedAt: timestamp("customer_create_accepted_at"),
+  /** Absolute bound after which unresolved polling becomes operator review. */
+  reviewAfter: timestamp("review_after"),
   /** Last failure reason. Never contains KYC data — see the module that writes it. */
   lastError: text("last_error"),
   /** What the provider was asked to do, for audit: e.g. `create_customer`, `submit_kyc_tier_2`. */
@@ -891,6 +904,61 @@ export const cardKycSync = pgTable("card_kyc_sync", {
   dueIdx: index("card_kyc_sync_due_idx").on(t.status, t.nextAttemptAt),
 }));
 export type CardKycSync = typeof cardKycSync.$inferSelect;
+
+/** Durable intent and accounting boundary for asynchronous card issuance. */
+export const cardIssuanceAttempts = pgTable("card_issuance_attempts", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  provider: text("provider").notNull(),
+  currency: text("currency").notNull(),
+  network: text("network"),
+  status: text("status").default("QUEUED").notNull(),
+  idempotencyKey: text("idempotency_key").notNull(),
+  requestFingerprint: text("request_fingerprint").notNull(),
+  quote: jsonb("quote").notNull(),
+  issuanceFeeNgn: numeric("issuance_fee_ngn", { precision: 14, scale: 2 }).notNull(),
+  walletId: integer("wallet_id").notNull().references(() => wallets.id),
+  feeTransactionId: integer("fee_transaction_id").references(() => transactions.id),
+  refundTransactionId: integer("refund_transaction_id").references(() => transactions.id),
+  placeholderCardId: text("placeholder_card_id").notNull(),
+  providerCardId: text("provider_card_id"),
+  providerReference: text("provider_reference"),
+  attempts: integer("attempts").default(0).notNull(),
+  nextAttemptAt: timestamp("next_attempt_at").defaultNow().notNull(),
+  claimToken: uuid("claim_token"),
+  leaseExpiresAt: timestamp("lease_expires_at"),
+  lastErrorCode: text("last_error_code"),
+  lastError: text("last_error"),
+  providerCalledAt: timestamp("provider_called_at"),
+  providerAcceptedAt: timestamp("provider_accepted_at"),
+  completedAt: timestamp("completed_at"),
+  refundedAt: timestamp("refunded_at"),
+  activationReviewAfter: timestamp("activation_review_after"),
+  /** Legacy name: records durable outbox acceptance/deduplication, not delivery. */
+  completionEmailSentAt: timestamp("completion_email_sent_at"),
+  refundEmailQueuedAt: timestamp("refund_email_queued_at"),
+  notificationAttempts: integer("notification_attempts").default(0).notNull(),
+  notificationNextAttemptAt: timestamp("notification_next_attempt_at"),
+  resolutionAction: text("resolution_action"),
+  resolutionAdminId: text("resolution_admin_id"),
+  resolutionReason: text("resolution_reason"),
+  resolutionAt: timestamp("resolution_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => ({
+  sameKey: uniqueIndex("card_issuance_attempts_user_key_idx").on(t.userId, t.idempotencyKey),
+  oneOpenCurrency: uniqueIndex("card_issuance_attempts_open_user_currency_idx")
+    .on(t.userId, t.currency)
+    .where(sql`status NOT IN ('SUCCEEDED', 'REFUNDED', 'NEEDS_REVIEW')`),
+  due: index("card_issuance_attempts_due_idx").on(t.status, t.nextAttemptAt),
+  feeOnce: uniqueIndex("card_issuance_attempts_fee_tx_idx")
+    .on(t.feeTransactionId)
+    .where(sql`fee_transaction_id IS NOT NULL`),
+  refundOnce: uniqueIndex("card_issuance_attempts_refund_tx_idx")
+    .on(t.refundTransactionId)
+    .where(sql`refund_transaction_id IS NOT NULL`),
+}));
+export type CardIssuanceAttempt = typeof cardIssuanceAttempts.$inferSelect;
 
 /**
  * One failed or declined card authorisation, classified.

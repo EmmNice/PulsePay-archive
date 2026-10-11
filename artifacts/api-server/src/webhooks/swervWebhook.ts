@@ -762,6 +762,13 @@ async function handleCustomerEvent(
     tier: customer.providerTier ?? null,
     cardEligible: customer.cardEligible ?? null,
   });
+  const { settleCardKycVerdict } = await import("../cards/kycSync.js");
+  await settleCardKycVerdict({
+    userId,
+    provider: PROVIDER,
+    status: customer.status,
+    cardEligible: customer.cardEligible,
+  });
 
   console.log(
     `[Swerv Webhook] ${eventName} → user ${userId} customer status ${customer.status}, ` +
