@@ -3,6 +3,7 @@ import { toProviderDateOfBirth } from "../../providerDateFormat.js";
 import {
   UnsupportedOperationError,
   ValidationError,
+  IndeterminateOutcomeError,
   NotFoundError,
   type PaymentError,
 } from "../types/errors.js";
@@ -202,9 +203,9 @@ export class SwervAdapter implements IPaymentProvider {
       const created = await swervClient.request<SwervCardCreationResponse>("POST", "/cards", body);
       const cardId = created?.card_id;
       if (!cardId) {
-        throw new ValidationError(
+        throw new IndeterminateOutcomeError(
           PROVIDER,
-          `POST /cards returned no card_id (message: ${created?.message ?? "none"})`,
+          `POST /cards returned 2xx without card_id (message: ${created?.message ?? "none"}); issuance outcome is unknown`,
         );
       }
 
@@ -526,10 +527,10 @@ export class SwervAdapter implements IPaymentProvider {
     }
   }
 
-  async submitCustomerKyc(params: {
+  async submitCustomerKycOnly(params: {
     customerId: string;
     profile: VerifiedKycProfile;
-  }): Promise<CustomerDTO> {
+  }): Promise<void> {
     const { customerId, profile } = params;
     try {
       const missing: string[] = [];
@@ -599,11 +600,17 @@ export class SwervAdapter implements IPaymentProvider {
         `/customers/${encodeURIComponent(customerId)}/kyc`,
         body,
       );
-
-      return await this.getCustomer(customerId);
     } catch (err) {
       throw this.fail(err, "submitCustomerKyc");
     }
+  }
+
+  async submitCustomerKyc(params: {
+    customerId: string;
+    profile: VerifiedKycProfile;
+  }): Promise<CustomerDTO> {
+    await this.submitCustomerKycOnly(params);
+    return this.getCustomer(params.customerId);
   }
 
   async updateCustomerContact(

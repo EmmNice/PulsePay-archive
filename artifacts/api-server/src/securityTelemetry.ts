@@ -199,6 +199,8 @@ export type SecurityEventType =
    * the issuer, and no automated path will resolve it.
    */
   | "card_funding_indeterminate"
+  /** Card creation may have happened, but the issuer supplies no safe customer-scoped lookup. */
+  | "card_issuance_outcome_unknown"
   /**
    * The reconciler established, from the issuer's own record, that a funding did not happen.
    *
@@ -1162,6 +1164,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   profile_change_requested: "low",
   profile_change_approved: "low",
   card_funding_indeterminate: "critical",
+  card_issuance_outcome_unknown: "critical",
   card_funding_refund_required: "critical",
   // Money returned automatically on the issuer's own FAILED verdict. See the union members.
   card_funding_auto_refunded: "high",

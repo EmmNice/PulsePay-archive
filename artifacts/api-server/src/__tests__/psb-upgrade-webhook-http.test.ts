@@ -30,6 +30,7 @@ vi.mock("../psb-waas", async (importOriginal) => {
 
 vi.mock("../cards/kycSync", () => ({
   enqueueCardKycSync: async () => {},
+  enqueueCardKycSyncStrict: async () => {},
   retryCardKycNow: async () => {},
   reviveSkippedCardKycSync: async () => 0,
 }));

@@ -106,6 +106,10 @@ export interface Card {
   onlinePaymentsEnabled?: boolean;
   contactlessEnabled?: boolean;
   spendingLimitUsd?: number | string | null;
+  issuanceId?: string;
+  issuanceStatus?: import('./cardIssuance').CardIssuanceStatus;
+  issuanceOperatorActionRequired?: boolean;
+  issuanceMessage?: string | null;
 }
 
 export interface CardBillingAddress {

@@ -43,6 +43,7 @@ import {
 import { clearSigningSecret, storeSigningSecret } from '@/lib/requestSigning';
 import { authCommitIsCurrent, authEpoch, beginAuthTransition, commitAuthPrincipal } from '@/lib/authEpoch';
 import { clearTxnBiometric } from '@/lib/biometricPinAuth';
+import { clearActiveCardIssuance } from '@/lib/cardIssuanceStorage';
 import {
   clearQueryCacheForAuthChange,
   hydrateQueryCache,
@@ -620,6 +621,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await clearQueryCacheForAuthChange();
     await clearSigningSecret().catch(() => {});
     await clearTxnBiometric().catch(() => {});
+    await clearActiveCardIssuance().catch(() => {});
 
     const withTimeout = <T,>(p: Promise<T>, ms = 3000) =>
       Promise.race([p, new Promise<void>((resolve) => setTimeout(resolve, ms))]);

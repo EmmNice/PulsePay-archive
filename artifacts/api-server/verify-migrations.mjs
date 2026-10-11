@@ -46,6 +46,30 @@ if (!DATABASE_URL || /127\.0\.0\.1:1\b/.test(DATABASE_URL)) {
 const TIMEOUT_MS = 90_000;
 const SUCCESS = "Server listening";
 
+const CRITICAL_INDEXES = [
+  ["card_kyc_sync_user_provider_tier_idx", "card_kyc_sync", ["user_id", "provider", "tier"], null],
+  ["card_issuance_attempts_user_key_idx", "card_issuance_attempts", ["user_id", "idempotency_key"], null],
+  ["card_issuance_attempts_open_user_currency_idx", "card_issuance_attempts", ["user_id", "currency"], "status NOT IN ('SUCCEEDED','REFUNDED','NEEDS_REVIEW')"],
+  ["card_issuance_attempts_fee_tx_idx", "card_issuance_attempts", ["fee_transaction_id"], "fee_transaction_id IS NOT NULL"],
+  ["card_issuance_attempts_refund_tx_idx", "card_issuance_attempts", ["refund_transaction_id"], "refund_transaction_id IS NOT NULL"],
+  ["card_transactions_issuance_attempt_idx", "card_transactions", ["provider_reference"], "provider_event_type = 'ISSUANCE'"],
+];
+function canonicalPredicate(value) {
+  return value == null ? null : value.toLowerCase().replace(/::(?:character varying|text)/g, "").replace(/[()\s"]/g, "");
+}
+function exactCriticalIndexes(rows) {
+  if (!Array.isArray(rows) || rows.length !== CRITICAL_INDEXES.length) return false;
+  return CRITICAL_INDEXES.every(([name, table, columns, predicate]) => {
+    const actual = rows.find((row) => row.name === name);
+    if (!actual || !actual.unique || actual.table !== table || JSON.stringify(actual.columns) !== JSON.stringify(columns)) return false;
+    const got = canonicalPredicate(actual.predicate);
+    const wanted = canonicalPredicate(predicate);
+    return name === "card_issuance_attempts_open_user_currency_idx"
+      ? got === wanted || got === "status<>allarray['succeeded','refunded','needs_review']"
+      : got === wanted;
+  });
+}
+
 /**
  * What the migrations must have produced.
  *
@@ -54,6 +78,68 @@ const SUCCESS = "Server listening";
  * something and the case where it quietly matched nothing.
  */
 const EXPECTATIONS = [
+  {
+    what: "durable card KYC and issuance tables",
+    sql: `SELECT count(*)::int AS n FROM information_schema.tables
+           WHERE table_name IN ('card_kyc_sync','card_issuance_attempts')`,
+    expect: (r) => r.n === 2,
+    detail: (r) => `found ${r.n} of 2`,
+  },
+  {
+    what: "card KYC claim, customer-create fence, call-fence, and bounded-review columns",
+    sql: `SELECT count(*)::int AS n FROM information_schema.columns
+           WHERE table_name='card_kyc_sync'
+             AND column_name IN ('claim_token','lease_expires_at','provider_call_started_at',
+                                 'provider_accepted_at','customer_create_started_at',
+                                 'customer_create_accepted_at','review_after')`,
+    expect: (r) => r.n === 7,
+    detail: (r) => `found ${r.n} of 7`,
+  },
+  {
+    what: "card issuance recovery, resolution-audit, and notification columns",
+    sql: `SELECT count(*)::int AS n FROM information_schema.columns
+           WHERE table_name='card_issuance_attempts'
+             AND column_name IN ('provider_called_at','provider_accepted_at','activation_review_after',
+                                 'completion_email_sent_at','refund_email_queued_at',
+                                 'notification_attempts','notification_next_attempt_at',
+                                 'resolution_action','resolution_admin_id','resolution_reason','resolution_at')`,
+    expect: (r) => r.n === 11,
+    detail: (r) => `found ${r.n} of 11`,
+  },
+  {
+    what: "card issuance status constraint includes ambiguity and review states",
+    sql: `SELECT pg_get_constraintdef(c.oid) AS definition FROM pg_constraint c
+            JOIN pg_class t ON t.oid=c.conrelid
+           WHERE t.relname='card_issuance_attempts' AND c.conname='card_issuance_attempts_status_check'`,
+    expect: (r) => Boolean(r?.definition?.includes('OUTCOME_UNKNOWN') && r.definition.includes('AWAITING_ACTIVATION') && r.definition.includes('NEEDS_REVIEW')),
+    detail: (r) => `definition = ${r?.definition ?? "missing"}`,
+  },
+  {
+    what: "card KYC and issuance uniqueness indexes have exact tables, columns, and predicates",
+    sql: `SELECT COALESCE(json_agg(json_build_object(
+             'name', index_rel.relname,
+             'table', table_rel.relname,
+             'unique', idx.indisunique,
+             'columns', ARRAY(
+               SELECT attr.attname
+                 FROM unnest(idx.indkey) WITH ORDINALITY AS keys(attnum, ord)
+                 JOIN pg_attribute attr ON attr.attrelid=idx.indrelid AND attr.attnum=keys.attnum
+                WHERE keys.ord <= idx.indnkeyatts ORDER BY keys.ord
+             ),
+             'predicate', pg_get_expr(idx.indpred, idx.indrelid)
+           ) ORDER BY index_rel.relname), '[]'::json) AS indexes
+      FROM pg_class index_rel
+      JOIN pg_index idx ON idx.indexrelid=index_rel.oid
+      JOIN pg_class table_rel ON table_rel.oid=idx.indrelid
+     WHERE index_rel.relname IN ('card_kyc_sync_user_provider_tier_idx',
+                                 'card_issuance_attempts_user_key_idx',
+                                 'card_issuance_attempts_open_user_currency_idx',
+                                 'card_issuance_attempts_fee_tx_idx',
+                                 'card_issuance_attempts_refund_tx_idx',
+                                 'card_transactions_issuance_attempt_idx')`,
+    expect: (r) => exactCriticalIndexes(r.indexes),
+    detail: (r) => `definitions = ${JSON.stringify(r.indexes ?? [])}`,
+  },
   {
     what: "subscriptions dunning columns",
     sql: `SELECT count(*)::int AS n FROM information_schema.columns

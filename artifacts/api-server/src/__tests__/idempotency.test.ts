@@ -25,6 +25,7 @@ const {
   countIndeterminateKeys,
   MoneyMayHaveMovedError,
   shouldParkBoundClaim,
+  idempotent,
 } = await import("../idempotency");
 
 const USER = "user-1";
@@ -190,6 +191,30 @@ describe("retries of one payment collapse", () => {
     expect(spy.calls.n).toBe(1);
     expect(second.status).toBe(200);
     expect(second.body).toEqual(first.body);
+  });
+
+  it("restores Location when replaying a cached 202 issuance response", async () => {
+    const body = { issuanceId: "f2612f24-89d6-4d2f-8a29-c40e4837ed9b", status: "QUEUED" };
+    const requestBody = { currency: "USD" };
+    await client.query(
+      `INSERT INTO idempotency_keys(user_id,scope,request_key,fingerprint,state,response_status,response_body,settled_at)
+       VALUES ($1,$2,$3,$4,'completed',202,$5,now())`,
+      [USER, "card.create", "accepted-card", fingerprintRequest(requestBody), JSON.stringify(body)],
+    );
+    const headers: Record<string, string> = {};
+    let status = 0;
+    let responseBody: unknown;
+    const req = { session: { userId: USER }, headers: { "idempotency-key": "accepted-card" }, body: requestBody } as any;
+    const res = {
+      setHeader: (name: string, value: string) => { headers[name.toLowerCase()] = value; },
+      status: (value: number) => { status = value; return res; },
+      json: (value: unknown) => { responseBody = value; return res; },
+    } as any;
+    await idempotent("card.create", (request) => request.body)(req, res, () => { throw new Error("replay must not continue"); });
+    expect(status).toBe(202);
+    expect(headers.location).toBe(`/api/cards/issuances/${body.issuanceId}`);
+    expect(headers["idempotent-replay"]).toBe("true");
+    expect(responseBody).toEqual(body);
   });
 
   it("serialises two genuinely concurrent submissions", async () => {

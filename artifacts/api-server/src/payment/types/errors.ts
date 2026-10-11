@@ -7,6 +7,7 @@ export type PaymentErrorCode =
   | "INSUFFICIENT_FUNDS"
   | "UNSUPPORTED_OPERATION"
   | "PAYMENT_FAILED"
+  | "INDETERMINATE_OUTCOME"
   | "NOT_FOUND";
 
 export class PaymentError extends Error {
@@ -82,6 +83,12 @@ export class UnsupportedOperationError extends PaymentError {
 export class PaymentFailedError extends PaymentError {
   constructor(provider: string, message: string, originalError?: unknown) {
     super({ code: "PAYMENT_FAILED", provider, message, retryable: false, originalError });
+  }
+}
+
+export class IndeterminateOutcomeError extends PaymentError {
+  constructor(provider: string, message: string, originalError?: unknown) {
+    super({ code: "INDETERMINATE_OUTCOME", provider, message, retryable: false, originalError });
   }
 }
 

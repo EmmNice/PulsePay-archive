@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { users, virtualCards } from "@workspace/db";
 import { db } from "../db.js";
-import { queueEmail } from "../email/outbox.js";
+import { queueEmail, type QueueOutcome } from "../email/outbox.js";
 import {
   cardCreatedEmailHtml,
   cardCreationFailedEmailHtml,
@@ -60,11 +60,11 @@ export async function emailCardCreated(args: {
   currency: string;
   initialBalanceUsd: number;
   feeNgn: number;
-}): Promise<void> {
+}): Promise<QueueOutcome> {
   try {
     const to = await recipient(args.userId);
-    if (!to) return;
-    await queueEmail({
+    if (!to) return { queued: false, duplicate: false, error: "no recipient" };
+    return await queueEmail({
       dedupeKey: `card-created:${args.cardId}`,
       to: to.email,
       userId: args.userId,
@@ -79,7 +79,9 @@ export async function emailCardCreated(args: {
       }),
     });
   } catch (err) {
-    console.error(`[CardEmail] created email failed for ${args.cardId}: ${String(err)}`);
+    const error = String(err).slice(0, 300);
+    console.error(`[CardEmail] created email failed for ${args.cardId}: ${error}`);
+    return { queued: false, duplicate: false, error };
   }
 }
 
@@ -89,11 +91,11 @@ export async function emailCardCreationFailed(args: {
   refundedNgn: number;
   newBalanceNgn: number;
   reason?: string;
-}): Promise<void> {
+}): Promise<QueueOutcome> {
   try {
     const to = await recipient(args.userId);
-    if (!to) return;
-    await queueEmail({
+    if (!to) return { queued: false, duplicate: false, error: "no recipient" };
+    return await queueEmail({
       dedupeKey: `card-create-failed:${args.attemptRef}`,
       to: to.email,
       userId: args.userId,
@@ -107,7 +109,9 @@ export async function emailCardCreationFailed(args: {
       }),
     });
   } catch (err) {
-    console.error(`[CardEmail] creation-failed email failed for ${args.userId}: ${String(err)}`);
+    const error = String(err).slice(0, 300);
+    console.error(`[CardEmail] creation-failed email failed for ${args.userId}: ${error}`);
+    return { queued: false, duplicate: false, error };
   }
 }
 

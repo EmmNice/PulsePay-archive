@@ -13,6 +13,7 @@ function codeOnly(source: string): string {
 }
 
 const ROUTES = codeOnly(read("artifacts/api-server/src/routes/routes.ts"));
+const ISSUANCE = codeOnly(read("artifacts/api-server/src/cards/issuance.ts"));
 const WEB = codeOnly(read("artifacts/pulsepay-web/src/pages/VirtualCards.tsx"));
 const MOBILE = codeOnly(read("artifacts/pulsepay-mobile/app/create-card.tsx"));
 
@@ -79,12 +80,15 @@ describe("the create handler", () => {
   });
 
   it("snapshots the rate on the issuance ledger row", () => {
-    expect(CREATE).toMatch(/sourceAmountNgn: issuanceFee\.toFixed\(2\)/);
-    expect(CREATE).toMatch(/fxBaseRate: issuance\.baseRate\.toFixed\(4\)/);
+    expect(ISSUANCE).toContain("source_amount_ngn");
+    expect(ISSUANCE).toContain("const baseRate = quote.baseRate == null ? null : Number(quote.baseRate)");
+    expect(ISSUANCE).toContain("baseRate?.toFixed(4) ?? null");
   });
 
   it("writes no rate at all for an NGN card", () => {
-    expect(CREATE).toMatch(/issuance\.baseRate !== null[\s\S]{0,400}: \{\}/);
+    expect(ISSUANCE).toContain("quote.baseRate == null ? null");
+    expect(ISSUANCE).toContain('baseRate === null ? null : "0.000000"');
+    expect(ISSUANCE).toContain('baseRate === null ? null : "0.00"');
   });
 
   it("records the zero markup explicitly rather than omitting it", () => {
@@ -113,7 +117,7 @@ describe("both clients quote, display and re-check", () => {
   });
 
   it.each(clients)("$name sends back the figure it displayed", ({ src }) => {
-    expect(src).toMatch(/expectedNgn:\s*(issuanceQuote|quote)\.amountNgn/);
+    expect(src).toMatch(/expectedNgn:\s*(issuanceQuote|quote)!?\.amountNgn/);
   });
 
   it.each(clients)("$name handles CARD_PRICE_CHANGED distinctly from a generic failure", ({ src }) => {

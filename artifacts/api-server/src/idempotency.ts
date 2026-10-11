@@ -309,6 +309,12 @@ export function idempotent(
 
     if (claim.kind === "replay") {
       res.setHeader("Idempotent-Replay", "true");
+      if (claim.status === 202 && claim.body && typeof claim.body === "object") {
+        const issuanceId = (claim.body as { issuanceId?: unknown }).issuanceId;
+        if (typeof issuanceId === "string" && issuanceId.length > 0) {
+          res.setHeader("Location", `/api/cards/issuances/${encodeURIComponent(issuanceId)}`);
+        }
+      }
       res.status(claim.status).json(claim.body);
       return;
     }

@@ -121,6 +121,10 @@ beforeAll(async () => {
       status text NOT NULL, attempts integer NOT NULL DEFAULT 0,
       operation text, last_error text,
       next_attempt_at timestamptz, synced_at timestamptz,
+      claim_token uuid, lease_expires_at timestamptz,
+      provider_call_started_at timestamptz, provider_accepted_at timestamptz,
+      customer_create_started_at timestamptz, customer_create_accepted_at timestamptz,
+      review_after timestamptz,
       created_at timestamptz NOT NULL DEFAULT now(),
       updated_at timestamptz NOT NULL DEFAULT now(),
       UNIQUE (user_id, provider, tier)

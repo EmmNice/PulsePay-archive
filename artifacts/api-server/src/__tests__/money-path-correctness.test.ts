@@ -18,6 +18,7 @@ const read = (rel: string) =>
 const routes = read("routes/routes.ts");
 const withdrawal = read("cards/withdrawal.ts");
 const webhook = read("webhooks/handleInboundWebhook.ts");
+const issuance = read("cards/issuance.ts");
 
 describe("a card withdrawal cannot be denominated by accident", () => {
   it("carries the currency the caller named", () => {
@@ -186,16 +187,15 @@ describe("every customer-initiated wallet debit is at-most-once", () => {
   });
 
   it("the card issuance fee and its ledger row are written in one transaction", () => {
-    const feeAt = routes.indexOf('type: "card_issuance_fee"');
-    expect(feeAt, "the issuance-fee ledger insert could not be found").toBeGreaterThan(-1);
-
-    const txAt = routes.lastIndexOf("db.transaction(", feeAt);
-    expect(txAt, "the fee debit is not inside a db.transaction()").toBeGreaterThan(-1);
-
-    const block = routes.slice(txAt, feeAt + 400).replace(/\s+/g, " ");
-    expect(block).toContain("tx .update(wallets)");
-    expect(block).toContain("tx.insert(transactions)");
-    expect(block).not.toContain("db.insert(transactions)");
-    expect(block).not.toContain("db .update(wallets)");
+    const prepare = issuance.slice(
+      issuance.indexOf("export async function prepareCardIssuance"),
+      issuance.indexOf("function issuanceProjection"),
+    );
+    expect(prepare).toContain("db.transaction(async (tx)");
+    expect(prepare).toContain("UPDATE wallets SET balance=balance-");
+    expect(prepare).toContain("INSERT INTO transactions");
+    expect(prepare).toContain("'card_issuance_fee'");
+    expect(prepare).toContain("INSERT INTO card_issuance_attempts");
+    expect(prepare).toContain("INSERT INTO virtual_cards");
   });
 });

@@ -49,13 +49,14 @@ export async function createCard(params: {
   nameOnCard: string;
   fundingAmountUsd?: number;
   network?: string;
+  issuedBy?: string;
   cardholder?: {
     phone: string;
     documentType?: string;
     documentNumber?: string;
   };
 }): Promise<CardProviderResult> {
-  const card = await getCardProvider(params.currency).createVirtualCard(params);
+  const card = await getCardProvider(params.currency, params.issuedBy).createVirtualCard(params);
   return {
     cardId: card.cardId,
     maskedNumber: card.maskedNumber,
@@ -100,7 +101,10 @@ export async function getCard(
     const card = await getCardProvider(currency, issuedBy).getVirtualCard(cardId);
     if (!card) return null;
     return {
+      cardId: card.cardId,
       status: card.status,
+      currency: card.currency,
+      nameOnCard: card.nameOnCard,
       cvv: card.cvv,
       fullCardNumber: card.fullCardNumber,
       maskedNumber: card.maskedNumber,
@@ -116,7 +120,10 @@ export async function getCard(
 }
 
 export interface IssuerCardRead {
+  cardId?: string;
   status?: string;
+  currency?: string;
+  nameOnCard?: string;
   cvv?: string;
   fullCardNumber?: string;
   maskedNumber?: string;

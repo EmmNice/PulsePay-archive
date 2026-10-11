@@ -81,7 +81,8 @@ describe("both clients actually send the PIN", () => {
         "utf8",
       ),
     );
-    const post = create.slice(create.indexOf("api.post('/api/cards/create'"));
+    const endpointAt = create.indexOf("('/api/cards/create'");
+    const post = create.slice(create.lastIndexOf("api.post", endpointAt));
     const body = post.slice(0, post.indexOf("});"));
     expect(body).toContain("...(pin ? { pin } : {})");
     expect(body).toContain("biometricAuthorization");

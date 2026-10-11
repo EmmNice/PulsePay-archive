@@ -3,7 +3,7 @@ import { createCipheriv } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SwervAdapter, parseSwervTier } from "../../SwervAdapter.js";
-import { UnsupportedOperationError, ValidationError, NotFoundError } from "../../../types/errors.js";
+import { IndeterminateOutcomeError, UnsupportedOperationError, ValidationError, NotFoundError } from "../../../types/errors.js";
 import type { SwervVirtualCard } from "../types.js";
 import { SwervFundNotSettledError, fundingDefinitelyFailed } from "../fundSettlement.js";
 
@@ -288,11 +288,11 @@ describe("createVirtualCard", () => {
     ).rejects.toThrow(/customer/i);
   });
 
-  it("throws when Swerv returns no card_id", async () => {
+  it("classifies a 2xx response without card_id as indeterminate", async () => {
     request.mockResolvedValueOnce({ message: "queued" });
     await expect(
       createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" }),
-    ).rejects.toBeInstanceOf(ValidationError);
+    ).rejects.toBeInstanceOf(IndeterminateOutcomeError);
   });
 });
 

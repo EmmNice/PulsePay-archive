@@ -142,6 +142,8 @@ export const ROLE_PERMISSIONS: Record<AdminRole, readonly AdminPermission[]> = {
   technical: [
     "providers.read",
     "providers.manage",
+    "cards.read",
+    "cards.manage",
     "bills.catalogue.read",
     "webhooks.read",
     "webhooks.replay",

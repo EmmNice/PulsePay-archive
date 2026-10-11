@@ -1,4 +1,6 @@
 import { pool } from "./db.js";
+import { cardIssuerName, cardIssuingConfigured } from "./cards/issuer.js";
+import { assertProviderUsable } from "./payment/config/providerEnvironment.js";
 import { FAILURE_SETTING_SEEDS } from "./cards/failurePolicy.js";
 import {
   CARD_PRICING_SETTING_SEEDS,
@@ -41,6 +43,102 @@ export function addWebhookColumnSql(col: { name: string; type: string }): string
 export function commentWebhookColumnSql(col: { name: string; comment: string }): string {
   return `COMMENT ON COLUMN card_webhook_events.${col.name} IS '${col.comment.replace(/'/g, "''")}'`;
 }
+
+export interface CriticalUniqueIndexDefinition {
+  name: string;
+  table: string;
+  columns: readonly string[];
+  predicate: string | null;
+}
+
+export const CRITICAL_SWERV_UNIQUE_INDEXES: readonly CriticalUniqueIndexDefinition[] = [
+  { name: "card_kyc_sync_user_provider_tier_idx", table: "card_kyc_sync", columns: ["user_id", "provider", "tier"], predicate: null },
+  { name: "card_issuance_attempts_user_key_idx", table: "card_issuance_attempts", columns: ["user_id", "idempotency_key"], predicate: null },
+  { name: "card_issuance_attempts_open_user_currency_idx", table: "card_issuance_attempts", columns: ["user_id", "currency"], predicate: "status NOT IN ('SUCCEEDED','REFUNDED','NEEDS_REVIEW')" },
+  { name: "card_issuance_attempts_fee_tx_idx", table: "card_issuance_attempts", columns: ["fee_transaction_id"], predicate: "fee_transaction_id IS NOT NULL" },
+  { name: "card_issuance_attempts_refund_tx_idx", table: "card_issuance_attempts", columns: ["refund_transaction_id"], predicate: "refund_transaction_id IS NOT NULL" },
+  { name: "card_transactions_issuance_attempt_idx", table: "card_transactions", columns: ["provider_reference"], predicate: "provider_event_type = 'ISSUANCE'" },
+] as const;
+
+function canonicalPredicate(value: string | null): string | null {
+  if (value == null) return null;
+  return value.toLowerCase().replace(/::(?:character varying|text)/g, "").replace(/[()\s"]/g, "");
+}
+
+export function criticalIndexDefinitionMatches(
+  actual: { table_name: string; is_unique: boolean; columns: string[]; predicate: string | null },
+  expected: CriticalUniqueIndexDefinition,
+): boolean {
+  if (!actual.is_unique || actual.table_name !== expected.table) return false;
+  if (actual.columns.length !== expected.columns.length || actual.columns.some((column, i) => column !== expected.columns[i])) return false;
+  const actualPredicate = canonicalPredicate(actual.predicate);
+  const expectedPredicate = canonicalPredicate(expected.predicate);
+  if (expected.name === "card_issuance_attempts_open_user_currency_idx") {
+    return actualPredicate === expectedPredicate
+      || actualPredicate === "status<>allarray['succeeded','refunded','needs_review']";
+  }
+  return actualPredicate === expectedPredicate;
+}
+
+/**
+ * Fail-closed repair for a critical uniqueness boundary. DDL is transactional: if the
+ * replacement detects production duplicates, rollback restores the prior index and boot fails.
+ */
+export async function ensureCriticalUniqueIndex(expected: CriticalUniqueIndexDefinition): Promise<void> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(`LOCK TABLE ${expected.table} IN SHARE ROW EXCLUSIVE MODE`);
+    const found = await client.query<{
+      table_name: string; is_unique: boolean; columns: string[]; predicate: string | null;
+    }>(`
+      SELECT table_rel.relname AS table_name, idx.indisunique AS is_unique,
+             ARRAY(
+               SELECT attr.attname
+                 FROM unnest(idx.indkey) WITH ORDINALITY AS keys(attnum, ord)
+                 JOIN pg_attribute attr ON attr.attrelid=idx.indrelid AND attr.attnum=keys.attnum
+                WHERE keys.ord <= idx.indnkeyatts
+                ORDER BY keys.ord
+             ) AS columns,
+             pg_get_expr(idx.indpred, idx.indrelid) AS predicate
+        FROM pg_class index_rel
+        JOIN pg_index idx ON idx.indexrelid=index_rel.oid
+        JOIN pg_class table_rel ON table_rel.oid=idx.indrelid
+       WHERE index_rel.relname=$1
+    `, [expected.name]);
+    const actual = found.rows[0];
+    if (!actual || !criticalIndexDefinitionMatches(actual, expected)) {
+      await client.query(`DROP INDEX IF EXISTS ${expected.name}`);
+      await client.query(
+        `CREATE UNIQUE INDEX ${expected.name} ON ${expected.table} (${expected.columns.join(", ")})` +
+          (expected.predicate ? ` WHERE ${expected.predicate}` : ""),
+      );
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw new Error(`Critical index ${expected.name} could not be verified or safely rebuilt: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    client.release();
+  }
+}
+
+export const VERIFIED_KYC_BACKFILL_SQL = `INSERT INTO card_kyc_sync
+       (user_id, provider, tier, status, next_attempt_at, operation, created_at, updated_at)
+     SELECT u.id, $2, tier.n, $1, now(), 'verified_tier_backfill', now(), now()
+       FROM users u
+       CROSS JOIN LATERAL generate_series(1, LEAST(u.kyc_tier, 3)) AS tier(n)
+      WHERE u.kyc_tier >= 2
+        AND u.bvn_verified IS TRUE
+        AND u.identity_status = 'VERIFIED'
+     ON CONFLICT (user_id, provider, tier) DO UPDATE
+       SET status='pending', attempts=0, next_attempt_at=now(), last_error=NULL,
+           operation='verified_tier_backfill', updated_at=now()
+     WHERE EXCLUDED.status='pending'
+       AND card_kyc_sync.status='skipped'
+       AND ((card_kyc_sync.operation='verified_tier_backfill'
+             AND card_kyc_sync.last_error IS NULL)
+            OR card_kyc_sync.last_error ~* 'is not configured')`;
 
 export async function runSwervMigrations(): Promise<void> {
   await pool.query(`
@@ -150,14 +248,95 @@ export async function runSwervMigrations(): Promise<void> {
       updated_at timestamp NOT NULL DEFAULT now()
     )
   `);
-  await pool.query(
-    `CREATE UNIQUE INDEX IF NOT EXISTS card_kyc_sync_user_provider_tier_idx
-       ON card_kyc_sync (user_id, provider, tier)`,
-  );
+  // The backfill below relies on this conflict target, so verify it before any insert.
+  await ensureCriticalUniqueIndex(CRITICAL_SWERV_UNIQUE_INDEXES[0]);
   await pool.query(
     `CREATE INDEX IF NOT EXISTS card_kyc_sync_due_idx
        ON card_kyc_sync (status, next_attempt_at)`,
   );
+  for (const ddl of [
+    `ALTER TABLE card_kyc_sync ADD COLUMN IF NOT EXISTS claim_token uuid`,
+    `ALTER TABLE card_kyc_sync ADD COLUMN IF NOT EXISTS lease_expires_at timestamp`,
+    `ALTER TABLE card_kyc_sync ADD COLUMN IF NOT EXISTS provider_call_started_at timestamp`,
+    `ALTER TABLE card_kyc_sync ADD COLUMN IF NOT EXISTS provider_accepted_at timestamp`,
+    `ALTER TABLE card_kyc_sync ADD COLUMN IF NOT EXISTS customer_create_started_at timestamp`,
+    `ALTER TABLE card_kyc_sync ADD COLUMN IF NOT EXISTS customer_create_accepted_at timestamp`,
+    `ALTER TABLE card_kyc_sync ADD COLUMN IF NOT EXISTS review_after timestamp`,
+    // Compatibility for databases that briefly shipped the overloaded pre-call marker.
+    `ALTER TABLE card_kyc_sync ADD COLUMN IF NOT EXISTS submitted_at timestamp`,
+    `UPDATE card_kyc_sync SET provider_call_started_at=COALESCE(provider_call_started_at,submitted_at), review_after=COALESCE(review_after,submitted_at + interval '24 hours') WHERE submitted_at IS NOT NULL`,
+  ]) await pool.query(ddl);
+
+  // Deployment backfill: only identities the bank genuinely verified may enter the issuer outbox.
+  // A rerun may revive only old configuration-skipped rows. Terminal/review and active rows survive.
+  const backfillProvider = cardIssuerName("USD");
+  let configuredStatus = "skipped";
+  if (cardIssuingConfigured("USD")) {
+    assertProviderUsable(backfillProvider as Parameters<typeof assertProviderUsable>[0]);
+    configuredStatus = "pending";
+  }
+  await pool.query(VERIFIED_KYC_BACKFILL_SQL, [configuredStatus, backfillProvider]);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS card_issuance_attempts (
+      id uuid PRIMARY KEY,
+      user_id varchar NOT NULL REFERENCES users(id),
+      provider text NOT NULL,
+      currency text NOT NULL,
+      network text,
+      status text NOT NULL DEFAULT 'QUEUED',
+      idempotency_key text NOT NULL,
+      request_fingerprint text NOT NULL,
+      quote jsonb NOT NULL,
+      issuance_fee_ngn numeric(14,2) NOT NULL,
+      wallet_id integer NOT NULL REFERENCES wallets(id),
+      fee_transaction_id integer REFERENCES transactions(id),
+      refund_transaction_id integer REFERENCES transactions(id),
+      placeholder_card_id text NOT NULL,
+      provider_card_id text,
+      provider_reference text,
+      attempts integer NOT NULL DEFAULT 0,
+      next_attempt_at timestamp NOT NULL DEFAULT now(),
+      claim_token uuid,
+      lease_expires_at timestamp,
+      last_error_code text,
+      last_error text,
+      provider_called_at timestamp,
+      provider_accepted_at timestamp,
+      completed_at timestamp,
+      refunded_at timestamp,
+      activation_review_after timestamp,
+      completion_email_sent_at timestamp,
+      refund_email_queued_at timestamp,
+      notification_attempts integer NOT NULL DEFAULT 0,
+      notification_next_attempt_at timestamp,
+      resolution_action text,
+      resolution_admin_id text,
+      resolution_reason text,
+      resolution_at timestamp,
+      created_at timestamp NOT NULL DEFAULT now(),
+      updated_at timestamp NOT NULL DEFAULT now()
+    )
+  `);
+  for (const ddl of [
+    `ALTER TABLE card_issuance_attempts ADD COLUMN IF NOT EXISTS provider_called_at timestamp`,
+    `ALTER TABLE card_issuance_attempts ADD COLUMN IF NOT EXISTS provider_accepted_at timestamp`,
+    `ALTER TABLE card_issuance_attempts ADD COLUMN IF NOT EXISTS activation_review_after timestamp`,
+    `ALTER TABLE card_issuance_attempts ADD COLUMN IF NOT EXISTS completion_email_sent_at timestamp`,
+    `ALTER TABLE card_issuance_attempts ADD COLUMN IF NOT EXISTS refund_email_queued_at timestamp`,
+    `ALTER TABLE card_issuance_attempts ADD COLUMN IF NOT EXISTS notification_attempts integer NOT NULL DEFAULT 0`,
+    `ALTER TABLE card_issuance_attempts ADD COLUMN IF NOT EXISTS notification_next_attempt_at timestamp`,
+    `ALTER TABLE card_issuance_attempts ADD COLUMN IF NOT EXISTS resolution_action text`,
+    `ALTER TABLE card_issuance_attempts ADD COLUMN IF NOT EXISTS resolution_admin_id text`,
+    `ALTER TABLE card_issuance_attempts ADD COLUMN IF NOT EXISTS resolution_reason text`,
+    `ALTER TABLE card_issuance_attempts ADD COLUMN IF NOT EXISTS resolution_at timestamp`,
+  ]) await pool.query(ddl);
+  await pool.query(`COMMENT ON COLUMN card_issuance_attempts.completion_email_sent_at IS 'Legacy name: timestamp when the completion notification was durably accepted or deduplicated by email_outbox; not proof of delivery.'`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS card_issuance_attempts_due_idx ON card_issuance_attempts(status, next_attempt_at)`);
+  for (const definition of CRITICAL_SWERV_UNIQUE_INDEXES) {
+    await ensureCriticalUniqueIndex(definition);
+  }
+  try { await pool.query(`ALTER TABLE card_issuance_attempts ADD CONSTRAINT card_issuance_attempts_status_check CHECK (status IN ('QUEUED','ISSUING','RETRY','PROVIDER_ACCEPTED','AWAITING_ACTIVATION','SUCCEEDED','REFUND_PENDING','REFUNDED','OUTCOME_UNKNOWN','NEEDS_REVIEW'))`); } catch (err: any) { if (err?.code !== '42710') throw err; }
   try {
     await pool.query(
       `COMMENT ON TABLE card_kyc_sync IS ` +

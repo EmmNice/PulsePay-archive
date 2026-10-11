@@ -136,11 +136,23 @@ describe("nothing secret reaches the trail", () => {
       cvv: "999",
       bvn: "22222222222",
       cardNumber: "4111111111111111",
+      providerCardId: "4111 1111 1111 1111",
     }) as Record<string, string>;
 
     for (const [key, value] of Object.entries(out)) {
       expect(value, key).toBe("[redacted]");
     }
+  });
+
+  it("redacts formatted PAN, phone, and email values even under ordinary keys", () => {
+    const out = redactAuditDetails({
+      reason: "Issuer notes 4111.1111.1111.1111 and phone (080) 1234 5678",
+      note: "Contact jane@example.com",
+    }) as any;
+    expect(out.reason).not.toContain("4111");
+    expect(out.reason).not.toContain("080");
+    expect(out.note).not.toContain("jane@example.com");
+    expect(out.reason).toContain("[redacted]");
   });
 
   it("keeps the fields an investigation actually needs", () => {
