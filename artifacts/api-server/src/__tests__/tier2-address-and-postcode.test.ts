@@ -262,11 +262,11 @@ describe("nothing in the server derives a postcode", () => {
 });
 
 describe("the card KYC sweep runs often enough to not feel like a wait", () => {
-  it("is a one-minute interval", () => {
+  it("runs every five seconds", () => {
     const app = codeOnly(read("app.ts"));
     const job = app.slice(app.indexOf('name: "card-kyc-sync"'));
-    expect(job.slice(0, 200)).toMatch(/intervalMs:\s*60_000/);
-    expect(job.slice(0, 200)).not.toContain("5 * 60_000");
+    expect(job.slice(0, 200)).toMatch(/intervalMs:\s*5_000/);
+    expect(job.slice(0, 200)).not.toMatch(/intervalMs:\s*60_000/);
   });
 });
 
