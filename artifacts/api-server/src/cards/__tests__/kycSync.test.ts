@@ -682,6 +682,27 @@ describe("USD card eligibility", () => {
     },
   );
 
+  it("logs only redacted mapped-customer state for terminal review", async () => {
+    await seedUser();
+    await client.exec(`
+      INSERT INTO provider_customers
+        (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible, status, tier)
+      VALUES ('${USER}', 'swerv', 'cus_1', 2, false, 'FAILED', 'ONE');
+      INSERT INTO card_kyc_sync
+        (user_id, provider, tier, status, attempts, next_attempt_at, last_error, created_at, updated_at)
+      VALUES ('${USER}', 'swerv', 2, 'needs_review', 1, now(),
+              'missing_document: NIN 12345678901 must not be logged', now(), now());
+    `);
+
+    expect((await kycSync.cardEligibilityFor(USER, "USD")).code)
+      .toBe("ISSUER_KYC_ACTION_REQUIRED");
+    const warned = vi.mocked(console.warn).mock.calls.flat().join(" ");
+    expect(warned).toContain("providerStatus=FAILED");
+    expect(warned).toContain("providerTier=ONE");
+    expect(warned).toContain("refusal=missing_document");
+    expect(warned).not.toContain("12345678901");
+  });
+
   it("reports REJECTED when the issuer reached a verdict and it was no", async () => {
     await seedUser();
     await client.exec(`

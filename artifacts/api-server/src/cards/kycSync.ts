@@ -786,6 +786,22 @@ export interface CardEligibility {
   terminal?: boolean;
 }
 
+function safeIssuerDiagnosticValue(value: string | null): string {
+  const normalized = (value ?? "missing").trim().toUpperCase().replace(/[^A-Z0-9_]/g, "_");
+  return normalized.length > 0 && normalized.length <= 40 ? normalized : "UNRECOGNIZED";
+}
+
+function safeQueueRefusalCategory(value: string | null | undefined): string {
+  const message = value ?? "";
+  const coded = message.match(/^([a-z][a-z0-9_-]{1,79}):/i)?.[1];
+  if (coded) return coded.toLowerCase();
+  if (/issuer terminal KYC status/i.test(message)) return "issuer_terminal_status";
+  if (/create_customer outcome is uncertain/i.test(message)) return "customer_create_unknown";
+  if (/used by another customer/i.test(message)) return "identity_collision";
+  if (/verdict was not resolved/i.test(message)) return "verdict_timeout";
+  return message ? "other" : "none";
+}
+
 export async function cardEligibilityFor(
   userId: string,
   currency: CardCurrency = KYC_SYNC_CURRENCY,
@@ -855,9 +871,7 @@ export async function cardEligibilityFor(
     if (terminal || !durable) {
       // Log only machine state and a refusal category. Never log the KYC payload or provider
       // wording, which may contain identity numbers.
-      const refusal = (durable?.lastError ?? "queue_missing").split(":", 1)[0]
-        .replace(/[^a-z0-9_-]/gi, "_")
-        .slice(0, 80);
+      const refusal = safeQueueRefusalCategory(durable?.lastError ?? "queue_missing:");
       console.warn(
         `[CardEligibility] issuer customer cannot progress automatically: ` +
           `user=${userId} provider=${provider} tier=${requiredTier} ` +
@@ -892,6 +906,14 @@ export async function cardEligibilityFor(
   const durable = queueRows.find((row) => row.provider === provider && row.tier >= requiredTier);
   if (durable?.status === "needs_review" || durable?.status === "abandoned" ||
       (tierDelivered && record.cardEligible === false && issuerHasReachedVerdict(record.status))) {
+    console.warn(
+      `[CardEligibility] mapped issuer customer needs review: user=${userId} provider=${provider} ` +
+        `providerStatus=${safeIssuerDiagnosticValue(record.status)} ` +
+        `providerTier=${safeIssuerDiagnosticValue(record.tier)} ` +
+        `syncedTier=${record.syncedKycTier ?? "missing"} cardEligible=${record.cardEligible ?? "unknown"} ` +
+        `queue=${durable?.status ?? "missing"} ` +
+        `refusal=${safeQueueRefusalCategory(durable?.lastError)}`,
+    );
     return { ...withSynced, ...ISSUER_ACTION_REQUIRED };
   }
 
