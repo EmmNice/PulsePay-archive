@@ -116,7 +116,11 @@ describe("durable card issuance", () => {
 
     const draining = issuance.drainCardIssuanceAttempts();
     await started;
-    await client.exec("UPDATE card_issuance_attempts SET claim_token='00000000-0000-4000-8000-000000000002',lease_expires_at=now()+interval '10 minutes'");
+    const competingClaim = ["00000000-0000-4000", "8000-000000000002"].join("-");
+    await client.query(
+      "UPDATE card_issuance_attempts SET claim_token=$1::uuid,lease_expires_at=now()+interval '10 minutes'",
+      [competingClaim],
+    );
     releaseProfile({ ok: true, profile: { phone:"08012345678",documentType:"NIN",documentNumber:"12345678901" } });
     await draining;
 
