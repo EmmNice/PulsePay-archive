@@ -12,6 +12,7 @@ import { join } from "node:path";
 
 const chat = readFileSync(join(__dirname, "..", "..", "app", "support", "chat.tsx"), "utf8");
 const hook = readFileSync(join(__dirname, "..", "liveChat.ts"), "utf8");
+const contract = readFileSync(join(__dirname, "..", "liveChatContract.ts"), "utf8");
 const strip = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 const chatCode = strip(chat);
 
@@ -73,11 +74,15 @@ describe("only the assistant escalates", () => {
 });
 
 describe("the server-authoritative support lifecycle", () => {
-  it("models only the current four statuses", () => {
+  it("prefers the additive v2 state while accepting released status strings", () => {
     for (const status of ["AI_ACTIVE", "ESCALATION_PENDING", "HUMAN_ACTIVE", "RESOLVED"]) {
-      expect(hook).toContain(`'${status}'`);
+      expect(contract).toContain(`'${status}'`);
     }
-    expect(hook).not.toMatch(/'AI' \| 'WAITING_AGENT' \| 'WITH_AGENT' \| 'CLOSED'/);
+    for (const status of ["AI", "WAITING_AGENT", "WITH_AGENT", "CLOSED"]) {
+      expect(contract).toContain(`${status}:`);
+    }
+    expect(hook).toContain("normaliseLiveChatSession as normaliseSession");
+    expect(hook).toContain("parseLiveChatState as parseState");
   });
 
   it("separates pending from a connected agent", () => {

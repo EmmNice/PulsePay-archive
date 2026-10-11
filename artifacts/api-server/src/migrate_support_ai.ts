@@ -7,6 +7,9 @@ export const SUPPORT_AI_TABLES = [
   "support_chat_sessions",
   "support_chat_escalations",
   "support_chat_messages",
+  "support_chat_customer_turns",
+  "support_notification_intents",
+  "support_socket_nonces",
   "support_agent_presence",
 ] as const;
 
@@ -30,6 +33,14 @@ export const SUPPORT_AI_UNIQUE_INDEXES = [
   {
     name: "support_chat_messages_token_idx",
     breaks: "a retried send could post the same message twice",
+  },
+  {
+    name: "support_chat_customer_turns_token_idx",
+    breaks: "two workers could process one logical customer turn",
+  },
+  {
+    name: "support_notification_intents_dedupe_idx",
+    breaks: "one support state transition could notify a customer more than once",
   },
 ] as const;
 
@@ -211,6 +222,77 @@ export function supportAiCommands(): string[] {
        ON support_chat_messages (session_id, seq)`,
     `CREATE UNIQUE INDEX IF NOT EXISTS support_chat_messages_token_idx
        ON support_chat_messages (session_id, client_token) WHERE client_token IS NOT NULL`,
+
+    `CREATE TABLE IF NOT EXISTS support_chat_customer_turns (
+       id SERIAL PRIMARY KEY,
+       session_id INTEGER NOT NULL REFERENCES support_chat_sessions(id) ON DELETE CASCADE,
+       client_token VARCHAR NOT NULL,
+       message_id INTEGER NOT NULL REFERENCES support_chat_messages(id) ON DELETE CASCADE,
+       state VARCHAR NOT NULL DEFAULT 'PENDING'
+             CHECK (state IN ('PENDING', 'PROCESSING', 'COMPLETED')),
+       claim_id VARCHAR, claimed_at TIMESTAMPTZ, attempts INTEGER NOT NULL DEFAULT 0,
+       result JSONB, last_error TEXT,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+       completed_at TIMESTAMPTZ
+     )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS support_chat_customer_turns_token_idx
+       ON support_chat_customer_turns (session_id, client_token)`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS support_chat_customer_turns_message_idx
+       ON support_chat_customer_turns (message_id)`,
+    `CREATE INDEX IF NOT EXISTS support_chat_customer_turns_recovery_idx
+       ON support_chat_customer_turns (state, claimed_at) WHERE state <> 'COMPLETED'`,
+    // Adopt client tokens written by the previous release. If an assistant response or handover
+    // already followed the message, freeze that result; otherwise leave the turn resumable.
+    `INSERT INTO support_chat_customer_turns
+       (session_id, client_token, message_id, state, result, completed_at)
+     SELECT m.session_id, m.client_token, m.id,
+            CASE WHEN next_reply.id IS NOT NULL OR e.id IS NOT NULL OR s.status IN ('HUMAN_ACTIVE','RESOLVED')
+                 THEN 'COMPLETED' ELSE 'PENDING' END,
+            CASE WHEN next_reply.id IS NOT NULL OR e.id IS NOT NULL OR s.status IN ('HUMAN_ACTIVE','RESOLVED')
+                 THEN jsonb_strip_nulls(jsonb_build_object(
+                   'reply', next_reply.text,
+                   'handover', (e.id IS NOT NULL)
+                 )) ELSE NULL END,
+            CASE WHEN next_reply.id IS NOT NULL OR e.id IS NOT NULL OR s.status IN ('HUMAN_ACTIVE','RESOLVED')
+                 THEN now() ELSE NULL END
+       FROM support_chat_messages m
+       JOIN support_chat_sessions s ON s.id = m.session_id
+       LEFT JOIN LATERAL (
+         SELECT a.id, a.text FROM support_chat_messages a
+          WHERE a.session_id = m.session_id AND a.author = 'assistant' AND a.seq > m.seq
+            AND NOT EXISTS (
+              SELECT 1 FROM support_chat_messages later_customer
+               WHERE later_customer.session_id = m.session_id AND later_customer.author = 'customer'
+                 AND later_customer.seq > m.seq AND later_customer.seq < a.seq
+            )
+          ORDER BY a.seq LIMIT 1
+       ) next_reply ON TRUE
+       LEFT JOIN support_chat_escalations e
+         ON e.session_id = m.session_id AND e.escalated_at >= m.created_at
+      WHERE m.author = 'customer' AND m.client_token IS NOT NULL
+     ON CONFLICT (session_id, client_token) DO NOTHING`,
+
+    `CREATE TABLE IF NOT EXISTS support_notification_intents (
+       id SERIAL PRIMARY KEY, dedupe_key VARCHAR NOT NULL, user_id VARCHAR NOT NULL,
+       title TEXT NOT NULL, body TEXT NOT NULL, notification_type VARCHAR NOT NULL DEFAULT 'info',
+       channel_id VARCHAR NOT NULL DEFAULT 'general', data JSONB NOT NULL DEFAULT '{}'::jsonb,
+       action_type VARCHAR, action_target TEXT, action_label TEXT,
+       state VARCHAR NOT NULL DEFAULT 'PENDING' CHECK (state IN ('PENDING', 'PROCESSING', 'DELIVERED')),
+       attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+       claim_id VARCHAR, claimed_at TIMESTAMPTZ, last_error TEXT,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+       delivered_at TIMESTAMPTZ
+     )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS support_notification_intents_dedupe_idx
+       ON support_notification_intents (dedupe_key)`,
+    `CREATE INDEX IF NOT EXISTS support_notification_intents_due_idx
+       ON support_notification_intents (state, next_attempt_at) WHERE state <> 'DELIVERED'`,
+
+    `CREATE TABLE IF NOT EXISTS support_socket_nonces (
+       nonce VARCHAR PRIMARY KEY, purpose VARCHAR NOT NULL, expires_at TIMESTAMPTZ NOT NULL,
+       consumed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+    `CREATE INDEX IF NOT EXISTS support_socket_nonces_expiry_idx ON support_socket_nonces (expires_at)`,
   ];
 }
 

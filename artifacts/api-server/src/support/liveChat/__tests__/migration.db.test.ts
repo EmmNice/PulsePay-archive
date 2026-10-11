@@ -27,6 +27,13 @@ describe("professional support handover migration", () => {
       );
       CREATE INDEX support_chat_sessions_queue_idx ON support_chat_sessions(status, waiting_since)
         WHERE status IN ('WAITING_AGENT','WITH_AGENT');
+      CREATE TABLE support_chat_messages (
+        id SERIAL PRIMARY KEY,
+        session_id INTEGER NOT NULL REFERENCES support_chat_sessions(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL, author VARCHAR NOT NULL,
+        author_staff_id VARCHAR, author_name TEXT, text TEXT NOT NULL, client_token VARCHAR,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
       CREATE TABLE support_chat_escalations (
         id SERIAL PRIMARY KEY,
         session_id INTEGER NOT NULL REFERENCES support_chat_sessions(id) ON DELETE CASCADE,
@@ -59,6 +66,13 @@ describe("professional support handover migration", () => {
         ('u-wait','WAITING_AGENT','waiting issue',now(),NULL,NULL,NULL,NULL,NULL),
         ('u-human','WITH_AGENT','assigned issue',now(),'staff-1','Ada',now(),NULL,NULL),
         ('u-closed','CLOSED','old issue',now(),'staff-2','Bola',now(),now(),'staff-2');
+      INSERT INTO support_chat_messages (session_id,seq,author,text,client_token)
+      SELECT id,1,'customer','legacy tokenized question','legacy-customer-token'
+        FROM support_chat_sessions WHERE user_id='u-ai';
+      INSERT INTO support_chat_messages (session_id,seq,author,text)
+      SELECT id,2,'assistant','legacy stored answer'
+        FROM support_chat_sessions WHERE user_id='u-ai';
+      UPDATE support_chat_sessions SET next_seq=2 WHERE user_id='u-ai';
       INSERT INTO support_chat_escalations
         (session_id, category, reference_details, reference_available, issue_description, reason,
          assigned_staff_id, assigned_staff_name, assigned_at)
@@ -118,6 +132,20 @@ describe("professional support handover migration", () => {
     expect(index.rows[0].indexdef).toContain("ESCALATION_PENDING");
     expect(index.rows[0].indexdef).toContain("HUMAN_ACTIVE");
 
+    const adopted = await pg.query<{ state: string; result: any }>(
+      `SELECT state,result FROM support_chat_customer_turns WHERE client_token='legacy-customer-token'`,
+    );
+    expect(adopted.rows).toEqual([{ state: "COMPLETED", result: { reply: "legacy stored answer", handover: false } }]);
+
+    const durableTables = await pg.query<{ table_name: string }>(
+      `SELECT table_name FROM information_schema.tables
+        WHERE table_name IN ('support_chat_customer_turns','support_notification_intents','support_socket_nonces')
+        ORDER BY table_name`,
+    );
+    expect(durableTables.rows.map((row) => row.table_name)).toEqual([
+      "support_chat_customer_turns", "support_notification_intents", "support_socket_nonces",
+    ]);
+
     await expect(pg.query(
       `UPDATE support_chat_escalations SET reference_disposition = 'fabricated' WHERE session_id =
        (SELECT id FROM support_chat_sessions WHERE user_id = 'u-wait')`,
@@ -127,5 +155,5 @@ describe("professional support handover migration", () => {
       `INSERT INTO support_chat_escalations
          (session_id,issue_description,reason) SELECT id,'duplicate','duplicate' FROM support_chat_sessions WHERE user_id='u-wait'`,
     )).rejects.toThrow();
-  });
+  }, 60_000);
 });

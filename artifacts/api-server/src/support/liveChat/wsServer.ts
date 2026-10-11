@@ -5,6 +5,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 
 import { getStaffAccountById, staffConsoleAccess } from "../../staff/staffAccounts.js";
 import { normaliseRoles } from "../../staff/staffPermissions.js";
+import { customerStateContract } from "./contract.js";
 import { pumpSocket, startChatListener, subscribe, type ChatSocket, type ServerFrame } from "./hub.js";
 import { sessionById } from "./store.js";
 import { consumeTicket } from "./ticket.js";
@@ -27,7 +28,7 @@ export function hasSupportChatAccess(account: { status?: string | null; roles?: 
 async function authorise(
   ticket: string | undefined,
 ): Promise<{ sessionId: number; kind: "customer" | "staff" | "staff_queue"; subject: string } | null> {
-  const claims = consumeTicket(ticket);
+  const claims = await consumeTicket(ticket);
   if (!claims) return null;
 
   if (claims.kind === "staff_queue") {
@@ -133,10 +134,13 @@ async function onConnection(
   if (queueOnly) {
     send({ t: "queue_hello", serverTime: new Date().toISOString() });
   } else {
+    const contract = authorised.kind === "customer"
+      ? customerStateContract(session!.status)
+      : { status: session!.status, state: session!.status, contractVersion: 2 as const };
     send({
       t: "hello",
       sessionId: session!.id,
-      status: session!.status,
+      ...contract,
       agentName: session!.agentName,
       sinceSeq,
       serverTime: new Date().toISOString(),

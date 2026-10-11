@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const source = readFileSync(join(__dirname, "..", "features", "support", "SupportChat.tsx"), "utf8");
+const contract = readFileSync(join(__dirname, "..", "features", "support", "liveChatContract.ts"), "utf8");
 const code = source.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/^\s*\/\/.*$/gm, " ");
 
 describe("customer web support uses persisted live sessions", () => {
@@ -16,12 +17,18 @@ describe("customer web support uses persisted live sessions", () => {
 
   it("models the authoritative lifecycle and honest subtitles", () => {
     for (const status of ["AI_ACTIVE", "ESCALATION_PENDING", "HUMAN_ACTIVE", "RESOLVED"]) {
-      expect(code).toContain(`"${status}"`);
+      expect(`${code}\n${contract}`).toContain(`"${status}"`);
     }
     expect(source).toContain("AI Assistant Active");
     expect(source).toContain("Waiting for a support agent");
     expect(source).toContain("is on this chat");
     expect(source).toContain("This chat has been resolved");
+  });
+
+  it("prefers the additive v2 state and falls back to released status strings", () => {
+    expect(code).toContain("normaliseLiveChatSession as normaliseSession");
+    expect(code).toContain("parseLiveChatState as parseState");
+    for (const legacy of ["WAITING_AGENT", "WITH_AGENT", "CLOSED"]) expect(contract).toContain(legacy);
   });
 
   it("renders customer, assistant, agent and persisted system messages without null bubbles", () => {

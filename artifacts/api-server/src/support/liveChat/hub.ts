@@ -1,15 +1,16 @@
 import type { PoolClient } from "pg";
 
 import { pool } from "../../db.js";
+import { customerStateContract, type LegacyCustomerStatus } from "./contract.js";
 import { CHAT_NOTIFY_CHANNEL, messagesSince, sessionById, type ChatMessage, type SessionStatus } from "./store.js";
 
 export type WireMessage = Omit<ChatMessage, "authorStaffId"> & { authorStaffId?: string | null };
 
 export type ServerFrame =
-  | { t: "hello"; sessionId: number; status: SessionStatus; agentName: string | null; sinceSeq: number; serverTime: string }
+  | { t: "hello"; sessionId: number; status: SessionStatus | LegacyCustomerStatus; state: SessionStatus; contractVersion: 2; agentName: string | null; sinceSeq: number; serverTime: string }
   | { t: "queue_hello"; serverTime: string }
   | { t: "message"; message: WireMessage }
-  | { t: "status"; sessionId: number; status: SessionStatus; agentName: string | null }
+  | { t: "status"; sessionId: number; status: SessionStatus | LegacyCustomerStatus; state: SessionStatus; contractVersion: 2; agentName: string | null }
   | { t: "queue"; sessionId: number; status: SessionStatus; updatedAt: string }
   | { t: "pong" }
   | { t: "error"; code: string; message: string };
@@ -101,10 +102,13 @@ async function broadcastStatus(sessionId: number): Promise<void> {
   for (const set of sockets.values()) {
     for (const socket of set) {
       if (socket.sessionId === sessionId) {
+        const contract = socket.kind === "customer"
+          ? customerStateContract(session.status)
+          : { status: session.status, state: session.status, contractVersion: 2 as const };
         socket.send({
           t: "status",
           sessionId,
-          status: session.status,
+          ...contract,
           agentName: session.agentName,
         });
       }

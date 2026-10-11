@@ -17,6 +17,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { formatDate } from "@/lib/formatDate";
 import { apiRequest, API_BASE } from "@/lib/queryClient";
+import { staffDraftAfterEdit, tokenForStaffDraft, type PendingStaffDraft } from "./liveChatDraft";
 
 type SessionStatus = "AI_ACTIVE" | "ESCALATION_PENDING" | "HUMAN_ACTIVE" | "RESOLVED";
 type Priority = "LOW" | "NORMAL" | "HIGH" | "URGENT";
@@ -61,6 +62,10 @@ interface LiveSession {
   claimedAt: string | null;
   closedAt: string | null;
   updatedAt: string;
+  category?: string;
+  priority?: Priority;
+  summary?: string | null;
+  escalatedAt?: string;
   escalation?: EscalationDossier;
 }
 
@@ -258,9 +263,9 @@ export function SupportLiveChat({ adminUserId }: { adminUserId: string }) {
                   >
                     <div className="flex items-center gap-2">
                       <Badge variant={STATUS_TONE[item.status]}>{STATUS_LABEL[item.status]}</Badge>
-                      {item.escalation?.priority && (
-                        <Badge variant={item.escalation.priority === "URGENT" ? "warning" : "outline"}>
-                          {item.escalation.priority}
+                      {item.priority && (
+                        <Badge variant={item.priority === "URGENT" ? "warning" : "outline"}>
+                          {item.priority}
                         </Badge>
                       )}
                       {mine && <Badge variant="muted">Mine</Badge>}
@@ -272,10 +277,10 @@ export function SupportLiveChat({ adminUserId }: { adminUserId: string }) {
                       )}
                     </div>
                     <p className="mt-1.5 truncate text-sm font-medium">
-                      {item.escalation?.category || item.title || "Support escalation"}
+                      {item.category || "Support escalation"}
                     </p>
                     <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                      {item.escalation?.summary || item.escalation?.issueDescription || item.preview}
+                      {item.summary || "No summary available"}
                     </p>
                     <p className="mt-1 text-caption text-muted-foreground">
                       {item.status === "ESCALATION_PENDING" && item.waitingSince
@@ -338,6 +343,7 @@ function Conversation({
   const lastSeq = useRef(0);
   const activeSessionId = useRef<number | null>(sessionId);
   const detailVersion = useRef(0);
+  const pendingSend = useRef<PendingStaffDraft | null>(null);
   activeSessionId.current = sessionId;
 
   const absorb = useCallback((incoming: LiveMessage[]) => {
@@ -395,6 +401,7 @@ function Conversation({
     setCustomer(null);
     setDetailError(null);
     setActionError(null);
+    pendingSend.current = null;
     setLoadingDetail(true);
     lastSeq.current = 0;
     loadDetailRef
@@ -559,17 +566,23 @@ function Conversation({
 
   const send = useMutation({
     mutationFn: async (text: string) => {
-      const clientToken = globalThis.crypto?.randomUUID?.() ?? `a-${Date.now()}`;
+      const logicalSend = tokenForStaffDraft(
+        pendingSend.current,
+        text,
+        () => globalThis.crypto?.randomUUID?.() ?? `a-${Date.now()}`,
+      );
+      pendingSend.current = logicalSend;
       return (
         await apiRequest("POST", `/api/admin/support/live/${sessionId}/messages`, {
           text,
-          clientToken,
+          clientToken: logicalSend.token,
         })
       ).json();
     },
     onMutate: () => setActionError(null),
     onSuccess: (data: any) => {
       if (activeSessionId.current !== sessionId) return;
+      pendingSend.current = null;
       setDraft("");
       if (data?.message) absorb(data.message ? [data.message] : []);
       onChanged();
@@ -723,7 +736,12 @@ function Conversation({
         <div className="space-y-2 border-t border-border/60 p-3">
           <Textarea
             value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              const next = event.target.value;
+              setDraft(next);
+              setActionError(null);
+              pendingSend.current = staffDraftAfterEdit(pendingSend.current, next);
+            }}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && draft.trim() && canControl) {
                 event.preventDefault();

@@ -23,8 +23,11 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  await pg.query(`DELETE FROM support_chat_customer_turns`);
   await pg.query(`DELETE FROM support_chat_messages`);
   await pg.query(`DELETE FROM support_chat_escalations`);
+  await pg.query(`DELETE FROM support_notification_intents`);
+  await pg.query(`DELETE FROM support_socket_nonces`);
   await pg.query(`DELETE FROM support_chat_sessions`);
   await pg.query(`DELETE FROM support_agent_presence`);
 });
@@ -92,6 +95,56 @@ describe("messages", () => {
     expect((await store.messagesSince(s.id)).map((m) => m.seq)).toEqual([1, 2]);
   });
 
+  it("durably claims and completes one logical customer turn under concurrent retry", async () => {
+    const s = await session();
+    const a = await store.appendCustomerTurn({ sessionId: s.id, text: "help", clientToken: "logical-1" });
+    const b = await store.appendCustomerTurn({ sessionId: s.id, text: "help", clientToken: "logical-1" });
+    expect([a.deduped, b.deduped]).toEqual([false, true]);
+    const turnId = a.turn.id;
+    const [claimA, claimB] = await Promise.all([
+      store.claimCustomerTurn(turnId, "worker-a"),
+      store.claimCustomerTurn(turnId, "worker-b"),
+    ]);
+    expect([claimA, claimB].filter(Boolean)).toHaveLength(1);
+    const winner = claimA ? "worker-a" : "worker-b";
+    await store.completeCustomerTurn(turnId, winner, { reply: "stored reply", handover: false });
+    await expect(store.customerTurnById(turnId)).resolves.toMatchObject({
+      state: "COMPLETED",
+      result: { reply: "stored reply", handover: false },
+    });
+    expect((await store.messagesSince(s.id)).filter((m) => m.author === "customer")).toHaveLength(1);
+  });
+
+  it("adopts a pre-turn-schema token and replays its stored response", async () => {
+    const s = await session();
+    await store.appendMessage({ sessionId: s.id, author: "customer", text: "legacy question", clientToken: "legacy-token" });
+    await store.appendMessage({ sessionId: s.id, author: "assistant", text: "legacy answer" });
+    const adopted = await store.appendCustomerTurn({ sessionId: s.id, text: "legacy question", clientToken: "legacy-token" });
+    expect(adopted).toMatchObject({
+      deduped: true,
+      turn: { state: "COMPLETED", result: { reply: "legacy answer", handover: false } },
+    });
+    expect((await store.messagesSince(s.id))).toHaveLength(2);
+  });
+
+  it("releases a failed customer turn so the same token can resume", async () => {
+    const s = await session();
+    const { turn } = await store.appendCustomerTurn({ sessionId: s.id, text: "resume", clientToken: "logical-2" });
+    expect(await store.claimCustomerTurn(turn.id, "failed-worker")).not.toBeNull();
+    await store.releaseCustomerTurn(turn.id, "failed-worker", new Error("downstream unavailable"));
+    expect(await store.claimCustomerTurn(turn.id, "retry-worker")).not.toBeNull();
+  });
+
+  it("renews an active claim so a long provider chain cannot be stolen", async () => {
+    const s = await session();
+    const { turn } = await store.appendCustomerTurn({ sessionId: s.id, text: "long turn", clientToken: "logical-long" });
+    expect(await store.claimCustomerTurn(turn.id, "slow-worker")).not.toBeNull();
+    await pg.query(`UPDATE support_chat_customer_turns SET claimed_at=now() - interval '10 minutes' WHERE id=$1`, [turn.id]);
+    expect(await store.renewCustomerTurnClaim(turn.id, "slow-worker")).toBe(true);
+    expect(await store.claimCustomerTurn(turn.id, "retry-worker")).toBeNull();
+    expect(await store.renewCustomerTurnClaim(turn.id, "wrong-worker")).toBe(false);
+  });
+
   it("allows pending collection but refuses AI output after explicit takeover", async () => {
     const s = await session();
     await escalate(s.id);
@@ -156,6 +209,18 @@ describe("explicit takeover and ownership", () => {
     expect(joined[0].text).toContain(winners[0]?.session.agentName);
   });
 
+  it("returns idempotent success to the same takeover owner and conflict to another", async () => {
+    const s = await session();
+    await escalate(s.id);
+    const first = await store.takeOverSession(s.id, "staff-1", "Ada Obi");
+    const retry = await store.takeOverSession(s.id, "staff-1", "Ada Obi");
+    const other = await store.takeOverSession(s.id, "staff-2", "Bola Ade");
+    expect(first).toMatchObject({ deduped: false, session: { agentStaffId: "staff-1" } });
+    expect(retry).toMatchObject({ deduped: true, session: { agentStaffId: "staff-1" } });
+    expect(other).toBeNull();
+    expect((await store.messagesSince(s.id)).filter((m) => m.text.endsWith("has joined the chat"))).toHaveLength(1);
+  });
+
   it("does not assign merely because staff presence exists", async () => {
     const s = await session();
     await escalate(s.id);
@@ -177,6 +242,8 @@ describe("explicit takeover and ownership", () => {
     expect(reply.message.authorName).toBe("Ada Obi");
     const resolved = await store.resolveSession(s.id, "staff-1", "Ada Obi", { code: "ANSWERED", notes: "Customer confirmed" });
     expect(resolved.status).toBe("RESOLVED");
+    await expect(store.resolveSession(s.id, "staff-1", "Ada Obi")).resolves.toMatchObject({ status: "RESOLVED", deduped: true });
+    await expect(store.resolveSession(s.id, "staff-2", "Bola")).rejects.toMatchObject({ code: "CHAT_RESOLVED" });
     expect(await store.escalationForSession(s.id)).toMatchObject({
       resolvedByStaffId: "staff-1",
       resolvedByStaffName: "Ada Obi",
@@ -203,13 +270,18 @@ describe("persisted queue", () => {
     await escalate(urgent.id, { priority: "URGENT", category: "security", issueType: "fraud", urgent: true });
     const queue = await store.agentQueue();
     expect(queue.map((item) => item.id)).toEqual([urgent.id, normal.id]);
-    expect(queue[0].escalation).toMatchObject({ category: "security", priority: "URGENT" });
+    expect(queue[0]).toMatchObject({ category: "security", priority: "URGENT" });
+    expect(queue[0]).not.toHaveProperty("userId");
+    expect(queue[0]).not.toHaveProperty("escalation");
+    expect(queue[0]).not.toHaveProperty("referenceDetails");
+    expect(queue[0]).not.toHaveProperty("issueDescription");
+    expect(queue[0]).not.toHaveProperty("title");
+    expect(queue[0]).not.toHaveProperty("preview");
     const raw = await pg.query<{ id: number; created_at: string }>(
       `SELECT id, created_at FROM support_chat_escalations WHERE session_id = $1`,
       [urgent.id],
     );
-    expect(queue[0].escalation.id).toBe(raw.rows[0].id);
-    expect(new Date(queue[0].escalation.createdAt).getTime()).toBe(new Date(raw.rows[0].created_at).getTime());
+    expect(new Date(queue[0].escalatedAt).getTime()).toBe(new Date(raw.rows[0].created_at).getTime());
   });
 
   it("removes resolved work", async () => {

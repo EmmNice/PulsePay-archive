@@ -15,6 +15,12 @@ const pool = {
   }),
 };
 const notifyUser = vi.fn(async (_input: any) => ({ inAppWritten: true, queued: true, duplicate: false }));
+const assistantReply = vi.hoisted(() => vi.fn(async () => ({
+  reply: "I’m escalating this safely.",
+  handover: true,
+  degraded: false,
+  verifiedKnowledge: [],
+})));
 const fakeDb = {
   select: () => ({
     from: () => ({
@@ -33,14 +39,7 @@ const fakeDb = {
 vi.mock("../../../db.js", () => ({ pool, db: fakeDb }));
 vi.mock("../../../db", () => ({ pool, db: fakeDb }));
 vi.mock("../../../notifications/notifyUser.js", () => ({ notifyUser }));
-vi.mock("../assistant.js", () => ({
-  assistantReply: vi.fn(async () => ({
-    reply: "I’m escalating this safely.",
-    handover: true,
-    degraded: false,
-    verifiedKnowledge: [],
-  })),
-}));
+vi.mock("../assistant.js", () => ({ assistantReply }));
 
 const { supportAiCommands } = await import("../../../migrate_support_ai.js");
 const store = await import("../store.js");
@@ -49,6 +48,7 @@ const { registerLiveChatRoutes } = await import("../routes.js");
 let server: Server;
 let base = "";
 let sessionId = 0;
+let failAfterTurn = false;
 
 function headers(staff?: { id: string; name: string }) {
   return staff
@@ -58,6 +58,21 @@ function headers(staff?: { id: string; name: string }) {
 
 beforeAll(async () => {
   for (const statement of supportAiCommands()) await pg.query(statement);
+  await pg.exec(`
+    CREATE TABLE IF NOT EXISTS notifications (
+      id SERIAL PRIMARY KEY, user_id VARCHAR NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+      type VARCHAR NOT NULL, is_read BOOLEAN NOT NULL DEFAULT FALSE, category VARCHAR,
+      icon_type VARCHAR, short_summary TEXT, image_url TEXT, action_type VARCHAR,
+      action_target TEXT, action_label TEXT, broadcast_id VARCHAR
+    );
+    CREATE TABLE IF NOT EXISTS push_outbox (
+      id SERIAL PRIMARY KEY, dedupe_key VARCHAR NOT NULL UNIQUE, user_id VARCHAR NOT NULL,
+      title TEXT NOT NULL, body TEXT NOT NULL, data JSONB NOT NULL DEFAULT '{}'::jsonb,
+      image_url TEXT, channel_id VARCHAR NOT NULL DEFAULT 'general', status VARCHAR NOT NULL DEFAULT 'pending',
+      attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+  `);
   const app = express();
   app.use(express.json());
   const customer = (req: any, res: any, next: any) => {
@@ -78,6 +93,12 @@ beforeAll(async () => {
     isSupportAdmin: support,
     getUserId: (req: any) => String(req.userId),
     auditLog: async () => {},
+    afterTurnProcessed: () => {
+      if (failAfterTurn) {
+        failAfterTurn = false;
+        throw new Error("injected post-workflow response failure");
+      }
+    },
   });
   await new Promise<void>((resolve) => {
     server = app.listen(0, "127.0.0.1", () => resolve());
@@ -130,7 +151,7 @@ describe("customer AI handover", () => {
     expect(issue.status).toBe(200);
     expect(await issue.json()).toMatchObject({
       handover: false,
-      session: { status: "AI_ACTIVE", triage: { missingFields: expect.arrayContaining(["reference", "expected_resolution"]) } },
+      session: { status: "AI", state: "AI_ACTIVE", triage: { missingFields: expect.arrayContaining(["reference", "expected_resolution"]) } },
     });
     const unavailable = await send("reference unavailable", "customer-ai-2");
     expect(unavailable.status).toBe(200);
@@ -142,19 +163,42 @@ describe("customer AI handover", () => {
     expect(sent.status).toBe(200);
     expect((await sent.json() as any)).toMatchObject({
       handover: true,
-      session: { status: "ESCALATION_PENDING" },
+      session: { status: "WAITING_AGENT", state: "ESCALATION_PENDING" },
     });
     expect(await store.escalationForSession(id)).toMatchObject({
       issueDescription: expect.stringContaining("transfer is still pending"),
       referenceDisposition: "unavailable",
       referenceAvailable: false,
     });
-    const call = notifyUser.mock.calls.find(([input]) => input.dedupeKey === `support-chat-escalated:${id}`)?.[0];
-    expect(call).toMatchObject({
-      userId: "customer-ai",
-      data: { route: "support-chat", sessionId: id, status: "ESCALATION_PENDING" },
+    const intents = await pg.query<any>(`SELECT * FROM support_notification_intents WHERE dedupe_key = $1`, [`support-chat-escalated:${id}`]);
+    expect(intents.rows).toHaveLength(1);
+    expect(intents.rows[0]).toMatchObject({ user_id: "customer-ai" });
+    expect(JSON.stringify(intents.rows[0].data)).not.toContain("My transfer needs professional review");
+  });
+  it("resumes a committed logical turn after downstream failure and replays a completed result", async () => {
+    const opened = await fetch(`${base}/api/support/chat/sessions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-user-id": "customer-fault" },
+      body: "{}",
     });
-    expect(JSON.stringify(call)).not.toContain("My transfer needs professional review");
+    const id = (await opened.json() as any).session.id;
+    failAfterTurn = true;
+    const send = () => fetch(`${base}/api/support/chat/sessions/${id}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-user-id": "customer-fault" },
+      body: JSON.stringify({ text: "How do I update my profile?", clientToken: "fault-turn-1" }),
+    });
+    expect((await send()).status).toBe(500);
+    const resumed = await send();
+    expect(resumed.status).toBe(200);
+    const completed = await resumed.json() as any;
+    expect(completed.reply).toBeTruthy();
+    const replay = await send();
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toMatchObject({ reply: completed.reply, deduped: true });
+    const messages = await store.messagesSince(id);
+    expect(messages.filter((m) => m.author === "customer")).toHaveLength(1);
+    expect(messages.filter((m) => m.author === "assistant")).toHaveLength(1);
   });
 });
 
@@ -172,8 +216,14 @@ describe("professional support HTTP authorization and takeover", () => {
     expect(body.sessions[0]).toMatchObject({
       id: sessionId,
       status: "ESCALATION_PENDING",
-      escalation: { category: "transfer", priority: "HIGH", referenceAvailable: true },
+      category: "transfer",
+      priority: "HIGH",
     });
+    expect(body.sessions[0]).not.toHaveProperty("userId");
+    expect(body.sessions[0]).not.toHaveProperty("escalation");
+    expect(body.sessions[0]).not.toHaveProperty("referenceDetails");
+    expect(body.sessions[0]).not.toHaveProperty("title");
+    expect(body.sessions[0]).not.toHaveProperty("preview");
     const ticket = await fetch(`${base}/api/admin/support/live/ticket`, { method: "POST", headers: headers(ada), body: "{}" });
     expect(ticket.status).toBe(200);
     expect(await ticket.json()).toMatchObject({ audience: "support_queue", ticket: expect.any(String) });
@@ -191,13 +241,19 @@ describe("professional support HTTP authorization and takeover", () => {
     loser = owner.id === ada.id ? bola : ada;
     const conflict = await (a.status === 409 ? a : b).json() as any;
     expect(conflict.code).toBe("TAKEOVER_CONFLICT");
-    expect(notifyUser).toHaveBeenCalledTimes(1);
-    expect(notifyUser.mock.calls[0][0]).toMatchObject({
-      userId: "customer-1",
-      dedupeKey: expect.stringMatching(`^support-chat-takeover:${sessionId}:`),
-      data: { route: "support-chat", sessionId, status: "HUMAN_ACTIVE" },
+    const intents = await pg.query<any>(
+      `SELECT * FROM support_notification_intents WHERE dedupe_key LIKE $1`,
+      [`support-chat-takeover:${sessionId}:%`],
+    );
+    expect(intents.rows).toHaveLength(1);
+    expect(intents.rows[0].user_id).toBe("customer-1");
+    expect(JSON.stringify(intents.rows[0].data)).not.toContain("PP-SAFE-1");
+
+    const retry = await fetch(`${base}/api/admin/support/live/${sessionId}/takeover`, {
+      method: "POST", headers: headers(owner), body: "{}",
     });
-    expect(JSON.stringify(notifyUser.mock.calls[0][0])).not.toContain("PP-SAFE-1");
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toMatchObject({ deduped: true, session: { agentStaffId: owner.id } });
   });
 
   it("routes replies and resolution to the owner only", async () => {
@@ -212,10 +268,17 @@ describe("professional support HTTP authorization and takeover", () => {
     });
     expect(wrongResolve.status).toBe(403);
 
+    const replyPayload = JSON.stringify({ text: "I’m reviewing this now.", clientToken: "staff-draft-1" });
     const reply = await fetch(`${base}/api/admin/support/live/${sessionId}/messages`, {
-      method: "POST", headers: headers(owner), body: JSON.stringify({ text: "I’m reviewing this now." }),
+      method: "POST", headers: headers(owner), body: replyPayload,
     });
     expect(reply.status).toBe(200);
+    const replyRetry = await fetch(`${base}/api/admin/support/live/${sessionId}/messages`, {
+      method: "POST", headers: headers(owner), body: replyPayload,
+    });
+    expect(replyRetry.status).toBe(200);
+    expect(await replyRetry.json()).toMatchObject({ deduped: true });
+    expect((await store.messagesSince(sessionId)).filter((m) => m.text === "I’m reviewing this now.")).toHaveLength(1);
 
     const customerView = await fetch(`${base}/api/support/chat/sessions/${sessionId}`, {
       headers: { "x-user-id": "customer-1" },
@@ -235,5 +298,10 @@ describe("professional support HTTP authorization and takeover", () => {
       session: { status: "RESOLVED" },
       escalation: { resolutionCode: "ANSWERED", resolvedByStaffId: owner.id },
     });
+    const retryResolve = await fetch(`${base}/api/admin/support/live/${sessionId}/resolve`, {
+      method: "POST", headers: headers(owner), body: "{}",
+    });
+    expect(retryResolve.status).toBe(200);
+    expect(await retryResolve.json()).toMatchObject({ deduped: true, session: { status: "RESOLVED" } });
   });
 });

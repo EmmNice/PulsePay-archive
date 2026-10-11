@@ -148,6 +148,39 @@ async function notify(client: any, sessionId: number, payload: Record<string, un
   ]);
 }
 
+async function insertNotificationIntent(
+  client: any,
+  input: {
+    dedupeKey: string;
+    userId: string;
+    title: string;
+    body: string;
+    status: SessionStatus;
+    agentName?: string | null;
+    sessionId: number;
+  },
+): Promise<void> {
+  await client.query(
+    `INSERT INTO support_notification_intents
+       (dedupe_key, user_id, title, body, data, action_type, action_target, action_label)
+     VALUES ($1,$2,$3,$4,$5::jsonb,'INTERNAL_ROUTE',$6,'Open chat')
+     ON CONFLICT (dedupe_key) DO NOTHING`,
+    [
+      input.dedupeKey,
+      input.userId,
+      input.title,
+      input.body,
+      JSON.stringify({
+        route: "support-chat",
+        sessionId: input.sessionId,
+        status: input.status,
+        ...(input.agentName ? { agentName: input.agentName } : {}),
+      }),
+      `/support/chat/${input.sessionId}`,
+    ],
+  );
+}
+
 export async function openSessionFor(userId: string): Promise<ChatSession> {
   const existing = await pool.query(
     `SELECT * FROM support_chat_sessions
@@ -357,11 +390,220 @@ export async function appendMessage(input: AppendInput): Promise<{ message: Chat
   }
 }
 
+export async function messageByClientToken(sessionId: number, clientToken: string): Promise<ChatMessage | null> {
+  const { rows } = await pool.query(
+    `SELECT * FROM support_chat_messages WHERE session_id = $1 AND client_token = $2`,
+    [sessionId, clientToken],
+  );
+  return rows[0] ? mapMessage(rows[0]) : null;
+}
+
+export interface CustomerTurnResult {
+  reply?: string;
+  degraded?: boolean;
+  handover?: boolean;
+}
+
+export interface CustomerTurn {
+  id: number;
+  sessionId: number;
+  clientToken: string;
+  message: ChatMessage;
+  state: "PENDING" | "PROCESSING" | "COMPLETED";
+  claimId: string | null;
+  result: CustomerTurnResult | null;
+}
+
+function mapCustomerTurn(row: any, messageRow?: any): CustomerTurn {
+  return {
+    id: row.turn_id ?? row.id,
+    sessionId: row.session_id,
+    clientToken: row.client_token,
+    message: mapMessage(messageRow ?? {
+      id: row.message_id,
+      session_id: row.session_id,
+      seq: row.message_seq,
+      author: "customer",
+      author_staff_id: null,
+      author_name: null,
+      text: row.message_text,
+      created_at: row.message_created_at,
+    }),
+    state: row.state,
+    claimId: row.claim_id ?? null,
+    result: row.result ?? null,
+  };
+}
+
+/** Commits the customer message and its recoverable logical-turn record together. */
+export async function appendCustomerTurn(input: {
+  sessionId: number;
+  text: string;
+  clientToken: string;
+}): Promise<{ turn: CustomerTurn; deduped: boolean }> {
+  const text = input.text.trim();
+  if (!text || !input.clientToken) throw new Error("customer turns require text and a client token");
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const locked = await client.query(`SELECT * FROM support_chat_sessions WHERE id = $1 FOR UPDATE`, [input.sessionId]);
+    if (!locked.rows[0]) throw new ChatStateError("CHAT_NOT_FOUND", "Unknown conversation.");
+    const existing = await client.query(
+      `SELECT t.id AS turn_id, t.*, m.seq AS message_seq, m.text AS message_text,
+              m.created_at AS message_created_at
+         FROM support_chat_customer_turns t
+         JOIN support_chat_messages m ON m.id = t.message_id
+        WHERE t.session_id = $1 AND t.client_token = $2`,
+      [input.sessionId, input.clientToken],
+    );
+    if (existing.rows[0]) {
+      await client.query("COMMIT");
+      return { turn: mapCustomerTurn(existing.rows[0]), deduped: true };
+    }
+    const priorMessage = await client.query(
+      `SELECT m.*, a.text AS prior_reply, e.id AS escalation_id
+         FROM support_chat_messages m
+         LEFT JOIN LATERAL (
+           SELECT reply.text FROM support_chat_messages reply
+            WHERE reply.session_id=m.session_id AND reply.author='assistant' AND reply.seq>m.seq
+              AND NOT EXISTS (
+                SELECT 1 FROM support_chat_messages later
+                 WHERE later.session_id=m.session_id AND later.author='customer'
+                   AND later.seq>m.seq AND later.seq<reply.seq
+              )
+            ORDER BY reply.seq LIMIT 1
+         ) a ON TRUE
+         LEFT JOIN support_chat_escalations e ON e.session_id=m.session_id AND e.escalated_at>=m.created_at
+        WHERE m.session_id=$1 AND m.client_token=$2 AND m.author='customer'`,
+      [input.sessionId, input.clientToken],
+    );
+    if (priorMessage.rows[0]) {
+      const prior = priorMessage.rows[0];
+      const completed = prior.prior_reply != null || prior.escalation_id != null
+        || ["HUMAN_ACTIVE", "RESOLVED"].includes(locked.rows[0].status);
+      const adopted = await client.query(
+        `INSERT INTO support_chat_customer_turns
+           (session_id,client_token,message_id,state,result,completed_at)
+         VALUES ($1,$2,$3,$4::varchar,$5::jsonb,CASE WHEN $4::varchar='COMPLETED' THEN now() ELSE NULL END)
+         ON CONFLICT (session_id,client_token) DO UPDATE SET updated_at=now()
+         RETURNING *`,
+        [input.sessionId, input.clientToken, prior.id, completed ? "COMPLETED" : "PENDING",
+          completed ? JSON.stringify({ ...(prior.prior_reply ? { reply: prior.prior_reply } : {}), handover: prior.escalation_id != null }) : null],
+      );
+      await client.query("COMMIT");
+      return { turn: mapCustomerTurn(adopted.rows[0], prior), deduped: true };
+    }
+    assertMessageAllowed(mapSession(locked.rows[0]), {
+      sessionId: input.sessionId,
+      author: "customer",
+      text,
+      clientToken: input.clientToken,
+    });
+    const message = await insertMessage(client, {
+      sessionId: input.sessionId,
+      author: "customer",
+      text,
+      clientToken: input.clientToken,
+    });
+    const inserted = await client.query(
+      `INSERT INTO support_chat_customer_turns (session_id, client_token, message_id)
+       VALUES ($1,$2,$3) RETURNING *`,
+      [input.sessionId, input.clientToken, message.id],
+    );
+    await client.query("COMMIT");
+    return { turn: mapCustomerTurn(inserted.rows[0], {
+      id: message.id, session_id: message.sessionId, seq: message.seq, author: message.author,
+      author_staff_id: null, author_name: null, text: message.text, created_at: message.createdAt,
+    }), deduped: false };
+  } catch (error: any) {
+    await client.query("ROLLBACK").catch(() => {});
+    if (error?.code === "23505") {
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const { rows } = await pool.query(
+          `SELECT t.id AS turn_id, t.*, m.seq AS message_seq, m.text AS message_text,
+                  m.created_at AS message_created_at
+             FROM support_chat_customer_turns t
+             JOIN support_chat_messages m ON m.id = t.message_id
+            WHERE t.session_id = $1 AND t.client_token = $2`,
+          [input.sessionId, input.clientToken],
+        );
+        if (rows[0]) return { turn: mapCustomerTurn(rows[0]), deduped: true };
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export const CUSTOMER_TURN_LEASE_SECONDS = 300;
+
+export async function claimCustomerTurn(turnId: number, claimId: string): Promise<CustomerTurn | null> {
+  const { rows } = await pool.query(
+    `UPDATE support_chat_customer_turns
+        SET state = 'PROCESSING', claim_id = $2, claimed_at = now(), attempts = attempts + 1,
+            last_error = NULL, updated_at = now()
+      WHERE id = $1 AND state <> 'COMPLETED'
+        AND (state = 'PENDING' OR claimed_at IS NULL OR claimed_at < now() - ($3 * interval '1 second'))
+      RETURNING *`,
+    [turnId, claimId, CUSTOMER_TURN_LEASE_SECONDS],
+  );
+  if (!rows[0]) return null;
+  const message = await pool.query(`SELECT * FROM support_chat_messages WHERE id = $1`, [rows[0].message_id]);
+  return mapCustomerTurn(rows[0], message.rows[0]);
+}
+
+export async function renewCustomerTurnClaim(turnId: number, claimId: string): Promise<boolean> {
+  const { rows } = await pool.query(
+    `UPDATE support_chat_customer_turns SET claimed_at=now(), updated_at=now()
+      WHERE id=$1 AND claim_id=$2 AND state='PROCESSING' RETURNING id`,
+    [turnId, claimId],
+  );
+  return Boolean(rows[0]);
+}
+
+export async function customerTurnById(turnId: number): Promise<CustomerTurn | null> {
+  const { rows } = await pool.query(
+    `SELECT t.id AS turn_id, t.*, m.seq AS message_seq, m.text AS message_text,
+            m.created_at AS message_created_at
+       FROM support_chat_customer_turns t JOIN support_chat_messages m ON m.id = t.message_id
+      WHERE t.id = $1`,
+    [turnId],
+  );
+  return rows[0] ? mapCustomerTurn(rows[0]) : null;
+}
+
+export async function completeCustomerTurn(
+  turnId: number,
+  claimId: string,
+  result: CustomerTurnResult,
+): Promise<void> {
+  const changed = await pool.query(
+    `UPDATE support_chat_customer_turns
+        SET state = 'COMPLETED', result = $3::jsonb, completed_at = now(), updated_at = now()
+      WHERE id = $1 AND claim_id = $2 AND state = 'PROCESSING'
+      RETURNING id`,
+    [turnId, claimId, JSON.stringify(result)],
+  );
+  if (!changed.rows[0]) throw new Error("customer turn claim was lost before completion");
+}
+
+export async function releaseCustomerTurn(turnId: number, claimId: string, error: unknown): Promise<void> {
+  await pool.query(
+    `UPDATE support_chat_customer_turns
+        SET state = 'PENDING', claim_id = NULL, claimed_at = NULL, last_error = $3, updated_at = now()
+      WHERE id = $1 AND claim_id = $2 AND state = 'PROCESSING'`,
+    [turnId, claimId, String(error instanceof Error ? error.message : error).slice(0, 1000)],
+  );
+}
+
 export type EscalationInput = ReturnType<typeof escalationSnapshot>;
 
 export async function createEscalation(
   sessionId: number,
   assistantReply?: string,
+  assistantClientToken?: string,
 ): Promise<{ session: ChatSession; escalation: ChatEscalation; created: boolean } | null> {
   const client = await pool.connect();
   try {
@@ -421,12 +663,21 @@ export async function createEscalation(
         author: "assistant",
         text: assistantReply,
         authorName: "PulsePay Support",
+        clientToken: assistantClientToken ?? null,
       });
     }
     await insertMessage(client, {
       sessionId,
       author: "system",
       text: "You're in the professional support queue. A team member will join after taking over this chat.",
+    });
+    await insertNotificationIntent(client, {
+      dedupeKey: `support-chat-escalated:${sessionId}`,
+      userId: current.userId,
+      title: "Professional support requested",
+      body: "Your chat is in the support queue. We’ll let you know when a team member joins.",
+      status: "ESCALATION_PENDING",
+      sessionId,
     });
     await notify(client, sessionId, { status: true, queue: true });
     await client.query("COMMIT");
@@ -470,11 +721,18 @@ export async function refreshPendingEscalation(sessionId: number): Promise<ChatE
   }
 }
 
+export interface TakeoverResult {
+  session: ChatSession;
+  escalation: ChatEscalation;
+  joinedMessage: ChatMessage | null;
+  deduped: boolean;
+}
+
 export async function takeOverSession(
   sessionId: number,
   staffId: string,
   staffName: string,
-): Promise<{ session: ChatSession; escalation: ChatEscalation; joinedMessage: ChatMessage } | null> {
+): Promise<TakeoverResult | null> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -486,6 +744,13 @@ export async function takeOverSession(
       [sessionId, staffId, staffName],
     );
     if (!changed.rows[0]) {
+      const currentRows = await client.query(`SELECT * FROM support_chat_sessions WHERE id = $1 FOR UPDATE`, [sessionId]);
+      const escalationRows = await client.query(`SELECT * FROM support_chat_escalations WHERE session_id = $1`, [sessionId]);
+      const current = currentRows.rows[0] ? mapSession(currentRows.rows[0]) : null;
+      if (current?.status === "HUMAN_ACTIVE" && current.agentStaffId === staffId && escalationRows.rows[0]) {
+        await client.query("COMMIT");
+        return { session: current, escalation: mapEscalation(escalationRows.rows[0]), joinedMessage: null, deduped: true };
+      }
       await client.query("COMMIT");
       return null;
     }
@@ -501,9 +766,19 @@ export async function takeOverSession(
       author: "system",
       text: `${staffName} has joined the chat`,
     });
+    const session = mapSession(changed.rows[0]);
+    await insertNotificationIntent(client, {
+      dedupeKey: `support-chat-takeover:${sessionId}:${session.claimedAt ?? "claimed"}`,
+      userId: session.userId,
+      title: "A support specialist joined",
+      body: `${session.agentName ?? "A support specialist"} has joined your chat.`,
+      status: "HUMAN_ACTIVE",
+      agentName: session.agentName,
+      sessionId,
+    });
     await notify(client, sessionId, { status: true, queue: true });
     await client.query("COMMIT");
-    return { session: mapSession(changed.rows[0]), escalation: mapEscalation(escalation.rows[0]), joinedMessage };
+    return { session, escalation: mapEscalation(escalation.rows[0]), joinedMessage, deduped: false };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     throw error;
@@ -576,6 +851,11 @@ export async function resolveSession(
     );
     if (!changed.rows[0]) {
       await client.query("ROLLBACK");
+      const existing = await sessionById(sessionId);
+      if (existing?.status === "RESOLVED") {
+        const { rows } = await pool.query(`SELECT closed_by FROM support_chat_sessions WHERE id = $1`, [sessionId]);
+        if (rows[0]?.closed_by === staffId) return Object.assign(existing, { deduped: true });
+      }
       return await throwOwnerOrState(sessionId, staffId);
     }
     await client.query(
@@ -610,30 +890,29 @@ export async function touchAgentPresence(staffId: string, staffName: string): Pr
   );
 }
 
-export type QueueSession = ChatSession & { unreadFromCustomer: number; escalation: ChatEscalation };
+export interface QueueSession {
+  id: number;
+  status: SessionStatus;
+  category: string;
+  priority: EscalationPriority;
+  summary: string | null;
+  waitingSince: string | null;
+  claimedAt: string | null;
+  agentStaffId: string | null;
+  agentName: string | null;
+  updatedAt: string;
+  escalatedAt: string;
+  unreadFromCustomer: number;
+}
 
 export async function agentQueue(limit = 100): Promise<QueueSession[]> {
   const { rows } = await pool.query(
-    `SELECT s.*,
+    `SELECT s.id, s.status, s.waiting_since, s.claimed_at,
+            s.agent_staff_id, s.agent_name, s.updated_at,
+            e.category, e.priority, e.summary, e.escalated_at,
             (SELECT count(*) FROM support_chat_messages m
               WHERE m.session_id = s.id AND m.author = 'customer'
-                AND (s.claimed_at IS NULL OR m.created_at > s.claimed_at))::int AS unread_from_customer,
-            e.id AS escalation_id, e.session_id AS escalation_session_id,
-            e.category AS escalation_category, e.reference_disposition AS escalation_reference_disposition,
-            e.reference_details AS escalation_reference_details,
-            e.reference_available AS escalation_reference_available,
-            e.issue_description AS escalation_issue_description,
-            e.troubleshooting_context AS escalation_troubleshooting_context,
-            e.summary AS escalation_summary, e.missing_information AS escalation_missing_information,
-            e.reason AS escalation_reason, e.priority AS escalation_priority,
-            e.created_at AS escalation_created_at, e.escalated_at AS escalation_escalated_at,
-            e.assigned_staff_id AS escalation_assigned_staff_id,
-            e.assigned_staff_name AS escalation_assigned_staff_name,
-            e.assigned_at AS escalation_assigned_at, e.resolved_at AS escalation_resolved_at,
-            e.resolved_by_staff_id AS escalation_resolved_by_staff_id,
-            e.resolved_by_staff_name AS escalation_resolved_by_staff_name,
-            e.resolution_code AS escalation_resolution_code,
-            e.resolution_notes AS escalation_resolution_notes, e.updated_at AS escalation_updated_at
+                AND (s.claimed_at IS NULL OR m.created_at > s.claimed_at))::int AS unread_from_customer
        FROM support_chat_sessions s
        JOIN support_chat_escalations e ON e.session_id = s.id
       WHERE s.status IN ('ESCALATION_PENDING', 'HUMAN_ACTIVE')
@@ -644,9 +923,18 @@ export async function agentQueue(limit = 100): Promise<QueueSession[]> {
     [limit],
   );
   return rows.map((r) => ({
-    ...mapSession(r),
+    id: r.id,
+    status: r.status,
+    category: r.category,
+    priority: r.priority,
+    summary: r.summary ?? null,
+    waitingSince: r.waiting_since ?? null,
+    claimedAt: r.claimed_at ?? null,
+    agentStaffId: r.agent_staff_id ?? null,
+    agentName: r.agent_name ?? null,
+    updatedAt: r.updated_at,
+    escalatedAt: r.escalated_at,
     unreadFromCustomer: r.unread_from_customer ?? 0,
-    escalation: mapEscalation(r),
   }));
 }
 

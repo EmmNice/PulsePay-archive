@@ -6,8 +6,12 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { apiRequest, API_BASE } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
+import {
+  normaliseLiveChatSession as normaliseSession,
+  parseLiveChatState as parseState,
+  type SessionStatus,
+} from "./liveChatContract";
 
-type SessionStatus = "AI_ACTIVE" | "ESCALATION_PENDING" | "HUMAN_ACTIVE" | "RESOLVED";
 type ChatAuthor = "customer" | "assistant" | "agent" | "system";
 
 interface LiveSession {
@@ -94,11 +98,12 @@ export function SupportChat() {
       setMessages([]);
       const response = await apiRequest("GET", `/api/support/chat/sessions/${id}`);
       const data = (await response.json()) as { session: LiveSession; messages: LiveMessage[] };
-      if (sessionId.current !== id || syncVersion.current !== version) return data.session;
-      setSession(data.session);
+      const normalised = normaliseSession(data.session);
+      if (sessionId.current !== id || syncVersion.current !== version) return normalised;
+      setSession(normalised);
       absorb(data.messages ?? []);
       setLoadError(null);
-      return data.session;
+      return normalised;
     },
     [absorb],
   );
@@ -120,7 +125,7 @@ export function SupportChat() {
       );
       const data = (await response.json()) as { session: LiveSession; messages: LiveMessage[] };
       if (sessionId.current !== id || syncVersion.current !== version) return;
-      setSession(data.session);
+      setSession(normaliseSession(data.session));
       absorb(data.messages ?? []);
       setLoadError(null);
     } catch (error) {
@@ -195,7 +200,7 @@ export function SupportChat() {
               ++syncVersion.current;
               setSession((current) =>
                 current
-                  ? { ...current, status: frame.status, agentName: frame.agentName }
+                  ? { ...current, status: parseState(frame.state, frame.status), agentName: frame.agentName }
                   : current,
               );
               setLive(true);
@@ -208,7 +213,7 @@ export function SupportChat() {
               ++syncVersion.current;
               setSession((current) =>
                 current
-                  ? { ...current, status: frame.status, agentName: frame.agentName }
+                  ? { ...current, status: parseState(frame.state, frame.status), agentName: frame.agentName }
                   : current,
               );
             }
@@ -286,7 +291,7 @@ export function SupportChat() {
         session: LiveSession;
       };
       if (data.message) absorb([data.message]);
-      if (data.session) setSession(data.session);
+      if (data.session) setSession(normaliseSession(data.session));
       await reload().catch(() => undefined);
       pendingSend.current = null;
       if (draftVersion.current === submittedVersion) setInput("");

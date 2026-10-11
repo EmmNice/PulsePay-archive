@@ -87,6 +87,13 @@ describe("takeover and owner-only controls follow the backend", () => {
     expect(SRC).toContain("Only ${session?.agentName");
   });
 
+  it("reuses one staff reply token until the logical draft succeeds or changes", () => {
+    expect(code).toContain("tokenForStaffDraft");
+    expect(code).toContain("clientToken: logicalSend.token");
+    expect(code).toContain("pendingSend.current = null");
+    expect(code).toContain("staffDraftAfterEdit");
+  });
+
   it("displays actual takeover, send and resolve errors", () => {
     expect(SRC).toContain('data-testid="live-chat-action-error"');
     expect(code).toMatch(/Could not take over[\s\S]*description: message/);

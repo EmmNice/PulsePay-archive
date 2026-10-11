@@ -4,10 +4,11 @@ import crypto from "crypto";
 import { db } from "../../db.js";
 import { users } from "@workspace/db";
 import { eq } from "drizzle-orm";
-import { notifyUser } from "../../notifications/notifyUser.js";
 import { supportChatLimiter } from "../../security";
 import type { AssistantTurn } from "./assistant.js";
+import { customerStateContract } from "./contract.js";
 import { customerTriage } from "./triage.js";
+import { drainSupportNotificationIntents } from "./notificationWorker.js";
 import { processSupportTurn } from "./workflow.js";
 import * as store from "./store.js";
 import { mintQueueTicket, mintTicket } from "./ticket.js";
@@ -23,6 +24,8 @@ interface Deps {
     targetId: string,
     details?: any,
   ) => Promise<void> | void;
+  processTurn?: typeof processSupportTurn;
+  afterTurnProcessed?: () => Promise<void> | void;
 }
 
 const MODEL_TURNS = 12;
@@ -38,7 +41,7 @@ function turnsFor(messages: store.ChatMessage[]): AssistantTurn[] {
 function customerSession(session: store.ChatSession) {
   return {
     id: session.id,
-    status: session.status,
+    ...customerStateContract(session.status),
     title: session.title,
     preview: session.preview,
     triage: customerTriage(session.triageState),
@@ -54,6 +57,8 @@ function customerSession(session: store.ChatSession) {
 function staffSession(session: store.ChatSession) {
   return {
     ...customerSession(session),
+    status: session.status,
+    state: session.status,
     userId: session.userId,
     agentStaffId: session.agentStaffId,
   };
@@ -78,38 +83,9 @@ function sendStateError(res: any, error: unknown): boolean {
   return true;
 }
 
-async function notifyEscalated(userId: string, sessionId: number): Promise<void> {
-  await notifyUser({
-    userId,
-    title: "Professional support requested",
-    body: "Your chat is in the support queue. We’ll let you know when a team member joins.",
-    type: "info",
-    channelId: "general",
-    data: { route: "support-chat", sessionId, status: "ESCALATION_PENDING" },
-    actionType: "INTERNAL_ROUTE",
-    actionTarget: `/support/chat/${sessionId}`,
-    actionLabel: "Open chat",
-    dedupeKey: `support-chat-escalated:${sessionId}`,
-  });
-}
-
-async function notifyTakenOver(session: store.ChatSession): Promise<void> {
-  await notifyUser({
-    userId: session.userId,
-    title: "A support specialist joined",
-    body: `${session.agentName ?? "A support specialist"} has joined your chat.`,
-    type: "info",
-    channelId: "general",
-    data: { route: "support-chat", sessionId: session.id, status: "HUMAN_ACTIVE" },
-    actionType: "INTERNAL_ROUTE",
-    actionTarget: `/support/chat/${session.id}`,
-    actionLabel: "Open chat",
-    dedupeKey: `support-chat-takeover:${session.id}:${session.claimedAt ?? "claimed"}`,
-  });
-}
-
 export function registerLiveChatRoutes(app: Express, deps: Deps): void {
   const { isAuthenticated, isSupportAdmin, getUserId, auditLog } = deps;
+  const runSupportTurn = deps.processTurn ?? processSupportTurn;
 
   async function ownedSession(req: any, res: any): Promise<store.ChatSession | null> {
     const id = Number.parseInt(String(req.params.id), 10);
@@ -175,45 +151,100 @@ export function registerLiveChatRoutes(app: Express, deps: Deps): void {
       }
 
       try {
-        const { message, deduped } = await store.appendMessage({
+        const clientToken = String(req.body?.clientToken ?? "").trim();
+        if (!clientToken) {
+          return void res.status(400).json({ code: "CLIENT_TOKEN_REQUIRED", message: "A client token is required." });
+        }
+        const { turn, deduped } = await store.appendCustomerTurn({
           sessionId: initial.id,
-          author: "customer",
           text,
-          clientToken: String(req.body?.clientToken ?? "").trim() || null,
+          clientToken,
         });
-        let current = (await store.sessionById(initial.id))!;
-        if (deduped || current.status === "HUMAN_ACTIVE" || current.status === "RESOLVED") {
-          res.json({ message: customerMessage(message), session: customerSession(current), deduped: deduped || undefined });
+
+        const respond = async (result: store.CustomerTurnResult, replayed = false) => {
+          const current = (await store.sessionById(initial.id))!;
+          res.json({
+            message: customerMessage(turn.message),
+            reply: result.reply,
+            degraded: result.degraded || undefined,
+            handover: result.handover === true,
+            session: customerSession(current),
+            deduped: replayed || undefined,
+          });
+        };
+
+        if (turn.state === "COMPLETED" && turn.result) {
+          await respond(turn.result, true);
           return;
         }
 
-        // Re-read immediately before invoking AI. Persistence independently refuses assistant output
-        // unless the row is still AI_ACTIVE, closing the race with a concurrent escalation.
-        current = (await store.sessionById(initial.id))!;
-        if (current.status === "HUMAN_ACTIVE" || current.status === "RESOLVED") {
-          res.json({ message: customerMessage(message), session: customerSession(current) });
-          return;
+        const claimId = crypto.randomUUID();
+        let claimed = await store.claimCustomerTurn(turn.id, claimId);
+        if (!claimed) {
+          // A concurrent request owns this logical turn. Wait briefly for its durable result rather
+          // than launching a second assistant/escalation path.
+          for (let attempt = 0; attempt < 100; attempt += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            const observed = await store.customerTurnById(turn.id);
+            if (observed?.state === "COMPLETED" && observed.result) {
+              await respond(observed.result, true);
+              return;
+            }
+          }
+          return void res.status(202).json({
+            processing: true,
+            message: customerMessage(turn.message),
+            session: customerSession((await store.sessionById(initial.id))!),
+            deduped: deduped || undefined,
+          });
         }
-        const [user] = await db.select().from(users).where(eq(users.id, initial.userId));
-        if (!user) return void res.status(404).json({ message: "Account not found" });
-        const historyMessages = await store.messagesSince(initial.id, 0);
-        const history = turnsFor(historyMessages);
-        const result = await processSupportTurn({
-          sessionId: initial.id,
-          user,
-          message: text,
-          history: history.slice(0, -1),
-        });
-        current = result.session;
-        if (result.escalationCreated) await notifyEscalated(initial.userId, initial.id);
 
-        res.json({
-          message: customerMessage(message),
-          reply: result.reply ?? undefined,
-          degraded: result.degraded || undefined,
-          handover: result.escalationCreated,
-          session: customerSession(current),
-        });
+        const claimHeartbeat = setInterval(() => {
+          void store.renewCustomerTurnClaim(turn.id, claimId).catch((error) =>
+            console.warn(`[LiveChat] could not renew turn ${turn.id}: ${error?.message}`),
+          );
+        }, 15_000);
+        claimHeartbeat.unref?.();
+        try {
+          let current = (await store.sessionById(initial.id))!;
+          let result: store.CustomerTurnResult = {};
+          if (current.status !== "HUMAN_ACTIVE" && current.status !== "RESOLVED") {
+            const [user] = await db.select().from(users).where(eq(users.id, initial.userId));
+            if (!user) throw new Error("Account not found");
+            const historyMessages = await store.messagesSince(initial.id, 0);
+            const responseToken = `${clientToken}:assistant`;
+            const outcome = await runSupportTurn({
+              sessionId: initial.id,
+              user,
+              message: claimed.message.text,
+              history: turnsFor(historyMessages).slice(0, -1),
+              responseClientToken: responseToken,
+            });
+            const persistedReply = outcome.reply
+              ?? (await store.messageByClientToken(initial.id, responseToken))?.text;
+            const escalation = outcome.escalationCreated ? null : await store.escalationForSession(initial.id);
+            const recoveredHandover = Boolean(
+              persistedReply && escalation
+              && new Date(escalation.createdAt).getTime() >= new Date(claimed.message.createdAt).getTime(),
+            );
+            result = {
+              reply: persistedReply ?? undefined,
+              degraded: outcome.degraded || undefined,
+              handover: outcome.escalationCreated || recoveredHandover,
+            };
+            await deps.afterTurnProcessed?.();
+          }
+          await store.completeCustomerTurn(turn.id, claimId, result);
+          void drainSupportNotificationIntents().catch((error) =>
+            console.warn(`[LiveChat] notification fast-path failed: ${error?.message}`),
+          );
+          await respond(result, deduped);
+        } catch (error) {
+          await store.releaseCustomerTurn(turn.id, claimId, error);
+          throw error;
+        } finally {
+          clearInterval(claimHeartbeat);
+        }
       } catch (err: any) {
         if (sendStateError(res, err)) return;
         console.error("[LiveChat] customer send failed:", err?.message);
@@ -247,11 +278,7 @@ export function registerLiveChatRoutes(app: Express, deps: Deps): void {
       await store.touchAgentPresence(staff.id, staff.name);
       const [sessions, counts] = await Promise.all([store.agentQueue(), store.queueCounts()]);
       res.json({
-        sessions: sessions.map((s) => ({
-          ...staffSession(s),
-          escalation: s.escalation,
-          unreadFromCustomer: s.unreadFromCustomer,
-        })),
+        sessions,
         counts,
       });
     } catch (err: any) {
@@ -306,12 +333,16 @@ export function registerLiveChatRoutes(app: Express, deps: Deps): void {
           session: staffSession(session),
         });
       }
-      await notifyTakenOver(taken.session);
-      await auditLog(req, "SUPPORT_LIVE_CHAT_TAKEOVER", "support_chat_session", String(id), {
-        sessionId: id,
-        assignedStaffId: staff.id,
-      });
-      res.json({ session: staffSession(taken.session), escalation: taken.escalation });
+      if (!taken.deduped) {
+        void drainSupportNotificationIntents().catch((error) =>
+          console.warn(`[LiveChat] notification fast-path failed: ${error?.message}`),
+        );
+        await auditLog(req, "SUPPORT_LIVE_CHAT_TAKEOVER", "support_chat_session", String(id), {
+          sessionId: id,
+          assignedStaffId: staff.id,
+        });
+      }
+      res.json({ session: staffSession(taken.session), escalation: taken.escalation, deduped: taken.deduped || undefined });
     } catch (err: any) {
       console.error("[LiveChat] takeover failed:", err?.message);
       res.status(500).json({ message: err?.message || "Could not take over that conversation." });
@@ -358,8 +389,14 @@ export function registerLiveChatRoutes(app: Express, deps: Deps): void {
         code: String(req.body?.resolutionCode ?? "").trim() || null,
         notes: String(req.body?.resolutionNotes ?? "").trim() || null,
       });
-      await auditLog(req, "SUPPORT_LIVE_CHAT_RESOLVE", "support_chat_session", String(id), { sessionId: id });
-      res.json({ session: staffSession(resolved), escalation: await store.escalationForSession(id) });
+      if (!(resolved as store.ChatSession & { deduped?: boolean }).deduped) {
+        await auditLog(req, "SUPPORT_LIVE_CHAT_RESOLVE", "support_chat_session", String(id), { sessionId: id });
+      }
+      res.json({
+        session: staffSession(resolved),
+        escalation: await store.escalationForSession(id),
+        deduped: (resolved as store.ChatSession & { deduped?: boolean }).deduped || undefined,
+      });
     } catch (err: any) {
       if (sendStateError(res, err)) return;
       console.error("[LiveChat] resolve failed:", err?.message);

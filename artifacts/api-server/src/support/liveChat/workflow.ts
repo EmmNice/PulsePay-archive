@@ -21,18 +21,19 @@ export interface SupportTurnResult {
   triage: TriageState;
 }
 
-async function persistAssistant(sessionId: number, reply: string): Promise<boolean> {
-  if (!reply.trim()) return false;
+async function persistAssistant(sessionId: number, reply: string, clientToken?: string): Promise<string | null> {
+  if (!reply.trim()) return null;
   try {
-    await store.appendMessage({
+    const persisted = await store.appendMessage({
       sessionId,
       author: "assistant",
       text: reply,
       authorName: "PulsePay Support",
+      clientToken: clientToken ?? null,
     });
-    return true;
+    return persisted.message.text;
   } catch (error) {
-    if (error instanceof store.ChatStateError && error.code === "INVALID_CHAT_STATE") return false;
+    if (error instanceof store.ChatStateError && error.code === "INVALID_CHAT_STATE") return null;
     throw error;
   }
 }
@@ -77,6 +78,7 @@ export async function processSupportTurn(params: {
   user: any;
   message: string;
   history: AssistantTurn[];
+  responseClientToken?: string;
 }): Promise<SupportTurnResult> {
   let session = await store.sessionById(params.sessionId);
   if (!session) throw new store.ChatStateError("CHAT_NOT_FOUND", "Unknown conversation.");
@@ -105,7 +107,7 @@ export async function processSupportTurn(params: {
   if (triage.urgent) {
     if (session.status === "AI_ACTIVE") {
       const reply = "I’m treating this as an urgent security report and placing it in the professional support queue now. Do not share your PIN, OTP, password, token, CVV, or full card details here.";
-      const dossier = await store.createEscalation(params.sessionId, reply);
+      const dossier = await store.createEscalation(params.sessionId, reply, params.responseClientToken);
       session = dossier?.session ?? (await store.sessionById(params.sessionId))!;
       return {
         reply: dossier?.created ? reply : null,
@@ -121,9 +123,9 @@ export async function processSupportTurn(params: {
     await store.refreshPendingEscalation(params.sessionId);
     const missing = requiredMissing(triage);
     const reply = missing.length ? nextCollectionPrompt(triage) : null;
-    const replyPersisted = reply ? await persistAssistant(params.sessionId, reply) : false;
+    const persistedReply = reply ? await persistAssistant(params.sessionId, reply, params.responseClientToken) : null;
     session = (await store.sessionById(params.sessionId))!;
-    return { reply: replyPersisted ? reply : null, degraded: false, escalationCreated: false, session, triage };
+    return { reply: persistedReply, degraded: false, escalationCreated: false, session, triage };
   }
 
   if (session.status === "ESCALATION_PENDING") {
@@ -193,12 +195,16 @@ export async function processSupportTurn(params: {
   if (shouldEscalate && !degraded) {
     // Final assistant acknowledgement and the validated dossier commit under one session lock. A
     // concurrent ready turn sees the existing escalation and cannot append a second final reply.
-    const dossier = await store.createEscalation(params.sessionId, reply);
+    const dossier = await store.createEscalation(params.sessionId, reply, params.responseClientToken);
     replyPersisted = dossier?.created ?? false;
     escalationCreated = dossier?.created ?? false;
     session = dossier?.session ?? (await store.sessionById(params.sessionId))!;
   } else {
-    replyPersisted = !degraded && await persistAssistant(params.sessionId, reply);
+    const persistedReply = !degraded
+      ? await persistAssistant(params.sessionId, reply, params.responseClientToken)
+      : null;
+    replyPersisted = persistedReply !== null;
+    if (persistedReply !== null) reply = persistedReply;
     session = (await store.sessionById(params.sessionId))!;
   }
 

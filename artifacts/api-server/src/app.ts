@@ -19,6 +19,7 @@ import { runBroadcastMigration } from "./migrate_broadcasts";
 import { runEmailBroadcastMigration } from "./migrate_email_broadcasts";
 import { runEmailModuleMigration } from "./migrate_email_module";
 import { drainOutbox, pollReceipts, pruneSentOutbox } from "./notifications/worker";
+import { drainSupportNotificationIntents } from "./support/liveChat/notificationWorker";
 import { drainEmailOutbox, pruneSentEmailOutbox } from "./email/worker";
 import { drainRestrictionSync } from "./pnd";
 import { sweepHighValue } from "./risk/highValue";
@@ -1887,6 +1888,9 @@ app.use("/api/", generalApiLimiter);
    * told about a debit two minutes later is fine, twenty is not. The receipt interval
    * is 30 minutes because Expo asks for at least 15 before a ticket is queried at all.
    */
+  scheduleJob({ name: "support-notification-intents", intervalMs: 60_000, bootDelayMs: 2_000, jitterMs: 5_000 }, async () => {
+    await drainSupportNotificationIntents();
+  });
   scheduleJob({ name: "push-outbox-drain", intervalMs: 60_000, bootDelayMs: 5_000, jitterMs: 5_000 }, async () => {
     await drainOutbox();
   });

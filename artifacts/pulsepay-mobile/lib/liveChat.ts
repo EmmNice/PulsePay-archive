@@ -2,12 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
 
 import { api, API_BASE } from '@/lib/api';
+import {
+  normaliseLiveChatSession as normaliseSession,
+  parseLiveChatState as parseState,
+  type ChatSessionStatus,
+} from '@/lib/liveChatContract';
 
-export type ChatSessionStatus =
-  | 'AI_ACTIVE'
-  | 'ESCALATION_PENDING'
-  | 'HUMAN_ACTIVE'
-  | 'RESOLVED';
+export type { ChatSessionStatus } from '@/lib/liveChatContract';
 export type ChatAuthor = 'customer' | 'assistant' | 'agent' | 'system';
 
 export interface LiveChatSession {
@@ -95,11 +96,12 @@ export function useLiveChat(): UseLiveChat {
         session: LiveChatSession;
         messages: LiveChatMessage[];
       }>(`/api/support/chat/sessions/${id}`);
-      if (sessionId.current !== id || syncVersion.current !== version) return s;
-      setSession(s);
+      const normalised = normaliseSession(s);
+      if (sessionId.current !== id || syncVersion.current !== version) return normalised;
+      setSession(normalised);
       absorb(m ?? []);
       setLoadError(null);
-      return s;
+      return normalised;
     },
     [absorb],
   );
@@ -120,7 +122,7 @@ export function useLiveChat(): UseLiveChat {
       const { sessions: list } = await api.get<{ sessions: LiveChatSession[] }>(
         '/api/support/chat/sessions',
       );
-      setSessions(list ?? []);
+      setSessions((list ?? []).map(normaliseSession));
     } catch (error) {
       setLoadError(errorMessage(error, 'Could not load your previous chats.'));
       throw error;
@@ -152,7 +154,7 @@ export function useLiveChat(): UseLiveChat {
         messages: LiveChatMessage[];
       }>(`/api/support/chat/sessions/${id}?sinceSeq=${lastSeq.current}`);
       if (sessionId.current !== id || syncVersion.current !== version) return;
-      setSession(s);
+      setSession(normaliseSession(s));
       absorb(m ?? []);
       setLoadError(null);
     } catch (error) {
@@ -227,7 +229,7 @@ export function useLiveChat(): UseLiveChat {
             if (frame.t === 'hello') {
               ++syncVersion.current;
               setSession((s) =>
-                s ? { ...s, status: frame.status, agentName: frame.agentName } : s,
+                s ? { ...s, status: parseState(frame.state, frame.status), agentName: frame.agentName } : s,
               );
               setLive(true);
             }
@@ -238,7 +240,7 @@ export function useLiveChat(): UseLiveChat {
             if (frame.t === 'status') {
               ++syncVersion.current;
               setSession((s) =>
-                s ? { ...s, status: frame.status, agentName: frame.agentName } : s,
+                s ? { ...s, status: parseState(frame.state, frame.status), agentName: frame.agentName } : s,
               );
             }
           } catch {
@@ -332,7 +334,7 @@ export function useLiveChat(): UseLiveChat {
         });
 
         if (res.message) absorb([res.message]);
-        if (res.session) setSession(res.session);
+        if (res.session) setSession(normaliseSession(res.session));
         if (res.reply) await reload().catch(() => undefined);
         pendingSend.current = null;
         setLoadError(null);

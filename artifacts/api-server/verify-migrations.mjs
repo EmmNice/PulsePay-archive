@@ -407,9 +407,10 @@ const EXPECTATIONS = [
     sql: `SELECT count(*)::int AS n FROM information_schema.tables
            WHERE table_name IN ('support_kb_entries','support_handoffs','support_chat_turns',
                                 'support_chat_sessions','support_chat_escalations',
-                                'support_chat_messages','support_agent_presence')`,
-    expect: (r) => r.n === 7,
-    detail: (r) => `found ${r.n} of 7`,
+                                'support_chat_messages','support_chat_customer_turns',
+                                'support_notification_intents','support_socket_nonces','support_agent_presence')`,
+    expect: (r) => r.n === 10,
+    detail: (r) => `found ${r.n} of 10`,
   },
   {
     /*
@@ -423,11 +424,12 @@ const EXPECTATIONS = [
             JOIN pg_description d ON d.objoid = c.oid AND d.objsubid = 0
            WHERE c.relname IN ('support_kb_entries','support_handoffs','support_chat_turns',
                                'support_chat_sessions','support_chat_escalations',
-                               'support_chat_messages','support_agent_presence')
+                               'support_chat_messages','support_chat_customer_turns',
+                               'support_notification_intents','support_socket_nonces','support_agent_presence')
              AND d.description LIKE 'Support AI centre: ensured by migrate_support_ai.ts%'`,
-    expect: (r) => r.n === 7,
+    expect: (r) => r.n === 10,
     detail: (r) =>
-      `${r.n} of 7 annotated — the tables exist but migrate_support_ai did not put them there`,
+      `${r.n} of 10 annotated — the tables exist but migrate_support_ai did not put them there`,
   },
   {
     what: "live-chat authoritative status default and constraint",
@@ -454,6 +456,15 @@ const EXPECTATIONS = [
     what: "live-chat message sequence and retry uniqueness",
     sql: `SELECT count(*)::int AS n FROM pg_indexes
            WHERE indexname IN ('support_chat_messages_seq_idx','support_chat_messages_token_idx')
+             AND indexdef ILIKE '%UNIQUE%'`,
+    expect: (r) => r.n === 2,
+    detail: (r) => `found ${r.n} of 2 unique indexes`,
+  },
+  {
+    what: "live-chat durable turn, notification, and socket replay indexes",
+    sql: `SELECT count(*)::int AS n FROM pg_indexes
+           WHERE indexname IN ('support_chat_customer_turns_token_idx',
+                               'support_notification_intents_dedupe_idx')
              AND indexdef ILIKE '%UNIQUE%'`,
     expect: (r) => r.n === 2,
     detail: (r) => `found ${r.n} of 2 unique indexes`,

@@ -14,8 +14,9 @@ import { activeEmailProvider } from "../email/registry.js";
 import { TicketService, type Actor } from "./TicketService.js";
 import { registerLiveChatRoutes } from "./liveChat/routes.js";
 import { customerTriage } from "./liveChat/triage.js";
+import { customerStateContract } from "./liveChat/contract.js";
 import { processSupportTurn } from "./liveChat/workflow.js";
-import { notifyUser } from "../notifications/notifyUser.js";
+import { drainSupportNotificationIntents } from "./liveChat/notificationWorker.js";
 import * as liveChat from "./liveChat/store.js";
 import { normaliseTicketReference } from "./reference.js";
 import {
@@ -421,7 +422,8 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
           handover: currentSession?.status === "ESCALATION_PENDING" || currentSession?.status === "HUMAN_ACTIVE",
           withAgent: currentSession?.status === "HUMAN_ACTIVE",
           sessionId: session.id,
-          sessionStatus: currentSession?.status ?? session.status,
+          sessionStatus: customerStateContract(currentSession?.status ?? session.status).status,
+          state: currentSession?.status ?? session.status,
           collection: customerTriage((currentSession ?? session).triageState),
         });
         return;
@@ -442,18 +444,9 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
 
       const result = await processSupportTurn({ sessionId: session.id, user, message: text, history });
       if (result.escalationCreated) {
-        await notifyUser({
-          userId,
-          title: "Professional support requested",
-          body: "Your chat is in the support queue. We’ll let you know when a team member joins.",
-          type: "info",
-          channelId: "general",
-          data: { route: "support-chat", sessionId: session.id, status: "ESCALATION_PENDING" },
-          actionType: "INTERNAL_ROUTE",
-          actionTarget: `/support/chat/${session.id}`,
-          actionLabel: "Open chat",
-          dedupeKey: `support-chat-escalated:${session.id}`,
-        });
+        void drainSupportNotificationIntents().catch((error) =>
+          console.warn(`[Support chat] notification fast-path failed: ${error?.message}`),
+        );
       }
 
       res.json({
@@ -461,7 +454,8 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         handover: result.escalationCreated,
         withAgent: result.session.status === "HUMAN_ACTIVE",
         sessionId: session.id,
-        sessionStatus: result.session.status,
+        sessionStatus: customerStateContract(result.session.status).status,
+        state: result.session.status,
         collection: customerTriage(result.triage),
         /*
          * `ticketReference` is deliberately absent now. There is no case for a chat, and returning a
