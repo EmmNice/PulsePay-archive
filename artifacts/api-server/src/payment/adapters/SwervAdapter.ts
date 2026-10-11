@@ -85,6 +85,8 @@ export function parseSwervTier(tier: string | null | undefined): number | undefi
   const raw = (tier ?? "").trim().toLowerCase();
   if (!raw) return undefined;
 
+  if (raw.replace(/[_\s-]+/g, "") === "fullkyc" || raw === "full") return 2;
+
   const digits = /(\d+)/.exec(raw);
   if (digits) return Number(digits[1]);
 
@@ -1038,6 +1040,8 @@ export class SwervAdapter implements IPaymentProvider {
       case "failed":
       case "rejected":
       case "declined":
+      case "blocked":
+      case "suspended":
         return "FAILED";
       case "pendingaddress":
         return "PENDING_ADDRESS";

@@ -542,6 +542,25 @@ describe("USD card eligibility", () => {
     expect(e.code).toBe("ISSUER_CUSTOMER_MISSING");
   });
 
+  it("preserves failed customer-creation backoff while checking missing customer recovery", async () => {
+    await seedUser();
+    await client.exec(`
+      INSERT INTO card_kyc_sync
+        (user_id, provider, tier, status, attempts, next_attempt_at, created_at, updated_at)
+      VALUES ('${USER}', 'swerv', 2, 'failed', 3, now() + interval '4 hours', now(), now())
+      ON CONFLICT (user_id, provider, tier) DO UPDATE
+        SET status = 'failed', attempts = 3, next_attempt_at = now() + interval '4 hours';
+    `);
+
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+    expect(e.code).toBe("ISSUER_CUSTOMER_MISSING");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const [row] = await rows(
+      `SELECT next_attempt_at > now() AS backoff_preserved FROM card_kyc_sync WHERE user_id = '${USER}' AND tier = 2`,
+    );
+    expect(row.backoff_preserved).toBe(true);
+  });
+
   it("reports PENDING — not rejected — when the issuer has not answered", async () => {
     await seedUser();
     await client.exec(`
@@ -559,6 +578,17 @@ describe("USD card eligibility", () => {
     await client.exec(`
       INSERT INTO provider_customers (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible)
       VALUES ('${USER}', 'swerv', 'cus_1', 1, true);
+    `);
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+    expect(e.eligible).toBe(false);
+    expect(e.code).toBe("ISSUER_KYC_PENDING");
+  });
+
+  it("keeps a Tier-1 no verdict pending until full KYC is delivered", async () => {
+    await seedUser();
+    await client.exec(`
+      INSERT INTO provider_customers (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible, status)
+      VALUES ('${USER}', 'swerv', 'cus_1', 1, false, 'APPROVED');
     `);
     const e = await kycSync.cardEligibilityFor(USER, "USD");
     expect(e.eligible).toBe(false);
