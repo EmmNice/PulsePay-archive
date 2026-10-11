@@ -12,3 +12,15 @@ describe("live-chat websocket staff authorization", () => {
     expect(hasSupportChatAccess(null)).toBe(false);
   });
 });
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+describe("live-chat reconnect hello", () => {
+  it("serializes the persisted agent identity with authoritative status", () => {
+    const server = readFileSync(join(__dirname, "..", "wsServer.ts"), "utf8");
+    const hello = server.slice(server.indexOf('t: "hello"'), server.indexOf("await pumpSocket"));
+    expect(hello).toContain("status: session!.status");
+    expect(hello).toContain("agentName: session!.agentName");
+  });
+});

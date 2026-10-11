@@ -34,38 +34,63 @@ export default function SupportChatScreen() {
     live,
     loading,
     sending,
-    withAgent,
+    waiting,
+    connected,
     closed,
+    loadError,
     send,
     startNew,
     refreshSessions,
     openSession,
+    noteDraftChanged,
   } = useLiveChat();
 
   const [input, setInput] = useState('');
   const [showHistory, setShowHistory] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const draftVersion = useRef(0);
+
+  const subtitle = session?.status === 'HUMAN_ACTIVE'
+    ? `${session.agentName || 'A support agent'} is on this chat`
+    : session?.status === 'ESCALATION_PENDING'
+      ? 'Waiting for a support agent'
+      : session?.status === 'RESOLVED'
+        ? 'This chat has been resolved'
+        : 'AI Assistant Active';
 
   const onSend = useCallback(async () => {
     const text = input.trim();
     if (!text || sending || closed) return;
-    setInput('');
+    const submittedVersion = draftVersion.current;
+    setSendError(null);
     try {
       // Send it, and nothing else. Whether a person is needed is the assistant's call, made from the
       // reply it returns — the customer never escalates themselves. See the [HANDOVER] path server-side.
       await send(text);
-    } catch {
+      if (draftVersion.current === submittedVersion) setInput('');
+    } catch (error) {
+      setSendError(error instanceof Error && error.message ? error.message : 'Could not send your message.');
     }
   }, [input, sending, closed, send]);
 
   const onStartNew = useCallback(async () => {
     setShowHistory(false);
-    setInput('');
-    await startNew();
+    setSendError(null);
+    try {
+      await startNew();
+      setInput('');
+    } catch (error) {
+      setSendError(error instanceof Error && error.message ? error.message : 'Could not start a new chat.');
+    }
   }, [startNew]);
 
   const onOpenHistory = useCallback(async () => {
     setShowHistory((v) => !v);
-    await refreshSessions();
+    try {
+      await refreshSessions();
+    } catch {
+      // The hook exposes the load error below while preserving the current conversation.
+    }
   }, [refreshSessions]);
 
   const renderMessage = useCallback(
@@ -143,7 +168,7 @@ export default function SupportChatScreen() {
         key={s.id}
         onPress={() => {
           setShowHistory(false);
-          void openSession(s.id);
+          void openSession(s.id).catch(() => undefined);
         }}
         style={[styles.historyRow, { borderColor: colors.border, backgroundColor: colors.card }]}
         testID={`chat-history-${s.id}`}
@@ -158,8 +183,8 @@ export default function SupportChatScreen() {
             </Text>
           )}
         </View>
-        {s.status === 'CLOSED' ? (
-          <Text style={[styles.historyBadge, { color: colors.mutedForeground }]}>Closed</Text>
+        {s.status === 'RESOLVED' ? (
+          <Text style={[styles.historyBadge, { color: colors.mutedForeground }]}>Resolved</Text>
         ) : (
           <View style={[styles.openDot, { backgroundColor: colors.success }]} />
         )}
@@ -173,7 +198,7 @@ export default function SupportChatScreen() {
       {}
       <ScreenHeader
         title="PulsePay Support"
-        subtitle={withAgent ? 'A member of our team is on this chat' : 'Powered by PulseAssist'}
+        subtitle={subtitle}
         right={
           <View style={styles.headerActions}>
             {}
@@ -211,13 +236,13 @@ export default function SupportChatScreen() {
             ]}
           />
           <Text style={[styles.statusText, { color: colors.mutedForeground }]} testID="chat-status">
-            {live
-              ? withAgent
-                ? session.status === 'WAITING_AGENT'
-                  ? 'Bringing in a member of our team'
-                  : 'Connected to a member of our team'
-                : 'Live'
-              : 'Reconnecting…'}
+            {waiting
+              ? 'Waiting for a support agent'
+              : connected
+                ? `${session.agentName || 'A support agent'} is connected`
+                : live
+                  ? 'Live'
+                  : 'Reconnecting…'}
           </Text>
           {}
           {}
@@ -237,6 +262,18 @@ export default function SupportChatScreen() {
               {sessions.map(renderHistoryRow)}
             </ScrollView>
           )}
+        </View>
+      )}
+
+      {(loadError || sendError) && (
+        <View
+          style={[styles.errorBanner, { borderColor: colors.destructive, backgroundColor: `${colors.destructive}12` }]}
+          testID="chat-error"
+        >
+          <Feather name="alert-circle" size={14} color={colors.destructive} />
+          <Text style={[styles.errorText, { color: colors.destructive }]}>
+            {sendError || loadError}
+          </Text>
         </View>
       )}
 
@@ -299,7 +336,7 @@ export default function SupportChatScreen() {
             testID="chat-closed-bar"
           >
             <Text style={[styles.closedText, { color: colors.mutedForeground }]}>
-              This chat was closed by our team.
+              This chat has been resolved. Start a new chat if you need anything else.
             </Text>
             <TouchableOpacity
               onPress={onStartNew}
@@ -326,8 +363,13 @@ export default function SupportChatScreen() {
           >
             <TextInput
               value={input}
-              onChangeText={setInput}
-              placeholder={withAgent ? 'Message our team…' : 'Ask PulsePay Support…'}
+              onChangeText={(value) => {
+                ++draftVersion.current;
+                noteDraftChanged();
+                setSendError(null);
+                setInput(value);
+              }}
+              placeholder={connected || waiting ? 'Message our support team…' : 'Ask PulsePay Support…'}
               placeholderTextColor={colors.mutedForeground}
               style={[
                 styles.input,
@@ -462,6 +504,22 @@ const styles = StyleSheet.create({
     fontSize: 11,
   },
   openDot: { width: 7, height: 7, borderRadius: 4 },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    marginHorizontal: 16,
+    marginTop: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  errorText: {
+    flex: 1,
+    fontFamily: 'PlusJakartaSans_500Medium',
+    fontSize: 12,
+  },
   inputRow: {
     flexDirection: 'row',
     alignItems: 'center',

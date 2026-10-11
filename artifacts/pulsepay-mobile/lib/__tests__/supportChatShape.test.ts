@@ -71,3 +71,57 @@ describe("only the assistant escalates", () => {
     expect(hook).not.toMatch(/requestAgent/);
   });
 });
+
+describe("the server-authoritative support lifecycle", () => {
+  it("models only the current four statuses", () => {
+    for (const status of ["AI_ACTIVE", "ESCALATION_PENDING", "HUMAN_ACTIVE", "RESOLVED"]) {
+      expect(hook).toContain(`'${status}'`);
+    }
+    expect(hook).not.toMatch(/'AI' \| 'WAITING_AGENT' \| 'WITH_AGENT' \| 'CLOSED'/);
+  });
+
+  it("separates pending from a connected agent", () => {
+    expect(hook).toMatch(/waiting: session\?\.status === 'ESCALATION_PENDING'/);
+    expect(hook).toMatch(/connected: session\?\.status === 'HUMAN_ACTIVE'/);
+    expect(chat).toContain("Waiting for a support agent");
+    expect(chat).toMatch(/session\.agentName \|\| 'A support agent'/);
+    expect(chat).not.toContain("Bringing in a member of our team");
+  });
+
+  it("uses the required header title and honest status subtitles", () => {
+    expect(chat).toContain('title="PulsePay Support"');
+    expect(chat).toContain("'AI Assistant Active'");
+    expect(chat).toContain("'Waiting for a support agent'");
+    expect(chat).toContain("'This chat has been resolved'");
+  });
+
+  it("resumes with REST deltas whenever realtime is disconnected", () => {
+    expect(hook).toMatch(/if \(live \|\| !session\?\.id \|\| session\.status === 'RESOLVED'\) return;/);
+    expect(hook).toContain("?sinceSeq=${lastSeq.current}");
+    expect(hook).toMatch(/void tick\(\);[\s\S]*setInterval/);
+  });
+
+  it("shows load/send errors and does not clear a failed draft", () => {
+    expect(chat).toContain('testID="chat-error"');
+    const sendHandler = chat.slice(chat.indexOf("const onSend"), chat.indexOf("const onStartNew"));
+    expect(sendHandler).toMatch(/await send\(text\);[\s\S]*draftVersion\.current === submittedVersion[\s\S]*setInput\(''\)/);
+    expect(sendHandler).toMatch(/catch \(error\)[\s\S]*setSendError/);
+    expect(sendHandler).not.toMatch(/catch \(error\)[\s\S]*setInput\(text\)/);
+  });
+});
+
+describe("support delivery ordering and retry identity", () => {
+  it("ignores obsolete REST responses after a newer socket event", () => {
+    expect(hook).toContain("const syncVersion = useRef(0)");
+    expect(hook).toMatch(/syncVersion\.current !== version/);
+    expect(hook).toMatch(/frame\.t === 'hello'[\s\S]*\+\+syncVersion\.current/);
+    expect(hook).toContain("frameSessionId !== id");
+  });
+
+  it("reuses one client token after an ambiguous failed send", () => {
+    expect(hook).toContain("pendingSend.current?.text === body");
+    expect(hook).toContain("clientToken: logicalSend.token");
+    expect(hook).toContain("noteDraftChanged");
+    expect(hook).toContain("pendingSend.current = null");
+  });
+});

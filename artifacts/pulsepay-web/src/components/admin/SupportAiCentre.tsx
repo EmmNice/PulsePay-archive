@@ -77,7 +77,7 @@ interface PreviewResult {
 }
 
 export function SupportAiCentre({ adminUserId }: { adminUserId: string }) {
-  const [panel, setPanel] = useState<Panel>("queue");
+  const [panel, setPanel] = useState<Panel>("live");
 
   const { data: queue } = useQuery<{ handoffs: Handoff[]; counts: Record<string, number> }>({
     queryKey: ["/api/admin/support/handoffs", "all"],
@@ -94,11 +94,11 @@ export function SupportAiCentre({ adminUserId }: { adminUserId: string }) {
     queryFn: async () => (await apiRequest("GET", "/api/admin/support/live")).json(),
     refetchInterval: 15_000,
   });
-  const liveWaiting = liveQueue?.counts?.WAITING_AGENT ?? 0;
+  const liveWaiting = liveQueue?.counts?.ESCALATION_PENDING ?? 0;
 
   const PANELS: { key: Panel; label: string; icon: any; count?: number }[] = [
-    { key: "live", label: "Live chat", icon: MessageSquare, count: liveWaiting || undefined },
-    { key: "queue", label: "Handoff queue", icon: Hand, count: waiting || undefined },
+    { key: "live", label: "Current live queue", icon: MessageSquare, count: liveWaiting || undefined },
+    { key: "queue", label: "Legacy handoffs", icon: Hand, count: waiting || undefined },
     { key: "training", label: "Train the assistant", icon: BookOpen },
     { key: "lookup", label: "Account lookup", icon: UserSearch },
   ];

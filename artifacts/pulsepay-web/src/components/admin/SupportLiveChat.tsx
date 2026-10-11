@@ -1,28 +1,67 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Loader2, MessageSquare, Send, CheckCircle2, Hand, Circle } from "lucide-react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Circle,
+  Hand,
+  Loader2,
+  MessageSquare,
+  RefreshCw,
+  Send,
+} from "lucide-react";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { Badge } from "@/components/ui/badge";
-import { apiRequest, API_BASE } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { formatDate } from "@/lib/formatDate";
+import { apiRequest, API_BASE } from "@/lib/queryClient";
 
-type SessionStatus = "AI" | "WAITING_AGENT" | "WITH_AGENT" | "CLOSED";
+type SessionStatus = "AI_ACTIVE" | "ESCALATION_PENDING" | "HUMAN_ACTIVE" | "RESOLVED";
+type Priority = "LOW" | "NORMAL" | "HIGH" | "URGENT";
+type ReferenceDisposition = "unknown" | "provided" | "unavailable" | "not_applicable";
+
+interface EscalationDossier {
+  id: number;
+  sessionId: number;
+  category: string;
+  referenceDisposition: ReferenceDisposition;
+  referenceDetails: Record<string, unknown> | null;
+  referenceAvailable: boolean;
+  issueDescription: string;
+  troubleshootingContext: string | null;
+  summary: string | null;
+  missingInformation: string | null;
+  reason: string;
+  priority: Priority;
+  createdAt: string;
+  escalatedAt: string;
+  assignedStaffId: string | null;
+  assignedStaffName: string | null;
+  assignedAt: string | null;
+  resolvedAt: string | null;
+  resolvedByStaffId: string | null;
+  resolvedByStaffName: string | null;
+  resolutionCode: string | null;
+  resolutionNotes: string | null;
+  updatedAt: string;
+}
 
 interface LiveSession {
   id: number;
+  userId?: string;
   status: SessionStatus;
   title: string | null;
   preview: string | null;
   agentName: string | null;
-  agentStaffId?: string | null;
-  agentRealName?: string | null;
+  agentStaffId: string | null;
   unreadFromCustomer?: number;
   waitingSince: string | null;
+  claimedAt: string | null;
   closedAt: string | null;
   updatedAt: string;
+  escalation?: EscalationDossier;
 }
 
 interface LiveMessage {
@@ -34,51 +73,139 @@ interface LiveMessage {
   createdAt: string;
 }
 
+interface CustomerSummary {
+  id: string;
+  name: string | null;
+  email: string | null;
+  kycTier: string | number | null;
+}
+
 const STATUS_TONE: Record<SessionStatus, "warning" | "info" | "success" | "muted"> = {
-  WAITING_AGENT: "warning",
-  WITH_AGENT: "info",
-  AI: "muted",
-  CLOSED: "success",
+  AI_ACTIVE: "muted",
+  ESCALATION_PENDING: "warning",
+  HUMAN_ACTIVE: "info",
+  RESOLVED: "success",
 };
 
 const STATUS_LABEL: Record<SessionStatus, string> = {
-  AI: "With the assistant",
-  WAITING_AGENT: "Waiting for a person",
-  WITH_AGENT: "With an agent",
-  CLOSED: "Closed",
+  AI_ACTIVE: "AI active",
+  ESCALATION_PENDING: "Waiting for takeover",
+  HUMAN_ACTIVE: "Agent connected",
+  RESOLVED: "Resolved",
 };
+
+function errorText(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
+function socketUrl(ticket: string, sinceSeq?: number): string {
+  const base = API_BASE || window.location.origin;
+  const url = new URL("/api/support/chat/socket", base);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.searchParams.set("ticket", ticket);
+  if (sinceSeq !== undefined) url.searchParams.set("sinceSeq", String(sinceSeq));
+  return url.toString();
+}
+
+function maskedAccount(id: string | null | undefined): string {
+  if (!id) return "Unavailable";
+  return `••••${id.slice(-4)}`;
+}
+
+function maskedEmail(email: string | null | undefined): string {
+  if (!email || !email.includes("@")) return "Unavailable";
+  const [local, domain] = email.split("@");
+  return `${local.slice(0, 1) || "•"}•••@${domain}`;
+}
 
 export function SupportLiveChat({ adminUserId }: { adminUserId: string }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [openId, setOpenId] = useState<number | null>(null);
 
-  const { data: queue, isLoading } = useQuery<{
-    sessions: LiveSession[];
-    counts: Record<string, number>;
-  }>({
+  const {
+    data: queue,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useQuery<{ sessions: LiveSession[]; counts: Record<string, number> }>({
     queryKey: ["/api/admin/support/live"],
     queryFn: async () => (await apiRequest("GET", "/api/admin/support/live")).json(),
-    refetchInterval: (q) =>
-      ((q.state.data as any)?.counts?.WAITING_AGENT ?? 0) > 0 ? 5_000 : 12_000,
+    refetchInterval: (query) =>
+      ((query.state.data as { counts?: Record<string, number> } | undefined)?.counts
+        ?.ESCALATION_PENDING ?? 0) > 0
+        ? 5_000
+        : 12_000,
     refetchOnWindowFocus: true,
   });
 
-  const waitingCount = queue?.counts?.WAITING_AGENT ?? 0;
+  // Queue events are the fast path. Polling above remains the durable recovery path.
+  useEffect(() => {
+    let socket: WebSocket | null = null;
+    let closing = false;
+    let attempt = 0;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    let heartbeat: ReturnType<typeof setInterval> | null = null;
 
+    const connect = async () => {
+      if (closing) return;
+      try {
+        const response = await apiRequest("POST", "/api/admin/support/live/ticket");
+        const { ticket } = (await response.json()) as { ticket: string };
+        if (closing || !ticket) return;
+        socket = new WebSocket(socketUrl(ticket));
+        socket.onopen = () => {
+          attempt = 0;
+          heartbeat = setInterval(() => {
+            try {
+              socket?.send(JSON.stringify({ t: "ping" }));
+            } catch {
+              // onclose retries; REST polling continues independently.
+            }
+          }, 25_000);
+        };
+        socket.onmessage = (event) => {
+          try {
+            const frame = JSON.parse(String(event.data));
+            if (frame.t === "queue") {
+              void queryClient.invalidateQueries({ queryKey: ["/api/admin/support/live"] });
+            }
+          } catch {
+            // A malformed frame must not stop later queue events.
+          }
+        };
+        socket.onclose = () => {
+          if (heartbeat) clearInterval(heartbeat);
+          if (!closing) retry = setTimeout(connect, Math.min(1_000 * 2 ** attempt++, 20_000));
+        };
+      } catch {
+        if (!closing) retry = setTimeout(connect, Math.min(1_000 * 2 ** attempt++, 20_000));
+      }
+    };
+
+    void connect();
+    return () => {
+      closing = true;
+      if (retry) clearTimeout(retry);
+      if (heartbeat) clearInterval(heartbeat);
+      socket?.close();
+    };
+  }, [queryClient]);
+
+  const waitingCount = queue?.counts?.ESCALATION_PENDING ?? 0;
   const sessions = queue?.sessions ?? [];
 
   return (
     <div className="grid gap-4 lg:grid-cols-[320px_1fr]">
-      <div className="rounded-xl border border-border/60 bg-card overflow-hidden">
+      <div className="overflow-hidden rounded-xl border border-border/60 bg-card">
         <div className="border-b border-border/60 px-4 py-3">
-          <p className="text-sm font-semibold">Live conversations</p>
+          <p className="text-sm font-semibold">Current live escalation queue</p>
           <p className="mt-0.5 text-caption text-muted-foreground">
-            Longest wait first. Claiming one takes it off everybody else's list.
+            Waiting chats are ordered by priority, then escalation time. Takeover is explicit.
           </p>
         </div>
 
-        {}
         {waitingCount > 0 && (
           <div
             className="flex items-center gap-2 border-b border-warning/30 bg-warning-surface px-4 py-2"
@@ -87,8 +214,8 @@ export function SupportLiveChat({ adminUserId }: { adminUserId: string }) {
             <Circle className="h-2 w-2 shrink-0 animate-pulse fill-warning text-warning" />
             <p className="text-caption font-semibold text-foreground">
               {waitingCount === 1
-                ? "1 customer is waiting to be picked up"
-                : `${waitingCount} customers are waiting to be picked up`}
+                ? "1 customer is waiting for takeover"
+                : `${waitingCount} customers are waiting for takeover`}
             </p>
           </div>
         )}
@@ -97,45 +224,65 @@ export function SupportLiveChat({ adminUserId }: { adminUserId: string }) {
           <div className="flex justify-center py-12">
             <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
           </div>
+        ) : isError ? (
+          <div className="px-5 py-10 text-center" data-testid="live-chat-queue-error">
+            <AlertCircle className="mx-auto mb-2 h-7 w-7 text-destructive" />
+            <p className="text-sm font-medium">Could not load the live queue</p>
+            <p className="mt-1 text-xs text-destructive">
+              {errorText(error, "The live queue is temporarily unavailable.")}
+            </p>
+            <Button className="mt-3" size="sm" variant="outline" onClick={() => void refetch()}>
+              <RefreshCw className="mr-1.5 h-3.5 w-3.5" /> Retry
+            </Button>
+          </div>
         ) : sessions.length === 0 ? (
-          <div className="py-12 text-center">
+          <div className="py-12 text-center" data-testid="live-chat-empty">
             <CheckCircle2 className="mx-auto mb-2 h-7 w-7 text-success" />
-            <p className="text-sm font-medium">Nobody is waiting</p>
+            <p className="text-sm font-medium">No current live escalations</p>
             <p className="mt-1 px-6 text-xs text-muted-foreground">
-              A conversation appears the moment a customer asks to speak to a person.
+              Conversations appear here only after the server places them in the escalation queue.
             </p>
           </div>
         ) : (
           <ul className="divide-y divide-border/60">
-            {sessions.map((s) => {
-              const mine = s.agentStaffId && s.agentStaffId === adminUserId;
+            {sessions.map((item) => {
+              const mine = Boolean(item.agentStaffId && item.agentStaffId === adminUserId);
               return (
-                <li key={s.id}>
+                <li key={item.id}>
                   <button
-                    onClick={() => setOpenId(s.id)}
-                    data-testid={`live-chat-session-${s.id}`}
+                    onClick={() => setOpenId(item.id)}
+                    data-testid={`live-chat-session-${item.id}`}
                     className={`w-full px-4 py-3 text-left transition-colors hover:bg-muted/40 ${
-                      openId === s.id ? "bg-muted/60" : ""
+                      openId === item.id ? "bg-muted/60" : ""
                     }`}
                   >
                     <div className="flex items-center gap-2">
-                      <Badge variant={STATUS_TONE[s.status]}>{STATUS_LABEL[s.status]}</Badge>
+                      <Badge variant={STATUS_TONE[item.status]}>{STATUS_LABEL[item.status]}</Badge>
+                      {item.escalation?.priority && (
+                        <Badge variant={item.escalation.priority === "URGENT" ? "warning" : "outline"}>
+                          {item.escalation.priority}
+                        </Badge>
+                      )}
                       {mine && <Badge variant="muted">Mine</Badge>}
-                      {!!s.unreadFromCustomer && (
+                      {!!item.unreadFromCustomer && (
                         <span className="ml-auto flex items-center gap-1 text-micro font-semibold text-warning">
                           <Circle className="h-2 w-2 fill-current" />
-                          {s.unreadFromCustomer}
+                          {item.unreadFromCustomer}
                         </span>
                       )}
                     </div>
                     <p className="mt-1.5 truncate text-sm font-medium">
-                      {s.title || <span className="text-muted-foreground">No subject yet</span>}
+                      {item.escalation?.category || item.title || "Support escalation"}
                     </p>
-                    <p className="mt-0.5 truncate text-xs text-muted-foreground">{s.preview}</p>
+                    <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                      {item.escalation?.summary || item.escalation?.issueDescription || item.preview}
+                    </p>
                     <p className="mt-1 text-caption text-muted-foreground">
-                      {s.waitingSince
-                        ? `Waiting since ${formatDate(s.waitingSince, "h:mm a")}`
-                        : formatDate(s.updatedAt, "d MMM, h:mm a")}
+                      {item.status === "ESCALATION_PENDING" && item.waitingSince
+                        ? `Waiting since ${formatDate(item.waitingSince, "h:mm a")}`
+                        : item.agentName
+                          ? `Assigned to ${item.agentName}`
+                          : formatDate(item.updatedAt, "d MMM, h:mm a")}
                     </p>
                   </button>
                 </li>
@@ -149,9 +296,9 @@ export function SupportLiveChat({ adminUserId }: { adminUserId: string }) {
         <div className="flex items-center justify-center rounded-xl border border-dashed border-border/60 p-12">
           <div className="text-center">
             <MessageSquare className="mx-auto mb-2 h-7 w-7 text-muted-foreground" />
-            <p className="text-sm font-medium">Pick a conversation</p>
+            <p className="text-sm font-medium">Select a live escalation</p>
             <p className="mt-1 text-xs text-muted-foreground">
-              You will see the whole thread, including what the assistant already said.
+              Review the persisted dossier and transcript before taking over.
             </p>
           </div>
         </div>
@@ -180,24 +327,59 @@ function Conversation({
 }) {
   const [messages, setMessages] = useState<LiveMessage[]>([]);
   const [session, setSession] = useState<LiveSession | null>(null);
-  const [customer, setCustomer] = useState<{ name: string | null; email: string | null } | null>(null);
+  const [escalation, setEscalation] = useState<EscalationDossier | null>(null);
+  const [customer, setCustomer] = useState<CustomerSummary | null>(null);
   const [draft, setDraft] = useState("");
   const [live, setLive] = useState(false);
+  const [loadingDetail, setLoadingDetail] = useState(true);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const bottom = useRef<HTMLDivElement | null>(null);
-
   const lastSeq = useRef(0);
+  const activeSessionId = useRef<number | null>(sessionId);
+  const detailVersion = useRef(0);
+  activeSessionId.current = sessionId;
 
   const absorb = useCallback((incoming: LiveMessage[]) => {
-    if (incoming.length === 0) return;
-    setMessages((prev) => {
-      const bySeq = new Map(prev.map((m) => [m.seq, m]));
-      for (const m of incoming) bySeq.set(m.seq, m);
+    if (!incoming?.length) return;
+    setMessages((previous) => {
+      const bySeq = new Map(previous.map((message) => [message.seq, message]));
+      for (const message of incoming) bySeq.set(message.seq, message);
       const merged = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
-      lastSeq.current = Math.max(lastSeq.current, ...merged.map((m) => m.seq));
+      for (const message of merged) lastSeq.current = Math.max(lastSeq.current, message.seq);
       return merged;
     });
   }, []);
 
+  const loadDetail = useCallback(
+    async (sinceSeq = 0) => {
+      const requestedSessionId = sessionId;
+      const version = ++detailVersion.current;
+      const response = await apiRequest(
+        "GET",
+        `/api/admin/support/live/${requestedSessionId}${sinceSeq ? `?sinceSeq=${sinceSeq}` : ""}`,
+      );
+      const data = (await response.json()) as {
+        session: LiveSession;
+        escalation: EscalationDossier | null;
+        customer: CustomerSummary | null;
+        messages: LiveMessage[];
+      };
+      if (activeSessionId.current !== requestedSessionId || detailVersion.current !== version) {
+        return data;
+      }
+      setSession(data.session);
+      setEscalation(data.escalation);
+      setCustomer(data.customer);
+      absorb(data.messages ?? []);
+      setDetailError(null);
+      return data;
+    },
+    [sessionId, absorb],
+  );
+
+  const loadDetailRef = useRef(loadDetail);
+  loadDetailRef.current = loadDetail;
   const absorbRef = useRef(absorb);
   absorbRef.current = absorb;
   const onChangedRef = useRef(onChanged);
@@ -208,133 +390,176 @@ function Conversation({
   useEffect(() => {
     let cancelled = false;
     setMessages([]);
+    setSession(null);
+    setEscalation(null);
+    setCustomer(null);
+    setDetailError(null);
+    setActionError(null);
+    setLoadingDetail(true);
     lastSeq.current = 0;
-    (async () => {
-      const res = await apiRequest("GET", `/api/admin/support/live/${sessionId}`);
-      const data = await res.json();
-      if (cancelled) return;
-      setSession(data.session);
-      setCustomer(data.customer);
-      absorbRef.current(data.messages ?? []);
-    })().catch(() => {
-      if (!cancelled) toastRef.current({ title: "Could not load that conversation", variant: "destructive" });
-    });
+    loadDetailRef
+      .current()
+      .catch((error) => {
+        if (!cancelled) setDetailError(errorText(error, "Could not load that conversation."));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingDetail(false);
+      });
     return () => {
       cancelled = true;
+      if (activeSessionId.current === sessionId) activeSessionId.current = null;
+      ++detailVersion.current;
     };
   }, [sessionId]);
 
   useEffect(() => {
+    if (!session) return;
     let socket: WebSocket | null = null;
     let closing = false;
     let attempt = 0;
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    let retry: ReturnType<typeof setTimeout> | null = null;
     let heartbeat: ReturnType<typeof setInterval> | null = null;
 
     const connect = async () => {
       if (closing) return;
       try {
-        const res = await apiRequest("POST", `/api/admin/support/live/${sessionId}/ticket`);
-        const { ticket } = await res.json();
+        const response = await apiRequest("POST", `/api/admin/support/live/${sessionId}/ticket`);
+        const { ticket } = (await response.json()) as { ticket: string };
         if (closing || !ticket) return;
-
-        const base = API_BASE || window.location.origin;
-        const url = new URL("/api/support/chat/socket", base);
-        url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-        url.searchParams.set("ticket", ticket);
-        url.searchParams.set("sinceSeq", String(lastSeq.current));
-
-        socket = new WebSocket(url.toString());
-
+        socket = new WebSocket(socketUrl(ticket, lastSeq.current));
         socket.onopen = () => {
-          attempt = 0;
-          setLive(true);
-          heartbeat = setInterval(() => socket?.send(JSON.stringify({ t: "ping" })), 25_000);
-        };
-
-        socket.onmessage = (event) => {
-          let frame: any;
-          try {
-            frame = JSON.parse(String(event.data));
-          } catch {
+          if (activeSessionId.current !== sessionId) {
+            socket?.close();
             return;
           }
-          if (frame.t === "message") absorbRef.current([frame.message]);
-          if (frame.t === "status") {
-            setSession((s) => (s ? { ...s, status: frame.status } : s));
-            onChangedRef.current();
+          attempt = 0;
+          heartbeat = setInterval(() => socket?.send(JSON.stringify({ t: "ping" })), 25_000);
+        };
+        socket.onmessage = (event) => {
+          try {
+            const frame = JSON.parse(String(event.data));
+            const frameSessionId = frame.sessionId ?? frame.message?.sessionId;
+            if (
+              activeSessionId.current !== sessionId ||
+              (frameSessionId != null && frameSessionId !== sessionId)
+            ) return;
+            if (frame.t === "hello") {
+              ++detailVersion.current;
+              setSession((current) =>
+                current
+                  ? { ...current, status: frame.status, agentName: frame.agentName }
+                  : current,
+              );
+              setLive(true);
+              void loadDetailRef.current(lastSeq.current).catch((error) => {
+                if (activeSessionId.current === sessionId) {
+                  setDetailError(errorText(error, "Could not refresh assignment details."));
+                }
+              });
+            }
+            if (frame.t === "message") {
+              ++detailVersion.current;
+              absorbRef.current([frame.message]);
+            }
+            if (frame.t === "status") {
+              ++detailVersion.current;
+              setSession((current) =>
+                current
+                  ? { ...current, status: frame.status, agentName: frame.agentName }
+                  : current,
+              );
+              // Status frames are customer-safe. Refresh the staff detail to recover authoritative
+              // assignment IDs and dossier timestamps before enabling owner-only controls.
+              void loadDetailRef.current(lastSeq.current).catch((error) => {
+                if (activeSessionId.current === sessionId) {
+                  setDetailError(errorText(error, "Could not refresh assignment details."));
+                }
+              });
+              onChangedRef.current();
+            }
+            if (frame.t === "queue") onChangedRef.current();
+          } catch {
+            // Ignore one malformed frame without interrupting delivery.
           }
         };
-
         socket.onclose = () => {
-          setLive(false);
+          if (activeSessionId.current === sessionId) setLive(false);
           if (heartbeat) clearInterval(heartbeat);
-          if (closing) return;
-          const delay = Math.min(1_000 * 2 ** attempt++, 20_000);
-          timer = setTimeout(connect, delay);
+          if (!closing) retry = setTimeout(connect, Math.min(1_000 * 2 ** attempt++, 20_000));
         };
       } catch {
-        if (closing) return;
-        const delay = Math.min(1_000 * 2 ** attempt++, 20_000);
-        timer = setTimeout(connect, delay);
+        setLive(false);
+        if (!closing) retry = setTimeout(connect, Math.min(1_000 * 2 ** attempt++, 20_000));
       }
     };
 
     void connect();
     return () => {
       closing = true;
-      if (timer) clearTimeout(timer);
+      if (retry) clearTimeout(retry);
       if (heartbeat) clearInterval(heartbeat);
       socket?.close();
     };
-  }, [sessionId]);
+  }, [sessionId, Boolean(session)]);
 
   useEffect(() => {
-    if (live) return;
+    if (live || loadingDetail) return;
     let cancelled = false;
     const tick = async () => {
       try {
-        const res = await apiRequest(
-          "GET",
-          `/api/admin/support/live/${sessionId}?sinceSeq=${lastSeq.current}`,
-        );
-        const data = await res.json();
-        if (cancelled) return;
-        if (data.session) setSession(data.session);
-        absorbRef.current(data.messages ?? []);
-      } catch {
+        await loadDetailRef.current(lastSeq.current);
+      } catch (error) {
+        if (!cancelled) setDetailError(errorText(error, "Could not refresh this conversation."));
       }
     };
-    const id = setInterval(tick, 4_000);
+    void tick();
+    const timer = setInterval(() => {
+      if (!cancelled) void tick();
+    }, 4_000);
     return () => {
       cancelled = true;
-      clearInterval(id);
+      clearInterval(timer);
     };
-  }, [sessionId, live]);
+  }, [sessionId, live, loadingDetail]);
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: "end" });
   }, [messages.length]);
 
-  const claim = useMutation({
+  const takeover = useMutation({
     mutationFn: async () =>
-      (await apiRequest("POST", `/api/admin/support/live/${sessionId}/claim`)).json(),
-    onSuccess: (d: any) => {
-      setSession(d.session);
+      (await apiRequest("POST", `/api/admin/support/live/${sessionId}/takeover`)).json(),
+    onMutate: () => setActionError(null),
+    onSuccess: (data: any) => {
+      if (activeSessionId.current !== sessionId) return;
+      ++detailVersion.current;
+      setSession(data.session);
+      setEscalation(data.escalation);
       onChanged();
-      toast({ title: "Yours", description: "The customer has been told you have joined." });
-    },
-    onError: (e: any) =>
       toast({
-        title: e?.code === "ALREADY_CLAIMED" ? "Someone got there first" : "Could not claim",
-        description: e?.message,
-        variant: e?.code === "ALREADY_CLAIMED" ? undefined : "destructive",
-      }),
+        title: "Chat taken over",
+        description: "The backend confirmed the assignment and notified the customer.",
+      });
+    },
+    onError: (error: any) => {
+      if (activeSessionId.current !== sessionId) return;
+      ++detailVersion.current;
+      const message = errorText(error, "Could not take over this chat.");
+      setActionError(message);
+      if (error?.data?.session) setSession(error.data.session);
+      toast({
+        title: error?.code === "TAKEOVER_CONFLICT" ? "Takeover was not available" : "Could not take over",
+        description: message,
+        variant: "destructive",
+      });
+      void loadDetailRef.current(lastSeq.current).catch(() => undefined);
+      onChanged();
+    },
   });
 
   const send = useMutation({
     mutationFn: async (text: string) => {
-      const clientToken = crypto.randomUUID();
+      const clientToken = globalThis.crypto?.randomUUID?.() ?? `a-${Date.now()}`;
       return (
         await apiRequest("POST", `/api/admin/support/live/${sessionId}/messages`, {
           text,
@@ -342,37 +567,81 @@ function Conversation({
         })
       ).json();
     },
-    onSuccess: (d: any) => {
+    onMutate: () => setActionError(null),
+    onSuccess: (data: any) => {
+      if (activeSessionId.current !== sessionId) return;
       setDraft("");
-      if (d?.message) absorb([d.message]);
+      if (data?.message) absorb(data.message ? [data.message] : []);
       onChanged();
     },
-    onError: (e: any) =>
-      toast({ title: "Could not send", description: e?.message, variant: "destructive" }),
+    onError: (error: any) => {
+      if (activeSessionId.current !== sessionId) return;
+      const message = errorText(error, "Could not send that reply.");
+      setActionError(message);
+      toast({ title: "Could not send", description: message, variant: "destructive" });
+    },
   });
 
-  const close = useMutation({
+  const resolve = useMutation({
     mutationFn: async () =>
-      (await apiRequest("POST", `/api/admin/support/live/${sessionId}/close`)).json(),
-    onSuccess: (d: any) => {
-      setSession(d.session);
+      (await apiRequest("POST", `/api/admin/support/live/${sessionId}/resolve`)).json(),
+    onMutate: () => setActionError(null),
+    onSuccess: (data: any) => {
+      if (activeSessionId.current !== sessionId) return;
+      ++detailVersion.current;
+      setSession(data.session);
+      setEscalation(data.escalation);
       onChanged();
-      toast({
-        title: "Chat closed",
-        description: "The customer has been told, and starts a new chat if they need more.",
-      });
+      toast({ title: "Chat resolved", description: "The backend confirmed the resolution." });
     },
-    onError: (e: any) =>
-      toast({ title: "Could not close", description: e?.message, variant: "destructive" }),
+    onError: (error: any) => {
+      if (activeSessionId.current !== sessionId) return;
+      const message = errorText(error, "Could not resolve this chat.");
+      setActionError(message);
+      toast({ title: "Could not resolve", description: message, variant: "destructive" });
+    },
   });
 
-  const isClosed = session?.status === "CLOSED";
-  const mine = session?.agentStaffId && session.agentStaffId === adminUserId;
+  const resolved = session?.status === "RESOLVED";
+  const mine = Boolean(session?.agentStaffId && session.agentStaffId === adminUserId);
+  const canControl = session?.status === "HUMAN_ACTIVE" && mine;
+  const header = useMemo(() => customer?.name || "Customer", [customer?.name]);
 
-  const header = useMemo(
-    () => [customer?.name, customer?.email].filter(Boolean).join(" · ") || "Customer",
-    [customer],
-  );
+  if (loadingDetail && !session) {
+    return (
+      <div className="flex min-h-[520px] items-center justify-center rounded-xl border border-border/60 bg-card">
+        <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+
+  if (detailError && !session) {
+    return (
+      <div
+        className="flex min-h-[520px] items-center justify-center rounded-xl border border-border/60 bg-card p-8 text-center"
+        data-testid="live-chat-detail-error"
+      >
+        <div>
+          <AlertCircle className="mx-auto mb-2 h-7 w-7 text-destructive" />
+          <p className="text-sm font-medium">Could not load this conversation</p>
+          <p className="mt-1 text-xs text-destructive">{detailError}</p>
+          <Button
+            className="mt-3"
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setLoadingDetail(true);
+              void loadDetail()
+                .catch((error) => setDetailError(errorText(error, "Could not load that conversation.")))
+                .finally(() => setLoadingDetail(false));
+            }}
+          >
+            Retry
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-[520px] flex-col rounded-xl border border-border/60 bg-card">
@@ -381,90 +650,118 @@ function Conversation({
           <p className="truncate text-sm font-semibold">{header}</p>
           <p className="text-caption text-muted-foreground">
             {session ? STATUS_LABEL[session.status] : "…"}
-            {session?.agentRealName ? ` · ${session.agentRealName}` : ""}
+            {session?.agentName ? ` · ${session.agentName}` : ""}
           </p>
         </div>
         <div className="ml-auto flex items-center gap-2">
-          {}
           <span
             className={`flex items-center gap-1 text-caption ${live ? "text-success" : "text-muted-foreground"}`}
             data-testid="live-chat-connection"
           >
             <Circle className={`h-2 w-2 ${live ? "fill-current" : ""}`} />
-            {live ? "Live" : "Reconnecting…"}
+            {live ? "Live" : "REST recovery"}
           </span>
-          {session?.status === "WAITING_AGENT" && (
+          {session?.status === "ESCALATION_PENDING" && (
             <Button
               size="sm"
-              onClick={() => claim.mutate()}
-              disabled={claim.isPending}
-              data-testid="btn-live-chat-claim"
+              onClick={() => takeover.mutate()}
+              disabled={takeover.isPending}
+              data-testid="btn-live-chat-takeover"
             >
-              {claim.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Hand className="mr-1.5 h-3.5 w-3.5" />}
-              Claim
+              {takeover.isPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Hand className="mr-1.5 h-3.5 w-3.5" />
+              )}
+              Take Over Chat
             </Button>
           )}
-          {!isClosed && (
+          {!resolved && (
             <Button
               size="sm"
               variant="outline"
-              onClick={() => close.mutate()}
-              disabled={close.isPending}
-              data-testid="btn-live-chat-close"
+              onClick={() => resolve.mutate()}
+              disabled={!canControl || resolve.isPending}
+              data-testid="btn-live-chat-resolve"
             >
-              Close chat
+              Resolve
             </Button>
           )}
         </div>
       </div>
 
+      {(detailError || actionError) && (
+        <div
+          className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive-surface px-3 py-2 text-xs text-destructive"
+          data-testid="live-chat-action-error"
+        >
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>{actionError || detailError}</span>
+        </div>
+      )}
+
+      {escalation && (
+        <Dossier
+          escalation={escalation}
+          customer={customer}
+          messages={messages}
+        />
+      )}
+
       <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4" style={{ maxHeight: 460 }}>
-        {messages.map((m) => (
-          <Bubble key={m.seq} message={m} />
+        {messages.map((message) => (
+          <Bubble key={message.seq} message={message} />
         ))}
         <div ref={bottom} />
       </div>
 
-      {isClosed ? (
+      {resolved ? (
         <div className="border-t border-border/60 bg-muted/40 px-4 py-3 text-xs text-muted-foreground">
-          This chat is closed. It cannot be reopened — if the customer needs more, they start a new
-          one and it arrives in the list.
+          This chat is resolved. The persisted transcript remains available for review.
         </div>
       ) : (
         <div className="space-y-2 border-t border-border/60 p-3">
           <Textarea
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && draft.trim()) {
-                e.preventDefault();
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && draft.trim() && canControl) {
+                event.preventDefault();
                 send.mutate(draft.trim());
               }
             }}
             rows={2}
-            placeholder="Type your reply. The customer sees it immediately."
+            placeholder={
+              canControl
+                ? "Type your reply. The customer sees it immediately."
+                : session?.status === "ESCALATION_PENDING"
+                  ? "Take over this chat before replying."
+                  : `Read-only — ${session?.agentName || "another agent"} owns this chat.`
+            }
+            disabled={!canControl || send.isPending}
             data-testid="input-live-chat-reply"
           />
           <div className="flex items-center gap-2">
             <Button
               size="sm"
               onClick={() => send.mutate(draft.trim())}
-              disabled={!draft.trim() || send.isPending}
+              disabled={!canControl || !draft.trim() || send.isPending}
               data-testid="btn-live-chat-send"
             >
               {send.isPending ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
                 <>
-                  <Send className="mr-1.5 h-3.5 w-3.5" />
-                  Send
+                  <Send className="mr-1.5 h-3.5 w-3.5" /> Send
                 </>
               )}
             </Button>
             <span className="text-caption text-muted-foreground">
-              {mine
-                ? "Sent as PulsePay Support, in this chat. No email."
-                : "Replying takes this conversation — it will show as yours."}
+              {canControl
+                ? `Assigned to you as ${session?.agentName || "authenticated support staff"}.`
+                : session?.status === "ESCALATION_PENDING"
+                  ? "Replies and resolution unlock only after the backend confirms takeover."
+                  : `Only ${session?.agentName || "the assigned agent"} can reply or resolve.`}
             </span>
           </div>
         </div>
@@ -473,27 +770,122 @@ function Conversation({
   );
 }
 
-function Bubble({ message: m }: { message: LiveMessage }) {
-  if (m.author === "system") {
+function Dossier({
+  escalation,
+  customer,
+  messages,
+}: {
+  escalation: EscalationDossier;
+  customer: CustomerSummary | null;
+  messages: LiveMessage[];
+}) {
+  const transcript = messages.slice(-8);
+  const referenceDetails = escalation.referenceDetails
+    ? JSON.stringify(escalation.referenceDetails, null, 2)
+    : null;
+
+  return (
+    <section className="m-4 mb-0 space-y-3 rounded-xl border border-border/60 bg-muted/20 p-4" data-testid="live-chat-dossier">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-sm font-semibold">Persisted escalation dossier</p>
+        <Badge variant={escalation.priority === "URGENT" ? "warning" : "outline"}>
+          {escalation.priority}
+        </Badge>
+        <Badge variant="muted">{escalation.category}</Badge>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <DossierField label="Masked customer ID" value={maskedAccount(customer?.id)} mono />
+        <DossierField label="Masked account email" value={maskedEmail(customer?.email)} />
+        <DossierField label="KYC tier" value={customer?.kycTier == null ? null : String(customer.kycTier)} />
+        <DossierField label="Reference disposition" value={escalation.referenceDisposition.replaceAll("_", " ")} />
+        <DossierField label="Escalated" value={formatDate(escalation.escalatedAt, "d MMM yyyy, h:mm a")} />
+        <DossierField label="Updated" value={formatDate(escalation.updatedAt, "d MMM yyyy, h:mm a")} />
+      </div>
+
+      <DossierField label="Deterministic summary" value={escalation.summary} />
+      <DossierField label="Issue description" value={escalation.issueDescription} />
+      <DossierField label="Reference details" value={referenceDetails} mono />
+      <DossierField label="Troubleshooting already attempted" value={escalation.troubleshootingContext} />
+      <DossierField label="Missing fields / information" value={escalation.missingInformation} />
+      <DossierField label="Escalation reason" value={escalation.reason} />
+
+      {(escalation.assignedAt || escalation.resolvedAt) && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <DossierField
+            label="Assignment"
+            value={
+              escalation.assignedAt
+                ? `${escalation.assignedStaffName || "Assigned staff"} · ${formatDate(escalation.assignedAt, "d MMM yyyy, h:mm a")}`
+                : null
+            }
+          />
+          <DossierField
+            label="Resolution"
+            value={
+              escalation.resolvedAt
+                ? `${escalation.resolvedByStaffName || "Support staff"} · ${formatDate(escalation.resolvedAt, "d MMM yyyy, h:mm a")}${
+                    escalation.resolutionCode ? ` · ${escalation.resolutionCode}` : ""
+                  }${escalation.resolutionNotes ? ` — ${escalation.resolutionNotes}` : ""}`
+                : null
+            }
+          />
+        </div>
+      )}
+
+      <div>
+        <p className="text-overline font-semibold text-muted-foreground">Recent transcript</p>
+        {transcript.length === 0 ? (
+          <p className="mt-1 text-xs text-muted-foreground">No persisted messages yet.</p>
+        ) : (
+          <div className="mt-1 max-h-44 space-y-1 overflow-y-auto rounded-lg border border-border/60 bg-card p-3">
+            {transcript.map((message) => (
+              <p key={message.seq} className="text-xs leading-relaxed">
+                <span className="font-semibold capitalize">{message.author}:</span> {message.text}
+              </p>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function DossierField({ label, value, mono = false }: { label: string; value: string | null | undefined; mono?: boolean }) {
+  return (
+    <div>
+      <p className="text-overline font-semibold text-muted-foreground">{label}</p>
+      <p className={`mt-0.5 whitespace-pre-wrap text-xs ${mono ? "font-mono" : ""}`}>
+        {value || <span className="text-muted-foreground">Not provided</span>}
+      </p>
+    </div>
+  );
+}
+
+function Bubble({ message }: { message: LiveMessage }) {
+  if (message.author === "system") {
     return (
       <p className="text-center text-caption text-muted-foreground" data-testid="live-chat-system">
-        {m.text}
+        {message.text}
       </p>
     );
   }
-  const fromUs = m.author === "agent" || m.author === "assistant";
+  const fromSupport = message.author === "agent" || message.author === "assistant";
   return (
-    <div className={`flex ${fromUs ? "justify-end" : "justify-start"}`}>
+    <div className={`flex ${fromSupport ? "justify-end" : "justify-start"}`}>
       <div
         className={`max-w-[78%] rounded-2xl px-3.5 py-2 text-sm ${
-          fromUs ? "bg-primary-fill text-primary-foreground" : "bg-muted text-foreground"
+          fromSupport ? "bg-primary-fill text-primary-foreground" : "bg-muted text-foreground"
         }`}
       >
-        {}
         <p className="mb-0.5 text-micro uppercase tracking-wide opacity-70">
-          {m.author === "agent" ? "You" : m.author === "assistant" ? "Assistant" : "Customer"}
+          {message.author === "agent"
+            ? message.authorName || "Support agent"
+            : message.author === "assistant"
+              ? "Assistant"
+              : "Customer"}
         </p>
-        <p className="whitespace-pre-wrap">{m.text}</p>
+        <p className="whitespace-pre-wrap">{message.text}</p>
       </div>
     </div>
   );

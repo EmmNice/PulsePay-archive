@@ -6,7 +6,7 @@ import { CHAT_NOTIFY_CHANNEL, messagesSince, sessionById, type ChatMessage, type
 export type WireMessage = Omit<ChatMessage, "authorStaffId"> & { authorStaffId?: string | null };
 
 export type ServerFrame =
-  | { t: "hello"; sessionId: number; status: SessionStatus; sinceSeq: number; serverTime: string }
+  | { t: "hello"; sessionId: number; status: SessionStatus; agentName: string | null; sinceSeq: number; serverTime: string }
   | { t: "queue_hello"; serverTime: string }
   | { t: "message"; message: WireMessage }
   | { t: "status"; sessionId: number; status: SessionStatus; agentName: string | null }

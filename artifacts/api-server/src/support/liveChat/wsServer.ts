@@ -137,6 +137,7 @@ async function onConnection(
       t: "hello",
       sessionId: session!.id,
       status: session!.status,
+      agentName: session!.agentName,
       sinceSeq,
       serverTime: new Date().toISOString(),
     });
