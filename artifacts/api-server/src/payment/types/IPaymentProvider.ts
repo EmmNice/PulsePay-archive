@@ -124,6 +124,11 @@ export interface IPaymentProvider {
     nameOnCard: string;
     fundingAmountUsd?: number;
     network?: string;
+    cardholder?: {
+      phone: string;
+      documentType?: string;
+      documentNumber?: string;
+    };
   }): Promise<VirtualCardDTO>;
 
   getVirtualCard(cardId: string): Promise<VirtualCardDTO>;

@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, newIdempotencyKey } from '@/lib/api';
 import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { describePinOutcome } from '@/lib/pinOutcome';
@@ -104,6 +104,7 @@ function CreateCardScreen() {
    */
   const [reviewOpen, setReviewOpen] = useState(false);
   const [pinError, setPinError] = useState('');
+  const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null);
 
   const [postcodeOpen, setPostcodeOpen] = useState(false);
   const [postcode, setPostcode] = useState('');
@@ -139,7 +140,7 @@ function CreateCardScreen() {
   };
 
   const profileQ = useQuery<{ kycTier?: number | null }>({
-    queryKey: ['auth', 'user'],
+    queryKey: ['auth-user'],
     queryFn: () => api.get('/api/auth/user'),
     staleTime: 60_000,
   });
@@ -307,8 +308,32 @@ function CreateCardScreen() {
   const issuance = pricing?.issuance?.[currency];
   const maintenance = pricing?.maintenance?.[currency];
 
+  const readinessLoading =
+    profileQ.isLoading ||
+    cardsQ.isLoading ||
+    pricingQ.isLoading ||
+    quoteQ.isLoading ||
+    (tierKnown && tier >= MIN_CARD_TIER && detailsQ.isLoading);
+  const readinessError =
+    profileQ.isError ||
+    cardsQ.isError ||
+    pricingQ.isError ||
+    quoteQ.isError ||
+    (tierKnown && tier >= MIN_CARD_TIER && detailsQ.isError);
+  const eligibilityReady =
+    tierKnown && tier >= MIN_CARD_TIER && detailsQ.isSuccess && issuerCode === 'ELIGIBLE';
   const blocked =
-    needsTier || needsDetails || issuerPending || issuerRefused || selectedHeld || !pricing;
+    readinessLoading ||
+    readinessError ||
+    !eligibilityReady ||
+    needsTier ||
+    needsDetails ||
+    issuerPending ||
+    issuerRefused ||
+    selectedHeld ||
+    !pricing ||
+    !quote ||
+    !cardsQ.isSuccess;
 
   /**
    * Review and authorise, in the sheet every other money flow uses.
@@ -377,6 +402,8 @@ function CreateCardScreen() {
     setPinError('');
     setLoading(true);
     try {
+      const requestIdempotencyKey = idempotencyKey ?? newIdempotencyKey();
+      if (!idempotencyKey) setIdempotencyKey(requestIdempotencyKey);
       await api.post('/api/cards/create', {
         currency,
         // USD only. The server ignores it for naira rather than refusing, so an older client works.
@@ -386,14 +413,15 @@ function CreateCardScreen() {
          * 409 CARD_PRICE_CHANGED if it disagrees, so a rate change between preview and
          * confirmation cannot charge a price nobody saw. A check, not an instruction.
          */
-        ...(quote ? { expectedNgn: quote.amountNgn } : {}),
+        expectedNgn: quote!.amountNgn,
         /*
          * The authorisation, sent WITH the request and never verified client-side first. The
          * server checks it once, as part of performing the debit.
          */
         ...(pin ? { pin } : {}),
         ...(biometricAuthorization ? { biometricAuthorization } : {}),
-      });
+      }, { idempotencyKey: requestIdempotencyKey });
+      setIdempotencyKey(null);
       setReviewOpen(false);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       // The list and the wallet both changed — the issuance fee was just debited.
@@ -447,8 +475,9 @@ function CreateCardScreen() {
   };
 
   const ctaLabel = () => {
-    if (pricingQ.isLoading) return 'Checking price…';
-    if (!pricing) return 'Pricing unavailable';
+    if (readinessLoading) return 'Checking card availability…';
+    if (readinessError) return 'Card creation unavailable';
+    if (!pricing || !quote) return 'Current price unavailable';
     if (needsTier) return 'Tier 2 verification needed';
     // Says what is happening rather than what is impossible: this one clears itself.
     if (issuerPending) return 'Setting up your card profile…';
@@ -514,6 +543,7 @@ function CreateCardScreen() {
                 onPress={() => {
                   if (held) return;
                   setError('');
+                  setIdempotencyKey(null);
                   setCurrency(c.id);
                 }}
                 disabled={held}
@@ -576,7 +606,11 @@ function CreateCardScreen() {
                   <TouchableOpacity
                     key={n}
                     // Same rule as the currency tiles: changing the product clears a product-specific error.
-                    onPress={() => { setError(''); setNetwork(n); }}
+                    onPress={() => {
+                      setError('');
+                      setIdempotencyKey(null);
+                      setNetwork(n);
+                    }}
                     activeOpacity={0.8}
                     accessibilityRole="radio"
                     accessibilityState={{ checked: selected }}
@@ -837,12 +871,12 @@ function CreateCardScreen() {
           </View>
         )}
 
-        {pricingQ.isError && (
+        {readinessError && (
           <View style={[styles.notice, { backgroundColor: `${colors.destructive}14`, borderRadius: 14 }]}>
             <Feather name="alert-circle" size={16} color={colors.destructive} />
             <Text style={[styles.noticeText, { color: colors.destructive }]}>
-              We couldn't load the current card pricing. We won't create a card until we can show
-              you exactly what it costs — please try again in a moment.
+              We couldn't verify your card profile, existing cards, and current price. We won't
+              create a card until those checks succeed—please check your connection and try again.
             </Text>
           </View>
         )}
@@ -864,9 +898,10 @@ function CreateCardScreen() {
           onPress={() => {
             setError('');
             setPinError('');
+            if (!idempotencyKey) setIdempotencyKey(newIdempotencyKey());
             setReviewOpen(true);
           }}
-          loading={loading || pricingQ.isLoading}
+          loading={loading || readinessLoading}
           size="lg"
           disabled={blocked}
           icon={!blocked ? <Feather name="plus" size={16} color="#FFFFFF" /> : undefined}

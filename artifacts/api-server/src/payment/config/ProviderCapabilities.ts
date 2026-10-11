@@ -36,6 +36,7 @@ const KNOWN_PROVIDERS: readonly ProviderName[] = [
 ];
 
 const BILLS_ONLY_PROVIDERS: readonly ProviderName[] = ["vtpass"];
+const CARD_ISSUING_PROVIDERS: readonly ProviderName[] = ["swerv", "mock"];
 
 export function isBillsOnlyProvider(name: ProviderName): boolean {
   return BILLS_ONLY_PROVIDERS.includes(name);
@@ -69,10 +70,6 @@ function legacyOverride(capability: Capability): ProviderName[] | null {
       );
       return null;
     }
-    case "card_issuing_ngn": {
-      if (process.env.NGN_CARDS_VIA_9PSB === "true") return ["psb"];
-      return null;
-    }
     case "bank_credit": {
       const raw = (process.env.INBOUND_CREDIT_PROVIDER ?? "").trim().toLowerCase();
       if (raw && isKnownProvider(raw)) return [raw];
@@ -102,7 +99,19 @@ function parseList(capability: Capability, raw: string): ProviderName[] {
       );
       continue;
     }
-    if (!out.includes(name)) out.push(name);
+    if (!out.includes(name)) {
+      const isCardIssuing =
+        capability === "card_issuing_ngn" || capability === "card_issuing_usd";
+      if (isCardIssuing && !CARD_ISSUING_PROVIDERS.includes(name)) {
+        console.error(
+          `[ProviderCapabilities] ${ENV_KEY[capability]} names "${piece}", but that provider ` +
+            `cannot issue cards. Ignoring it; supported card issuers: ` +
+            `[${CARD_ISSUING_PROVIDERS.join(", ")}].`,
+        );
+        continue;
+      }
+      out.push(name);
+    }
   }
   return out;
 }

@@ -46,44 +46,41 @@ describe("createCard", () => {
     expect(psbMock.calls("createVirtualCard")).toHaveLength(0);
   });
 
-  it("NGN creates at 9PSB once the flag is set", async () => {
+  it("ignores the retired 9PSB flag because 9PSB cannot issue cards", async () => {
     process.env.NGN_CARDS_VIA_9PSB = "true";
-    psbMock.setResponse("createVirtualCard", {
+    swervMock.setResponse("createVirtualCard", {
       cardId: "NGN-2", maskedNumber: "•••2", expiryMonth: "12", expiryYear: "2030",
       cardType: "VERVE", currency: "NGN", balance: 0, status: "active", nameOnCard: "A B",
     });
     await cardAdapter.createCard({ userId: "u1", currency: "NGN", nameOnCard: "A B" });
-    expect(psbMock.calls("createVirtualCard")).toHaveLength(1);
-    expect(swervMock.calls("createVirtualCard")).toHaveLength(0);
+    expect(swervMock.calls("createVirtualCard")).toHaveLength(1);
+    expect(psbMock.calls("createVirtualCard")).toHaveLength(0);
   });
 });
 
 describe("freezeCard / unfreezeCard / terminateCard / getCard", () => {
-  it("route by the CARD'S currency argument, not a global default", async () => {
-    process.env.NGN_CARDS_VIA_9PSB = "true";
-
-    swervMock.setResponse("freezeVirtualCard", { cardId: "USD-1", status: "frozen" });
-    psbMock.setResponse("freezeVirtualCard", { cardId: "NGN-1", status: "frozen" });
+  it("routes new USD and NGN cards to Swerv", async () => {
+    swervMock.setResponse("freezeVirtualCard", { cardId: "CARD-1", status: "frozen" });
 
     await cardAdapter.freezeCard("USD-1", "USD");
     await cardAdapter.freezeCard("NGN-1", "NGN");
 
-    expect(swervMock.calls("freezeVirtualCard")).toHaveLength(1);
+    expect(swervMock.calls("freezeVirtualCard")).toHaveLength(2);
     expect(swervMock.calls("freezeVirtualCard")[0].args[0]).toBe("USD-1");
-    expect(psbMock.calls("freezeVirtualCard")).toHaveLength(1);
-    expect(psbMock.calls("freezeVirtualCard")[0].args[0]).toBe("NGN-1");
+    expect(swervMock.calls("freezeVirtualCard")[1].args[0]).toBe("NGN-1");
+    expect(psbMock.calls("freezeVirtualCard")).toHaveLength(0);
   });
 
-  it("getCard resolves per-currency and never crosses providers", async () => {
-    process.env.NGN_CARDS_VIA_9PSB = "true";
-    swervMock.setResponse("getVirtualCard", { cardId: "USD-1", cvv: "111", status: "active" });
-    psbMock.setResponse("getVirtualCard", { cardId: "NGN-1", cvv: "222", status: "active" });
+  it("reads both card currencies from Swerv by default", async () => {
+    swervMock.setResponse("getVirtualCard", { cardId: "CARD-1", cvv: "111", status: "active" });
 
     const usd = await cardAdapter.getCard("USD-1", "USD");
     const ngn = await cardAdapter.getCard("NGN-1", "NGN");
 
     expect(usd?.cvv).toBe("111");
-    expect(ngn?.cvv).toBe("222");
+    expect(ngn?.cvv).toBe("111");
+    expect(swervMock.calls("getVirtualCard")).toHaveLength(2);
+    expect(psbMock.calls("getVirtualCard")).toHaveLength(0);
   });
 });
 
@@ -104,31 +101,27 @@ describe("withdrawFromCard", () => {
     expect(swervMock.calls("withdrawFromVirtualCard")).toHaveLength(1);
   });
 
-  it("NGN now DOES call its issuer, and routes to the one that holds the card", async () => {
-    process.env.NGN_CARDS_VIA_9PSB = "true";
-    psbMock.setResponse("withdrawFromVirtualCard", { providerTransactionId: "t1", providerReference: "r1" });
+  it("NGN calls Swerv, the issuer for new cards", async () => {
+    swervMock.setResponse("withdrawFromVirtualCard", { providerTransactionId: "t1", providerReference: "r1" });
     await cardAdapter.withdrawFromCard({ cardId: "NGN-1", currency: "NGN", amount: 5000 });
-    expect(psbMock.calls("withdrawFromVirtualCard")).toHaveLength(1);
-    expect(swervMock.calls("withdrawFromVirtualCard")).toHaveLength(0);
+    expect(swervMock.calls("withdrawFromVirtualCard")).toHaveLength(1);
+    expect(psbMock.calls("withdrawFromVirtualCard")).toHaveLength(0);
   });
 });
 
 describe("getMerchantTokens / revokeMerchantToken", () => {
-  it("route by currency", async () => {
-    process.env.NGN_CARDS_VIA_9PSB = "true";
+  it("routes both new-card currencies to Swerv", async () => {
     swervMock.setResponse("listMerchantTokens", []);
-    psbMock.setResponse("listMerchantTokens", []);
     await cardAdapter.getMerchantTokens("USD-1", "USD");
     await cardAdapter.getMerchantTokens("NGN-1", "NGN");
-    expect(swervMock.calls("listMerchantTokens")).toHaveLength(1);
-    expect(psbMock.calls("listMerchantTokens")).toHaveLength(1);
+    expect(swervMock.calls("listMerchantTokens")).toHaveLength(2);
+    expect(psbMock.calls("listMerchantTokens")).toHaveLength(0);
 
     swervMock.setResponse("revokeMerchantToken", { success: true, merchantName: "X" });
-    psbMock.setResponse("revokeMerchantToken", { success: true, merchantName: "Y" });
     await cardAdapter.revokeMerchantToken("USD-1", "tok1", "USD");
     await cardAdapter.revokeMerchantToken("NGN-1", "tok2", "NGN");
-    expect(swervMock.calls("revokeMerchantToken")).toHaveLength(1);
-    expect(psbMock.calls("revokeMerchantToken")).toHaveLength(1);
+    expect(swervMock.calls("revokeMerchantToken")).toHaveLength(2);
+    expect(psbMock.calls("revokeMerchantToken")).toHaveLength(0);
   });
 });
 
