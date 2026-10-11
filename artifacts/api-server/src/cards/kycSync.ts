@@ -19,7 +19,10 @@ const RETRY_BACKOFF_MINUTES = [1, 5, 15, 60, 240] as const;
 
 const MAX_ATTEMPTS = 12;
 
-const BATCH_SIZE = 25;
+// Keep a pass shorter than the scheduler lease even when every Swerv request reaches its
+// timeout (including the one allowed auth retry). This queue creates external identities, so
+// overlapping passes are not an acceptable way to increase throughput.
+const BATCH_SIZE = 5;
 
 function nextAttemptAt(attempts: number): Date {
   const idx = Math.min(attempts, RETRY_BACKOFF_MINUTES.length) - 1;

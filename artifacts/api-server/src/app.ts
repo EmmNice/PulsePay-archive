@@ -2033,40 +2033,27 @@ app.use("/api/", generalApiLimiter);
   );
 
   /*
-   * Deliver approved KYC tiers to the card issuer.
+   * Deliver approved KYC tiers to Swerv every five seconds.
    *
-   * Every five minutes, because the point of the whole mechanism is that a customer's
-   * KYC is already at the issuer BEFORE they ask for a card — an hourly cadence would
-   * make a customer who verifies and immediately taps "create card" wait for a sync
-   * that had not run yet. The queue is normally empty, and the worker returns without
-   * a provider call when it is, so the frequency costs nothing.
+   * This worker turns a verified Tier 2 account into a card-ready issuer customer. The queue
+   * is written as part of the verification flow, and an empty pass is only an indexed due-row
+   * query—there is no Swerv request when no work is due. Failed rows still obey their persisted
+   * 1/5/15/60/240-minute backoff, while a fresh approval and the intentional Tier-1-to-Tier-2
+   * second pass no longer wait behind a one-minute timer.
    *
-   * Runs on boot as well, unlike the reconciler above: the boot pass drains anything
-   * queued while the process was down, and it is bounded to 25 rows so it cannot open
-   * with a burst.
-   */
-  /*
-   * Every 60 seconds, not every 5 minutes.
-   *
-   * This sweep is what turns a Tier 2 approval into a card-eligible customer, and its interval
-   * IS the wait a customer experiences between finishing verification and being able to create
-   * a card. At five minutes, somebody who verified and went straight to Cards could sit on
-   * "we're setting up your card profile" for the better part of five minutes with nothing wrong
-   * and nothing to do — which is the complaint that prompted this, not a slow provider.
-   *
-   * Cheap to run more often: the due-row query is an index scan over `(status, next_attempt_at)`
-   * and returns nothing on an empty queue, which is the normal case. The batch stays bounded at
-   * 25 rows, so a shorter interval raises the frequency of a small query rather than the size of
-   * any one pass. Tier 2 approval also calls `retryCardKycNow`, so the row is already due when
-   * this next fires.
+   * `scheduleJob` provides the distributed lease, so multiple Railway instances cannot drain
+   * this non-idempotent provider queue concurrently. The five-row batch is bounded below this
+   * job's 12-minute timeout even if Swerv's calls and one authentication retry all exhaust their
+   * network deadlines; the scheduler lease lasts three times longer. Keep provider calls behind
+   * this scheduler rather than starting an unclaimed drain from an HTTP handler.
    */
   scheduleJob(
     {
       name: "card-kyc-sync",
-      intervalMs: 60_000,
-      bootDelayMs: 15_000,
-      jitterMs: 10_000,
-      timeoutMs: 2 * 60_000,
+      intervalMs: 5_000,
+      bootDelayMs: 2_000,
+      jitterMs: 1_000,
+      timeoutMs: 12 * 60_000,
       critical: true,
     },
     async () => {
