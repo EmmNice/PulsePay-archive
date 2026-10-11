@@ -1415,6 +1415,35 @@ function hasSpecificTimeWindow(intent: string): boolean {
     || /\bon \d{1,2}(?:st|nd|rd|th)?\b/.test(intent);
 }
 
+export function buildGroundedAffordabilityReply(
+  ctx: FinancialContext,
+  question = "",
+): string | null {
+  const affordability = ctx.affordability;
+  if (!affordability || affordability.verdict !== "insufficient-balance") return null;
+  const shortfall = Math.max(0, affordability.amount - affordability.balance);
+  const explanationFollowUp = /^\s*(?:why\b|what do you mean\b|explain\b|how did you (?:work|calculate|decide)\b)/i.test(
+    question,
+  );
+  const directAffordabilityQuestion =
+    /\b(?:can|could|should)\s+i\b|\bdo\s+i\s+have\s+enough\b|\bis\s+it\s+(?:safe|wise|ok|okay|sensible)\b|\bcan\s+i\s+afford\b|\bafford\b/i.test(
+      question,
+    );
+  const moneyMovementRequest =
+    /\b(?:send|transfer|pay|top\s*up|topup|buy|purchase|recharge|withdraw|fund|deposit|move)\b/i.test(
+      question,
+    );
+  if (moneyMovementRequest || (!explanationFollowUp && !directAffordabilityQuestion)) return null;
+  const comparison = explanationFollowUp
+    ? `I'm saying that because I'm comparing ${formatMoney(affordability.amount, ctx.currency)} with the ${formatMoney(affordability.balance, ctx.currency)} currently available in your PulsePay wallet.`
+    : `Not from your PulsePay wallet balance right now. The amount is ${formatMoney(affordability.amount, ctx.currency)}, while you currently have ${formatMoney(affordability.balance, ctx.currency)} available.`;
+  return [
+    comparison,
+    `That leaves a shortfall of ${formatMoney(shortfall, ctx.currency)}.`,
+    "This only reflects money currently in PulsePay; it does not assume future deposits or money held elsewhere.",
+  ].join(" ");
+}
+
 export function buildFinFallbackReply(ctx: FinancialContext, question = ""): string {
   const intent = question.toLowerCase();
   const asksYesterday = /\b(?:yesterday|previous day)\b/.test(intent);
@@ -1424,6 +1453,8 @@ export function buildFinFallbackReply(ctx: FinancialContext, question = ""): str
   const asksBalance = /\b(?:balance|available|how much (?:money|do i have))\b/.test(intent);
   const asksSpending = /\b(?:spend|spent|spending|expense|where.*money|category|merchant)\b/.test(intent);
   const asksIncome = /\b(?:income|money in|earned|receive|received)\b/.test(intent);
+  const affordabilityReply = buildGroundedAffordabilityReply(ctx, question);
+  if (affordabilityReply) return affordabilityReply;
 
   if (asksBalance && asksYesterday) {
     const targetDate = previousIsoDate(ctx.asOf.date);

@@ -51,6 +51,18 @@ describe("a customer's own conversation", () => {
     expect(loaded?.title).toContain("electricity");
   });
 
+  it("atomically returns the actual predecessor while appending a user turn", async () => {
+    const id = await fin.getOrCreateActiveConversation(ALICE);
+    const [first, second] = await Promise.all([
+      fin.appendUserTurnWithHistory(ALICE, id, "Can I afford 100k?"),
+      fin.appendUserTurnWithHistory(ALICE, id, "Why are you saying this?"),
+    ]);
+
+    expect([first.length, second.length].sort((a, b) => a - b)).toEqual([0, 1]);
+    const stored = await fin.loadConversationById(ALICE, id);
+    expect(stored?.turns).toHaveLength(2);
+  });
+
   it("carries a valid ISO timestamp on every turn", async () => {
     const id = await seedAlice();
     const turns = (await fin.loadConversationById(ALICE, id))?.turns ?? [];

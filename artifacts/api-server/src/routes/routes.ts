@@ -78,7 +78,7 @@ const BALANCE_HISTORY_DAYS = 14;
 const MAX_INLINE_CARD_RECONCILES = 3;
 import { upcomingCommitments, type Commitment } from "../fin/recurring";
 import { listBudgets, budgetProgress, setBudget, deleteBudget, BudgetInputError, suggestBudgets, type BudgetProgress, type BudgetSuggestion } from "../fin/budgets";
-import { proposeActions, buildActionInstruction, looksLikeMoneyMovement, spendAmountInQuestion, MONEY_MOVEMENT_REFUSAL } from "../fin/actions";
+import { proposeActions, buildActionInstruction, looksLikeMoneyMovement, affordabilityAmountForTurn, MONEY_MOVEMENT_REFUSAL } from "../fin/actions";
 // Screens Fin can offer to open, for the half of a savings plan it cannot arrange. Not actions:
 // nothing here executes, and nothing here is persisted — see fin/destinations.ts.
 import {
@@ -281,8 +281,8 @@ import {
 import { getDataPlanCatalogue, resolveDataPlan } from "../dataPlans.js";
 import {
   appendTurn,
+  appendUserTurnWithHistory,
   getOrCreateActiveConversation,
-  historyForModel,
   listConversations,
   loadActiveConversation,
   loadConversationById,
@@ -15428,6 +15428,19 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         }
       }
 
+      /*
+       * Load the active thread before financial context so a direct explanation follow-up can
+       * rebuild the immediately preceding affordability question against fresh account data.
+       * An explicit amount in the current turn always wins; unrelated follow-ups inherit nothing.
+       */
+      const conversationId = await getOrCreateActiveConversation(userId);
+      const priorTurns = await appendUserTurnWithHistory(
+        userId,
+        conversationId,
+        String(message).slice(0, 4000),
+      );
+      const affordabilityAmount = affordabilityAmountForTurn(String(message), priorTurns);
+
       const context = buildFinancialContext({
         balance: walletBalance.balance,
         currency: walletBalance.currency,
@@ -15441,7 +15454,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         budgets: budgetsWithProgress,
         goals: goalsWithProgress,
         memory,
-        affordabilityAmount: spendAmountInQuestion(message),
+        affordabilityAmount,
         noteSearch,
         fees,
         vaults: vaultsContext,
@@ -15452,18 +15465,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         monthlyHistory,
       });
 
-      /*
-       * Loaded BEFORE the proposal, because the proposal needs to see earlier turns.
-       *
-       * Only for one thing: the Vault name. A customer said they were saving for a house, then sent a
-       * correction — "sorry, the amount I want to save automatically, my target is 10k" — which names
-       * no purpose. The proposer read that one line, fell back to "Savings", and created a Vault
-       * called Savings while Fin's own reply said "a Vault called House", because the model could see
-       * the conversation and the proposer could not. See `vaultNameFor`.
-       */
-      const conversationId = await getOrCreateActiveConversation(userId);
-      const existing = await loadActiveConversation(userId);
-      const priorTurns = existing ? historyForModel(existing.turns) : [];
+      /* Earlier customer turns also ground action proposals, such as preserving a Vault name. */
       const priorCustomerMessages = priorTurns
         .filter((t) => t.role === "user")
         .map((t) => t.text);
@@ -15594,7 +15596,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }).catch(() => {});
 
       if (res.headersSent) return;
-      await appendTurn(userId, conversationId, { role: "user", text: String(message).slice(0, 4000) });
       await titleIfUnset(userId, conversationId, String(message));
 
       /*

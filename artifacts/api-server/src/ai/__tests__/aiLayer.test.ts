@@ -268,6 +268,29 @@ describe("AIService.analyzeFinancialData", () => {
     expect(stub.lastRequest?.systemPrompt).toContain("2,500.00");
   });
 
+  it("keeps affordability advice professional even when the model is terse", async () => {
+    const stub = new StubProvider({ reply: "The balance does not cover it." });
+    process.env.AI_PROVIDER = "bedrock";
+    AIProviderFactory.override("bedrock", stub);
+    const affordabilityContext = buildFinancialContext({
+      balance: 19_760,
+      periodLabel: "This month",
+      transactions: [],
+      commitments: [],
+      affordabilityAmount: 100_000,
+    });
+
+    const result = await AIService.analyzeFinancialData({
+      message: "Can I afford 100k now?",
+      context: affordabilityContext,
+    });
+
+    expect(result.degraded).toBe(false);
+    expect(result.reply).toContain("₦80,240.00");
+    expect(result.reply).toContain("money currently in PulsePay");
+    expect(result.reply).not.toBe("The balance does not cover it.");
+  });
+
   it("answers with the customer's real figures when no model is reachable", async () => {
     process.env.AI_PROVIDER = "bedrock";
     AIProviderFactory.override(
@@ -482,7 +505,7 @@ describe("AIService.analyzeFinancialData", () => {
     expect(unused.calls).toBe(0);
   });
 
-  it("keeps only the last few history turns", async () => {
+  it("keeps the full history already bounded by the conversation loader", async () => {
     const stub = new StubProvider();
     process.env.AI_PROVIDER = "bedrock";
     AIProviderFactory.override("bedrock", stub);
@@ -493,7 +516,7 @@ describe("AIService.analyzeFinancialData", () => {
       history: Array.from({ length: 20 }, (_, i) => ({ role: "user" as const, text: `turn ${i}` })),
     });
 
-    expect(stub.lastRequest!.messages.length).toBe(13);
+    expect(stub.lastRequest!.messages.length).toBe(21);
     expect(stub.lastRequest!.messages.at(-1)!.text).toBe("and now?");
   });
 });

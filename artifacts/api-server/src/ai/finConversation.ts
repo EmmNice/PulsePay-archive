@@ -159,6 +159,50 @@ export async function appendTurn(
 }
 
 /**
+ * Establish the incoming user turn's actual predecessor under a short conversation-row lock.
+ * The lock is released before any account reads or model call, so concurrent requests cannot both
+ * treat the same stale affordability exchange as their immediate predecessor.
+ */
+export async function appendUserTurnWithHistory(
+  userId: string,
+  conversationId: number,
+  text: string,
+): Promise<{ role: "user" | "assistant"; text: string }[]> {
+  await ensureFinSchema();
+  return db.transaction(async (tx) => {
+    const owned = await tx.execute(sql`
+      SELECT id FROM fin_conversations
+       WHERE id = ${conversationId} AND user_id = ${userId} AND closed_at IS NULL
+       FOR UPDATE
+    `);
+    if (!(owned.rows as any[])[0]) throw new Error("Could not lock the active Fin conversation");
+
+    const messages = await tx.execute(sql`
+      SELECT role, body, degraded, created_at FROM fin_messages
+       WHERE conversation_id = ${conversationId}
+       ORDER BY created_at ASC, id ASC
+       LIMIT ${MAX_TURNS_PER_CONVERSATION}
+    `);
+    const prior = historyForModel((messages.rows as any[]).map((message) => ({
+      role: message.role === "assistant" ? "assistant" as const : "user" as const,
+      text: String(message.body),
+      createdAt: new Date(message.created_at).toISOString(),
+      ...(message.degraded ? { degraded: true } : {}),
+    })));
+
+    await tx.execute(sql`
+      INSERT INTO fin_messages (conversation_id, role, body, degraded)
+      VALUES (${conversationId}, 'user', ${text}, false)
+    `);
+    await tx.execute(sql`
+      UPDATE fin_conversations SET updated_at = now()
+       WHERE id = ${conversationId} AND user_id = ${userId}
+    `);
+    return prior;
+  });
+}
+
+/**
  * Write the real outcome of a confirmed action into the conversation.
  *
  * ## Why this exists
