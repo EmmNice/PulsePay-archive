@@ -8,6 +8,7 @@ import { getProviderCustomer, saveProviderCustomer } from "../payment/providerCu
 import type { ProviderName } from "../payment/types/IPaymentProvider";
 import type { CustomerDTO, VerifiedKycProfile } from "../payment/types/dtos";
 import { UnsupportedOperationError } from "../payment/types/errors";
+import { assertProviderUsable } from "../payment/config/providerEnvironment.js";
 
 const KYC_SYNC_CURRENCY: CardCurrency = "USD";
 
@@ -162,7 +163,7 @@ export async function reviveSkippedCardKycSync(userId: string, reason?: string):
   let revived = 0;
   try {
     const rows = await db.execute(sql`
-      SELECT id, tier, last_error
+      SELECT id, tier, provider, last_error
         FROM card_kyc_sync
        WHERE user_id = ${userId}
          AND status = 'skipped'
@@ -172,7 +173,17 @@ export async function reviveSkippedCardKycSync(userId: string, reason?: string):
     for (const row of candidates) {
       const lastError = String(row.last_error ?? "");
       const refusal = REVIVABLE_REFUSALS.find((r) => lastError.startsWith(`${r}:`));
-      if (!refusal) continue;
+      const provider = String(row.provider ?? "");
+      let configurationRecovered = false;
+      if (provider === "swerv" && /\bswerv is not configured\b/i.test(lastError)) {
+        try {
+          assertProviderUsable("swerv");
+          configurationRecovered = cardIssuingConfigured(KYC_SYNC_CURRENCY);
+        } catch {
+          configurationRecovered = false;
+        }
+      }
+      if (!refusal && !configurationRecovered) continue;
 
       const tier = Number(row.tier);
       const built = await buildVerifiedProfile(userId, tier);
@@ -189,8 +200,11 @@ export async function reviveSkippedCardKycSync(userId: string, reason?: string):
            AND status = 'skipped'
       `);
       revived += 1;
+      const recoveredBecause = refusal
+        ? `"${refusal}" no longer holds`
+        : "provider configuration is now usable";
       console.log(
-        `[CardKycSync] revived tier ${tier} for user ${userId} — "${refusal}" no longer holds` +
+        `[CardKycSync] revived tier ${tier} for user ${userId} — ${recoveredBecause}` +
           `${reason ? ` (${reason})` : ""}`,
       );
     }

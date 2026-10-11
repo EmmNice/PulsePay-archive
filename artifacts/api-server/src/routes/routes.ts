@@ -9395,6 +9395,7 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const currency = (req.query.currency === "NGN" ? "NGN" : "USD") as "NGN" | "USD";
       const eligibility = await cardKycSync.cardEligibilityFor(userId, currency);
+      res.setHeader("Cache-Control", "private, no-store");
       res.json({ currency, ...eligibility });
     } catch (e: any) {
       internalError(res, e, "Could not check card eligibility");
