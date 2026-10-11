@@ -13,8 +13,10 @@ import { activeEmailProviderName, inboundEmailEnabled } from "../email/send.js";
 import { activeEmailProvider } from "../email/registry.js";
 import { TicketService, type Actor } from "./TicketService.js";
 import { registerLiveChatRoutes } from "./liveChat/routes.js";
-import { assistantReply } from "./liveChat/assistant.js";
-import { publishStatus } from "./liveChat/hub.js";
+import { customerTriage } from "./liveChat/triage.js";
+import { customerStateContract } from "./liveChat/contract.js";
+import { processSupportTurn } from "./liveChat/workflow.js";
+import { drainSupportNotificationIntents } from "./liveChat/notificationWorker.js";
 import * as liveChat from "./liveChat/store.js";
 import { normaliseTicketReference } from "./reference.js";
 import {
@@ -411,18 +413,18 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
 
       const session = await liveChat.openSessionFor(userId);
       await liveChat.appendMessage({ sessionId: session.id, author: "customer", text });
+      const currentSession = await liveChat.sessionById(session.id);
 
-      /*
-       * A person already has this conversation, so the assistant stays out of it. Answering here
-       * would have the assistant talking over an agent in the same thread.
-       */
-      if (session.status !== "AI") {
+      /* A person already owns this conversation (or it is queued/resolved), so AI stays out. */
+      if (!currentSession || currentSession.status === "HUMAN_ACTIVE" || currentSession.status === "RESOLVED") {
         res.json({
           reply: null,
-          handover: true,
-          withAgent: true,
+          handover: currentSession?.status === "ESCALATION_PENDING" || currentSession?.status === "HUMAN_ACTIVE",
+          withAgent: currentSession?.status === "HUMAN_ACTIVE",
           sessionId: session.id,
-          sessionStatus: session.status,
+          sessionStatus: customerStateContract(currentSession?.status ?? session.status).status,
+          state: currentSession?.status ?? session.status,
+          collection: customerTriage((currentSession ?? session).triageState),
         });
         return;
       }
@@ -440,43 +442,26 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
           text: m.text,
         }));
 
-      const outcome = await assistantReply({ user, message: text, history });
-
-      /*
-       * A degraded reply reaches the customer but is never stored: keeping it would teach the next
-       * turn that the assistant had said something it did not.
-       */
-      if (!outcome.degraded) {
-        await liveChat.appendMessage({
-          sessionId: session.id,
-          author: "assistant",
-          text: outcome.reply,
-          authorName: "PulsePay Support",
-        });
-      }
-
-      let status = session.status as string;
-      if (outcome.handover) {
-        const waiting = await liveChat.requestAgent(session.id);
-        status = waiting?.status ?? status;
-        await liveChat.appendMessage({
-          sessionId: session.id,
-          author: "system",
-          text: "You're being connected to a member of our team. They'll join this chat shortly.",
-        });
-        await publishStatus(session.id);
+      const result = await processSupportTurn({ sessionId: session.id, user, message: text, history });
+      if (result.escalationCreated) {
+        void drainSupportNotificationIntents().catch((error) =>
+          console.warn(`[Support chat] notification fast-path failed: ${error?.message}`),
+        );
       }
 
       res.json({
-        reply: outcome.reply,
-        handover: outcome.handover,
+        reply: result.reply,
+        handover: result.escalationCreated,
+        withAgent: result.session.status === "HUMAN_ACTIVE",
         sessionId: session.id,
-        sessionStatus: status,
+        sessionStatus: customerStateContract(result.session.status).status,
+        state: result.session.status,
+        collection: customerTriage(result.triage),
         /*
          * `ticketReference` is deliberately absent now. There is no case for a chat, and returning a
          * reference would put one back on the customer's screen.
          */
-        ...(outcome.degraded ? { degraded: true } : {}),
+        ...(result.degraded ? { degraded: true } : {}),
       });
     } catch (e: any) {
       console.error("[Support Chat] Error:", e?.message);

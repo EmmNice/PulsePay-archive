@@ -166,6 +166,9 @@ const OPS_ONLY: Record<string, string> = {
   "/api/admin/pricing-tiers/audit": "pricing tab shows current tiers, not their history",
   "/api/admin/retention-policy": "reference data, read during a compliance request",
   "/api/admin/support/sla": "support metrics screen not built yet",
+  "/api/admin/support/live/:id/claim": "temporary alias retained only for older admin clients; the console uses explicit /takeover",
+  "/api/admin/support/live/:id/close": "temporary alias retained only for older admin clients; the console uses /resolve",
+  "/api/admin/support/live/:id/release": "owner release is an operational recovery capability not exposed in this focused handover UI",
   "/api/admin/fraud/users/:userId/alerts": "per-customer fraud history belongs on the controls desk, not built yet",
 
   "/api/admin/otp/send": "superseded by /api/staff/auth/otp/send (staff cutover); 410 stub",

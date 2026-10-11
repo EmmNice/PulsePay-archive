@@ -38,6 +38,33 @@ export interface NotifyResult {
   duplicate: boolean;
 }
 
+/** Transactional delivery primitive used by durable domain-intent workers. */
+export async function writeNotificationRecords(
+  client: { query: (text: string, params?: unknown[]) => Promise<any> },
+  input: NotifyUserInput,
+): Promise<void> {
+  const title = truncateForPush(input.title, MAX_TITLE_CHARS);
+  const body = truncateForPush(input.body, MAX_BODY_CHARS);
+  if (input.inApp !== false) {
+    await client.query(
+      `INSERT INTO notifications
+         (user_id,title,body,type,is_read,category,icon_type,short_summary,image_url,
+          action_type,action_target,action_label,broadcast_id)
+       VALUES ($1,$2,$3,$4,FALSE,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      [input.userId, title, body, input.type ?? "info", input.category ?? null,
+        input.iconType ?? null, input.shortSummary ?? null, input.imageUrl ?? null,
+        input.actionType ?? null, input.actionTarget ?? null, input.actionLabel ?? null,
+        input.broadcastId ?? input.dedupeKey],
+    );
+  }
+  await client.query(
+    `INSERT INTO push_outbox (dedupe_key,user_id,title,body,data,image_url,channel_id)
+     VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7) ON CONFLICT (dedupe_key) DO NOTHING`,
+    [input.dedupeKey, input.userId, title, body, JSON.stringify(input.data ?? {}),
+      input.imageUrl ?? null, input.channelId ?? "general"],
+  );
+}
+
 export async function notifyUser(input: NotifyUserInput): Promise<NotifyResult> {
   const title = truncateForPush(input.title, MAX_TITLE_CHARS);
   const body = truncateForPush(input.body, MAX_BODY_CHARS);

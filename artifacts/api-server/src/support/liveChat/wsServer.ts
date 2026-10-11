@@ -4,6 +4,8 @@ import type { Duplex } from "stream";
 import { WebSocketServer, type WebSocket } from "ws";
 
 import { getStaffAccountById, staffConsoleAccess } from "../../staff/staffAccounts.js";
+import { normaliseRoles } from "../../staff/staffPermissions.js";
+import { customerStateContract } from "./contract.js";
 import { pumpSocket, startChatListener, subscribe, type ChatSocket, type ServerFrame } from "./hub.js";
 import { sessionById } from "./store.js";
 import { consumeTicket } from "./ticket.js";
@@ -17,22 +19,33 @@ function reject(socket: Duplex, status: number, reason: string): void {
   socket.destroy();
 }
 
+export function hasSupportChatAccess(account: { status?: string | null; roles?: unknown } | null | undefined): boolean {
+  if (!staffConsoleAccess(account).ok) return false;
+  const roles = normaliseRoles(account?.roles);
+  return roles.includes("support") || roles.includes("super_admin");
+}
+
 async function authorise(
   ticket: string | undefined,
-): Promise<{ sessionId: number; kind: "customer" | "staff"; subject: string } | null> {
-  const claims = consumeTicket(ticket);
+): Promise<{ sessionId: number; kind: "customer" | "staff" | "staff_queue"; subject: string } | null> {
+  const claims = await consumeTicket(ticket);
   if (!claims) return null;
+
+  if (claims.kind === "staff_queue") {
+    const account = await getStaffAccountById(claims.subject);
+    if (!hasSupportChatAccess(account)) return null;
+    return { sessionId: 0, kind: "staff_queue", subject: claims.subject };
+  }
 
   const session = await sessionById(claims.sessionId);
   if (!session) return null;
-
   if (claims.kind === "customer") {
     if (session.userId !== claims.subject) return null;
     return { sessionId: session.id, kind: "customer", subject: claims.subject };
   }
 
   const account = await getStaffAccountById(claims.subject);
-  if (!staffConsoleAccess(account).ok) return null;
+  if (!hasSupportChatAccess(account)) return null;
   return { sessionId: session.id, kind: "staff", subject: claims.subject };
 }
 
@@ -87,11 +100,12 @@ let nextSocketId = 1;
 
 async function onConnection(
   ws: WebSocket,
-  authorised: { sessionId: number; kind: "customer" | "staff"; subject: string },
+  authorised: { sessionId: number; kind: "customer" | "staff" | "staff_queue"; subject: string },
   sinceSeq: number,
 ): Promise<void> {
-  const session = await sessionById(authorised.sessionId);
-  if (!session) {
+  const queueOnly = authorised.kind === "staff_queue";
+  const session = queueOnly ? null : await sessionById(authorised.sessionId);
+  if (!queueOnly && !session) {
     ws.close(1008, "unknown session");
     return;
   }
@@ -108,6 +122,7 @@ async function onConnection(
 
   const chatSocket: ChatSocket = {
     id: `${authorised.kind}-${authorised.subject}-${nextSocketId++}`,
+    kind: authorised.kind === "customer" ? "customer" : "staff",
     sessionId: authorised.sessionId,
     lastSeq: sinceSeq,
     send,
@@ -116,15 +131,22 @@ async function onConnection(
 
   const unsubscribe = subscribe(chatSocket);
 
-  send({
-    t: "hello",
-    sessionId: session.id,
-    status: session.status,
-    sinceSeq,
-    serverTime: new Date().toISOString(),
-  });
-
-  await pumpSocket(chatSocket);
+  if (queueOnly) {
+    send({ t: "queue_hello", serverTime: new Date().toISOString() });
+  } else {
+    const contract = authorised.kind === "customer"
+      ? customerStateContract(session!.status)
+      : { status: session!.status, state: session!.status, contractVersion: 2 as const };
+    send({
+      t: "hello",
+      sessionId: session!.id,
+      ...contract,
+      agentName: session!.agentName,
+      sinceSeq,
+      serverTime: new Date().toISOString(),
+    });
+    await pumpSocket(chatSocket);
+  }
 
   let alive = true;
   ws.on("pong", () => {
@@ -157,7 +179,7 @@ async function onConnection(
       return;
     }
 
-    if (frame.t === "resume") {
+    if (frame.t === "resume" && !queueOnly) {
       const from = Number(frame.sinceSeq);
       if (Number.isFinite(from) && from >= 0) {
         chatSocket.lastSeq = from;

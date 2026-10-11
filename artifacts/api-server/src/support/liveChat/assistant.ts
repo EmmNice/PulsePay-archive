@@ -1,6 +1,7 @@
 import { AIService } from "../../ai/index.js";
 import { premiumVipGrantFrom } from "../../limits.js";
 import { findCuratedAnswers, recordCuratedUse } from "../kbLookup.js";
+import type { VerifiedKnowledge } from "./triage.js";
 
 export interface AssistantTurn {
   role: "user" | "assistant";
@@ -11,6 +12,7 @@ export interface AssistantOutcome {
   reply: string;
   handover: boolean;
   degraded: boolean;
+  verifiedKnowledge: VerifiedKnowledge[];
 }
 
 const TIER_NAMES: Record<number, string> = {
@@ -57,5 +59,11 @@ export async function assistantReply(params: {
     reply: result.reply.replace(/\[HANDOVER\]\s*$/i, "").trim(),
     handover,
     degraded: result.degraded,
+    verifiedKnowledge: curated.selected.map(({ entry }) => ({
+      id: entry.id,
+      question: entry.question,
+      answer: entry.answer,
+      category: entry.category ?? null,
+    })),
   };
 }

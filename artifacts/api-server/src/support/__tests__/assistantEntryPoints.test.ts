@@ -70,3 +70,21 @@ describe("no reply sends the customer to a channel they are already in", () => {
     }
   });
 });
+
+describe("the legacy authenticated chat shares the authoritative workflow", () => {
+  const supportRoutes = read("support/routes.ts");
+  const workflow = read("support/liveChat/workflow.ts");
+  const start = supportRoutes.indexOf('app.post("/api/support/chat"');
+  const block = supportRoutes.slice(start, supportRoutes.indexOf('// ── Customer: create', start));
+
+  it("uses the same processSupportTurn policy as session messages", () => {
+    expect(block).toContain("processSupportTurn");
+    expect(workflow).toMatch(/session\.status === "HUMAN_ACTIVE" \|\| session\.status === "RESOLVED"/);
+  });
+
+  it("enforces the late-write race at the shared persistence boundary", () => {
+    expect(workflow).toContain("persistAssistant");
+    expect(workflow).toMatch(/error instanceof store\.ChatStateError/);
+    expect(workflow).toMatch(/error\.code === "INVALID_CHAT_STATE"/);
+  });
+});
