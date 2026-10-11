@@ -66,11 +66,12 @@ describe("capability configuration", () => {
     expect(fallbackProvidersFor("bills")).toEqual([]);
   });
 
-  it("routes NGN and USD cards to DIFFERENT providers from configuration", () => {
+  it("rejects providers that do not implement card issuance", () => {
     process.env.PROVIDER_CARD_ISSUING_NGN = "psb";
     process.env.PROVIDER_CARD_ISSUING_USD = "swerv";
-    expect(primaryProviderFor("card_issuing_ngn")).toBe("psb");
+    expect(primaryProviderFor("card_issuing_ngn")).toBe("swerv");
     expect(primaryProviderFor("card_issuing_usd")).toBe("swerv");
+    expect(console.error).toHaveBeenCalled();
   });
 
   it("maps a currency to its issuing capability", () => {
@@ -96,12 +97,12 @@ describe("capability configuration", () => {
     expect(providersFor("bills")).toEqual(["psb", "flutterwave"]);
   });
 
-  it("honours the legacy env vars so no deployment breaks", () => {
+  it("honours only legacy variables whose providers still implement the capability", () => {
     process.env.BILL_PROVIDER = "flutterwave";
     expect(providersFor("bills")).toEqual(["flutterwave"]);
 
     process.env.NGN_CARDS_VIA_9PSB = "true";
-    expect(providersFor("card_issuing_ngn")).toEqual(["psb"]);
+    expect(providersFor("card_issuing_ngn")).toEqual(["swerv"]);
 
     process.env.INBOUND_CREDIT_PROVIDER = "flutterwave";
     expect(providersFor("bank_credit")).toEqual(["flutterwave"]);
@@ -113,8 +114,8 @@ describe("capability configuration", () => {
     expect(providersFor("bills")).toEqual(["psb"]);
   });
 
-  it("requires NGN_CARDS_VIA_9PSB to be exactly 'true'", () => {
-    for (const v of ["TRUE", "1", "yes", "on", " true", ""]) {
+  it("ignores every value of the retired NGN_CARDS_VIA_9PSB flag", () => {
+    for (const v of ["true", "TRUE", "1", "yes", "on", " true", ""]) {
       process.env.NGN_CARDS_VIA_9PSB = v;
       expect(providersFor("card_issuing_ngn"), `value ${JSON.stringify(v)}`).toEqual(["swerv"]);
     }

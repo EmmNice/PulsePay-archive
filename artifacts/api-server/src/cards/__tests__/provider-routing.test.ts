@@ -39,9 +39,9 @@ describe("cardProviderNameFor", () => {
       }
     });
 
-    it("routes to 9PSB once NGN_CARDS_VIA_9PSB=true is set", () => {
+    it("ignores retired NGN_CARDS_VIA_9PSB=true and stays on Swerv", () => {
       process.env.NGN_CARDS_VIA_9PSB = "true";
-      expect(cardProviderNameFor("NGN")).toBe("psb");
+      expect(cardProviderNameFor("NGN")).toBe("swerv");
     });
   });
 });

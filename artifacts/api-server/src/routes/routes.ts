@@ -9440,8 +9440,15 @@ export async function registerRoutes(
         { res.status(503).json({ message: "Card system is temporarily unavailable. Please try again later." }); return; }
       }
 
-      const { currency = "USD" } = req.body;
-      const normalizedCurrency = (currency === "NGN" ? "NGN" : "USD") as "NGN" | "USD";
+      const rawCurrency = String(req.body?.currency ?? "USD").trim().toUpperCase();
+      if (rawCurrency !== "USD" && rawCurrency !== "NGN") {
+        res.status(400).json({
+          code: "CARD_CURRENCY_INVALID",
+          message: "Choose either USD or NGN for your card currency.",
+        });
+        return;
+      }
+      const normalizedCurrency = rawCurrency as "NGN" | "USD";
 
       const requestedNetwork = String(req.body?.network ?? "").trim().toUpperCase();
       if (normalizedCurrency === "USD" && requestedNetwork && !["VISA", "MASTERCARD"].includes(requestedNetwork)) {
@@ -9469,6 +9476,19 @@ export async function registerRoutes(
           message: eligibility.message,
           kycTier: eligibility.kycTier,
           requiredTier: eligibility.requiredTier,
+        });
+        return;
+      }
+
+      const verifiedProfile = await cardKycSync.buildVerifiedProfile(userId, 2);
+      if (!verifiedProfile.ok) {
+        console.error(
+          `[Cards] verified issuer profile unavailable for user ${userId}: ` +
+            `${verifiedProfile.refusal} (${verifiedProfile.detail})`,
+        );
+        res.status(403).json({
+          code: "CARD_DETAILS_REQUIRED",
+          message: "Your verified card profile is incomplete. Please update your identity details and try again.",
         });
         return;
       }
@@ -9554,7 +9574,7 @@ export async function registerRoutes(
             .where(sql`${wallets.id} = ${feeWallet.id} AND ${wallets.balance} >= ${issuanceFee.toFixed(2)}::numeric`)
             .returning();
           if (!row) return null;
-          await tx.insert(transactions).values({
+          const [feeTransaction] = await tx.insert(transactions).values({
             fromWalletId: feeWallet.id,
             toWalletId: null,
             amount: issuanceFee.toFixed(2),
@@ -9562,8 +9582,8 @@ export async function registerRoutes(
             status: "completed",
             note: `${normalizedCurrency} card issuance fee (${feeLabel})`,
             ...runningBalance(row.balance, issuanceFee.toFixed(2), "DEBIT"),
-          });
-          return row;
+          }).returning({ reference: transactions.walletTransactionReference });
+          return { wallet: row, reference: feeTransaction!.reference };
         });
         if (!debited) {
           const shortfall = issuanceFee - parseFloat(feeWallet.balance);
@@ -9576,6 +9596,10 @@ export async function registerRoutes(
           });
           return;
         }
+        await bindMoneyInFlight(
+          req,
+          `card.create:fee=${debited.reference}`,
+        );
         feeCharged = true;
       }
 
@@ -9607,7 +9631,17 @@ export async function registerRoutes(
 
       let card;
       try {
-        card = await cardAdapter.createCard({ userId, currency: normalizedCurrency, nameOnCard, network: chosenNetwork });
+        card = await cardAdapter.createCard({
+          userId,
+          currency: normalizedCurrency,
+          nameOnCard,
+          network: chosenNetwork,
+          cardholder: {
+            phone: verifiedProfile.profile.phone,
+            documentType: verifiedProfile.profile.documentType,
+            documentNumber: verifiedProfile.profile.documentNumber,
+          },
+        });
       } catch (issueErr) {
         await refundIssuanceFee("card could not be issued");
         throw issueErr;

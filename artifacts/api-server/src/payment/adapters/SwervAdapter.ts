@@ -120,6 +120,11 @@ export class SwervAdapter implements IPaymentProvider {
     nameOnCard: string;
     fundingAmountUsd?: number;
     network?: string;
+    cardholder?: {
+      phone: string;
+      documentType?: string;
+      documentNumber?: string;
+    };
   }): Promise<VirtualCardDTO> {
     const op = "createVirtualCard";
     const currency = (params.currency ?? "USD").toUpperCase();
@@ -157,6 +162,31 @@ export class SwervAdapter implements IPaymentProvider {
         name_on_card: params.nameOnCard,
         amount: SWERV_CARD_CREATION_MINIMUM_AMOUNT,
       };
+
+      if (TYPES_REQUIRING_CARDHOLDER_DETAILS.includes(type)) {
+        const phone = nonEmpty(params.cardholder?.phone);
+        const documentType = nonEmpty(params.cardholder?.documentType);
+        const documentNumber = nonEmpty(params.cardholder?.documentNumber);
+        const missing = [
+          !phone ? "phone" : null,
+          !documentType ? "documentType" : null,
+          !documentNumber ? "documentNumber" : null,
+        ].filter((field): field is string => field !== null);
+        if (missing.length > 0) {
+          throw new ValidationError(
+            PROVIDER,
+            `Swerv ${type} cards require a verified phone and identity document; ` +
+              `the cardholder profile is missing ${missing.join(", ")}`,
+          );
+        }
+
+        body.phone_number = toSwervNigerianPhone(phone!);
+        body.document = {
+          document_type: documentType!,
+          document_number: documentNumber!,
+        };
+      }
+
       if (typeof params.fundingAmountUsd === "number" && params.fundingAmountUsd > 0) {
         throw new ValidationError(
           PROVIDER,
@@ -803,7 +833,13 @@ export class SwervAdapter implements IPaymentProvider {
       );
     }
 
-    const configured = paymentConfig.swerv.usdCardType as SwervCardType | null;
+    // A customer-selected network must resolve to that network's valid retail product.
+    // The legacy global type setting belongs only to requests from older clients that did
+    // not choose a network; applying it to both Visa and Mastercard can create an invalid
+    // Mastercard/DEFAULT or Mastercard/COOPERATE pairing.
+    const configured = asked
+      ? null
+      : (paymentConfig.swerv.usdCardType as SwervCardType | null);
     const type: SwervCardType =
       configured ?? (allowedTypes.length === 1 ? allowedTypes[0]! : "DEFAULT");
 

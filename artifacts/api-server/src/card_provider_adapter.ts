@@ -49,6 +49,11 @@ export async function createCard(params: {
   nameOnCard: string;
   fundingAmountUsd?: number;
   network?: string;
+  cardholder?: {
+    phone: string;
+    documentType?: string;
+    documentNumber?: string;
+  };
 }): Promise<CardProviderResult> {
   const card = await getCardProvider(params.currency).createVirtualCard(params);
   return {

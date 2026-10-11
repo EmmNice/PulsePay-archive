@@ -45,6 +45,11 @@ async function create(network?: string) {
     userId: "u-1",
     currency: "USD",
     nameOnCard: "ADA OBI",
+    cardholder: {
+      phone: "08012345678",
+      documentType: "NIN",
+      documentNumber: "12345678901",
+    },
     ...(network ? { network } : {}),
   });
 }

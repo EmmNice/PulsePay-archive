@@ -91,6 +91,19 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function createVirtualCard(
+  params: Parameters<SwervAdapter["createVirtualCard"]>[0],
+) {
+  return adapter.createVirtualCard({
+    cardholder: {
+      phone: "08012345678",
+      documentType: "NIN",
+      documentNumber: "12345678901",
+    },
+    ...params,
+  });
+}
+
 describe("provider identity", () => {
   it("identifies itself as swerv", () => {
     expect(adapter.providerName).toBe("swerv");
@@ -103,7 +116,7 @@ describe("createVirtualCard", () => {
       .mockResolvedValueOnce({ card_id: "card_new_1", message: "ok" })
       .mockResolvedValueOnce(swervCard({ id: "card_new_1" }));
 
-    await adapter.createVirtualCard({
+    await createVirtualCard({
       userId: "user-1",
       currency: "USD",
       nameOnCard: "JANE DOE",
@@ -118,6 +131,11 @@ describe("createVirtualCard", () => {
       issuer: "MASTERCARD",
       type: "LITE",
       name_on_card: "JANE DOE",
+      phone_number: "+2348012345678",
+      document: {
+        document_type: "NIN",
+        document_number: "12345678901",
+      },
     });
   });
 
@@ -126,7 +144,7 @@ describe("createVirtualCard", () => {
       .mockResolvedValueOnce({ card_id: "card_new_1" })
       .mockResolvedValueOnce(swervCard({ id: "card_new_1" }));
 
-    await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
+    await createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
 
     const body = request.mock.calls[0][2] as Record<string, unknown>;
     expect(body).toHaveProperty("amount", 1);
@@ -137,7 +155,7 @@ describe("createVirtualCard", () => {
       .mockResolvedValueOnce({ card_id: "card_new_2" })
       .mockResolvedValueOnce(swervCard({ id: "card_new_2" }));
 
-    await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
+    await createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
 
     const body = request.mock.calls[0][2] as Record<string, unknown>;
     expect(body.amount).toBe(1);
@@ -147,7 +165,7 @@ describe("createVirtualCard", () => {
 
   it("refuses to pre-fund at creation, rather than guess a 100x unit ambiguity", async () => {
     await expect(
-      adapter.createVirtualCard({
+      createVirtualCard({
         userId: "u",
         currency: "USD",
         nameOnCard: "N",
@@ -159,7 +177,7 @@ describe("createVirtualCard", () => {
   it("refuses before calling the provider, so no card is created unfunded", async () => {
     request.mockClear();
     await expect(
-      adapter.createVirtualCard({
+      createVirtualCard({
         userId: "u",
         currency: "USD",
         nameOnCard: "N",
@@ -170,9 +188,12 @@ describe("createVirtualCard", () => {
   });
 
   it("points the caller at fundVirtualCard instead of leaving them stuck", async () => {
-    const err = await adapter
-      .createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N", fundingAmountUsd: 10 })
-      .then(
+    const err = await createVirtualCard({
+      userId: "u",
+      currency: "USD",
+      nameOnCard: "N",
+      fundingAmountUsd: 10,
+    }).then(
         () => null,
         (e: unknown) => e,
       );
@@ -185,7 +206,7 @@ describe("createVirtualCard", () => {
       .mockResolvedValueOnce({ card_id: "card_new_1" })
       .mockResolvedValueOnce(swervCard({ id: "card_new_1" }));
 
-    const card = await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
+    const card = await createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
 
     expect(card.cardId).toBe("card_new_1");
     expect(request.mock.calls[0][2]).toHaveProperty("amount", 1);
@@ -194,7 +215,7 @@ describe("createVirtualCard", () => {
   it("refuses to pre-fund when money movement is switched off", async () => {
     process.env.SWERV_ALLOW_MONEY_MOVEMENT = "false";
     await expect(
-      adapter.createVirtualCard({
+      createVirtualCard({
         userId: "u",
         currency: "USD",
         nameOnCard: "N",
@@ -209,7 +230,7 @@ describe("createVirtualCard", () => {
       .mockResolvedValueOnce({ card_id: "card_new_1" })
       .mockResolvedValueOnce(swervCard({ id: "card_new_1" }));
 
-    const card = await adapter.createVirtualCard({
+    const card = await createVirtualCard({
       userId: "u",
       currency: "USD",
       nameOnCard: "JANE DOE",
@@ -226,7 +247,7 @@ describe("createVirtualCard", () => {
       .mockResolvedValueOnce({ card_id: "card_new_1" })
       .mockRejectedValueOnce(new Error("not ready yet"));
 
-    const card = await adapter.createVirtualCard({
+    const card = await createVirtualCard({
       userId: "u",
       currency: "USD",
       nameOnCard: "JANE DOE",
@@ -243,7 +264,7 @@ describe("createVirtualCard", () => {
       .mockResolvedValueOnce({ card_id: "card_new_1" })
       .mockRejectedValueOnce(new Error("not ready"));
 
-    const card = await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
+    const card = await createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
 
     expect(card.fullCardNumber).toBeUndefined();
     expect(card.cvv).toBeUndefined();
@@ -255,7 +276,7 @@ describe("createVirtualCard", () => {
     getProviderCustomerId.mockResolvedValue(null);
 
     await expect(
-      adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" }),
+      createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" }),
     ).rejects.toBeInstanceOf(ValidationError);
     expect(request).not.toHaveBeenCalled();
   });
@@ -263,14 +284,14 @@ describe("createVirtualCard", () => {
   it("names the missing precondition rather than letting Swerv reject it", async () => {
     getProviderCustomerId.mockResolvedValue(null);
     await expect(
-      adapter.createVirtualCard({ userId: "user-42", currency: "USD", nameOnCard: "N" }),
+      createVirtualCard({ userId: "user-42", currency: "USD", nameOnCard: "N" }),
     ).rejects.toThrow(/customer/i);
   });
 
   it("throws when Swerv returns no card_id", async () => {
     request.mockResolvedValueOnce({ message: "queued" });
     await expect(
-      adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" }),
+      createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" }),
     ).rejects.toBeInstanceOf(ValidationError);
   });
 });
@@ -281,7 +302,7 @@ describe("currency / issuer / type validation", () => {
       .mockResolvedValueOnce({ card_id: "card_ngn" })
       .mockResolvedValueOnce(swervCard({ id: "card_ngn", currency: "NGN", issuer: "Verve" }));
 
-    await adapter.createVirtualCard({ userId: "u", currency: "NGN", nameOnCard: "N" });
+    await createVirtualCard({ userId: "u", currency: "NGN", nameOnCard: "N" });
 
     expect(request.mock.calls[0][2]).toMatchObject({ issuer: "VERVE", type: "DEFAULT" });
   });
@@ -293,21 +314,21 @@ describe("currency / issuer / type validation", () => {
       .mockResolvedValueOnce({ card_id: "card_ngn2" })
       .mockResolvedValueOnce(swervCard({ id: "card_ngn2", currency: "NGN", issuer: "Verve" }));
 
-    await adapter.createVirtualCard({ userId: "u", currency: "NGN", nameOnCard: "N" });
+    await createVirtualCard({ userId: "u", currency: "NGN", nameOnCard: "N" });
 
     expect(request.mock.calls[0][2]).toMatchObject({ issuer: "VERVE", type: "DEFAULT" });
   });
 
   it("still refuses a currency PulsePay has not contracted", async () => {
     await expect(
-      adapter.createVirtualCard({ userId: "u", currency: "GBP", nameOnCard: "N" }),
+      createVirtualCard({ userId: "u", currency: "GBP", nameOnCard: "N" }),
     ).rejects.toThrow(/USD, NGN cards only/i);
   });
 
   it("refuses an uncontracted currency before touching the provider at all", async () => {
     request.mockClear();
     await expect(
-      adapter.createVirtualCard({ userId: "u", currency: "GBP", nameOnCard: "N" }),
+      createVirtualCard({ userId: "u", currency: "GBP", nameOnCard: "N" }),
     ).rejects.toThrow();
     expect(request).not.toHaveBeenCalled();
   });
@@ -342,7 +363,7 @@ describe("currency / issuer / type validation", () => {
     process.env.SWERV_USD_CARD_TYPE = "DEFAULT";
 
     await expect(
-      adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" }),
+      createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" }),
     ).rejects.toBeInstanceOf(ValidationError);
     expect(request).not.toHaveBeenCalled();
   });
@@ -354,7 +375,7 @@ describe("currency / issuer / type validation", () => {
       .mockResolvedValueOnce({ card_id: "card_lite" })
       .mockResolvedValueOnce(swervCard({ id: "card_lite", type: "LITE" }));
 
-    await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
+    await createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
 
     expect(request.mock.calls[0][2]).toMatchObject({ issuer: "VISA", type: "LITE" });
   });
@@ -366,7 +387,7 @@ describe("currency / issuer / type validation", () => {
       .mockResolvedValueOnce({ card_id: "card_mc" })
       .mockResolvedValueOnce(swervCard({ id: "card_mc", issuer: "MASTERCARD", type: "LITE" }));
 
-    await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
+    await createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
 
     expect(request.mock.calls[0][2]).toMatchObject({ issuer: "MASTERCARD", type: "LITE" });
   });
@@ -375,13 +396,13 @@ describe("currency / issuer / type validation", () => {
     process.env.SWERV_USD_CARD_ISSUER = "VISA";
     process.env.SWERV_USD_CARD_TYPE = "COOPERATE";
     await expect(
-      adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" }),
+      createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" }),
     ).rejects.toThrow(/rc_number|company/i);
   });
 
   it("refuses a currency Swerv does not issue", async () => {
     await expect(
-      adapter.createVirtualCard({ userId: "u", currency: "GBP", nameOnCard: "N" }),
+      createVirtualCard({ userId: "u", currency: "GBP", nameOnCard: "N" }),
     ).rejects.toBeInstanceOf(ValidationError);
   });
 });
@@ -1093,7 +1114,7 @@ describe("the USD card product", () => {
     request
       .mockResolvedValueOnce({ card_id: "c1" })
       .mockResolvedValueOnce(swervCard({ id: "c1" }));
-    await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
+    await createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
     expect(request.mock.calls[0][2]).toMatchObject({ issuer: "MASTERCARD", type: "LITE" });
   });
 
@@ -1102,7 +1123,7 @@ describe("the USD card product", () => {
     request
       .mockResolvedValueOnce({ card_id: "c2" })
       .mockResolvedValueOnce(swervCard({ id: "c2" }));
-    await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
+    await createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
     expect(request.mock.calls[0][2]).toMatchObject({ issuer: "MASTERCARD", type: "LITE" });
   });
 
@@ -1111,7 +1132,7 @@ describe("the USD card product", () => {
     request
       .mockResolvedValueOnce({ card_id: "c3" })
       .mockResolvedValueOnce(swervCard({ id: "c3" }));
-    await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
+    await createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
     expect(request.mock.calls[0][2]).toMatchObject({ issuer: "VISA", type: "DEFAULT" });
   });
 
@@ -1119,7 +1140,7 @@ describe("the USD card product", () => {
     process.env.SWERV_USD_CARD_ISSUER = "MASTERCARD";
     process.env.SWERV_USD_CARD_TYPE = "DEFAULT";
     await expect(
-      adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" }),
+      createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" }),
     ).rejects.toThrow(/MASTERCARD supports: LITE/);
   });
 
@@ -1128,7 +1149,7 @@ describe("the USD card product", () => {
     request
       .mockResolvedValueOnce({ card_id: "c4" })
       .mockResolvedValueOnce(swervCard({ id: "c4" }));
-    await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
+    await createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
     expect(request.mock.calls[0][2]).toMatchObject({ issuer: "MASTERCARD", type: "LITE" });
   });
 });
