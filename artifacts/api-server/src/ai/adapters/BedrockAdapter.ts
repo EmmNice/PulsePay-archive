@@ -78,7 +78,7 @@ export class BedrockAdapter implements IAIProvider {
       });
 
       const response = await this.getClient().send(command, {
-        abortSignal: AbortSignal.timeout(aiConfig.requestTimeoutMs),
+        abortSignal: AbortSignal.timeout(request.timeoutMs ?? aiConfig.requestTimeoutMs),
       });
 
       const text = (response.output?.message?.content ?? [])

@@ -13,6 +13,8 @@ export interface AITextRequest {
   messages: AIMessage[];
   maxOutputTokens?: number;
   temperature?: number;
+  /** Per-attempt deadline supplied by a caller with a smaller end-to-end budget. */
+  timeoutMs?: number;
 }
 
 export interface AITextResponse {

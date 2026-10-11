@@ -53,6 +53,21 @@ const AT_BOTTOM_THRESHOLD_PX = 96;
 const CONVERSATION_KEY = ['ai', 'fin', 'conversation'] as const;
 const CONVERSATIONS_KEY = ['ai', 'fin', 'conversations'] as const;
 
+function finFailureReply(err: unknown): string {
+  if (err instanceof ApiError) {
+    const serverReply = err.data?.reply;
+    if (typeof serverReply === 'string' && serverReply.trim()) return serverReply;
+    if (err.status === 429) return 'I’m receiving too many questions right now. Please wait a minute and ask again.';
+    if (err.status === 401 || err.status === 403) {
+      return 'Your session needs to be refreshed before I can read your account. Please sign in again.';
+    }
+  }
+  if (err instanceof Error && (err.name === 'AbortError' || /aborted|timeout/i.test(err.message))) {
+    return 'I took too long to read your account this time. Please try again—your money and account were not changed.';
+  }
+  return 'I couldn’t reach your account data right now. Please check your connection and try again.';
+}
+
 function trendColor(tone: TrendTone, colors: ReturnType<typeof useColors>): string {
   if (tone === 'warning') return colors.warning;
   if (tone === 'success') return colors.success;
@@ -170,10 +185,11 @@ export default function MoneyAIScreen() {
       ]);
       qc.invalidateQueries({ queryKey: CONVERSATION_KEY });
       qc.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
-    } catch {
-      setMessages((prev) =>
-        prev.map((m) => (m === optimistic ? { ...m, sending: false, failed: true } : m)),
-      );
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev.map((m) => (m === optimistic ? { ...m, sending: false } : m)),
+        { role: 'assistant', text: finFailureReply(err), ts: Date.now() },
+      ]);
     } finally {
       setSending(false);
     }
