@@ -15004,10 +15004,27 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   );
 
   app.post("/api/ai/money-chat", isAuthenticated, aiChatLimiter, async (req: any, res) => {
+    // This watchdog covers account reads and conversation writes as well as the model. Database
+    // drivers cannot cancel every in-flight query, but the customer still receives a bounded,
+    // honest response instead of watching the handset time out silently.
+    const responseTimer = setTimeout(() => {
+      if (res.headersSent) return;
+      res.json({
+        reply: "I’m taking longer than expected to read your account. Please try again shortly.",
+        degraded: true,
+        reason: "TIMEOUT",
+      });
+    }, 38_000);
+    responseTimer.unref?.();
+
     try {
       const { message } = req.body;
       if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
 
+      // Mobile gives this complete request 45 seconds. Stop model attempts earlier so there is
+      // always time to persist and return Fin's local records-based fallback instead of letting
+      // the handset abort with no reply.
+      const finDeadlineAt = Date.now() + 34_000;
       const userId = getUserId(req);
 
       // Every financial read below goes through fin/dataAccess.ts, and this is the only place a
@@ -15576,6 +15593,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         ],
       }).catch(() => {});
 
+      if (res.headersSent) return;
       await appendTurn(userId, conversationId, { role: "user", text: String(message).slice(0, 4000) });
       await titleIfUnset(userId, conversationId, String(message));
 
@@ -15593,19 +15611,22 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         console.error(`[Fin] could not read earlier conversations (${e?.message}).`);
       }
 
+      if (res.headersSent) return;
       const result = await AIService.analyzeFinancialData({
         message: String(message),
         context,
         history: priorTurns,
+        deadlineAt: finDeadlineAt,
       });
 
+      if (res.headersSent) return;
       await appendTurn(userId, conversationId, {
         role: "assistant",
         text: result.reply,
         degraded: result.degraded,
       });
 
-
+      if (res.headersSent) return;
       res.json({
         reply: result.reply,
         ...(result.degraded ? { degraded: true, reason: result.reason } : {}),
@@ -15619,11 +15640,15 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       });
     } catch (e: any) {
       console.error("[Fin] money-chat failed before analysis:", e?.message ?? e);
-      res.status(503).json({
-        reply: "Fin can't reach your account data right now. Please try again shortly.",
-        degraded: true,
-        reason: "DATA_UNAVAILABLE",
-      });
+      if (!res.headersSent) {
+        res.status(503).json({
+          reply: "Fin can't reach your account data right now. Please try again shortly.",
+          degraded: true,
+          reason: "DATA_UNAVAILABLE",
+        });
+      }
+    } finally {
+      clearTimeout(responseTimer);
     }
   });
 

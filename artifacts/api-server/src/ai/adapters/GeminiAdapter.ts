@@ -51,7 +51,7 @@ export class GeminiAdapter implements IAIProvider {
           systemInstruction: request.systemPrompt,
           maxOutputTokens: request.maxOutputTokens ?? aiConfig.maxOutputTokensFor(request.task),
           ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
-          abortSignal: AbortSignal.timeout(aiConfig.requestTimeoutMs),
+          abortSignal: AbortSignal.timeout(request.timeoutMs ?? aiConfig.requestTimeoutMs),
         },
         contents: request.messages.map((m) => ({
           role: m.role === "assistant" ? "model" : "user",

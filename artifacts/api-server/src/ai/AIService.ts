@@ -22,7 +22,7 @@ import { conversationFor, type IncomingTurn } from "./conversation.js";
 import { toPlainText } from "./plainText.js";
 import { prepareForModel } from "./redact.js";
 import type { AIHealth, AIMessage, AITask, AITextResponse } from "./types/dtos.js";
-import { AIError, classifyAIError } from "./types/errors.js";
+import { AIError, AITimeoutError, classifyAIError } from "./types/errors.js";
 import type { AIProviderName, IAIProvider } from "./types/IAIProvider.js";
 
 export interface AssistantReply {
@@ -32,6 +32,12 @@ export interface AssistantReply {
   provider?: string;
   model?: string;
 }
+
+// Mobile allows 45 seconds for the whole request. Fin reserves the rest for its account-data
+// reads, conversation writes, HTTP transit, and the local fallback that still answers when a
+// provider is unavailable.
+const FIN_PROVIDER_BUDGET_MS = 28_000;
+const FIN_FALLBACK_RESERVE_MS = 6_000;
 
 function providerChain(): AIProviderName[] {
   const chain: AIProviderName[] = [aiConfig.provider];
@@ -45,11 +51,12 @@ async function generateWithChain(params: {
   systemPrompt: string;
   messages: AIMessage[];
   operation: string;
+  deadlineAt?: number;
 }): Promise<AITextResponse> {
   const chain = providerChain();
   let lastError: AIError | null = null;
 
-  for (const name of chain) {
+  for (const [index, name] of chain.entries()) {
     let provider: IAIProvider;
     try {
       provider = AIProviderFactory.getProvider(name);
@@ -64,10 +71,33 @@ async function generateWithChain(params: {
     }
 
     try {
+      const remainingMs = params.deadlineAt === undefined
+        ? null
+        : Math.floor(params.deadlineAt - Date.now());
+      if (remainingMs !== null && remainingMs <= 0) {
+        lastError = new AITimeoutError(
+          name,
+          `${params.operation} exhausted its response budget before ${name} could answer`,
+        );
+        break;
+      }
+
+      // Keep a small fallback reserve without halving a healthy primary provider's time.
+      // If the primary fails quickly, the fallback naturally receives all of the unused budget.
+      const providersLeft = chain.length - index;
+      const attemptBudgetMs =
+        remainingMs !== null && providersLeft > 1
+          ? Math.max(1, remainingMs - FIN_FALLBACK_RESERVE_MS)
+          : remainingMs;
+      const timeoutMs = attemptBudgetMs === null
+        ? undefined
+        : Math.max(1, Math.min(aiConfig.requestTimeoutMs, attemptBudgetMs));
+
       return await provider.generateText({
         task: params.task,
         systemPrompt: params.systemPrompt,
         messages: params.messages,
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       });
     } catch (err) {
       const classified = err instanceof AIError ? err : classifyAIError(name, err);
@@ -136,6 +166,8 @@ export const AIService = {
     message: string;
     context: FinancialContext;
     history?: AIMessage[];
+    /** Absolute route deadline; the provider chain also enforces its own smaller budget. */
+    deadlineAt?: number;
   }): Promise<AssistantReply> {
     const { text: safeMessage, redactions } = prepareForModel(params.message);
     if (redactions.length) {
@@ -157,11 +189,16 @@ export const AIService = {
     ];
 
     try {
+      const providerDeadlineAt = Math.min(
+        params.deadlineAt ?? Number.POSITIVE_INFINITY,
+        Date.now() + FIN_PROVIDER_BUDGET_MS,
+      );
       const response = await generateWithChain({
         task: "fin",
         systemPrompt: safeSystemPrompt,
         messages,
         operation: "analyzeFinancialData",
+        deadlineAt: providerDeadlineAt,
       });
 
       const cleaned = response.text.replace(/\[ESCALATE\]\s*$/i, "").trim();
