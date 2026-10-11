@@ -71,6 +71,7 @@ import { describeStaffAuthority, normaliseRoles as normaliseStaffRoles } from ".
 import { AIService } from "../ai";
 import { aiConfig } from "../ai/config/AIConfig";
 import { buildFinancialContext, dailyClosingBalances, type TransactionLike } from "../ai/finContext";
+import { FIN_RESPONSE_WATCHDOG_MS, FIN_ROUTE_DEADLINE_MS } from "../ai/finTimeouts.js";
 
 const BALANCE_HISTORY_DAYS = 14;
 
@@ -15014,17 +15015,16 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         degraded: true,
         reason: "TIMEOUT",
       });
-    }, 38_000);
+    }, FIN_RESPONSE_WATCHDOG_MS);
     responseTimer.unref?.();
 
     try {
       const { message } = req.body;
       if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
 
-      // Mobile gives this complete request 45 seconds. Stop model attempts earlier so there is
-      // always time to persist and return Fin's local records-based fallback instead of letting
-      // the handset abort with no reply.
-      const finDeadlineAt = Date.now() + 34_000;
+      // Fin has a dedicated 120-second client budget. Keep fifteen seconds for final persistence
+      // and HTTP transit while allowing account context plus complete primary/fallback attempts.
+      const finDeadlineAt = Date.now() + FIN_ROUTE_DEADLINE_MS;
       const userId = getUserId(req);
 
       // Every financial read below goes through fin/dataAccess.ts, and this is the only place a

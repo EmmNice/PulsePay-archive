@@ -136,3 +136,11 @@ describe('the bill request budget', () => {
     expect(DEFAULT_REQUEST_TIMEOUT_MS).toBeLessThanOrEqual(45_000);
   });
 });
+
+describe('the Fin request budget', () => {
+  it('allows financial context plus complete primary and fallback attempts', async () => {
+    const { DEFAULT_REQUEST_TIMEOUT_MS, FIN_REQUEST_TIMEOUT_MS } = await import('../apiTimeouts');
+    expect(FIN_REQUEST_TIMEOUT_MS).toBe(120_000);
+    expect(FIN_REQUEST_TIMEOUT_MS).toBeGreaterThan(DEFAULT_REQUEST_TIMEOUT_MS);
+  });
+});

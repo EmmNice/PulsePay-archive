@@ -21,6 +21,7 @@ import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
 import { api, ApiError, formatNaira } from '@/lib/api';
+import { FIN_REQUEST_TIMEOUT_MS } from '@/lib/apiTimeouts';
 import {
   conversationGroup,
   FIN_OPENER_GROUPS,
@@ -167,7 +168,7 @@ export default function MoneyAIScreen() {
         degraded?: boolean;
         actions?: FinAction[];
         destinations?: FinDestination[];
-      }>('/api/ai/money-chat', { message: body });
+      }>('/api/ai/money-chat', { message: body }, { timeoutMs: FIN_REQUEST_TIMEOUT_MS });
       setMessages((prev) => [
         ...prev.map((m) => (m === optimistic ? { ...m, sending: false } : m)),
         {
