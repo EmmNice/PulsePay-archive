@@ -200,11 +200,30 @@ describe("what must never be revived", () => {
     expect(await reviveSkippedCardKycSync(USER, "test")).toBe(0);
   });
 
-  it("leaves a row skipped for an unconfigured issuer alone", async () => {
+  it("revives a row once the configured provider host is usable", async () => {
     await seedUser({ identity_status: "VERIFIED" });
     await seedRow({ status: "skipped", lastError: "swerv is not configured" });
 
-    expect(await reviveSkippedCardKycSync(USER, "test")).toBe(0);
+    expect(await reviveSkippedCardKycSync(USER, "test")).toBe(1);
+    expect((await rowState())?.status).toBe("pending");
+  });
+
+  it("does not revive configuration work across a live-to-sandbox mismatch", async () => {
+    const previousEnvironment = process.env.PROVIDER_ENV;
+    const previousBaseUrl = process.env.SWERV_BASE_URL;
+    process.env.PROVIDER_ENV = "live";
+    process.env.SWERV_BASE_URL = "https://sandbox.swervpay.co/api/v1";
+    try {
+      await seedUser({ identity_status: "VERIFIED" });
+      await seedRow({ status: "skipped", lastError: "swerv is not configured" });
+      expect(await reviveSkippedCardKycSync(USER, "test")).toBe(0);
+      expect((await rowState())?.status).toBe("skipped");
+    } finally {
+      if (previousEnvironment === undefined) delete process.env.PROVIDER_ENV;
+      else process.env.PROVIDER_ENV = previousEnvironment;
+      if (previousBaseUrl === undefined) delete process.env.SWERV_BASE_URL;
+      else process.env.SWERV_BASE_URL = previousBaseUrl;
+    }
   });
 
   it("does not touch synced, pending, failed or abandoned rows", async () => {
