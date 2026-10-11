@@ -4,6 +4,7 @@ import { aiConfig } from "../config/AIConfig.js";
 import { AIProviderFactory } from "../AIProviderFactory.js";
 import { AIService } from "../AIService.js";
 import { buildFinancialContext } from "../finContext.js";
+import { buildFinFallbackReply } from "../prompts/fin.js";
 import { redactForModel } from "../redact.js";
 import { parseJsonPayload } from "../adapters/BedrockAdapter.js";
 import {
@@ -22,7 +23,7 @@ class StubProvider implements IAIProvider {
   calls = 0;
 
   constructor(
-    private readonly behaviour: { reply?: string; throws?: Error; configured?: boolean } = {},
+    private readonly behaviour: { reply?: string; throws?: Error; configured?: boolean; delayMs?: number } = {},
   ) {}
 
   isConfigured(): boolean {
@@ -32,6 +33,9 @@ class StubProvider implements IAIProvider {
   async generateText(request: AITextRequest): Promise<AITextResponse> {
     this.calls++;
     this.lastRequest = request;
+    if (this.behaviour.delayMs) {
+      await new Promise((resolve) => setTimeout(resolve, this.behaviour.delayMs));
+    }
     if (this.behaviour.throws) throw this.behaviour.throws;
     return {
       text: this.behaviour.reply ?? "stub reply",
@@ -281,6 +285,144 @@ describe("AIService.analyzeFinancialData", () => {
     expect(result.reply).not.toMatch(/no such model/);
   });
 
+  it("keeps degraded transaction answers specific to the customer's records", async () => {
+    process.env.AI_PROVIDER = "bedrock";
+    AIProviderFactory.override(
+      "bedrock",
+      new StubProvider({ throws: new AIModelUnavailableError("bedrock", "no such model") }),
+    );
+
+    const result = await AIService.analyzeFinancialData({
+      message: "Show me my recent transactions",
+      context,
+    });
+
+    expect(result.degraded).toBe(true);
+    expect(result.reply).toContain("transactions present in your PulsePay records");
+    expect(result.reply).toContain("Electricity");
+    expect(result.reply).toContain("Money in");
+    expect(result.reply).not.toMatch(/PulsePay Support|knowledge base/i);
+  });
+
+  it("answers historical balance, daily spending, and income questions from the right records", () => {
+    const dated = {
+      ...context,
+      asOf: { ...context.asOf, date: "2026-08-03", human: "Monday, 3 August 2026 at 10:00 (WAT)" },
+      dailyBalances: [{ date: "2026-08-02", closing: 1_925 }],
+      periods: [
+        {
+          label: "today",
+          from: "2026-08-03",
+          to: "2026-08-03",
+          income: 500,
+          expenses: 125,
+          transactionCount: 2,
+          complete: false,
+          categories: [],
+          merchants: [],
+        },
+        {
+          label: "this week",
+          from: "2026-08-03",
+          to: "2026-08-03",
+          income: 1_500,
+          expenses: 425,
+          transactionCount: 5,
+          complete: false,
+          categories: [],
+          merchants: [],
+        },
+        {
+          label: "last week",
+          from: "2026-07-27",
+          to: "2026-08-03",
+          income: 900,
+          expenses: 300,
+          transactionCount: 3,
+          complete: true,
+          categories: [],
+          merchants: [],
+        },
+      ],
+      recentTransactions: [
+        ...context.recentTransactions,
+        {
+          type: "card_payment",
+          label: "Card payment",
+          amount: 75,
+          direction: "out" as const,
+          status: "completed",
+          date: "2026-08-02",
+          note: "Lunch",
+          counterparty: "Cafe",
+        },
+      ],
+    };
+
+    expect(buildFinFallbackReply(dated, "What was my balance yesterday?"))
+      .toContain("₦1,925.00");
+    expect(buildFinFallbackReply(dated, "What did I spend yesterday?"))
+      .toContain("can't safely calculate spending for that specific historical window");
+    expect(buildFinFallbackReply(dated, "What did I spend last Friday?"))
+      .toContain("can't safely calculate spending for that specific historical window");
+    expect(buildFinFallbackReply(dated, "How much did I receive yesterday?"))
+      .toContain("can't safely calculate income for that specific day");
+    expect(buildFinFallbackReply(dated, "What was my balance last Friday?"))
+      .toContain("can't safely resolve that historical balance date");
+    expect(buildFinFallbackReply(dated, "What did I spend today?"))
+      .toContain("- today: spent ₦125.00");
+    expect(buildFinFallbackReply(dated, "What did I spend this week?"))
+      .toContain("- this week: spent ₦425.00");
+    expect(buildFinFallbackReply(dated, "How much did I receive this week?"))
+      .toContain("- this week: received ₦1,500.00");
+    expect(buildFinFallbackReply(dated, "What did I spend on August 2?"))
+      .toContain("can't safely calculate spending for that specific historical window");
+    expect(buildFinFallbackReply(dated, "What did I spend March 4th?"))
+      .toContain("can't safely calculate spending for that specific historical window");
+    expect(buildFinFallbackReply(dated, "What did I spend on 2 August?"))
+      .toContain("can't safely calculate spending for that specific historical window");
+    expect(buildFinFallbackReply(dated, "What was my balance on 2026-08-02?"))
+      .toContain("can't safely resolve that historical balance date");
+    const comparison = buildFinFallbackReply(dated, "Compare this week with last week spending");
+    expect(comparison).toContain("- this week: spent ₦425.00");
+    expect(comparison).toContain("- last week: spent ₦300.00");
+    expect(buildFinFallbackReply(dated, "How much did I receive?"))
+      .toContain("You received ₦4,585.00");
+  });
+
+  it("uses deterministic narration-search matches during provider degradation", () => {
+    const searched = {
+      ...context,
+      noteSearch: {
+        term: "school fees",
+        truncated: false,
+        matches: [{
+          amount: 12_500,
+          direction: "out" as const,
+          label: "Transfer",
+          status: "completed",
+          date: "2026-04-02",
+          timeOfDay: "14:10",
+          note: "School fees",
+          counterparty: "Example Academy",
+          bank: "Example Bank",
+        }],
+      },
+    };
+    const reply = buildFinFallbackReply(searched, "Find my school fees transfer");
+    expect(reply).toContain("2026-04-02 14:10");
+    expect(reply).toContain("₦12,500.00");
+    expect(reply).toContain("Example Academy");
+    expect(reply).toContain("Example Bank");
+
+    const emptyReply = buildFinFallbackReply(
+      { ...searched, noteSearch: { term: "school fees", matches: [], truncated: false } },
+      "Find my school fees transfer",
+    );
+    expect(emptyReply).toContain("records search completed");
+    expect(emptyReply).toContain("found no transaction");
+  });
+
   it("tries the fallback provider only when one is configured", async () => {
     const failing = new StubProvider({ throws: new AITimeoutError("bedrock", "timed out") });
     const rescuing = new StubProvider({ reply: "from the fallback" });
@@ -296,6 +438,34 @@ describe("AIService.analyzeFinancialData", () => {
     expect(result.reply).toBe("from the fallback");
     expect(failing.calls).toBe(1);
     expect(rescuing.calls).toBe(1);
+    expect(failing.lastRequest?.timeoutMs).toBe(30_000);
+    expect(rescuing.lastRequest?.timeoutMs).toBe(30_000);
+  });
+
+  it("preserves a full fallback attempt after a primary timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const failing = new StubProvider({
+        delayMs: 30_000,
+        throws: new AITimeoutError("bedrock", "timed out"),
+      });
+      const rescuing = new StubProvider({ reply: "financial fallback provider" });
+      process.env.AI_PROVIDER = "bedrock";
+      process.env.AI_FALLBACK_PROVIDER = "gemini";
+      process.env.GEMINI_API_KEY = "gk";
+      AIProviderFactory.override("bedrock", failing);
+      AIProviderFactory.override("gemini", rescuing as unknown as IAIProvider);
+
+      const pending = AIService.analyzeFinancialData({ message: "show my spending", context });
+      await vi.advanceTimersByTimeAsync(30_000);
+      const result = await pending;
+
+      expect(result.reply).toBe("financial fallback provider");
+      expect(failing.lastRequest?.timeoutMs).toBe(30_000);
+      expect(rescuing.lastRequest?.timeoutMs).toBe(30_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not silently use another provider when no fallback is configured", async () => {

@@ -21,6 +21,7 @@ import {
 import { conversationFor, type IncomingTurn } from "./conversation.js";
 import { toPlainText } from "./plainText.js";
 import { prepareForModel } from "./redact.js";
+import { FIN_FALLBACK_RESERVE_MS, FIN_PROVIDER_BUDGET_MS } from "./finTimeouts.js";
 import type { AIHealth, AIMessage, AITask, AITextResponse } from "./types/dtos.js";
 import { AIError, AITimeoutError, classifyAIError } from "./types/errors.js";
 import type { AIProviderName, IAIProvider } from "./types/IAIProvider.js";
@@ -32,12 +33,6 @@ export interface AssistantReply {
   provider?: string;
   model?: string;
 }
-
-// Mobile allows 45 seconds for the whole request. Fin reserves the rest for its account-data
-// reads, conversation writes, HTTP transit, and the local fallback that still answers when a
-// provider is unavailable.
-const FIN_PROVIDER_BUDGET_MS = 28_000;
-const FIN_FALLBACK_RESERVE_MS = 6_000;
 
 function providerChain(): AIProviderName[] {
   const chain: AIProviderName[] = [aiConfig.provider];
@@ -219,7 +214,7 @@ export const AIService = {
     } catch (err) {
       const classified = err instanceof AIError ? err : classifyAIError("unknown", err);
       return {
-        reply: buildFinFallbackReply(params.context),
+        reply: buildFinFallbackReply(params.context, safeMessage),
         degraded: true,
         reason: classified.code,
       };

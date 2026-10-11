@@ -1383,9 +1383,172 @@ You cannot see anything older than the records above. Say so plainly if asked.${
   }`;
 }
 
-export function buildFinFallbackReply(ctx: FinancialContext): string {
+function previousIsoDate(isoDate: string): string {
+  const parsed = new Date(`${isoDate}T00:00:00.000Z`);
+  if (Number.isNaN(parsed.getTime())) return isoDate;
+  parsed.setUTCDate(parsed.getUTCDate() - 1);
+  return parsed.toISOString().slice(0, 10);
+}
+
+function periodsForQuestion(ctx: FinancialContext, intent: string): PeriodTotals[] {
+  const labels = [
+    [/\btoday\b/, "today"],
+    [/\bthis week\b/, "this week"],
+    [/\blast week\b/, "last week"],
+    [/\bthis month\b/, "this month"],
+    [/\blast month\b/, "last month"],
+    [/\blast 7 days?\b/, "the last 7 days"],
+    [/\blast 30 days?\b/, "the last 30 days"],
+  ] as const;
+  return labels.flatMap(([pattern, label]) => {
+    if (!pattern.test(intent)) return [];
+    const period = ctx.periods.find((candidate) => candidate.label.startsWith(label));
+    return period ? [period] : [];
+  });
+}
+
+function hasSpecificTimeWindow(intent: string): boolean {
+  return /\b(?:today|this week|last week|this month|last month|last \d+ days?|yesterday|previous day|last (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|\d+ days? ago)\b/.test(intent)
+    || /\b\d{4}-\d{2}-\d{2}\b/.test(intent)
+    || /\b(?:on\s+)?(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2}(?:st|nd|rd|th)?\b/.test(intent)
+    || /\b(?:on\s+)?\d{1,2}(?:st|nd|rd|th)?\s+(?:january|february|march|april|may|june|july|august|september|october|november|december)\b/.test(intent)
+    || /\bon \d{1,2}(?:st|nd|rd|th)?\b/.test(intent);
+}
+
+export function buildFinFallbackReply(ctx: FinancialContext, question = ""): string {
+  const intent = question.toLowerCase();
+  const asksYesterday = /\b(?:yesterday|previous day)\b/.test(intent);
+  const periods = periodsForQuestion(ctx, intent);
+  const period = periods[0] ?? null;
+  const asksSpecificWindow = hasSpecificTimeWindow(intent);
+  const asksBalance = /\b(?:balance|available|how much (?:money|do i have))\b/.test(intent);
+  const asksSpending = /\b(?:spend|spent|spending|expense|where.*money|category|merchant)\b/.test(intent);
+  const asksIncome = /\b(?:income|money in|earned|receive|received)\b/.test(intent);
+
+  if (asksBalance && asksYesterday) {
+    const targetDate = previousIsoDate(ctx.asOf.date);
+    const closing = [...(ctx.dailyBalances ?? [])]
+      .filter((entry) => entry.date <= targetDate)
+      .sort((a, b) => b.date.localeCompare(a.date))[0];
+    return [
+      "I couldn't reach the financial model, so this answer comes directly from your PulsePay balance records.",
+      "",
+      closing
+        ? `Your closing balance for ${targetDate} was ${formatMoney(closing.closing, ctx.currency)}.`
+        : `I don't have a recorded closing balance for ${targetDate} in the available history.`,
+    ].join("\n");
+  }
+
+  if (asksBalance && asksSpecificWindow && !/\btoday\b/.test(intent)) {
+    return [
+      "I couldn't reach the financial model, so I can't safely resolve that historical balance date right now.",
+      "",
+      "Please try again shortly. I won't substitute your current balance for a past balance.",
+    ].join("\n");
+  }
+
+  if (asksBalance) {
+    return [
+      "I couldn't reach the financial model, so this answer comes directly from your PulsePay records.",
+      "",
+      `Your current balance is ${formatMoney(ctx.balance, ctx.currency)} as of ${ctx.asOf.human}.`,
+    ].join("\n");
+  }
+
+  if (asksSpending && period) {
+    return [
+      "I couldn't reach the financial model, so this answer comes directly from the precomputed period totals in your PulsePay records.",
+      "",
+      ...periods.map(
+        (item) => `- ${item.label}: spent ${formatMoney(item.expenses, ctx.currency)}`,
+      ),
+    ].join("\n");
+  }
+
+  if (asksSpending && asksSpecificWindow) {
+    return [
+      "I couldn't reach the financial model, so I can't safely calculate spending for that specific historical window from the shortened display list.",
+      "",
+      "Please try again shortly. I won't omit transactions or count transfers into your own card or Vault as spending.",
+    ].join("\n");
+  }
+
+  if (asksSpending) {
+    const categories = ctx.spendingByCategory.slice(0, 5);
+    return [
+      "I couldn't reach the financial model, so this breakdown comes directly from your recorded activity.",
+      "",
+      `You spent ${formatMoney(ctx.totalExpenses, ctx.currency)} in ${ctx.periodLabel}.`,
+      ...(categories.length
+        ? categories.map((category) => `- ${category.label}: ${formatMoney(category.total, ctx.currency)}`)
+        : ["No recorded expenses were found in this period."]),
+    ].join("\n");
+  }
+
+  if (asksIncome && period) {
+    return [
+      "I couldn't reach the financial model, so this answer comes directly from the precomputed period totals in your PulsePay records.",
+      "",
+      ...periods.map(
+        (item) => `- ${item.label}: received ${formatMoney(item.income, ctx.currency)}`,
+      ),
+    ].join("\n");
+  }
+
+  if (asksIncome && asksSpecificWindow) {
+    return [
+      "I couldn't reach the financial model, so I can't safely calculate income for that specific day from the period summary.",
+      "",
+      "Please try again shortly. I won't report the whole period's income as though it was one day's total.",
+    ].join("\n");
+  }
+
+  if (asksIncome) {
+    return [
+      "I couldn't reach the financial model, so this answer comes directly from your recorded activity.",
+      "",
+      `You received ${formatMoney(ctx.totalIncome, ctx.currency)} in ${ctx.periodLabel}.`,
+    ].join("\n");
+  }
+
+  if (ctx.noteSearch) {
+    const matches = ctx.noteSearch.matches.slice(0, 8);
+    if (matches.length === 0) {
+      return [
+        "I couldn't reach the financial model, but the records search completed.",
+        "",
+        `I found no transaction whose description or narration matched “${ctx.noteSearch.term}”.`,
+        "Try a different word from the narration, or include a date or amount when the financial model is available again.",
+      ].join("\n");
+    }
+    return [
+      "I couldn't reach the financial model, so these are the matching transactions from your PulsePay record text.",
+      "",
+      ...matches.map(
+        (match) =>
+          `- ${match.date} ${match.timeOfDay} | ${match.direction === "in" ? "+" : "-"}${formatMoney(match.amount, ctx.currency)} | ${match.label}`
+          + `${match.counterparty ? ` | ${match.direction === "in" ? "from" : "to"} ${match.counterparty}` : ""}`
+          + `${match.bank ? ` | ${match.bank}` : ""}`
+          + ` | ${match.note || "no narration"} | ${match.status}`,
+      ),
+      ...(ctx.noteSearch.truncated ? ["", "More matches exist; refine the narration wording to narrow the list."] : []),
+    ].join("\n");
+  }
+
+  if (/\b(?:transaction|transfer|payment|debit|credit|sent|recent|last)\b/.test(intent)) {
+    const recent = { ...ctx, recentTransactions: ctx.recentTransactions.slice(0, 8) };
+    return [
+      "I couldn't reach the financial model, so I'm showing only transactions present in your PulsePay records.",
+      "",
+      `I can see ${ctx.transactionCount} recorded transaction${ctx.transactionCount === 1 ? "" : "s"} in ${ctx.periodLabel}.`,
+      formatRecentTransactions(recent),
+      "",
+      "If the transaction is not listed, ask again using wording from its description or narration so I can search the available record text.",
+    ].join("\n");
+  }
+
   return [
-    "Here are your current figures.",
+    "I couldn't reach the financial model, so here are the current figures from your PulsePay records.",
     "",
     formatFinancialContext(ctx),
   ].join("\n");
