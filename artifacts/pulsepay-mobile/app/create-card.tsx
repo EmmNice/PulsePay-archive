@@ -332,7 +332,9 @@ function CreateCardScreen() {
   const issuerPending =
     issuerCode === 'ISSUER_KYC_PENDING' || issuerCode === 'ISSUER_CUSTOMER_MISSING';
   const issuerRefused =
-    issuerCode === 'ISSUER_KYC_REJECTED' || issuerCode === 'ISSUER_NOT_CONFIGURED';
+    issuerCode === 'ISSUER_KYC_REJECTED' ||
+    issuerCode === 'ISSUER_KYC_ACTION_REQUIRED' ||
+    issuerCode === 'ISSUER_NOT_CONFIGURED';
 
   const liveCards = (cardsQ.data ?? []).filter((c) => c.status !== 'terminated');
   const heldCurrencies = new Set(liveCards.map((c) => (c.currency ?? '').toUpperCase()));
