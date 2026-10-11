@@ -798,6 +798,7 @@ export async function cardEligibilityFor(
 
   if (!record?.customerId) {
     void enqueueAllApprovedTiers(userId, "eligibility_check_self_heal").catch(() => {});
+    void reviveSkippedCardKycSync(userId, "eligibility_check_self_heal").catch(() => {});
     return {
       ...base,
       eligible: false,
@@ -809,13 +810,15 @@ export async function cardEligibilityFor(
   }
 
   const withSynced = { ...base, syncedKycTier: record.syncedKycTier };
+  const tierDelivered = (record.syncedKycTier ?? 0) >= requiredTier;
 
-  if (record.cardEligible === false && issuerHasReachedVerdict(record.status)) {
+  // A Tier-1 customer can truthfully be ineligible while their Tier-2 document is still queued.
+  // Treat provider rejection as final only after the required tier was actually delivered.
+  if (tierDelivered && record.cardEligible === false && issuerHasReachedVerdict(record.status)) {
     return { ...withSynced, ...ISSUER_REJECTED };
   }
 
-  if (record.cardEligible !== true || (record.syncedKycTier ?? 0) < requiredTier) {
-    const tierDelivered = (record.syncedKycTier ?? 0) >= requiredTier;
+  if (record.cardEligible !== true || !tierDelivered) {
     if (tierDelivered) {
       const refreshed = await refreshIssuerVerdict(userId, provider, record.customerId, currency);
       if (refreshed?.cardEligible === true) {

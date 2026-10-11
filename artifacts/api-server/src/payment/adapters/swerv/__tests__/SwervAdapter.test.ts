@@ -841,6 +841,8 @@ describe("customer status mapping", () => {
     ["verified", "APPROVED"],
     ["FAILED", "FAILED"],
     ["rejected", "FAILED"],
+    ["blocked", "FAILED"],
+    ["suspended", "FAILED"],
   ])("maps %o to %o", async (raw, expected) => {
     request.mockResolvedValueOnce({ id: "cus_1", status: raw });
     expect((await adapter.getCustomer("cus_1")).status).toBe(expected);
@@ -1160,6 +1162,8 @@ describe("Swerv's tier is a word, not a number", () => {
   });
 
   it.each([
+    ["FULL", 2],
+    ["FULL_KYC", 2],
     ["ONE", 1],
     ["TWO", 2],
     ["THREE", 3],
@@ -1190,13 +1194,13 @@ describe("Swerv's tier is a word, not a number", () => {
     expect(parseSwervTier("MONEY")).toBeUndefined();
   });
 
-  it("makes an APPROVED / TWO customer card-eligible end to end", async () => {
+  it("makes an APPROVED / FULL customer card-eligible end to end", async () => {
     request.mockResolvedValueOnce({
       id: "cus_1",
       first_name: "Godson",
       last_name: "Chukwuemeka",
       status: "APPROVED",
-      tier: "TWO",
+      tier: "FULL",
       is_blacklisted: false,
     });
     const customer = await adapter.getCustomer("cus_1");
