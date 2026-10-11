@@ -13,7 +13,8 @@ import { activeEmailProviderName, inboundEmailEnabled } from "../email/send.js";
 import { activeEmailProvider } from "../email/registry.js";
 import { TicketService, type Actor } from "./TicketService.js";
 import { registerLiveChatRoutes } from "./liveChat/routes.js";
-import { assistantReply } from "./liveChat/assistant.js";
+import { customerTriage } from "./liveChat/triage.js";
+import { processSupportTurn } from "./liveChat/workflow.js";
 import { notifyUser } from "../notifications/notifyUser.js";
 import * as liveChat from "./liveChat/store.js";
 import { normaliseTicketReference } from "./reference.js";
@@ -414,13 +415,14 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       const currentSession = await liveChat.sessionById(session.id);
 
       /* A person already owns this conversation (or it is queued/resolved), so AI stays out. */
-      if (!currentSession || currentSession.status !== "AI_ACTIVE") {
+      if (!currentSession || currentSession.status === "HUMAN_ACTIVE" || currentSession.status === "RESOLVED") {
         res.json({
           reply: null,
           handover: currentSession?.status === "ESCALATION_PENDING" || currentSession?.status === "HUMAN_ACTIVE",
           withAgent: currentSession?.status === "HUMAN_ACTIVE",
           sessionId: session.id,
           sessionStatus: currentSession?.status ?? session.status,
+          collection: customerTriage((currentSession ?? session).triageState),
         });
         return;
       }
@@ -438,72 +440,34 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
           text: m.text,
         }));
 
-      const outcome = await assistantReply({ user, message: text, history });
-
-      let replyPersisted = false;
-      if (!outcome.degraded) {
-        try {
-          await liveChat.appendMessage({
-            sessionId: session.id,
-            author: "assistant",
-            text: outcome.reply,
-            authorName: "PulsePay Support",
-          });
-          replyPersisted = true;
-        } catch (error) {
-          if (!(error instanceof liveChat.ChatStateError && error.code === "INVALID_CHAT_STATE")) throw error;
-          const authoritative = await liveChat.sessionById(session.id);
-          res.json({
-            reply: null,
-            handover: authoritative?.status === "ESCALATION_PENDING" || authoritative?.status === "HUMAN_ACTIVE",
-            withAgent: authoritative?.status === "HUMAN_ACTIVE",
-            sessionId: session.id,
-            sessionStatus: authoritative?.status ?? session.status,
-          });
-          return;
-        }
-      }
-
-      let status = session.status as string;
-      let handover = false;
-      if (outcome.handover && replyPersisted) {
-        const dossier = await liveChat.createEscalation(session.id, {
-          category: "general",
-          referenceAvailable: false,
-          issueDescription: text,
-          troubleshootingContext: history.slice(-6).map((turn) => `${turn.role}: ${turn.text}`).join("\n"),
-          summary: outcome.reply || null,
-          reason: "AI requested professional support",
-          priority: "NORMAL",
+      const result = await processSupportTurn({ sessionId: session.id, user, message: text, history });
+      if (result.escalationCreated) {
+        await notifyUser({
+          userId,
+          title: "Professional support requested",
+          body: "Your chat is in the support queue. We’ll let you know when a team member joins.",
+          type: "info",
+          channelId: "general",
+          data: { route: "support-chat", sessionId: session.id, status: "ESCALATION_PENDING" },
+          actionType: "INTERNAL_ROUTE",
+          actionTarget: `/support/chat/${session.id}`,
+          actionLabel: "Open chat",
+          dedupeKey: `support-chat-escalated:${session.id}`,
         });
-        status = dossier?.session.status ?? status;
-        handover = dossier?.created ?? false;
-        if (dossier?.created) {
-          await notifyUser({
-            userId,
-            title: "Professional support requested",
-            body: "Your chat is in the support queue. We’ll let you know when a team member joins.",
-            type: "info",
-            channelId: "general",
-            data: { route: "support-chat", sessionId: session.id, status: "ESCALATION_PENDING" },
-            actionType: "INTERNAL_ROUTE",
-            actionTarget: `/support/chat/${session.id}`,
-            actionLabel: "Open chat",
-            dedupeKey: `support-chat-escalated:${session.id}`,
-          });
-        }
       }
 
       res.json({
-        reply: outcome.reply,
-        handover,
+        reply: result.reply,
+        handover: result.escalationCreated,
+        withAgent: result.session.status === "HUMAN_ACTIVE",
         sessionId: session.id,
-        sessionStatus: status,
+        sessionStatus: result.session.status,
+        collection: customerTriage(result.triage),
         /*
          * `ticketReference` is deliberately absent now. There is no case for a chat, and returning a
          * reference would put one back on the customer's screen.
          */
-        ...(outcome.degraded ? { degraded: true } : {}),
+        ...(result.degraded ? { degraded: true } : {}),
       });
     } catch (e: any) {
       console.error("[Support Chat] Error:", e?.message);

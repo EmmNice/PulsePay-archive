@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
-import type { EscalationInput } from "../store.js";
+import type { TriageState } from "../triage.js";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 const pg = new PGlite();
@@ -33,19 +33,27 @@ async function session(userId = "user-1") {
   return store.openSessionFor(userId);
 }
 
-async function escalate(id: number, overrides: Partial<EscalationInput> = {}) {
-  return store.createEscalation(id, {
+async function escalate(id: number, overrides: Partial<TriageState> = {}) {
+  const triage = {
+    version: 1 as const,
+    humanRequested: true,
     category: "transfer",
+    issueType: "delayed",
+    referenceDisposition: "provided" as const,
     referenceDetails: { reference: "PP-TEST-1" },
-    referenceAvailable: true,
-    issueDescription: "Transfer pending after troubleshooting",
-    troubleshootingContext: "Customer checked recipient details",
-    summary: "Provider confirmation is needed",
-    missingInformation: null,
-    reason: "AI could not safely resolve the transfer state",
-    priority: "HIGH",
+    description: "Transfer pending after troubleshooting",
+    expectedResolution: "Complete the transfer or explain the delay",
+    troubleshooting: ["Customer checked recipient details"],
+    verifiedKnowledge: [],
+    noVerifiedKnowledge: false,
+    missingFields: [],
+    urgent: false,
+    priority: "HIGH" as const,
+    handoverReason: "Professional review is required",
     ...overrides,
-  });
+  } satisfies TriageState;
+  await store.updateTriage(id, triage);
+  return store.createEscalation(id);
 }
 
 describe("authoritative support state", () => {
@@ -84,9 +92,12 @@ describe("messages", () => {
     expect((await store.messagesSince(s.id)).map((m) => m.seq)).toEqual([1, 2]);
   });
 
-  it("refuses AI output once escalation has begun", async () => {
+  it("allows pending collection but refuses AI output after explicit takeover", async () => {
     const s = await session();
     await escalate(s.id);
+    await expect(store.appendMessage({ sessionId: s.id, author: "assistant", text: "one final collection question" }))
+      .resolves.toMatchObject({ message: { author: "assistant" } });
+    await store.takeOverSession(s.id, "staff-1", "Ada Obi");
     await expect(store.appendMessage({ sessionId: s.id, author: "assistant", text: "late AI reply" }))
       .rejects.toMatchObject({ code: "INVALID_CHAT_STATE" });
   });
@@ -119,7 +130,7 @@ describe("escalation dossier", () => {
   it("is idempotent and keeps exactly one dossier", async () => {
     const s = await session();
     const first = await escalate(s.id);
-    const retry = await escalate(s.id, { issueDescription: "different retry payload" });
+    const retry = await escalate(s.id, { description: "different retry payload" });
     expect(first?.created).toBe(true);
     expect(retry?.created).toBe(false);
     expect(retry?.escalation.id).toBe(first?.escalation.id);
@@ -189,10 +200,10 @@ describe("persisted queue", () => {
     const normal = await session("normal");
     const urgent = await session("urgent");
     await escalate(normal.id, { priority: "NORMAL" });
-    await escalate(urgent.id, { priority: "URGENT", category: "fraud" });
+    await escalate(urgent.id, { priority: "URGENT", category: "security", issueType: "fraud", urgent: true });
     const queue = await store.agentQueue();
     expect(queue.map((item) => item.id)).toEqual([urgent.id, normal.id]);
-    expect(queue[0].escalation).toMatchObject({ category: "fraud", priority: "URGENT" });
+    expect(queue[0].escalation).toMatchObject({ category: "security", priority: "URGENT" });
     const raw = await pg.query<{ id: number; created_at: string }>(
       `SELECT id, created_at FROM support_chat_escalations WHERE session_id = $1`,
       [urgent.id],

@@ -34,7 +34,12 @@ vi.mock("../../../db.js", () => ({ pool, db: fakeDb }));
 vi.mock("../../../db", () => ({ pool, db: fakeDb }));
 vi.mock("../../../notifications/notifyUser.js", () => ({ notifyUser }));
 vi.mock("../assistant.js", () => ({
-  assistantReply: vi.fn(async () => ({ reply: "I’m escalating this safely.", handover: true, degraded: false })),
+  assistantReply: vi.fn(async () => ({
+    reply: "I’m escalating this safely.",
+    handover: true,
+    degraded: false,
+    verifiedKnowledge: [],
+  })),
 }));
 
 const { supportAiCommands } = await import("../../../migrate_support_ai.js");
@@ -82,17 +87,24 @@ beforeAll(async () => {
 
   const session = await store.openSessionFor("customer-1");
   sessionId = session.id;
-  await store.createEscalation(session.id, {
+  await store.updateTriage(session.id, {
+    version: 1,
+    humanRequested: true,
     category: "transfer",
+    issueType: "delayed",
+    referenceDisposition: "provided",
     referenceDetails: { reference: "PP-SAFE-1" },
-    referenceAvailable: true,
-    issueDescription: "Transfer pending",
-    troubleshootingContext: "Recipient details checked",
-    summary: "Provider confirmation required",
-    missingInformation: null,
-    reason: "AI could not verify provider state",
+    description: "Transfer pending",
+    expectedResolution: "Complete the transfer",
+    troubleshooting: ["Recipient details checked"],
+    verifiedKnowledge: [],
+    noVerifiedKnowledge: false,
+    missingFields: [],
+    urgent: false,
     priority: "HIGH",
+    handoverReason: "AI could not verify provider state",
   });
+  await store.createEscalation(session.id);
 });
 
 afterAll(async () => {
@@ -109,17 +121,34 @@ describe("customer AI handover", () => {
     });
     const openedBody = await opened.json() as any;
     const id = openedBody.session.id;
-    const sent = await fetch(`${base}/api/support/chat/sessions/${id}/messages`, {
+    const send = (text: string, token: string) => fetch(`${base}/api/support/chat/sessions/${id}/messages`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-user-id": "customer-ai" },
-      body: JSON.stringify({ text: "My transfer needs professional review", clientToken: "customer-ai-1" }),
+      body: JSON.stringify({ text, clientToken: token }),
     });
+    const issue = await send("I need a human because my transfer is still pending", "customer-ai-1");
+    expect(issue.status).toBe(200);
+    expect(await issue.json()).toMatchObject({
+      handover: false,
+      session: { status: "AI_ACTIVE", triage: { missingFields: expect.arrayContaining(["reference", "expected_resolution"]) } },
+    });
+    const unavailable = await send("reference unavailable", "customer-ai-2");
+    expect(unavailable.status).toBe(200);
+    expect(await unavailable.json()).toMatchObject({
+      handover: false,
+      session: { triage: { referenceDisposition: "unavailable" } },
+    });
+    const sent = await send("I want the transfer completed or the delay explained", "customer-ai-3");
     expect(sent.status).toBe(200);
     expect((await sent.json() as any)).toMatchObject({
       handover: true,
       session: { status: "ESCALATION_PENDING" },
     });
-    expect((await store.escalationForSession(id))?.issueDescription).toBe("My transfer needs professional review");
+    expect(await store.escalationForSession(id)).toMatchObject({
+      issueDescription: expect.stringContaining("transfer is still pending"),
+      referenceDisposition: "unavailable",
+      referenceAvailable: false,
+    });
     const call = notifyUser.mock.calls.find(([input]) => input.dedupeKey === `support-chat-escalated:${id}`)?.[0];
     expect(call).toMatchObject({
       userId: "customer-ai",

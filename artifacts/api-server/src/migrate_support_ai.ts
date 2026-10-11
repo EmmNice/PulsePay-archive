@@ -77,10 +77,13 @@ export function supportAiCommands(): string[] {
        status VARCHAR NOT NULL DEFAULT 'AI_ACTIVE'
               CHECK (status IN ('AI_ACTIVE', 'ESCALATION_PENDING', 'HUMAN_ACTIVE', 'RESOLVED')),
        title TEXT, preview TEXT, next_seq INTEGER NOT NULL DEFAULT 0,
+       triage_state JSONB NOT NULL DEFAULT '{}'::jsonb,
        agent_staff_id VARCHAR, agent_name TEXT, waiting_since TIMESTAMPTZ,
        claimed_at TIMESTAMPTZ, closed_at TIMESTAMPTZ, closed_by VARCHAR,
        created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
      )`,
+    `ALTER TABLE support_chat_sessions
+       ADD COLUMN IF NOT EXISTS triage_state JSONB NOT NULL DEFAULT '{}'::jsonb`,
     // Existing deployments still carry the original default and generated CHECK name. Drop every
     // CHECK that constrains status before transforming rows, without assuming its generated name.
     `ALTER TABLE support_chat_sessions ALTER COLUMN status DROP DEFAULT`,
@@ -124,6 +127,8 @@ export function supportAiCommands(): string[] {
        id SERIAL PRIMARY KEY,
        session_id INTEGER NOT NULL REFERENCES support_chat_sessions(id) ON DELETE CASCADE,
        category VARCHAR NOT NULL DEFAULT 'general',
+       reference_disposition VARCHAR NOT NULL DEFAULT 'unknown'
+                             CHECK (reference_disposition IN ('unknown', 'provided', 'unavailable', 'not_applicable')),
        reference_details JSONB,
        reference_available BOOLEAN NOT NULL DEFAULT FALSE,
        issue_description TEXT NOT NULL,
@@ -145,6 +150,27 @@ export function supportAiCommands(): string[] {
        resolution_notes TEXT,
        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
      )`,
+    `ALTER TABLE support_chat_escalations
+       ADD COLUMN IF NOT EXISTS reference_disposition VARCHAR NOT NULL DEFAULT 'unknown'`,
+    `UPDATE support_chat_escalations
+        SET reference_disposition = CASE WHEN reference_available THEN 'provided' ELSE 'unknown' END
+      WHERE reference_disposition NOT IN ('unknown', 'provided', 'unavailable', 'not_applicable')
+         OR (reference_disposition = 'unknown' AND reference_available)`,
+    `DO $$
+       BEGIN
+         IF NOT EXISTS (
+           SELECT 1 FROM pg_constraint c
+           JOIN pg_class t ON t.oid = c.conrelid
+           JOIN pg_namespace n ON n.oid = t.relnamespace
+           WHERE c.conname = 'support_chat_escalations_reference_disposition_check'
+             AND t.relname = 'support_chat_escalations'
+             AND n.nspname = current_schema()
+         ) THEN
+           ALTER TABLE support_chat_escalations
+             ADD CONSTRAINT support_chat_escalations_reference_disposition_check
+             CHECK (reference_disposition IN ('unknown', 'provided', 'unavailable', 'not_applicable'));
+         END IF;
+       END $$`,
     `CREATE UNIQUE INDEX IF NOT EXISTS support_chat_escalations_session_idx
        ON support_chat_escalations (session_id)`,
     `CREATE INDEX IF NOT EXISTS support_chat_escalations_priority_idx

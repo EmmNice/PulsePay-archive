@@ -1,4 +1,11 @@
 import { pool } from "../../db.js";
+import {
+  escalationSnapshot,
+  normaliseTriage,
+  redactSupportText,
+  type ReferenceDisposition,
+  type TriageState,
+} from "./triage.js";
 
 export type SessionStatus = "AI_ACTIVE" | "ESCALATION_PENDING" | "HUMAN_ACTIVE" | "RESOLVED";
 export type ChatAuthor = "customer" | "assistant" | "agent" | "system";
@@ -22,6 +29,7 @@ export interface ChatSession {
   status: SessionStatus;
   title: string | null;
   preview: string | null;
+  triageState: TriageState;
   agentStaffId: string | null;
   agentName: string | null;
   waitingSince: string | null;
@@ -35,6 +43,7 @@ export interface ChatEscalation {
   id: number;
   sessionId: number;
   category: string;
+  referenceDisposition: ReferenceDisposition;
   referenceDetails: Record<string, unknown> | null;
   referenceAvailable: boolean;
   issueDescription: string;
@@ -74,6 +83,7 @@ function mapSession(r: any): ChatSession {
     status: r.status,
     title: r.title ?? null,
     preview: r.preview ?? null,
+    triageState: normaliseTriage(r.triage_state),
     agentStaffId: r.agent_staff_id ?? null,
     agentName: r.agent_name ?? null,
     waitingSince: r.waiting_since ?? null,
@@ -89,6 +99,8 @@ function mapEscalation(r: any): ChatEscalation {
     id: r.escalation_id ?? r.id,
     sessionId: r.escalation_session_id ?? r.session_id,
     category: r.category ?? r.escalation_category,
+    referenceDisposition: r.reference_disposition ?? r.escalation_reference_disposition
+      ?? ((r.reference_available ?? r.escalation_reference_available) ? "provided" : "unknown"),
     referenceDetails: r.reference_details ?? r.escalation_reference_details ?? null,
     referenceAvailable: r.reference_available ?? r.escalation_reference_available ?? false,
     issueDescription: r.issue_description ?? r.escalation_issue_description,
@@ -200,6 +212,35 @@ export async function sessionById(id: number): Promise<ChatSession | null> {
   return rows[0] ? mapSession(rows[0]) : null;
 }
 
+export async function updateTriage(
+  sessionId: number,
+  update: TriageState | ((current: TriageState) => TriageState),
+  allowedStatuses?: readonly SessionStatus[],
+): Promise<TriageState> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const locked = await client.query(`SELECT * FROM support_chat_sessions WHERE id = $1 FOR UPDATE`, [sessionId]);
+    if (!locked.rows[0]) throw new ChatStateError("CHAT_NOT_FOUND", "Unknown conversation.");
+    if (allowedStatuses && !allowedStatuses.includes(locked.rows[0].status)) {
+      throw new ChatStateError("INVALID_CHAT_STATE", "Triage collection is no longer active.");
+    }
+    const current = normaliseTriage(locked.rows[0].triage_state);
+    const next = normaliseTriage(typeof update === "function" ? update(current) : update);
+    await client.query(
+      `UPDATE support_chat_sessions SET triage_state = $2::jsonb, updated_at = now() WHERE id = $1`,
+      [sessionId, JSON.stringify(next)],
+    );
+    await client.query("COMMIT");
+    return next;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 export async function escalationForSession(sessionId: number): Promise<ChatEscalation | null> {
   const { rows } = await pool.query(
     `SELECT * FROM support_chat_escalations WHERE session_id = $1`,
@@ -235,6 +276,8 @@ export interface AppendInput {
 }
 
 async function insertMessage(client: any, input: AppendInput): Promise<ChatMessage> {
+  const safeText = redactSupportText(input.text);
+  if (!safeText) throw new Error("a message with no text cannot be appended");
   const seqRow = await client.query(
     `UPDATE support_chat_sessions SET next_seq = next_seq + 1, updated_at = now()
       WHERE id = $1 RETURNING next_seq`,
@@ -247,14 +290,14 @@ async function insertMessage(client: any, input: AppendInput): Promise<ChatMessa
        (session_id, seq, author, author_staff_id, author_name, text, client_token)
      VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
     [input.sessionId, seq, input.author, input.authorStaffId ?? null, input.authorName ?? null,
-      input.text.trim(), input.clientToken ?? null],
+      safeText, input.clientToken ?? null],
   );
   await client.query(
     `UPDATE support_chat_sessions
         SET preview = $2,
             title = COALESCE(title, CASE WHEN $3::text = 'customer' THEN $4::text ELSE NULL END)
       WHERE id = $1`,
-    [input.sessionId, input.text.trim().slice(0, 160), input.author, titleFrom(input.text)],
+    [input.sessionId, safeText.slice(0, 160), input.author, titleFrom(safeText)],
   );
   await notify(client, input.sessionId, { seq });
   return mapMessage(inserted.rows[0]);
@@ -264,8 +307,8 @@ function assertMessageAllowed(session: ChatSession, input: AppendInput): void {
   if (session.status === "RESOLVED" && input.author !== "system") {
     throw new ChatStateError("CHAT_RESOLVED", "This conversation is resolved.");
   }
-  if (input.author === "assistant" && session.status !== "AI_ACTIVE") {
-    throw new ChatStateError("INVALID_CHAT_STATE", "AI cannot reply after escalation.");
+  if (input.author === "assistant" && !["AI_ACTIVE", "ESCALATION_PENDING"].includes(session.status)) {
+    throw new ChatStateError("INVALID_CHAT_STATE", "AI cannot reply after a specialist takes over.");
   }
   if (input.author === "agent") {
     if (session.status !== "HUMAN_ACTIVE") {
@@ -314,21 +357,11 @@ export async function appendMessage(input: AppendInput): Promise<{ message: Chat
   }
 }
 
-export interface EscalationInput {
-  category: string;
-  referenceDetails?: Record<string, unknown> | null;
-  referenceAvailable?: boolean;
-  issueDescription: string;
-  troubleshootingContext?: string | null;
-  summary?: string | null;
-  missingInformation?: string | null;
-  reason: string;
-  priority?: EscalationPriority;
-}
+export type EscalationInput = ReturnType<typeof escalationSnapshot>;
 
 export async function createEscalation(
   sessionId: number,
-  input: EscalationInput,
+  assistantReply?: string,
 ): Promise<{ session: ChatSession; escalation: ChatEscalation; created: boolean } | null> {
   const client = await pool.connect();
   try {
@@ -348,21 +381,48 @@ export async function createEscalation(
       await client.query("COMMIT");
       return null;
     }
+    // Build the immutable dossier from the row locked above. Route-local or model-provided
+    // payloads cannot bypass taxonomy, readiness, priority, or minimisation policy.
+    const input = escalationSnapshot(current.triageState);
     const changed = await client.query(
       `UPDATE support_chat_sessions
           SET status = 'ESCALATION_PENDING', waiting_since = COALESCE(waiting_since, now()), updated_at = now()
         WHERE id = $1 AND status = 'AI_ACTIVE' RETURNING *`,
       [sessionId],
     );
+    if (!changed.rows[0]) {
+      const concurrent = await client.query(`SELECT * FROM support_chat_escalations WHERE session_id = $1`, [sessionId]);
+      await client.query("COMMIT");
+      return concurrent.rows[0]
+        ? { session: (await sessionById(sessionId))!, escalation: mapEscalation(concurrent.rows[0]), created: false }
+        : null;
+    }
     const inserted = await client.query(
       `INSERT INTO support_chat_escalations
-         (session_id, category, reference_details, reference_available, issue_description,
+         (session_id, category, reference_disposition, reference_details, reference_available, issue_description,
           troubleshooting_context, summary, missing_information, reason, priority)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
-      [sessionId, input.category, input.referenceDetails ? JSON.stringify(input.referenceDetails) : null,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+       ON CONFLICT (session_id) DO NOTHING RETURNING *`,
+      [sessionId, input.category, input.referenceDisposition,
+        input.referenceDetails ? JSON.stringify(input.referenceDetails) : null,
         input.referenceAvailable ?? false, input.issueDescription.trim(), input.troubleshootingContext ?? null,
         input.summary ?? null, input.missingInformation ?? null, input.reason.trim(), input.priority ?? "NORMAL"],
     );
+    if (!inserted.rows[0]) {
+      const concurrent = await client.query(`SELECT * FROM support_chat_escalations WHERE session_id = $1`, [sessionId]);
+      await client.query("COMMIT");
+      return concurrent.rows[0]
+        ? { session: (await sessionById(sessionId))!, escalation: mapEscalation(concurrent.rows[0]), created: false }
+        : null;
+    }
+    if (assistantReply?.trim()) {
+      await insertMessage(client, {
+        sessionId,
+        author: "assistant",
+        text: assistantReply,
+        authorName: "PulsePay Support",
+      });
+    }
     await insertMessage(client, {
       sessionId,
       author: "system",
@@ -371,6 +431,37 @@ export async function createEscalation(
     await notify(client, sessionId, { status: true, queue: true });
     await client.query("COMMIT");
     return { session: mapSession(changed.rows[0]), escalation: mapEscalation(inserted.rows[0]), created: true };
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function refreshPendingEscalation(sessionId: number): Promise<ChatEscalation | null> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const locked = await client.query(`SELECT * FROM support_chat_sessions WHERE id = $1 FOR UPDATE`, [sessionId]);
+    if (!locked.rows[0] || locked.rows[0].status !== "ESCALATION_PENDING") {
+      await client.query("COMMIT");
+      return null;
+    }
+    const input = escalationSnapshot(mapSession(locked.rows[0]).triageState);
+    const updated = await client.query(
+      `UPDATE support_chat_escalations
+          SET category = $2, reference_disposition = $3, reference_details = $4, reference_available = $5,
+              issue_description = $6, troubleshooting_context = $7, summary = $8,
+              missing_information = $9, reason = $10, priority = $11, updated_at = now()
+        WHERE session_id = $1 AND assigned_staff_id IS NULL RETURNING *`,
+      [sessionId, input.category, input.referenceDisposition,
+        input.referenceDetails ? JSON.stringify(input.referenceDetails) : null,
+        input.referenceAvailable, input.issueDescription, input.troubleshootingContext, input.summary,
+        input.missingInformation, input.reason, input.priority],
+    );
+    await client.query("COMMIT");
+    return updated.rows[0] ? mapEscalation(updated.rows[0]) : null;
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     throw error;
@@ -528,7 +619,8 @@ export async function agentQueue(limit = 100): Promise<QueueSession[]> {
               WHERE m.session_id = s.id AND m.author = 'customer'
                 AND (s.claimed_at IS NULL OR m.created_at > s.claimed_at))::int AS unread_from_customer,
             e.id AS escalation_id, e.session_id AS escalation_session_id,
-            e.category AS escalation_category, e.reference_details AS escalation_reference_details,
+            e.category AS escalation_category, e.reference_disposition AS escalation_reference_disposition,
+            e.reference_details AS escalation_reference_details,
             e.reference_available AS escalation_reference_available,
             e.issue_description AS escalation_issue_description,
             e.troubleshooting_context AS escalation_troubleshooting_context,

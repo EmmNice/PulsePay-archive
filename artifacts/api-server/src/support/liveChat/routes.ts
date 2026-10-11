@@ -6,7 +6,9 @@ import { users } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { notifyUser } from "../../notifications/notifyUser.js";
 import { supportChatLimiter } from "../../security";
-import { assistantReply, type AssistantTurn } from "./assistant.js";
+import type { AssistantTurn } from "./assistant.js";
+import { customerTriage } from "./triage.js";
+import { processSupportTurn } from "./workflow.js";
 import * as store from "./store.js";
 import { mintQueueTicket, mintTicket } from "./ticket.js";
 
@@ -39,6 +41,7 @@ function customerSession(session: store.ChatSession) {
     status: session.status,
     title: session.title,
     preview: session.preview,
+    triage: customerTriage(session.triageState),
     agentName: session.agentName,
     waitingSince: session.waitingSince,
     claimedAt: session.claimedAt,
@@ -179,7 +182,7 @@ export function registerLiveChatRoutes(app: Express, deps: Deps): void {
           clientToken: String(req.body?.clientToken ?? "").trim() || null,
         });
         let current = (await store.sessionById(initial.id))!;
-        if (deduped || current.status !== "AI_ACTIVE") {
+        if (deduped || current.status === "HUMAN_ACTIVE" || current.status === "RESOLVED") {
           res.json({ message: customerMessage(message), session: customerSession(current), deduped: deduped || undefined });
           return;
         }
@@ -187,7 +190,7 @@ export function registerLiveChatRoutes(app: Express, deps: Deps): void {
         // Re-read immediately before invoking AI. Persistence independently refuses assistant output
         // unless the row is still AI_ACTIVE, closing the race with a concurrent escalation.
         current = (await store.sessionById(initial.id))!;
-        if (current.status !== "AI_ACTIVE") {
+        if (current.status === "HUMAN_ACTIVE" || current.status === "RESOLVED") {
           res.json({ message: customerMessage(message), session: customerSession(current) });
           return;
         }
@@ -195,52 +198,20 @@ export function registerLiveChatRoutes(app: Express, deps: Deps): void {
         if (!user) return void res.status(404).json({ message: "Account not found" });
         const historyMessages = await store.messagesSince(initial.id, 0);
         const history = turnsFor(historyMessages);
-        const outcome = await assistantReply({ user, message: text, history: history.slice(0, -1) });
-
-        let replyPersisted = false;
-        if (!outcome.degraded) {
-          try {
-            await store.appendMessage({
-              sessionId: initial.id,
-              author: "assistant",
-              text: outcome.reply,
-              authorName: "PulsePay Support",
-            });
-            replyPersisted = true;
-          } catch (error) {
-            if (!(error instanceof store.ChatStateError && error.code === "INVALID_CHAT_STATE")) throw error;
-          }
-        }
-
-        let escalationCreated = false;
-        if (outcome.handover && replyPersisted) {
-          const dossier = await store.createEscalation(initial.id, {
-            category: "general",
-            referenceAvailable: false,
-            issueDescription: text,
-            troubleshootingContext: history
-              .slice(-6)
-              .map((turn) => `${turn.role}: ${turn.text}`)
-              .join("\n"),
-            summary: outcome.reply || null,
-            missingInformation: null,
-            reason: "AI requested professional support",
-            priority: "NORMAL",
-          });
-          if (dossier) {
-            current = dossier.session;
-            escalationCreated = dossier.created;
-            if (dossier.created) await notifyEscalated(initial.userId, initial.id);
-          }
-        } else {
-          current = (await store.sessionById(initial.id))!;
-        }
+        const result = await processSupportTurn({
+          sessionId: initial.id,
+          user,
+          message: text,
+          history: history.slice(0, -1),
+        });
+        current = result.session;
+        if (result.escalationCreated) await notifyEscalated(initial.userId, initial.id);
 
         res.json({
           message: customerMessage(message),
-          reply: replyPersisted ? outcome.reply : undefined,
-          degraded: outcome.degraded || undefined,
-          handover: escalationCreated,
+          reply: result.reply ?? undefined,
+          degraded: result.degraded || undefined,
+          handover: result.escalationCreated,
           session: customerSession(current),
         });
       } catch (err: any) {
