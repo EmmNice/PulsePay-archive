@@ -5,7 +5,7 @@ import { users } from "@workspace/db";
 import { decryptPii } from "../kyc";
 import { describeDateOfBirthProblem, resolveDateOfBirth } from "../userDateOfBirth.js";
 import { cardIssuerFor, cardIssuerName, cardIssuingConfigured, type CardCurrency } from "./issuer";
-import { getProviderCustomer, saveProviderCustomer } from "../payment/providerCustomers";
+import { getProviderCustomer, isProviderCustomerAvailableForAdoption, saveProviderCustomer } from "../payment/providerCustomers";
 import type { ProviderName } from "../payment/types/IPaymentProvider";
 import type { CustomerDTO, VerifiedKycProfile } from "../payment/types/dtos";
 import { UnsupportedOperationError } from "../payment/types/errors";
@@ -706,7 +706,33 @@ async function syncOne(
   } catch (err) {
     if (err instanceof UnsupportedOperationError) return { kind: "skipped", detail: err.message };
     const message = err instanceof Error ? err.message : String(err);
-    if (/has been used by another customer/i.test(message)) return { kind: "skipped", detail: `${message} — the identity is already registered at ${provider}; an operator must free or merge that issuer customer before retrying` };
+    if (isDefinitiveIdentityCollision(message)) {
+      const adopted = await reconcileExistingProviderCustomerCollision({
+        userId,
+        provider,
+        requireDurableCollision: false,
+      });
+      if (adopted) {
+        // The create-call fence remains an immutable record that a POST was attempted, while this
+        // marker records that a durable mapping now exists. A subsequent pass therefore performs
+        // normal FULL KYC and never retries POST /customers.
+        await markCustomerMappingAccepted?.();
+        if (tier > 1) {
+          return {
+            kind: "advanced",
+            operation: "adopted_existing_provider_customer",
+            detail: "existing provider customer adopted; FULL KYC is queued for the next claimed pass",
+          };
+        }
+        return { kind: "synced", operation: "adopted_existing_provider_customer" };
+      }
+      const collisionGuidance =
+        "identity has been used by another customer; an operator must free or merge the issuer customer before retrying";
+      return {
+        kind: "skipped",
+        detail: `identity_collision: a unique verified provider customer could not be adopted; ${collisionGuidance}`,
+      };
+    }
     if (/field validation for '?Document'?|Tier\d+\.Document/i.test(message)) return { kind: "skipped", detail: message };
     return { kind: "failed", detail: message };
   }
@@ -888,6 +914,116 @@ function safeQueueRefusalCategory(value: string | null | undefined): string {
   return message ? "other" : "none";
 }
 
+function isDefinitiveIdentityCollision(message: string | null | undefined): boolean {
+  const value = message ?? "";
+  // A transport/timeout result remains ambiguous even if a provider copied a conflicting word
+  // into it. Only a direct duplicate response is safe to reconcile.
+  if (/timeout|timed out|aborted|outcome unknown|unavailable|could not reach|rate limit|(^|[^0-9])429([^0-9]|$)|(^|[^0-9])50[0-9]([^0-9]|$)|validation|(^|[^0-9])(400|422)([^0-9]|$)/i.test(value)) {
+    return false;
+  }
+  return /has been used by another\s+customer|used by another customer|already exists|duplicate|(^|[^0-9])409([^0-9]|$)/i.test(value);
+}
+
+type ExactCustomerLookupIssuer = {
+  findCustomerByExactMatch?: (params: {
+    firstName: string;
+    lastName: string;
+    email: string;
+    phone: string;
+  }) => Promise<CustomerDTO | null>;
+};
+
+async function collisionQueueRowsFor(
+  userId: string,
+  provider: ProviderName,
+  maxTier: number,
+): Promise<Array<{ id: number; tier: number }>> {
+  const result = await db.execute(sql`
+    SELECT id, tier, last_error
+      FROM card_kyc_sync
+     WHERE user_id=${userId}
+       AND provider=${provider}
+       AND tier <= ${maxTier}
+       AND status IN ('skipped','abandoned','needs_review','failed')
+  `);
+  return normaliseRows(result)
+    .filter((row) => isDefinitiveIdentityCollision(String(row.last_error ?? "")))
+    .map((row) => ({ id: Number(row.id), tier: Number(row.tier) }))
+    .filter((row) => Number.isFinite(row.id) && SYNCABLE_TIERS.includes(row.tier));
+}
+
+/**
+ * Reconciles only a definitive identity collision with an adapter-proved unique customer.
+ * It is deliberately not a generic retry/recovery path: no match, unsupported adapter, missing
+ * verified profile, ambiguous provider error, or an already-owned provider ID changes no queue row.
+ */
+export async function reconcileExistingProviderCustomerCollision(args: {
+  userId: string;
+  provider: ProviderName;
+  requireDurableCollision?: boolean;
+}): Promise<CustomerDTO | null> {
+  const { userId, provider, requireDurableCollision = true } = args;
+  if (await getProviderCustomer(userId, provider)) return null;
+
+  const [localUser] = await db
+    .select({ kycTier: users.kycTier })
+    .from(users)
+    .where(eq(users.id, userId));
+  const localTier = localUser?.kycTier ?? 0;
+  if (localTier < FULL_KYC_TIER) return null;
+
+  const built = await buildVerifiedProfile(userId, FULL_KYC_TIER);
+  if (!built.ok) return null;
+  const profile = built.profile;
+  if (!profile.firstName || !profile.lastName || !profile.email || !profile.phone) return null;
+
+  let collisionRows: Array<{ id: number; tier: number }> = [];
+  if (requireDurableCollision) {
+    collisionRows = await collisionQueueRowsFor(userId, provider, localTier);
+    if (collisionRows.length === 0) return null;
+  }
+
+  const issuer = cardIssuerFor(KYC_SYNC_CURRENCY) as ReturnType<typeof cardIssuerFor> & ExactCustomerLookupIssuer;
+  if (typeof issuer.findCustomerByExactMatch !== "function") return null;
+
+  let customer: CustomerDTO | null;
+  try {
+    customer = await issuer.findCustomerByExactMatch({
+      firstName: profile.firstName,
+      lastName: profile.lastName,
+      email: profile.email,
+      phone: profile.phone,
+    });
+  } catch {
+    return null;
+  }
+  if (!customer?.customerId || customer.status === "FAILED") return null;
+  if (!(await isProviderCustomerAvailableForAdoption(userId, provider, customer.customerId))) return null;
+
+  // A provider's current tier/eligibility observation is recorded, but never treated as proof that
+  // this local profile's FULL KYC was delivered. The normal durable worker must still submit/poll.
+  await saveProviderCustomer({
+    userId,
+    provider,
+    customerId: customer.customerId,
+    status: customer.status,
+    tier: customer.providerTier ?? null,
+    cardEligible: customer.cardEligible ?? null,
+  });
+
+  for (const row of collisionRows) {
+    await db.execute(sql`
+      UPDATE card_kyc_sync
+         SET status='pending', attempts=0, next_attempt_at=now(), last_error=NULL,
+             operation='adopted_existing_provider_customer', claim_token=NULL,
+             lease_expires_at=NULL, updated_at=now()
+       WHERE id=${row.id}
+         AND status IN ('skipped','abandoned','needs_review','failed')
+    `);
+  }
+  return customer;
+}
+
 export async function cardEligibilityFor(
   userId: string,
   currency: CardCurrency = KYC_SYNC_CURRENCY,
@@ -939,7 +1075,7 @@ export async function cardEligibilityFor(
   }
 
   const provider = cardIssuerName(currency);
-  const record = await getProviderCustomer(userId, provider);
+  let record = await getProviderCustomer(userId, provider);
 
   if (!record?.customerId) {
     // Self-healing must finish before we describe this as temporary. Previously these were
@@ -949,38 +1085,43 @@ export async function cardEligibilityFor(
     await enqueueAllApprovedTiers(userId, "eligibility_check_self_heal");
     await reviveSkippedCardKycSync(userId, "eligibility_check_self_heal");
     await reviveAbandonedAuthenticationFailures(userId, provider);
-    const queueRows = await cardKycSyncRowsFor(userId);
-    const durable = queueRows.find((row) => row.provider === provider && row.tier >= requiredTier);
-    const terminal = durable?.status === "needs_review"
-      || durable?.status === "abandoned"
-      || durable?.status === "skipped";
+    await reconcileExistingProviderCustomerCollision({ userId, provider });
+    record = await getProviderCustomer(userId, provider);
 
-    if (terminal || !durable) {
-      // Log only machine state and a refusal category. Never log the KYC payload or provider
-      // wording, which may contain identity numbers.
-      const refusal = safeQueueRefusalCategory(durable?.lastError ?? "queue_missing:");
-      console.warn(
-        `[CardEligibility] issuer customer cannot progress automatically: ` +
-          `user=${userId} provider=${provider} tier=${requiredTier} ` +
-          `queue=${durable?.status ?? "missing"} refusal=${refusal}`,
+    if (!record?.customerId) {
+      const queueRows = await cardKycSyncRowsFor(userId);
+      const durable = queueRows.find((row) => row.provider === provider && row.tier >= requiredTier);
+      const terminal = durable?.status === "needs_review"
+        || durable?.status === "abandoned"
+        || durable?.status === "skipped";
+
+      if (terminal || !durable) {
+        // Log only machine state and a refusal category. Never log the KYC payload or provider
+        // wording, which may contain identity numbers.
+        const refusal = safeQueueRefusalCategory(durable?.lastError ?? "queue_missing:");
+        console.warn(
+          `[CardEligibility] issuer customer cannot progress automatically: ` +
+            `user=${userId} provider=${provider} tier=${requiredTier} ` +
+            `queue=${durable?.status ?? "missing"} refusal=${refusal}`,
+        );
+        return { ...base, ...ISSUER_ACTION_REQUIRED };
+      }
+
+      const retryAfterMs = Math.max(
+        1_000,
+        (durable.nextAttemptAt?.getTime() ?? Date.now() + 5_000) - Date.now(),
       );
-      return { ...base, ...ISSUER_ACTION_REQUIRED };
+      return {
+        ...base,
+        eligible: false,
+        code: "ISSUER_CUSTOMER_MISSING",
+        retryable: true,
+        retryAfterMs,
+        message:
+          "We're setting up your card profile now. This usually takes a couple of minutes — " +
+          "check back shortly and you'll be able to create your card.",
+      };
     }
-
-    const retryAfterMs = Math.max(
-      1_000,
-      (durable.nextAttemptAt?.getTime() ?? Date.now() + 5_000) - Date.now(),
-    );
-    return {
-      ...base,
-      eligible: false,
-      code: "ISSUER_CUSTOMER_MISSING",
-      retryable: true,
-      retryAfterMs,
-      message:
-        "We're setting up your card profile now. This usually takes a couple of minutes — " +
-        "check back shortly and you'll be able to create your card.",
-    };
   }
 
   const withSynced = { ...base, syncedKycTier: record.syncedKycTier };

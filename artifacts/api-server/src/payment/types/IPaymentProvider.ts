@@ -18,6 +18,7 @@ import type {
   CardStatusDTO,
   CardTransactionDTO,
   CustomerDTO,
+  CustomerExactMatchLookup,
   VerifiedKycProfile,
   MerchantTokenDTO,
   WebhookEventDTO,
@@ -183,6 +184,12 @@ export interface IPaymentProvider {
   }): Promise<CustomerDTO>;
 
   getCustomer(customerId: string): Promise<CustomerDTO>;
+
+  /**
+   * Optional read-only recovery capability. Implementations must return only a unique exact
+   * verified-identity match, never a candidate collection.
+   */
+  findCustomerByExactMatch?(params: CustomerExactMatchLookup): Promise<CustomerDTO | null>;
 
   submitCustomerKyc(params: {
     customerId: string;

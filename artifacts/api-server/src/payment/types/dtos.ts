@@ -242,6 +242,14 @@ export interface CustomerDTO {
   providerTier?: string;
 }
 
+/** Verified fields used only for an optional, exact provider-customer reconciliation lookup. */
+export interface CustomerExactMatchLookup {
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string;
+}
+
 export interface VerifiedKycProfile {
   tier: number;
   firstName: string;

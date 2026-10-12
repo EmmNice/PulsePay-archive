@@ -17,6 +17,7 @@ import type {
   CardStatusDTO,
   CardTransactionDTO,
   CustomerDTO,
+  CustomerExactMatchLookup,
   CustomerStatus,
   VerifiedKycProfile,
   DisbursementDTO,
@@ -112,6 +113,54 @@ function nonEmpty(value: string | null | undefined): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   return trimmed === "" ? null : trimmed;
+}
+
+interface NormalisedExactIdentity {
+  email: string;
+  firstName: string;
+  lastName: string;
+  phone: string;
+}
+
+function normaliseIdentityText(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const normalised = value.normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleLowerCase("en-US");
+  return normalised || null;
+}
+
+function normaliseExactIdentity(value: CustomerExactMatchLookup): NormalisedExactIdentity | null {
+  const email = normaliseIdentityText(value.email);
+  const firstName = normaliseIdentityText(value.firstName);
+  const lastName = normaliseIdentityText(value.lastName);
+  if (!email || !firstName || !lastName) return null;
+  try {
+    return { email, firstName, lastName, phone: toSwervNigerianPhone(value.phone) };
+  } catch {
+    return null;
+  }
+}
+
+function exactIdentityMatches(
+  candidate: SwervCustomer,
+  expected: NormalisedExactIdentity,
+): boolean {
+  if (
+    normaliseIdentityText(candidate.email) !== expected.email ||
+    normaliseIdentityText(candidate.first_name) !== expected.firstName ||
+    normaliseIdentityText(candidate.last_name) !== expected.lastName
+  ) {
+    return false;
+  }
+
+  // A missing provider phone is insufficient evidence for an identity-binding operation.
+  // Do not adopt on name/email alone; support can reconcile records Swerv cannot identify fully.
+  const candidatePhone = nonEmpty(candidate.phone_number);
+  if (!candidatePhone) return false;
+  try {
+    return toSwervNigerianPhone(candidatePhone) === expected.phone;
+  } catch {
+    return false;
+  }
 }
 
 export class SwervAdapter implements IPaymentProvider {
@@ -528,6 +577,34 @@ export class SwervAdapter implements IPaymentProvider {
       return this.toCustomerDTO(raw);
     } catch (err) {
       throw this.fail(err, "getCustomer");
+    }
+  }
+
+  /**
+   * Searches the authenticated business's customer records only to recover from a definitive
+   * duplicate-identity collision. This intentionally exposes no candidate list: anything except
+   * one exact, non-blacklisted identity match is indistinguishable from no match.
+   */
+  async findCustomerByExactMatch(params: CustomerExactMatchLookup): Promise<CustomerDTO | null> {
+    const expected = normaliseExactIdentity(params);
+    if (!expected) return null;
+
+    try {
+      // Swerv scopes this collection to the authenticated business. Keep identity values out of
+      // paths and logs; the shared client logs only the static method/path on an auth retry.
+      const raw = await swervClient.request<unknown>("GET", "/customers");
+      if (!Array.isArray(raw)) return null;
+
+      const matches = raw
+        .filter((candidate): candidate is SwervCustomer => !!candidate && typeof candidate === "object")
+        .filter((candidate) => !candidate.is_blacklisted && candidate.id)
+        .filter((candidate) => exactIdentityMatches(candidate, expected));
+
+      return matches.length === 1 ? this.toCustomerDTO(matches[0]!) : null;
+    } catch {
+      // Provider error text can echo query/profile fields. Fail closed and intentionally do not
+      // log it from this privacy-sensitive read-only recovery path.
+      return null;
     }
   }
 

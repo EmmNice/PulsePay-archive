@@ -102,6 +102,28 @@ export async function saveProviderCustomer(args: {
   }
 }
 
+export async function isProviderCustomerAvailableForAdoption(
+  userId: string,
+  provider: ProviderName,
+  customerId: string,
+): Promise<boolean> {
+  const db = await database();
+  try {
+    const rows = await db.execute(sql`
+      SELECT user_id
+      FROM provider_customers
+      WHERE provider = ${provider} AND provider_customer_id = ${customerId}
+      LIMIT 2
+    `);
+    const owners = normaliseRows(rows).map((row) => String(row.user_id ?? "")).filter(Boolean);
+    return owners.length === 0 || (owners.length === 1 && owners[0] === userId);
+  } catch {
+    // Adoption is a recovery path. If ownership cannot be proven locally, do not attach the
+    // provider identity to another account.
+    return false;
+  }
+}
+
 export async function findUserByProviderCustomerId(
   provider: ProviderName,
   customerId: string,
@@ -140,12 +162,15 @@ async function readMappingRow(
 }
 
 function firstRow(result: unknown): Record<string, unknown> | null {
-  if (!result) return null;
+  return normaliseRows(result)[0] ?? null;
+}
+
+function normaliseRows(result: unknown): Array<Record<string, unknown>> {
+  if (!result) return [];
   const rows = Array.isArray(result)
     ? result
     : Array.isArray((result as { rows?: unknown[] }).rows)
       ? (result as { rows: unknown[] }).rows
       : [];
-  const row = rows[0];
-  return row && typeof row === "object" ? (row as Record<string, unknown>) : null;
+  return rows.filter((row): row is Record<string, unknown> => !!row && typeof row === "object");
 }

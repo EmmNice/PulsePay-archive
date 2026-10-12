@@ -34,6 +34,7 @@ const issuer = {
   configured: true,
   verifyAuthentication: vi.fn(),
   createCustomer: vi.fn(),
+  findCustomerByExactMatch: vi.fn(),
   submitCustomerKyc: vi.fn(),
   getCustomer: vi.fn(),
 };
@@ -179,6 +180,7 @@ beforeEach(async () => {
     status: "PENDING",
     cardEligible: false,
   });
+  issuer.findCustomerByExactMatch.mockReset().mockResolvedValue(null);
   issuer.submitCustomerKyc.mockResolvedValue({
     customerId: "cus_1",
     firstName: "Jane",
@@ -1447,5 +1449,141 @@ describe("durable FULL KYC verdict processing", () => {
     await client.exec("UPDATE card_kyc_sync SET status='needs_review' WHERE tier=2");
     const terminal = await kycSync.cardEligibilityFor(USER);
     expect(terminal).toMatchObject({ code: "ISSUER_KYC_ACTION_REQUIRED", retryable: false, terminal: true });
+  });
+});
+
+
+describe("definitive provider identity-collision adoption", () => {
+  const adoptedCustomer = {
+    customerId: "cus_existing",
+    firstName: "Jane",
+    lastName: "Doe",
+    email: "jane@example.com",
+    status: "PENDING" as const,
+    cardEligible: undefined,
+    providerTier: "ONE",
+  };
+
+  async function seedCollision(tier = 2, status = "skipped") {
+    await client.exec(`
+      INSERT INTO card_kyc_sync
+        (user_id, provider, tier, status, attempts, next_attempt_at, last_error, created_at, updated_at)
+      VALUES ('${USER}', 'swerv', ${tier}, '${status}', 7, now(),
+              'createCustomer: identity has been used by another customer (409)', now(), now());
+    `);
+  }
+
+  it("adopts only an exact adapter match, persists the mapping, and requeues collision rows", async () => {
+    await seedUser();
+    await seedCollision(1);
+    await seedCollision(2);
+    issuer.findCustomerByExactMatch.mockResolvedValueOnce(adoptedCustomer);
+
+    const eligibility = await kycSync.cardEligibilityFor(USER, "USD");
+
+    expect(eligibility).toMatchObject({ code: "ISSUER_KYC_PENDING", retryable: true });
+    expect(issuer.findCustomerByExactMatch).toHaveBeenCalledWith({
+      firstName: "Jane", lastName: "Doe", email: "jane@example.com", phone: "08012345678",
+    });
+    expect((await rows("SELECT provider_customer_id FROM provider_customers"))[0].provider_customer_id)
+      .toBe("cus_existing");
+    expect(await rows(
+      "SELECT status,attempts,operation,last_error FROM card_kyc_sync ORDER BY tier",
+    )).toEqual([
+      expect.objectContaining({ status: "pending", attempts: 0, operation: "adopted_existing_provider_customer", last_error: null }),
+      expect.objectContaining({ status: "pending", attempts: 0, operation: "adopted_existing_provider_customer", last_error: null }),
+    ]);
+  });
+
+  it.each([
+    ["a simulated identity", { identity_status: "SIMULATED" }],
+    ["a missing local email", { email: null }],
+  ])("refuses %s without changing the durable collision", async (_label, patch) => {
+    await seedUser(patch);
+    await seedCollision();
+    issuer.findCustomerByExactMatch.mockResolvedValueOnce(adoptedCustomer);
+
+    await kycSync.cardEligibilityFor(USER, "USD");
+
+    expect(issuer.findCustomerByExactMatch).not.toHaveBeenCalled();
+    expect((await rows("SELECT status,attempts FROM card_kyc_sync WHERE tier=2"))[0])
+      .toMatchObject({ status: "skipped", attempts: 7 });
+    expect(await rows("SELECT * FROM provider_customers")).toHaveLength(0);
+  });
+
+  it("refuses an ambiguous/mismatched adapter result without changing collision work", async () => {
+    await seedUser();
+    await seedCollision();
+    issuer.findCustomerByExactMatch.mockResolvedValueOnce(null);
+
+    await kycSync.cardEligibilityFor(USER, "USD");
+
+    expect((await rows("SELECT status FROM card_kyc_sync WHERE tier=2"))[0].status).toBe("skipped");
+    expect(await rows("SELECT * FROM provider_customers")).toHaveLength(0);
+  });
+
+  it("refuses an unsupported adapter without changing collision work", async () => {
+    await seedUser();
+    await seedCollision();
+    const saved = (issuer as any).findCustomerByExactMatch;
+    (issuer as any).findCustomerByExactMatch = undefined;
+    try {
+      await kycSync.cardEligibilityFor(USER, "USD");
+      expect((await rows("SELECT status FROM card_kyc_sync WHERE tier=2"))[0].status).toBe("skipped");
+      expect(await rows("SELECT * FROM provider_customers")).toHaveLength(0);
+    } finally {
+      (issuer as any).findCustomerByExactMatch = saved;
+    }
+  });
+
+  it("refuses a provider customer already mapped to another local account", async () => {
+    await seedUser();
+    await seedCollision();
+    await client.exec(`
+      INSERT INTO provider_customers (user_id, provider, provider_customer_id)
+      VALUES ('other-user', 'swerv', 'cus_existing');
+    `);
+    issuer.findCustomerByExactMatch.mockResolvedValueOnce(adoptedCustomer);
+
+    await kycSync.cardEligibilityFor(USER, "USD");
+
+    expect((await rows("SELECT status FROM card_kyc_sync WHERE user_id='user-1' AND tier=2"))[0].status)
+      .toBe("skipped");
+    expect(await rows("SELECT * FROM provider_customers WHERE user_id='user-1'")).toHaveLength(0);
+  });
+
+  it("adopts immediately after a definitive create collision without a second create, then queues FULL KYC", async () => {
+    await seedUser();
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 2 });
+    issuer.createCustomer.mockRejectedValueOnce(new Error("customer already exists (409)"));
+    issuer.findCustomerByExactMatch.mockResolvedValueOnce(adoptedCustomer);
+
+    const first = await kycSync.drainCardKycSync();
+
+    expect(first.advanced).toBe(1);
+    expect(issuer.createCustomer).toHaveBeenCalledTimes(1);
+    expect((await rows("SELECT status,operation,customer_create_accepted_at FROM card_kyc_sync WHERE tier=2"))[0])
+      .toMatchObject({ status: "pending", operation: "adopted_existing_provider_customer" });
+    expect((await rows("SELECT customer_create_accepted_at FROM card_kyc_sync WHERE tier=2"))[0]
+      .customer_create_accepted_at).toBeTruthy();
+
+    await kycSync.drainCardKycSync();
+    expect(issuer.createCustomer).toHaveBeenCalledTimes(1);
+    expect(issuer.submitCustomerKyc).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a regular collision skipped when no exact match exists", async () => {
+    await seedUser();
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 1 });
+    issuer.createCustomer.mockRejectedValueOnce(new Error("identity has been used by another customer"));
+    issuer.findCustomerByExactMatch.mockResolvedValueOnce(null);
+
+    const stats = await kycSync.drainCardKycSync();
+
+    expect(stats.skipped).toBe(1);
+    expect((await rows("SELECT status,last_error FROM card_kyc_sync WHERE tier=1"))[0])
+      .toMatchObject({ status: "skipped" });
+    expect((await rows("SELECT last_error FROM card_kyc_sync WHERE tier=1"))[0].last_error)
+      .toContain("identity_collision");
   });
 });
