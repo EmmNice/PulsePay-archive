@@ -1331,3 +1331,99 @@ describe("fundVirtualCard confirms a PROCESSING funding from the card ledger", (
     ).toHaveLength(0);
   });
 });
+
+
+describe("findCustomerByExactMatch", () => {
+  const profile = {
+    firstName: " Jane ",
+    lastName: "DOE",
+    email: "JANE@EXAMPLE.COM ",
+    phone: "08012345678",
+  };
+
+  it("returns only a unique exact normalized customer match", async () => {
+    request.mockResolvedValueOnce([
+      {
+        id: "cus_match",
+        first_name: "jane",
+        last_name: " Doe ",
+        email: "jane@example.com",
+        phone_number: "+2348012345678",
+        status: "PENDING",
+      },
+    ]);
+
+    await expect(adapter.findCustomerByExactMatch(profile)).resolves.toMatchObject({
+      customerId: "cus_match",
+      firstName: "jane",
+      lastName: " Doe ",
+      email: "jane@example.com",
+    });
+    expect(request).toHaveBeenCalledWith("GET", "/customers");
+  });
+
+  it.each([
+    ["email", { email: "other@example.com" }],
+    ["first name", { first_name: "Janet" }],
+    ["last name", { last_name: "Smith" }],
+    ["reported phone", { phone_number: "+2348099999999" }],
+  ])("returns null for a mismatched %s without exposing the candidate", async (_field, patch) => {
+    request.mockResolvedValueOnce([
+      {
+        id: "cus_not_selected",
+        first_name: "Jane",
+        last_name: "Doe",
+        email: "jane@example.com",
+        phone_number: "+2348012345678",
+        ...patch,
+      },
+    ]);
+
+    await expect(adapter.findCustomerByExactMatch(profile)).resolves.toBeNull();
+  });
+
+  it("returns null when the only otherwise matching customer omits phone evidence", async () => {
+    request.mockResolvedValueOnce([
+      { id: "cus_partial", first_name: "Jane", last_name: "Doe", email: "jane@example.com" },
+    ]);
+
+    await expect(adapter.findCustomerByExactMatch(profile)).resolves.toBeNull();
+  });
+
+  it("returns null for duplicate matching records rather than selecting one", async () => {
+    request.mockResolvedValueOnce([
+      { id: "cus_a", first_name: "Jane", last_name: "Doe", email: "jane@example.com" },
+      { id: "cus_b", first_name: "Jane", last_name: "Doe", email: "jane@example.com" },
+    ]);
+
+    await expect(adapter.findCustomerByExactMatch(profile)).resolves.toBeNull();
+  });
+
+  it("returns null for a blacklisted exact match", async () => {
+    request.mockResolvedValueOnce([
+      {
+        id: "cus_blacklisted",
+        first_name: "Jane",
+        last_name: "Doe",
+        email: "jane@example.com",
+        phone_number: "+2348012345678",
+        is_blacklisted: true,
+      },
+    ]);
+
+    await expect(adapter.findCustomerByExactMatch(profile)).resolves.toBeNull();
+  });
+
+  it("never logs or leaks provider candidates when the collection request fails", async () => {
+    const email = "jane@example.com";
+    request.mockRejectedValueOnce(new Error(`provider returned candidate ${email}`));
+
+    await expect(adapter.findCustomerByExactMatch({ ...profile, email })).resolves.toBeNull();
+    const logged = [
+      ...vi.mocked(console.log).mock.calls,
+      ...vi.mocked(console.warn).mock.calls,
+      ...vi.mocked(console.error).mock.calls,
+    ].flat().join(" ");
+    expect(logged).not.toContain(email);
+  });
+});

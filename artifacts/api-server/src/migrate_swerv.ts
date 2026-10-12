@@ -52,6 +52,7 @@ export interface CriticalUniqueIndexDefinition {
 }
 
 export const CRITICAL_SWERV_UNIQUE_INDEXES: readonly CriticalUniqueIndexDefinition[] = [
+  { name: "provider_customers_provider_customer_idx", table: "provider_customers", columns: ["provider", "provider_customer_id"], predicate: null },
   { name: "card_kyc_sync_user_provider_tier_idx", table: "card_kyc_sync", columns: ["user_id", "provider", "tier"], predicate: null },
   { name: "card_issuance_attempts_user_key_idx", table: "card_issuance_attempts", columns: ["user_id", "idempotency_key"], predicate: null },
   { name: "card_issuance_attempts_open_user_currency_idx", table: "card_issuance_attempts", columns: ["user_id", "currency"], predicate: "status NOT IN ('SUCCEEDED','REFUNDED','NEEDS_REVIEW')" },
@@ -283,7 +284,9 @@ export async function runSwervMigrations(): Promise<void> {
     )
   `);
   // The backfill below relies on this conflict target, so verify it before any insert.
-  await ensureCriticalUniqueIndex(CRITICAL_SWERV_UNIQUE_INDEXES[0]);
+  await ensureCriticalUniqueIndex(
+    CRITICAL_SWERV_UNIQUE_INDEXES.find((index) => index.name === "card_kyc_sync_user_provider_tier_idx")!,
+  );
   await pool.query(
     `CREATE INDEX IF NOT EXISTS card_kyc_sync_due_idx
        ON card_kyc_sync (status, next_attempt_at)`,
