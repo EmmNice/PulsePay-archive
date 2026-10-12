@@ -1024,6 +1024,47 @@ export async function reconcileExistingProviderCustomerCollision(args: {
   return customer;
 }
 
+export interface CollisionReconcileStats {
+  considered: number;
+  adopted: number;
+}
+
+/**
+ * Reconciles a small, durable set of explicit collision rows independently of an HTTP request.
+ * This uses only the exact-contact, read-only provider lookup; it never retries POST /customers.
+ */
+export async function drainProviderCustomerCollisionReconciliations(): Promise<CollisionReconcileStats> {
+  const stats = { considered: 0, adopted: 0 };
+  try {
+    const result = await db.execute(sql`
+      SELECT DISTINCT q.user_id, q.provider
+        FROM card_kyc_sync q
+       WHERE q.status IN ('skipped','abandoned','needs_review','failed')
+         AND q.last_error ~* '(has been used by another[[:space:]]+customer|used by another customer|already exists|duplicate|(^|[^0-9])409([^0-9]|$))'
+         AND q.last_error !~* '(timeout|timed out|aborted|outcome unknown|unavailable|could not reach|rate limit|(^|[^0-9])429([^0-9]|$)|(^|[^0-9])50[0-9]([^0-9]|$)|validation|(^|[^0-9])(400|422)([^0-9]|$))'
+       ORDER BY q.user_id
+       LIMIT 5
+    `);
+    const candidates = normaliseRows(result);
+    for (const candidate of candidates) {
+      const provider = String(candidate.provider ?? "") as ProviderName;
+      if (provider !== cardIssuerName(KYC_SYNC_CURRENCY)) continue;
+      stats.considered += 1;
+      const adopted = await reconcileExistingProviderCustomerCollision({
+        userId: String(candidate.user_id),
+        provider,
+      });
+      if (adopted) stats.adopted += 1;
+    }
+  } catch (err) {
+    console.error(
+      `[CardKycSync] collision reconciliation pass failed: ` +
+        `${err instanceof Error ? err.name : "unknown error"}`,
+    );
+  }
+  return stats;
+}
+
 export async function cardEligibilityFor(
   userId: string,
   currency: CardCurrency = KYC_SYNC_CURRENCY,
