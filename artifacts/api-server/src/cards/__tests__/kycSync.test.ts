@@ -1531,6 +1531,37 @@ describe("definitive provider identity-collision adoption", () => {
       .toBe("abandoned");
   });
 
+  it("treats an explicit provider duplicate reported as validation/422 as adoptable", async () => {
+    await seedUser();
+    await seedCollision(2, "abandoned");
+    await client.exec(`UPDATE card_kyc_sync SET last_error='createCustomer: validation error — identity already exists (422)' WHERE user_id='${USER}'`);
+    issuer.findCustomerByExactMatch.mockResolvedValueOnce(adoptedCustomer);
+
+    const outcome = await kycSync.drainProviderCustomerCollisionReconciliations();
+
+    expect(outcome).toEqual({ considered: 1, adopted: 1 });
+    expect((await rows("SELECT provider_customer_id FROM provider_customers"))[0].provider_customer_id)
+      .toBe("cus_existing");
+  });
+
+  it.each([
+    ["generic duplicate validation", "createCustomer: validation failed: duplicate postal code (422)"],
+    ["identity duplicate with 400", "createCustomer: identity already exists (400)"],
+    ["identity duplicate with 429", "createCustomer: identity already exists (429)"],
+    ["identity duplicate with 5xx", "createCustomer: identity already exists (503)"],
+  ])("does not adopt %s", async (_label, lastError) => {
+    await seedUser();
+    await seedCollision(2, "abandoned");
+    await client.exec(`UPDATE card_kyc_sync SET last_error='${lastError}' WHERE user_id='${USER}'`);
+    issuer.findCustomerByExactMatch.mockResolvedValueOnce(adoptedCustomer);
+
+    const outcome = await kycSync.drainProviderCustomerCollisionReconciliations();
+
+    expect(outcome).toEqual({ considered: 0, adopted: 0 });
+    expect(issuer.findCustomerByExactMatch).not.toHaveBeenCalled();
+    expect(await rows("SELECT * FROM provider_customers")).toHaveLength(0);
+  });
+
   it.each([
     ["a simulated identity", { identity_status: "SIMULATED" }],
     ["a missing local email", { email: null }],
@@ -1591,7 +1622,7 @@ describe("definitive provider identity-collision adoption", () => {
   it("adopts immediately after a definitive create collision without a second create, then queues FULL KYC", async () => {
     await seedUser();
     await kycSync.enqueueCardKycSync({ userId: USER, tier: 2 });
-    issuer.createCustomer.mockRejectedValueOnce(new Error("customer already exists (409)"));
+    issuer.createCustomer.mockRejectedValueOnce(new Error("identity already exists (409)"));
     issuer.findCustomerByExactMatch.mockResolvedValueOnce(adoptedCustomer);
 
     const first = await kycSync.drainCardKycSync();
@@ -1606,6 +1637,19 @@ describe("definitive provider identity-collision adoption", () => {
     await kycSync.drainCardKycSync();
     expect(issuer.createCustomer).toHaveBeenCalledTimes(1);
     expect(issuer.submitCustomerKyc).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not treat a generic 409 as an identity collision", async () => {
+    await seedUser();
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 2 });
+    issuer.createCustomer.mockRejectedValueOnce(new Error("customer already exists (409)"));
+    issuer.findCustomerByExactMatch.mockResolvedValueOnce(adoptedCustomer);
+
+    const stats = await kycSync.drainCardKycSync();
+
+    expect(stats.retried).toBe(1);
+    expect(issuer.findCustomerByExactMatch).not.toHaveBeenCalled();
+    expect((await rows("SELECT status FROM card_kyc_sync WHERE tier=2"))[0].status).toBe("failed");
   });
 
   it("keeps a regular collision skipped when no exact match exists", async () => {
