@@ -917,11 +917,13 @@ function safeQueueRefusalCategory(value: string | null | undefined): string {
 function isDefinitiveIdentityCollision(message: string | null | undefined): boolean {
   const value = message ?? "";
   // A transport/timeout result remains ambiguous even if a provider copied a conflicting word
-  // into it. Only a direct duplicate response is safe to reconcile.
-  if (/timeout|timed out|aborted|outcome unknown|unavailable|could not reach|rate limit|(^|[^0-9])429([^0-9]|$)|(^|[^0-9])50[0-9]([^0-9]|$)|validation|(^|[^0-9])(400|422)([^0-9]|$)/i.test(value)) {
+  // into it. Only an identity-specific duplicate response is safe to reconcile. Swerv can report
+  // that response as HTTP 422, so do not reject 422 merely for its status; a generic duplicate
+  // field validation or any HTTP 400 remains outside this recovery path.
+  if (/timeout|timed out|aborted|outcome unknown|unavailable|could not reach|rate limit|(^|[^0-9])429([^0-9]|$)|(^|[^0-9])50[0-9]([^0-9]|$)|(^|[^0-9])400([^0-9]|$)/i.test(value)) {
     return false;
   }
-  return /has been used by another\s+customer|used by another customer|already exists|duplicate|(^|[^0-9])409([^0-9]|$)/i.test(value);
+  return /(?:identity|bvn|nin)[\s\S]{0,80}(?:has been used by another[\s]+customer|used by another customer|already exists|duplicate)|(?:has been used by another[\s]+customer|used by another customer|already exists|duplicate)[\s\S]{0,80}(?:identity|bvn|nin)/i.test(value);
 }
 
 type ExactCustomerLookupIssuer = {
@@ -1040,8 +1042,8 @@ export async function drainProviderCustomerCollisionReconciliations(): Promise<C
       SELECT DISTINCT q.user_id, q.provider
         FROM card_kyc_sync q
        WHERE q.status IN ('skipped','abandoned','needs_review','failed')
-         AND q.last_error ~* '(has been used by another[[:space:]]+customer|used by another customer|already exists|duplicate|(^|[^0-9])409([^0-9]|$))'
-         AND q.last_error !~* '(timeout|timed out|aborted|outcome unknown|unavailable|could not reach|rate limit|(^|[^0-9])429([^0-9]|$)|(^|[^0-9])50[0-9]([^0-9]|$)|validation|(^|[^0-9])(400|422)([^0-9]|$))'
+         AND q.last_error ~* '((identity|bvn|nin).{0,80}(has been used by another[[:space:]]+customer|used by another customer|already exists|duplicate)|((has been used by another[[:space:]]+customer|used by another customer|already exists|duplicate).{0,80}(identity|bvn|nin)))'
+         AND q.last_error !~* '(timeout|timed out|aborted|outcome unknown|unavailable|could not reach|rate limit|(^|[^0-9])429([^0-9]|$)|(^|[^0-9])50[0-9]([^0-9]|$)|(^|[^0-9])400([^0-9]|$))'
        ORDER BY q.user_id
        LIMIT 5
     `);
