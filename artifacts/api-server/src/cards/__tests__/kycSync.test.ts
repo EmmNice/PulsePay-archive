@@ -1495,6 +1495,42 @@ describe("definitive provider identity-collision adoption", () => {
     ]);
   });
 
+  it("adopts collision rows from the worker without an eligibility request", async () => {
+    await seedUser();
+    await seedCollision(2, "abandoned");
+    issuer.findCustomerByExactMatch.mockResolvedValueOnce(adoptedCustomer);
+
+    const outcome = await kycSync.drainProviderCustomerCollisionReconciliations();
+
+    expect(outcome).toEqual({ considered: 1, adopted: 1 });
+    expect((await rows("SELECT provider_customer_id FROM provider_customers"))[0].provider_customer_id)
+      .toBe("cus_existing");
+    expect((await rows("SELECT status,operation FROM card_kyc_sync WHERE tier=2"))[0])
+      .toMatchObject({ status: "pending", operation: "adopted_existing_provider_customer" });
+  });
+
+  it("selects definitive duplicate rows without letting ambiguous 409 rows consume the batch", async () => {
+    await seedUser();
+    await client.exec(`
+      INSERT INTO users (id,kyc_tier,bvn_verified,identity_status)
+      VALUES ('ambiguous-collision-user',2,true,'VERIFIED');
+      INSERT INTO card_kyc_sync
+        (user_id,provider,tier,status,attempts,next_attempt_at,last_error,created_at,updated_at)
+      VALUES ('ambiguous-collision-user','swerv',2,'abandoned',7,now(),
+              'createCustomer: timed out after provider returned 409',now(),now());
+    `);
+    await seedCollision(2, "abandoned");
+    await client.exec(`UPDATE card_kyc_sync SET last_error='createCustomer: duplicate identity (409)' WHERE user_id='${USER}'`);
+    issuer.findCustomerByExactMatch.mockResolvedValueOnce(adoptedCustomer);
+
+    const outcome = await kycSync.drainProviderCustomerCollisionReconciliations();
+
+    expect(outcome).toEqual({ considered: 1, adopted: 1 });
+    expect(issuer.findCustomerByExactMatch).toHaveBeenCalledTimes(1);
+    expect((await rows("SELECT status FROM card_kyc_sync WHERE user_id='ambiguous-collision-user'"))[0].status)
+      .toBe("abandoned");
+  });
+
   it.each([
     ["a simulated identity", { identity_status: "SIMULATED" }],
     ["a missing local email", { email: null }],

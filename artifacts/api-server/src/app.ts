@@ -2058,6 +2058,24 @@ app.use("/api/", generalApiLimiter);
 
   scheduleJob(
     {
+      name: "card-kyc-collision-reconcile",
+      // The lookup is business-scoped and read-only, so it runs less often than the normal due
+      // queue and processes at most five explicit collision rows per pass.
+      intervalMs: 60_000,
+      bootDelayMs: 5_000,
+      jitterMs: 2_000,
+      timeoutMs: 60_000,
+      critical: false,
+    },
+    async () => {
+      const { drainProviderCustomerCollisionReconciliations } = await import("./cards/kycSync");
+      const outcome = await drainProviderCustomerCollisionReconciliations();
+      return { records: outcome.considered, note: `adopted=${outcome.adopted}` };
+    },
+  );
+
+  scheduleJob(
+    {
       name: "card-issuance",
       intervalMs: 5_000,
       bootDelayMs: 3_000,
