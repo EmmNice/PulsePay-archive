@@ -29,6 +29,7 @@ import { CardSessionProvider } from '@/context/CardSessionContext';
 import { ThemeProvider, useThemePreference } from '@/context/ThemeContext';
 import { useColors } from '@/hooks/useColors';
 import { AppLockGate } from '@/components/AppLockGate';
+import { PulsePayFinPaymentAssistant } from '@/features/fin-assistant';
 import { AppDialogHost } from '@/components/AppDialogHost';
 import { LaunchReveal } from '@/components/LaunchReveal';
 import { DeviceIntegrityGate } from '@/components/DeviceIntegrityGate';
@@ -172,7 +173,10 @@ export default function RootLayout() {
                     <CardSessionProvider>
                     <View style={{ flex: 1 }}>
                       <AppLockGate>
-                        <RootLayoutNav />
+                        <View style={{ flex: 1 }}>
+                          <RootLayoutNav />
+                          <PulsePayFinPaymentAssistant />
+                        </View>
                       </AppLockGate>
                       <AppDialogHost />
                       <LaunchReveal />

@@ -60,7 +60,7 @@ describe('the launch window is used', () => {
   });
 
   it('hydrates with the authenticated customer, never before one is known', () => {
-    expect(authContext).toMatch(/hydrateQueryCache\(me\.id\)/);
+    expect(authContext).toMatch(/hydrateQueryCache\(me\.id(?:,\s*startedEpoch)?\)/);
   });
 });
 

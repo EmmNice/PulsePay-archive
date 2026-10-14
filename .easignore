@@ -88,6 +88,10 @@ uploads/
 .env
 .env.*
 *.env
+*.postman_environment.json
+*.postman_environment.*.json
+*.postman_globals.json
+*.postman_globals.*.json
 
 # Private keys and certificates.
 *.pem
