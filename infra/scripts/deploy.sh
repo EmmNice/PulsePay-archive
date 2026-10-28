@@ -20,6 +20,7 @@ out() { aws cloudformation describe-stacks --stack-name "$STACK" --query "Stacks
 
 if [[ -z "$TAG" ]]; then
   [[ "$ENV_NAME" == "dev" ]] || { echo "prod deploys need an image tag that already ran in dev" >&2; exit 2; }
+  git -C "$ROOT" update-index -q --refresh || true
   git -C "$ROOT" diff --quiet HEAD || { echo "working tree has uncommitted changes" >&2; exit 2; }
   TAG="$(git -C "$ROOT" rev-parse --short=12 HEAD)"
   if ! aws ecr describe-images --repository-name "$REPO" --image-ids imageTag="$TAG" >/dev/null 2>&1; then
