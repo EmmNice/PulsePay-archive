@@ -236,3 +236,13 @@ artifacts/api-server/statement-preview.pdf
 # Rendered email gallery, written by `pnpm run email:gallery` for visual review.
 .email-gallery/
 **/.email-gallery/
+
+# Mirrors .gitignore
+*.postman_environment.json
+*.postman_environment.*.json
+*.postman_globals.json
+*.postman_globals.*.json
+.kiro/
+.railway/
+infra/cdk.out*/
+infra/shared-outputs.json
