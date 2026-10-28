@@ -412,6 +412,16 @@ export class EnvironmentStack extends Stack {
       logging: ecs.LogDrivers.awsLogs({ logGroup, streamPrefix: "migrate" }),
     });
 
+    // GuardDuty Runtime Monitoring is on in this account and injects its agent as a sidecar into
+    // every Fargate task. The sidecar is pulled with the task's execution role, so that role needs
+    // pull access to the agent repository or the task fails with CannotPullContainerError (403).
+    const guardDutyAgentPull = new iam.PolicyStatement({
+      actions: ["ecr:BatchCheckLayerAvailability", "ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage"],
+      resources: [`arn:aws:ecr:${this.region}:593207742271:repository/aws-guardduty-agent-fargate`],
+    });
+    taskDefinition.addToExecutionRolePolicy(guardDutyAgentPull);
+    migrationTask.addToExecutionRolePolicy(guardDutyAgentPull);
+
     new CfnOutput(this, "ApiUrl", { value: `https://${apiDistribution.distributionDomainName}` });
     new CfnOutput(this, "AdminUrl", { value: `https://${adminDistribution.distributionDomainName}` });
     new CfnOutput(this, "DatabaseEndpoint", { value: database.dbInstanceEndpointAddress });
