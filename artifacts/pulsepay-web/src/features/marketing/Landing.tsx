@@ -2,7 +2,6 @@ import { Link } from "wouter";
 import { ArrowRight, Check } from "lucide-react";
 import { lazy, Suspense } from "react";
 import { ART, LANDING, type ArtKey } from "./content";
-import { feeRows, usePublicPricing } from "./pricing";
 import { SmartLink } from "./Sections";
 
 /**
@@ -119,47 +118,6 @@ export function LandingHeroCards() {
           </article>
         </div>
         <p className="mx-auto mt-8 max-w-2xl px-4 text-center text-label text-muted-foreground">{c.footnote}</p>
-      </div>
-    </section>
-  );
-}
-
-/* ── 3. Big panel with the live fee schedule ──────────────────────────────── */
-
-export function LandingFeePanel() {
-  const f = LANDING.feePanel;
-  const { data, isLoading } = usePublicPricing();
-  const rows = data ? feeRows(data) : null;
-  return (
-    <section id="fees" className="scroll-mt-16 bg-mk-page px-3 pt-16 sm:px-5 sm:pt-24">
-      <div className="mk-panel mx-auto max-w-screen-2xl bg-mk-hero px-4 py-14 text-mk-hero-ink sm:px-8 sm:py-20">
-        <div className="text-center">
-          <h2 className="mk-display-lg mx-auto max-w-4xl uppercase"><Display lines={f.title} /></h2>
-          <p className="mk-lede mx-auto mt-5 max-w-2xl font-semibold">{f.lede}</p>
-          <div className="mt-8 flex flex-col items-center justify-center gap-5 sm:flex-row sm:gap-8">
-            <Link href={f.primary.href} className="mk-pill mk-pill-lg w-full bg-mk-ink text-mk-on-ink hover:bg-foreground/90 sm:w-auto">{f.primary.label}</Link>
-            <TextLink href={f.secondary.href} className="text-mk-hero-ink">{f.secondary.label}</TextLink>
-          </div>
-        </div>
-        <div className="mk-panel mx-auto mt-12 max-w-5xl bg-mk-page p-4 text-foreground sm:p-8" data-testid="fee-table">
-          {isLoading && <p className="p-4 text-body text-muted-foreground">Loading today's fees…</p>}
-          {!isLoading && !rows && <p className="p-4 text-body text-muted-foreground">Every fee is shown in the app before you confirm.</p>}
-          {rows && (
-            <ul className="space-y-3">
-              {rows.map((r, i) => (
-                <li
-                  key={r.label}
-                  className={`flex w-full flex-col gap-1 rounded-3xl px-6 py-4 sm:w-[var(--row-w)] sm:flex-row sm:items-center sm:justify-between sm:rounded-full ${i === 0 ? "bg-mk-hero text-mk-hero-ink" : "bg-mk-panel"}`}
-                  style={{ "--row-w": `${100 - i * 4}%` } as React.CSSProperties}
-                >
-                  <span className="text-body-strong">{r.label}</span>
-                  <span className={i === 0 ? "mk-display-md" : "text-heading"}>{r.value}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-        <p className="mt-6 text-center text-label">{f.note}</p>
       </div>
     </section>
   );

@@ -1,4 +1,5 @@
 import {
+  BRAND_LOGO,
   EMAIL_BRAND,
   FONT,
   LAYOUT,
@@ -17,8 +18,8 @@ import {
  * Constraints these follow, because mail clients are not browsers:
  * - Layout is tables only. Gmail strips flexbox and Outlook for Windows renders with Word.
  * - Every filled surface sets `bgcolor` as well as `background`, for clients that drop styles.
- * - No remote images or web fonts, so nothing is blocked by default and nothing can fail to load.
- *   The mark is a coloured cell with a letter in it.
+ * - One image only: the PulsePay mark from our own domain (BRAND_LOGO), with alt text and a fixed
+ *   size so a client that blocks images still lays out the same. No web fonts.
  * - The only accent is coral. Status colour (green/amber/red) is used only on pills and notices.
  */
 
@@ -48,6 +49,7 @@ function responsiveStyles(): string {
       .pp-btn a     { display:block !important; }
       .pp-code      { font-size:30px !important; letter-spacing:6px !important; padding:18px 16px !important; }
       .pp-hide-sm   { display:none !important; }
+      .pp-fact      { display:block !important; width:100% !important; padding:0 0 12px !important; }
       /* Label and value stay on one line; the value wraps inside its own column. */
       .pp-rowlabel  { width:42% !important; padding-right:12px !important; }
       .pp-rowvalue  { width:58% !important; word-break:break-word !important; }
@@ -61,22 +63,25 @@ function preheaderBlock(text: string): string {
   return `<div style="display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all;">${escapeHtml(text)}${filler}</div>`;
 }
 
-/** Mark (coral tile) + wordmark, left aligned, with an optional label on the right. */
+/**
+ * The masthead: a coral band with the PulsePay mark on a round white badge, centred, and an
+ * optional label under it. The band is the email's one coral fill.
+ */
 function lockup(label?: string): string {
-  const right = label
-    ? `<td class="pp-hide-sm" align="right" style="font-family:${FONT.sans};font-size:${TYPE.eyebrow.size};font-weight:600;letter-spacing:${TYPE.eyebrow.tracking};text-transform:uppercase;color:${TEXT.muted};">${escapeHtml(label)}</td>`
+  const badge = 72;
+  const caption = label
+    ? `<tr><td align="center" style="padding-top:12px;font-family:${FONT.sans};font-size:${TYPE.eyebrow.size};font-weight:600;letter-spacing:${TYPE.eyebrow.tracking};text-transform:uppercase;color:${EMAIL_BRAND.ink};">${escapeHtml(label)}</td></tr>`
     : "";
   return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-          <tr>
-            <td align="left">
-              <table role="presentation" cellpadding="0" cellspacing="0" border="0">
-                <tr>
-                  <td width="32" height="32" bgcolor="${EMAIL_BRAND.coral}" align="center" valign="middle" style="width:32px;height:32px;background:${EMAIL_BRAND.coral};border-radius:${RADIUS.sm};font-family:${FONT.sans};font-size:18px;font-weight:800;line-height:32px;color:${TEXT.onBrand};">P</td>
-                  <td style="padding-left:10px;font-family:${FONT.sans};font-size:20px;font-weight:700;letter-spacing:-0.3px;line-height:32px;color:${TEXT.heading};">PulsePay</td>
-                </tr>
-              </table>
-            </td>${right}
-          </tr>
+          <tr><td align="center">
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+              <tr>
+                <td width="${badge}" height="${badge}" bgcolor="${SURFACE.card}" align="center" valign="middle" style="width:${badge}px;height:${badge}px;background:${SURFACE.card};border-radius:${badge / 2}px;">
+                  <img src="${BRAND_LOGO.src}" width="${BRAND_LOGO.size}" height="${BRAND_LOGO.size}" alt="${BRAND_LOGO.alt}" style="display:block;width:${BRAND_LOGO.size}px;height:${BRAND_LOGO.size}px;border:0;outline:none;font-family:${FONT.sans};font-size:13px;font-weight:700;color:${EMAIL_BRAND.coralInk};">
+                </td>
+              </tr>
+            </table>
+          </td></tr>${caption}
         </table>`;
 }
 
@@ -131,9 +136,9 @@ ${responsiveStyles()}
       <!--[if mso | IE]><table role="presentation" width="600" align="center" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:${LAYOUT.CONTENT_MAX};margin:0 auto;">
         <tr><td>
-          <table role="presentation" class="pp-card" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${SURFACE.card}" style="max-width:${LAYOUT.CONTENT_MAX};margin:0 auto;background:${SURFACE.card};border-radius:${RADIUS.lg};border:1px solid ${EMAIL_BRAND.line};border-top:3px solid ${EMAIL_BRAND.coral};">
+          <table role="presentation" class="pp-card" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${SURFACE.card}" style="max-width:${LAYOUT.CONTENT_MAX};margin:0 auto;background:${SURFACE.card};border-radius:${RADIUS.lg};border:1px solid ${EMAIL_BRAND.line};overflow:hidden;">
             <tr>
-              <td class="pp-gutter" style="padding:26px ${LAYOUT.GUTTER} 22px;border-bottom:1px solid ${EMAIL_BRAND.line};">${lockup(opts.label)}
+              <td class="pp-gutter pp-band" bgcolor="${EMAIL_BRAND.coral}" style="padding:${LAYOUT.BAND_PAD} ${LAYOUT.GUTTER};background:${EMAIL_BRAND.coral};border-radius:${RADIUS.lg} ${RADIUS.lg} 0 0;">${lockup(opts.label)}
               </td>
             </tr>${sections}
           </table>
@@ -190,6 +195,63 @@ export function amountPanel(label: string, amount: string): string {
       <div class="pp-display" style="margin-top:6px;${cssOf("display", TEXT.heading)}letter-spacing:-0.5px;">${escapeHtml(amount)}</div>
     </td></tr>
   </table>`;
+}
+
+/**
+ * The top of a receipt: "Receipt from PulsePay" and its number, centred under the masthead.
+ */
+export function receiptHeading(title: string, number: string | null): string {
+  const sub = number
+    ? `Receipt <span style="font-family:${FONT.mono};letter-spacing:0.02em;color:${TEXT.body};">#${escapeHtml(number)}</span>`
+    : "Receipt";
+  return `<h1 class="pp-h1" style="margin:0;text-align:center;${cssOf("h1", TEXT.heading)}">${escapeHtml(title)}</h1>
+    <p style="margin:${SPACE.xs} 0 ${SPACE.xl};text-align:center;${cssOf("small", TEXT.muted)}">${sub}</p>`;
+}
+
+/** Up to three facts side by side: amount, date and payment method. Stacks on a phone. */
+export function receiptFacts(facts: Array<[string, string]>): string {
+  const width = Math.floor(100 / Math.max(1, facts.length));
+  const cells = facts
+    .map(
+      ([label, value]) => `<td class="pp-fact" width="${width}%" valign="top" style="width:${width}%;padding:0 ${SPACE.sm} ${SPACE.md} 0;">
+        <div style="${cssOf("eyebrow", TEXT.muted)}">${escapeHtml(label)}</div>
+        <div style="margin-top:6px;${cssOf("body", TEXT.heading)}font-weight:600;">${escapeHtml(value)}</div>
+      </td>`,
+    )
+    .join("");
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 ${SPACE.md};"><tr>${cells}</tr></table>`;
+}
+
+/**
+ * The SUMMARY box: what was paid for, line by line, and the total in bold under a rule. The
+ * amount the receipt is about is the loudest number in it.
+ */
+export function receiptSummary(lines: Array<[string, string]>, total: [string, string]): string {
+  const row = (label: string, value: string) => `<tr>
+        <td style="padding:10px 0;${cssOf("body", TEXT.body)}">${escapeHtml(label)}</td>
+        <td align="right" style="padding:10px 0;${cssOf("body", TEXT.heading)}white-space:nowrap;">${escapeHtml(value)}</td>
+      </tr>`;
+  return `<div style="margin:0 0 ${SPACE.sm};${cssOf("eyebrow", TEXT.muted)}">Summary</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${SURFACE.panel}" style="margin:0 0 ${SPACE.lg};border:1px solid ${EMAIL_BRAND.line};border-radius:${RADIUS.md};background:${SURFACE.panel};">
+    <tr><td style="padding:8px 22px;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${lines.map(([l, v]) => row(l, v)).join("")}
+        <tr>
+          <td style="padding:12px 0 10px;border-top:1px solid ${EMAIL_BRAND.line};${cssOf("body", TEXT.heading)}font-weight:700;">${escapeHtml(total[0])}</td>
+          <td align="right" class="pp-display-sm" style="padding:12px 0 10px;border-top:1px solid ${EMAIL_BRAND.line};${cssOf("h1", TEXT.heading)}white-space:nowrap;">${escapeHtml(total[1])}</td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>`;
+}
+
+/** A small uppercase label above a block, e.g. "Details". */
+export function blockLabel(text: string): string {
+  return `<div style="margin:0 0 ${SPACE.xs};${cssOf("eyebrow", TEXT.muted)}">${escapeHtml(text)}</div>`;
+}
+
+/** Closing line of a receipt: where to ask about it. */
+export function receiptHelp(): string {
+  return `<p style="margin:${SPACE.lg} 0 0;${cssOf("small", TEXT.muted)}">If you have any questions about this receipt, contact us at <a href="mailto:support@pulsepay.com.ng" style="color:${EMAIL_BRAND.coralInk};text-decoration:none;font-weight:600;">support@pulsepay.com.ng</a>.</p>`;
 }
 
 export function pill(label: string, tone: ToneName): string {

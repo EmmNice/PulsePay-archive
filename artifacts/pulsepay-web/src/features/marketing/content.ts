@@ -44,7 +44,7 @@ export const NAV = {
     { label: "Features", href: "/features" },
     { label: "How it works", href: "/how-it-works" },
     { label: "Security", href: "/security" },
-    { label: "Fees", href: "#fees" },
+    { label: "Fees", href: "/how-it-works" },
     { label: "FAQ", href: "/faq" },
   ],
   signIn: "Log in",
@@ -57,7 +57,7 @@ export const HERO = {
     "Send to any Nigerian bank, pay your bills and spend online with a PulsePay card. " +
     "You see the fee before you confirm, every time.",
   primaryCta: { label: "Open a free account", href: "/signup" },
-  secondaryCta: { label: "See the fees", href: "#fees" },
+  secondaryCta: { label: "See the fees", href: "/how-it-works" },
   assurances: ["Account number in minutes", "Every payment needs your PIN", "Fees shown upfront"],
 } as const;
 
@@ -389,13 +389,7 @@ export const LANDING = {
     },
     footnote: "The Vault does not pay interest.",
   },
-  feePanel: {
-    title: ["No surprises.", "Just the fee, upfront."],
-    lede: "Every price below is read live from the same settings the app charges by. Nothing is added at the end.",
-    primary: { label: "Send money now", href: "/signup" },
-    secondary: { label: "How transfers work", href: "/how-it-works" },
-    note: "Prices update here the moment they change in the app.",
-  },
+
   trust: {
     title: "Built to be trusted with your money",
     items: [

@@ -3,6 +3,10 @@ import { isNotABankName } from "./transfers/bankName.js";
 import { EMAIL_BRAND as EMAIL_BRAND_TOKENS, type ToneName } from "./email/theme.js";
 import {
   amountPanel,
+  blockLabel,
+  receiptFacts,
+  receiptHeading,
+  receiptSummary,
   button as ctaButton,
   closingNote,
   codePanel,
@@ -92,6 +96,38 @@ function receiptDetails(opts: {
     ${detailRow("Reference", escapeHtml(opts.reference), true)}
   </table>`;
 }
+
+
+/**
+ * Every money email, laid out like a receipt: "Receipt from PulsePay" and its number, the amount,
+ * date and payment method side by side, a SUMMARY box with the line items and the total, then the
+ * details, and where to ask about it.
+ */
+function receiptEmail(opts: {
+  /** Omitted when there is no real reference yet, rather than printing a made-up one. */
+  number: string | null;
+  facts: Array<[string, string]>;
+  lines: Array<[string, string]>;
+  total: [string, string];
+  details?: string;
+  extra?: string;
+  note?: string;
+  preheader?: string;
+}): string {
+  return emailWrapper(
+    `
+  <tr><td class="pp-gutter" style="padding:32px 40px 32px;">
+    ${receiptHeading("Receipt from PulsePay", opts.number)}
+    ${receiptFacts(opts.facts)}
+    ${receiptSummary(opts.lines, opts.total)}${opts.extra ?? ""}
+    ${opts.details ? `${blockLabel("Details")}${opts.details}` : ""}
+    ${opts.note ? `<p style="margin:16px 0 0;font-size:13px;color:#667085;line-height:1.6;">${opts.note}</p>` : ""}
+  </td></tr>`,
+    opts.preheader,
+  );
+}
+
+const WALLET = "PulsePay wallet";
 
 export function formatNaira(amount: number | string): string {
   return `₦${parseFloat(String(amount)).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -237,15 +273,13 @@ export function billPaidEmailHtml(opts: {
   description: string;
   newBalance: number;
   token?: string | null;
+  reference?: string | null;
+  transactionId?: number | string | null;
 }): string {
-  const { firstName, type, amount, description, newBalance } = opts;
+  const { type, amount, description } = opts;
   const tokenParts = parseMeterToken(opts.token);
-  return emailWrapper(`
-  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
-    <p style="margin:0 0 4px;font-size:15px;color:#667085;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:${BRAND.ink};">${type} Payment Successful</h1>${
-      amountBadge("Amount Paid", formatNaira(amount), BRAND.coral)}${
-      tokenParts.token
+  const when = formatDate();
+  const tokenBlock = tokenParts.token
         ? `
     <div style="background:#FFFAEB;border:1px solid #FEDF89;border-radius:12px;padding:16px 20px;margin:0 0 20px;">
       <p style="margin:0 0 6px;font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#93370D;">Your meter token</p>
@@ -265,16 +299,20 @@ export function billPaidEmailHtml(opts: {
       <p style="margin:0 0 6px;font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#93370D;">Your meter token</p>
       <p style="margin:0;font-size:14px;color:${BRAND.ink};line-height:1.5;">Your payment went through, but the disco has not issued your token yet. It usually follows within a few minutes — we will send it as soon as it arrives. If it does not, contact support and quote this payment.</p>
     </div>`
-          : ""
-    }
-    <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Description", description)}
-      ${detailRow("Date & Time", formatDate())}
+          : "";
+  return receiptEmail({
+    number: opts.reference || opts.transactionId ? customerReference({ reference: opts.reference, transactionId: opts.transactionId }) : null,
+    facts: [["Amount paid", formatNaira(amount)], ["Date paid", when], ["Payment method", WALLET]],
+    lines: [[description || `${type} payment`, formatNaira(amount)]],
+    total: ["Amount paid", formatNaira(amount)],
+    extra: tokenBlock,
+    details: `<table width="100%" cellpadding="0" cellspacing="0">${detailRow("Paid for", escapeHtml(`${type}`))}
+      ${detailRow("Date &amp; time", escapeHtml(when))}
       ${detailRow("Status", "Successful")}
-      ${detailRow("Wallet Balance", formatNaira(newBalance))}
-    </table>
-    <p style="margin:24px 0 0;font-size:13px;color:#98A2B3;line-height:1.6;">If you did not authorise this transaction, please contact support immediately.
-    </p>
-  </td></tr>`);
+    </table>`,
+    note: "If you did not authorise this transaction, please contact support immediately.",
+    preheader: `${formatNaira(amount)} paid for ${escapeHtml(type)}`,
+  });
 }
 
 export function subscriptionTopUpEmailHtml(opts: {
@@ -388,25 +426,24 @@ export function transferSentEmailHtml(opts: {
   transactionId?: number | string | null;
   reference?: string | null;
 }): string {
-  const { firstName, amount, recipientName, note, newBalance, transactionId, reference } = opts;
-  return emailWrapper(
-    `
-  <tr><td class="pp-gutter" style="padding:36px 40px 32px;">
-    <p style="margin:0 0 4px;font-size:15px;color:#667085;">Hi ${escapeHtml(firstName)},</p>
-    <h1 style="margin:0 0 22px;font-size:21px;font-weight:700;color:${BRAND.ink};">Transfer sent</h1>${amountBadge("Amount sent", formatNaira(amount))}
-    ${receiptDetails({
-      reference: customerReference({ reference, transactionId }),
-      when: formatDate(),
+  const { amount, recipientName, note, transactionId, reference } = opts;
+  const ref = customerReference({ reference, transactionId });
+  const when = formatDate();
+  return receiptEmail({
+    number: ref,
+    facts: [["Amount sent", formatNaira(amount)], ["Date sent", when], ["Payment method", WALLET]],
+    lines: [[`Transfer to ${recipientName}`, formatNaira(amount)], ["Fee", formatNaira(0)]],
+    total: ["Amount sent", formatNaira(amount)],
+    details: receiptDetails({
+      reference: ref,
+      when,
       recipientName,
       note,
       status: { label: "Completed", tone: "debit" },
-      balance: formatNaira(newBalance),
-    })}
-    <p style="margin:16px 0 0;font-size:13px;color:#98A2B3;line-height:1.6;text-align:center;">If you did not authorise this transfer, contact support immediately.
-    </p>
-  </td></tr>`,
-    `${formatNaira(amount)} sent to ${escapeHtml(recipientName)}`,
-  );
+    }),
+    note: "If you did not authorise this transfer, contact support immediately.",
+    preheader: `${formatNaira(amount)} sent to ${escapeHtml(recipientName)}`,
+  });
 }
 
 export function transferReceivedEmailHtml(opts: {
@@ -418,25 +455,24 @@ export function transferReceivedEmailHtml(opts: {
   transactionId?: number | string | null;
   reference?: string | null;
 }): string {
-  const { firstName, amount, senderName, note, newBalance, transactionId, reference } = opts;
-  return emailWrapper(
-    `
-  <tr><td class="pp-gutter" style="padding:36px 40px 32px;">
-    <p style="margin:0 0 4px;font-size:15px;color:#667085;">Hi ${escapeHtml(firstName)},</p>
-    <h1 style="margin:0 0 22px;font-size:21px;font-weight:700;color:${BRAND.ink};">Money received</h1>${amountBadge("Amount received", formatNaira(amount))}
-    ${receiptDetails({
-      reference: customerReference({ reference, transactionId }),
-      when: formatDate(),
+  const { amount, senderName, note, transactionId, reference } = opts;
+  const ref = customerReference({ reference, transactionId });
+  const when = formatDate();
+  return receiptEmail({
+    number: ref,
+    facts: [["Amount received", formatNaira(amount)], ["Date received", when], ["Paid into", WALLET]],
+    lines: [[`From ${senderName}`, formatNaira(amount)]],
+    total: ["Amount received", formatNaira(amount)],
+    details: receiptDetails({
+      reference: ref,
+      when,
       recipientName: senderName,
       recipientLabel: "From",
       note,
       status: { label: "Credited", tone: "credit" },
-      balanceLabel: "New wallet balance",
-      balance: formatNaira(newBalance),
-    })}
-  </td></tr>`,
-    `${formatNaira(amount)} received from ${escapeHtml(senderName)}`,
-  );
+    }),
+    preheader: `${formatNaira(amount)} received from ${escapeHtml(senderName)}`,
+  });
 }
 
 export function bankTransferEmailHtml(opts: {
@@ -451,37 +487,30 @@ export function bankTransferEmailHtml(opts: {
   transactionId?: number | string | null;
   reference?: string | null;
 }): string {
-  const { firstName, amount, fee, accountName, bankName, accountNumber, narration, newBalance } = opts;
+  const { amount, fee, accountName, bankName, accountNumber, narration } = opts;
   const { transactionId, reference } = opts;
-  return emailWrapper(
-    `
-  <tr><td class="pp-gutter" style="padding:36px 40px 32px;">
-    <p style="margin:0 0 4px;font-size:15px;color:#667085;">Hi ${escapeHtml(firstName)},</p>
-    <h1 style="margin:0 0 22px;font-size:21px;font-weight:700;color:${BRAND.ink};">Bank transfer sent</h1>${amountBadge("Amount sent", formatNaira(amount))}
-    ${receiptDetails({
-      reference: customerReference({ reference, transactionId }),
-      when: formatDate(),
+  const ref = customerReference({ reference, transactionId });
+  const when = formatDate();
+  return receiptEmail({
+    number: ref,
+    facts: [["Amount sent", formatNaira(amount)], ["Date sent", when], ["Payment method", WALLET]],
+    lines: [[`Transfer to ${accountName}`, formatNaira(amount)], ["Fee", formatNaira(fee)]],
+    total: ["Total debited", formatNaira(amount + fee)],
+    details: receiptDetails({
+      reference: ref,
+      when,
       recipientName: accountName,
       recipientBank: bankName,
       recipientAccountNumber: accountNumber,
       note: narration,
       fee: formatNaira(fee),
       status: { label: "Sent", tone: "debit" },
-      balance: formatNaira(newBalance),
-    })}
-    <table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation">
-      <tr>
-        <td style="padding:13px 0 0;font-size:14px;font-weight:700;color:${BRAND.ink};">Total debited</td>
-        <td style="padding:13px 0 0;font-size:14px;font-weight:800;color:${BRAND.ink};text-align:right;">${formatNaira(amount + fee)}</td>
-      </tr>
-    </table>
-    <p style="margin:16px 0 0;font-size:13px;color:#667085;line-height:1.6;text-align:center;">Transfers usually arrive within 5&ndash;10 minutes. Contact support if it has not arrived after 24 hours.
-    </p>
-  </td></tr>`,
-    isNotABankName(bankName)
+    }),
+    note: "Transfers usually arrive within 5&ndash;10 minutes. Contact support if it has not arrived after 24 hours.",
+    preheader: isNotABankName(bankName)
       ? `${formatNaira(amount)} sent to ${escapeHtml(accountName)}`
       : `${formatNaira(amount)} sent to ${escapeHtml(accountName)} &middot; ${escapeHtml(bankName)}`,
-  );
+  });
 }
 
 export function bvnVerifiedEmailHtml(firstName: string): string {
@@ -681,21 +710,21 @@ export function depositReceivedEmailHtml(opts: {
   reference: string;
   newBalance: number;
 }): string {
-  const { firstName, amount, bankName, accountNumber, reference, newBalance } = opts;
-  return emailWrapper(`
-  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
-    <p style="margin:0 0 4px;font-size:15px;color:#667085;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:${BRAND.ink};">Bank Deposit Received</h1>${amountBadge("Amount Credited", formatNaira(amount), "#067647")}
-    <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Source Bank", bankName)}
-      ${detailRow("Account Number", accountNumber)}
-      ${detailRow("Reference", reference)}
-      ${detailRow("Date & Time", formatDate())}
+  const { amount, bankName, accountNumber, reference } = opts;
+  const when = formatDate();
+  return receiptEmail({
+    number: reference,
+    facts: [["Amount received", formatNaira(amount)], ["Date received", when], ["Method", "Bank transfer"]],
+    lines: [[`Deposit from ${bankName}`, formatNaira(amount)]],
+    total: ["Amount credited", formatNaira(amount)],
+    details: `<table width="100%" cellpadding="0" cellspacing="0">${detailRow("Source bank", escapeHtml(bankName))}
+      ${detailRow("Account number", escapeHtml(maskAccountNumber(accountNumber) ?? accountNumber), true)}
       ${detailRow("Status", "Credited")}
-      ${detailRow("New Wallet Balance", formatNaira(newBalance))}
-    </table>
-    <p style="margin:24px 0 0;font-size:13px;color:#98A2B3;line-height:1.6;">If you did not initiate this deposit, please contact support immediately.
-    </p>
-  </td></tr>`);
+      ${detailRow("Reference", escapeHtml(reference), true)}
+    </table>`,
+    note: "If you did not expect this deposit, please contact support.",
+    preheader: `${formatNaira(amount)} added to your PulsePay wallet`,
+  });
 }
 
 export function cardFundedEmailHtml(opts: {
@@ -704,20 +733,21 @@ export function cardFundedEmailHtml(opts: {
   currency: string | null;
   cardLast4: string;
   newCardBalance: number;
+  reference?: string | null;
+  transactionId?: number | string | null;
 }): string {
-  const { firstName, amount, currency, cardLast4, newCardBalance } = opts;
-  return emailWrapper(`
-  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
-    <p style="margin:0 0 4px;font-size:15px;color:#667085;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:${BRAND.ink};">Virtual Card Funded</h1>${amountBadge("Amount Loaded", formatMoney(amount, currency), "#7c3aed")}
-    <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
-      ${detailRow("Date & Time", formatDate())}
-      ${detailRow("Status", "Funded")}
-      ${detailRow("New Card Balance", formatMoney(newCardBalance, currency))}
-    </table>
-    <p style="margin:24px 0 0;font-size:13px;color:#98A2B3;line-height:1.6;">Your card is ready to use for online purchases worldwide.
-    </p>
-  </td></tr>`);
+  const { amount, currency, cardLast4, newCardBalance } = opts;
+  const when = formatDate();
+  return receiptEmail({
+    number: opts.reference || opts.transactionId ? customerReference({ reference: opts.reference, transactionId: opts.transactionId }) : null,
+    facts: [["Amount loaded", formatMoney(amount, currency)], ["Date", when], ["Card", `•••• ${cardLast4}`]],
+    lines: [[`Top up of card •••• ${cardLast4}`, formatMoney(amount, currency)]],
+    total: ["Amount loaded", formatMoney(amount, currency)],
+    details: `<table width="100%" cellpadding="0" cellspacing="0">${detailRow("Status", "Funded")}
+      ${detailRow("Card balance", formatMoney(newCardBalance, currency))}
+    </table>`,
+    preheader: `${formatMoney(amount, currency)} loaded onto card •••• ${cardLast4}`,
+  });
 }
 
 export function cardSpendEmailHtml(opts: {
@@ -728,22 +758,20 @@ export function cardSpendEmailHtml(opts: {
   cardLast4: string;
   reference: string;
 }): string {
-  const { firstName, amount, currency, merchant, cardLast4, reference } = opts;
-  return emailWrapper(`
-  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
-    <p style="margin:0 0 4px;font-size:15px;color:#667085;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:${BRAND.ink};">Card payment</h1>${amountBadge("Amount Charged", formatMoney(amount, currency), "#B42318")}
-    <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Merchant", merchant)}
-      ${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
-      ${detailRow("Reference", reference)}
-      ${detailRow("Date & Time", formatDate())}
+  const { amount, currency, merchant, cardLast4, reference } = opts;
+  const when = formatDate();
+  return receiptEmail({
+    number: reference,
+    facts: [["Amount charged", formatMoney(amount, currency)], ["Date", when], ["Card", `•••• ${cardLast4}`]],
+    lines: [[merchant, formatMoney(amount, currency)]],
+    total: ["Amount charged", formatMoney(amount, currency)],
+    details: `<table width="100%" cellpadding="0" cellspacing="0">${detailRow("Merchant", escapeHtml(merchant))}
       ${detailRow("Status", "Approved")}
-    </table>
-    <div style="background:#FFFAEB;border:1px solid #FEDF89;border-radius:10px;padding:14px 18px;margin-top:24px;">
-      <p style="margin:0;font-size:13px;color:#93370D;">Not you? Contact support immediately to freeze your card.
-      </p>
-    </div>
-  </td></tr>`);
+      ${detailRow("Reference", escapeHtml(reference), true)}
+    </table>`,
+    note: "Not you? Freeze the card in the app and contact support.",
+    preheader: `${formatMoney(amount, currency)} at ${escapeHtml(merchant)}`,
+  });
 }
 
 export function cardCreatedEmailHtml(opts: {

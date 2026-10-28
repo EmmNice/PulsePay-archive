@@ -10,7 +10,6 @@ import { FaqSection, SiteFooter, SmartLink, SupportSection } from "@/features/ma
 import {
   LandingApp,
   LandingEverywhere,
-  LandingFeePanel,
   LandingHero,
   LandingHeroCards,
   LandingMission,
@@ -106,7 +105,6 @@ export default function Home() {
       <main className="flex-1">
         <LandingHero />
         <LandingHeroCards />
-        <LandingFeePanel />
         <LandingTrust />
         <LandingUseCases />
         <LandingSafety />

@@ -17,6 +17,16 @@ export const EMAIL_BRAND = {
   coralOnDark: "#F0A090",
 } as const;
 
+/**
+ * The one image any email loads: the PulsePay mark, served from our own domain. It has alt text
+ * and a fixed size, so a client that blocks images still shows "PulsePay" in the same space.
+ */
+export const BRAND_LOGO = {
+  src: "https://pulsepay.com.ng/brand/pulsepay-mark-192.png",
+  alt: "PulsePay",
+  size: 40,
+} as const;
+
 export const TEXT = {
   heading: EMAIL_BRAND.ink,
   body: "#344054",
@@ -78,6 +88,8 @@ export const LAYOUT = {
   CONTENT_MAX: "600px",
   GUTTER: "40px",
   GUTTER_SM: "24px",
+  /** Vertical padding of the coral masthead band. */
+  BAND_PAD: "28px",
   PAGE_PAD: "40px",
   PAGE_PAD_SM: "12px",
 } as const;

@@ -53,18 +53,19 @@ function assortedEmails(): Array<[string, string]> {
 }
 
 describe("the logo header", () => {
-  it("uses no remote image, so nothing can fail to load", () => {
+  it("shows the real PulsePay mark, from our own domain, and nothing else remote", () => {
     for (const [name, html] of assortedEmails()) {
-      expect(html, `${name} loads a remote image`).not.toMatch(/<img[^>]*src="https?:/);
+      const srcs = [...html.matchAll(/<img[^>]*src="([^"]+)"/g)].map((m) => m[1]);
+      expect(srcs, `${name} images`).toEqual(["https://pulsepay.com.ng/brand/pulsepay-mark-192.png"]);
       expect(html, `${name} embeds a data URI`).not.toMatch(/src="data:/);
     }
   });
 
-  it("sets the mark in the brand coral and the wordmark in ink, as type", () => {
+  it("puts the mark on a coral band, with alt text for clients that block images", () => {
     const html = email.welcomeEmailHtml("Godson");
     expect(html).toContain(`bgcolor="${email.EMAIL_BRAND.coral}"`);
-    expect(html).toMatch(/color:#ffffff;">P</);
-    expect(html).toMatch(new RegExp(`color:${email.EMAIL_BRAND.ink};">PulsePay<`));
+    expect(html).toContain('alt="PulsePay"');
+    expect(html).not.toMatch(/color:#ffffff;">P</);
   });
 
   it("has no gradient slab anywhere", () => {
@@ -93,6 +94,15 @@ describe("onboarding emails describe only capabilities that exist", () => {
 });
 
 describe("one accent colour, used for one thing", () => {
+  it("lays every receipt out like a receipt: title, number, facts, summary and total", () => {
+    for (const [name, html] of allReceipts()) {
+      expect(html, name).toContain("Receipt from PulsePay");
+      expect(html, name).toMatch(/Receipt <span[^>]*>#/);
+      expect(html, name).toContain(">Summary<");
+      expect(html, name).toMatch(/Date (sent|received)/);
+    }
+  });
+
   it("puts the amount in ink on a hairline panel, not white on a coloured slab", () => {
     for (const [name, html] of allReceipts()) {
       expect(html, `${name} amount panel lost its border`).toMatch(
@@ -104,7 +114,7 @@ describe("one accent colour, used for one thing", () => {
     }
   });
 
-  it("uses the brand colour as a fill ONLY on the action button", () => {
+  it("uses the brand colour as a fill once, on the masthead band", () => {
     for (const [name, html] of allReceipts()) {
       const fills = html.match(new RegExp(`bgcolor="${email.EMAIL_BRAND.coral}"`, "g")) ?? [];
       expect(fills.length, `${name} should have exactly one coral fill`).toBe(1);
