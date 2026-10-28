@@ -14,9 +14,12 @@ for (const name of Object.keys(ENVIRONMENTS) as EnvName[]) {
   const imageTag = app.node.tryGetContext(`${name}ImageTag`) as string | undefined;
   // An environment is only synthesised once it has an image to run.
   if (!imageTag) continue;
+  // `-c <env>DesiredCount=0` brings an environment up with no tasks, e.g. before its secrets exist.
+  const desiredCount = app.node.tryGetContext(`${name}DesiredCount`) as string | undefined;
+  const config = ENVIRONMENTS[name];
   new EnvironmentStack(app, `PulsePay-${name}`, {
     env,
-    config: ENVIRONMENTS[name],
+    config: desiredCount === undefined ? config : { ...config, api: { ...config.api, desiredCount: Number(desiredCount) } },
     repository: shared.repository,
     sourceBucket: shared.sourceBucket,
     imageTag,

@@ -126,92 +126,7 @@ export class EnvironmentStack extends Stack {
       containerInsightsV2: ecs.ContainerInsights.ENABLED,
     });
 
-    const taskRole = new iam.Role(this, "ApiTaskRole", {
-      roleName: `${prefix}-api-task`,
-      assumedBy: new iam.ServicePrincipal("ecs-tasks.amazonaws.com"),
-    });
-    documents.grantReadWrite(taskRole);
-    taskRole.addToPolicy(
-      new iam.PolicyStatement({
-        actions: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock:Converse", "bedrock:ConverseStream"],
-        resources: [
-          "arn:aws:bedrock:*::foundation-model/anthropic.*",
-          `arn:aws:bedrock:*:${this.account}:inference-profile/us.anthropic.*`,
-        ],
-      }),
-    );
-
-    const logGroup = new logs.LogGroup(this, "ApiLogs", {
-      logGroupName: `/pulsepay/${cfg.name}/api`,
-      retention: cfg.logRetention,
-      removalPolicy: RemovalPolicy.DESTROY,
-    });
-
-    const taskDefinition = new ecs.FargateTaskDefinition(this, "ApiTask", {
-      family: `${prefix}-api`,
-      cpu: cfg.api.cpu,
-      memoryLimitMiB: cfg.api.memoryMiB,
-      taskRole,
-      runtimePlatform: {
-        cpuArchitecture: ecs.CpuArchitecture.X86_64,
-        operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
-      },
-    });
-
-    const environment: Record<string, string> = {
-      NODE_ENV: "production",
-      PORT: "8080",
-      AWS_REGION: this.region,
-      AI_BEDROCK_REGION: this.region,
-      AI_PROVIDER: "bedrock",
-      BEDROCK_FIN_AI_MODEL: "us.anthropic.claude-sonnet-4-6",
-      BEDROCK_GENERAL_AI_MODEL: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
-      DOCUMENT_STORAGE: "s3",
-      S3_BUCKET: documents.bucketName,
-      S3_REGION: this.region,
-      PROVIDER_BILLS: "psb",
-      SWERV_AMOUNT_UNIT: "major",
-      TRUST_CLOUDFRONT_VIEWER_ADDRESS: "true",
-      SHUTDOWN_GRACE_MS: "25000",
-      ...(isProd ? {} : { SANDBOX_PHONE_OTP: "true", PSB_TIER2_SANDBOX_AUTOCOMPLETE: "true" }),
-    };
-
-    const secrets = Object.fromEntries(
-      APP_SECRET_KEYS.map((key) => [key, ecs.Secret.fromSecretsManager(appSecret, key)]),
-    );
-
-    taskDefinition.addContainer("api", {
-      containerName: "api",
-      image: ecs.ContainerImage.fromEcrRepository(props.repository, props.imageTag),
-      environment,
-      secrets,
-      logging: ecs.LogDrivers.awsLogs({ logGroup, streamPrefix: "api" }),
-      portMappings: [{ containerPort: 8080 }],
-      // Longer than the app's 25s drain so ECS does not SIGKILL a draining task.
-      stopTimeout: Duration.seconds(40),
-    });
-
-    const apiSecurityGroup = new ec2.SecurityGroup(this, "ApiSecurityGroup", {
-      vpc,
-      securityGroupName: `${prefix}-api`,
-      description: "PulsePay API tasks",
-    });
-    dbSecurityGroup.addIngressRule(apiSecurityGroup, ec2.Port.tcp(5432), "API tasks to Postgres");
-
-    const service = new ecs.FargateService(this, "ApiService", {
-      serviceName: `${prefix}-api`,
-      cluster,
-      taskDefinition,
-      desiredCount: cfg.api.desiredCount,
-      vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
-      securityGroups: [apiSecurityGroup],
-      minHealthyPercent: 100,
-      maxHealthyPercent: 200,
-      circuitBreaker: { enable: true, rollback: true },
-      healthCheckGracePeriod: Duration.seconds(300),
-      enableExecuteCommand: !isProd,
-    });
-
+    // ── Edge: internal ALB behind CloudFront ─────────────────────────────────
     const albSecurityGroup = new ec2.SecurityGroup(this, "AlbSecurityGroup", {
       vpc,
       securityGroupName: `${prefix}-alb`,
@@ -224,23 +139,6 @@ export class EnvironmentStack extends Stack {
       vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
       securityGroup: albSecurityGroup,
       idleTimeout: Duration.seconds(120),
-    });
-    apiSecurityGroup.addIngressRule(albSecurityGroup, ec2.Port.tcp(8080), "ALB to API");
-
-    const listener = alb.addListener("Http", { port: 80, open: false });
-    listener.addTargets("Api", {
-      port: 8080,
-      protocol: elbv2.ApplicationProtocol.HTTP,
-      targets: [service],
-      deregistrationDelay: Duration.seconds(30),
-      healthCheck: {
-        path: "/api/health",
-        healthyHttpCodes: "200",
-        interval: Duration.seconds(15),
-        timeout: Duration.seconds(5),
-        healthyThresholdCount: 2,
-        unhealthyThresholdCount: 3,
-      },
     });
 
     const apiDistribution = new cloudfront.Distribution(this, "ApiDistribution", {
@@ -340,6 +238,121 @@ export class EnvironmentStack extends Stack {
       })),
     });
 
+    const apiUrl = `https://${cfg.apiDomains[0] ?? apiDistribution.distributionDomainName}`;
+    const adminOrigins = [
+      ...cfg.adminDomains.map((d) => `https://${d}`),
+      `https://${adminDistribution.distributionDomainName}`,
+    ];
+
+    const taskRole = new iam.Role(this, "ApiTaskRole", {
+      roleName: `${prefix}-api-task`,
+      assumedBy: new iam.ServicePrincipal("ecs-tasks.amazonaws.com"),
+    });
+    documents.grantReadWrite(taskRole);
+    taskRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock:Converse", "bedrock:ConverseStream"],
+        resources: [
+          "arn:aws:bedrock:*::foundation-model/anthropic.*",
+          `arn:aws:bedrock:*:${this.account}:inference-profile/us.anthropic.*`,
+        ],
+      }),
+    );
+
+    const logGroup = new logs.LogGroup(this, "ApiLogs", {
+      logGroupName: `/pulsepay/${cfg.name}/api`,
+      retention: cfg.logRetention,
+      removalPolicy: RemovalPolicy.DESTROY,
+    });
+
+    const taskDefinition = new ecs.FargateTaskDefinition(this, "ApiTask", {
+      family: `${prefix}-api`,
+      cpu: cfg.api.cpu,
+      memoryLimitMiB: cfg.api.memoryMiB,
+      taskRole,
+      runtimePlatform: {
+        cpuArchitecture: ecs.CpuArchitecture.X86_64,
+        operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
+      },
+    });
+
+    const environment: Record<string, string> = {
+      NODE_ENV: "production",
+      PORT: "8080",
+      AWS_REGION: this.region,
+      AI_BEDROCK_REGION: this.region,
+      AI_PROVIDER: "bedrock",
+      BEDROCK_FIN_AI_MODEL: "us.anthropic.claude-sonnet-4-6",
+      BEDROCK_GENERAL_AI_MODEL: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+      DOCUMENT_STORAGE: "s3",
+      S3_BUCKET: documents.bucketName,
+      S3_REGION: this.region,
+      PROVIDER_BILLS: "psb",
+      SWERV_AMOUNT_UNIT: "major",
+      TRUST_CLOUDFRONT_VIEWER_ADDRESS: "true",
+      SHUTDOWN_GRACE_MS: "25000",
+      GIT_COMMIT_SHA: props.imageTag,
+      APP_URL: apiUrl,
+      CORS_ORIGINS: adminOrigins.join(","),
+      ADMIN_WEBAUTHN_RP_ID: cfg.adminDomains[0] ?? adminDistribution.distributionDomainName,
+      ADMIN_WEBAUTHN_ORIGIN: adminOrigins[0],
+      ...(isProd ? {} : { SANDBOX_PHONE_OTP: "true", PSB_TIER2_SANDBOX_AUTOCOMPLETE: "true" }),
+    };
+
+    const secrets = Object.fromEntries(
+      APP_SECRET_KEYS.map((key) => [key, ecs.Secret.fromSecretsManager(appSecret, key)]),
+    );
+
+    taskDefinition.addContainer("api", {
+      containerName: "api",
+      image: ecs.ContainerImage.fromEcrRepository(props.repository, props.imageTag),
+      environment,
+      secrets,
+      logging: ecs.LogDrivers.awsLogs({ logGroup, streamPrefix: "api" }),
+      portMappings: [{ containerPort: 8080 }],
+      // Longer than the app's 25s drain so ECS does not SIGKILL a draining task.
+      stopTimeout: Duration.seconds(40),
+    });
+
+    const apiSecurityGroup = new ec2.SecurityGroup(this, "ApiSecurityGroup", {
+      vpc,
+      securityGroupName: `${prefix}-api`,
+      description: "PulsePay API tasks",
+    });
+    dbSecurityGroup.addIngressRule(apiSecurityGroup, ec2.Port.tcp(5432), "API tasks to Postgres");
+
+    const service = new ecs.FargateService(this, "ApiService", {
+      serviceName: `${prefix}-api`,
+      cluster,
+      taskDefinition,
+      desiredCount: cfg.api.desiredCount,
+      vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
+      securityGroups: [apiSecurityGroup],
+      minHealthyPercent: 100,
+      maxHealthyPercent: 200,
+      circuitBreaker: { enable: true, rollback: true },
+      healthCheckGracePeriod: Duration.seconds(300),
+      enableExecuteCommand: !isProd,
+    });
+
+    const listener = alb.addListener("Http", { port: 80, open: false });
+    listener.addTargets("Api", {
+      port: 8080,
+      protocol: elbv2.ApplicationProtocol.HTTP,
+      targets: [service],
+      deregistrationDelay: Duration.seconds(30),
+      healthCheck: {
+        path: "/api/health",
+        healthyHttpCodes: "200",
+        interval: Duration.seconds(15),
+        timeout: Duration.seconds(5),
+        healthyThresholdCount: 2,
+        unhealthyThresholdCount: 3,
+      },
+    });
+
+    apiSecurityGroup.addIngressRule(albSecurityGroup, ec2.Port.tcp(8080), "ALB to API");
+
     const adminBuild = new codebuild.Project(this, "AdminBuild", {
       projectName: `${prefix}-admin-build`,
       description: "Builds the admin console (APP_TARGET=admin) and publishes it to S3.",
@@ -347,7 +360,7 @@ export class EnvironmentStack extends Stack {
       environment: { buildImage: codebuild.LinuxBuildImage.STANDARD_7_0, computeType: codebuild.ComputeType.LARGE },
       timeout: Duration.minutes(30),
       environmentVariables: {
-        API_BASE_URL: { value: `https://${cfg.apiDomains[0] ?? apiDistribution.distributionDomainName}` },
+        API_BASE_URL: { value: apiUrl },
         BUCKET: { value: adminBucket.bucketName },
         DISTRIBUTION_ID: { value: adminDistribution.distributionId },
       },

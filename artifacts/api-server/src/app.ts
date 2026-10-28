@@ -685,7 +685,7 @@ const PROCESS_STARTED_AT = new Date().toISOString();
 app.get("/api/health", (_req, res) => {
   const body = {
     status: bootState === "ready" ? "ok" : bootState,
-    commit: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) ?? "unknown",
+    commit: (process.env.RAILWAY_GIT_COMMIT_SHA ?? process.env.GIT_COMMIT_SHA)?.slice(0, 7) ?? "unknown",
     branch: process.env.RAILWAY_GIT_BRANCH ?? "unknown",
     /*
      * When this process started. A timestamp that has not moved after a deploy is the
