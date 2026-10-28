@@ -26,10 +26,10 @@ const SCREENS = [
 const appJson = JSON.parse(read('app.json')).expo;
 
 describe('1. the canvas never shows a white system artifact', () => {
-  it('the Android window and navigation bar are pure black, not a near-black', () => {
-    expect(appJson.backgroundColor).toBe('#000000');
-    expect(appJson.android.backgroundColor).toBe('#000000');
-    expect(appJson.androidNavigationBar.backgroundColor).toBe('#000000');
+  it('the Android window and navigation bar are the graphite dark canvas, never black', () => {
+    expect(appJson.backgroundColor).toBe('#1C1A1F');
+    expect(appJson.android.backgroundColor).toBe('#1C1A1F');
+    expect(appJson.androidNavigationBar.backgroundColor).toBe('#1C1A1F');
   });
 
   it('the navigation bar draws light buttons, for a dark canvas', () => {

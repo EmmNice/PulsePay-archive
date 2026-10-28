@@ -2,10 +2,10 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 import { useColorScheme as useSystemColorScheme } from 'react-native';
 import { preferenceStore } from '@/lib/secureStorage';
 
-export type ThemePreference = 'light' | 'dark' | 'violet' | 'graphite' | 'system';
+export type ThemePreference = 'light' | 'dark' | 'violet' | 'system';
 
 /** Which colour set the app is painted in. */
-export type ThemePalette = 'light' | 'dark' | 'violet' | 'graphite';
+export type ThemePalette = 'light' | 'dark' | 'violet';
 
 const THEME_PREFERENCE_KEY = 'pulsepay_theme_preference';
 
@@ -21,7 +21,7 @@ interface ThemeContextValue {
 const ThemeContext = createContext<ThemeContextValue | undefined>(undefined);
 
 function isThemePreference(v: unknown): v is ThemePreference {
-  return v === 'light' || v === 'dark' || v === 'violet' || v === 'graphite' || v === 'system';
+  return v === 'light' || v === 'dark' || v === 'violet' || v === 'system';
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
@@ -33,7 +33,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
     void preferenceStore.get(THEME_PREFERENCE_KEY).then((stored) => {
       if (cancelled) return;
-      if (isThemePreference(stored)) setPreferenceState(stored);
+      // 'graphite' was briefly its own option; it is now what Dark is.
+      if (stored === 'graphite') setPreferenceState('dark');
+      else if (isThemePreference(stored)) setPreferenceState(stored);
       setLoading(false);
     });
     return () => {

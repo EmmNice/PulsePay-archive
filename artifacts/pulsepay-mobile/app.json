@@ -63,7 +63,7 @@
       ],
       "softwareKeyboardLayoutMode": "pan",
       "edgeToEdgeEnabled": true,
-      "backgroundColor": "#000000"
+      "backgroundColor": "#1C1A1F"
     },
     "web": {
       "favicon": "./assets/images/favicon.png"
@@ -87,7 +87,7 @@
           "backgroundColor": "#FDFCFC",
           "dark": {
             "image": "./assets/images/splash-icon.png",
-            "backgroundColor": "#000000"
+            "backgroundColor": "#1C1A1F"
           }
         }
       ],
@@ -159,10 +159,10 @@
     "runtimeVersion": {
       "policy": "nativeVersion"
     },
-    "backgroundColor": "#000000",
+    "backgroundColor": "#1C1A1F",
     "androidNavigationBar": {
       "barStyle": "light-content",
-      "backgroundColor": "#000000"
+      "backgroundColor": "#1C1A1F"
     },
     "androidStatusBar": {
       "barStyle": "dark-content",

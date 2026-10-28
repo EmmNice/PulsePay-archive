@@ -18,13 +18,16 @@ export const EMAIL_BRAND = {
 } as const;
 
 /**
- * The one image any email loads: the PulsePay mark, served from our own domain. It has alt text
- * and a fixed size, so a client that blocks images still shows "PulsePay" in the same space.
+ * The one image any email loads: the masthead (coral diagonal band with the PulsePay mark on a
+ * round white badge), served from our own domain. Transparent around the band, so a dark-mode
+ * client shows its own colour there instead of a white slab. Fixed size and alt text, so a client
+ * that blocks images still lays out the same and reads "PulsePay".
  */
-export const BRAND_LOGO = {
-  src: "https://pulsepay.com.ng/brand/pulsepay-mark-192.png",
+export const BRAND_HEADER = {
+  src: "https://pulsepay.com.ng/brand/email-header.png",
   alt: "PulsePay",
-  size: 40,
+  width: 600,
+  height: 150,
 } as const;
 
 export const TEXT = {
@@ -88,8 +91,6 @@ export const LAYOUT = {
   CONTENT_MAX: "600px",
   GUTTER: "40px",
   GUTTER_SM: "24px",
-  /** Vertical padding of the coral masthead band. */
-  BAND_PAD: "28px",
   PAGE_PAD: "40px",
   PAGE_PAD_SM: "12px",
 } as const;

@@ -276,7 +276,7 @@ describe('restraint', () => {
 describe('the launch surface matches the native splash exactly', () => {
   it('carries the same background colours the splash config uses', () => {
     expect(LAUNCH_SURFACE.light).toBe('#FDFCFC');
-    expect(LAUNCH_SURFACE.dark).toBe('#000000');
+    expect(LAUNCH_SURFACE.dark).toBe('#1C1A1F');
   });
 
   it('agrees with the splash screen configured in app.json', () => {

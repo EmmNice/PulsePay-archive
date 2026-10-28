@@ -38,7 +38,6 @@ const APPEARANCE_OPTIONS: { value: ThemePreference; label: string; icon: keyof t
   { value: 'light', label: 'Light', icon: 'sun' },
   { value: 'dark', label: 'Dark', icon: 'moon' },
   { value: 'violet', label: 'Violet', icon: 'droplet' },
-  { value: 'graphite', label: 'Graphite', icon: 'square' },
   { value: 'system', label: 'System', icon: 'smartphone' },
 ];
 
@@ -596,9 +595,8 @@ const styles = StyleSheet.create({
   sectionLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11, letterSpacing: 0.8 },
   card: { borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   appearanceRow: { padding: 14 },
-  // Five choices, so they wrap into two rows instead of squeezing into one.
   segmented: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, backgroundColor: 'rgba(128,128,128,0.12)', borderRadius: 10, padding: 4 },
-  segment: { flexGrow: 1, flexBasis: '30%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 8 },
+  segment: { flexGrow: 1, flexBasis: '45%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 8 },
   segmentLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5 },
   rowValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5, maxWidth: 120, textAlign: 'right' },
 

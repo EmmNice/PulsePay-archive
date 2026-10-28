@@ -56,15 +56,15 @@ describe("the logo header", () => {
   it("shows the real PulsePay mark, from our own domain, and nothing else remote", () => {
     for (const [name, html] of assortedEmails()) {
       const srcs = [...html.matchAll(/<img[^>]*src="([^"]+)"/g)].map((m) => m[1]);
-      expect(srcs, `${name} images`).toEqual(["https://pulsepay.com.ng/brand/pulsepay-mark-192.png"]);
+      expect(srcs, `${name} images`).toEqual(["https://pulsepay.com.ng/brand/email-header.png"]);
       expect(html, `${name} embeds a data URI`).not.toMatch(/src="data:/);
     }
   });
 
-  it("puts the mark on a coral band, with alt text for clients that block images", () => {
+  it("draws the band and mark as one image, with alt text for clients that block images", () => {
     const html = email.welcomeEmailHtml("Godson");
-    expect(html).toContain(`bgcolor="${email.EMAIL_BRAND.coral}"`);
     expect(html).toContain('alt="PulsePay"');
+    expect(html).not.toContain(`bgcolor="${email.EMAIL_BRAND.coral}"`);
     expect(html).not.toMatch(/color:#ffffff;">P</);
   });
 
@@ -93,11 +93,23 @@ describe("onboarding emails describe only capabilities that exist", () => {
   });
 });
 
+describe("the receipt number is readable", () => {
+  it("shortens a ledger UUID to two groups of four, and keeps the full reference in the details", () => {
+    const html = email.transferReceivedEmailHtml({ ...RECEIPT_ARGS.received, reference: "63fef2f6-9a63-4ff4-8aeb-494699ee207f" });
+    expect(html).toContain("Receipt #63FE-F2F6<");
+    expect(html).toContain("63fef2f6-9a63-4ff4-8aeb-494699ee207f");
+  });
+
+  it("leaves a readable reference as it is", () => {
+    expect(email.transferReceivedEmailHtml(RECEIPT_ARGS.received)).toContain("Receipt #PP-XFER-90218<");
+  });
+});
+
 describe("one accent colour, used for one thing", () => {
   it("lays every receipt out like a receipt: title, number, facts, summary and total", () => {
     for (const [name, html] of allReceipts()) {
       expect(html, name).toContain("Receipt from PulsePay");
-      expect(html, name).toMatch(/Receipt <span[^>]*>#/);
+      expect(html, name).toMatch(/Receipt #[A-Z0-9-]+</);
       expect(html, name).toContain(">Summary<");
       expect(html, name).toMatch(/Date (sent|received)/);
     }
@@ -114,10 +126,10 @@ describe("one accent colour, used for one thing", () => {
     }
   });
 
-  it("uses the brand colour as a fill once, on the masthead band", () => {
+  it("paints no coral fill in a receipt; the band is part of the header image", () => {
     for (const [name, html] of allReceipts()) {
       const fills = html.match(new RegExp(`bgcolor="${email.EMAIL_BRAND.coral}"`, "g")) ?? [];
-      expect(fills.length, `${name} should have exactly one coral fill`).toBe(1);
+      expect(fills.length, `${name} should have no coral fill`).toBe(0);
     }
   });
 

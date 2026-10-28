@@ -1,5 +1,5 @@
 import {
-  BRAND_LOGO,
+  BRAND_HEADER,
   EMAIL_BRAND,
   FONT,
   LAYOUT,
@@ -18,7 +18,7 @@ import {
  * Constraints these follow, because mail clients are not browsers:
  * - Layout is tables only. Gmail strips flexbox and Outlook for Windows renders with Word.
  * - Every filled surface sets `bgcolor` as well as `background`, for clients that drop styles.
- * - One image only: the PulsePay mark from our own domain (BRAND_LOGO), with alt text and a fixed
+ * - One image only: the masthead from our own domain (BRAND_HEADER), with alt text and a fixed
  *   size so a client that blocks images still lays out the same. No web fonts.
  * - The only accent is coral. Status colour (green/amber/red) is used only on pills and notices.
  */
@@ -49,7 +49,8 @@ function responsiveStyles(): string {
       .pp-btn a     { display:block !important; }
       .pp-code      { font-size:30px !important; letter-spacing:6px !important; padding:18px 16px !important; }
       .pp-hide-sm   { display:none !important; }
-      .pp-fact      { display:block !important; width:100% !important; padding:0 0 12px !important; }
+      /* The three receipt facts stay side by side, as on a paper receipt, just smaller. */
+      .pp-fact div  { font-size:12.5px !important; }
       /* Label and value stay on one line; the value wraps inside its own column. */
       .pp-rowlabel  { width:42% !important; padding-right:12px !important; }
       .pp-rowvalue  { width:58% !important; word-break:break-word !important; }
@@ -64,23 +65,16 @@ function preheaderBlock(text: string): string {
 }
 
 /**
- * The masthead: a coral band with the PulsePay mark on a round white badge, centred, and an
- * optional label under it. The band is the email's one coral fill.
+ * The masthead: one image, the coral diagonal band with the PulsePay mark on a round badge, the
+ * width of the card. An optional label sits under it, centred.
  */
 function lockup(label?: string): string {
-  const badge = 72;
   const caption = label
-    ? `<tr><td align="center" style="padding-top:12px;font-family:${FONT.sans};font-size:${TYPE.eyebrow.size};font-weight:600;letter-spacing:${TYPE.eyebrow.tracking};text-transform:uppercase;color:${EMAIL_BRAND.ink};">${escapeHtml(label)}</td></tr>`
+    ? `<tr><td align="center" style="padding:4px ${LAYOUT.GUTTER} 0;font-family:${FONT.sans};font-size:${TYPE.eyebrow.size};font-weight:600;letter-spacing:${TYPE.eyebrow.tracking};text-transform:uppercase;color:${TEXT.muted};">${escapeHtml(label)}</td></tr>`
     : "";
   return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-          <tr><td align="center">
-            <table role="presentation" cellpadding="0" cellspacing="0" border="0">
-              <tr>
-                <td width="${badge}" height="${badge}" bgcolor="${SURFACE.card}" align="center" valign="middle" style="width:${badge}px;height:${badge}px;background:${SURFACE.card};border-radius:${badge / 2}px;">
-                  <img src="${BRAND_LOGO.src}" width="${BRAND_LOGO.size}" height="${BRAND_LOGO.size}" alt="${BRAND_LOGO.alt}" style="display:block;width:${BRAND_LOGO.size}px;height:${BRAND_LOGO.size}px;border:0;outline:none;font-family:${FONT.sans};font-size:13px;font-weight:700;color:${EMAIL_BRAND.coralInk};">
-                </td>
-              </tr>
-            </table>
+          <tr><td align="center" style="padding:0;font-size:0;line-height:0;">
+            <img src="${BRAND_HEADER.src}" width="${BRAND_HEADER.width}" height="${BRAND_HEADER.height}" alt="${BRAND_HEADER.alt}" style="display:block;width:100%;max-width:${BRAND_HEADER.width}px;height:auto;border:0;outline:none;font-family:${FONT.sans};font-size:20px;font-weight:700;line-height:1.4;color:${EMAIL_BRAND.coralInk};">
           </td></tr>${caption}
         </table>`;
 }
@@ -138,7 +132,7 @@ ${responsiveStyles()}
         <tr><td>
           <table role="presentation" class="pp-card" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${SURFACE.card}" style="max-width:${LAYOUT.CONTENT_MAX};margin:0 auto;background:${SURFACE.card};border-radius:${RADIUS.lg};border:1px solid ${EMAIL_BRAND.line};overflow:hidden;">
             <tr>
-              <td class="pp-gutter pp-band" bgcolor="${EMAIL_BRAND.coral}" style="padding:${LAYOUT.BAND_PAD} ${LAYOUT.GUTTER};background:${EMAIL_BRAND.coral};border-radius:${RADIUS.lg} ${RADIUS.lg} 0 0;">${lockup(opts.label)}
+              <td class="pp-band" style="padding:0;border-radius:${RADIUS.lg} ${RADIUS.lg} 0 0;overflow:hidden;">${lockup(opts.label)}
               </td>
             </tr>${sections}
           </table>
@@ -200,9 +194,20 @@ export function amountPanel(label: string, amount: string): string {
 /**
  * The top of a receipt: "Receipt from PulsePay" and its number, centred under the masthead.
  */
+/**
+ * The number printed under "Receipt from PulsePay". A ledger reference is a UUID, which is
+ * unreadable at that size, so it shows as its first eight characters in two groups (63FE-F2F6).
+ * The full reference stays in the Details rows, which is what support searches by.
+ */
+export function shortReceiptNumber(reference: string): string {
+  const hex = reference.replace(/-/g, "");
+  if (/^[0-9a-f]{32}$/i.test(hex)) return `${hex.slice(0, 4)}-${hex.slice(4, 8)}`.toUpperCase();
+  return reference;
+}
+
 export function receiptHeading(title: string, number: string | null): string {
   const sub = number
-    ? `Receipt <span style="font-family:${FONT.mono};letter-spacing:0.02em;color:${TEXT.body};">#${escapeHtml(number)}</span>`
+    ? `Receipt #${escapeHtml(shortReceiptNumber(number))}`
     : "Receipt";
   return `<h1 class="pp-h1" style="margin:0;text-align:center;${cssOf("h1", TEXT.heading)}">${escapeHtml(title)}</h1>
     <p style="margin:${SPACE.xs} 0 ${SPACE.xl};text-align:center;${cssOf("small", TEXT.muted)}">${sub}</p>`;

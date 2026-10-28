@@ -294,19 +294,19 @@
    aqua glow (.hero-balance below), so it reads as the hero of the app.
    ========================================================================== */
 .dark {
-  --background: 0 0% 0%;            /* #000000 — true black, per the Tier-1 brief */
+  --background: 270 9% 11%;         /* #1C1A1F — graphite, warm charcoal (no black anywhere) */
   --foreground: 210 6% 96%;         /* #F4F5F6 — never pure white */
 
-  --card: 240 21% 15%;              /* #1E1E2E — per the brief */
+  --card: 270 8% 16%;               /* #28252B — graphite card */
   --card-foreground: 210 6% 96%;
-  --card-border: 240 18% 20%;       /* #2A2A3C — per the brief */
+  --card-border: 270 6% 23%;        /* #3A363D */
 
-  --raised: 240 20% 19%;            /* one step above card */
+  --raised: 270 7% 19%;             /* one step above card */
   --raised-foreground: 210 6% 96%;
 
-  --popover: 240 20% 19%;
+  --popover: 270 7% 19%;
   --popover-foreground: 210 6% 96%;
-  --popover-border: 240 18% 24%;
+  --popover-border: 270 6% 26%;
 
   /* The SAME #D86552 as light mode — Pulse Coral is a brand constant, so dark
      mode is recognisably the same product rather than an unrelated theme.
@@ -328,17 +328,17 @@
   --primary-mark-light: 9 68% 70%;
   --primary-mark-deep: 9 60% 48%;
 
-  --secondary: 240 18% 22%;
+  --secondary: 270 7% 20%;
   --secondary-foreground: 210 6% 96%;
-  --secondary-border: hsl(240 16% 28%);
+  --secondary-border: hsl(270 6% 28%);
 
   --accent: 9 30% 18%;
   --accent-foreground: 9 80% 76%;
   --accent-border: hsl(9 38% 28%);
 
-  --muted: 240 17% 18%;
-  --muted-foreground: 214 10% 68%;  /* #A5ACB5 */
-  --muted-border: hsl(240 16% 26%);
+  --muted: 270 6% 18%;
+  --muted-foreground: 270 4% 67%;   /* #ABA6B0 */
+  --muted-border: hsl(270 6% 26%);
 
   --money-in: 152 64% 52%;
   --money-in-surface: 152 42% 14%;
@@ -382,9 +382,9 @@
   --disabled-foreground: 213 10% 58%;
   --disabled-surface: 218 26% 16%;
 
-  --border: 240 18% 20%;            /* #2A2A3C */
+  --border: 270 6% 23%;             /* #3A363D */
   --border-strong: 220 12% 28%;
-  --input: 240 16% 25%;
+  --input: 270 6% 28%;
   --ring: 9 63% 58%;
   --button-outline: hsl(220 12% 27%);
   --badge-outline: hsl(220 14% 25%);

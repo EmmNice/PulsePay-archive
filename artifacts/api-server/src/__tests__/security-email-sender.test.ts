@@ -74,16 +74,17 @@ describe("the masthead shows the real mark, and still reads if images are blocke
 
   it("loads exactly one image, the hosted PulsePay mark, with alt text and a fixed size", () => {
     expect([...lockup.matchAll(/<img\b/g)]).toHaveLength(1);
-    expect(lockup).toContain('src="${BRAND_LOGO.src}"');
-    expect(lockup).toContain('alt="${BRAND_LOGO.alt}"');
-    expect(lockup).toContain('width="${BRAND_LOGO.size}" height="${BRAND_LOGO.size}"');
-    expect(code("email/theme.ts")).toContain('src: "https://pulsepay.com.ng/brand/pulsepay-mark-192.png"');
+    expect(lockup).toContain('src="${BRAND_HEADER.src}"');
+    expect(lockup).toContain('alt="${BRAND_HEADER.alt}"');
+    expect(lockup).toContain('width="${BRAND_HEADER.width}" height="${BRAND_HEADER.height}"');
+    expect(code("email/theme.ts")).toContain('src: "https://pulsepay.com.ng/brand/email-header.png"');
     expect(code("email.ts")).not.toContain("const BRAND_MARK_URL =");
   });
 
-  it("sits on the coral band, set as a bgcolor ATTRIBUTE as well as a style", () => {
-    const shell = components.slice(components.indexOf("export function shell"));
-    expect(shell).toMatch(/bgcolor="\$\{EMAIL_BRAND\.coral\}"[^>]*background:\$\{EMAIL_BRAND\.coral\}/);
+  it("keeps the band in the image, so no client can repaint it", () => {
+    const at = components.indexOf("export function shell");
+    const shell = components.slice(at, components.indexOf("\n}\n", at));
+    expect(shell).not.toMatch(/bgcolor="\$\{EMAIL_BRAND\.coral\}"/);
   });
 });
 
