@@ -5,6 +5,7 @@ import { PULSEGIFTS_NAME } from "./brand";
 import { applyVoucherVerdict, markVoucherTxException } from "./settle";
 import { refreshVoucherBalancesFromEvents } from "./webhookRoute";
 import { bumpVoucherRequery, pendingVoucherOrdersForSweep, voucherTableReady } from "./store";
+import { scheduleJob } from "../cron-utils";
 
 const MIN_AGE_MS = 2 * 60_000;
 
@@ -83,16 +84,15 @@ async function escalateIfStuck(
 }
 
 export function startVoucherReconciliation(): void {
-  const pass = () =>
-    Promise.all([
-      reconcilePendingVouchers().catch((e: any) =>
-        console.error("[VoucherRecon] pass failed:", e?.message ?? e),
-      ),
-      refreshVoucherBalancesFromEvents().catch((e: any) =>
-        console.error("[VoucherRecon] balance refresh failed:", e?.message ?? e),
-      ),
-    ]).then(() => undefined);
-  void pass();
-  setInterval(pass, 10 * 60_000);
-  console.log("[VoucherRecon] scheduled every 600s");
+  // Both halves always run; the pass is reported as failed if either one failed.
+  const pass = async () => {
+    const results = await Promise.allSettled([reconcilePendingVouchers(), refreshVoucherBalancesFromEvents()]);
+    const failures = results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []));
+    for (const e of failures) console.error("[VoucherRecon] pass failed:", e?.message ?? e);
+    if (failures.length) throw failures[0];
+  };
+  scheduleJob(
+    { name: "voucher-reconcile", intervalMs: 10 * 60_000, bootDelayMs: 35_000, jitterMs: 15_000, timeoutMs: 8 * 60_000, critical: true },
+    pass,
+  );
 }

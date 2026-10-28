@@ -1790,14 +1790,17 @@ export async function registerRoutes(
         }
       } catch (err: any) {
         console.error(`[Subscriptions] ${trigger} failed:`, err?.message ?? err);
+        throw err;
       } finally {
         running = false;
       }
     }
 
-    void runBiller("boot");
-    setInterval(() => void runBiller("scheduled"), 15 * 60 * 1000);
-    console.log("[Subscriptions] Biller started — checking every 15 minutes");
+    // Charges customers, so it must run on exactly one instance at a time.
+    scheduleJob(
+      { name: "subscription-biller", intervalMs: 15 * 60 * 1000, bootDelayMs: 20_000, jitterMs: 10_000, timeoutMs: 10 * 60_000, critical: true },
+      () => runBiller("scheduled"),
+    );
   })();
 
   app.get(api.subscriptions.list.path, isAuthenticated, checkSuspension, async (req: any, res) => {
@@ -12387,14 +12390,16 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         }
       } catch (err: any) {
         console.error(`[VaultSweep] ${trigger} failed:`, err?.message ?? err);
+        throw err;
       } finally {
         running = false;
       }
     }
 
-    void runSweep("boot");
-    setInterval(() => void runSweep("hourly"), 60 * 60 * 1000);
-    console.log("[VaultSweep] Started — checking every hour");
+    scheduleJob(
+      { name: "vault-maturity-sweep", intervalMs: 60 * 60 * 1000, bootDelayMs: 25_000, jitterMs: 10_000, timeoutMs: 10 * 60_000, critical: true },
+      () => runSweep("scheduled"),
+    );
   })();
 
   (function startVaultPayoutSettlement() {
@@ -12437,14 +12442,18 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         }
       } catch (err: any) {
         console.error(`[VaultSettle] ${trigger} failed:`, err?.message ?? err);
+        throw err;
       } finally {
         running = false;
       }
     }
 
-    void runSettlement("boot");
-    setInterval(() => void runSettlement("minute"), 60 * 1000);
-    console.log(`[VaultSettle] Started — ${VAULT_PAYOUT_HOLD_MINUTES}-minute hold, checking every minute`);
+    // Checked far more often than the hold is long, so a payout lands within a minute of its hold ending.
+    scheduleJob(
+      { name: "vault-payout-settlement", intervalMs: 60 * 1000, bootDelayMs: 15_000, jitterMs: 5_000, timeoutMs: 50_000, critical: true },
+      () => runSettlement("scheduled"),
+    );
+    console.log(`[VaultSettle] ${VAULT_PAYOUT_HOLD_MINUTES}-minute hold on vault payouts`);
   })();
 
   (function startCardWithdrawalSweeper() {
@@ -12472,13 +12481,15 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         }
       } catch (err: any) {
         console.error(`[CardWithdrawSweep] ${trigger} failed:`, err?.message ?? err);
+        throw err;
       } finally {
         running = false;
       }
     }
-    void sweep("boot");
-    setInterval(() => void sweep("periodic"), 15 * 60 * 1000);
-    console.log("[CardWithdrawSweep] Started — checking every 15 minutes");
+    scheduleJob(
+      { name: "card-withdrawal-sweep", intervalMs: 15 * 60 * 1000, bootDelayMs: 50_000, jitterMs: 15_000, timeoutMs: 10 * 60_000, critical: true },
+      () => sweep("scheduled"),
+    );
   })();
 
   (function startInboundFundingReconciler() {
@@ -12490,13 +12501,16 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         await inboundFundingReconciler.reconcileInboundFunding();
       } catch (err: any) {
         console.error(`[InboundRecon] ${trigger} failed:`, err?.message ?? err);
+        throw err;
       } finally {
         running = false;
       }
     }
-    void sweep("boot");
-    setInterval(() => void sweep("periodic"), 60 * 60 * 1000);
-    console.log("[InboundRecon] Started — comparing 9PSB's ledger against ours every hour");
+    // Compares 9PSB's ledger against ours.
+    scheduleJob(
+      { name: "inbound-funding-reconcile", intervalMs: 60 * 60 * 1000, bootDelayMs: 70_000, jitterMs: 20_000, timeoutMs: 15 * 60_000, critical: true },
+      () => sweep("scheduled"),
+    );
   })();
 
   (function startCardMaintenanceCron() {
@@ -12949,16 +12963,16 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         }
       } catch (e: any) {
         console.error("[SupportTargets] sweep failed:", e?.message);
+        throw e;
       } finally {
         running = false;
       }
     }
 
-    setTimeout(() => {
-      sweep();
-      setInterval(sweep, INTERVAL_MS);
-    }, 90_000);
-    console.log(`[SupportTargets] Overdue-case watcher scheduled — every ${INTERVAL_MS / 60000} minutes`);
+    scheduleJob(
+      { name: "support-targets", intervalMs: INTERVAL_MS, bootDelayMs: 90_000, jitterMs: 15_000, timeoutMs: 5 * 60_000 },
+      () => sweep(),
+    );
   })();
 
   (function startCardSyncReconciliationCron() {
@@ -12984,16 +12998,16 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         }
       } catch (e: any) {
         console.error("[CardSync] Reconciliation pass failed:", e?.message);
+        throw e;
       } finally {
         running = false;
       }
     }
 
-    setTimeout(() => {
-      reconcileOnce();
-      setInterval(reconcileOnce, INTERVAL_MS);
-    }, 60_000);
-    console.log(`[CardSync] Reconciliation cron scheduled — every ${INTERVAL_MS / 60000} minutes`);
+    scheduleJob(
+      { name: "card-sync-reconcile", intervalMs: INTERVAL_MS, bootDelayMs: 60_000, jitterMs: 15_000, timeoutMs: 4 * 60_000, critical: true },
+      () => reconcileOnce(),
+    );
   })();
 
 const adminVerifiedMap = new Map<string, number>();
@@ -18300,12 +18314,11 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     );
   })();
 
-  (function startBillReconciliation() {
-    bills.reconcilePendingBills().catch((e: any) => console.error("[BillRecon] Boot run failed:", e?.message));
-    setInterval(() => {
-      bills.reconcilePendingBills().catch((e: any) => console.error("[BillRecon] Interval run failed:", e?.message));
-    }, 1000 * 60 * 10);
-  })();
+  // Settles bills a provider left pending, refunding the ones it never delivered.
+  scheduleJob(
+    { name: "bill-reconcile", intervalMs: 10 * 60 * 1000, bootDelayMs: 30_000, jitterMs: 15_000, timeoutMs: 8 * 60_000, critical: true },
+    () => bills.reconcilePendingBills(),
+  );
 
   startVoucherReconciliation();
 
@@ -18322,8 +18335,10 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         })
         .catch((e: any) => console.warn(`[BillerLogos] ${label} failed:`, e?.message));
 
-    setTimeout(() => void runRefresh("Boot run"), 30_000);
-    setInterval(() => void runRefresh("Daily run"), 1000 * 60 * 60 * 24);
+    scheduleJob(
+      { name: "biller-logo-refresh", intervalMs: 24 * 60 * 60 * 1000, bootDelayMs: 30_000, jitterMs: 30_000, timeoutMs: 10 * 60_000 },
+      () => runRefresh("Scheduled run"),
+    );
   })();
 
   (function startCardMerchantResolution() {
@@ -18340,8 +18355,10 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         })
         .catch((e: any) => console.warn(`[CardMerchants] ${label} failed:`, e?.message));
 
-    setTimeout(() => void runResolve("Boot run"), 45_000);
-    setInterval(() => void runResolve("Hourly run"), 1000 * 60 * 60);
+    scheduleJob(
+      { name: "card-merchant-resolution", intervalMs: 60 * 60 * 1000, bootDelayMs: 45_000, jitterMs: 15_000, timeoutMs: 10 * 60_000 },
+      () => runResolve("Scheduled run"),
+    );
   })();
 
   (function startCardReconciliation() {
@@ -19241,10 +19258,13 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         }
       } catch (e: any) {
         console.error("[AccountLifecycle] Lifecycle run failed:", e?.message);
+        throw e;
       }
     };
-    setTimeout(runDeletionLifecycle, 60_000);
-    setInterval(runDeletionLifecycle, 6 * 60 * 60 * 1000);
+    scheduleJob(
+      { name: "account-deletion-lifecycle", intervalMs: 6 * 60 * 60 * 1000, bootDelayMs: 60_000, jitterMs: 30_000, timeoutMs: 10 * 60_000, critical: true },
+      runDeletionLifecycle,
+    );
   }
 
   app.get("/api/admin/retention-policy", isAdminMiddleware, (_req, res) => {
@@ -21553,6 +21573,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
 
 
+  // Per-instance liveness probe. It stays a plain timer on purpose: it checks the database the
+  // scheduler itself depends on, so it cannot be scheduled through that database.
   (() => {
     let failCount = 0;
     const CHECK_INTERVAL = 5 * 60 * 1000;
