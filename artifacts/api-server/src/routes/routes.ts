@@ -16412,6 +16412,15 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
+  // The fee schedule the public site shows. Same controls the charging code reads; see publicPricing.ts.
+  app.get("/api/pricing/public", async (_req, res) => {
+    try {
+      const { publicFeeSchedule } = await import("../publicPricing");
+      res.setHeader("Cache-Control", "public, max-age=300, s-maxage=300, stale-while-revalidate=600");
+      res.json(await publicFeeSchedule());
+    } catch (e: any) { internalError(res, e, "Could not load pricing"); }
+  });
+
   app.get("/api/admin/pricing-tiers", isAdminMiddleware, async (_req, res) => {
     try {
       const tiers = await db.select().from(adminPricingTiers).orderBy(adminPricingTiers.sortOrder, adminPricingTiers.minAmount);

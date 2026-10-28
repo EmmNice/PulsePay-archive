@@ -8,7 +8,7 @@ export function Logo({
   size = 36,
 }: {
   className?: string;
-  tone?: "auto" | "onDark" | "onLight" | "onPrimary";
+  tone?: "auto" | "onDark" | "onLight" | "onPrimary" | "onBrand";
   size?: number;
 }) {
   const { isAuthenticated } = useAuth();

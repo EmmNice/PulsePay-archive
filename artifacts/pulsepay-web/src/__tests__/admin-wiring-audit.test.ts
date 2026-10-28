@@ -109,9 +109,6 @@ const OPS_ONLY: Record<string, string> = {
     "recovery action, run by hand after reading the provider record — a button invites a double debit",
   "/api/admin/diag/ledger":
     "diagnostic, run by hand during a reconciliation investigation; the 30-minute sweep is what alerts",
-  "/api/admin/diag/vas-prepaid":
-    "diagnostic, run by hand during a VAS float investigation; the hourly sweep is what alerts",
-  "/api/admin/vas/topups": "finance data entry; reconciliation screen is the next admin build",
   "/api/admin/diag/performance": "diagnostic, run by hand",
   "/api/admin/diag/provider-errors": "diagnostic, run by hand",
   "/api/admin/diag/psb/config": "diagnostic, run by hand",

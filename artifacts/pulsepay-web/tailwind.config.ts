@@ -236,6 +236,18 @@ export default {
           badge: "hsl(var(--admin-badge) / <alpha-value>)",
           "badge-foreground": "hsl(var(--admin-badge-foreground) / <alpha-value>)",
         },
+        /* --- Marketing site (tokens in index.css, "Marketing site") --- */
+        mk: {
+          page: "hsl(var(--mk-page) / <alpha-value>)",
+          subtle: "hsl(var(--mk-subtle) / <alpha-value>)",
+          panel: "hsl(var(--mk-panel) / <alpha-value>)",
+          line: "hsl(var(--mk-line) / <alpha-value>)",
+          hero: "hsl(var(--mk-hero) / <alpha-value>)",
+          "hero-ink": "hsl(var(--mk-hero-ink) / <alpha-value>)",
+          ink: "hsl(var(--mk-ink) / <alpha-value>)",
+          "on-ink": "hsl(var(--mk-on-ink) / <alpha-value>)",
+          "on-ink-muted": "hsl(var(--mk-on-ink-muted) / <alpha-value>)",
+        },
         status: {
           online: "hsl(var(--success) / <alpha-value>)",
           away: "hsl(var(--warning) / <alpha-value>)",

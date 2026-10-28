@@ -198,6 +198,32 @@
 
   /* --- Elevation ------------------------------------------------------ */
   --shadow-color: 213 40% 18%;
+
+  /* --- Marketing site ------------------------------------------------------
+     Every value the public pages use lives here, so a brand or layout change is
+     an edit to this block, not a hunt through JSX. Consumed through the `mk-*`
+     Tailwind colours and the `.mk-*` component classes further down. */
+  --mk-page: 0 0% 100%;             /* page canvas: white, like a statement */
+  --mk-subtle: 9 60% 97%;           /* alternate section band */
+  --mk-panel: 9 55% 95%;            /* cards inside a band */
+  --mk-line: 9 30% 88%;             /* hairlines on white */
+  --mk-hero: var(--primary);        /* hero band is the brand itself */
+  --mk-hero-ink: var(--foreground); /* ink on coral: 5.0:1, AA */
+  --mk-ink: var(--foreground);      /* dark band */
+  --mk-on-ink: 0 0% 100%;
+  --mk-on-ink-muted: 9 20% 78%;
+  --mk-container: 76rem;
+  --mk-gutter: clamp(1.25rem, 4vw, 2.5rem);
+  --mk-section-y: clamp(4rem, 9vw, 8rem);
+  --mk-radius-panel: 2rem;
+  --mk-radius-card: 1.5rem;
+  --mk-radius-device: 2.75rem;
+  --mk-radius-screen: 2.125rem;
+  --mk-display-xl: clamp(2.5rem, 5.4vw, 5.25rem);
+  --mk-display-lg: clamp(2.25rem, 4.6vw, 4.25rem);
+  --mk-display-md: clamp(1.75rem, 3vw, 2.75rem);
+  --mk-lede: clamp(1.0625rem, 1.3vw, 1.3125rem);
+  --mk-device-width: clamp(15.5rem, 26vw, 19rem);
   --shadow-e1: 0 1px 2px 0 hsl(var(--shadow-color) / 0.05),
                0 1px 3px 0 hsl(var(--shadow-color) / 0.04);
   --shadow-e2: 0 2px 4px -1px hsl(var(--shadow-color) / 0.06),
@@ -757,6 +783,113 @@
     letter-spacing: 0.08em;
     text-transform: uppercase;
   }
+
+  /* ---- Marketing site -----------------------------------------------
+     Layout and type for the public pages. Values come from the --mk-*
+     tokens in :root; nothing here is a one-off. */
+  .mk-container {
+    width: 100%;
+    max-width: var(--mk-container);
+    margin-left: auto;
+    margin-right: auto;
+    padding-left: var(--mk-gutter);
+    padding-right: var(--mk-gutter);
+  }
+  .mk-section {
+    padding-top: var(--mk-section-y);
+    padding-bottom: var(--mk-section-y);
+  }
+  .mk-display-xl {
+    font-family: var(--font-display);
+    font-size: var(--mk-display-xl);
+    line-height: 0.92;
+    font-weight: 900;
+    letter-spacing: -0.04em;
+    text-transform: uppercase;
+  }
+  .mk-display-lg {
+    font-family: var(--font-display);
+    font-size: var(--mk-display-lg);
+    line-height: 1;
+    font-weight: 800;
+    letter-spacing: -0.035em;
+  }
+  .mk-display-md {
+    font-family: var(--font-display);
+    font-size: var(--mk-display-md);
+    line-height: 1.08;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+  }
+  .mk-lede {
+    font-size: var(--mk-lede);
+    line-height: 1.55;
+    font-weight: 500;
+  }
+  .mk-eyebrow {
+    font-size: 0.8125rem;
+    line-height: 1.2;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .mk-panel {
+    border-radius: var(--mk-radius-panel);
+  }
+  .mk-card {
+    border-radius: var(--mk-radius-card);
+  }
+  .mk-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 3rem;
+    padding: 0 1.5rem;
+    border-radius: 999px;
+    font-weight: 700;
+    font-size: 1rem;
+    line-height: 1;
+    white-space: nowrap;
+    transition: background-color 150ms ease, color 150ms ease, transform 150ms ease;
+  }
+  .mk-pill:active { transform: scale(0.98); }
+  .mk-pill-lg { min-height: 3.5rem; padding: 0 2rem; font-size: 1.0625rem; }
+  .mk-pill-sm { min-height: 2.75rem; padding: 0 1.125rem; font-size: 0.9375rem; }
+
+  /* A phone, drawn in CSS so no screenshot can go stale. */
+  .mk-device {
+    width: var(--mk-device-width);
+    aspect-ratio: 9 / 19.5;
+    padding: 0.625rem;
+    border-radius: var(--mk-radius-device);
+    background: hsl(var(--mk-ink));
+    box-shadow: var(--shadow-e3);
+  }
+  .mk-device-screen {
+    position: relative;
+    height: 100%;
+    overflow: hidden;
+    border-radius: var(--mk-radius-screen);
+    background: hsl(var(--background));
+  }
+  .mk-device-notch {
+    position: absolute;
+    top: 0.5rem;
+    left: 50%;
+    width: 34%;
+    height: 1.25rem;
+    transform: translateX(-50%);
+    border-radius: 999px;
+    background: hsl(var(--mk-ink));
+    z-index: 2;
+  }
+  /* Type inside the device is scaled to the device, not the page. */
+  .mk-screen-xs { font-size: 0.625rem; line-height: 0.875rem; }
+  .mk-screen-sm { font-size: 0.6875rem; line-height: 1rem; }
+  .mk-screen-md { font-size: 0.8125rem; line-height: 1.125rem; }
+  .mk-screen-lg { font-size: 1.0625rem; line-height: 1.375rem; }
+  .mk-screen-xl { font-size: 1.625rem; line-height: 1.875rem; letter-spacing: -0.02em; }
 
   /* ---- Interaction states -------------------------------------------
      These class names are already consumed by button.tsx / badge.tsx and

@@ -67,11 +67,12 @@ export function PulsePayLockup({
   className = "",
 }: {
   size?: number;
-  tone?: "auto" | "onDark" | "onLight" | "onPrimary";
+  /** `onBrand`: on a coral surface with ink text (the marketing hero) — white mark, ink wordmark. */
+  tone?: "auto" | "onDark" | "onLight" | "onPrimary" | "onBrand";
   className?: string;
 }) {
   const onSolid = tone === "onDark" || tone === "onPrimary";
-  const variant: MarkVariant = onSolid ? "white" : "colour";
+  const variant: MarkVariant = onSolid || tone === "onBrand" ? "white" : "colour";
   return (
     <span className={`inline-flex items-center gap-2.5 ${className}`}>
       <PulsePayMark size={size} variant={variant} title="PulsePay" />
@@ -81,7 +82,7 @@ export function PulsePayLockup({
           onSolid ? "text-white" : "text-foreground"
         }`}
       >
-        Pulse<span className={onSolid ? "text-white" : "text-primary"}>Pay</span>
+        Pulse<span className={onSolid ? "text-white" : tone === "onBrand" ? "text-foreground" : "text-primary"}>Pay</span>
       </span>
     </span>
   );

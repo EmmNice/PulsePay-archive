@@ -63,8 +63,8 @@ const ADMIN_ONLY_MARKERS = [
 ];
 
 const CUSTOMER_ONLY_MARKERS = [
-  "Nigeria's Modern Digital Wallet",
-  "Open Your Free Account",
+  "move money in Nigeria",
+  "Open a free account",
   "/api/transfers/internal",
   "/api/onboarding/status",
   "/api/kyc/tier1",
@@ -100,7 +100,7 @@ describe("each bundle contains the application it is supposed to be", () => {
   });
 
   it("the customer bundle has the customer app", () => {
-    for (const marker of ["Nigeria's Modern Digital Wallet", "/api/transfers/internal"]) {
+    for (const marker of ["move money in Nigeria", "/api/transfers/internal"]) {
       expect(built.customer!.js, marker).toContain(marker);
     }
   });

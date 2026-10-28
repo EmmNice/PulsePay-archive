@@ -1,32 +1,6 @@
 import { useAuth } from "@/hooks/use-auth";
-import { useEffect, useState, lazy } from "react";
-import { Button } from "@/components/ui/button";
-import {
-  ArrowRight,
-  ShieldCheck,
-  Zap,
-  Smartphone,
-  CreditCard,
-  CheckCircle2,
-  Lock,
-  Clock,
-  ArrowLeftRight,
-  PiggyBank,
-  Banknote,
-  Globe,
-  TrendingUp,
-  ChevronDown,
-  Menu,
-  X,
-  Send,
-  MessageSquare,
-  Hand,
-  LockKeyhole,
-  Flag,
-  Bell,
-  ShieldAlert,
-  BadgeCheck,
-} from "lucide-react";
+import { useState, lazy } from "react";
+import { Menu, Send, X } from "lucide-react";
 const Dashboard = lazy(() => import("./Dashboard"));
 import { Logo } from "@/components/Logo";
 import { motion, AnimatePresence } from "framer-motion";
@@ -37,21 +11,19 @@ import {
   PUBLIC_ENQUIRY_TYPES,
   submitPublicEnquiry,
 } from "@/features/support/publicEnquiry";
-
-function Counter({ to, suffix = "" }: { to: number; suffix?: string }) {
-  const [count, setCount] = useState(0);
-  useEffect(() => {
-    let start = 0;
-    const step = Math.ceil(to / 60);
-    const timer = setInterval(() => {
-      start += step;
-      if (start >= to) { setCount(to); clearInterval(timer); }
-      else setCount(start);
-    }, 24);
-    return () => clearInterval(timer);
-  }, [to]);
-  return <>{count.toLocaleString()}{suffix}</>;
-}
+import { COMPANY, CONTACT, NAV } from "@/features/marketing/content";
+import {
+  FaqSection,
+  FeesSection,
+  FinalCta,
+  Hero,
+  ProductRows,
+  SecurityBand,
+  ServicesGrid,
+  SiteFooter,
+  SmartLink,
+  SupportSection,
+} from "@/features/marketing/Sections";
 
 const TYPE_STYLES: Record<string, { color: string; bg: string; border: string }> = {
   question: { color: "text-info", bg: "bg-info-surface", border: "border-info" },
@@ -60,11 +32,19 @@ const TYPE_STYLES: Record<string, { color: string; bg: string; border: string }>
   security: { color: "text-destructive", bg: "bg-destructive-surface", border: "border-destructive" },
 };
 
+const FIELD =
+  "w-full rounded-xl border-2 border-mk-line bg-mk-page px-4 py-3 text-body text-foreground placeholder:text-muted-foreground focus:border-foreground focus:outline-none";
+const LABEL = "mb-2 block text-label font-semibold text-foreground";
+
+/**
+ * The public landing page. Sections and their copy live in features/marketing; this file owns
+ * only the page frame (header, mobile menu) and the contact form, whose behaviour is pinned by
+ * landing-contact-opens-in-place.test.ts and contact-form-reports-the-real-failure.test.ts.
+ */
 export default function Home() {
   const { isAuthenticated, isLoading } = useAuth();
   const { toast } = useToast();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [faqOpen, setFaqOpen] = useState<number | null>(null);
 
   const [contactForm, setContactForm] = useState({
     name: "",
@@ -108,105 +88,46 @@ export default function Home() {
   }
 
   if (isLoading) return (
-    <div className="flex items-center justify-center min-h-screen">
-      <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
+    <div className="flex min-h-screen items-center justify-center">
+      <div className="h-8 w-8 animate-spin rounded-full border-b-2 border-primary" />
     </div>
   );
 
   if (isAuthenticated) return <Dashboard />;
 
-  const features = [
-    {
-      icon: ArrowLeftRight,
-      color: "bg-primary",
-      light: "bg-primary-surface",
-      accent: "text-primary",
-      title: "Instant Transfers",
-      desc: "Send and receive money to any bank account in Nigeria within seconds — no hidden charges.",
-    },
-    {
-      icon: CreditCard,
-      color: "bg-destructive",
-      light: "bg-destructive-surface",
-      accent: "text-destructive",
-      title: "Virtual Dollar Card",
-      desc: "Create a USD virtual card and pay on any international website — Netflix, Shopify, Amazon and more.",
-    },
-    {
-      icon: PiggyBank,
-      color: "bg-success",
-      light: "bg-success-surface",
-      accent: "text-success",
-      title: "Discipline Vault",
-      desc: "Lock money away in your Vault to avoid impulse spending. Funds stay hidden until you choose to release them — your willpower, backed by tech.",
-    },
-    {
-      icon: Smartphone,
-      color: "bg-warning",
-      light: "bg-warning-surface",
-      accent: "text-warning",
-      title: "Airtime & Data",
-      desc: "Buy airtime and data bundles for MTN, Glo, Airtel and T2 in seconds.",
-    },
-    {
-      icon: Zap,
-      color: "bg-warning",
-      light: "bg-warning-surface",
-      accent: "text-warning",
-      title: "Electricity & Bills",
-      desc: "Pay EKEDC, IKEDC, AEDC tokens and cable TV subscriptions like DSTV and GOTV instantly.",
-    },
-    {
-      icon: ShieldCheck,
-      color: "bg-success",
-      light: "bg-success-surface",
-      accent: "text-success",
-      title: "Bank-Grade Security",
-      desc: "PIN protection, biometric login, OTP verification and real-time fraud monitoring — always on.",
-    },
-  ];
-
-  const steps = [
-    { step: "01", title: "Create your account", desc: "Sign up in under 60 seconds. No paperwork, no queues, no stress." },
-    { step: "02", title: "Fund your wallet", desc: "Add money instantly via your debit card or direct bank transfer to your unique account number." },
-    { step: "03", title: "Pay freely", desc: "Send money, pay bills, lock funds in the Vault, or spend online with your virtual card — all in one app." },
-  ];
-
-  const faqs = [
-    { q: "Is PulsePay safe?", a: "Yes. Your identity details and card number are encrypted before they are stored, every payment needs your transfer PIN, and each transaction is screened for fraud as it happens. The money itself is held with a licensed financial institution." },
-    { q: "How do I add money to my wallet?", a: "After signing up you'll get a unique virtual bank account number. Transfer from any Nigerian bank to that account and funds reflect instantly." },
-    { q: "Are there charges for transfers?", a: "Internal transfers between PulsePay wallets are free. External transfers to other banks may attract a small flat fee, clearly shown before you confirm." },
-    { q: "How does the virtual dollar card work?", a: "You create a USD card from the Cards section. Fund it in Naira and it converts automatically. Use the card details to pay on any website that accepts Mastercard or Visa." },
-    { q: "What is the Vault?", a: "The Vault is a discipline tool, not a savings account. You lock funds away to remove the temptation of spending them. Locked funds stay hidden until you choose to release them — no interest, no returns, just control." },
-  ];
-
   return (
-    <div className="min-h-screen bg-background flex flex-col overflow-x-hidden text-foreground">
-
-      {}
-      <header className="sticky top-0 z-50 bg-background/80 border-b border-border">
-        <div className="max-w-7xl mx-auto px-5 h-16 flex items-center justify-between">
-          <Logo />
-          <nav className="hidden md:flex items-center gap-8 text-sm font-medium text-muted-foreground">
-            <Link href="/features" className="cursor-pointer hover:text-foreground transition-colors">Features</Link>
-            <Link href="/how-it-works" className="cursor-pointer hover:text-foreground transition-colors">How it works</Link>
-            <Link href="/security" className="cursor-pointer hover:text-foreground transition-colors">Security</Link>
-            <Link href="/faq" className="cursor-pointer hover:text-foreground transition-colors">FAQ</Link>
-            {}
-            <a href="#contact" className="cursor-pointer hover:text-foreground transition-colors">Contact</a>
-          </nav>
-          <div className="hidden md:flex items-center gap-3">
-            <Link href="/login">
-              <Button variant="ghost" className="font-semibold text-muted-foreground" data-testid="link-login-nav">Sign in</Button>
+    <div className="flex min-h-screen flex-col overflow-x-hidden bg-mk-page text-foreground">
+      <header className="sticky top-0 z-50 border-b border-mk-hero-ink/10 bg-mk-hero">
+        <div className="mk-container flex h-16 items-center justify-between gap-6">
+          <div className="flex items-center gap-10">
+            <Logo tone="onBrand" />
+            <nav className="hidden items-center gap-7 text-body-strong text-mk-hero-ink lg:flex" aria-label="Main">
+              {NAV.links.map((item) =>
+                item.href.startsWith("#") ? (
+                  <a key={item.href} href={item.href} className="hover:underline hover:underline-offset-4">{item.label}</a>
+                ) : (
+                  <Link key={item.href} href={item.href} className="hover:underline hover:underline-offset-4">{item.label}</Link>
+                ),
+              )}
+              <a href="#contact" className="hover:underline hover:underline-offset-4">Contact</a>
+            </nav>
+          </div>
+          <div className="hidden items-center gap-2 lg:flex">
+            <Link href="/login" className="mk-pill mk-pill-sm text-mk-hero-ink hover:bg-mk-ink/10" data-testid="link-login-nav">
+              {NAV.signIn}
             </Link>
-            <Link href="/signup">
-              <Button className="rounded-full px-6 font-semibold shadow-md " data-testid="link-getstarted-nav">
-                Open Account
-              </Button>
+            <Link href="/signup" className="mk-pill mk-pill-sm bg-mk-ink text-mk-on-ink hover:bg-foreground/90" data-testid="link-getstarted-nav">
+              {NAV.signUp}
             </Link>
           </div>
-          <button className="md:hidden p-2 rounded-xl hover:bg-muted transition-colors" onClick={() => setMobileOpen(!mobileOpen)}>
-            {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          <button
+            type="button"
+            className="tap-target flex items-center justify-center rounded-full text-mk-hero-ink hover:bg-mk-ink/10 lg:hidden"
+            onClick={() => setMobileOpen(!mobileOpen)}
+            aria-label={mobileOpen ? "Close menu" : "Open menu"}
+            aria-expanded={mobileOpen}
+          >
+            {mobileOpen ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}
           </button>
         </div>
         <AnimatePresence>
@@ -215,28 +136,26 @@ export default function Home() {
               initial={{ opacity: 0, height: 0 }}
               animate={{ opacity: 1, height: "auto" }}
               exit={{ opacity: 0, height: 0 }}
-              className="md:hidden border-t border-border bg-background px-5 py-4 space-y-3"
+              className="overflow-hidden border-t border-mk-hero-ink/10 bg-mk-page lg:hidden"
             >
-              {[
-                { label: "Features", href: "/features" },
-                { label: "How it works", href: "/how-it-works" },
-                { label: "Security", href: "/security" },
-                { label: "FAQ", href: "/faq" },
-              ].map((item) => (
-                <Link key={item.href} href={item.href} className="block cursor-pointer text-sm font-medium text-muted-foreground py-2" onClick={() => setMobileOpen(false)}>{item.label}</Link>
-              ))}
-              {}
-              <a
-                href="#contact"
-                className="block cursor-pointer text-sm font-medium text-muted-foreground py-2"
-                onClick={() => setMobileOpen(false)}
-                data-testid="link-contact-section"
-              >
-                Contact
-              </a>
-              <div className="pt-2 flex flex-col gap-2">
-                <Link href="/login"><Button variant="outline" className="w-full rounded-full font-semibold">Sign in</Button></Link>
-                <Link href="/signup"><Button className="w-full rounded-full font-semibold">Open Account</Button></Link>
+              <div className="mk-container space-y-1 py-4">
+                {NAV.links.map((item) => (
+                  <SmartLink key={item.href} href={item.href} onClick={() => setMobileOpen(false)} className="block rounded-xl px-3 py-3 text-heading text-foreground hover:bg-mk-subtle">
+                    {item.label}
+                  </SmartLink>
+                ))}
+                <a
+                  href="#contact"
+                  className="block rounded-xl px-3 py-3 text-heading text-foreground hover:bg-mk-subtle"
+                  onClick={() => setMobileOpen(false)}
+                  data-testid="link-contact-section"
+                >
+                  Contact
+                </a>
+                <div className="grid grid-cols-2 gap-3 pt-3">
+                  <Link href="/login" className="mk-pill border-2 border-mk-ink text-foreground">{NAV.signIn}</Link>
+                  <Link href="/signup" className="mk-pill bg-mk-ink text-mk-on-ink">{NAV.signUp}</Link>
+                </div>
               </div>
             </motion.div>
           )}
@@ -244,449 +163,57 @@ export default function Home() {
       </header>
 
       <main className="flex-1">
+        <Hero />
+        <ProductRows />
+        <ServicesGrid />
+        <SecurityBand />
+        <FeesSection />
+        <SupportSection />
+        <FaqSection />
 
-        {}
-        <section className="relative overflow-hidden bg-muted pt-16 pb-24 lg:pt-24 lg:pb-36">
-          {}
-          <div className="absolute inset-0 bg-[linear-gradient(to_right,#e2e8f010_1px,transparent_1px),linear-gradient(to_bottom,#e2e8f010_1px,transparent_1px)] bg-[size:48px_48px]" />
-          <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[800px] h-[400px] bg-primary/8 rounded-full blur-3xl" />
-
-          <div className="relative max-w-7xl mx-auto px-5">
-            <div className="grid lg:grid-cols-2 gap-16 items-center">
-
-              {}
-              <motion.div initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6 }}>
-                <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-primary/8 border border-primary/15 text-primary text-xs font-bold mb-7 uppercase tracking-widest">
-                  <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
-                  Nigeria's Modern Digital Wallet
-                </div>
-                <h1 className="text-5xl sm:text-6xl lg:text-7xl font-display font-extrabold tracking-tight leading-[1.05] mb-6 text-foreground">
-                  Your money.{" "}
-                  <span className="text-primary">
-                    Your pace.
-                  </span>{" "}
-                  Your power.
-                </h1>
-                <p className="text-lg sm:text-xl text-muted-foreground max-w-lg leading-relaxed mb-10">
-                  Send money, pay bills, buy airtime and data, get a virtual card — all from one clean, fast, secure Nigerian app.
-                </p>
-                <div className="flex flex-col sm:flex-row gap-3 mb-12">
-                  <Link href="/signup" className="w-full sm:w-auto">
-                    <Button size="lg" className="w-full sm:w-auto rounded-full text-base h-14 px-9 shadow-xl  font-bold" data-testid="button-hero-getstarted">
-                      Open Free Account
-                      <ArrowRight className="ml-2 w-5 h-5" />
-                    </Button>
-                  </Link>
-                  <Link href="/login" className="w-full sm:w-auto">
-                    <Button size="lg" variant="outline" className="w-full sm:w-auto rounded-full text-base h-14 px-9 border-border font-semibold text-muted-foreground hover:bg-muted" data-testid="button-hero-login">
-                      I have an account
-                    </Button>
-                  </Link>
-                </div>
-                <div className="flex flex-wrap gap-x-7 gap-y-3">
-                  {[
-                    { icon: ShieldCheck, text: "Bank-grade encryption", color: "text-success" },
-                    { icon: Clock, text: "Instant settlements", color: "text-primary" },
-                    { icon: Globe, text: "Virtual cards for online payments", color: "text-primary" },
-                  ].map(({ icon: Icon, text, color }) => (
-                    <div key={text} className="flex items-center gap-2 text-sm text-muted-foreground">
-                      <Icon className={`w-4 h-4 ${color} shrink-0`} />
-                      <span>{text}</span>
-                    </div>
-                  ))}
-                </div>
-              </motion.div>
-
-              {}
-              <motion.div initial={{ opacity: 0, y: 32 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.7, delay: 0.15 }} className="relative mx-auto max-w-[340px] w-full">
-                <div className="absolute inset-0 bg-primary/25 blur-3xl rounded-full -z-10 scale-110" />
-
-                {}
-                <div className="relative bg-foreground rounded-2xl p-[10px] shadow-e3 border border-border">
-                  <div className="bg-[#0f0f1a] rounded-2xl overflow-hidden">
-                    {}
-                    <div className="h-8 bg-foreground/95 flex justify-center items-end pb-1">
-                      <div className="w-24 h-5 bg-foreground/95 rounded-b-2xl" />
-                    </div>
-                    {}
-                    <div className="bg-[#0f0f1a] px-4 pb-6 space-y-4">
-                      {}
-                      <div className="flex items-center justify-between pt-2">
-                        <div>
-                          <p className="text-muted-foreground text-micro">Good morning</p>
-                          <p className="text-white text-sm font-bold flex items-center gap-1">Tunde <Hand className="w-3 h-3 inline" /></p>
-                        </div>
-                        <div className="w-8 h-8 rounded-full bg-primary-fill flex items-center justify-center text-primary-foreground text-xs font-bold">T</div>
-                      </div>
-                      {}
-                      <div className="bg-primary rounded-2xl p-4 relative overflow-hidden">
-                        <div className="absolute -top-6 -right-6 w-20 h-20 bg-white/10 rounded-full" />
-                        <div className="absolute -bottom-4 -left-4 w-16 h-16 bg-white/5 rounded-full" />
-                        <div className="relative">
-                          <p className="text-primary-foreground/60 text-micro uppercase tracking-widest mb-1">Total Balance</p>
-                          <p className="text-primary-foreground text-2xl font-extrabold tracking-tight">₦248,750</p>
-                          <div className="mt-3 flex gap-2">
-                            <div className="flex-1 bg-white/15 rounded-xl py-1.5 text-center text-micro font-bold text-primary-foreground">+ Add Money</div>
-                            <div className="flex-1 bg-white/15 rounded-xl py-1.5 text-center text-micro font-bold text-primary-foreground">↑ Send</div>
-                          </div>
-                        </div>
-                      </div>
-                      {}
-                      <div className="grid grid-cols-4 gap-2">
-                        {[
-                          { icon: ArrowLeftRight, label: "Transfer", color: "bg-primary/20 text-primary" },
-                          { icon: CreditCard, label: "Card", color: "bg-destructive/20 text-destructive" },
-                          { icon: PiggyBank, label: "Vault", color: "bg-success/20 text-success" },
-                          { icon: Zap, label: "Bills", color: "bg-warning/20 text-warning" },
-                        ].map(({ icon: Icon, label, color }) => (
-                          <div key={label} className="flex flex-col items-center gap-1.5">
-                            <div className={`w-10 h-10 rounded-xl ${color} flex items-center justify-center`}>
-                              <Icon className="w-4 h-4" />
-                            </div>
-                            <span className="text-micro text-muted-foreground font-semibold">{label}</span>
-                          </div>
-                        ))}
-                      </div>
-                      {}
-                      <div>
-                        <p className="text-micro font-bold text-muted-foreground uppercase tracking-widest mb-2">Recent</p>
-                        <div className="space-y-1.5">
-                          {[
-                            { label: "Transfer to Bello", sub: "Today, 11:42 AM", amount: "−₦15,000", color: "text-money-out", bg: "bg-primary/15", icon: ArrowLeftRight, ic: "text-primary" },
-                            { label: "Wallet Funded", sub: "Today, 09:10 AM", amount: "+₦50,000", color: "text-money-in", bg: "bg-success/15", icon: Banknote, ic: "text-success" },
-                          ].map((tx) => (
-                            <div key={tx.label} className="flex items-center gap-2.5 bg-white/5 rounded-xl px-3 py-2">
-                              <div className={`w-7 h-7 rounded-lg ${tx.bg} flex items-center justify-center shrink-0`}>
-                                <tx.icon className={`w-3.5 h-3.5 ${tx.ic}`} />
-                              </div>
-                              <div className="flex-1 min-w-0">
-                                <p className="text-white text-micro font-semibold">{tx.label}</p>
-                                <p className="text-muted-foreground text-micro">{tx.sub}</p>
-                              </div>
-                              <p className={`text-micro font-bold ${tx.color}`}>{tx.amount}</p>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {}
-                <motion.div animate={{ y: [0, -10, 0] }} transition={{ duration: 3.5, repeat: Infinity }}
-                  className="absolute -left-10 top-24 bg-card rounded-2xl shadow-xl border border-card-border px-3.5 py-2.5 flex items-center gap-2.5">
-                  <div className="w-8 h-8 bg-success-surface rounded-xl flex items-center justify-center shrink-0">
-                    <CheckCircle2 className="w-4 h-4 text-success" />
-                  </div>
-                  <div>
-                    <p className="text-micro text-muted-foreground">Transfer sent</p>
-                    <p className="text-xs font-bold text-foreground flex items-center gap-1">₦25,000 <CheckCircle2 className="w-3 h-3 text-success inline" /></p>
-                  </div>
-                </motion.div>
-
-                <motion.div animate={{ y: [0, 10, 0] }} transition={{ duration: 3.5, repeat: Infinity, delay: 1.2 }}
-                  className="absolute -right-10 bottom-36 bg-card rounded-2xl shadow-xl border border-card-border px-3.5 py-2.5 flex items-center gap-2.5">
-                  <div className="w-8 h-8 bg-success-surface rounded-xl flex items-center justify-center shrink-0">
-                    <TrendingUp className="w-4 h-4 text-success" />
-                  </div>
-                  <div>
-                    <p className="text-micro text-muted-foreground">Discipline Vault</p>
-                    <p className="text-xs font-bold text-foreground flex items-center gap-1">Funds locked <LockKeyhole className="w-3 h-3 text-muted-foreground inline" /></p>
-                  </div>
-                </motion.div>
-              </motion.div>
-            </div>
-          </div>
-        </section>
-
-        {}
-        <section className="border-y border-border bg-background py-10">
-          <div className="max-w-7xl mx-auto px-5">
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-8 text-center">
-              {[
-                { value: 256, suffix: "-bit", label: "AES encryption", icon: ShieldCheck },
-                { value: 4, suffix: " networks", label: "MTN, Glo, Airtel, T2", icon: Smartphone },
-                { value: 24, suffix: "/7", label: "Support & delivery", icon: Clock },
-                { value: 100, suffix: "%", label: "Digital — no branch visit", icon: TrendingUp },
-              ].map(({ value, suffix, label, icon: Icon }) => (
-                <div key={label} className="space-y-1">
-                  <Icon className="w-5 h-5 text-primary mx-auto mb-2 opacity-70" />
-                  <p className="text-2xl sm:text-3xl font-extrabold text-foreground">
-                    <Counter to={value} suffix={suffix} />
-                  </p>
-                  <p className="text-xs text-muted-foreground font-medium">{label}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        {}
-        <section id="features" className="py-24 lg:py-32 bg-muted">
-          <div className="max-w-7xl mx-auto px-5">
-            <div className="text-center max-w-2xl mx-auto mb-16">
-              <p className="text-xs font-bold text-primary uppercase tracking-widest mb-3">Everything in one place</p>
-              <h2 className="text-3xl sm:text-4xl lg:text-5xl font-display font-extrabold tracking-tight mb-5 text-foreground">
-                Payments built for<br className="hidden sm:block" /> modern Nigerians.
-              </h2>
-              <p className="text-lg text-muted-foreground leading-relaxed">
-                Transfers, airtime, data, electricity and cable TV — all in one app, and all done in seconds.
+        <section id="contact" className="scroll-mt-16 mk-section bg-mk-page">
+          <div className="mk-container grid gap-12 lg:grid-cols-5 lg:gap-16">
+            <div className="lg:col-span-2">
+              <p className="mk-eyebrow text-accent-foreground">{CONTACT.eyebrow}</p>
+              <h2 className="mk-display-lg mt-3 text-foreground">{CONTACT.title}</h2>
+              <p className="mk-lede mt-5 text-muted-foreground">{CONTACT.lede}</p>
+              <p className="mt-6 text-body text-muted-foreground">
+                {CONTACT.alt}{" "}
+                <a href={`mailto:${COMPANY.supportEmail}`} className="font-semibold text-foreground underline underline-offset-4">
+                  {COMPANY.supportEmail}
+                </a>
               </p>
             </div>
 
-            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
-              {features.map((f, i) => (
-                <motion.div
-                  key={f.title}
-                  initial={{ opacity: 0, y: 20 }}
-                  whileInView={{ opacity: 1, y: 0 }}
-                  viewport={{ once: true }}
-                  transition={{ duration: 0.4, delay: i * 0.07 }}
-                  className="group bg-card p-7 rounded-2xl border border-card-border hover:border-primary/20 hover:shadow-xl  transition-all duration-300 cursor-default"
-                >
-                  <div className={`w-12 h-12 ${f.light} rounded-2xl flex items-center justify-center mb-5 group-hover:scale-110 transition-transform duration-300`}>
-                    <f.icon className={`w-6 h-6 ${f.accent}`} />
-                  </div>
-                  <h3 className="text-lg font-bold mb-2 text-foreground">{f.title}</h3>
-                  <p className="text-sm text-muted-foreground leading-relaxed">{f.desc}</p>
-                </motion.div>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        {}
-        <section id="how" className="py-24 lg:py-32 bg-background">
-          <div className="max-w-7xl mx-auto px-5">
-            <div className="text-center max-w-2xl mx-auto mb-16">
-              <p className="text-xs font-bold text-primary uppercase tracking-widest mb-3">Simple process</p>
-              <h2 className="text-3xl sm:text-4xl lg:text-5xl font-display font-extrabold tracking-tight mb-5 text-foreground">
-                Up and running in minutes.
-              </h2>
-              <p className="text-lg text-muted-foreground">No bank visit. No long forms. No waiting.</p>
-            </div>
-
-            <div className="grid md:grid-cols-3 gap-6 max-w-5xl mx-auto relative">
-              <div className="hidden md:block absolute top-14 left-[calc(33%+1rem)] right-[calc(33%+1rem)] h-0.5 bg-primary/30" />
-              {steps.map((s, i) => (
-                <motion.div
-                  key={s.step}
-                  initial={{ opacity: 0, y: 20 }}
-                  whileInView={{ opacity: 1, y: 0 }}
-                  viewport={{ once: true }}
-                  transition={{ duration: 0.4, delay: i * 0.12 }}
-                  className="relative bg-muted rounded-2xl p-7 border border-border text-center"
-                >
-                  <div className="w-12 h-12 rounded-2xl bg-primary-fill text-primary-foreground font-extrabold text-lg flex items-center justify-center mx-auto mb-5 shadow-lg ">
-                    {String(i + 1).padStart(2, "0")}
-                  </div>
-                  <h3 className="text-lg font-bold mb-2 text-foreground">{s.title}</h3>
-                  <p className="text-sm text-muted-foreground leading-relaxed">{s.desc}</p>
-                </motion.div>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        {}
-        <section id="security" className="py-24 lg:py-32 bg-foreground text-background overflow-hidden relative">
-          <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top_right,hsl(var(--primary)/0.15),transparent_60%)]" />
-          <div className="absolute inset-0 bg-[linear-gradient(to_right,#ffffff04_1px,transparent_1px),linear-gradient(to_bottom,#ffffff04_1px,transparent_1px)] bg-[size:48px_48px]" />
-          {}
-          <div className="relative max-w-5xl mx-auto px-5">
-            <div>
-              <motion.div initial={{ opacity: 0, y: 20 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ duration: 0.6 }} className="max-w-3xl">
-                <p className="text-xs font-bold text-primary uppercase tracking-widest mb-4">Security &amp; protection</p>
-                <h2 className="text-3xl sm:text-4xl lg:text-5xl font-display font-extrabold tracking-tight mb-6 text-white">
-                  Built so you never have to worry about your money.
-                </h2>
-                <p className="text-white/60 text-lg leading-relaxed mb-12">
-                  We handle the heavy lifting behind the scenes so your funds remain safe, traceable, and strictly under your control.
-                </p>
-              </motion.div>
-
-              <motion.div initial={{ opacity: 0, y: 20 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ duration: 0.6, delay: 0.1 }}>
-                {}
-                <div className="grid sm:grid-cols-2 gap-x-10 gap-y-8">
-                  {[
-                    {
-                      icon: Bell,
-                      title: "Instant alerts & full control",
-                      desc: "Get a notification the moment money moves. Freeze a card or stop transfers in one tap, straight from your phone.",
-                    },
-                    {
-                      icon: Lock,
-                      title: "Bank-grade data protection",
-                      desc: "Your identity details and card numbers are encrypted before they are stored. We never keep raw PINs or CVVs — not even hashed copies of a CVV.",
-                    },
-                    {
-                      icon: ShieldCheck,
-                      title: "Strict transfer authorisation",
-                      desc: "Every transfer needs your personal PIN, checked on our servers before a naira leaves your account — never on the phone, where it could be bypassed.",
-                    },
-                    {
-                      icon: ShieldAlert,
-                      title: "Automated fraud prevention",
-                      desc: "Unusual transfer attempts are scored as they happen and refused outright, before the money moves rather than after.",
-                    },
-                  ].map(({ icon: Icon, title, desc }) => (
-                    <div key={title} className="flex items-start gap-4">
-                      <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center shrink-0">
-                        <Icon className="w-5 h-5 text-primary" />
-                      </div>
-                      <div>
-                        <p className="font-bold text-white text-sm">{title}</p>
-                        <p className="text-white/60 text-xs mt-0.5 leading-relaxed">{desc}</p>
-                      </div>
-                    </div>
-                  ))}
+            <form onSubmit={handleContactSubmit} className="mk-panel space-y-5 bg-mk-subtle p-6 sm:p-8 lg:col-span-3">
+              <div>
+                <span className={LABEL}>Message type</span>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {PUBLIC_ENQUIRY_TYPES.map((t) => {
+                    const style = TYPE_STYLES[t.value]!;
+                    return (
+                      <button
+                        key={t.value}
+                        type="button"
+                        onClick={() => setContactForm(f => ({ ...f, type: t.value }))}
+                        data-testid={`contact-type-${t.value}`}
+                        aria-pressed={contactForm.type === t.value}
+                        className={`min-h-tap rounded-full border-2 px-3 text-label font-semibold transition-colors ${
+                          contactForm.type === t.value
+                            ? `${style.bg} ${style.border} ${style.color}`
+                            : "border-mk-line bg-mk-page text-muted-foreground hover:border-foreground"
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    );
+                  })}
                 </div>
-
-                {}
-                <div className="mt-12 flex flex-wrap gap-2.5">
-                  {[
-                    { icon: BadgeCheck, label: "PINs and CVVs never stored" },
-                    { icon: Lock, label: "Identity data encrypted at rest" },
-                  ].map(({ icon: Icon, label }) => (
-                    <span
-                      key={label}
-                      className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3.5 py-2 text-xs font-semibold text-white/70"
-                    >
-                      <Icon className="w-3.5 h-3.5 text-primary shrink-0" />
-                      {label}
-                    </span>
-                  ))}
-                </div>
-              </motion.div>
-            </div>
-          </div>
-        </section>
-
-        {}
-        <section className="py-24 lg:py-32 bg-background">
-          <div className="max-w-7xl mx-auto px-5">
-            <div className="text-center max-w-2xl mx-auto mb-16">
-              <p className="text-xs font-bold text-primary uppercase tracking-widest mb-3">Why PulsePay</p>
-              <h2 className="text-3xl sm:text-4xl lg:text-5xl font-display font-extrabold tracking-tight mb-4 text-foreground">
-                Built for the way you actually spend.
-              </h2>
-              <p className="text-muted-foreground text-lg">
-                One secure app for transfers, bills, virtual cards and disciplined saving — no queues, no hidden charges.
-              </p>
-            </div>
-            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
-              {[
-                { icon: Zap, title: "Instant by default", desc: "Send money and pay bills in seconds. Funds land immediately, any time of day." },
-                { icon: ShieldCheck, title: "Secure by design", desc: "A transfer PIN on every payment, encrypted identity details, and fraud screening on every transaction." },
-                { icon: CreditCard, title: "Cards for the whole internet", desc: "Create a USD virtual card to shop and pay for subscriptions online — without exposing your bank details." },
-                { icon: PiggyBank, title: "Discipline Vault", desc: "Lock funds away to stop impulse spending, and release them only when you're ready." },
-                { icon: Globe, title: "Pay anyone, anywhere", desc: "Transfer to any Nigerian bank, buy airtime and data, and settle bills across all major networks." },
-                { icon: Clock, title: "Always on", desc: "24/7 access and support. Your money works on your schedule, not banking hours." },
-              ].map((item, i) => (
-                <motion.div
-                  key={item.title}
-                  initial={{ opacity: 0, y: 16 }}
-                  whileInView={{ opacity: 1, y: 0 }}
-                  viewport={{ once: true }}
-                  transition={{ duration: 0.4, delay: i * 0.06 }}
-                  className="bg-muted rounded-2xl p-6 border border-border"
-                >
-                  <div className="w-11 h-11 rounded-xl bg-primary/10 flex items-center justify-center mb-4">
-                    <item.icon className="w-5 h-5 text-primary" />
-                  </div>
-                  <p className="font-bold text-base text-foreground mb-1.5">{item.title}</p>
-                  <p className="text-muted-foreground text-sm leading-relaxed">{item.desc}</p>
-                </motion.div>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        {}
-        <section id="faq" className="py-24 lg:py-32 bg-muted">
-          <div className="max-w-3xl mx-auto px-5">
-            <div className="text-center mb-14">
-              <p className="text-xs font-bold text-primary uppercase tracking-widest mb-3">Got questions?</p>
-              <h2 className="text-3xl sm:text-4xl font-display font-extrabold tracking-tight text-foreground">Frequently asked</h2>
-            </div>
-            <div className="space-y-3">
-              {faqs.map((faq, i) => (
-                <div key={i} className="bg-card rounded-2xl border border-card-border overflow-hidden">
-                  <button
-                    className="w-full flex items-center justify-between px-6 py-4 text-left font-semibold text-foreground text-sm hover:bg-muted transition-colors"
-                    onClick={() => setFaqOpen(faqOpen === i ? null : i)}
-                    data-testid={`faq-toggle-${i}`}
-                  >
-                    {faq.q}
-                    <ChevronDown className={`w-4 h-4 text-muted-foreground shrink-0 transition-transform ${faqOpen === i ? "rotate-180" : ""}`} />
-                  </button>
-                  <AnimatePresence>
-                    {faqOpen === i && (
-                      <motion.div initial={{ height: 0 }} animate={{ height: "auto" }} exit={{ height: 0 }} className="overflow-hidden">
-                        <p className="px-6 pb-5 text-sm text-muted-foreground leading-relaxed border-t border-border pt-4">{faq.a}</p>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </div>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        {}
-        <section id="contact" className="scroll-mt-16 py-24 lg:py-32 bg-background">
-          <div className="max-w-3xl mx-auto px-5">
-            <motion.div
-              initial={{ opacity: 0, y: 20 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true }}
-              transition={{ duration: 0.5 }}
-            >
-              <div className="text-center mb-12">
-                <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-primary/10 mb-5">
-                  <MessageSquare className="w-7 h-7 text-primary" />
-                </div>
-                <p className="text-xs font-bold text-primary uppercase tracking-widest mb-3">Get in touch</p>
-                <h2 className="text-3xl sm:text-4xl font-display font-extrabold tracking-tight text-foreground mb-4">
-                  Can't log in? We're here.
-                </h2>
-                <p className="text-muted-foreground text-base leading-relaxed max-w-xl mx-auto">
-                  Locked out, got a question, or just want to leave feedback? Send us a message and our support team will respond directly to your email.
-                </p>
               </div>
 
-              <form onSubmit={handleContactSubmit} className="bg-muted border border-border rounded-2xl p-8 space-y-5">
-
-                {}
+              <div className="grid gap-5 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-bold text-muted-foreground uppercase tracking-widest mb-2.5">Message Type</label>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {PUBLIC_ENQUIRY_TYPES.map((t) => {
-                      const style = TYPE_STYLES[t.value]!;
-                      return (
-                        <button
-                          key={t.value}
-                          type="button"
-                          onClick={() => setContactForm(f => ({ ...f, type: t.value }))}
-                          data-testid={`contact-type-${t.value}`}
-                          className={`px-3 py-2.5 rounded-xl border text-xs font-semibold transition-all ${
-                            contactForm.type === t.value
-                              ? `${style.bg} ${style.border} ${style.color} shadow-sm`
-                              : "bg-card border-border text-muted-foreground hover:border-border-strong"
-                          }`}
-                        >
-                          {t.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {}
-                <div>
-                  <label htmlFor="contact-name" className="block text-xs font-bold text-muted-foreground uppercase tracking-widest mb-2">
-                    Your Name <span className="text-destructive">*</span>
-                  </label>
+                  <label htmlFor="contact-name" className={LABEL}>Your name</label>
                   <input
                     id="contact-name"
                     type="text"
@@ -695,15 +222,11 @@ export default function Home() {
                     onChange={e => setContactForm(f => ({ ...f, name: e.target.value }))}
                     placeholder="Your full name"
                     data-testid="input-contact-name"
-                    className="w-full px-4 py-3 rounded-xl border border-border bg-card text-foreground text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary/50 transition-all"
+                    className={FIELD}
                   />
                 </div>
-
-                {}
                 <div>
-                  <label htmlFor="contact-email" className="block text-xs font-bold text-muted-foreground uppercase tracking-widest mb-2">
-                    Your Email <span className="text-destructive">*</span>
-                  </label>
+                  <label htmlFor="contact-email" className={LABEL}>Your email</label>
                   <input
                     id="contact-email"
                     type="email"
@@ -712,140 +235,64 @@ export default function Home() {
                     onChange={e => setContactForm(f => ({ ...f, email: e.target.value }))}
                     placeholder="you@example.com"
                     data-testid="input-contact-email"
-                    className="w-full px-4 py-3 rounded-xl border border-border bg-card text-foreground text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary/50 transition-all"
+                    className={FIELD}
                   />
                 </div>
-
-                {}
-                <div>
-                  <label htmlFor="contact-title" className="block text-xs font-bold text-muted-foreground uppercase tracking-widest mb-2">
-                    Subject <span className="text-destructive">*</span>
-                  </label>
-                  <input
-                    id="contact-title"
-                    type="text"
-                    required
-                    value={contactForm.title}
-                    onChange={e => setContactForm(f => ({ ...f, title: e.target.value }))}
-                    placeholder="What's this about?"
-                    data-testid="input-contact-title"
-                    className="w-full px-4 py-3 rounded-xl border border-border bg-card text-foreground text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary/50 transition-all"
-                  />
-                </div>
-
-                {}
-                <div>
-                  <label htmlFor="contact-message" className="block text-xs font-bold text-muted-foreground uppercase tracking-widest mb-2">
-                    Message <span className="text-destructive">*</span>
-                  </label>
-                  <textarea
-                    id="contact-message"
-                    required
-                    rows={5}
-                    value={contactForm.message}
-                    onChange={e => setContactForm(f => ({ ...f, message: e.target.value }))}
-                    placeholder="Describe your issue or question in detail..."
-                    data-testid="input-contact-message"
-                    className="w-full px-4 py-3 rounded-xl border border-border bg-card text-foreground text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary/50 transition-all resize-none"
-                  />
-                </div>
-
-                <Button
-                  type="submit"
-                  disabled={contactSubmitting || contactIncomplete}
-                  className="w-full h-12 rounded-xl font-semibold text-sm"
-                  data-testid="button-contact-submit"
-                >
-                  {contactSubmitting ? (
-                    <span className="flex items-center gap-2">
-                      <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
-                      Sending…
-                    </span>
-                  ) : (
-                    <span className="flex items-center gap-2">
-                      <Send className="w-4 h-4" />
-                      Send Message
-                    </span>
-                  )}
-                </Button>
-
-                <p className="text-center text-xs text-muted-foreground">
-                  Alternatively, email us directly at{" "}
-                  <a href="mailto:support@pulsepay.com.ng" className="text-primary font-medium hover:underline">
-                    support@pulsepay.com.ng
-                  </a>
-                </p>
-              </form>
-            </motion.div>
-          </div>
-        </section>
-
-        {}
-        <section className="py-20 lg:py-24 bg-background">
-          <div className="max-w-7xl mx-auto px-5">
-            <div className="relative overflow-hidden rounded-2xl bg-primary px-10 py-16 sm:px-16 lg:px-20 text-center shadow-e3 ">
-              <div className="absolute -top-32 -right-32 w-80 h-80 bg-white/10 rounded-full blur-3xl" />
-              <div className="absolute -bottom-32 -left-32 w-80 h-80 bg-white/10 rounded-full blur-3xl" />
-              <div className="relative z-10 max-w-xl mx-auto">
-                <div className="w-14 h-14 rounded-2xl bg-white/15 flex items-center justify-center mx-auto mb-6">
-                  <Banknote className="w-7 h-7 text-white" />
-                </div>
-                <h2 className="text-3xl sm:text-4xl lg:text-5xl font-display font-extrabold text-white mb-4 tracking-tight">
-                  Take control of your money today.
-                </h2>
-                <p className="text-white/75 text-lg mb-9 leading-relaxed">
-                  Transfers, bills, airtime, a dollar card and a vault that holds the line — in one
-                  Nigerian app, on your phone.
-                </p>
-                <Link href="/signup">
-                  <Button size="lg" className="rounded-full text-base h-14 px-10 bg-white text-primary hover:bg-white/90 font-bold shadow-xl" data-testid="button-cta-getstarted">
-                    Open Your Free Account
-                    <ArrowRight className="ml-2 w-5 h-5" />
-                  </Button>
-                </Link>
-                {}
-                <p className="text-white/50 text-xs mt-5">No account maintenance fee, no minimum balance. The dollar card's monthly fee is shown before you create it.</p>
               </div>
-            </div>
+
+              <div>
+                <label htmlFor="contact-title" className={LABEL}>Subject</label>
+                <input
+                  id="contact-title"
+                  type="text"
+                  required
+                  value={contactForm.title}
+                  onChange={e => setContactForm(f => ({ ...f, title: e.target.value }))}
+                  placeholder="What's this about?"
+                  data-testid="input-contact-title"
+                  className={FIELD}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="contact-message" className={LABEL}>Message</label>
+                <textarea
+                  id="contact-message"
+                  required
+                  rows={5}
+                  value={contactForm.message}
+                  onChange={e => setContactForm(f => ({ ...f, message: e.target.value }))}
+                  placeholder="Tell us what happened, and we'll take it from there."
+                  data-testid="input-contact-message"
+                  className={`${FIELD} resize-none`}
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={contactSubmitting || contactIncomplete}
+                className="mk-pill mk-pill-lg w-full bg-mk-ink text-mk-on-ink hover:bg-foreground/90 disabled:opacity-50"
+                data-testid="button-contact-submit"
+              >
+                {contactSubmitting ? (
+                  <>
+                    <span className="h-4 w-4 animate-spin rounded-full border-2 border-mk-on-ink/40 border-t-mk-on-ink" />
+                    {CONTACT.sending}
+                  </>
+                ) : (
+                  <>
+                    <Send className="h-4 w-4" /> {CONTACT.submit}
+                  </>
+                )}
+              </button>
+            </form>
           </div>
         </section>
+
+        <FinalCta />
       </main>
 
-      {}
-      <footer className="border-t border-border bg-background py-12">
-        <div className="max-w-7xl mx-auto px-5">
-          <div className="grid md:grid-cols-4 gap-10 mb-10">
-            <div className="md:col-span-2">
-              <Logo />
-              <p className="text-sm text-muted-foreground mt-4 max-w-xs leading-relaxed">
-                PulsePay is Nigeria's modern digital wallet — built for speed, security and simplicity.
-              </p>
-            </div>
-            <div>
-              <p className="text-xs font-bold text-foreground uppercase tracking-widest mb-4">Product</p>
-              <div className="space-y-3 text-sm text-muted-foreground">
-                <Link href="/features" className="block cursor-pointer hover:text-foreground transition-colors">Features</Link>
-                <Link href="/security" className="block cursor-pointer hover:text-foreground transition-colors">Security</Link>
-                <Link href="/faq" className="block cursor-pointer hover:text-foreground transition-colors">FAQ</Link>
-                <Link href="/contact" className="block cursor-pointer hover:text-foreground transition-colors">Contact Us</Link>
-              </div>
-            </div>
-            <div>
-              <p className="text-xs font-bold text-foreground uppercase tracking-widest mb-4">Legal</p>
-              <div className="space-y-3 text-sm text-muted-foreground">
-                <a href="/privacy" className="block hover:text-foreground transition-colors" data-testid="link-footer-privacy">Privacy Policy</a>
-                <a href="/terms" className="block hover:text-foreground transition-colors" data-testid="link-footer-terms">Terms of Service</a>
-                {}
-                <a href="/contact" className="block hover:text-foreground transition-colors" data-testid="link-footer-support">Support</a>
-              </div>
-            </div>
-          </div>
-          <div className="border-t border-border pt-7 flex flex-col sm:flex-row items-center justify-between gap-3">
-            <p className="text-xs text-muted-foreground">&copy; {new Date().getFullYear()} PulsePay. A product of ENICE Group Technology. All rights reserved.</p>
-            <p className="text-xs text-muted-foreground/60 flex items-center gap-1">Built for Nigeria <Flag className="w-3 h-3 text-success inline" /></p>
-          </div>
-        </div>
-      </footer>
+      <SiteFooter />
     </div>
   );
 }
