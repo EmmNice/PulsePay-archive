@@ -31,43 +31,63 @@ export function hiddenQuickActionCount(): number {
   return Math.max(0, QUICK_ACTIONS.length - HOME_COLLAPSED_COUNT);
 }
 
-export type ServiceSection = 'Bills' | 'Money' | 'Cards and gifts';
+export type ServiceSection = 'Bills' | 'Money' | 'Cards and gifts' | 'Account';
 
-export const SERVICE_SECTIONS: ServiceSection[] = ['Bills', 'Money', 'Cards and gifts'];
+export const SERVICE_SECTIONS: ServiceSection[] = ['Bills', 'Money', 'Cards and gifts', 'Account'];
 
 export interface ServiceRow {
   icon: string;
   label: string;
   section: ServiceSection;
   route: string;
+  /** Other words people type for the same thing, so search finds it ("nepa" → Electricity). */
+  keywords?: string[];
 }
 
 /**
- * The Services tab: every payment and money feature, as a tile grid grouped by section.
+ * The Services tab: every payment and money feature as a tile grid grouped by section, plus the
+ * account shortcuts people look for most (help, limits, statements, security). The rest of the
+ * account settings are on the More screen behind the profile photo, which the last tile opens.
  *
- * It is the full catalogue, so Home's quick actions are a shortcut subset of it. Account
- * matters (help, statements, limits, verification, security, preferences) live on the
- * More screen behind the profile photo instead; see app/account.tsx.
+ * Home's quick actions are a shortcut subset of this list.
  */
 export const SERVICE_ROWS: ServiceRow[] = [
-  { icon: 'smartphone', label: 'Airtime', section: 'Bills', route: '/airtime' },
-  { icon: 'wifi', label: 'Data', section: 'Bills', route: '/data-plans' },
-  { icon: 'zap', label: 'Electricity', section: 'Bills', route: '/electricity' },
-  { icon: 'tv', label: 'Cable TV', section: 'Bills', route: '/cable' },
-  { icon: 'globe', label: 'Broadband', section: 'Bills', route: '/broadband' },
-  { icon: 'repeat', label: 'Transfer', section: 'Money', route: '/(tabs)/transfer' },
-  { icon: 'plus-circle', label: 'Add Money', section: 'Money', route: '/add-money' },
-  { icon: 'target', label: 'Pulse Vault', section: 'Money', route: '/vault' },
-  { icon: 'refresh-cw', label: 'Subscriptions', section: 'Money', route: '/subscriptions' },
-  { icon: 'credit-card', label: 'Cards', section: 'Cards and gifts', route: '/(tabs)/cards' },
-  { icon: 'award', label: 'PulseGifts', section: 'Cards and gifts', route: '/gift-cards' },
-  { icon: 'gift', label: 'Referrals', section: 'Cards and gifts', route: '/referrals' },
+  { icon: 'smartphone', label: 'Airtime', section: 'Bills', route: '/airtime', keywords: ['recharge', 'top up', 'mtn', 'airtel', 'glo', '9mobile', 'call credit'] },
+  { icon: 'wifi', label: 'Data', section: 'Bills', route: '/data-plans', keywords: ['internet', 'bundle', 'mb', 'gb', 'mobile data'] },
+  { icon: 'zap', label: 'Electricity', section: 'Bills', route: '/electricity', keywords: ['light', 'nepa', 'power', 'meter', 'prepaid', 'postpaid', 'disco'] },
+  { icon: 'tv', label: 'Cable TV', section: 'Bills', route: '/cable', keywords: ['dstv', 'gotv', 'startimes', 'television', 'decoder'] },
+  { icon: 'globe', label: 'Broadband', section: 'Bills', route: '/broadband', keywords: ['internet', 'wifi', 'router', 'home internet'] },
+  { icon: 'repeat', label: 'Transfer', section: 'Money', route: '/(tabs)/transfer', keywords: ['send', 'send money', 'bank', 'pay someone'] },
+  { icon: 'plus-circle', label: 'Add Money', section: 'Money', route: '/add-money', keywords: ['fund', 'deposit', 'top up wallet', 'account number'] },
+  { icon: 'target', label: 'Pulse Vault', section: 'Money', route: '/vault', keywords: ['save', 'savings', 'goal'] },
+  { icon: 'refresh-cw', label: 'Subscriptions', section: 'Money', route: '/subscriptions', keywords: ['recurring', 'auto renew', 'renewal'] },
+  { icon: 'credit-card', label: 'Cards', section: 'Cards and gifts', route: '/(tabs)/cards', keywords: ['virtual card', 'dollar card', 'usd', 'naira card'] },
+  { icon: 'award', label: 'PulseGifts', section: 'Cards and gifts', route: '/gift-cards', keywords: ['gift card', 'voucher'] },
+  { icon: 'gift', label: 'Referrals', section: 'Cards and gifts', route: '/referrals', keywords: ['invite', 'refer', 'friends', 'bonus'] },
+  { icon: 'headphones', label: 'Help & Support', section: 'Account', route: '/support', keywords: ['help', 'complaint', 'chat', 'dispute', 'feedback', 'contact'] },
+  { icon: 'trending-up', label: 'Limit Upgrade', section: 'Account', route: '/limit-upgrade', keywords: ['limit', 'increase', 'raise', 'tier', 'upgrade'] },
+  { icon: 'file-text', label: 'Statements', section: 'Account', route: '/transactions', keywords: ['statement', 'history', 'transactions', 'receipt', 'report'] },
+  { icon: 'lock', label: 'Security', section: 'Account', route: '/security', keywords: ['pin', 'password', 'biometric', 'face id', 'fingerprint', 'devices'] },
+  { icon: 'more-horizontal', label: 'More', section: 'Account', route: '/account', keywords: ['settings', 'profile', 'account', 'verification', 'notifications', 'preferences'] },
 ];
 
-export function filterServices(query: string): ServiceRow[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return SERVICE_ROWS;
-  return SERVICE_ROWS.filter((s) => s.label.toLowerCase().includes(q) || s.section.toLowerCase().includes(q));
+function norm(text: string): string {
+  return text.toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Narrows the catalogue for the search field. Matches the label first, then the section, then the
+ * keywords, and keeps catalogue order within each group. An empty query returns everything.
+ */
+export function filterServices(query: string, rows: ServiceRow[] = SERVICE_ROWS): ServiceRow[] {
+  const q = norm(query);
+  if (!q) return rows;
+  const label = rows.filter((r) => norm(r.label).includes(q));
+  const section = rows.filter((r) => !label.includes(r) && norm(r.section).includes(q));
+  const keyword = rows.filter(
+    (r) => !label.includes(r) && !section.includes(r) && (r.keywords ?? []).some((k) => norm(k).includes(q)),
+  );
+  return [...label, ...section, ...keyword];
 }
 
 export function homeActionRoutes(): string[] {

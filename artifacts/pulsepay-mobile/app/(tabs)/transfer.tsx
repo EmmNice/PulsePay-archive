@@ -1,5 +1,5 @@
-import React from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useState } from 'react';
+import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
@@ -7,7 +7,9 @@ import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import {
+  accountFromQuery,
   beneficiaryDestination,
+  searchRecipients,
   maskAccountForDisplay,
   recentBeneficiaries,
   recipientInitials,
@@ -92,7 +94,10 @@ export default function PayScreen() {
     staleTime: 5 * 60 * 1000,
     retry: false,
   });
-  const recents = recentBeneficiaries(beneficiaries.data ?? []);
+  const [query, setQuery] = useState('');
+  const typedAccount = accountFromQuery(query);
+  const recents = searchRecipients(recentBeneficiaries(beneficiaries.data ?? []), query);
+  const searching = query.trim().length > 0;
 
   const qr = useQuery<{ merchant: { status: string } | null }>({
     queryKey: ['qr-merchant'],
@@ -127,20 +132,74 @@ export default function PayScreen() {
         )}
       </View>
 
-      <Pressable
-        onPress={() => router.push('/send-external')}
-        style={[styles.search, { backgroundColor: colors.card, borderColor: colors.border }]}
-        accessibilityRole="button"
-        accessibilityLabel="Send to an account number"
-      >
+      <View style={[styles.search, { backgroundColor: colors.card, borderColor: colors.border }]}>
         <Feather name="search" size={17} color={colors.mutedForeground} />
-        <Text style={[styles.searchText, { color: colors.mutedForeground }]} numberOfLines={1}>
-          Account number or bank
+        <TextInput
+          value={query}
+          onChangeText={setQuery}
+          placeholder="Name or account number"
+          placeholderTextColor={colors.mutedForeground}
+          style={[styles.searchInput, { color: colors.foreground }]}
+          autoCorrect={false}
+          autoCapitalize="none"
+          returnKeyType="search"
+          accessibilityLabel="Search recipients or enter an account number"
+          testID="send-search"
+        />
+        {searching ? (
+          <TouchableOpacity onPress={() => setQuery('')} hitSlop={8} accessibilityLabel="Clear search">
+            <Feather name="x" size={16} color={colors.mutedForeground} />
+          </TouchableOpacity>
+        ) : null}
+      </View>
+
+      {/*
+        A full account number typed in: offer both places it could belong. The send screens look
+        the name up before anything moves, so choosing the wrong one costs nothing.
+      */}
+      {typedAccount ? (
+        <View style={[styles.groupCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          {([
+            { label: 'PulsePay account', icon: 'users', pathname: '/send-internal' },
+            { label: 'Other bank account', icon: 'repeat', pathname: '/send-external' },
+          ] as const).map((opt, i) => (
+            <TouchableOpacity
+              key={opt.pathname}
+              style={styles.recent}
+              activeOpacity={0.7}
+              onPress={() => router.push({ pathname: opt.pathname, params: { account: typedAccount } } as any)}
+              accessibilityRole="button"
+              accessibilityLabel={`Send to ${opt.label} ${typedAccount}`}
+            >
+              <View style={[styles.recentAvatar, { backgroundColor: colors.accent }]}>
+                <Feather name={opt.icon} size={18} color={colors.accentForeground} />
+              </View>
+              <View
+                style={[
+                  styles.recentBody,
+                  i === 0 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+                ]}
+              >
+                <View style={styles.info}>
+                  <Text style={[styles.label, { color: colors.foreground }]}>Send to {typedAccount}</Text>
+                  <Text style={[styles.desc, { color: colors.mutedForeground }]}>{opt.label}</Text>
+                </View>
+                <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
+              </View>
+            </TouchableOpacity>
+          ))}
+        </View>
+      ) : null}
+
+      {searching && !typedAccount && recents.length === 0 ? (
+        <Text style={[styles.noMatch, { color: colors.mutedForeground }]}>
+          No recent recipient matches. Type the full 10-digit account number to send to someone new.
         </Text>
-      </Pressable>
+      ) : null}
 
       {groups.map((group) => (
         <React.Fragment key={group.id}>
+          {searching ? null : (
           <View style={styles.tiles}>
             {group.items.map((item) => (
               <TouchableOpacity
@@ -158,10 +217,13 @@ export default function PayScreen() {
               </TouchableOpacity>
             ))}
           </View>
+          )}
 
           {group.id === 'move' && recents.length > 0 ? (
             <View style={styles.recentsBlock}>
-              <Text style={[styles.groupTitle, { color: colors.foreground }]}>Recents</Text>
+              <Text style={[styles.groupTitle, { color: colors.foreground }]}>
+                {searching ? 'Matching recipients' : 'Recents'}
+              </Text>
               <View style={[styles.groupCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
                 {recents.map((b, i) => {
                   const destination = beneficiaryDestination(b);
@@ -236,7 +298,8 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingHorizontal: 14,
   },
-  searchText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15 },
+  searchInput: { flex: 1, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, paddingVertical: 0 },
+  noMatch: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, lineHeight: 19, textAlign: 'center', paddingHorizontal: 12 },
   tiles: { flexDirection: 'row', gap: 8 },
   tile: {
     flex: 1,

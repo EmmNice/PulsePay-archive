@@ -181,7 +181,7 @@ function HomeScreen() {
           <Avatar url={user?.profileImageUrl} size={44} fallback={initials(user ?? {})} radius={22} />
         </TouchableOpacity>
         <Pressable
-          onPress={() => router.push('/transactions')}
+          onPress={() => router.push({ pathname: '/transactions', params: { focus: 'search' } })}
           style={[styles.search, { backgroundColor: colors.card, borderColor: colors.border }]}
           accessibilityRole="search"
           accessibilityLabel="Search your transactions"
@@ -189,7 +189,7 @@ function HomeScreen() {
         >
           <Feather name="search" size={17} color={colors.mutedForeground} />
           <Text style={[styles.searchText, { color: colors.mutedForeground }]} numberOfLines={1}>
-            Search
+            Search transactions
           </Text>
         </Pressable>
         <TouchableOpacity

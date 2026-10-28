@@ -176,3 +176,27 @@ export function recipientShortName(accountName: string | null | undefined): stri
   if (!first) return "Recipient";
   return first.charAt(0).toUpperCase() + first.slice(1).toLowerCase();
 }
+
+/**
+ * The Send Money search field.
+ *
+ * Narrows the recent recipients by name, account number or bank, so typing "dan" or "0123" finds
+ * the person. Digits are compared without spaces or dashes.
+ */
+export function searchRecipients(beneficiaries: Beneficiary[], query: string): Beneficiary[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return beneficiaries;
+  const digits = q.replace(/[\s-]/g, "");
+  return beneficiaries.filter((b) => {
+    const name = String(b.recipientAccountName ?? "").toLowerCase();
+    const bank = String(b.recipientBankName ?? "").toLowerCase();
+    const account = String(b.recipientAccountNumber ?? "").replace(/\D/g, "");
+    return name.includes(q) || bank.includes(q) || (/^\d+$/.test(digits) && account.includes(digits));
+  });
+}
+
+/** A complete 10-digit account number typed into the search, ready to send to; otherwise null. */
+export function accountFromQuery(query: string): string | null {
+  const digits = query.replace(/[\s-]/g, "");
+  return /^\d{10}$/.test(digits) ? digits : null;
+}

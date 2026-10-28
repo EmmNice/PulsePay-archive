@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -9,7 +9,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
@@ -63,7 +63,16 @@ function TransactionsScreen() {
   const now = useMemo(() => new Date(), []);
   const [viewYear, setViewYear] = useState(now.getFullYear());
   const [viewMonth, setViewMonth] = useState(now.getMonth());
-  const [search, setSearch] = useState('');
+  // Home's search bar opens this screen with ?focus=search; Send Money can pass ?q=.
+  const params = useLocalSearchParams<{ focus?: string; q?: string }>();
+  const [search, setSearch] = useState(params.q ?? '');
+  const searchRef = useRef<TextInput>(null);
+  const searching = params.focus === 'search' || search.trim().length > 0;
+  useEffect(() => {
+    if (params.focus !== 'search') return;
+    const t = setTimeout(() => searchRef.current?.focus(), 350);
+    return () => clearTimeout(t);
+  }, [params.focus]);
   const [category, setCategory] = useState<CategoryFilter>('all');
   const [showStatement, setShowStatement] = useState(false);
 
@@ -88,13 +97,14 @@ function TransactionsScreen() {
   const filtered = useMemo(
     () =>
       filterTransactions(all, {
-        month: viewMonth,
-        year: viewYear,
+        // A search looks across every month; browsing shows one month at a time.
+        month: searching ? undefined : viewMonth,
+        year: searching ? undefined : viewYear,
         category,
         search,
         myWalletId,
       }),
-    [all, viewMonth, viewYear, category, search, myWalletId],
+    [all, viewMonth, viewYear, category, search, myWalletId, searching],
   );
 
   const summary = useMemo(() => monthlySummary(filtered, myWalletId), [filtered, myWalletId]);
@@ -189,9 +199,11 @@ function TransactionsScreen() {
             <View style={[styles.searchWrap, { backgroundColor: colors.card, borderColor: colors.border }]}>
               <Feather name="search" size={16} color={colors.mutedForeground} />
               <TextInput
+                ref={searchRef}
                 value={search}
                 onChangeText={setSearch}
-                placeholder="Search transactions"
+                returnKeyType="search"
+                placeholder="Search by name, amount or type"
                 placeholderTextColor={colors.mutedForeground}
                 style={[styles.searchInput, { color: colors.foreground }]}
                 autoCapitalize="none"
@@ -272,7 +284,9 @@ function TransactionsScreen() {
               <Feather name="calendar" size={40} color={colors.mutedForeground} />
               <Text style={[styles.emptyTitle, { color: colors.foreground }]}>No transactions</Text>
               <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
-                {MONTHS[viewMonth]} {viewYear} has no matching records.
+                {search.trim()
+                  ? `Nothing matches “${search.trim()}”.`
+                  : `${MONTHS[viewMonth]} ${viewYear} has no matching records.`}
               </Text>
             </View>
           )

@@ -6,6 +6,7 @@ import {
   classifyTransaction,
   FILTERABLE_CATEGORIES,
   filterTransactions,
+  matchesTransactionSearch,
   groupByDay,
   humaniseType,
   isSettled,
@@ -434,5 +435,37 @@ describe('categoryVisual', () => {
     const unknown = categoryVisual('some_category_added_next_year');
     expect(unknown).toEqual(categoryVisual('other'));
     expect(unknown.icon).toBe('more-horizontal');
+  });
+});
+
+describe('transaction search matches what the row shows', () => {
+  const tx = {
+    id: 1,
+    type: 'TRANSFER_OUT',
+    amount: '1200',
+    status: 'SUCCESS',
+    createdAt: '2026-10-28T10:00:00.000Z',
+    counterpartyName: 'Dan Ola',
+    senderWalletId: 7,
+  } as any;
+
+  it('finds a payment by the recipient name', () => {
+    expect(matchesTransactionSearch(tx, 'dan', 7)).toBe(true);
+    expect(matchesTransactionSearch(tx, 'OLA', 7)).toBe(true);
+  });
+
+  it('finds it by amount, with or without the thousands comma', () => {
+    expect(matchesTransactionSearch(tx, '1200', 7)).toBe(true);
+    expect(matchesTransactionSearch(tx, '1,200', 7)).toBe(true);
+  });
+
+  it('does not match unrelated text, and an empty query matches everything', () => {
+    expect(matchesTransactionSearch(tx, 'electricity', 7)).toBe(false);
+    expect(matchesTransactionSearch(tx, '   ', 7)).toBe(true);
+  });
+
+  it('is what filterTransactions uses', () => {
+    expect(filterTransactions([tx], { search: 'dan', myWalletId: 7 })).toHaveLength(1);
+    expect(filterTransactions([tx], { search: 'zzz', myWalletId: 7 })).toHaveLength(0);
   });
 });

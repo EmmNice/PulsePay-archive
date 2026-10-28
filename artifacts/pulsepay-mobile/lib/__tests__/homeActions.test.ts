@@ -95,17 +95,29 @@ describe('the Services tab is the full catalogue', () => {
     expect(new Set(routes).size).toBe(routes.length);
   });
 
-  it('leaves account matters to the More screen', () => {
+  it('carries the account shortcuts people look for, and opens More for the rest', () => {
     const routes = SERVICE_ROWS.map((s) => s.route);
-    for (const gone of ['/support', '/limit-upgrade', '/name-change', '/security', '/kyc']) {
-      expect(routes, `${gone} belongs on More`).not.toContain(gone);
+    for (const route of ['/support', '/limit-upgrade', '/transactions', '/security', '/account']) {
+      expect(routes, `${route} should be reachable from Services`).toContain(route);
     }
+    // The name correction form keeps its single entry point on More (changeRequest.test).
+    expect(routes).not.toContain('/name-change');
   });
 
-  it('search matches labels and sections, and an empty query shows everything', () => {
+  it('search matches labels, sections and everyday words, and an empty query shows everything', () => {
     expect(filterServices('')).toEqual(SERVICE_ROWS);
     expect(filterServices('elec').map((s) => s.label)).toEqual(['Electricity']);
-    expect(filterServices('bills').length).toBe(5);
+    expect(filterServices('nepa').map((s) => s.label)).toEqual(['Electricity']);
+    expect(filterServices('dstv').map((s) => s.label)).toEqual(['Cable TV']);
+    expect(filterServices('limit')[0].label).toBe('Limit Upgrade');
+    expect(filterServices('complaint').map((s) => s.label)).toEqual(['Help & Support']);
+    expect(filterServices('  BILLS ').length).toBe(5);
     expect(filterServices('zzz')).toEqual([]);
+  });
+
+  it('puts a label match ahead of a keyword match', () => {
+    const internet = filterServices('internet').map((s) => s.label);
+    expect(internet).toEqual(['Data', 'Broadband']);
+    expect(filterServices('data')[0].label).toBe('Data');
   });
 });

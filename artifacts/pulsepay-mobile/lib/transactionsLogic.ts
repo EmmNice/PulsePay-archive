@@ -243,15 +243,38 @@ export function filterTransactions<T extends RawTransaction>(txs: T[], filter: T
     if (category && category !== 'all' && classifyTransaction(t, myWalletId).category !== category) {
       return false;
     }
-    if (q) {
-      const haystack = [t.type, t.note, t.transferNote, t.walletTransactionReference, t.gatewayTransactionReference]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      if (!haystack.includes(q)) return false;
-    }
+    if (q && !matchesTransactionSearch(t, q, myWalletId)) return false;
     return true;
   });
+}
+
+/**
+ * Whether a transaction matches what the customer typed.
+ *
+ * Searches what the customer can SEE on the row (the title, e.g. "Transfer to Dan Ola", the
+ * counterparty name, the category and the amount) as well as notes and references. It used to
+ * search only the type, notes and references, so typing a recipient's name found nothing.
+ */
+export function matchesTransactionSearch(t: RawTransaction, query: string, myWalletId?: number | null): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const amount = parseAmount(t.amount);
+  const haystack = [
+    txTitle(t, myWalletId),
+    t.counterpartyName,
+    categoryLabel(classifyTransaction(t, myWalletId).category),
+    t.type,
+    t.note,
+    t.transferNote,
+    t.walletTransactionReference,
+    t.gatewayTransactionReference,
+    Number.isFinite(amount) ? String(amount) : '',
+    Number.isFinite(amount) ? amount.toLocaleString('en-NG') : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  return haystack.includes(q);
 }
 
 export function groupByDay<T extends RawTransaction>(txs: T[]): { key: string; rows: T[] }[] {
