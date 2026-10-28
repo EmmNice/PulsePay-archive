@@ -3,7 +3,7 @@
 //
 // Usage:
 //   railway variables --service PulsePay --json \
-//     | node infra/scripts/write-app-secret.mjs dev
+//     | node infra/scripts/write-app-secret.mjs <dev|prod>
 //
 // Reads provider credentials from the JSON on stdin (Railway's variables today), then replaces
 // everything that must be unique per environment: the database URL, the session and PII keys,
@@ -27,7 +27,7 @@ const KEYS = [
   "VTPASS_SECRET_KEY", "FLW_SECRET_KEY", "FLW_SECRET_HASH", "RESEND_API_KEY",
   "RESEND_WEBHOOK_SECRET", "GEMINI_API_KEY", "BRANDFETCH_API_KEY", "BRANDFETCH_CLIENT_ID",
   "EXPO_ACCESS_TOKEN", "VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "STAFF_BOOTSTRAP_EMAIL",
-  "STAFF_BOOTSTRAP_NAME", "ADMIN_USER_ID", "SUPPORT_EMAIL",
+  "STAFF_BOOTSTRAP_NAME", "ADMIN_USER_ID", "SUPPORT_EMAIL", "SANDBOX_PHONE_OTP",
 ];
 
 const aws = (...args) =>
@@ -65,16 +65,30 @@ const namespace = () => {
 const value = {};
 for (const key of KEYS) if (source[key] !== undefined) value[key] = String(source[key]);
 
-// Per-environment values. Existing ones are kept so a re-run never rotates a key that encrypted data.
+// Values that identify an environment's data. Prod is a MOVE of the existing deployment, so it
+// takes them from the source: a new KYC key could not decrypt existing PII, a new session key
+// would sign everyone out, and a new 9PSB namespace is a new provider identity. Dev generates
+// its own. Either way an existing value in Secrets Manager wins, so a re-run never rotates one.
+const IDENTITY_KEYS = ["SESSION_SECRET", "KYC_ENCRYPTION_KEY", "PSB_VAS_REFERENCE_ERA", "STAFF_BOOTSTRAP_PASSWORD"];
+if (envName === "prod") {
+  for (const key of IDENTITY_KEYS) {
+    if (!existing[key] && source[key] === undefined) {
+      console.error(`prod needs ${key} from the source deployment; refusing to generate one`);
+      process.exit(1);
+    }
+  }
+}
+const fromSource = (key) => (envName === "prod" && source[key] !== undefined ? String(source[key]) : undefined);
+
 // No sslmode in the URL: the API's dbConfig verifies TLS against the bundled RDS CA, and a URL
 // sslmode would make pg build its own TLS options and drop that CA.
 value.DATABASE_URL =
   `postgresql://${encodeURIComponent(master.username)}:${encodeURIComponent(master.password)}` +
   `@${master.host}:${master.port}/${master.dbname ?? "pulsepay"}`;
-value.SESSION_SECRET = existing.SESSION_SECRET ?? randomBytes(48).toString("base64url");
-value.KYC_ENCRYPTION_KEY = existing.KYC_ENCRYPTION_KEY ?? randomBytes(32).toString("hex");
-value.PSB_VAS_REFERENCE_ERA = existing.PSB_VAS_REFERENCE_ERA ?? namespace();
-value.STAFF_BOOTSTRAP_PASSWORD = existing.STAFF_BOOTSTRAP_PASSWORD ?? randomBytes(18).toString("base64url");
+value.SESSION_SECRET = existing.SESSION_SECRET ?? fromSource("SESSION_SECRET") ?? randomBytes(48).toString("base64url");
+value.KYC_ENCRYPTION_KEY = existing.KYC_ENCRYPTION_KEY ?? fromSource("KYC_ENCRYPTION_KEY") ?? randomBytes(32).toString("hex");
+value.PSB_VAS_REFERENCE_ERA = existing.PSB_VAS_REFERENCE_ERA ?? fromSource("PSB_VAS_REFERENCE_ERA") ?? namespace();
+value.STAFF_BOOTSTRAP_PASSWORD = existing.STAFF_BOOTSTRAP_PASSWORD ?? fromSource("STAFF_BOOTSTRAP_PASSWORD") ?? randomBytes(18).toString("base64url");
 
 const body = JSON.stringify(value);
 try {

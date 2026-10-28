@@ -107,15 +107,18 @@ export class EnvironmentStack extends Stack {
     });
 
     // ── Documents (KYC) ───────────────────────────────────────────────────────
-    const documents = new s3.Bucket(this, "Documents", {
-      bucketName: `${prefix}-documents-${this.account}`,
-      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
-      encryption: s3.BucketEncryption.S3_MANAGED,
-      enforceSSL: true,
-      versioned: true,
-      objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
-      removalPolicy: RemovalPolicy.RETAIN,
-    });
+    // Prod keeps the bucket that already holds customers' KYC documents; dev gets its own.
+    const documents: s3.IBucket = cfg.existingDocumentsBucket
+      ? s3.Bucket.fromBucketName(this, "Documents", cfg.existingDocumentsBucket)
+      : new s3.Bucket(this, "Documents", {
+          bucketName: `${prefix}-documents-${this.account}`,
+          blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+          encryption: s3.BucketEncryption.S3_MANAGED,
+          enforceSSL: true,
+          versioned: true,
+          objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
+          removalPolicy: RemovalPolicy.RETAIN,
+        });
 
     // ── API service ───────────────────────────────────────────────────────────
     const appSecret = secretsmanager.Secret.fromSecretNameV2(this, "AppSecret", `pulsepay/${cfg.name}/app`);
@@ -253,8 +256,8 @@ export class EnvironmentStack extends Stack {
       new iam.PolicyStatement({
         actions: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock:Converse", "bedrock:ConverseStream"],
         resources: [
-          "arn:aws:bedrock:*::foundation-model/anthropic.*",
-          `arn:aws:bedrock:*:${this.account}:inference-profile/us.anthropic.*`,
+          "arn:aws:bedrock:*::foundation-model/amazon.nova-*",
+          `arn:aws:bedrock:*:${this.account}:inference-profile/us.amazon.nova-*`,
         ],
       }),
     );
@@ -282,21 +285,23 @@ export class EnvironmentStack extends Stack {
       AWS_REGION: this.region,
       AI_BEDROCK_REGION: this.region,
       AI_PROVIDER: "bedrock",
-      BEDROCK_FIN_AI_MODEL: "us.anthropic.claude-sonnet-4-6",
-      BEDROCK_GENERAL_AI_MODEL: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+      // Anthropic models are refused for this account's billing country, so both tasks run on
+      // Amazon Nova, as on Railway. src/ai/identityGuard.ts stops Nova's stock "built by Amazon"
+      // self-introduction from reaching customers.
+      BEDROCK_FIN_AI_MODEL: "us.amazon.nova-lite-v1:0",
+      BEDROCK_GENERAL_AI_MODEL: "us.amazon.nova-lite-v1:0",
       DOCUMENT_STORAGE: "s3",
       S3_BUCKET: documents.bucketName,
       S3_REGION: this.region,
-      PROVIDER_BILLS: "psb",
+      PROVIDER_BILLS: "psb,flutterwave",
       SWERV_AMOUNT_UNIT: "major",
       TRUST_CLOUDFRONT_VIEWER_ADDRESS: "true",
       SHUTDOWN_GRACE_MS: "25000",
       GIT_COMMIT_SHA: props.imageTag,
       APP_URL: apiUrl,
-      CORS_ORIGINS: adminOrigins.join(","),
+      CORS_ORIGINS: [...adminOrigins, ...cfg.extraCorsOrigins].join(","),
       ADMIN_WEBAUTHN_RP_ID: cfg.adminDomains[0] ?? adminDistribution.distributionDomainName,
       ADMIN_WEBAUTHN_ORIGIN: adminOrigins[0],
-      ...(isProd ? {} : { SANDBOX_PHONE_OTP: "true", PSB_TIER2_SANDBOX_AUTOCOMPLETE: "true" }),
     };
 
     const secrets = Object.fromEntries(

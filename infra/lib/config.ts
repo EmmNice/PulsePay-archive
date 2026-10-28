@@ -25,6 +25,10 @@ export interface EnvConfig {
   /** Custom hostnames, once DNS validation is possible. Empty = CloudFront default domain only. */
   apiDomains: string[];
   adminDomains: string[];
+  /** Additional browser origins allowed by CORS (e.g. a legacy admin host during cutover). */
+  extraCorsOrigins: string[];
+  /** Import this bucket for KYC documents instead of creating one. */
+  existingDocumentsBucket?: string;
 }
 
 export const ACCOUNT = "359469026543";
@@ -47,6 +51,7 @@ export const ENVIRONMENTS: Record<EnvName, EnvConfig> = {
     logRetention: logs.RetentionDays.TWO_WEEKS,
     apiDomains: [],
     adminDomains: [],
+    extraCorsOrigins: [],
   },
   prod: {
     name: "prod",
@@ -65,6 +70,8 @@ export const ENVIRONMENTS: Record<EnvName, EnvConfig> = {
     logRetention: logs.RetentionDays.THREE_MONTHS,
     apiDomains: [],
     adminDomains: [],
+    extraCorsOrigins: ["https://pulse-pay-delta.vercel.app"],
+    existingDocumentsBucket: "pulsepay-prod-documents-359469026543-use1",
   },
 };
 
@@ -106,4 +113,6 @@ export const APP_SECRET_KEYS = [
   "STAFF_BOOTSTRAP_PASSWORD",
   "ADMIN_USER_ID",
   "SUPPORT_EMAIL",
+  // Fixed phone OTP while SMS is not wired up (sandbox phase). Remove when TERMII_API_KEY is set.
+  "SANDBOX_PHONE_OTP",
 ] as const;
