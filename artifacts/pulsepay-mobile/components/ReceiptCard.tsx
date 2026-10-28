@@ -124,7 +124,7 @@ const styles = StyleSheet.create({
   },
   amountRow: { flexDirection: 'row', alignItems: 'baseline' },
   amountSign: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 30, marginRight: 7 },
-  amount: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 30, letterSpacing: -0.6 },
+  amount: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 30, letterSpacing: 0 },
   title: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, textAlign: 'center' },
   status: {
     paddingHorizontal: 10,

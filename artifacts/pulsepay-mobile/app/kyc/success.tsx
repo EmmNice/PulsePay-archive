@@ -108,7 +108,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   title: {
-    fontFamily: 'Outfit_700Bold',
+    fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 22,
     textAlign: 'center',
     marginTop: 4,
@@ -128,6 +128,6 @@ const styles = StyleSheet.create({
   },
   row: { flexDirection: 'row', justifyContent: 'space-between' },
   rowLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
-  rowValue: { fontFamily: 'Outfit_600SemiBold', fontSize: 13.5 },
+  rowValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13.5 },
   actions: { gap: 10 },
 });

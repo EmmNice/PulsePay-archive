@@ -1079,7 +1079,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
-  headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  headerTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17 },
 
   beneHeader: {
     flexDirection: 'row',
@@ -1097,8 +1097,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderWidth: 1.5,
   },
-  beneHeaderInitials: { fontFamily: 'Outfit_700Bold', fontSize: 14 },
-  beneHeaderName: { fontFamily: 'Outfit_700Bold', fontSize: 15 },
+  beneHeaderInitials: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 14 },
+  beneHeaderName: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 15 },
   beneHeaderMeta: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11.5, marginTop: 1 },
   beneHeaderBank: {
     paddingHorizontal: 8,
@@ -1107,7 +1107,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  beneHeaderBankText: { fontFamily: 'Outfit_700Bold', fontSize: 10, letterSpacing: 0.2 },
+  beneHeaderBankText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 10, letterSpacing: 0.2 },
   content: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16, gap: 10, flexGrow: 1 },
   section: { gap: 12 },
   ctaBar: {
@@ -1125,7 +1125,7 @@ const styles = StyleSheet.create({
   stripItem: { width: 62, alignItems: 'center', gap: 6 },
   stripAvatarWrap: { width: 52, height: 52 },
   stripAvatar: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center', borderWidth: 2 },
-  stripInitials: { fontFamily: 'Outfit_700Bold', fontSize: 17 },
+  stripInitials: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 17 },
   stripBadge: {
     position: 'absolute',
     bottom: -4,
@@ -1163,7 +1163,7 @@ const styles = StyleSheet.create({
   smartRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   smartInput: {
     flex: 1,
-    fontFamily: 'Outfit_700Bold',
+    fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 22,
     letterSpacing: 2,
     padding: 0,
@@ -1185,7 +1185,7 @@ const styles = StyleSheet.create({
   skeletonDot: { width: 30, height: 30, borderRadius: 15 },
   skeletonLine: { height: 10, borderRadius: 5 },
   resolvedCard: { flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 14, padding: 12, minHeight: 58 },
-  resolvedName: { fontFamily: 'Outfit_700Bold', fontSize: 15.5 },
+  resolvedName: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 15.5 },
   resolvedBank: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11.5, marginTop: 1, opacity: 0.85 },
 
   amountSection: { gap: 12 },
@@ -1202,7 +1202,7 @@ const styles = StyleSheet.create({
   },
   amountRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   amountPrefix: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 32 },
-  amountInput:{ flex: 1, fontFamily: 'PlusJakartaSans_700Bold', fontSize: 32, letterSpacing: -0.5, padding: 0 },
+  amountInput:{ flex: 1, fontFamily: 'PlusJakartaSans_700Bold', fontSize: 32, letterSpacing: 0, padding: 0 },
   amountRule: { height: StyleSheet.hairlineWidth, marginTop: -2 },
   amountWords: {
     fontFamily: 'PlusJakartaSans_500Medium',
@@ -1242,7 +1242,7 @@ const styles = StyleSheet.create({
   },
   modalGrip: { width: 40, height: 4, borderRadius: 2, alignSelf: 'center' },
   modalHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  modalTitle: { fontFamily: 'Outfit_700Bold', fontSize: 19 },
+  modalTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 19 },
   bankSearch: {
     flexDirection: 'row',
     alignItems: 'center',

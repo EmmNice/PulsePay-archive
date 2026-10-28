@@ -435,7 +435,7 @@ const styles = StyleSheet.create({
   checking: { justifyContent: 'center' },
   lockBody: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 6, width: '100%' },
   lockWelcome: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, marginTop: 14 },
-  lockTitle: { fontFamily: 'Outfit_700Bold', fontSize: 24 },
+  lockTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 24 },
   emailChip: {
     flexDirection: 'row',
     alignItems: 'center',

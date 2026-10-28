@@ -71,7 +71,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   content: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 28, gap: 12 },
   mark: { width: 82, height: 82, borderRadius: 28, alignItems: 'center', justifyContent: 'center' },
-  title: { fontFamily: 'Outfit_700Bold', fontSize: 25, marginTop: 6 },
+  title: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 25, marginTop: 6 },
   body: {
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 14,

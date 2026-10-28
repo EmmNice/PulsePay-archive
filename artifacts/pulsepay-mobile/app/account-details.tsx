@@ -140,7 +140,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  identityName: { fontFamily: 'Outfit_700Bold', fontSize: 22, marginTop: 10, textAlign: 'center' },
+  identityName: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 22, marginTop: 10, textAlign: 'center' },
   standingRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
   identityStanding: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
   identityTier: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },

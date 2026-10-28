@@ -227,9 +227,10 @@ const styles = StyleSheet.create({
   },
   balance: {
     // Plus Jakarta Sans, not Outfit: Outfit has no ₦ glyph (transferRailAndGlyphs.test).
-    fontFamily: 'PlusJakartaSans_800ExtraBold',
-    fontSize: 38,
-    letterSpacing: -0.6,
+    // Same family and weight as the rest of the app, no condensed tracking: a plain, even balance.
+    fontFamily: 'PlusJakartaSans_700Bold',
+    fontSize: 34,
+    letterSpacing: 0,
     flexShrink: 1,
   },
   balancePending: { height: 46, width: 170, borderRadius: 10 },

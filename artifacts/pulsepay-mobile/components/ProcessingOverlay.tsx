@@ -90,7 +90,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   title: {
-    fontFamily: 'Outfit_600SemiBold',
+    fontFamily: 'PlusJakartaSans_600SemiBold',
     fontSize: 18,
     textAlign: 'center',
   },

@@ -192,7 +192,7 @@ const styles = StyleSheet.create({
   wrap: { borderRadius: 18, borderWidth: 1.5, padding: 14, gap: 12 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   icon: { width: 32, height: 32, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
-  title: { fontFamily: 'Outfit_600SemiBold', fontSize: 14.5 },
+  title: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
   hint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17, marginTop: 2 },
   freqRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   startRow: { gap: 8 },

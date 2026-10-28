@@ -507,7 +507,7 @@ const styles = StyleSheet.create({
   actionLabel: {
     fontFamily: 'PlusJakartaSans_500Medium',
     fontSize: 10,
-    letterSpacing: -0.1,
+    letterSpacing: 0,
     textAlign: 'center',
   },
   section: { gap: 0 },

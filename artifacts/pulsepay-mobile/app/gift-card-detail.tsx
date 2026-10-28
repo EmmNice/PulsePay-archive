@@ -246,7 +246,7 @@ const styles = StyleSheet.create({
   centre: { paddingVertical: 40, alignItems: 'center' },
   hero: { padding: 20, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, gap: 6 },
   heroLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
-  heroValue: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 28, letterSpacing: -0.6 },
+  heroValue: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 28, letterSpacing: 0 },
   balanceRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' },
   balanceValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   balanceHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },

@@ -135,7 +135,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  name: { fontFamily: 'Outfit_700Bold', fontSize: 24, letterSpacing: -0.2, lineHeight: 29 },
+  name: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 24, letterSpacing: 0, lineHeight: 29 },
   standing: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
 });
 

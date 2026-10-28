@@ -198,5 +198,5 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   keySpacer: { width: 76, height: 76 },
-  keyText: { fontFamily: 'Outfit_600SemiBold', fontSize: 26 },
+  keyText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 26 },
 });

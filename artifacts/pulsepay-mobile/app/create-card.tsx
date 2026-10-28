@@ -1172,9 +1172,9 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   back: { padding: 4 },
-  headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  headerTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17 },
   content: { padding: 20, gap: 16 },
-  h2: { fontFamily: 'Outfit_700Bold', fontSize: 21, letterSpacing: -0.3 },
+  h2: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 21, letterSpacing: 0 },
   sub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, marginTop: 3 },
 
   tiles: { flexDirection: 'row', gap: 12 },
@@ -1213,7 +1213,7 @@ const styles = StyleSheet.create({
   feeLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
   feeSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5 },
   /*
-   * `Outfit_700Bold` and a tabular feel, because this is the number the customer is
+   * `PlusJakartaSans_700Bold` and a tabular feel, because this is the number the customer is
    * deciding on. It was the same weight and size as its own label, which is why the price
    * read as a footnote rather than as the point of the row.
    */

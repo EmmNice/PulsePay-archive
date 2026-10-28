@@ -242,7 +242,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: PAPER.hairline,
   },
-  modalTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17, color: PAPER.ink },
+  modalTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17, color: PAPER.ink },
   modalContent: { padding: 16, gap: 14 },
   shareInSheet: { marginTop: 2 },
 
@@ -271,10 +271,10 @@ const styles = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   lockup: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   wordmark: {
-    fontFamily: 'Outfit_700Bold',
+    fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 19,
     color: PAPER.ink,
-    letterSpacing: -0.4,
+    letterSpacing: 0,
   },
   docType: {
     fontFamily: 'PlusJakartaSans_700Bold',
@@ -295,7 +295,7 @@ const styles = StyleSheet.create({
     fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 31,
     color: PAPER.ink,
-    letterSpacing: -0.6,
+    letterSpacing: 0,
   },
   what: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13.5, color: PAPER.muted, marginTop: 2 },
   statusPill: {

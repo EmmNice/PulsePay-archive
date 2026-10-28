@@ -70,7 +70,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   copy: { flex: 1, gap: 1 },
-  title: { fontFamily: 'Outfit_600SemiBold', fontSize: 13.5 },
+  title: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13.5 },
   body: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 16 },
   cta: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999, borderWidth: 1.2 },
   ctaText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12 },

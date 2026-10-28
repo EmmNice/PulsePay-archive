@@ -289,7 +289,7 @@ const styles = StyleSheet.create({
   avatarRing: { width: 104, height: 104, borderRadius: 26, borderWidth: 3, alignItems: 'center', justifyContent: 'center' },
   avatarClip: { width: 92, height: 92, borderRadius: 20, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
   avatarFallback: { alignItems: 'center', justifyContent: 'center' },
-  avatarInitials: { fontFamily: 'Outfit_700Bold' },
+  avatarInitials: { fontFamily: 'PlusJakartaSans_700Bold' },
   avatarEdit: {
     position: 'absolute',
     bottom: -2,
@@ -301,7 +301,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  name: { fontFamily: 'Outfit_700Bold', fontSize: 19, marginTop: 4 },
+  name: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 19, marginTop: 4 },
   tierChip: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 20 },
   tierText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12 },
   card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 16 },
@@ -340,7 +340,7 @@ const styles = StyleSheet.create({
   sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
   sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 16, gap: 14 },
   sheetHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  sheetTitle: { fontFamily: 'Outfit_700Bold', fontSize: 17 },
+  sheetTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 17 },
   uploadRow: {
     flexDirection: 'row',
     alignItems: 'center',

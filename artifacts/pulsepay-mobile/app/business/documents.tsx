@@ -175,7 +175,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     overflow: 'hidden',
   },
-  cardTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16, marginTop: 14 },
+  cardTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 16, marginTop: 14 },
   cardBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, lineHeight: 20, marginBottom: 14 },
   tile: { width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14 },

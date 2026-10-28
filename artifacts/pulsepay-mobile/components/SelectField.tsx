@@ -202,7 +202,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 14,
   },
-  sheetTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
+  sheetTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 16 },
   list: { paddingHorizontal: 8 },
   option: {
     flexDirection: 'row',

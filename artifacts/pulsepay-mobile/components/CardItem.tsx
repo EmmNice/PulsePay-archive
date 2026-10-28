@@ -478,7 +478,7 @@ const styles = StyleSheet.create({
 
   panRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   pan: {
-    fontFamily: 'Outfit_600SemiBold',
+    fontFamily: 'PlusJakartaSans_600SemiBold',
     fontSize: 17,
     letterSpacing: 1.1,
     color: '#FFFFFF',
@@ -505,7 +505,7 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   fieldValueMono: {
-    fontFamily: 'Outfit_600SemiBold',
+    fontFamily: 'PlusJakartaSans_600SemiBold',
     fontSize: 11.5,
     color: '#FFFFFF',
     letterSpacing: 0.4,

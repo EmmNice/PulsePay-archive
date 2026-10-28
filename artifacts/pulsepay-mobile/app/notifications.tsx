@@ -413,7 +413,7 @@ const styles = StyleSheet.create({
   chipText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
   loader: { marginTop: 60 },
   empty: { alignItems: 'center', gap: 10, paddingTop: 80, paddingHorizontal: 40 },
-  emptyTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  emptyTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17 },
   emptyText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', lineHeight: 20 },
   retry: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15, marginTop: 4 },
   list: { paddingHorizontal: 20, paddingTop: 4 },

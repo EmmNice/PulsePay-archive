@@ -212,7 +212,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 12,
   },
-  sheetTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
+  sheetTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 16 },
   monthNav: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -221,7 +221,7 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
   },
   navBtn: { padding: 8 },
-  monthTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  monthTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   weekRow: { flexDirection: 'row' },
   weekday: {
     flex: 1,

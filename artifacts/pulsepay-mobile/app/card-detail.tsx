@@ -2205,7 +2205,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   back: { padding: 4 },
-  headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  headerTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17 },
   transactionHeaderTitle: {
     flex: 1,
     paddingHorizontal: 8,
@@ -2215,7 +2215,7 @@ const styles = StyleSheet.create({
   },
   content: { padding: 20, gap: 14 },
   pinStepContent: { flexGrow: 1, padding: 0, paddingBottom: 0, gap: 0 },
-  h2: { fontFamily: 'Outfit_700Bold', fontSize: 21, letterSpacing: -0.3 },
+  h2: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 21, letterSpacing: 0 },
   field: { gap: 6 },
   fieldLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, letterSpacing: 0.2 },
   subtle: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, marginTop: -8 },
@@ -2250,7 +2250,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   revealValue: {
-    fontFamily: 'Outfit_600SemiBold',
+    fontFamily: 'PlusJakartaSans_600SemiBold',
     fontSize: 15,
     flexShrink: 1,
     textAlign: 'right',
@@ -2300,7 +2300,7 @@ const styles = StyleSheet.create({
   transactionDetailAmount: {
     fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 30,
-    letterSpacing: -0.6,
+    letterSpacing: 0,
     marginTop: 4,
   },
   rowIcon: { width: 36, height: 36, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
@@ -2320,11 +2320,11 @@ const styles = StyleSheet.create({
   explain: { padding: 14, borderWidth: StyleSheet.hairlineWidth },
   explainText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 18 },
 
-  pinExplainTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 14.5 },
+  pinExplainTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
   pinExplainBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18, marginTop: 3 },
 
   limitCard: { padding: 16, borderWidth: StyleSheet.hairlineWidth, gap: 6 },
-  limitLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  limitLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   limitHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 16, marginBottom: 4 },
 
   emptyCard: {
@@ -2333,7 +2333,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  emptyTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15, marginTop: 4 },
+  emptyTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15, marginTop: 4 },
   emptyBody: {
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 12.5,

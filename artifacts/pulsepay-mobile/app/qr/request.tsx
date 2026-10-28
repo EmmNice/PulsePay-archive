@@ -146,7 +146,7 @@ const styles = StyleSheet.create({
     gap: 10,
     overflow: 'hidden',
   },
-  amount: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 28, letterSpacing: -0.5 },
+  amount: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 28, letterSpacing: 0 },
   hint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, textAlign: 'center' },
   qrPlate: { backgroundColor: '#FFFFFF', padding: 16, borderRadius: 16, marginVertical: 8 },
   footnote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 18 },

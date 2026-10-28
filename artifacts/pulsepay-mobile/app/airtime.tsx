@@ -535,11 +535,11 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
-  headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  headerTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17 },
   headerAction: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
   /* `paddingBottom` comes from the safe-area inset at the call site, not a constant here. */
   content: { paddingHorizontal: 20, paddingTop: 20, gap: 20, flexGrow: 1 },
-  sectionLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  sectionLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   networkRow: { flexDirection: 'row', gap: 10, flexWrap: 'wrap' },
   // A scrolling strip, so the number of saved lines cannot grow the form downward.
   recentRow: { flexDirection: 'row', gap: 16, paddingVertical: 2, paddingRight: 4 },
@@ -563,7 +563,7 @@ const styles = StyleSheet.create({
   hintText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17, marginTop: -8 },
   successContainer: { flex: 1, alignItems: 'center', gap: 12, paddingHorizontal: 24 },
   successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
-  successTitle: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
+  successTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 26, letterSpacing: 0 },
   successSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, textAlign: 'center' },
 });
 

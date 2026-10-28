@@ -520,7 +520,7 @@ const styles = StyleSheet.create({
   amount: {
     fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 38,
-    letterSpacing: -1,
+    letterSpacing: 0,
     textAlign: 'center',
     marginBottom: 2,
   },
@@ -543,7 +543,7 @@ const styles = StyleSheet.create({
   saveText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5 },
   card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 18, overflow: 'hidden' },
   productRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 },
-  productName: { fontFamily: 'Outfit_600SemiBold', fontSize: 15.5, marginTop: 1 },
+  productName: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15.5, marginTop: 1 },
   divider: { height: StyleSheet.hairlineWidth },
   row: {
     flexDirection: 'row',

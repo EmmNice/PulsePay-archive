@@ -34,7 +34,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1, paddingHorizontal: 24, justifyContent: 'center' },
   centre: { alignItems: 'center', gap: 12 },
   icon: { width: 60, height: 60, borderRadius: 30, alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
-  title: { fontFamily: 'Outfit_700Bold', fontSize: 22, letterSpacing: -0.4, textAlign: 'center' },
+  title: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 22, letterSpacing: 0, textAlign: 'center' },
   body: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, lineHeight: 21, textAlign: 'center' },
   actions: { position: 'absolute', left: 24, right: 24, bottom: 24, gap: 8 },
 });

@@ -693,9 +693,9 @@ const styles = StyleSheet.create({
   content: { paddingHorizontal: 16, paddingTop: 16, gap: 12 },
   posture: { flexDirection: 'row', gap: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 16 },
   postureIcon: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
-  postureTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  postureTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   postureText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19, marginTop: 3 },
-  sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15, marginTop: 8 },
+  sectionTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15, marginTop: 8 },
   sectionHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: -6 },
   /*
    * The Security Tip banner.

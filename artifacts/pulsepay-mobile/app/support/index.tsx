@@ -283,7 +283,7 @@ export default function SupportHomeScreen() {
                       styles.helpTabText,
                       {
                         color: active ? colors.primaryForeground : colors.mutedForeground,
-                        fontFamily: active ? 'Outfit_600SemiBold' : 'PlusJakartaSans_600SemiBold',
+                        fontFamily: active ? 'PlusJakartaSans_600SemiBold' : 'PlusJakartaSans_600SemiBold',
                       },
                     ]}
                     numberOfLines={1}
@@ -417,7 +417,7 @@ const styles = StyleSheet.create({
 
   section: { gap: 12 },
   sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
+  sectionTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 16 },
   moreLink: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
 
   card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 16, gap: 6 },
@@ -465,7 +465,7 @@ const styles = StyleSheet.create({
   helpTabText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5 },
   helpRow: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 14 },
   helpChevron: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
-  helpIndex: { fontFamily: 'Outfit_700Bold', fontSize: 14, width: 14, textAlign: 'center' },
+  helpIndex: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 14, width: 14, textAlign: 'center' },
   helpQuestion: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14, flex: 1 },
   helpAnswer: {
     fontFamily: 'PlusJakartaSans_400Regular',
@@ -496,7 +496,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
   },
   liveChatCopy: { flex: 1, minWidth: 0, gap: 2 },
-  liveChatText: { fontFamily: 'Outfit_700Bold', fontSize: 16, color: '#FFFFFF' },
+  liveChatText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 16, color: '#FFFFFF' },
   liveChatMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#8FE3B0' },
   liveChatMeta: {

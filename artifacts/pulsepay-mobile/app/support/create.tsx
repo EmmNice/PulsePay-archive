@@ -385,7 +385,7 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   selectedCategoryLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5 },
-  selectedCategoryValue: { fontFamily: 'Outfit_600SemiBold', fontSize: 15, marginTop: 1 },
+  selectedCategoryValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15, marginTop: 1 },
   changeLink: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
   hint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17 },
   issueList: { gap: 8 },

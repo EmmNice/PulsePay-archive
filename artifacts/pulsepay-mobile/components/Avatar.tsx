@@ -55,5 +55,5 @@ export function Avatar({
 
 const styles = StyleSheet.create({
   fallback: { alignItems: 'center', justifyContent: 'center' },
-  initials: { fontFamily: 'Outfit_700Bold' },
+  initials: { fontFamily: 'PlusJakartaSans_700Bold' },
 });

@@ -500,7 +500,7 @@ const styles = StyleSheet.create({
   content: { paddingHorizontal: 20, gap: 14 },
   otpBlock: { marginTop: 4, marginBottom: 2 },
   selfieBlock: { gap: 8, marginTop: 2 },
-  selfieTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 14.5 },
+  selfieTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
   selfieBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18 },
   onFile: {
     flexDirection: 'row',

@@ -601,7 +601,7 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: 28,
     gap: 16,
   },
-  heroTitle: { fontFamily: 'Outfit_700Bold', fontSize: 21, color: '#FFFFFF', letterSpacing: -0.3 },
+  heroTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 21, color: '#FFFFFF', letterSpacing: 0 },
   // 0.55 → 0.68. Still clearly secondary to the title, but readable in daylight.
   heroSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, color: 'rgba(255,255,255,0.68)', marginTop: 2 },
 
@@ -665,7 +665,7 @@ const styles = StyleSheet.create({
   },
   balanceStripLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   // `flexShrink` so a long amount shrinks inside the row rather than pushing the label out of it.
-  balanceStripValue: { fontFamily: 'Outfit_600SemiBold', fontSize: 22, flexShrink: 1 },
+  balanceStripValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 22, flexShrink: 1 },
   primaryActionRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -710,10 +710,10 @@ const styles = StyleSheet.create({
   manageHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 16 },
   loader: { marginTop: 40 },
   empty: { alignItems: 'center', gap: 10, paddingTop: 50, paddingHorizontal: 32 },
-  emptyTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 18 },
+  emptyTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 18 },
   emptyText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center' },
   createBtn: { marginTop: 8, paddingHorizontal: 24, paddingVertical: 12 },
-  createBtnText: { fontFamily: 'Outfit_600SemiBold', fontSize: 15, color: '#fff' },
+  createBtnText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15, color: '#fff' },
 });
 
 /*

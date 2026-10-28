@@ -109,7 +109,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   pct: {
-    fontFamily: 'Outfit_700Bold',
+    fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 16,
   },
   badge: {

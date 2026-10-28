@@ -216,7 +216,7 @@ const styles = StyleSheet.create({
   divider: { width: StyleSheet.hairlineWidth, height: 30 },
   input: {
     flex: 1,
-    fontFamily: 'Outfit_600SemiBold',
+    fontFamily: 'PlusJakartaSans_600SemiBold',
     fontSize: 17,
     letterSpacing: 0.4,
     padding: 0,

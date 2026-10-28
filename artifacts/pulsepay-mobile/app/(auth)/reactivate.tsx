@@ -144,7 +144,7 @@ const styles = StyleSheet.create({
   back: { alignSelf: 'flex-start', padding: 4 },
   header: { alignItems: 'center', gap: 12 },
   iconWrap: { width: 72, height: 72, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
-  title: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5, textAlign: 'center' },
+  title: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 26, letterSpacing: 0, textAlign: 'center' },
   subtitle: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, textAlign: 'center', lineHeight: 22 },
   noticeBox: { borderWidth: 1, padding: 14, gap: 4 },
   noticeTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12 },

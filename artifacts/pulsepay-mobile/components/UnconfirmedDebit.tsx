@@ -61,10 +61,10 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   content: { flexGrow: 1, alignItems: 'center', paddingHorizontal: 28, gap: 12 },
   icon: { width: 76, height: 76, borderRadius: 24, alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
-  title: { fontFamily: 'Outfit_700Bold', fontSize: 23, letterSpacing: -0.4, textAlign: 'center' },
-  what: { fontFamily: 'Outfit_600SemiBold', fontSize: 15, textAlign: 'center' },
+  title: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 23, letterSpacing: 0, textAlign: 'center' },
+  what: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15, textAlign: 'center' },
   body: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, lineHeight: 21, textAlign: 'center' },
   cta: { marginTop: 18, width: '100%' },
   secondary: { paddingVertical: 14 },
-  secondaryText: { fontFamily: 'Outfit_600SemiBold', fontSize: 14 },
+  secondaryText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
 });

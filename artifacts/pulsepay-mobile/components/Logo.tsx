@@ -67,7 +67,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   text: {
-    fontFamily: 'Outfit_700Bold',
-    letterSpacing: -0.5,
+    fontFamily: 'PlusJakartaSans_700Bold',
+    letterSpacing: 0,
   },
 });

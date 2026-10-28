@@ -213,12 +213,12 @@ function Row({
 const styles = StyleSheet.create({
   content: { padding: 20, paddingTop: 56, gap: 10, paddingBottom: 48 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 },
-  h1: { fontFamily: 'Outfit_700Bold', fontSize: 22 },
-  h2: { fontFamily: 'Outfit_600SemiBold', fontSize: 15, marginTop: 18, marginBottom: 2 },
+  h1: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 22 },
+  h2: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15, marginTop: 18, marginBottom: 2 },
   centre: { alignItems: 'center', justifyContent: 'center', gap: 12, paddingVertical: 60 },
   body: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, lineHeight: 20 },
   verdictBox: { borderWidth: 1, borderRadius: 14, padding: 14, gap: 6 },
-  verdictTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
+  verdictTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 16 },
   row: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -233,9 +233,9 @@ const styles = StyleSheet.create({
   verdict: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', borderWidth: 1, borderRadius: 12, padding: 12, marginBottom: 4 },
   probeText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18, flexShrink: 1 },
   button: { marginTop: 20, paddingVertical: 15, borderRadius: 12, alignItems: 'center' },
-  buttonText: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  buttonText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   secondary: { paddingVertical: 12, alignItems: 'center' },
-  secondaryText: { fontFamily: 'Outfit_600SemiBold', fontSize: 14 },
+  secondaryText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
   note: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 17, textAlign: 'center', marginTop: 6 },
 });
 

@@ -723,9 +723,9 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
-  headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  headerTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17 },
   content: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16, gap: 14, flexGrow: 1 },
-  sectionLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  sectionLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   networkRow: { flexDirection: 'row', gap: 10, flexWrap: 'wrap' },
   networkBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1.5 },
   networkDot: { width: 10, height: 10, borderRadius: 5 },
@@ -743,7 +743,7 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderRadius: 999,
   },
-  durationChipText: { fontFamily: 'Outfit_600SemiBold', fontSize: 13 },
+  durationChipText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
   durationChipCount: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11 },
   /* The closed bundle dropdown — one fixed-height row, whatever the catalogue size. */
   dropdown: {
@@ -757,7 +757,7 @@ const styles = StyleSheet.create({
     borderRadius: 14,
   },
   dropdownPlaceholder: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15 },
-  dropdownValue: { fontFamily: 'Outfit_600SemiBold', fontSize: 15.5 },
+  dropdownValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15.5 },
   dropdownHint: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
   /*
    * A two-column grid of plan tiles.
@@ -779,7 +779,7 @@ const styles = StyleSheet.create({
   },
   planTileTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
   planTileFoot: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: 'auto' },
-  planLabel: { fontFamily: 'Outfit_700Bold', fontSize: 17, flexShrink: 1 },
+  planLabel: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 17, flexShrink: 1 },
   planDesc: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 15 },
   planValidity: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11.5 },
   planAmount:{ fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 16 },
@@ -831,7 +831,7 @@ const styles = StyleSheet.create({
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   successContainer: { flex: 1, alignItems: 'center', gap: 12, paddingHorizontal: 24 },
   successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
-  successTitle: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
+  successTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 26, letterSpacing: 0 },
   successSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, textAlign: 'center' },
 });
 

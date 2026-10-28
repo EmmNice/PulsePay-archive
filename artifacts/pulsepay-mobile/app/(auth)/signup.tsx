@@ -265,7 +265,7 @@ const styles = StyleSheet.create({
   container: { paddingHorizontal: 24, gap: 24, flexGrow: 1 },
   back: { marginBottom: 4, alignSelf: 'flex-start', padding: 4 },
   header: { gap: 8 },
-  title: { fontFamily: 'Outfit_700Bold', fontSize: 28, letterSpacing: -0.5 },
+  title: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 28, letterSpacing: 0 },
   subtitle: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15 },
   form: { gap: 14 },
   row: { flexDirection: 'row', gap: 12 },

@@ -134,7 +134,7 @@ const styles = StyleSheet.create({
   title: {
     fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 19,
-    letterSpacing: -0.3,
+    letterSpacing: 0,
   },
   subtitle: {
     fontFamily: 'PlusJakartaSans_400Regular',

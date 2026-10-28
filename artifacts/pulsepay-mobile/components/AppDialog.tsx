@@ -145,7 +145,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 2,
   },
-  title: { fontFamily: 'Outfit_600SemiBold', fontSize: 17, textAlign: 'center' },
+  title: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17, textAlign: 'center' },
   message: {
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 13.5,
@@ -154,5 +154,5 @@ const styles = StyleSheet.create({
   },
   actions: { alignSelf: 'stretch', gap: 8, marginTop: 8 },
   action: { height: 48, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-  actionText: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  actionText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
 });

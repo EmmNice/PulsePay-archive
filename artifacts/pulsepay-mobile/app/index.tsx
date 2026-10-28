@@ -165,8 +165,8 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
 const styles = StyleSheet.create({
   wrap: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32, gap: 14 },
   iconWrap: { width: 64, height: 64, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
-  title: { fontFamily: 'Outfit_700Bold', fontSize: 22, letterSpacing: -0.4, textAlign: 'center' },
-  waitTitle: { fontFamily: 'Outfit_700Bold', fontSize: 18, letterSpacing: -0.3, textAlign: 'center' },
+  title: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 22, letterSpacing: 0, textAlign: 'center' },
+  waitTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 18, letterSpacing: 0, textAlign: 'center' },
   body: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, lineHeight: 21, textAlign: 'center' },
   button: {
     marginTop: 10,

@@ -323,9 +323,9 @@ const styles = StyleSheet.create({
   },
   header: { gap: 6 },
   title: {
-    fontFamily: 'Outfit_700Bold',
+    fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 28,
-    letterSpacing: -0.5,
+    letterSpacing: 0,
   },
   subtitle: {
     fontFamily: 'PlusJakartaSans_400Regular',

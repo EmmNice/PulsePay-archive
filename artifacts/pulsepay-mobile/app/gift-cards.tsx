@@ -233,7 +233,7 @@ const styles = StyleSheet.create({
   content: { padding: 20, gap: 22, flexGrow: 1 },
   section: { gap: 12 },
   sectionCollapsed: { gap: 0 },
-  sectionLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  sectionLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   search: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -261,7 +261,7 @@ const styles = StyleSheet.create({
   rowAmount: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
   centre: { paddingVertical: 40, alignItems: 'center' },
   notice: { padding: 16, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, gap: 6 },
-  noticeTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  noticeTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   noticeText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19 },
   noticeCta: { marginTop: 10, alignSelf: 'flex-start' },
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 12 },
@@ -273,7 +273,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 6,
   },
-  emptyTitle: { fontFamily: 'Outfit_700Bold', fontSize: 20, letterSpacing: -0.3, textAlign: 'center' },
+  emptyTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 20, letterSpacing: 0, textAlign: 'center' },
   emptyBody: {
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 14,

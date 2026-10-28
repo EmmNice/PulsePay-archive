@@ -243,7 +243,8 @@ describe('the amount does not look struck through', () => {
     const at = card.indexOf('amountSign: {');
     expect(card.slice(at, card.indexOf('}', at))).not.toContain('letterSpacing');
     const amountAt = card.indexOf('amount: {');
-    expect(card.slice(amountAt, card.indexOf('}', amountAt))).toContain('letterSpacing: -0.6');
+    // The app now sets all text with standard tracking, the amount included.
+    expect(card.slice(amountAt, card.indexOf('}', amountAt))).not.toMatch(/letterSpacing: -/);
   });
 
   it('stays on one line', () => {

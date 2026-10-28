@@ -275,7 +275,7 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
   },
   setupTitle: {
-    fontFamily: 'Outfit_600SemiBold',
+    fontFamily: 'PlusJakartaSans_600SemiBold',
     fontSize: 20,
     textAlign: 'center',
   },
@@ -315,7 +315,7 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
   },
   reason: { flexDirection: 'row', marginTop: 2 },
-  reasonTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 14.5, marginBottom: 3 },
+  reasonTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5, marginBottom: 3 },
   reasonBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19 },
   reasonNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 17, marginTop: 6 },
   attempts: {

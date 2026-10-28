@@ -897,7 +897,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
-  headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  headerTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17 },
   /*
    * `paddingBottom` is supplied at the call site from the safe-area inset rather than being a
    * constant here — the value depends on the device, and the two screens that hardcoded it
@@ -905,7 +905,7 @@ const styles = StyleSheet.create({
    */
   content: { paddingHorizontal: 20, paddingTop: 20, gap: 16, flexGrow: 1 },
   section: { gap: 14 },
-  label: { fontFamily: 'Outfit_600SemiBold', fontSize: 18 },
+  label: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 18 },
 
   /*
    * ── The recents strip ────────────────────────────────────────────────────────────
@@ -956,7 +956,7 @@ const styles = StyleSheet.create({
   hintText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18 },
   recipientCard: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderWidth: StyleSheet.hairlineWidth },
   recipientAvatar: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
-  recipientInitial: { fontFamily: 'Outfit_700Bold', fontSize: 18 },
+  recipientInitial: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 18 },
   recipientName: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   recipientId: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
   /*

@@ -394,7 +394,7 @@ function ElectricityScreen() {
                     accessibilityState={{ selected: active }}
                   >
                     <ProviderMark id={d.id} kind="disco" size={30} />
-                    <Text style={[styles.discoText, { color: active ? colors.primary : colors.foreground, fontFamily: active ? 'Outfit_700Bold' : 'PlusJakartaSans_500Medium' }]}>{d.label}</Text>
+                    <Text style={[styles.discoText, { color: active ? colors.primary : colors.foreground, fontFamily: active ? 'PlusJakartaSans_700Bold' : 'PlusJakartaSans_500Medium' }]}>{d.label}</Text>
                   </TouchableOpacity>
                 );
               })}
@@ -535,7 +535,7 @@ const styles = StyleSheet.create({
     padding: 14,
     borderWidth: 1.5,
   },
-  automateTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 14 },
+  automateTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
   automateBody: {
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 12,
@@ -546,9 +546,9 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
-  headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  headerTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17 },
   content: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16, gap: 14, flexGrow: 1 },
-  sectionLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  sectionLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   typeRow: { flexDirection: 'row', gap: 10 },
   typeBtn: { flex: 1, paddingVertical: 12, borderWidth: 1.5, alignItems: 'center' },
   typeText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
@@ -576,7 +576,7 @@ const styles = StyleSheet.create({
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   successContainer: { flex: 1, alignItems: 'center', gap: 12, paddingHorizontal: 24 },
   successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
-  successTitle: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
+  successTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 26, letterSpacing: 0 },
   tokenBox: { width: '100%', padding: 16, alignItems: 'center', borderWidth: 1 },
   autoRenewNotice: {
     width: '100%',
@@ -594,7 +594,7 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   tokenLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, marginBottom: 4 },
-  token: { fontFamily: 'Outfit_700Bold', fontSize: 20, letterSpacing: 2 },
+  token: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 20, letterSpacing: 2 },
   tokenPendingText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19, textAlign: 'center' },
 });
 

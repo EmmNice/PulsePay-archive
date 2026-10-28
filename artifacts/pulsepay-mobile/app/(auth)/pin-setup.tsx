@@ -318,9 +318,9 @@ const styles = StyleSheet.create({
   copyScroll: { flexGrow: 0, flexShrink: 1, width: '100%' },
   copyContent: { gap: 14, alignItems: 'center' },
   title: {
-    fontFamily: 'Outfit_700Bold',
+    fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 26,
-    letterSpacing: -0.5,
+    letterSpacing: 0,
     textAlign: 'center',
   },
   subtitle: {

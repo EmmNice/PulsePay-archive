@@ -46,7 +46,7 @@ export function SuccessHeader({
 
 const styles = StyleSheet.create({
   disc: { alignItems: 'center', justifyContent: 'center', marginBottom: 6 },
-  title: { fontFamily: 'Outfit_700Bold', fontSize: 23, letterSpacing: -0.4, textAlign: 'center' },
+  title: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 23, letterSpacing: 0, textAlign: 'center' },
   subtitle: {
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 14,

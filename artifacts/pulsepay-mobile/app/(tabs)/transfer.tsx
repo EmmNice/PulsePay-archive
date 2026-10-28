@@ -318,7 +318,7 @@ const styles = StyleSheet.create({
   recent: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingLeft: 14 },
   recentBody: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 14, paddingRight: 14 },
   recentAvatar: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
-  recentInitials: { fontFamily: 'Outfit_700Bold', fontSize: 15 },
+  recentInitials: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 15 },
   info: { flex: 1, gap: 2 },
   label: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   desc: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5 },

@@ -127,7 +127,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  digit: { fontFamily: 'Outfit_600SemiBold', fontSize: 22 },
+  digit: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 22 },
   hidden: {
     position: 'absolute',
     opacity: 0,
