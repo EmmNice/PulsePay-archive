@@ -16,6 +16,8 @@ const tabLabel =
   ({ focused, color }: { focused: boolean; color: string }) => (
     <Text
       numberOfLines={1}
+      adjustsFontSizeToFit
+      minimumFontScale={0.85}
       maxFontSizeMultiplier={1.2}
       style={{
         color,
@@ -147,8 +149,8 @@ export default function TabLayout() {
       <Tabs.Screen
         name="more"
         options={{
-          title: 'More',
-          tabBarLabel: tabLabel('More'),
+          title: 'Services',
+          tabBarLabel: tabLabel('Services'),
           tabBarIcon: ({ color, size }) =>
             isIOS ? (
               <SymbolView name="square.grid.2x2" tintColor={color} size={size ?? 22} />

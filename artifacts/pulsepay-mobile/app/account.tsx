@@ -7,8 +7,8 @@ import { ScreenHeader } from '@/components/ScreenHeader';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
 import { Avatar } from '@/components/Avatar';
-import { Button } from '@/components/Button';
-import { TIER_DISPLAY, accountStanding } from '@/lib/kyc';
+import { MenuRow, MenuSectionHeader } from '@/components/MenuList';
+import { accountStanding } from '@/lib/kyc';
 import { fullName, initials } from '@/lib/profileLogic';
 import { useAccountNumber } from '@/hooks/useAccountNumber';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
@@ -64,6 +64,12 @@ function AccountScreen() {
   const standing = accountStanding(user);
   const name = fullName(user ?? {});
 
+  // What each section shows on the right, so the screen answers "where do I stand" at a glance.
+  const valueFor = (route: string): string | undefined => {
+    if (route === '/kyc') return standing.headline;
+    return undefined;
+  };
+
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
       <ScreenHeader title="My account" />
@@ -71,61 +77,51 @@ function AccountScreen() {
         contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 32 }]}
         showsVerticalScrollIndicator={false}
       >
-        {}
         <TouchableOpacity
-          style={[styles.identityCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}
+          style={styles.identity}
           onPress={() => router.push('/profile')}
-          activeOpacity={0.8}
+          activeOpacity={0.6}
+          accessibilityRole="button"
+          accessibilityLabel="Personal details"
         >
-          <Avatar url={user?.profileImageUrl} size={56} fallback={initials(user ?? {})} radius={16} />
-          <View style={{ flex: 1 }}>
-            <Text style={[styles.identityName, { color: colors.foreground }]} numberOfLines={1}>{name}</Text>
-            <Text style={[styles.identityEmail, { color: colors.mutedForeground }]} numberOfLines={1}>{user?.email}</Text>
-            <View style={styles.identityBottom}>
-              <View style={[styles.tierChip, { backgroundColor: `${colors.primary}18` }]}>
-                <Text style={[styles.tierText, { color: colors.primary }]}>{standing.headline}</Text>
-              </View>
-              {}
-              <Text style={[styles.identityAcct, { color: colors.mutedForeground }]}>{accountNumber ?? ''}</Text>
-            </View>
-          </View>
+          <Avatar url={user?.profileImageUrl} size={72} fallback={initials(user ?? {})} radius={36} />
+          <Text style={[styles.identityName, { color: colors.foreground }]} numberOfLines={1}>{name}</Text>
+          <Text style={[styles.identityEmail, { color: colors.mutedForeground }]} numberOfLines={1}>{user?.email}</Text>
+          {accountNumber ? (
+            <Text style={[styles.identityAcct, { color: colors.mutedForeground }]}>Account {accountNumber}</Text>
+          ) : null}
+          <Text style={[styles.identityStanding, { color: colors.accentForeground }]}>{standing.headline}</Text>
         </TouchableOpacity>
 
-        {}
         {tier < 3 && (
-          <Button
-            title={tier >= 2 ? 'Upgrade to Tier 3' : 'Verify your identity'}
-            variant="outline"
-            size="sm"
+          <TouchableOpacity
+            style={[styles.prompt, { borderColor: colors.border }]}
             onPress={() => router.push('/kyc')}
-          />
+            activeOpacity={0.6}
+            accessibilityRole="button"
+          >
+            <Feather name="arrow-up-circle" size={20} color={colors.primary} />
+            <Text style={[styles.promptText, { color: colors.foreground }]}>
+              {tier >= 2 ? 'Upgrade to Tier 3 for higher limits' : 'Verify your identity to unlock your account'}
+            </Text>
+            <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
+          </TouchableOpacity>
         )}
 
-        {}
         {ACCOUNT_GROUPS.map((group) => (
-          <View key={group.title} style={styles.group}>
-            <Text style={[styles.groupTitle, { color: colors.mutedForeground }]}>{group.title.toUpperCase()}</Text>
-            <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
-              {group.items.map((item, i) => (
-                <TouchableOpacity
-                  key={item.route}
-                  style={[
-                    styles.row,
-                    i < group.items.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
-                  ]}
-                  onPress={() => router.push(item.route as any)}
-                >
-                  <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}15` }]}>
-                    <Feather name={item.icon} size={17} color={colors.primary} />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.rowLabel, { color: colors.foreground }]}>{item.label}</Text>
-                    <Text style={[styles.rowDesc, { color: colors.mutedForeground }]} numberOfLines={1}>{item.description}</Text>
-                  </View>
-                  <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
-                </TouchableOpacity>
-              ))}
-            </View>
+          <View key={group.title}>
+            <MenuSectionHeader title={group.title} />
+            {group.items.map((item, i) => (
+              <MenuRow
+                key={item.route}
+                icon={item.icon}
+                label={item.label}
+                description={item.description}
+                value={valueFor(item.route)}
+                onPress={() => router.push(item.route as any)}
+                last={i === group.items.length - 1}
+              />
+            ))}
           </View>
         ))}
       </ScrollView>
@@ -135,24 +131,21 @@ function AccountScreen() {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  content: { paddingHorizontal: 20, paddingTop: 4, gap: 16 },
-  identityCard: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16, borderWidth: StyleSheet.hairlineWidth },
-  identityAvatar: { width: 56, height: 56, borderRadius: 16, overflow: 'hidden' },
-  avatarFallback: { width: 56, height: 56, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
-  avatarInitials: { fontFamily: 'Outfit_700Bold', fontSize: 18 },
-  identityName: { fontFamily: 'Outfit_700Bold', fontSize: 16 },
-  identityEmail: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: 1 },
-  identityBottom: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 },
-  tierChip: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: 20 },
-  tierText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11 },
-  identityAcct: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5 },
-  group: { gap: 8 },
-  groupTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11, letterSpacing: 0.8 },
-  card: { borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 },
-  rowIcon: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  rowLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
-  rowDesc: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: 1 },
+  content: { paddingHorizontal: 20, paddingTop: 8 },
+  identity: { alignItems: 'center', gap: 4, paddingTop: 8, paddingBottom: 24 },
+  identityName: { fontFamily: 'Outfit_700Bold', fontSize: 21, marginTop: 10 },
+  identityEmail: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14 },
+  identityAcct: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
+  identityStanding: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13, marginTop: 4 },
+  prompt: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  promptText: { flex: 1, fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
 });
 
 export default function AccountScreenRoute() {

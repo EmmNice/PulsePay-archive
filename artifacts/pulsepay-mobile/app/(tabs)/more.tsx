@@ -6,16 +6,20 @@ import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
 import { Avatar } from '@/components/Avatar';
+import { MenuRow, MenuSectionHeader } from '@/components/MenuList';
 import { initials } from '@/lib/profileLogic';
-import { TIER_DISPLAY, accountStanding } from '@/lib/kyc';
+import { accountStanding } from '@/lib/kyc';
 import { SERVICE_ROWS } from '@/lib/homeActions';
 
+/**
+ * Services tab: a flat profile header, then every service as a full-width row. No cards — the
+ * list sits on the screen background with hairline dividers, like a native settings screen.
+ */
 export default function MoreScreen() {
   const colors = useColors();
   const { user, logout } = useAuth();
   const { topPad, tabBarClearance } = useScreenLayout();
-
-  const settings = SERVICE_ROWS;
+  const standing = accountStanding(user);
 
   const handleLogout = async () => {
     await logout();
@@ -25,69 +29,49 @@ export default function MoreScreen() {
   return (
     <ScrollView
       style={[styles.flex, { backgroundColor: colors.background }]}
-      contentContainerStyle={[styles.content, { paddingTop: topPad + 20 }]}
+      contentContainerStyle={[styles.content, { paddingTop: topPad + 16 }]}
       showsVerticalScrollIndicator={false}
     >
-      {}
+      <Text style={[styles.title, { color: colors.foreground }]}>Services</Text>
+
       <TouchableOpacity
-        style={[styles.profileCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}
+        style={styles.profile}
         onPress={() => router.push('/account')}
-        activeOpacity={0.8}
+        activeOpacity={0.6}
         accessibilityRole="button"
         accessibilityLabel="My account"
+        testID="services-profile"
       >
-        <Avatar url={user?.profileImageUrl} size={52} fallback={initials(user ?? {})} radius={26} />
-        <View style={styles.profileInfo}>
-          <Text style={[styles.profileName, { color: colors.foreground }]}>
+        <Avatar url={user?.profileImageUrl} size={64} fallback={initials(user ?? {})} radius={32} />
+        <View style={styles.profileText}>
+          <Text style={[styles.name, { color: colors.foreground }]} numberOfLines={1}>
             {user?.firstName} {user?.lastName}
           </Text>
-          <Text style={[styles.profileEmail, { color: colors.mutedForeground }]}>
+          <Text style={[styles.email, { color: colors.mutedForeground }]} numberOfLines={1}>
             {user?.email}
           </Text>
-          <View style={[styles.tierBadge, { backgroundColor: `${colors.primary}18` }]}>
-            <Text style={[styles.tierText, { color: colors.primary }]}>
-              {}
-              {accountStanding(user).label}
-            </Text>
-          </View>
+          <Text style={[styles.standing, { color: colors.accentForeground }]}>{standing.label}</Text>
         </View>
-        <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
+        <Feather name="chevron-right" size={20} color={colors.mutedForeground} />
       </TouchableOpacity>
 
-      {}
+      <View style={[styles.rule, { backgroundColor: colors.border }]} />
 
-      {}
-      <View style={styles.section}>
-        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Services</Text>
-        <View style={[styles.settingsCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
-          {settings.map((s, i) => (
-            <TouchableOpacity
-              key={s.label}
-              style={[
-                styles.settingRow,
-                i < settings.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
-              ]}
-              onPress={() => router.push(s.route as any)}
-            >
-              {}
-              <View style={[styles.settingIcon, { backgroundColor: `${colors.primary}15`, borderRadius: 10 }]}>
-                <Feather name={s.icon as keyof typeof Feather.glyphMap} size={18} color={colors.primary} />
-              </View>
-              <Text style={[styles.settingLabel, { color: colors.foreground }]}>{s.label}</Text>
-              <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
-            </TouchableOpacity>
-          ))}
-        </View>
-      </View>
+      <MenuSectionHeader title="Services" />
+      {SERVICE_ROWS.map((s, i) => (
+        <MenuRow
+          key={s.label}
+          icon={s.icon as keyof typeof Feather.glyphMap}
+          label={s.label}
+          onPress={() => router.push(s.route as any)}
+          last={i === SERVICE_ROWS.length - 1}
+          testID={`service-${s.route.replace('/', '')}`}
+        />
+      ))}
 
-      {}
-      <TouchableOpacity
-        style={[styles.logoutBtn, { backgroundColor: `${colors.destructive}12`, borderRadius: colors.radius }]}
-        onPress={handleLogout}
-      >
-        <Feather name="log-out" size={18} color={colors.destructive} />
-        <Text style={[styles.logoutText, { color: colors.destructive }]}>Sign out</Text>
-      </TouchableOpacity>
+      <MenuSectionHeader title="Account" />
+      <MenuRow icon="user" label="My account" onPress={() => router.push('/account')} />
+      <MenuRow icon="log-out" label="Sign out" onPress={handleLogout} last tone="destructive" />
 
       <View style={{ height: tabBarClearance }} />
     </ScrollView>
@@ -96,21 +80,12 @@ export default function MoreScreen() {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  content: { paddingHorizontal: 20, gap: 20 },
-  profileCard: { flexDirection: 'row', alignItems: 'center', padding: 16, borderWidth: StyleSheet.hairlineWidth, gap: 14 },
-  avatar: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
-  avatarText: { fontFamily: 'Outfit_700Bold', fontSize: 18 },
-  profileInfo: { flex: 1, gap: 3 },
-  profileName: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
-  profileEmail: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
-  tierBadge: { alignSelf: 'flex-start', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 20, marginTop: 4 },
-  tierText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11 },
-  section: { gap: 12 },
-  sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
-  settingsCard: { borderWidth: StyleSheet.hairlineWidth },
-  settingRow: { flexDirection: 'row', alignItems: 'center', padding: 14, gap: 12 },
-  settingIcon: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
-  settingLabel: { flex: 1, fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15 },
-  logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, padding: 14 },
-  logoutText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
+  content: { paddingHorizontal: 20 },
+  title: { fontFamily: 'Outfit_700Bold', fontSize: 28, letterSpacing: -0.4, marginBottom: 20 },
+  profile: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingBottom: 20 },
+  profileText: { flex: 1, gap: 3 },
+  name: { fontFamily: 'Outfit_700Bold', fontSize: 19 },
+  email: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14 },
+  standing: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13, marginTop: 2 },
+  rule: { height: StyleSheet.hairlineWidth },
 });
