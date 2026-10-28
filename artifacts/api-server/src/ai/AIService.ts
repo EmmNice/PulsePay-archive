@@ -1,5 +1,6 @@
 import { recordProviderFailure } from "../providerDiag.js";
 import { polishFinReply } from "./finPolish.js";
+import { guardAssistantIdentity } from "./identityGuard.js";
 import { AIProviderFactory } from "./AIProviderFactory.js";
 import { aiConfig } from "./config/AIConfig.js";
 import {
@@ -26,6 +27,10 @@ import { FIN_FALLBACK_RESERVE_MS, FIN_PROVIDER_BUDGET_MS } from "./finTimeouts.j
 import type { AIHealth, AIMessage, AITask, AITextResponse } from "./types/dtos.js";
 import { AIError, AITimeoutError, classifyAIError } from "./types/errors.js";
 import type { AIProviderName, IAIProvider } from "./types/IAIProvider.js";
+
+/** Used when the support assistant's whole reply was a vendor self-introduction. */
+const SUPPORT_INTRODUCTION =
+  "I'm PulsePay's in-app assistant. Tell me what you need help with on your account.";
 
 export interface AssistantReply {
   reply: string;
@@ -142,8 +147,12 @@ export const AIService = {
         messages: conversationFor({ history: params.history, message: safeMessage }),
         operation: "askGeneralAssistant",
       });
+      const general = guardAssistantIdentity(toPlainText(response.text), SUPPORT_INTRODUCTION);
+      if (general.replaced) {
+        console.warn(`[AI] general assistant described itself as a vendor's product (model ${response.model}) — replaced`);
+      }
       return {
-        reply: toPlainText(response.text),
+        reply: general.text,
         degraded: false,
         provider: response.provider,
         model: response.model,
@@ -179,7 +188,10 @@ export const AIService = {
     const messages: AIMessage[] = [
       ...(params.history ?? []).map((m) => ({
         role: m.role,
-        text: prepareForModel(m.text).text,
+        // An earlier reply that leaked a vendor identity would otherwise be fed back and repeated.
+        text: m.role === "assistant"
+          ? guardAssistantIdentity(prepareForModel(m.text).text).text
+          : prepareForModel(m.text).text,
       })),
       { role: "user" as const, text: safeMessage },
     ];
@@ -199,7 +211,12 @@ export const AIService = {
 
       const cleaned = response.text.replace(/\[ESCALATE\]\s*$/i, "").trim();
       const groundedAffordability = buildGroundedAffordabilityReply(params.context, safeMessage);
-      const { text: polished, report } = polishFinReply(groundedAffordability ?? cleaned);
+      const { text: polishedDraft, report } = polishFinReply(groundedAffordability ?? cleaned);
+      const identity = guardAssistantIdentity(polishedDraft);
+      const polished = identity.text;
+      if (identity.replaced) {
+        console.warn(`[Fin] reply described Fin as a vendor's product (model ${response.model}) — replaced`);
+      }
       if (report.selfCorrected || report.bulletCount > 5) {
         console.warn(
           `[Fin] reply broke the voice standard — selfCorrected=${report.selfCorrected} bullets=${report.bulletCount}`,
@@ -249,7 +266,10 @@ export const AIService = {
       });
       const handover = /\[HANDOVER\]\s*$/i.test(response.text);
       return {
-        reply: response.text.replace(/\[HANDOVER\]\s*$/i, "").trim(),
+        reply: guardAssistantIdentity(
+          response.text.replace(/\[HANDOVER\]\s*$/i, "").trim(),
+          SUPPORT_INTRODUCTION,
+        ).text,
         degraded: false,
         provider: response.provider,
         model: response.model,

@@ -198,7 +198,9 @@ describe("session signing key", () => {
     const b = resolveSessionSecret();
     expect(a).not.toBe("pulsepay-dev-secret-change-in-prod");
     expect(a.length).toBeGreaterThanOrEqual(32);
-    expect(a).not.toBe(b);
+    // Stable within the process: bearerSessionShim re-resolves the key on every request, and
+    // a different key per call meant its injected cookie never verified.
+    expect(a).toBe(b);
   });
 
   it("has no fallback secret literal left in the source", () => {

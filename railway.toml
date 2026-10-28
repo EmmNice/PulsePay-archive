@@ -33,6 +33,12 @@ cp -r artifacts/pulsepay-web/dist/public artifacts/api-server/dist/public
 preDeployCommand = "node --enable-source-maps artifacts/api-server/dist/migrate_card_transaction_identity.mjs prepare"
 startCommand = "node --enable-source-maps artifacts/api-server/dist/index.mjs"
 healthcheckPath = "/api/health"
+# Seconds between SIGTERM and SIGKILL for the OLD deployment. Railway's default is 0, which
+# kills the process the instant the new one goes live, so in-flight transfers and cron passes are
+# cut mid-way. src/index.ts drains for SHUTDOWN_GRACE_MS (25s by default), which must stay below
+# this value. Draining settings are snapshotted per deployment, so this protects the deploy AFTER
+# the one that introduces it.
+drainingSeconds = 30
 
 # NODE_ENV is set EXPLICITLY, and this is a security control rather than tidiness.
 #

@@ -15,6 +15,8 @@ import { pool } from "../../db";
 
 const MIN_SESSION_SECRET_LENGTH = 32;
 
+let ephemeralSessionSecret: string | null = null;
+
 export function resolveSessionSecret(): string {
   const configured = (process.env.SESSION_SECRET ?? "").trim();
 
@@ -32,7 +34,15 @@ export function resolveSessionSecret(): string {
     );
   }
 
+  /*
+   * One ephemeral key per process, not per call. `bearerSessionShim` calls this on every
+   * request to sign the cookie it injects; a fresh key each time never matched the key the
+   * session middleware was built with, so every bearer (mobile) request was unauthenticated
+   * on any deployment running without SESSION_SECRET.
+   */
+  if (ephemeralSessionSecret) return ephemeralSessionSecret;
   const ephemeral = randomBytes(32).toString("hex");
+  ephemeralSessionSecret = ephemeral;
   console.warn(
     "[Session] SESSION_SECRET is unset or too short. Generated an ephemeral key for this process — " +
       "sessions will not survive a restart. Set SESSION_SECRET to a 32+ character random value.",

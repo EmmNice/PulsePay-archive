@@ -8,6 +8,8 @@ import {
 } from "./config.js";
 import { shouldRetryHttpStatus } from "./pushErrors.js";
 
+const EXPO_PUSH_TIMEOUT_MS = 10_000;
+
 export interface ExpoMessage {
   to: string;
   title: string;
@@ -58,6 +60,8 @@ async function postJson<T>(url: string, payload: unknown): Promise<T> {
         method: "POST",
         headers: headers(),
         body: JSON.stringify(payload),
+        // Per attempt, so pRetry can retry a stalled request instead of waiting on it forever.
+        signal: AbortSignal.timeout(EXPO_PUSH_TIMEOUT_MS),
       });
 
       if (!response.ok) {

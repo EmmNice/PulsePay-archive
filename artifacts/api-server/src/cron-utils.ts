@@ -59,6 +59,21 @@ const INSTANCE_ID = `${hostname()}:${process.pid}:${Math.random().toString(36).s
  */
 const runningHere = new Set<string>();
 
+/**
+ * Set on shutdown. Once true, no job starts a new pass in this process, so the pool can be
+ * closed without cutting a fresh batch in half. Passes already running are left to finish
+ * (see `cronPassesRunningHere`).
+ */
+let stopping = false;
+
+export function stopSchedulingJobs(): void {
+  stopping = true;
+}
+
+export function cronPassesRunningHere(): number {
+  return runningHere.size;
+}
+
 export interface JobOutcome {
   /** How many records the pass actually touched, for the log line and the stored row. */
   records?: number;
@@ -413,6 +428,8 @@ export async function attemptJob(opts: JobOptions, fn: JobFn): Promise<ClaimResu
    * be reclaimed before its own next tick.
    */
   const leaseMs = Math.max(timeoutMs * 3, intervalMs);
+
+  if (stopping) return false;
 
   if (runningHere.has(name)) {
     console.warn(`[Cron] ${name}: previous pass still running in this process — skipping this tick.`);

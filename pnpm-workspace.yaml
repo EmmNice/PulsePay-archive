@@ -44,6 +44,12 @@ overrides:
   '@types/react': ^19.2.0
   '@types/react-dom': ^19.2.0
   '@esbuild-kit/esm-loader': npm:tsx@^4.21.0
+  # Security floors for transitive dependencies flagged CRITICAL by `pnpm audit --prod`
+  # (gate 3 of scripts/verify.sh). Both are in-range bumps for their parents.
+  #   proxy-addr  GHSA-jqcg-44mw-7w3h — via express (api-server)
+  #   shell-quote GHSA-pqg4-j6r4-53mv — via react-native > react-devtools-core (mobile)
+  proxy-addr: ^2.0.8
+  shell-quote: ^1.11.0
   '@expo/ngrok-bin>@expo/ngrok-bin-darwin-arm64': '-'
   '@expo/ngrok-bin>@expo/ngrok-bin-darwin-x64': '-'
   '@expo/ngrok-bin>@expo/ngrok-bin-freebsd-ia32': '-'
