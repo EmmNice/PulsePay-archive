@@ -26,6 +26,7 @@ import { isDuplicateRefund } from "./refundGuard";
 import { recordProviderCost } from "./billProviderCost.js";
 /* 9PSB rejects anything that is not a valid NGN number, and a smartcard id is not one. */
 import { normalizeNgPhone } from "./localAuth.js";
+import { isFlutterwaveTaggedPlanId } from "./billers/flutterwavePlanTag.js";
 import { isVtpassTaggedPlanId } from "./billers/vtpassPlanTag.js";
 import { RECONCILIATION_REQUIRED } from "./migrate_reconciliation.js";
 import { describeBackoff, isRequeryDue } from "./bills/requeryBackoff.js";
@@ -817,6 +818,14 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
      * Reported here, before the try block and before any request, so `unconfigured` stays truthful:
      * nothing was sent, so there is nothing to double-spend.
      */
+    if (opts.kind === "data" && isFlutterwaveTaggedPlanId(opts.productKey.split(":").slice(1).join(":"))) {
+      console.log(
+        `[9PsbBills] data ${reference} — "${opts.productKey}" is a Flutterwave bundle, ` +
+          `reporting unconfigured without attempting a vend so the chain reaches Flutterwave`,
+      );
+      return { status: "unconfigured" };
+    }
+
     if (opts.kind === "data" && isVtpassTaggedPlanId(opts.productKey.split(":").slice(1).join(":"))) {
       console.log(
         `[9PsbBills] data ${reference} — "${opts.productKey}" is a VTpass-sourced bundle, ` +

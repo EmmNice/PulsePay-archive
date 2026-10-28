@@ -315,6 +315,20 @@ export async function getBillCategories(): Promise<any[]> {
   return Array.isArray(env?.data) ? env.data : [];
 }
 
+const DATA_BUNDLES_TTL_MS = 30 * 60 * 1000;
+let dataBundlesCache: { items: any[]; at: number } | null = null;
+
+/** Every Nigerian data-bundle item Flutterwave sells, cached for 30 minutes. */
+export async function getDataBundleItems(): Promise<any[]> {
+  if (dataBundlesCache && Date.now() - dataBundlesCache.at < DATA_BUNDLES_TTL_MS) {
+    return dataBundlesCache.items;
+  }
+  const env = await flwRequest<any[]>("GET", "/v3/bill-categories?data_bundle=1&country=NG");
+  const items = Array.isArray(env?.data) ? env.data : [];
+  if (items.length) dataBundlesCache = { items, at: Date.now() };
+  return items;
+}
+
 export async function validateBillCustomer(params: {
   billerCode: string;
   itemCode: string;

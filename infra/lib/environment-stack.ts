@@ -471,13 +471,36 @@ export class EnvironmentStack extends Stack {
       logging: ecs.LogDrivers.awsLogs({ logGroup, streamPrefix: "migrate" }),
     });
 
+    if (cfg.legacyDatabaseCopy) {
+      // pg_dump | pg_restore from the Railway-era RDS instance into this environment's database.
+      // TLS is verified against the RDS CA bundle on both ends.
+      const legacyDb = secretsmanager.Secret.fromSecretNameV2(this, "LegacyDbSecret", `pulsepay/${cfg.name}/legacy-db`);
+      const copyTask = new ecs.FargateTaskDefinition(this, "LegacyDbCopyTask", {
+        family: `${prefix}-legacy-db-copy`,
+        cpu: 1024,
+        memoryLimitMiB: 2048,
+      });
+      copyTask.addContainer("copy", {
+        containerName: "copy",
+        image: ecs.ContainerImage.fromRegistry("public.ecr.aws/docker/library/postgres:18"),
+        secrets: {
+          SOURCE_DATABASE_URL: ecs.Secret.fromSecretsManager(legacyDb, "DATABASE_URL"),
+          TARGET_DATABASE_URL: ecs.Secret.fromSecretsManager(appSecret, "DATABASE_URL"),
+        },
+        environment: { PGSSLMODE: "verify-full", PGSSLROOTCERT: "/tmp/rds-ca.pem" },
+        // MODE=check (default) reports exact row counts only. MODE=copy restores, then fails unless
+        // every public table has the same row count on both sides.
+        command: ["bash", "-ceu", LEGACY_DB_COPY_SCRIPT],
+        logging: ecs.LogDrivers.awsLogs({ logGroup, streamPrefix: "legacy-db-copy" }),
+      });
+      copyTask.addToExecutionRolePolicy(guardDutyAgentPullStatement(this.region));
+      new CfnOutput(this, "LegacyDbCopyTaskFamily", { value: copyTask.family });
+    }
+
     // GuardDuty Runtime Monitoring is on in this account and injects its agent as a sidecar into
     // every Fargate task. The sidecar is pulled with the task's execution role, so that role needs
     // pull access to the agent repository or the task fails with CannotPullContainerError (403).
-    const guardDutyAgentPull = new iam.PolicyStatement({
-      actions: ["ecr:BatchCheckLayerAvailability", "ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage"],
-      resources: [`arn:aws:ecr:${this.region}:593207742271:repository/aws-guardduty-agent-fargate`],
-    });
+    const guardDutyAgentPull = guardDutyAgentPullStatement(this.region);
     taskDefinition.addToExecutionRolePolicy(guardDutyAgentPull);
     migrationTask.addToExecutionRolePolicy(guardDutyAgentPull);
 
@@ -503,3 +526,28 @@ export class EnvironmentStack extends Stack {
     });
   }
 }
+
+function guardDutyAgentPullStatement(region: string): iam.PolicyStatement {
+  return new iam.PolicyStatement({
+    actions: ["ecr:BatchCheckLayerAvailability", "ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage"],
+    resources: [`arn:aws:ecr:${region}:593207742271:repository/aws-guardduty-agent-fargate`],
+  });
+}
+
+const LEGACY_DB_COPY_SCRIPT = `
+apt-get -qq update >/dev/null && apt-get -qq install -y curl >/dev/null
+curl -fsS https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem -o /tmp/rds-ca.pem
+counts() {
+  local q
+  q=$(psql "$1" -Atc "select string_agg(format('select %L || ''='' || count(*) from public.%I', tablename, tablename), ' union all ' order by tablename) from pg_tables where schemaname = 'public'")
+  [ -n "$q" ] && psql "$1" -Atc "$q" | sort || true
+}
+counts "$SOURCE_DATABASE_URL" > /tmp/source.counts
+echo "source: $(wc -l < /tmp/source.counts) tables, $(awk -F= '{s+=$2} END {print s+0}' /tmp/source.counts) rows"
+if [ "\${MODE:-check}" = copy ]; then
+  pg_dump -Fc --no-owner --no-privileges "$SOURCE_DATABASE_URL" -f /tmp/db.dump
+  pg_restore --no-owner --no-privileges --clean --if-exists --exit-on-error -d "$TARGET_DATABASE_URL" /tmp/db.dump
+  counts "$TARGET_DATABASE_URL" > /tmp/target.counts
+  if diff /tmp/source.counts /tmp/target.counts; then echo "restore verified: row counts match"; else echo "ROW COUNT MISMATCH"; exit 1; fi
+fi
+`;

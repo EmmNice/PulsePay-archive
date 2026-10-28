@@ -31,6 +31,11 @@ export interface EnvConfig {
   extraCorsOrigins: string[];
   /** Import this bucket for KYC documents instead of creating one. */
   existingDocumentsBucket?: string;
+  /**
+   * Cutover only: a one-off task that copies the Railway-era database into this environment's.
+   * Its source URL lives in `pulsepay/<env>/legacy-db`. Remove once Railway is retired.
+   */
+  legacyDatabaseCopy?: boolean;
 }
 
 export const ACCOUNT = "359469026543";
@@ -76,6 +81,7 @@ export const ENVIRONMENTS: Record<EnvName, EnvConfig> = {
     adminDomains: ["staff.pulsepay.com.ng"],
     extraCorsOrigins: ["https://pulse-pay-delta.vercel.app"],
     existingDocumentsBucket: "pulsepay-prod-documents-359469026543-use1",
+    legacyDatabaseCopy: true,
   },
 };
 

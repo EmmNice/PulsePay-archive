@@ -14,6 +14,8 @@ import {
   FLW_ELECTRICITY_BILLERS,
 } from "./flutterwave";
 
+import { flutterwavePlanPair } from "./billers/flutterwavePlanTag.js";
+
 const PRODUCT_MAP_KEY = "bills_product_map_flw";
 
 export type BillKind = "airtime" | "data" | "electricity" | "cable";
@@ -269,7 +271,10 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
   if (!flutterwaveEnabled) return { status: "unconfigured" };
 
   // `opts.itemId` is already narrowed to Flutterwave by `dispatchBill` from the catalogue mapping.
-  const mapping = await resolveBillerItem(opts.kind, opts.productKey, opts.itemId);
+  // A Flutterwave data bundle carries its own biller/item pair (`MTN:flw:BIL104:MD104`).
+  const flwPlan =
+    opts.kind === "data" ? flutterwavePlanPair(opts.productKey.split(":").slice(1).join(":")) : null;
+  const mapping = flwPlan ?? (await resolveBillerItem(opts.kind, opts.productKey, opts.itemId));
   if (!mapping) return { status: "unconfigured" };
 
   const reference = billReference(opts.kind, opts.transactionId);
