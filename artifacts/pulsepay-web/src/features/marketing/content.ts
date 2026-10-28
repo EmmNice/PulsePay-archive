@@ -347,3 +347,105 @@ export const PAGES = {
     lede: "Have a question, some feedback or need a hand? Send a message and we will reply by email.",
   },
 } as const;
+
+/* ── Landing page, section by section ──────────────────────────────────────
+   The order and shape follow a "big type, three hero cards, panels" layout.
+   Every figure here is either live (fees) or a statement about how the
+   product works; there are no customer counts, ratings or testimonials,
+   because PulsePay has none it can stand behind yet. */
+
+export const LANDING = {
+  hero: {
+    headline: ["The money app", "built for Nigeria"],
+    lede: "Send to any bank, pay bills and spend online, with every fee shown before you pay.",
+    primary: { label: "Open an account in minutes", href: "/signup" },
+    secondary: { label: "Send money now", href: "#send" },
+  },
+  heroCards: {
+    cards: {
+      title: "Virtual cards",
+      body: "Naira and dollar cards for subscriptions and shopping online. Freeze one in a tap.",
+      link: { label: "Find out more", href: "/features" },
+    },
+    send: {
+      title: "Bank transfers",
+      body: "Pay anyone at any Nigerian bank. The fee is on the screen before you enter your PIN.",
+      link: { label: "Find out more", href: "/features" },
+    },
+    vault: {
+      title: "Lock it in the Vault",
+      body: "Put money out of reach until the date you choose, so it is there when you need it.",
+      link: { label: "Find out more", href: "/features" },
+      chart: [
+        { label: "Jan", value: 0.34 },
+        { label: "Feb", value: 0.48 },
+        { label: "Mar", value: 0.42 },
+        { label: "Apr", value: 0.66 },
+        { label: "May", value: 0.88 },
+      ],
+    },
+    footnote: "Vault chart is illustrative. The Vault is a discipline tool and does not pay interest.",
+  },
+  feePanel: {
+    title: ["No surprises.", "Just the fee, upfront."],
+    lede: "Every price below is read live from the same settings the app charges by. Nothing is added at the end.",
+    primary: { label: "Send money now", href: "/signup" },
+    secondary: { label: "How transfers work", href: "/how-it-works" },
+    note: "Prices update here the moment they change in the app.",
+  },
+  trust: {
+    title: "Built to be trusted with your money",
+    items: [
+      { icon: KeyRound, text: "Every payment needs your PIN" },
+      { icon: Landmark, text: "Money held with a licensed financial institution" },
+      { icon: MessageCircle, text: "Help in the app and by email" },
+    ] as Array<{ icon: LucideIcon; text: string }>,
+  },
+  useCases: {
+    title: ["The account that", "keeps up with you"],
+    lede: "Your own account number, bills, cards and a vault, in one place.",
+    items: [
+      { id: "everyday", title: "For everyday spending", body: "Pay friends, settle bills and top up airtime from one balance.", tone: "hero", icon: Wallet },
+      { id: "bills", title: "For bills that never wait", body: "Electricity tokens, cable and data in a few taps, with a receipt every time.", tone: "ink", icon: Zap },
+      { id: "online", title: "For shopping online", body: "A virtual card for subscriptions and checkouts, frozen whenever you want.", tone: "soft", icon: CreditCard },
+      { id: "saving", title: "For money you want to keep", body: "Lock it in the Vault until a date you set, out of reach of impulse.", tone: "panel", icon: Lock },
+    ] as Array<{ id: string; title: string; body: string; tone: "hero" | "ink" | "soft" | "panel"; icon: LucideIcon }>,
+    cta: { label: "Explore the app", href: "/features" },
+  },
+  safety: {
+    title: ["Safe at", "every step"],
+    items: [
+      { id: "held", title: "Licensed custody", body: "Your money is held with a licensed financial institution, not on our balance sheet.", tone: "ink", icon: Landmark },
+      { id: "secure", title: "Built-in security", body: "PIN for every payment, biometric sign-in and encryption for your identity and card details.", tone: "soft", icon: ShieldCheck },
+      { id: "fraud", title: "Fraud screening", body: "Every transaction is checked as it happens, and unusual activity is held for review.", tone: "hero", icon: BadgeCheck },
+    ] as Array<{ id: string; title: string; body: string; tone: "hero" | "ink" | "soft"; icon: LucideIcon }>,
+    link: { label: "How we keep you safe", href: "/security" },
+  },
+  app: {
+    title: ["One app.", "Every payment."],
+    lede: "These are the real PulsePay screens. Transfer, track and spend without switching apps.",
+    screens: [
+      { id: "home", caption: "Your balance and account number" },
+      { id: "pay", caption: "Fee and total before you confirm" },
+      { id: "activity", caption: "Every transaction, with its receipt" },
+      { id: "cards", caption: "Virtual cards you control" },
+    ] as Array<{ id: ScreenId; caption: string }>,
+  },
+  mission: {
+    title: ["Your money,", "on your terms"],
+    lede: "We are building PulsePay to make moving money in Nigeria simple and honest: clear prices, quick help and no small print waiting for you later.",
+    cta: { label: "Read about our security", href: "/security" },
+  },
+  everywhere: {
+    title: ["Take PulsePay", "everywhere you go"],
+    lede: "Open an account on your phone in minutes. All you need is your phone number and BVN.",
+    primary: { label: "Open an account", href: "/signup" },
+    secondary: { label: "Log in", href: "/login" },
+  },
+  footnotes: [
+    "Transfers to other banks usually arrive within 10 minutes. Timing depends on the receiving bank and on checks that protect your account.",
+    "Fees shown are today's prices from the PulsePay app. The review screen in the app is always the final word on what you pay.",
+    "The Vault is a discipline tool. It does not pay interest or returns.",
+    "Dollar virtual cards need Tier 2 verification.",
+  ],
+} as const;

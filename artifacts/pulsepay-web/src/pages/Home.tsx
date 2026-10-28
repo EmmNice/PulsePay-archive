@@ -12,18 +12,19 @@ import {
   submitPublicEnquiry,
 } from "@/features/support/publicEnquiry";
 import { COMPANY, CONTACT, NAV } from "@/features/marketing/content";
+import { FaqSection, SiteFooter, SmartLink, SupportSection } from "@/features/marketing/Sections";
 import {
-  FaqSection,
-  FeesSection,
-  FinalCta,
-  Hero,
-  ProductRows,
-  SecurityBand,
-  ServicesGrid,
-  SiteFooter,
-  SmartLink,
-  SupportSection,
-} from "@/features/marketing/Sections";
+  LandingApp,
+  LandingEverywhere,
+  LandingFeePanel,
+  LandingFootnotes,
+  LandingHero,
+  LandingHeroCards,
+  LandingMission,
+  LandingSafety,
+  LandingTrust,
+  LandingUseCases,
+} from "@/features/marketing/Landing";
 
 const TYPE_STYLES: Record<string, { color: string; bg: string; border: string }> = {
   question: { color: "text-info", bg: "bg-info-surface", border: "border-info" },
@@ -163,11 +164,14 @@ export default function Home() {
       </header>
 
       <main className="flex-1">
-        <Hero />
-        <ProductRows />
-        <ServicesGrid />
-        <SecurityBand />
-        <FeesSection />
+        <LandingHero />
+        <LandingHeroCards />
+        <LandingFeePanel />
+        <LandingTrust />
+        <LandingUseCases />
+        <LandingSafety />
+        <LandingApp />
+        <LandingMission />
         <SupportSection />
         <FaqSection />
 
@@ -289,7 +293,8 @@ export default function Home() {
           </div>
         </section>
 
-        <FinalCta />
+        <LandingEverywhere />
+        <LandingFootnotes />
       </main>
 
       <SiteFooter />

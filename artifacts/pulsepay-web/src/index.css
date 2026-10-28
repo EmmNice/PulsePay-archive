@@ -884,6 +884,47 @@
     background: hsl(var(--mk-ink));
     z-index: 2;
   }
+  /* Landing graphics: drawn from tokens so they recolour with the brand. */
+  .mk-tile {
+    position: relative;
+    overflow: hidden;
+    aspect-ratio: 1 / 1;
+    border-radius: var(--mk-radius-panel);
+  }
+  .mk-ring {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    border-radius: 999px;
+    transform: translate(-50%, -50%);
+  }
+  .mk-hero-card {
+    position: relative;
+    overflow: hidden;
+    border-radius: var(--mk-radius-panel);
+    min-height: 34rem;
+  }
+  .mk-bar {
+    border-radius: 999px 999px 999px 999px;
+    width: 100%;
+  }
+  .mk-card-graphic {
+    position: absolute;
+    width: 82%;
+    aspect-ratio: 1.586 / 1;
+    border-radius: 1.25rem;
+    box-shadow: var(--shadow-e3);
+  }
+  .mk-scroll-x {
+    display: flex;
+    gap: 1.25rem;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+  }
+  .mk-scroll-x::-webkit-scrollbar { display: none; }
+  .mk-scroll-x > * { scroll-snap-align: start; flex-shrink: 0; }
+
   /* Type inside the device is scaled to the device, not the page. */
   .mk-screen-xs { font-size: 0.625rem; line-height: 0.875rem; }
   .mk-screen-sm { font-size: 0.6875rem; line-height: 1rem; }
