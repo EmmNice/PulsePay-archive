@@ -62,19 +62,19 @@
      They previously sat at hues 10–12 while the brand was at 7, which is a
      drift you cannot see in isolation but which makes a coral button look very
      slightly the wrong colour against its own card. One hue, top to bottom. */
-  --background: 9 100% 98%;         /* #FFF6F5 warm coral canvas */
+  --background: 9 30% 99%;          /* #FDFCFC warm white canvas */
   --foreground: 215 22% 11%;        /* #151A21 deep ink — 16.4:1 on canvas */
 
-  --card: 9 72% 94%;                /* #FBE8E5 soft coral surface — NOT white */
+  --card: 9 22% 96%;                /* #F7F3F3 neutral card, faint brand warmth */
   --card-foreground: 215 22% 11%;
-  --card-border: 9 42% 84%;         /* #E7CAC5 */
+  --card-border: 9 14% 88%;         /* #E5DDDC */
 
-  --raised: 9 62% 90%;              /* #F5DAD6 deeper warm tint */
+  --raised: 9 18% 93%;              /* #F0EBEA */
   --raised-foreground: 215 22% 11%;
 
-  --popover: 9 62% 90%;             /* sheets/menus lift by warmth, not by white */
+  --popover: 9 30% 99%;             /* sheets sit on the canvas colour, lifted by shadow */
   --popover-foreground: 215 22% 11%;
-  --popover-border: 9 42% 84%;
+  --popover-border: 9 14% 88%;
 
   /* --- Brand ---------------------------------------------------------- */
   /* ── PULSE CORAL — the one brand family ───────────────────────────────────
@@ -120,9 +120,9 @@
   --primary-mark-deep: 9 60% 44%;
 
   /* Secondary = quiet warm surface action, still tinted, never white */
-  --secondary: 9 62% 90%;
+  --secondary: 9 18% 93%;
   --secondary-foreground: 215 22% 14%;
-  --secondary-border: hsl(9 42% 82%);
+  --secondary-border: hsl(9 14% 84%);
 
   /* Accent = tinted brand surface (selected rows, active nav).
      Intentionally NOT a second hue: a competing accent hue is what makes an
@@ -136,9 +136,9 @@
   --accent-foreground: 9 60% 38%;
   --accent-border: hsl(9 42% 86%);
 
-  --muted: 9 55% 95%;
+  --muted: 9 20% 97%;
   --muted-foreground: 212 9% 41%;   /* #5F6872 — 4.79:1 on card */
-  --muted-border: hsl(9 40% 88%);
+  --muted-border: hsl(9 14% 90%);
 
   /* --- Financial semantics -------------------------------------------- */
   /* Money-in is a leaf green, deliberately a different hue from the aqua
@@ -189,12 +189,12 @@
   --disabled-surface: 220 14% 94%;
 
   /* --- Lines & focus -------------------------------------------------- */
-  --border: 9 42% 84%;              /* #E7CAC5 */
-  --border-strong: 9 38% 76%;
-  --input: 9 42% 82%;
+  --border: 9 14% 88%;              /* #E5DDDC */
+  --border-strong: 9 12% 76%;
+  --input: 9 14% 84%;
   --ring: 9 63% 58%;                /* mirrors --primary — the identity colour */
-  --button-outline: hsl(9 40% 80%);
-  --badge-outline: hsl(9 42% 84%);
+  --button-outline: hsl(9 14% 80%);
+  --badge-outline: hsl(9 14% 86%);
 
   /* --- Elevation ------------------------------------------------------ */
   --shadow-color: 213 40% 18%;

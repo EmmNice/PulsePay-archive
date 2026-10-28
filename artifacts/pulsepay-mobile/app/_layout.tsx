@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { AppState, type AppStateStatus, InteractionManager, View } from 'react-native';
+import { AppState, type AppStateStatus, InteractionManager, StatusBar, View } from 'react-native';
 import { focusManager, QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from '@/lib/queryClient';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import colorTokens from '@/constants/colors';
 import { useSystemChrome } from '@/hooks/useSystemChrome';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { reportBoundaryError } from '@/lib/reportBoundaryError';
@@ -199,9 +200,20 @@ function LaunchDiagnosticsComplete() {
   return null;
 }
 
+/**
+ * System bars follow the app theme. Status-bar icons must contrast with the screen behind them:
+ * the native default (app.json `light-content`) drew WHITE clock, signal and battery icons on the
+ * light canvas, so they were invisible. Screens with a dark header (Cards) push their own style.
+ */
 function SystemChrome() {
   const { effective } = useThemePreference();
   const isDark = effective === 'dark';
-  useSystemChrome(isDark ? '#000000' : '#FFF6F5', isDark);
-  return null;
+  useSystemChrome(isDark ? colorTokens.dark.background : colorTokens.light.background, isDark);
+  return (
+    <StatusBar
+      barStyle={isDark ? 'light-content' : 'dark-content'}
+      backgroundColor="transparent"
+      translucent
+    />
+  );
 }

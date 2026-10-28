@@ -131,7 +131,7 @@ describe("the pre-React shell is per application", () => {
   });
 
   it("the customer shell paints the customer canvas, and the launch reveal", () => {
-    expect(built.customer!.html).toContain("#FFF6F5");
+    expect(built.customer!.html).toContain("#FDFCFC"); // LAUNCH_SURFACE.light, the customer canvas
     expect(built.customer!.html).not.toContain("#0a0a12");
     expect(built.customer!.html).toContain("pp-lockup");
     expect(built.customer!.html).toContain("pp-word");

@@ -3,12 +3,13 @@ import {
   ActivityIndicator,
   RefreshControl,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useQuery } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
@@ -99,6 +100,14 @@ interface ManageAction {
 
 function CardsScreen() {
   const colors = useColors();
+  // The hero is dark in both themes, so the status bar is light while this tab is in front.
+  useFocusEffect(
+    useCallback(() => {
+      const entry = StatusBar.pushStackEntry({ barStyle: 'light-content', animated: true });
+      const restore = () => StatusBar.popStackEntry(entry);
+      return restore;
+    }, []),
+  );
   const { heroTopPad, tabBarClearance } = useScreenLayout();
 
   const { data, isLoading, refetch } = useQuery({

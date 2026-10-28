@@ -84,7 +84,7 @@
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 200,
           "resizeMode": "contain",
-          "backgroundColor": "#FFF6F5",
+          "backgroundColor": "#FDFCFC",
           "dark": {
             "image": "./assets/images/splash-icon.png",
             "backgroundColor": "#000000"
@@ -165,7 +165,7 @@
       "backgroundColor": "#000000"
     },
     "androidStatusBar": {
-      "barStyle": "light-content",
+      "barStyle": "dark-content",
       "translucent": true
     }
   }

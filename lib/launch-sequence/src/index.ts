@@ -319,7 +319,7 @@ export function variantFor(input: { reduceMotion: boolean }): LaunchVariant {
  * luck.
  */
 export const LAUNCH_SURFACE = {
-  light: '#FFF6F5',
+  light: '#FDFCFC',
   dark: '#000000',
 } as const;
 
