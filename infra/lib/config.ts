@@ -9,7 +9,6 @@ export interface EnvConfig {
   vpcCidr: string;
   natGateways: number;
   db: {
-    /** `pulsepay-prod-postgres` is taken by the previous database until it is retired. */
     instanceIdentifier: string;
     instanceType: ec2.InstanceType;
     multiAz: boolean;
@@ -17,6 +16,8 @@ export interface EnvConfig {
     maxAllocatedStorageGb: number;
     backupRetention: Duration;
     deletionProtection: boolean;
+    /** Connections at which to alarm; ~80% of the instance class's max_connections. */
+    connectionAlarm: number;
   };
   api: {
     cpu: number;
@@ -24,6 +25,8 @@ export interface EnvConfig {
     desiredCount: number;
   };
   logRetention: logs.RetentionDays;
+  /** Who receives alarm emails. Each address must confirm the SNS subscription once. */
+  alertEmails: string[];
   /** Custom hostnames, once DNS validation is possible. Empty = CloudFront default domain only. */
   apiDomains: string[];
   adminDomains: string[];
@@ -31,11 +34,6 @@ export interface EnvConfig {
   extraCorsOrigins: string[];
   /** Import this bucket for KYC documents instead of creating one. */
   existingDocumentsBucket?: string;
-  /**
-   * Cutover only: a one-off task that copies the previous database into this environment's.
-   * Its source URL lives in `pulsepay/<env>/legacy-db`. Remove once that database is retired.
-   */
-  legacyDatabaseCopy?: boolean;
 }
 
 export const ACCOUNT = "359469026543";
@@ -54,9 +52,11 @@ export const ENVIRONMENTS: Record<EnvName, EnvConfig> = {
       maxAllocatedStorageGb: 50,
       backupRetention: Duration.days(7),
       deletionProtection: false,
+      connectionAlarm: 60,
     },
     api: { cpu: 512, memoryMiB: 1024, desiredCount: 1 },
     logRetention: logs.RetentionDays.TWO_WEEKS,
+    alertEmails: ["alerts@pulsepay.com.ng"],
     apiDomains: [],
     adminDomains: [],
     extraCorsOrigins: [],
@@ -73,15 +73,16 @@ export const ENVIRONMENTS: Record<EnvName, EnvConfig> = {
       maxAllocatedStorageGb: 200,
       backupRetention: Duration.days(14),
       deletionProtection: true,
+      connectionAlarm: 300,
     },
     // One task until the remaining bare setInterval jobs move onto scheduleJob (see the spec).
     api: { cpu: 1024, memoryMiB: 2048, desiredCount: 1 },
     logRetention: logs.RetentionDays.THREE_MONTHS,
+    alertEmails: ["alerts@pulsepay.com.ng"],
     apiDomains: ["pulsepay.com.ng", "www.pulsepay.com.ng"],
     adminDomains: ["staff.pulsepay.com.ng"],
     extraCorsOrigins: ["https://pulse-pay-delta.vercel.app"],
     existingDocumentsBucket: "pulsepay-prod-documents-359469026543-use1",
-    legacyDatabaseCopy: true,
   },
 };
 

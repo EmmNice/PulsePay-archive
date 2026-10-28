@@ -2,6 +2,8 @@ import { CfnOutput, Duration, RemovalPolicy, Stack, StackProps, Tags } from "aws
 import * as acm from "aws-cdk-lib/aws-certificatemanager";
 import * as cloudfront from "aws-cdk-lib/aws-cloudfront";
 import * as origins from "aws-cdk-lib/aws-cloudfront-origins";
+import * as cloudwatch from "aws-cdk-lib/aws-cloudwatch";
+import * as cwActions from "aws-cdk-lib/aws-cloudwatch-actions";
 import * as codebuild from "aws-cdk-lib/aws-codebuild";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
 import * as ecr from "aws-cdk-lib/aws-ecr";
@@ -12,6 +14,8 @@ import * as logs from "aws-cdk-lib/aws-logs";
 import * as rds from "aws-cdk-lib/aws-rds";
 import * as s3 from "aws-cdk-lib/aws-s3";
 import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
+import * as sns from "aws-cdk-lib/aws-sns";
+import * as subs from "aws-cdk-lib/aws-sns-subscriptions";
 import { Construct } from "constructs";
 
 import { APP_SECRET_KEYS, EnvConfig } from "./config";
@@ -395,7 +399,7 @@ export class EnvironmentStack extends Stack {
     });
 
     const listener = alb.addListener("Http", { port: 80, open: false });
-    listener.addTargets("Api", {
+    const apiTargets = listener.addTargets("Api", {
       port: 8080,
       protocol: elbv2.ApplicationProtocol.HTTP,
       targets: [service],
@@ -471,38 +475,57 @@ export class EnvironmentStack extends Stack {
       logging: ecs.LogDrivers.awsLogs({ logGroup, streamPrefix: "migrate" }),
     });
 
-    if (cfg.legacyDatabaseCopy) {
-      // pg_dump | pg_restore from the previous RDS instance into this environment's database.
-      // TLS is verified against the RDS CA bundle on both ends.
-      const legacyDb = secretsmanager.Secret.fromSecretNameV2(this, "LegacyDbSecret", `pulsepay/${cfg.name}/legacy-db`);
-      const copyTask = new ecs.FargateTaskDefinition(this, "LegacyDbCopyTask", {
-        family: `${prefix}-legacy-db-copy`,
-        cpu: 1024,
-        memoryLimitMiB: 2048,
-      });
-      copyTask.addContainer("copy", {
-        containerName: "copy",
-        image: ecs.ContainerImage.fromRegistry("public.ecr.aws/docker/library/postgres:18"),
-        secrets: {
-          SOURCE_DATABASE_URL: ecs.Secret.fromSecretsManager(legacyDb, "DATABASE_URL"),
-          TARGET_DATABASE_URL: ecs.Secret.fromSecretsManager(appSecret, "DATABASE_URL"),
-        },
-        environment: { PGSSLMODE: "verify-full", PGSSLROOTCERT: "/tmp/rds-ca.pem" },
-        // MODE=check (default) reports exact row counts only. MODE=copy restores, then fails unless
-        // every public table has the same row count on both sides.
-        command: ["bash", "-ceu", LEGACY_DB_COPY_SCRIPT],
-        logging: ecs.LogDrivers.awsLogs({ logGroup, streamPrefix: "legacy-db-copy" }),
-      });
-      copyTask.addToExecutionRolePolicy(guardDutyAgentPullStatement(this.region));
-      new CfnOutput(this, "LegacyDbCopyTaskFamily", { value: copyTask.family });
-    }
-
     // GuardDuty Runtime Monitoring is on in this account and injects its agent as a sidecar into
     // every Fargate task. The sidecar is pulled with the task's execution role, so that role needs
     // pull access to the agent repository or the task fails with CannotPullContainerError (403).
     const guardDutyAgentPull = guardDutyAgentPullStatement(this.region);
     taskDefinition.addToExecutionRolePolicy(guardDutyAgentPull);
     migrationTask.addToExecutionRolePolicy(guardDutyAgentPull);
+
+    // ── Alarms ────────────────────────────────────────────────────────────────
+    // One topic per environment; each alarm notifies on breach and on recovery.
+    const alerts = new sns.Topic(this, "Alerts", { topicName: `${prefix}-alarms`, enforceSSL: true });
+    for (const email of cfg.alertEmails) alerts.addSubscription(new subs.EmailSubscription(email));
+    const notify = new cwActions.SnsAction(alerts);
+    const alarm = (id: string, metric: cloudwatch.Metric | cloudwatch.MathExpression, threshold: number, description: string, periods = 2) => {
+      const a = metric.createAlarm(this, id, {
+        alarmName: `${prefix}-${id}`,
+        alarmDescription: description,
+        threshold,
+        evaluationPeriods: periods,
+        datapointsToAlarm: periods,
+        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      });
+      a.addAlarmAction(notify);
+      a.addOkAction(notify);
+      return a;
+    };
+    const fiveMin = Duration.minutes(5);
+    alarm("api-5xx", alb.metrics.httpCodeTarget(elbv2.HttpCodeTarget.TARGET_5XX_COUNT, { period: fiveMin, statistic: "Sum" }), 10,
+      "The API returned 10+ server errors in each of two 5-minute windows.");
+    alarm("api-unhealthy", apiTargets.metrics.unhealthyHostCount({ period: Duration.minutes(1), statistic: "Maximum" }), 1,
+      "An API task is failing its /api/health check.", 3);
+    alarm("api-no-healthy", new cloudwatch.MathExpression({
+      expression: "IF(h < 1, 1, 0)",
+      usingMetrics: { h: apiTargets.metrics.healthyHostCount({ period: Duration.minutes(1), statistic: "Minimum" }) },
+      period: Duration.minutes(1),
+    }), 1, "No healthy API task is serving traffic: the site is down.", 2);
+    alarm("api-latency", alb.metrics.targetResponseTime({ period: fiveMin, statistic: "p95" }), 3,
+      "p95 API response time is 3s or more.", 3);
+    alarm("api-cpu", service.metricCpuUtilization({ period: fiveMin }), 85, "API CPU is at 85% or more.", 3);
+    alarm("api-memory", service.metricMemoryUtilization({ period: fiveMin }), 85, "API memory is at 85% or more.", 3);
+    alarm("db-cpu", database.metricCPUUtilization({ period: fiveMin }), 80, "Database CPU is at 80% or more.", 3);
+    alarm("db-storage-low", new cloudwatch.MathExpression({
+      expression: "IF(s < 5368709120, 1, 0)",
+      usingMetrics: { s: database.metricFreeStorageSpace({ period: fiveMin, statistic: "Minimum" }) },
+      period: fiveMin,
+    }), 1, "Database free storage is below 5 GB.", 1);
+    alarm("db-connections", database.metricDatabaseConnections({ period: fiveMin, statistic: "Maximum" }), cfg.db.connectionAlarm,
+      "Database connections are close to the instance limit.", 2);
+    alarm("edge-5xx-rate", apiDistribution.metric5xxErrorRate({ period: fiveMin, statistic: "Average" }), 5,
+      "5% or more of requests at the edge are failing.", 2);
+    new CfnOutput(this, "AlarmTopicArn", { value: alerts.topicArn });
 
     new CfnOutput(this, "ApiUrl", { value: `https://${apiDistribution.distributionDomainName}` });
     new CfnOutput(this, "AdminUrl", { value: `https://${adminDistribution.distributionDomainName}` });
@@ -533,21 +556,3 @@ function guardDutyAgentPullStatement(region: string): iam.PolicyStatement {
     resources: [`arn:aws:ecr:${region}:593207742271:repository/aws-guardduty-agent-fargate`],
   });
 }
-
-const LEGACY_DB_COPY_SCRIPT = `
-apt-get -qq update >/dev/null && apt-get -qq install -y curl >/dev/null
-curl -fsS https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem -o /tmp/rds-ca.pem
-counts() {
-  local q
-  q=$(psql "$1" -Atc "select string_agg(format('select %L || ''='' || count(*) from public.%I', tablename, tablename), ' union all ' order by tablename) from pg_tables where schemaname = 'public'")
-  [ -n "$q" ] && psql "$1" -Atc "$q" | sort || true
-}
-counts "$SOURCE_DATABASE_URL" > /tmp/source.counts
-echo "source: $(wc -l < /tmp/source.counts) tables, $(awk -F= '{s+=$2} END {print s+0}' /tmp/source.counts) rows"
-if [ "\${MODE:-check}" = copy ]; then
-  pg_dump -Fc --no-owner --no-privileges "$SOURCE_DATABASE_URL" -f /tmp/db.dump
-  pg_restore --no-owner --no-privileges --clean --if-exists --exit-on-error -d "$TARGET_DATABASE_URL" /tmp/db.dump
-  counts "$TARGET_DATABASE_URL" > /tmp/target.counts
-  if diff /tmp/source.counts /tmp/target.counts; then echo "restore verified: row counts match"; else echo "ROW COUNT MISMATCH"; exit 1; fi
-fi
-`;
