@@ -9,6 +9,8 @@ export interface EnvConfig {
   vpcCidr: string;
   natGateways: number;
   db: {
+    /** `pulsepay-prod-postgres` is taken by the Railway-era database until it is retired. */
+    instanceIdentifier: string;
     instanceType: ec2.InstanceType;
     multiAz: boolean;
     allocatedStorageGb: number;
@@ -40,6 +42,7 @@ export const ENVIRONMENTS: Record<EnvName, EnvConfig> = {
     vpcCidr: "10.60.0.0/16",
     natGateways: 1,
     db: {
+      instanceIdentifier: "pulsepay-dev-postgres",
       instanceType: ec2.InstanceType.of(ec2.InstanceClass.T4G, ec2.InstanceSize.MICRO),
       multiAz: false,
       allocatedStorageGb: 20,
@@ -58,6 +61,7 @@ export const ENVIRONMENTS: Record<EnvName, EnvConfig> = {
     vpcCidr: "10.61.0.0/16",
     natGateways: 2,
     db: {
+      instanceIdentifier: "pulsepay-prod-db",
       instanceType: ec2.InstanceType.of(ec2.InstanceClass.T4G, ec2.InstanceSize.MEDIUM),
       multiAz: true,
       allocatedStorageGb: 50,
@@ -68,8 +72,8 @@ export const ENVIRONMENTS: Record<EnvName, EnvConfig> = {
     // One task until the remaining bare setInterval jobs move onto scheduleJob (see the spec).
     api: { cpu: 1024, memoryMiB: 2048, desiredCount: 1 },
     logRetention: logs.RetentionDays.THREE_MONTHS,
-    apiDomains: [],
-    adminDomains: [],
+    apiDomains: ["pulsepay.com.ng", "www.pulsepay.com.ng"],
+    adminDomains: ["staff.pulsepay.com.ng"],
     extraCorsOrigins: ["https://pulse-pay-delta.vercel.app"],
     existingDocumentsBucket: "pulsepay-prod-documents-359469026543-use1",
   },

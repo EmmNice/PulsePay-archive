@@ -1,4 +1,5 @@
 import { CfnOutput, Duration, RemovalPolicy, Stack, StackProps, Tags } from "aws-cdk-lib";
+import * as acm from "aws-cdk-lib/aws-certificatemanager";
 import * as cloudfront from "aws-cdk-lib/aws-cloudfront";
 import * as origins from "aws-cdk-lib/aws-cloudfront-origins";
 import * as codebuild from "aws-cdk-lib/aws-codebuild";
@@ -17,10 +18,16 @@ import { APP_SECRET_KEYS, EnvConfig } from "./config";
 
 export interface EnvironmentStackProps extends StackProps {
   config: EnvConfig;
-  repository: ecr.IRepository;
-  sourceBucket: s3.IBucket;
+  /**
+   * Shared resources are referenced by name, not by CloudFormation export, so the shared stack
+   * and each environment deploy independently.
+   */
+  repositoryName: string;
+  sourceBucketName: string;
   /** Image tag to run. Deploys pass the commit SHA. */
   imageTag: string;
+  emailConfigurationSet: string;
+  emailEventsTopicArn: string;
 }
 
 /**
@@ -33,6 +40,8 @@ export class EnvironmentStack extends Stack {
   constructor(scope: Construct, id: string, props: EnvironmentStackProps) {
     super(scope, id, props);
     const { config: cfg } = props;
+    const repository = ecr.Repository.fromRepositoryName(this, "ApiRepository", props.repositoryName);
+    const sourceBucket = s3.Bucket.fromBucketName(this, "BuildSource", props.sourceBucketName);
     const prefix = `pulsepay-${cfg.name}`;
     const isProd = cfg.name === "prod";
     Tags.of(this).add("project", "pulsepay");
@@ -80,7 +89,7 @@ export class EnvironmentStack extends Stack {
     });
 
     const database = new rds.DatabaseInstance(this, "Database", {
-      instanceIdentifier: `${prefix}-postgres`,
+      instanceIdentifier: cfg.db.instanceIdentifier,
       engine: rds.DatabaseInstanceEngine.postgres({ version: rds.PostgresEngineVersion.VER_18_3 }),
       instanceType: cfg.db.instanceType,
       vpc,
@@ -144,8 +153,32 @@ export class EnvironmentStack extends Stack {
       idleTimeout: Duration.seconds(120),
     });
 
+    // DNS-validated in Cloudflare (no Route 53 zone). The stack waits on the validation CNAMEs,
+    // which infra/scripts/cloudflare-dns.mjs writes from the pending certificate.
+    const apiCertificate = cfg.apiDomains.length
+      ? new acm.Certificate(this, "ApiCertificate", {
+          domainName: cfg.apiDomains[0],
+          subjectAlternativeNames: cfg.apiDomains.slice(1),
+          validation: acm.CertificateValidation.fromDns(),
+        })
+      : undefined;
+    const adminCertificate = cfg.adminDomains.length
+      ? new acm.Certificate(this, "AdminCertificate", {
+          domainName: cfg.adminDomains[0],
+          subjectAlternativeNames: cfg.adminDomains.slice(1),
+          validation: acm.CertificateValidation.fromDns(),
+        })
+      : undefined;
+
     const apiDistribution = new cloudfront.Distribution(this, "ApiDistribution", {
       comment: `${prefix} customer app and API`,
+      ...(apiCertificate
+        ? {
+            certificate: apiCertificate,
+            domainNames: cfg.apiDomains,
+            minimumProtocolVersion: cloudfront.SecurityPolicyProtocol.TLS_V1_2_2021,
+          }
+        : {}),
       defaultBehavior: {
         origin: origins.VpcOrigin.withApplicationLoadBalancer(alb, {
           httpPort: 80,
@@ -225,6 +258,13 @@ export class EnvironmentStack extends Stack {
 
     const adminDistribution = new cloudfront.Distribution(this, "AdminDistribution", {
       comment: `${prefix} admin console`,
+      ...(adminCertificate
+        ? {
+            certificate: adminCertificate,
+            domainNames: cfg.adminDomains,
+            minimumProtocolVersion: cloudfront.SecurityPolicyProtocol.TLS_V1_2_2021,
+          }
+        : {}),
       defaultRootObject: "index.html",
       defaultBehavior: {
         origin: origins.S3BucketOrigin.withOriginAccessControl(adminBucket),
@@ -258,6 +298,16 @@ export class EnvironmentStack extends Stack {
         resources: [
           "arn:aws:bedrock:*::foundation-model/amazon.nova-*",
           `arn:aws:bedrock:*:${this.account}:inference-profile/us.amazon.nova-*`,
+        ],
+      }),
+    );
+
+    taskRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ["ses:SendEmail", "ses:SendRawEmail"],
+        resources: [
+          `arn:aws:ses:${this.region}:${this.account}:identity/pulsepay.com.ng`,
+          `arn:aws:ses:${this.region}:${this.account}:configuration-set/${props.emailConfigurationSet}`,
         ],
       }),
     );
@@ -298,6 +348,10 @@ export class EnvironmentStack extends Stack {
       TRUST_CLOUDFRONT_VIEWER_ADDRESS: "true",
       SHUTDOWN_GRACE_MS: "25000",
       GIT_COMMIT_SHA: props.imageTag,
+      // Used only when EMAIL_PROVIDER=ses (still resend until SES production access is granted).
+      SES_REGION: this.region,
+      SES_CONFIGURATION_SET: props.emailConfigurationSet,
+      SES_SNS_TOPIC_ARN: props.emailEventsTopicArn,
       APP_URL: apiUrl,
       CORS_ORIGINS: [...adminOrigins, ...cfg.extraCorsOrigins].join(","),
       ADMIN_WEBAUTHN_RP_ID: cfg.adminDomains[0] ?? adminDistribution.distributionDomainName,
@@ -310,7 +364,7 @@ export class EnvironmentStack extends Stack {
 
     taskDefinition.addContainer("api", {
       containerName: "api",
-      image: ecs.ContainerImage.fromEcrRepository(props.repository, props.imageTag),
+      image: ecs.ContainerImage.fromEcrRepository(repository, props.imageTag),
       environment,
       secrets,
       logging: ecs.LogDrivers.awsLogs({ logGroup, streamPrefix: "api" }),
@@ -361,7 +415,7 @@ export class EnvironmentStack extends Stack {
     const adminBuild = new codebuild.Project(this, "AdminBuild", {
       projectName: `${prefix}-admin-build`,
       description: "Builds the admin console (APP_TARGET=admin) and publishes it to S3.",
-      source: codebuild.Source.s3({ bucket: props.sourceBucket, path: "source.zip" }),
+      source: codebuild.Source.s3({ bucket: sourceBucket, path: "source.zip" }),
       environment: { buildImage: codebuild.LinuxBuildImage.STANDARD_7_0, computeType: codebuild.ComputeType.LARGE },
       timeout: Duration.minutes(30),
       environmentVariables: {
@@ -392,7 +446,7 @@ export class EnvironmentStack extends Stack {
         },
       }),
     });
-    props.sourceBucket.grantRead(adminBuild);
+    sourceBucket.grantRead(adminBuild);
     adminBucket.grantReadWrite(adminBuild);
     adminBuild.addToRolePolicy(
       new iam.PolicyStatement({
@@ -410,7 +464,7 @@ export class EnvironmentStack extends Stack {
     });
     migrationTask.addContainer("migrate", {
       containerName: "migrate",
-      image: ecs.ContainerImage.fromEcrRepository(props.repository, props.imageTag),
+      image: ecs.ContainerImage.fromEcrRepository(repository, props.imageTag),
       command: ["node", "--enable-source-maps", "artifacts/api-server/dist/migrate_card_transaction_identity.mjs", "prepare"],
       environment,
       secrets,
@@ -429,6 +483,8 @@ export class EnvironmentStack extends Stack {
 
     new CfnOutput(this, "ApiUrl", { value: `https://${apiDistribution.distributionDomainName}` });
     new CfnOutput(this, "AdminUrl", { value: `https://${adminDistribution.distributionDomainName}` });
+    new CfnOutput(this, "ApiDistributionDomain", { value: apiDistribution.distributionDomainName });
+    new CfnOutput(this, "AdminDistributionDomain", { value: adminDistribution.distributionDomainName });
     new CfnOutput(this, "DatabaseEndpoint", { value: database.dbInstanceEndpointAddress });
     new CfnOutput(this, "DatabaseSecretArn", { value: database.secret!.secretArn });
     new CfnOutput(this, "ClusterName", { value: cluster.clusterName });

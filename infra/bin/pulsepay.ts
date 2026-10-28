@@ -3,12 +3,18 @@ import { App } from "aws-cdk-lib";
 
 import { ACCOUNT, ENVIRONMENTS, EnvName, REGION } from "../lib/config";
 import { EnvironmentStack } from "../lib/environment-stack";
-import { SharedStack } from "../lib/shared-stack";
+import {
+  EMAIL_CONFIGURATION_SET,
+  EMAIL_EVENTS_TOPIC,
+  REPOSITORY_NAME,
+  SOURCE_BUCKET_PREFIX,
+  SharedStack,
+} from "../lib/shared-stack";
 
 const app = new App();
 const env = { account: ACCOUNT, region: REGION };
 
-const shared = new SharedStack(app, "PulsePayShared", { env });
+new SharedStack(app, "PulsePayShared", { env });
 
 for (const name of Object.keys(ENVIRONMENTS) as EnvName[]) {
   const imageTag = app.node.tryGetContext(`${name}ImageTag`) as string | undefined;
@@ -20,9 +26,11 @@ for (const name of Object.keys(ENVIRONMENTS) as EnvName[]) {
   new EnvironmentStack(app, `PulsePay-${name}`, {
     env,
     config: desiredCount === undefined ? config : { ...config, api: { ...config.api, desiredCount: Number(desiredCount) } },
-    repository: shared.repository,
-    sourceBucket: shared.sourceBucket,
+    repositoryName: REPOSITORY_NAME,
+    sourceBucketName: `${SOURCE_BUCKET_PREFIX}-${ACCOUNT}`,
     imageTag,
+    emailConfigurationSet: EMAIL_CONFIGURATION_SET,
+    emailEventsTopicArn: `arn:aws:sns:${REGION}:${ACCOUNT}:${EMAIL_EVENTS_TOPIC}`,
     terminationProtection: name === "prod",
   });
 }
