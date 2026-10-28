@@ -31,11 +31,11 @@ const KNOWN_PROVIDERS: readonly ProviderName[] = [
   "psb",
   "swerv",
   "flutterwave",
-  "vtpass",
   "mock",
 ];
 
-const BILLS_ONLY_PROVIDERS: readonly ProviderName[] = ["vtpass"];
+/** Providers that may only appear in the bills chain. None today; the guard stays for the next one. */
+const BILLS_ONLY_PROVIDERS: readonly ProviderName[] = [];
 const CARD_ISSUING_PROVIDERS: readonly ProviderName[] = ["swerv", "mock"];
 
 export function isBillsOnlyProvider(name: ProviderName): boolean {
@@ -58,15 +58,14 @@ function legacyOverride(capability: Capability): ProviderName[] | null {
       const raw = (process.env.BILL_PROVIDER ?? "").trim().toLowerCase();
       if (!raw || raw === "auto") return null;
       if (raw === "9psb" || raw === "psb") return ["psb"];
-      if (raw === "vtpass") return ["vtpass"];
       if (raw === "flutterwave" || raw === "flw") return ["flutterwave"];
       console.error(
         `[ProviderCapabilities] BILL_PROVIDER="${process.env.BILL_PROVIDER}" is not a value this ` +
           `variable understands, so it has been IGNORED and the default chain ` +
-          `[${DEFAULTS.bills.join(", ")}] is in force. Accepted: 9psb, psb, vtpass, flutterwave, ` +
+          `[${DEFAULTS.bills.join(", ")}] is in force. Accepted: 9psb, psb, flutterwave, ` +
           `flw, auto. BILL_PROVIDER is legacy and pins ONE provider with no fallback — prefer ` +
           `PROVIDER_BILLS, which takes an ordered comma-separated list, e.g. ` +
-          `PROVIDER_BILLS=vtpass,psb`,
+          `PROVIDER_BILLS=psb,flutterwave`,
       );
       return null;
     }
@@ -182,8 +181,6 @@ export function providerConfigured(name: ProviderName): boolean {
       return paymentConfig.flutterwave.enabled;
     case "swerv":
       return paymentConfig.swerv.enabled;
-    case "vtpass":
-      return paymentConfig.vtpass.enabled;
     case "mock":
       return true;
   }

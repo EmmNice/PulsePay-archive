@@ -37,7 +37,12 @@ describe("the fallback table matches what the code really does", () => {
 
   it("PaymentConfig no longer carries its own sandbox default for those providers", () => {
     expect(PAYMENT_CONFIG).not.toMatch(/SWERV_BASE_URL\s*\?\?/);
-    expect(PAYMENT_CONFIG).not.toMatch(/VTPASS_BASE_URL\s*\?\?/);
+    expect(PAYMENT_CONFIG).not.toMatch(/SUREGIFTS_BASE_URL\s*\?\?/);
+  });
+
+  it("no longer lists VTpass, which is no longer integrated", () => {
+    expect(Object.keys(PROVIDER_URL_FALLBACKS)).not.toContain("VTPASS_BASE_URL");
+    expect(PAYMENT_CONFIG).not.toMatch(/VTPASS_BASE_URL/);
   });
 
   it("any REMAINING `?? \"http…\"` default in PaymentConfig is still represented in the table", () => {
@@ -83,7 +88,7 @@ describe("an unset variable is reported when its fallback is a sandbox", () => {
     const warnings = providerUrlWarnings({
       NODE_ENV: "production",
       SWERV_BASE_URL: "https://api.swervpay.co/api/v1",
-      VTPASS_BASE_URL: "https://vtpass.com",
+      SUREGIFTS_BASE_URL: "https://onlinebusiness.suregifts.com",
       PSB_BASE_URL: "http://102.216.128.75:9090",
       FLW_BASE_URL: "http://api.flutterwave.com",
     } as unknown as NodeJS.ProcessEnv);
@@ -100,7 +105,8 @@ describe("an unset variable is reported when its fallback is a sandbox", () => {
     expect(warnings.length).toBeGreaterThanOrEqual(3);
     expect(warnings.some((w) => w.includes("PSB_BASE_URL"))).toBe(true);
     expect(warnings.some((w) => w.includes("SWERV_BASE_URL"))).toBe(true);
-    expect(warnings.some((w) => w.includes("VTPASS_BASE_URL"))).toBe(true);
+    expect(warnings.some((w) => w.includes("SUREGIFTS_BASE_URL"))).toBe(true);
+    expect(warnings.some((w) => w.includes("VTPASS_BASE_URL"))).toBe(false);
   });
 });
 
@@ -111,7 +117,7 @@ describe("providerUrlWarnings and assertProviderUsable agree", () => {
   it("does not call an unset host a sandbox when the declaration makes it live", () => {
     const warnings = providerUrlWarnings(live());
     expect(warnings.some((w) => w.includes("SWERV_BASE_URL"))).toBe(false);
-    expect(warnings.some((w) => w.includes("VTPASS_BASE_URL"))).toBe(false);
+    expect(warnings.some((w) => w.includes("SUREGIFTS_BASE_URL"))).toBe(false);
   });
 
   it("agrees with assertProviderUsable for every declaration-governed provider", () => {
@@ -138,7 +144,7 @@ describe("providerUrlWarnings and assertProviderUsable agree", () => {
   it("still keeps the warning under the DEFAULT declaration, where unset really is sandbox", () => {
     const warnings = providerUrlWarnings({ NODE_ENV: "production" } as unknown as NodeJS.ProcessEnv);
     expect(warnings.some((w) => w.includes("SWERV_BASE_URL") && /sandbox/i.test(w))).toBe(true);
-    expect(warnings.some((w) => w.includes("VTPASS_BASE_URL") && /sandbox/i.test(w))).toBe(true);
+    expect(warnings.some((w) => w.includes("SUREGIFTS_BASE_URL") && /sandbox/i.test(w))).toBe(true);
   });
 
   it("still refuses an EXPLICIT sandbox host under a live declaration", () => {

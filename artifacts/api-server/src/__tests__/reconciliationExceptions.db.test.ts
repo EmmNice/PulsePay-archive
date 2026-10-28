@@ -22,7 +22,6 @@ const {
 } = await import("../migrate_reconciliation");
 const { reconciliationExceptions, reconciliationExceptionCounts, classifyProviderStatus } =
   await import("../bills/reconciliationExceptions");
-const { classifyVtpass } = await import("../vtpass");
 const { BILL_PROVIDER_COST_TYPE } = await import("../billProviderCost");
 
 beforeAll(async () => {
@@ -82,7 +81,7 @@ async function seedBill(o: {
       o.type ?? "airtime",
       o.status ?? "completed",
       o.providerStatus ?? null,
-      o.provider ?? "vtpass",
+      o.provider ?? "flutterwave",
       o.ref ?? null,
       o.amount ?? "500.00",
     ],
@@ -304,7 +303,7 @@ describe("scope and safety", () => {
     expect(counts.TOTAL).toBe(3);
   });
 
-  it("names both sides of the disagreement on every entry", async () => {
+  it("names both sides of the disagreement on every entry, including a historical VTpass row", async () => {
     await seedBill({
       status: "refunded",
       providerStatus: "delivered",
@@ -320,83 +319,49 @@ describe("scope and safety", () => {
   });
 });
 
-describe("classifyProviderStatus agrees with the classifier that writes the column", () => {
-  const reasonFor = (code: string | null, status?: string) =>
-    classifyVtpass({
-      httpStatus: 200,
-      envelope: {
-        ...(code === null ? {} : { code }),
-        ...(status ? { content: { transactions: { status } } } : {}),
-      },
-    });
-
+describe("classifyProviderStatus reads every value the provider_status column holds", () => {
+  // Rows written before the VTpass integration was retired still carry its classifier's reason
+  // strings. The integration is gone; the rows are not, so the reader must keep classifying them.
   it("reads a stated delivery as delivered", () => {
-    const r = reasonFor("000", "delivered");
-    expect(r.verdict).toBe("DELIVERED");
-    expect(classifyProviderStatus(r.reason)).toBe("success");
+    expect(classifyProviderStatus("delivered")).toBe("success");
   });
 
   it.each(["failed", "reversed"])(
-    "reads a 000 code with a stated failure (%s) as failed, NOT delivered",
+    "reads a historical 000 code with a stated failure (%s) as failed, NOT delivered",
     (status) => {
-      const r = reasonFor("000", status);
-      expect(r.verdict).toBe("FAILED");
-      expect(classifyProviderStatus(r.reason)).toBe("failed");
+      expect(classifyProviderStatus(`code 000 with status "${status}"`)).toBe("failed");
     },
   );
 
   it.each(["pending", "initiated"])(
-    "reads a 000 code that is still %s as unknown, not as either outcome",
+    "reads a historical 000 code that is still %s as unknown, not as either outcome",
     (status) => {
-      const r = reasonFor("000", status);
-      expect(r.verdict).toBe("INDETERMINATE");
-      expect(classifyProviderStatus(r.reason)).toBeNull();
+      expect(classifyProviderStatus(`code 000 but status "${status}"`)).toBeNull();
     },
   );
 
-  it("reads a 000 code with an unrecognised status as unknown", () => {
-    const r = reasonFor("000", "banana");
-    expect(r.verdict).toBe("INDETERMINATE");
-    expect(classifyProviderStatus(r.reason)).toBeNull();
+  it("reads a historical 000 code with an unrecognised status as unknown", () => {
+    expect(classifyProviderStatus('code 000 with unrecognised status "banana"')).toBeNull();
   });
 
-  it.each(["013", "016", "017", "031", "032", "040", "091"])(
-    "reads stated-failure code %s as failed",
-    (code) => {
-      const r = reasonFor(code);
-      expect(r.verdict).toBe("FAILED");
-      expect(classifyProviderStatus(r.reason)).toBe("failed");
-    },
-  );
+  it("reads a historical stated-failure code as failed", () => {
+    expect(classifyProviderStatus("code 016 — provider states failure")).toBe("failed");
+  });
 
-  it.each(["010", "011", "012", "018", "021", "022", "023", "024", "027", "028", "034", "035", "085", "087"])(
-    "reads nothing-vended code %s as failed, because a refund on it is correct",
-    (code) => {
-      const r = reasonFor(code);
-      expect(r.verdict).toBe("NO_ATTEMPT");
-      expect(classifyProviderStatus(r.reason)).toBe("failed");
-    },
-  );
+  it("reads a historical nothing-vended code as failed, because a refund on it is correct", () => {
+    expect(classifyProviderStatus("code 018 — request rejected, nothing vended")).toBe("failed");
+  });
 
-  it.each(["001", "014", "015", "019", "030", "044", "083", "089", "099"])(
-    "reads ask-again code %s as unknown, never as failure",
-    (code) => {
-      const r = reasonFor(code);
-      expect(r.verdict).toBe("INDETERMINATE");
-      expect(classifyProviderStatus(r.reason)).toBeNull();
-    },
-  );
+  it("reads a historical ask-again code as unknown, never as failure", () => {
+    expect(classifyProviderStatus("code 099 — outcome unknown, requery")).toBeNull();
+  });
 
   it("reads an unreadable reply as unknown", () => {
-    const r = classifyVtpass({ httpStatus: 500, envelope: {} });
-    expect(r.verdict).toBe("INDETERMINATE");
-    expect(classifyProviderStatus(r.reason)).toBeNull();
+    expect(classifyProviderStatus("unrecognised reply (HTTP 500, code none)")).toBeNull();
   });
 
   it("reads an authorisation failure as nothing vended", () => {
-    const r = classifyVtpass({ httpStatus: 401, envelope: {} });
-    expect(r.verdict).toBe("NO_ATTEMPT");
-    expect(classifyProviderStatus(r.reason)).toBe("failed");
+    expect(classifyProviderStatus("HTTP 401 — not authorised")).toBe("failed");
   });
 
   it("reads 9PSB's own vocabulary, which is written to the same column", () => {

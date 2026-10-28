@@ -80,73 +80,18 @@ export const paymentConfig = Object.freeze({
     get webhookUnverifiable() { return !this.secretHash; },
   },
 
-  /**
-   * ── VTpass — bills fallback (airtime + data) ───────────────────────────────
-   *
-   * Three credentials, and all three are genuinely required, because VTpass splits them by
-   * HTTP verb: a GET (variation codes, wallet balance) is authenticated with `api-key` +
-   * `public-key`, and a POST (pay, requery) with `api-key` + `secret-key`. An integration
-   * holding only the POST pair can vend but cannot read the catalogue or check its own balance
-   * — which is a half-working provider, so `enabled` demands the full set rather than letting
-   * it fail later on one path.
-   *
-   * `VTPASS_BASE_URL` defaults to the SANDBOX host, deliberately and for the same reason the
-   * Swerv block does: an incomplete configuration must fail visibly against a test system
-   * rather than quietly touch production. Going live is one environment variable, no code
-   * change — which is also what makes `isLive` derivable from the host instead of a separate
-   * flag somebody can forget to flip.
-   */
-  vtpass: {
-    get apiKey()    { return process.env.VTPASS_API_KEY ?? ""; },
-    /** GET requests: api-key + public-key. */
-    get publicKey() { return process.env.VTPASS_PUBLIC_KEY ?? ""; },
-    /** POST requests: api-key + secret-key. */
-    get secretKey() { return process.env.VTPASS_SECRET_KEY ?? ""; },
-    /*
-     * Resolved from the DECLARED provider environment (`PROVIDER_ENV`) rather than from a bare
-     * sandbox fallback. Identical behaviour while `PROVIDER_ENV` is unset or `sandbox`; with
-     * `PROVIDER_ENV=live` an unset `VTPASS_BASE_URL` now yields the LIVE host instead of the sandbox
-     * one, which is what makes going live a key swap. See `providerEnvironment.ts`.
-     */
-    get baseUrl() {
-      return resolveProviderHost("vtpass").url;
-    },
-    get enabled() { return !!(this.apiKey && this.publicKey && this.secretKey); },
-    /**
-     * Live is the bare `vtpass.com` host; anything else (sandbox.vtpass.com, a local stub) is
-     * not. Derived from the URL actually in use so security reporting cannot be told one thing
-     * while the HTTP client does another.
-     */
-    get isLive() {
-      try {
-        return new URL(this.baseUrl).hostname.toLowerCase().replace(/^www\./, "") === "vtpass.com";
-      } catch {
-        return false;
-      }
-    },
-    /**
-     * VTpass is PREPAID: every vend is debited from a wallet we top up in advance, and response
-     * code 018 (LOW WALLET BALANCE) takes the whole provider down without warning. Surfaced so
-     * readiness and the diagnostic route can alarm on it before customers meet it.
-     */
-    get lowBalanceThreshold() {
-      const raw = Number.parseFloat(process.env.VTPASS_LOW_BALANCE_NGN ?? "");
-      return Number.isFinite(raw) && raw >= 0 ? raw : 10_000;
-    },
-  },
-
   /*
    * ── Gift-card vouchers ─────────────────────────────────────────────────────
    *
    * Scoped to voucher issuance and voucher lookup, and nothing else. The provider's API also sells
-   * airtime and bill payments, and this integration deliberately refuses all of it: 9PSB and VTpass
+   * airtime and bill payments, and this integration deliberately refuses all of it: 9PSB and Flutterwave
    * own that traffic here, and widening a voucher provider into bill payment by accident is the scope
    * creep the ProviderName doc warns about — the same line the Swerv block draws against payouts.
    *
    * ## Credentials are Basic auth, and the pair is not interchangeable
    *
    * The provider takes `Authorization: Basic base64(PUBLIC_KEY:SECRET)` — the public key is the
-   * username and the secret is the password. Both are required for EVERY call, unlike VTpass where
+   * username and the secret is the password. Both are required for EVERY call, unlike providers where
    * the credential is chosen by verb, so `enabled` demands the pair rather than either half.
    *
    * ## There is a third requirement that is not a credential
@@ -163,7 +108,7 @@ export const paymentConfig = Object.freeze({
     get secretKey() { return process.env.SUREGIFTS_SECRET_KEY ?? ""; },
     /*
      * Resolved from the DECLARED provider environment rather than a bare sandbox fallback, so going
-     * live is a key swap and not a code change. Same reasoning as the vtpass block above.
+     * live is a key swap and not a code change.
      */
     get baseUrl() {
       return resolveProviderHost("suregifts").url;
@@ -186,7 +131,7 @@ export const paymentConfig = Object.freeze({
       }
     },
     /**
-     * Vouchers are PREPAID, like VTpass: every order draws down a float we top up in advance, and an
+     * Vouchers are PREPAID: every order draws down a float we top up in advance, and an
      * exhausted float takes the whole product down without warning. Surfaced so readiness and the
      * float sweep can alarm on it before customers meet an order that cannot be filled.
      */

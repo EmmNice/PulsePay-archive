@@ -463,7 +463,7 @@ describe("resolving a vend", () => {
     const ikeja = (await repo.billerByPublicId(category.id, "IKEJA"))!;
     await testDb
       .insert(billCatalogueProviderMappings)
-      .values({ provider: "vtpass", billerId: ikeja.id, providerBillerId: "ikeja-electric" });
+      .values({ provider: "flutterwave", billerId: ikeja.id, providerBillerId: "ikeja-electric" });
 
     const out = await resolveVend({
       kind: "electricity",
@@ -473,7 +473,7 @@ describe("resolving a vend", () => {
     });
     expect(out.ok).toBe(true);
     expect((out as any).providerBillerId).toBe("ikeja-electric");
-    expect((out as any).provider).toBe("vtpass");
+    expect((out as any).provider).toBe("flutterwave");
     expect((out as any).amount).toBe(5000);
   });
 
@@ -485,12 +485,12 @@ describe("resolving a vend", () => {
       .returning();
     await testDb.insert(billCatalogueProviderMappings).values([
       { provider: "psb", productId: product!.id, providerProductCode: "PSB-1", priority: 200 },
-      { provider: "vtpass", productId: product!.id, providerProductCode: "VT-1", priority: 50 },
+      { provider: "flutterwave", productId: product!.id, providerProductCode: "FLW-1", priority: 50 },
     ]);
 
     const out = await resolveVend({ kind: "cable", billerPublicId: "DSTV", productPublicId: "padi" });
-    expect((out as any).provider).toBe("vtpass");
-    expect((out as any).providerProductCode).toBe("VT-1");
+    expect((out as any).provider).toBe("flutterwave");
+    expect((out as any).providerProductCode).toBe("FLW-1");
   });
 });
 
@@ -607,7 +607,24 @@ describe("the existing bills_product_map_* mappings still govern what we have no
     await client.query("DELETE FROM bank_controls");
   });
 
-  it("reads a VTpass serviceID:variation pair out of the old blob", async () => {
+  it("reads a 9PSB biller id out of the old blob", async () => {
+    await client.query(
+      `INSERT INTO bank_controls (key, value) VALUES ($1, $2)`,
+      ["bills_product_map_9psb", JSON.stringify({ cable: { "DSTV:padi": "PSB-DSTV-PADI" } })],
+    );
+    const biller = await dstv();
+    await testDb
+      .insert(billCatalogueProducts)
+      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi", retailAmount: "30000.00" });
+
+    const out = await resolveVend({ kind: "cable", billerPublicId: "DSTV", productPublicId: "padi" });
+    expect(out.ok).toBe(true);
+    expect((out as any).provider).toBe("psb");
+    expect((out as any).providerBillerId).toBe("PSB-DSTV-PADI");
+    expect((out as any).managed, "inherited, not curated").toBe(false);
+  });
+
+  it("no longer reads the retired VTpass blob", async () => {
     await client.query(
       `INSERT INTO bank_controls (key, value) VALUES ($1, $2)`,
       ["bills_product_map_vtpass", JSON.stringify({ cable: { "DSTV:padi": "dstv:dstv79" } })],
@@ -618,17 +635,14 @@ describe("the existing bills_product_map_* mappings still govern what we have no
       .values({ billerId: biller.id, publicId: "padi", displayName: "Padi", retailAmount: "30000.00" });
 
     const out = await resolveVend({ kind: "cable", billerPublicId: "DSTV", productPublicId: "padi" });
-    expect(out.ok).toBe(true);
-    expect((out as any).provider).toBe("vtpass");
-    expect((out as any).providerBillerId).toBe("dstv");
-    expect((out as any).providerProductCode).toBe("dstv79");
-    expect((out as any).managed, "inherited, not curated").toBe(false);
+    expect((out as any).provider).not.toBe("vtpass");
+    expect((out as any).providerProductCode).not.toBe("dstv79");
   });
 
   it("is overridden by a PulsePay mapping, not merged with it", async () => {
     await client.query(
       `INSERT INTO bank_controls (key, value) VALUES ($1, $2)`,
-      ["bills_product_map_vtpass", JSON.stringify({ cable: { "DSTV:padi": "dstv:OLD" } })],
+      ["bills_product_map_9psb", JSON.stringify({ cable: { "DSTV:padi": "PSB-OLD" } })],
     );
     const biller = await dstv();
     const [product] = await testDb
@@ -646,7 +660,7 @@ describe("the existing bills_product_map_* mappings still govern what we have no
 
   it("survives a corrupt blob without taking the storefront down", async () => {
     await client.query(`INSERT INTO bank_controls (key, value) VALUES ($1, $2)`, [
-      "bills_product_map_vtpass",
+      "bills_product_map_9psb",
       "{not json",
     ]);
     const biller = await dstv();

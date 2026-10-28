@@ -968,7 +968,7 @@ app.use("/api/", generalApiLimiter);
      * see migrate_ledger_authority.ts for why that sequencing is required rather than cautious.
      */
     await runLedgerAuthorityMigration();
-    // VTpass prepaid balance snapshots — the only authoritative provider figure in the VAS pipeline.
+    // Prepaid provider float tables. Kept for historical rows and for the next prepaid provider.
     await runVasPrepaidMigration();
     await runTransferReferenceMigration();
     /*
@@ -1506,10 +1506,9 @@ app.use("/api/", generalApiLimiter);
     /*
      * transactions.bill_provider — which provider vended a given bill.
      *
-     * Non-fatal, and it fails CLOSED rather than open. Without the column the VTpass adapter's
+     * Non-fatal, and it fails CLOSED rather than open. Without the column a fallback provider's
      * write-ahead claim throws BEFORE any HTTP call, and `runProviderChain` does not fall back on
-     * a thrown error — so the only consequence is that the airtime/data fallback does not vend.
-     * 9PSB is untouched; nothing in its path reads the column.
+     * a thrown error, so the only consequence is that the fallback does not vend.
      *
      * Refusing to boot would turn a fallback-provider outage into a total outage, including the
      * inbound money path, which is strictly worse than losing a redundancy.
@@ -1526,7 +1525,7 @@ app.use("/api/", generalApiLimiter);
      */
     await runMeterTokenMigration();
   } catch (e) {
-    logger.error({ err: e }, "bill_provider migration failed — the VTpass bill fallback will not vend, continuing to serve");
+    logger.error({ err: e }, "bill_provider migration failed — the bills fallback will not vend, continuing to serve");
   }
 
   try {

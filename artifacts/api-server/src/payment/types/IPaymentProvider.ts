@@ -27,7 +27,7 @@ import type {
 
 export type { HealthCheckDTO };
 
-export type ProviderName = "psb" | "swerv" | "flutterwave" | "vtpass" | "mock";
+export type ProviderName = "psb" | "swerv" | "flutterwave" | "mock";
 
 export interface IPaymentProvider {
   readonly providerName: ProviderName;

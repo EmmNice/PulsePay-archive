@@ -5,8 +5,6 @@
   "type": "module",
   "scripts": {
     "hello": "tsx ./src/hello.ts",
-    "vtpass:smoke": "tsx ./src/vtpass-sandbox-smoke.ts",
-    "vtpass:auth": "tsx ./src/vtpass-auth-check.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "devDependencies": {

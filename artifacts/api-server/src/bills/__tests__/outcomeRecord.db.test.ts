@@ -90,18 +90,18 @@ describe("markBillRefunded", () => {
 
     await markBillRefunded({
       transactionId: id,
-      provider: "vtpass",
-      providerReference: "20261008VTA00000001",
+      provider: "flutterwave",
+      providerReference: "BPUSSD20261008000001",
       evidence: "TRANSACTION FAILED (code 016)",
-      note: "VTpass declined cable/DSTV:compact (code 016). Wallet refunded in full.",
+      note: "Flutterwave declined cable/DSTV:compact (code 016). Wallet refunded in full.",
     });
 
     const row = await rowOf(id);
     expect(row.status).toBe("refunded");
-    expect(row.bill_provider).toBe("vtpass");
+    expect(row.bill_provider).toBe("flutterwave");
     expect(row.provider_status).toBe("TRANSACTION FAILED (code 016)");
-    expect(row.gateway_transaction_reference).toBe("20261008VTA00000001");
-    expect(row.reconciliation_note).toContain("VTpass declined cable/DSTV:compact");
+    expect(row.gateway_transaction_reference).toBe("BPUSSD20261008000001");
+    expect(row.reconciliation_note).toContain("Flutterwave declined cable/DSTV:compact");
   });
 
   it("never sets reconciliation_status — a refunded bill is resolved, not a queue item", async () => {
@@ -111,9 +111,9 @@ describe("markBillRefunded", () => {
   });
 
   it("does NOT overwrite a bill_provider another attempt already claimed", async () => {
-    const id = await seedBill({ billProvider: "vtpass" });
+    const id = await seedBill({ billProvider: "flutterwave" });
     await markBillRefunded({ transactionId: id, provider: "psb", evidence: "x", note: "y" });
-    expect((await rowOf(id)).bill_provider).toBe("vtpass");
+    expect((await rowOf(id)).bill_provider).toBe("flutterwave");
   });
 
   it("fills bill_provider when nothing claimed it — the actual tx 129 gap", async () => {
@@ -190,7 +190,6 @@ describe("summariseProviderVerdict", () => {
 describe("every refund path records a reason", () => {
   const REFUNDING_MODULES = [
     "psb-bills.ts",
-    "vtpass-bills.ts",
     "flutterwave-bills.ts",
     "bills.ts",
   ] as const;
@@ -206,7 +205,7 @@ describe("every refund path records a reason", () => {
   });
 
   it("keeps the conditional claim on every reconciler refund", () => {
-    for (const mod of ["psb-bills.ts", "vtpass-bills.ts", "flutterwave-bills.ts"]) {
+    for (const mod of ["psb-bills.ts", "flutterwave-bills.ts"]) {
       const src = codeOf(mod);
       expect(src).toContain("claimBillRefund(");
       expect(src).toMatch(/if \(!?claimed[\s&)]/);
@@ -214,7 +213,7 @@ describe("every refund path records a reason", () => {
   });
 
   it("gives every provider's doRefund an evidence argument distinct from the customer message", () => {
-    for (const mod of ["psb-bills.ts", "vtpass-bills.ts", "flutterwave-bills.ts"]) {
+    for (const mod of ["psb-bills.ts", "flutterwave-bills.ts"]) {
       expect(codeOf(mod)).toMatch(
         /const doRefund = async \(message: string, evidence: string\)/,
       );
@@ -222,7 +221,7 @@ describe("every refund path records a reason", () => {
   });
 
   it("passes a distinct evidence string at every doRefund call site", () => {
-    for (const mod of ["psb-bills.ts", "vtpass-bills.ts", "flutterwave-bills.ts"]) {
+    for (const mod of ["psb-bills.ts", "flutterwave-bills.ts"]) {
       const src = codeOf(mod);
       const calls = [...src.matchAll(/(?<!const )\bdoRefund\(/g)];
       expect(calls.length).toBeGreaterThan(0);
@@ -246,7 +245,7 @@ describe("every refund path records a reason", () => {
     expect(src).toContain("bill_auto_refunded");
     expect(src).toMatch(/function reportRefundedBill/);
     expect([...src.matchAll(/reportRefundedBill\(/g)].length).toBeGreaterThanOrEqual(3);
-    for (const provider of ["psb-bills.ts", "vtpass-bills.ts", "flutterwave-bills.ts"]) {
+    for (const provider of ["psb-bills.ts", "flutterwave-bills.ts"]) {
       expect(codeOf(provider)).not.toContain("bill_auto_refunded");
     }
   });
@@ -262,7 +261,7 @@ describe("claimBillRefund", () => {
   async function seedProcessing(): Promise<number> {
     const r = await client.query<{ id: number }>(
       `INSERT INTO transactions (amount, type, status, bill_provider)
-       VALUES ('19000.00', 'cable', 'processing', 'vtpass') RETURNING id`,
+       VALUES ('19000.00', 'cable', 'processing', 'flutterwave') RETURNING id`,
     );
     return r.rows[0]!.id;
   }
@@ -271,22 +270,22 @@ describe("claimBillRefund", () => {
     const id = await seedProcessing();
     const won = await claimBillRefund({
       transactionId: id,
-      provider: "vtpass",
+      provider: "flutterwave",
       evidence: "TRANSACTION FAILED",
-      note: "VTpass reported FAILED on requery of cable #1.",
+      note: "Flutterwave reported FAILED on requery of cable #1.",
     });
     expect(won).toBe(true);
     const row = await rowOf(id);
     expect(row.status).toBe("refunded");
     expect(row.provider_status).toBe("TRANSACTION FAILED");
-    expect(row.reconciliation_note).toContain("VTpass reported FAILED");
+    expect(row.reconciliation_note).toContain("Flutterwave reported FAILED");
   });
 
   it("lets exactly one of two concurrent passes win", async () => {
     const id = await seedProcessing();
     const record = {
       transactionId: id,
-      provider: "vtpass",
+      provider: "flutterwave",
       evidence: "TRANSACTION FAILED",
       note: "first",
     };
@@ -297,7 +296,7 @@ describe("claimBillRefund", () => {
   it("refuses a row another pass already completed, so a delivered bill is never reopened", async () => {
     const id = await seedProcessing();
     await client.query(`UPDATE transactions SET status = 'completed' WHERE id = $1`, [id]);
-    const won = await claimBillRefund({ transactionId: id, provider: "vtpass", evidence: "x", note: "y" });
+    const won = await claimBillRefund({ transactionId: id, provider: "flutterwave", evidence: "x", note: "y" });
     expect(won).toBe(false);
     expect((await rowOf(id)).status).toBe("completed");
   });
@@ -305,7 +304,7 @@ describe("claimBillRefund", () => {
   it("writes nothing at all when it loses", async () => {
     const id = await seedProcessing();
     await client.query(`UPDATE transactions SET status = 'completed' WHERE id = $1`, [id]);
-    await claimBillRefund({ transactionId: id, provider: "vtpass", evidence: "LOSER", note: "loser note" });
+    await claimBillRefund({ transactionId: id, provider: "flutterwave", evidence: "LOSER", note: "loser note" });
     const row = await rowOf(id);
     expect(row.provider_status).toBeNull();
     expect(row.reconciliation_note).toBeNull();

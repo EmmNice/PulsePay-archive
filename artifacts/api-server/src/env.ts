@@ -122,7 +122,6 @@ export const PROVIDER_URL_FALLBACKS: Record<string, string | null> = {
   PSB_VAS_BASE_URL: null,
   SWERV_BASE_URL: "https://sandbox.swervpay.co/api/v1",
   FLW_BASE_URL: "https://api.flutterwave.com",
-  VTPASS_BASE_URL: "https://sandbox.vtpass.com",
   SUREGIFTS_BASE_URL: "https://staging-onlinebusiness.suregifts.com",
 };
 

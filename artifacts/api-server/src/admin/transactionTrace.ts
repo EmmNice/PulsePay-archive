@@ -322,7 +322,7 @@ async function buildBillReconciliation(
         ? "9PSB VAS does not report what a vend cost, so no wholesale figure exists for any 9PSB " +
           "bill. An empty cost here means the provider never told us — NOT that our float was " +
           "untouched. Confirm the charge on the 9PSB statement before concluding nothing was spent."
-        : "No provider cost was recorded. For a VTpass vend that normally means the vend never " +
+        : "No provider cost was recorded. For a vend through the retired VTpass integration that normally means the vend never " +
           "reached a delivered state, since the cost is written from the delivery reply. Treat it " +
           "as unknown rather than as zero.",
     refundLeg: refund

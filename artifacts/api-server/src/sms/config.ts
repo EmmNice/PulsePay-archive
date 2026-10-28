@@ -1,6 +1,7 @@
 export const SUPPORTED_SMS_PROVIDERS = ["termii"] as const;
 
-export const ANNOUNCED_SMS_PROVIDERS = ["vtpass"] as const;
+/** Providers named in configuration ahead of an implementation. None at present. */
+export const ANNOUNCED_SMS_PROVIDERS: readonly string[] = [];
 
 export type SupportedSmsProvider = (typeof SUPPORTED_SMS_PROVIDERS)[number];
 

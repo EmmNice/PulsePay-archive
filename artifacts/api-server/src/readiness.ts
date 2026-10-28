@@ -50,7 +50,6 @@ export type ReadinessCheck =
   | "psbVas"
   | "psbVasDebitAccount"
   | "psbVasReferenceEra"
-  | "vtpass"
   | "suregifts"
   | "suregiftsWebhook"
   | "psbInboundWebhook"
@@ -106,11 +105,6 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
     breaks:
       "Fresh database transaction IDs can reuse old 9PSB references, so new vends are disabled until a permanent globally unique namespace is configured.",
     blocking: true,
-  },
-  vtpass: {
-    envVars: ["VTPASS_API_KEY", "VTPASS_PUBLIC_KEY", "VTPASS_SECRET_KEY"],
-    breaks: "The airtime/data fallback. 9PSB still vends; there is just nothing behind it.",
-    blocking: false,
   },
   suregifts: {
     envVars: ["SUREGIFTS_PUBLIC_KEY", "SUREGIFTS_SECRET_KEY"],
@@ -226,7 +220,6 @@ export interface ProviderFlags {
   /** Credentials can remain usable for recovery while new vending is disabled by a missing era. */
   psbVasRecoveryEnabled?: boolean;
   psbVasDebitAccountConfigured: boolean;
-  vtpassEnabled: boolean;
   swervEnabled: boolean;
   flutterwaveEnabled: boolean;
   emailConfigured: boolean;
@@ -327,7 +320,6 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     psbVasReferenceEra:
       !(flags.psbVasRecoveryEnabled ?? flags.psbVasEnabled) ||
       psbReferenceEraIssue(env.PSB_VAS_REFERENCE_ERA) === null,
-    vtpass: flags.vtpassEnabled,
     suregifts: !!(env.SUREGIFTS_PUBLIC_KEY && env.SUREGIFTS_SECRET_KEY),
     suregiftsWebhook: !!env.SUREGIFTS_WEBHOOK_SECRET,
     psbInboundWebhook: !!(env.PSB_WEBHOOK_USERNAME && env.PSB_WEBHOOK_PASSWORD),
@@ -441,7 +433,6 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
       inboundBankFunding: configured.psbWaas && configured.psbInboundWebhook,
       bills:
         (configured.psbVas && configured.psbVasDebitAccount && configured.psbVasReferenceEra) ||
-        configured.vtpass ||
         configured.flutterwave,
       cardFunding: configured.flutterwave && configured.flutterwaveWebhookSecret,
       virtualCards: configured.cardIssuing,

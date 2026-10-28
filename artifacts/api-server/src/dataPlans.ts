@@ -1,10 +1,5 @@
 import * as psbVas from "./psb-vas.js";
 import { recordProviderFailure } from "./providerDiag.js";
-import {
-  isVtpassOnlyNetwork,
-  vtpassDataPlans,
-  vtpassMnoDataPlans,
-} from "./billers/vtpassDataPlans.js";
 import { flutterwaveDataPlans } from "./billers/flutterwaveDataPlans.js";
 import { detectNetwork } from "@workspace/nigeria";
 import { providersFor } from "./payment/config/ProviderCapabilities.js";
@@ -192,7 +187,6 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
 
   const chain = providersFor("bills");
   const psbEligible = chain.includes("psb") && psbVas.psbVasEnabled;
-  const vtpassEligible = chain.includes("vtpass");
 
   if (!psbEligible) {
     const fallback = await fallbackMnoPlans(chain, await networkNameFor(phone), phone);
@@ -257,17 +251,6 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
       const supported = ["MTN", "AIRTEL", "GLO", "9MOBILE"];
       const named = typeof network === "string" ? network.trim() : "";
       const unsupportedNetwork = named !== "" && !supported.includes(named.toUpperCase());
-
-      if (vtpassEligible && isVtpassOnlyNetwork(named)) {
-        const vtplans = await vtpassDataPlans(named).catch((e: any) => {
-          console.warn(`[DataPlans] VTpass fallback failed for ${named}: ${e?.message}`);
-          return [] as NormalisedDataPlan[];
-        });
-        if (vtplans.length) {
-          cache.set(cacheKey, { plans: vtplans, fetchedAt: Date.now() });
-          return { ...base, available: true, network, plans: vtplans, buckets: bucketsFor(vtplans) };
-        }
-      }
 
       if (!unsupportedNetwork) {
         const fallback = await fallbackMnoPlans(chain.filter((p) => p !== "psb"), network, phone);
@@ -335,8 +318,8 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
  * Bundles from the bills fallback providers, in chain order, for a mobile network.
  *
  * Used whenever 9PSB cannot supply a catalogue: absent from the chain, an empty list (its sandbox
- * returns `data` missing entirely), or an error. VTpass bundles come back tagged so 9PSB skips
- * them; Flutterwave bundles are tagged `flw:` for the same reason.
+ * returns `data` missing entirely), or an error. Flutterwave bundles come back tagged `flw:` so
+ * 9PSB skips them and the chain reaches Flutterwave.
  */
 async function fallbackMnoPlans(
   chain: readonly string[],
@@ -346,13 +329,6 @@ async function fallbackMnoPlans(
   const routed = networkForFallback(network, phone);
   if (!routed) return null;
   for (const provider of chain) {
-    if (provider === "vtpass") {
-      const plans = await vtpassMnoDataPlans(routed).catch((e: any) => {
-        console.warn(`[DataPlans] VTpass catalogue failed for ${routed}: ${e?.message}`);
-        return [] as NormalisedDataPlan[];
-      });
-      if (plans.length) return { network: routed, plans, provider };
-    }
     if (provider === "flutterwave") {
       const plans = await flutterwaveDataPlans(routed).catch((e: any) => {
         recordProviderFailure("flutterwave", "dataBundles", e);
@@ -378,15 +354,18 @@ async function networkNameFor(phone: string): Promise<string | null> {
   }
 }
 
+/** Broadband ISPs, not mobile networks. The mobile-data fallback has no bundles for them. */
+const NON_MNO_NETWORKS = new Set(["SMILE", "SPECTRANET"]);
+
 function networkForFallback(network: string | null, phone: string): string | null {
   const named = typeof network === "string" ? network.trim() : "";
-  if (named) return isVtpassOnlyNetwork(named) ? null : named;
+  if (named) return NON_MNO_NETWORKS.has(named.toUpperCase()) ? null : named;
 
   const detected = detectNetwork(phone);
   if (!detected) return null;
   console.warn(
     `[DataPlans] 9PSB could not name the network for this line either — falling back to the ` +
-      `dialling prefix, which reads ${detected}. A ported number will be refused by VTpass and ` +
+      `dialling prefix, which reads ${detected}. A ported number will be refused by the provider and ` +
       `refunded rather than mis-vended.`,
   );
   return detected;

@@ -179,7 +179,7 @@ describe("KYC failures do not echo identity documents back", () => {
 });
 
 describe("provider diagnostics are admin-only", () => {
-  for (const route of ["psb", "kyc-provider", "swerv", "vtpass"]) {
+  for (const route of ["psb", "kyc-provider", "swerv"]) {
     it(`/api/diag/${route} requires an admin`, () => {
       const decl = routes
         .split("\n")
@@ -196,6 +196,11 @@ describe("provider diagnostics are admin-only", () => {
       expect(decl).toContain("isAdminMiddleware");
     });
   }
+
+  it("no longer registers the retired VTpass diagnostics", () => {
+    expect(routes).not.toContain('"/api/diag/vtpass"');
+    expect(routes).not.toContain('"/api/admin/diag/vtpass"');
+  });
 
   it("leaves /api/diag/readiness public, which is deliberate", () => {
     const decl = routes.split("\n").find((l) => l.includes('app.get("/api/diag/readiness"'));

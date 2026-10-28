@@ -318,7 +318,7 @@ function DataPlansScreen() {
         planId,
         ...(pin ? { pin } : {}),
         ...(biometricAuthorization ? { biometricAuthorization } : {}),
-      // A 9PSB data vend runs ~18s; VTpass is faster. The default read budget is too tight.
+      // A 9PSB data vend runs ~18s. The default read budget is too tight.
       }, { timeoutMs: BILL_REQUEST_TIMEOUT_MS });
       /*
        * The provider's verdict decides the claim. This was an unconditional

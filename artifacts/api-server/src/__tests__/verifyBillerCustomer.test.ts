@@ -107,7 +107,7 @@ describe("broadband is verified before the debit, not after", () => {
 
   it("does not ask 9PSB about broadband", () => {
     const fn = bills.slice(bills.indexOf("export async function verifyBillerCustomer"));
-    const psbBranch = fn.slice(fn.indexOf("psb: ()"), fn.indexOf("vtpass: async"));
+    const psbBranch = fn.slice(fn.indexOf("psb: ()"), fn.indexOf("flutterwave: async"));
     expect(psbBranch).toContain('kind === "broadband"');
     expect(psbBranch).toContain('status: "unsupported"');
   });

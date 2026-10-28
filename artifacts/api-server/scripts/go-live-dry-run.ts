@@ -21,7 +21,7 @@
  * Deliberately, and this is the point of the file rather than a detail of it. Every judgement here
  * comes from the same function the running server uses:
  *
- *   · `assertProviderUsable` — the swerv/vtpass/flutterwave host gate, verbatim, including its message
+ *   · `assertProviderUsable` — the swerv/flutterwave host gate, verbatim, including its message
  *   · `providerUrlWarnings`  — the 9PSB URL checks, which already annotate themselves with
  *                              "PROVIDER_ENV=live, so calls are REFUSED"
  *   · `resolveProviderHost`  — where each provider would actually point

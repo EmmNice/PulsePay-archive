@@ -167,7 +167,7 @@ export function describeReference(reference: string | null | undefined): Referen
     return {
       rail: "VTpass",
       confidence: "proven",
-      basis: "a <timestamp>VT<kind><id> request id, the format vtpass.ts mints",
+      basis: "a <timestamp>VT<kind><id> request id, the format the retired VTpass integration minted",
     };
   }
 

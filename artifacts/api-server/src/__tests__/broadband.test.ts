@@ -1,45 +1,10 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import type { NormalisedDataPlan } from "../dataPlans.js";
-
-const plansMock = vi.fn();
-const configuredMock = vi.fn(() => true);
-
-vi.mock("../billers/vtpassDataPlans.js", () => ({
-  vtpassDataPlans: (...args: unknown[]) => plansMock(...args),
-}));
-vi.mock("../vtpass.js", () => ({
-  vtpassConfigured: () => configuredMock(),
-}));
+import { describe, it, expect } from "vitest";
 
 const { broadbandCatalogue, broadbandProviders, productKeyFor, resolveBroadbandPlan } =
   await import("../broadband.js");
 const { api } = await import("../shared-routes.js");
 
-function plan(over: Partial<NormalisedDataPlan> = {}): NormalisedDataPlan {
-  return {
-    planId: "624",
-    size: "1GB",
-    headline: "1GB",
-    detail: null,
-    validity: "1days",
-    days: 1,
-    price: 300,
-    cadence: "daily",
-    bucket: "day1",
-    label: "1GB",
-    ...over,
-  } as NormalisedDataPlan;
-}
-
-beforeEach(() => {
-  plansMock.mockReset();
-  configuredMock.mockReset();
-  configuredMock.mockReturnValue(true);
-});
-
-afterEach(() => {
-  vi.restoreAllMocks();
-});
+const UNAVAILABLE = "Broadband bundles are not available on this deployment yet.";
 
 describe("the offered providers", () => {
   it("offers exactly Smile and Spectranet", () => {
@@ -67,78 +32,38 @@ describe("the catalogue", () => {
     expect(c.available).toBe(false);
     expect(c.provider).toBeNull();
     expect(c.reason).toMatch(/Smile and Spectranet/);
-    expect(plansMock, "an unknown provider must not reach VTpass").not.toHaveBeenCalled();
   });
 
   it("accepts the provider name in any casing", async () => {
-    plansMock.mockResolvedValue([plan()]);
     const c = await broadbandCatalogue("smile");
-    expect(c.available).toBe(true);
     expect(c.provider).toBe("Smile");
+    expect(c.accountLabel).toBeTruthy();
   });
 
-  it("says so honestly when VTpass is not configured", async () => {
-    configuredMock.mockReturnValue(false);
-    const c = await broadbandCatalogue("Smile");
-    expect(c.available).toBe(false);
-    expect(c.reason).toMatch(/not available on this deployment/i);
-    expect(plansMock).not.toHaveBeenCalled();
-  });
-
-  it("does not report an empty catalogue as a working one", async () => {
-    plansMock.mockResolvedValue([]);
-    const c = await broadbandCatalogue("Smile");
-    expect(c.available).toBe(false);
-    expect(c.reason).toMatch(/could not load/i);
-  });
-
-  it("survives a provider outage without throwing", async () => {
-    plansMock.mockRejectedValue(new Error("upstream timeout"));
-    const c = await broadbandCatalogue("Smile");
-    expect(c.available).toBe(false);
-    expect(c.plans).toEqual([]);
-  });
-
-  it("groups bundles into duration buckets, like the mobile-data catalogue", async () => {
-    plansMock.mockResolvedValue([
-      plan({ planId: "624", days: 1, bucket: "day1" }),
-      plan({ planId: "625", days: 30, bucket: "monthly", cadence: "monthly" }),
-    ]);
-    const c = await broadbandCatalogue("Smile");
-    expect(c.available).toBe(true);
-    expect(c.plans).toHaveLength(2);
-    expect(c.buckets.length).toBeGreaterThan(0);
+  it("says honestly that no bills provider sells broadband bundles yet", async () => {
+    for (const provider of ["Smile", "Spectranet"]) {
+      const c = await broadbandCatalogue(provider);
+      expect(c.available, provider).toBe(false);
+      expect(c.reason).toBe(UNAVAILABLE);
+      expect(c.plans).toEqual([]);
+      expect(c.buckets).toEqual([]);
+    }
   });
 });
 
 describe("resolving a plan for a purchase — the price authority", () => {
-  it("refuses a planId the provider is not selling", async () => {
-    plansMock.mockResolvedValue([plan({ planId: "624" })]);
-    const r = await resolveBroadbandPlan("Smile", "not-a-real-plan");
-    expect("error" in r).toBe(true);
+  it("refuses every plan while the catalogue is unavailable, so nothing can be debited", async () => {
+    for (const planId of ["624", "vt-1000", "not-a-real-plan"]) {
+      const r = await resolveBroadbandPlan("Smile", planId);
+      expect("error" in r, planId).toBe(true);
+      if ("error" in r) expect(r.error).toBe(UNAVAILABLE);
+    }
   });
 
-  it("takes the price from the catalogue, not from the caller", async () => {
-    plansMock.mockResolvedValue([plan({ planId: "624", price: 300 })]);
-    const r = await resolveBroadbandPlan("Smile", "624");
-    expect("error" in r).toBe(false);
-    if ("error" in r) return;
-    expect(r.plan.price).toBe(300);
-    expect(r.provider).toBe("Smile");
-  });
-
-  it("refuses everything while the catalogue is unavailable", async () => {
-    configuredMock.mockReturnValue(false);
-    const r = await resolveBroadbandPlan("Smile", "624");
+  it("refuses an unknown provider with the provider message, not the unavailable one", async () => {
+    const r = await resolveBroadbandPlan("Starlink", "624");
     expect("error" in r).toBe(true);
-  });
-
-  it("will not resolve one provider's plan against the other", async () => {
-    plansMock.mockImplementation((p: string) =>
-      Promise.resolve(p === "Smile" ? [plan({ planId: "624" })] : [plan({ planId: "vt-1000" })]),
-    );
-    const r = await resolveBroadbandPlan("Spectranet", "624");
-    expect("error" in r).toBe(true);
+    if ("error" in r) expect(r.error).toMatch(/Smile and Spectranet/);
   });
 });
 

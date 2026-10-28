@@ -10,7 +10,6 @@ import {
 } from "@workspace/db";
 import { db } from "../db.js";
 import { getBillerCatalogue, slugifyPlanName } from "../billerCatalogue.js";
-import { getVtpassVariations, serviceIdFor } from "../billers/vtpassCatalogue.js";
 import { declaredProviderEnvironment } from "../payment/config/providerEnvironment.js";
 import { legacyMappingSummary } from "./legacyBridge.js";
 import { resolveStorefront } from "./resolve.js";
@@ -334,18 +333,6 @@ export function registerBillCatalogueAdminRoutes(app: Express, gates: BillCatalo
       const identityFor = async (m: (typeof mappings)[number]) => {
         const code = m.providerProductCode?.trim() || null;
         if (!code) return { provider: m.provider, providerProductCode: null, providerName: null, providerCost: null, found: false };
-        if (m.provider === "vtpass") {
-          const svc = m.providerBillerId?.trim() || serviceIdFor("cable", biller.publicId) || "";
-          const variations = svc ? await getVtpassVariations(svc).catch(() => []) : [];
-          const hit = variations.find((v) => v.variation_code === code.split(":").pop());
-          return {
-            provider: m.provider,
-            providerProductCode: code,
-            providerName: hit?.name ?? null,
-            providerCost: hit ? Number.parseFloat(String(hit.variation_amount)) : null,
-            found: Boolean(hit),
-          };
-        }
         const hit = providerPackages.find((x) => (x.itemId ?? "") === code);
         return {
           provider: m.provider,

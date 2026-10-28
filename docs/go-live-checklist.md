@@ -57,9 +57,6 @@ in `production-readiness-audit-2026-10.md`.
 
 ## Environment still pointing at sandboxes
 
-- **`VTPASS_BASE_URL` is unset**, so it defaults to the VTpass **sandbox**. Must be
-  `https://vtpass.com` before launch. Sandbox prices are fiction — a DStv bouquet quoted ₦7,900
-  there against ₦19,000 live — and the bill-price guard compares the two.
 - **`SWERV_BASE_URL` is unset**, so the card issuer defaults to
   `https://sandbox.swervpay.co/api/v1`. Must be the production host before launch. This one is
   quieter than the others and worse for it: an unset variable produces NO warning anywhere,

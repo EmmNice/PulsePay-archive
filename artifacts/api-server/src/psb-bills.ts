@@ -27,7 +27,6 @@ import { recordProviderCost } from "./billProviderCost.js";
 /* 9PSB rejects anything that is not a valid NGN number, and a smartcard id is not one. */
 import { normalizeNgPhone } from "./localAuth.js";
 import { isFlutterwaveTaggedPlanId } from "./billers/flutterwavePlanTag.js";
-import { isVtpassTaggedPlanId } from "./billers/vtpassPlanTag.js";
 import { RECONCILIATION_REQUIRED } from "./migrate_reconciliation.js";
 import { describeBackoff, isRequeryDue } from "./bills/requeryBackoff.js";
 import { claimBillRefund, markBillRefunded } from "./bills/outcomeRecord.js";
@@ -373,10 +372,8 @@ async function resolveBillerId(kind: "electricity" | "cable", productKey: string
  * caller reports `unconfigured` WITHOUT sending anything. That is the safe direction: the chain moves
  * on with no vend attempted, rather than buying a package nobody agreed to.
  *
- * Deliberately the same rule `resolveVtpassPackage` already applies for the same reason — see the
- * price-guard note in billers/vtpassCatalogue.ts. Matching on the human name would be worse than
- * useless: "Compact" is a prefix of "Compact Plus", so a ₦19,000 bouquet would satisfy a ₦12,400
- * purchase.
+ * Matching on the human name would be worse than useless: "Compact" is a prefix of "Compact Plus",
+ * so a ₦19,000 bouquet would satisfy a ₦12,400 purchase.
  */
 
 /*
@@ -790,7 +787,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
      *
      * The network is the whole product key for airtime and its first half for data. Reading it
      * here — before the try block, before any request — is what makes `unconfigured` truthful:
-     * no vend can have started, so `bills.ts` is free to try VTpass.
+     * no vend can have started, so `bills.ts` is free to try the next provider.
      */
     const topupNetwork =
       opts.kind === "airtime" ? opts.productKey : opts.productKey.split(":")[0];
@@ -803,12 +800,12 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
     }
 
     /*
-     * ── A BUNDLE THAT CAME FROM VTPASS IS NOT OURS TO VEND ─────────────────
+     * ── A BUNDLE THAT CAME FROM FLUTTERWAVE IS NOT OURS TO VEND ────────────
      *
-     * When 9PSB's own catalogue call fails, `dataPlans.ts` serves VTpass's bundles instead so mobile
-     * data does not go dark. Those plan ids are tagged `vt:` precisely because of this line.
+     * When 9PSB's own catalogue call fails, `dataPlans.ts` serves Flutterwave's bundles instead so
+     * mobile data does not go dark. Those plan ids are tagged `flw:` precisely because of this line.
      *
-     * Without the check, the id would be a VTpass `variation_code` and we sell the network, so the
+     * Without the check, the id would be a Flutterwave item code and we sell the network, so the
      * test above passes and a vend is ATTEMPTED here against a product 9PSB has never heard of. That
      * rejection is definitive, a definitive rejection is `refunded`, and `refunded` is terminal —
      * `canFallBack` in bills.ts is exactly `unconfigured` and nothing else. So the customer would be
@@ -822,14 +819,6 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
       console.log(
         `[9PsbBills] data ${reference} — "${opts.productKey}" is a Flutterwave bundle, ` +
           `reporting unconfigured without attempting a vend so the chain reaches Flutterwave`,
-      );
-      return { status: "unconfigured" };
-    }
-
-    if (opts.kind === "data" && isVtpassTaggedPlanId(opts.productKey.split(":").slice(1).join(":"))) {
-      console.log(
-        `[9PsbBills] data ${reference} — "${opts.productKey}" is a VTpass-sourced bundle, ` +
-          `reporting unconfigured without attempting a vend so the chain reaches VTpass`,
       );
       return { status: "unconfigured" };
     }
@@ -1280,8 +1269,8 @@ export async function reconcilePendingBills(): Promise<void> {
      *
      * What this DOES exclude is a row another provider has claimed. That used to be merely noisy
      * (a wasted requery against the wrong API, harmless because refunds are idempotent) but it is
-     * no longer safe: a VTpass reference is not recomputable, so `billReference(kind, tx.id)`
-     * would fabricate a 9PSB-shaped reference for a VTpass vend and requery a transaction 9PSB
+     * no longer safe: another provider's reference is not recomputable, so `billReference(kind, tx.id)`
+     * would fabricate a 9PSB-shaped reference for that vend and requery a transaction 9PSB
      * has never heard of — and a "not found" answer on somebody else's row must never reach the
      * refund branch.
      */
@@ -1305,7 +1294,7 @@ export async function reconcilePendingBills(): Promise<void> {
 
   for (const tx of stale) {
     /*
-     * Backoff, shared with the VTpass reconciler so the two cannot drift apart.
+     * Backoff, shared with the other providers' reconcilers so they cannot drift apart.
      *
      * Filtered here rather than in the query above on purpose: the expensive thing being rationed is
      * the provider HTTP call, not the indexed read, and a pure function over the fetched row is

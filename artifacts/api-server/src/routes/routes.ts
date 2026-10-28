@@ -325,9 +325,6 @@ import {
   describeProvisioningGaps,
 } from "@workspace/onboarding-profile";
 import * as psbVas from "../psb-vas";
-import * as vtpassApi from "../vtpass";
-import { handleVtpassCallback } from "../webhooks/vtpassCallback";
-import { vtpassCatalogueStatus } from "../billers/vtpassCatalogue";
 import { broadbandCatalogue, broadbandProviders, resolveBroadbandPlan } from "../broadband";
 import { paymentConfig } from "../payment/config/PaymentConfig.js";
 import { PaymentError } from "../payment/types/errors";
@@ -369,11 +366,6 @@ import {
 import { sweepCardBalanceDrift } from "../cards/driftSweep";
 import { sweepWalletBalanceDrift } from "../wallet/driftSweep";
 import { sweepLedgerVerification, findingsFrom } from "../ledgerVerifySweep";
-import { sweepVasPrepaid } from "../vas/vtpassSweep";
-import { reconcileVtpassPrepaid } from "../vas/vtpassReconciliation";
-import { recordVasTopup } from "../migrate_vas_prepaid";
-import { findPinnedOpeningPosition } from "../vas/openingPosition";
-import { cutoverPosture, openingCaptureEligibility } from "../vas/providerCutover";
 import { floatEvidenceReport } from "../vas/providerFloatEvidence";
 import { verifyLiveLedger, describeVerification } from "../ledgerVerify";
 import { replayDeferredCardEvents } from "../cards/deferredCardEvents";
@@ -989,7 +981,6 @@ export async function registerRoutes(
       psbVasEnabled: psbVas.psbVasEnabled,
       psbVasRecoveryEnabled: psbVas.psbVasRecoveryEnabled,
       psbVasDebitAccountConfigured: psbVas.psbVasDebitAccountConfigured,
-      vtpassEnabled: paymentConfig.vtpass.enabled,
       swervEnabled: paymentConfig.swerv.enabled,
       flutterwaveEnabled: flutterwave.flutterwaveEnabled,
       emailConfigured: emailDeliverable(),
@@ -8339,19 +8330,6 @@ export async function registerRoutes(
     });
   }
 
-  app.post("/api/webhooks/vtpass", webhookIpAllowlist, async (req: any, res) => {
-    try {
-      await handleVtpassCallback(req, res);
-    } catch (e: any) {
-      console.error("[VTpass Callback] handler threw:", e?.message ?? e);
-      if (!res.headersSent) res.status(200).json({ response: "success" });
-    }
-  });
-
-  app.get("/api/webhooks/vtpass/ping", (_req, res) => {
-    res.json({ ok: true, provider: "vtpass" });
-  });
-
   app.post("/api/webhooks/:provider", webhookIpAllowlist, async (req: any, res) => {
     const slug = String(req.params.provider ?? "").toLowerCase();
 
@@ -13534,9 +13512,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           exceptions: { counts, rows: exceptions },
           coverage: {
             note:
-              "Float-versus-refund checks rely on the provider reporting what a vend cost. VTpass " +
-              "does; 9PSB VAS does not, so no 9PSB vend produces a wholesale figure and those two " +
-              "checks cover VTpass only. The other three checks cover both providers.",
+              "Float-versus-refund checks rely on the provider reporting what a vend cost. 9PSB VAS " +
+              "does not, so those two checks have no rows to compare until a provider that reports " +
+              "cost is in the chain. The other three checks cover every provider.",
           },
         });
       } catch (e: any) {
@@ -13579,177 +13557,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         });
       } catch (e: any) {
         internalError(res, e, "Could not read ledger verification state");
-      }
-    },
-  );
-
-  app.get(
-    "/api/admin/diag/vas-prepaid",
-    isAdminMiddleware,
-    isSuperAdminMiddleware,
-    async (req: any, res) => {
-      try {
-        if (String(req.query?.refresh ?? "") === "1") {
-          await sweepVasPrepaid();
-        }
-        const report = await reconcileVtpassPrepaid();
-        const pinned = await findPinnedOpeningPosition("vtpass").catch(() => null);
-        res.json({
-          ...report,
-          cutover: {
-            posture: cutoverPosture("vtpass"),
-            eligibility: openingCaptureEligibility("vtpass"),
-            pinnedOpeningPosition: pinned,
-          },
-          floatEvidence: floatEvidenceReport(),
-          coverage: {
-            note:
-              "Reconciled: every VTpass vend against its provider-reported cost, and the total " +
-              "drawdown against asset:vas_prepaid. Once an opening position is pinned and every " +
-              "top-up is attested, the float's absolute level reconciles too and the status becomes " +
-              "RECONCILED; until then it is DRAWDOWN_RECONCILED and `unexplainedDeltaMinor` states " +
-              "the gap. No top-up entry is ever inferred to close it. " +
-              "Every figure here is scoped to the `environment` field: sandbox snapshots and sandbox " +
-              "top-ups are never used as production evidence, and rows from another environment are " +
-              "reported as `foreignEnvironmentTopupMinor` rather than netted off. " +
-              "`unattestedIncrease` is money that arrived in the float with no attestation — VTpass " +
-              "has no statement endpoint, so the amount is detectable but its provenance is not, and " +
-              "it stays a finding until somebody records the transfer with its bank reference. " +
-              "9PSB VAS reports neither a pooled balance nor a cost, so its volume is counted as " +
-              "UNEVIDENCED_PROVIDER, never folded into the reconciled figure, and its own float's " +
-              "opening position stays BLOCKED — see `floatEvidence`.",
-          },
-        });
-      } catch (e: any) {
-        internalError(res, e, "Could not read the VAS prepaid reconciliation");
-      }
-    },
-  );
-
-  app.post(
-    "/api/admin/vas/topups",
-    isAdminMiddleware,
-    isFinanceAdminMiddleware,
-    async (req: any, res) => {
-      try {
-        const { amount, providerReference, source, occurredAt, note, observedBalance } = req.body ?? {};
-
-        const amountCheck = parseCustomerAmount(amount);
-        if (!amountCheck.ok) {
-          res.status(400).json({
-            code: amountCheck.reason === "TOO_PRECISE" ? "AMOUNT_PRECISION" : "INVALID_AMOUNT",
-            message: amountCheck.message,
-          });
-          return;
-        }
-
-        const allowedSources = [
-          "MANUAL_BANK_TRANSFER",
-          "PROVIDER_CREDIT",
-          "OPENING_POSITION",
-          "ADJUSTMENT",
-        ];
-        if (!allowedSources.includes(String(source))) {
-          res.status(400).json({
-            code: "INVALID_SOURCE",
-            message: `source must be one of ${allowedSources.join(", ")}.`,
-          });
-          return;
-        }
-
-        const reference = String(providerReference ?? "").trim();
-        if (!reference) {
-          res.status(400).json({
-            code: "REFERENCE_REQUIRED",
-            message:
-              "A provider or bank reference is required — it is what makes this row checkable against " +
-              "the provider's own record, and what makes recording it twice harmless.",
-          });
-          return;
-        }
-
-        const when = occurredAt ? new Date(String(occurredAt)) : new Date();
-        if (Number.isNaN(when.getTime())) {
-          res.status(400).json({ code: "INVALID_DATE", message: "occurredAt is not a valid date." });
-          return;
-        }
-        if (when.getTime() > Date.now() + 60_000) {
-          res.status(400).json({
-            code: "OCCURRED_IN_FUTURE",
-            message: "occurredAt cannot be in the future.",
-          });
-          return;
-        }
-
-        const observed = observedBalance === undefined || observedBalance === null
-          ? null
-          : parseCustomerAmount(observedBalance);
-        if (observed && !observed.ok) {
-          res.status(400).json({ code: "INVALID_OBSERVED_BALANCE", message: observed.message });
-          return;
-        }
-
-        const result = await recordVasTopup({
-          provider: "vtpass",
-          amountMinor: amountCheck.kobo,
-          providerReference: reference,
-          source: source as any,
-          occurredAt: when,
-          recordedBy: String(req.staff?.id ?? getUserId(req)),
-          note: note ? String(note).slice(0, 500) : null,
-          observedBalanceMinor: observed && observed.ok ? observed.kobo : null,
-        });
-
-        if (!result.ok) {
-          res.status(400).json({ code: "TOPUP_REJECTED", message: result.reason });
-          return;
-        }
-
-        await auditLog(req, "VAS_TOPUP_RECORDED", "vas_provider_topup", String(result.id), {
-          provider: "vtpass",
-          amount: amountCheck.naira,
-          providerReference: reference,
-          source,
-          occurredAt: when.toISOString(),
-          duplicate: result.duplicate,
-        });
-
-        res.status(result.duplicate ? 200 : 201).json({
-          id: result.id,
-          journalRef: result.journalRef,
-          duplicate: result.duplicate,
-          amount: amountCheck.naira,
-          message: result.duplicate
-            ? "This reference was already recorded. Nothing was double-counted."
-            : "Top-up recorded and journalled.",
-        });
-      } catch (e: any) {
-        internalError(res, e, "Could not record the VAS top-up");
-      }
-    },
-  );
-
-  app.get(
-    "/api/admin/vas/topups",
-    isAdminMiddleware,
-    isFinanceAdminMiddleware,
-    async (req: any, res) => {
-      try {
-        const raw = Number.parseInt(String(req.query?.limit ?? ""), 10);
-        const limit = Number.isFinite(raw) && raw > 0 ? Math.min(raw, 500) : 100;
-        const result: any = await db.execute(sql`
-          SELECT id, provider, amount_minor, provider_reference, source, occurred_at,
-                 recorded_at, recorded_by, note, observed_balance_minor, journal_ref,
-                 environment, declared_environment, provider_host, captured_at, evidence_digest
-            FROM vas_provider_topup
-           WHERE provider = 'vtpass'
-           ORDER BY occurred_at DESC, id DESC
-           LIMIT ${limit}
-        `);
-        const rows = (result?.rows ?? result) as any[];
-        res.json({ count: rows.length, rows });
-      } catch (e: any) {
-        internalError(res, e, "Could not read the VAS top-up trail");
       }
     },
   );
@@ -17799,7 +17606,6 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   const BILL_MAP_PROVIDERS = {
     psb: { get: () => bills.getProductMap(), set: (m: any) => bills.setProductMap(m) },
     flutterwave: { get: () => bills.getFlutterwaveProductMap(), set: (m: any) => bills.setFlutterwaveProductMap(m) },
-    vtpass: { get: () => bills.getVtpassProductMap(), set: (m: any) => bills.setVtpassProductMap(m) },
   } as const;
 
   const billMapFor = (raw: unknown) => {
@@ -17826,37 +17632,6 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (err: any) {
       internalError(res, err, "Failed to save bills mapping");
     }
-  });
-
-  app.get(["/api/diag/vtpass", "/api/admin/diag/vtpass"], isAdminMiddleware, async (_req, res) => {
-    const cfg = paymentConfig.vtpass;
-    const out: Record<string, unknown> = {
-      configured: cfg.enabled,
-      baseUrl: cfg.baseUrl,
-      mode: cfg.isLive ? "live" : "sandbox",
-      keys: { apiKey: !!cfg.apiKey, publicKey: !!cfg.publicKey, secretKey: !!cfg.secretKey },
-      lowBalanceThreshold: cfg.lowBalanceThreshold,
-      callbackUrl: `${(process.env.APP_URL ?? "https://pulsepay.com.ng").replace(/\/+$/, "")}/api/webhooks/vtpass`,
-      catalogue: vtpassCatalogueStatus(),
-    };
-    if (!cfg.enabled) {
-      out.hint = "Set VTPASS_API_KEY, VTPASS_PUBLIC_KEY and VTPASS_SECRET_KEY. All three are required — VTpass authenticates GET with the public key and POST with the secret key.";
-      res.json(out);
-      return;
-    }
-    try {
-      const balance = await vtpassApi.walletBalance();
-      out.balance = balance;
-      out.balanceReadable = balance !== null;
-      out.lowBalance = balance !== null && balance < cfg.lowBalanceThreshold;
-      if (out.lowBalance) {
-        out.warning = `VTpass wallet is below ₦${cfg.lowBalanceThreshold.toLocaleString("en-NG")}. Vends will start failing with code 018 (LOW WALLET BALANCE).`;
-      }
-    } catch (err: any) {
-      out.balanceReadable = false;
-      out.error = String(err?.message ?? err);
-    }
-    res.json(out);
   });
 
   app.get("/api/admin/velocity", isAdminMiddleware, async (_req, res) => {
@@ -18446,18 +18221,10 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       () => runLedgerVerify("Scheduled run"),
     );
 
-    const VAS_PREPAID_INTERVAL_MS = 60 * 60 * 1000;
-    const runVasPrepaid = (label: string) =>
-      sweepVasPrepaid().catch((e: any) =>
-        console.error(`[VasPrepaid] ${label} failed:`, e?.message),
-      );
-    setTimeout(() => void runVasPrepaid("Boot run"), 210_000);
-    setInterval(() => void runVasPrepaid("Scheduled run"), VAS_PREPAID_INTERVAL_MS);
-
     console.log(
       "[CardRecon] funding reconciliation every 2 min; balance drift detection every 30 min; " +
         "deferred webhook replay every 20 s; wallet drift detection every 30 min; " +
-        "ledger verification every 30 min; VTpass prepaid reconciliation every 60 min.",
+        "ledger verification every 30 min.",
     );
   })();
 

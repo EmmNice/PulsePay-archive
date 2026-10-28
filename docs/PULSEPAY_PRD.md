@@ -167,7 +167,7 @@ fee, authorise with transaction PIN. Minimum ₦100.
 ## 6. Bills: airtime, data, electricity, cable, broadband
 
 Orchestration is in `src/bills.ts` (`dispatchBill`, `BILL_RECONCILERS`). Per-provider implementations are
-`src/psb-bills.ts`, `src/flutterwave-bills.ts`, `src/vtpass-bills.ts`.
+`src/psb-bills.ts`, `src/flutterwave-bills.ts`.
 
 **Contract, identical across providers:** the caller debits the wallet first, then calls `deliverBill()`.
 A confirmed provider failure refunds atomically and marks the debit `refunded`. An indeterminate outcome is
@@ -178,10 +178,10 @@ provider (`9P<KIND><txId>`, `FW<KIND><txId>`) so a mixed-mode migration window c
 `DEFAULTS.bills` in `src/payment/config/ProviderCapabilities.ts` is **`["psb", "flutterwave"]`**. 9PSB is
 primary, Flutterwave is the fallback. Overridable with `PROVIDER_BILLS`.
 
-VTpass was removed from the default chain (Sept 2026) to avoid maintaining float with a third bills
-provider. `src/vtpass-bills.ts`, its adapter and its reconciler are retained because historical rows carry
-VTpass references and must stay reconcilable and attributable. `vtpass` remains in `KNOWN_PROVIDERS`, so
-setting `PROVIDER_BILLS=vtpass` re-enables it; nothing routes to it by default and it is absent from all
+VTpass was removed from the default chain (Sept 2026) and its integration was deleted (Oct 2026). The one
+historical VTpass row in production was already refunded. `vtpass` is no longer a provider name the
+configuration accepts; admin attribution still labels historical VTpass rows, and the
+`bill_catalogue_mapping` CHECK still allows the value so old rows stay valid. It is absent from all
 admin dropdowns.
 
 ### Per-service notes
@@ -273,8 +273,8 @@ before/after values.
 | `GET .../legacy-mappings`, `GET .../search` | Legacy control-key view, search |
 
 A separate pre-catalogue surface still exists and is **super-admin only**:
-`GET`/`PUT /api/admin/bills/mapping?provider=psb|flutterwave|vtpass`, writing the
-`bills_product_map_9psb` / `bills_product_map_flw` / `bills_product_map_vtpass` control keys. Flutterwave
+`GET`/`PUT /api/admin/bills/mapping?provider=psb|flutterwave`, writing the
+`bills_product_map_9psb` / `bills_product_map_flw` control keys. Flutterwave
 depends on this one (see the gap below), plus
 `GET /api/admin/bills/catalog?provider=flutterwave` for code discovery.
 
@@ -583,7 +583,7 @@ unchanged, so a genuinely malformed number still fails as a real error rather th
 choice (`bankCode` vs `nibssBankCode`) for other banks is unconfirmed. Both can produce silent provider
 errors.
 
-**Broadband needs re-verification.** It was served by VTpass, which is no longer in the default chain.
+**Broadband is unavailable.** It was served only by VTpass, which has been removed; the catalogue reports "not available" until a bills provider that sells Smile/Spectranet bundles is added.
 
 **No cable package is currently on sale.** All fourteen cable bouquets are mapped to providers but none has
 a `retail_amount`, so the storefront hides them and `resolveVend` refuses `RETAIL_PRICE_UNSET`. This is the
@@ -785,7 +785,6 @@ artifacts/api-server/src/
   billerCatalogue.ts      live read-only 9PSB product feed (cost and existence, never price)
   psb-waas.ts psb-vas.ts psb-bills.ts psb-transfers.ts    9PSB
   flutterwave.ts flutterwave-bills.ts                     Flutterwave
-  vtpass-bills.ts                                         retained for historical rows only
   payment/                adapters, PaymentConfig, ProviderCapabilities (routing)
   cards/                  issuance, fees, fx, reconciliation
   vault/ subscriptions/ vouchers/                         savings, recurring, PulseGifts

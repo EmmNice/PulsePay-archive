@@ -32,13 +32,13 @@ describe("the declaration", () => {
 describe("resolution — the key swap", () => {
   it("sandbox is unchanged from the behaviour that shipped, so nothing breaks today", () => {
     expect(resolveProviderHost("swerv", env()).url).toBe("https://sandbox.swervpay.co/api/v1");
-    expect(resolveProviderHost("vtpass", env()).url).toBe("https://sandbox.vtpass.com");
+    expect(resolveProviderHost("suregifts", env()).url).toBe("https://staging-onlinebusiness.suregifts.com");
   });
 
   it("declaring live switches every provider to its live host with no other change", () => {
     const live = env({ PROVIDER_ENV: "live" });
     expect(resolveProviderHost("swerv", live).url).toBe("https://api.swervpay.co/api/v1");
-    expect(resolveProviderHost("vtpass", live).url).toBe("https://vtpass.com");
+    expect(resolveProviderHost("suregifts", live).url).toBe("https://onlinebusiness.suregifts.com");
     expect(providerEnvironmentReport(live).consistent).toBe(true);
   });
 
@@ -49,9 +49,9 @@ describe("resolution — the key swap", () => {
   });
 
   it("trailing slashes cannot produce a double-slashed path", () => {
-    expect(resolveProviderHost("vtpass", env({ VTPASS_BASE_URL: "https://vtpass.com/" })).url).toBe(
-      "https://vtpass.com",
-    );
+    expect(
+      resolveProviderHost("suregifts", env({ SUREGIFTS_BASE_URL: "https://onlinebusiness.suregifts.com/" })).url,
+    ).toBe("https://onlinebusiness.suregifts.com");
   });
 });
 
@@ -63,15 +63,18 @@ describe("fail closed — a live declaration served by a sandbox host", () => {
   });
 
   it("the error names the variable and both ways out", () => {
-    const bad = env({ PROVIDER_ENV: "live", VTPASS_BASE_URL: "https://sandbox.vtpass.com" });
+    const bad = env({
+      PROVIDER_ENV: "live",
+      SUREGIFTS_BASE_URL: "https://staging-onlinebusiness.suregifts.com",
+    });
     let message = "";
     try {
-      assertProviderUsable("vtpass", bad);
+      assertProviderUsable("suregifts", bad);
     } catch (e) {
       message = (e as Error).message;
     }
-    expect(message).toContain("VTPASS_BASE_URL");
-    expect(message).toContain("https://vtpass.com");
+    expect(message).toContain("SUREGIFTS_BASE_URL");
+    expect(message).toContain("https://onlinebusiness.suregifts.com");
     expect(message).toContain("PROVIDER_ENV=sandbox");
   });
 
@@ -86,8 +89,8 @@ describe("fail closed — a live declaration served by a sandbox host", () => {
     const report = providerEnvironmentReport(partial);
     expect(report.consistent).toBe(false);
     expect(report.providers.swerv.mismatched).toBe(true);
-    expect(report.providers.vtpass.mismatched).toBe(false);
-    expect(() => assertProviderUsable("vtpass", partial)).not.toThrow();
+    expect(report.providers.suregifts.mismatched).toBe(false);
+    expect(() => assertProviderUsable("suregifts", partial)).not.toThrow();
   });
 });
 
@@ -106,15 +109,21 @@ describe("the host table is complete and honest", () => {
     expect(resolveProviderHost("flutterwave", live).mismatched).toBe(false);
   });
 
-  it("PaymentConfig reads its Swerv and VTpass hosts from here, not from its own fallback", () => {
+  it("no longer carries a VTpass host, since VTpass is no longer integrated", () => {
+    expect(Object.keys(PROVIDER_HOSTS)).not.toContain("vtpass");
+    expect(Object.keys(providerEnvironmentReport(env()).providers)).not.toContain("vtpass");
+  });
+
+  it("PaymentConfig reads its Swerv and Suregifts hosts from here, not from its own fallback", () => {
     const src = require("node:fs").readFileSync(
       require("node:path").join(__dirname, "..", "PaymentConfig.ts"),
       "utf8",
     );
     const code = src.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/^\s*\/\/.*$/gm, " ");
     expect(code).toMatch(/resolveProviderHost\("swerv"\)/);
-    expect(code).toMatch(/resolveProviderHost\("vtpass"\)/);
+    expect(code).toMatch(/resolveProviderHost\("suregifts"\)/);
     expect(code).not.toMatch(/SWERV_BASE_URL\s*\?\?/);
-    expect(code).not.toMatch(/VTPASS_BASE_URL\s*\?\?/);
+    expect(code).not.toMatch(/SUREGIFTS_BASE_URL\s*\?\?/);
+    expect(code).not.toMatch(/vtpass/i);
   });
 });

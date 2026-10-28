@@ -384,7 +384,7 @@ describe("requery bookkeeping", () => {
 describe("scope", () => {
   it("does not touch a row another provider has claimed", async () => {
     const { walletId, txId } = await seedProcessing({ minutesOld: 90 });
-    await client.query(`UPDATE transactions SET bill_provider = 'vtpass' WHERE id = $1`, [txId]);
+    await client.query(`UPDATE transactions SET bill_provider = 'flutterwave' WHERE id = $1`, [txId]);
 
     await reconcilePendingBills();
 

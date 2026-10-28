@@ -6,7 +6,6 @@ const FLAGS: ProviderFlags = {
   psbWaasEnabled: false,
   psbVasEnabled: false,
   psbVasDebitAccountConfigured: false,
-  vtpassEnabled: false,
   swervEnabled: false,
   flutterwaveEnabled: false,
   emailConfigured: false,
@@ -101,7 +100,6 @@ describe("a sandbox provider host is blocking in production", () => {
         PSB_BASE_URL: LIVE,
         PSB_VAS_BASE_URL: LIVE,
         SWERV_BASE_URL: "https://api.swervpay.co/api/v1",
-        VTPASS_BASE_URL: "https://vtpass.com",
         SUREGIFTS_BASE_URL: "https://onlinebusiness.suregifts.com",
       }),
       flags({ psbVasEnabled: true }),
@@ -113,7 +111,7 @@ describe("a sandbox provider host is blocking in production", () => {
 
   it("blocks when the card issuer's URL is merely absent", () => {
     const r = computeReadiness(
-      prodEnv({ PSB_BASE_URL: LIVE, PSB_VAS_BASE_URL: LIVE, VTPASS_BASE_URL: "https://vtpass.com" }),
+      prodEnv({ PSB_BASE_URL: LIVE, PSB_VAS_BASE_URL: LIVE }),
       flags({ psbVasEnabled: true }),
     );
     expect(r.checks.providerHostsLive.configured).toBe(false);
@@ -148,7 +146,6 @@ describe("a sandbox provider host is blocking in production", () => {
       "PSB_VAS_BASE_URL",
       "SWERV_BASE_URL",
       "FLW_BASE_URL",
-      "VTPASS_BASE_URL",
       "SUREGIFTS_BASE_URL",
     ]);
   });

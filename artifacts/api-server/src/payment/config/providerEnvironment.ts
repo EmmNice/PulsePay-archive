@@ -8,11 +8,6 @@ export const PROVIDER_HOSTS = {
     live: "https://api.swervpay.co/api/v1",
     envVar: "SWERV_BASE_URL",
   },
-  vtpass: {
-    sandbox: "https://sandbox.vtpass.com",
-    live: "https://vtpass.com",
-    envVar: "VTPASS_BASE_URL",
-  },
   flutterwave: {
     sandbox: "https://api.flutterwave.com",
     live: "https://api.flutterwave.com",

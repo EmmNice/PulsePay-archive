@@ -12,13 +12,17 @@ const COMPLIANCE_LABELS: Record<ProviderName, ComplianceProvider> = {
   psb: "PSB",
   flutterwave: "FLUTTERWAVE",
   swerv: "CARD_PROVIDER",
-  vtpass: "VTPASS",
   mock: "SYSTEM",
+};
+
+/** Retired providers. Their labels stay so audit rows written while they were live still render. */
+const RETIRED_COMPLIANCE_LABELS: Readonly<Record<string, ComplianceProvider>> = {
+  vtpass: "VTPASS",
 };
 
 export function complianceLabelFor(provider: string | undefined | null): ComplianceProvider {
   if (!provider) return "SYSTEM";
-  return COMPLIANCE_LABELS[provider as ProviderName] ?? "SYSTEM";
+  return COMPLIANCE_LABELS[provider as ProviderName] ?? RETIRED_COMPLIANCE_LABELS[provider] ?? "SYSTEM";
 }
 export type RiskRating = "LOW" | "MEDIUM" | "HIGH" | "BLOCKED";
 

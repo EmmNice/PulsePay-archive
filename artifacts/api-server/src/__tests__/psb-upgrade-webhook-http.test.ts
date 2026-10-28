@@ -684,7 +684,7 @@ describe("the rate-limit exemption covers every provider, not just 9PSB", () => 
     const app = express();
     app.set("trust proxy", 1);
     app.use("/api/", generalApiLimiter);
-    for (const p of ["psb", "swerv", "vtpass", "flutterwave", "email/resend"]) {
+    for (const p of ["psb", "swerv", "flutterwave", "email/resend"]) {
       app.post(`/api/webhooks/${p}`, (_req, res) => res.json({ ok: true }));
     }
     const srv = await new Promise<Server>((resolve) => {
@@ -694,7 +694,7 @@ describe("the rate-limit exemption covers every provider, not just 9PSB", () => 
     const root = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
 
     try {
-      for (const p of ["psb", "swerv", "vtpass", "flutterwave", "email/resend"]) {
+      for (const p of ["psb", "swerv", "flutterwave", "email/resend"]) {
         const results = await Promise.all(
           Array.from({ length: 150 }, () =>
             fetch(`${root}/api/webhooks/${p}`, { method: "POST" }).then((r) => r.status),

@@ -94,7 +94,7 @@ const read = async (f: string) =>
 const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 
 describe("every bill provider uses the shared classifier", () => {
-  it.each(["psb-bills.ts", "flutterwave-bills.ts", "vtpass-bills.ts", "bills.ts"])(
+  it.each(["psb-bills.ts", "flutterwave-bills.ts", "bills.ts"])(
     "%s imports isDuplicateRefund rather than reimplementing it",
     async (file) => {
       const src = await read(file);
@@ -107,7 +107,7 @@ describe("every bill provider uses the shared classifier", () => {
 });
 
 describe("the self-heal pass is not gated on something else being broken", () => {
-  it.each(["psb-bills.ts", "vtpass-bills.ts"])("%s reaches its self-heal on every pass", async (file) => {
+  it.each(["psb-bills.ts"])("%s reaches its self-heal on every pass", async (file) => {
     const src = code(await read(file));
     const selfHeal = src.indexOf("NOT EXISTS");
     expect(selfHeal, `${file} has no self-heal pass`).toBeGreaterThan(-1);

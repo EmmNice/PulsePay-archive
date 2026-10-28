@@ -792,16 +792,17 @@ export type SecurityEventType =
    */
   | "ledger_verification_failed"
   /*
-   * The VTpass prepaid float reconciliation found something.
+   * A prepaid provider's float reconciliation found something. Raised while VTpass was in the chain;
+   * the type stays so those historical events still render.
    *
-   * Raised by `vas/vtpassSweep.ts`. Severity is per finding: `critical` when a vend FAILED and we were
+   * Severity is per finding: `critical` when a vend FAILED and we were
    * charged anyway, or a customer was refunded while the provider cost still stands — both are real
    * money gone with nothing delivered, and the two are not the same event. `high` for a missing or
    * duplicated cost row, a journal disagreement, or no provider balance snapshot at all: wrong and
    * material, with no live route to loss.
    *
    * Note what this event does NOT mean. It is never raised because the float's absolute level
-   * disagrees with VTpass's own balance — that difference contains every manual top-up ever made, and
+   * disagrees with the provider's own balance — that difference contains every manual top-up ever made, and
    * nothing records those, so it is reported as an unexplained delta rather than alarmed on.
    */
   | "vas_prepaid_reconciliation_failed"
@@ -825,7 +826,7 @@ export type SecurityEventType =
    * A provider float's balance went UP between two authoritative snapshots by more than the top-ups
    * attested for that window.
    *
-   * Money arriving in the float that nobody recorded. Raised by `vas/vtpassSweep.ts`, and it is
+   * Money arriving in the float that nobody recorded. It is
    * deliberately a FINDING rather than a correction: the increase is real and its amount is known, but
    * its provenance is not, and creating a top-up row from the delta would manufacture the attestation
    * this system exists to require. Somebody supplies the bank reference; the delta never becomes an

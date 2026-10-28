@@ -311,12 +311,11 @@ describe("core logic does not compare provider names", () => {
 
 describe("provider names are validated against the closed union", () => {
   it("knows exactly the provider names that may be configured", () => {
-    expect([...KNOWN_PROVIDER_NAMES].sort()).toEqual(
-      ["flutterwave", "mock", "psb", "swerv", "vtpass"].sort(),
-    );
+    expect([...KNOWN_PROVIDER_NAMES].sort()).toEqual(["flutterwave", "mock", "psb", "swerv"].sort());
+    expect(KNOWN_PROVIDER_NAMES).not.toContain("vtpass");
   });
 
-  it("refuses a bills-only provider for a capability it cannot serve", () => {
+  it("ignores the retired vtpass name for every capability", () => {
     const before = process.env.PROVIDER_DISBURSEMENT;
     try {
       process.env.PROVIDER_DISBURSEMENT = "vtpass";
@@ -329,14 +328,32 @@ describe("provider names are validated against the closed union", () => {
     }
   });
 
-  it("still accepts it for bills, which is the one thing it does serve", () => {
+  it("no longer accepts vtpass in the bills chain", () => {
     const before = process.env.PROVIDER_BILLS;
     try {
       process.env.PROVIDER_BILLS = "vtpass,psb";
-      expect(providersFor("bills")).toEqual(["vtpass", "psb"]);
+      expect(providersFor("bills")).toEqual(["psb"]);
+      process.env.PROVIDER_BILLS = "vtpass";
+      expect(providersFor("bills")).toEqual([...CAPABILITY_DEFAULTS.bills]);
+      expect(providersFor("bills")).not.toContain("vtpass");
     } finally {
       if (before === undefined) delete process.env.PROVIDER_BILLS;
       else process.env.PROVIDER_BILLS = before;
+    }
+  });
+
+  it("does not let the legacy BILL_PROVIDER=vtpass pin the chain", () => {
+    const beforeChain = process.env.PROVIDER_BILLS;
+    const beforeLegacy = process.env.BILL_PROVIDER;
+    try {
+      delete process.env.PROVIDER_BILLS;
+      process.env.BILL_PROVIDER = "vtpass";
+      expect(providersFor("bills")).toEqual([...CAPABILITY_DEFAULTS.bills]);
+    } finally {
+      if (beforeChain === undefined) delete process.env.PROVIDER_BILLS;
+      else process.env.PROVIDER_BILLS = beforeChain;
+      if (beforeLegacy === undefined) delete process.env.BILL_PROVIDER;
+      else process.env.BILL_PROVIDER = beforeLegacy;
     }
   });
 
