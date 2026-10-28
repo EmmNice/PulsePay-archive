@@ -946,6 +946,11 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
       }
 
       if (isVasDefinitiveFailure(err)) {
+        // Never recorded at 9PSB → nothing vended → let the next provider try (topupNeverRecorded).
+        if (await topupNeverRecorded(reference, err)) {
+          console.warn(`[9PsbBills] ${opts.kind} ${reference} refused and unrecorded by 9PSB — trying next provider`);
+          return { status: "unconfigured", message: err?.message };
+        }
         console.warn(
           `[9PsbBills] ${opts.kind} ${reference} rejected by provider ` +
             `(responseCode ${vasResponseCode(err)}) — refunding immediately`,
@@ -1617,5 +1622,26 @@ export async function verifyBillerCustomer(opts: {
     }
     if (isVasDefinitiveFailure(err)) return { status: "not_found" };
     return { status: "unavailable", reason: err?.message ?? "Verification is unavailable" };
+  }
+}
+
+/**
+ * A refusal 9PSB never recorded is safe to send to the next provider: nothing was vended, so the
+ * fallback is the same as the customer trying again elsewhere. 9PSB's sandbox answers `300 V001`
+ * this way for some numbers, which refunded every Glo top-up on that line while Flutterwave sat
+ * unasked.
+ *
+ * True only when 9PSB refused a top-up outright AND its status endpoint confirms it holds no record
+ * of the reference. Any doubt (duplicate reference, a requery error, a pending or successful
+ * status) answers false, and the caller keeps the existing refund path.
+ */
+export async function topupNeverRecorded(reference: string, err: unknown): Promise<boolean> {
+  const message = String((err as { message?: string } | null)?.message ?? "");
+  if (/duplicate/i.test(message)) return false;
+  try {
+    const status = await getTopupStatus(reference);
+    return /not\s*found/i.test(status.description) && normalizeStatus(status.status) !== "SUCCESS";
+  } catch {
+    return false;
   }
 }

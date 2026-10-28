@@ -156,10 +156,11 @@ describe("an IN-PROGRESS vend", () => {
 });
 
 describe("a DEFINITIVE failure", () => {
-  it("refunds immediately without requerying", async () => {
+  it("refunds without polling when 9PSB has a record of the reference", async () => {
     const err: Error & { providerResponseCode?: string } = new Error("Failure persisting transaction");
     err.providerResponseCode = "300";
     purchaseAirtime.mockRejectedValue(err);
+    getTopupStatus.mockResolvedValue({ status: "failed", description: "Transaction failed" });
 
     const result = await deliverBill(opts());
     expect(result.status).toBe("refunded");
@@ -167,6 +168,29 @@ describe("a DEFINITIVE failure", () => {
     expect(result.message).not.toContain("responseCode");
     expect(result.message).not.toContain("9PSB");
     expect(refunds).toHaveLength(1);
+    // One existence check, never the pending-vend poll loop.
+    expect(getTopupStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("hands over to the next provider when 9PSB never recorded the reference", async () => {
+    const err: Error & { providerResponseCode?: string } = new Error("V001");
+    err.providerResponseCode = "300";
+    purchaseAirtime.mockRejectedValue(err);
+    getTopupStatus.mockResolvedValue({ status: "failed", description: "Transaction with reference 'PPY-X' not found" });
+
+    const result = await deliverBill(opts());
+    expect(result.status).toBe("unconfigured");
+    expect(refunds).toHaveLength(0);
+  });
+
+  it("never hands over a duplicate-reference refusal", async () => {
+    const err: Error & { providerResponseCode?: string } = new Error("Duplicate transaction Reference - 'PPY-X'");
+    err.providerResponseCode = "300";
+    purchaseAirtime.mockRejectedValue(err);
+    getTopupStatus.mockResolvedValue({ status: "failed", description: "not found" });
+
+    const result = await deliverBill(opts());
+    expect(result.status).toBe("refunded");
     expect(getTopupStatus).not.toHaveBeenCalled();
   });
 });

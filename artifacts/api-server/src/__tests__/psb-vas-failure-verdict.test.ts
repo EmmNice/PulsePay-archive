@@ -88,7 +88,9 @@ describe("deliverBill refunds a stated failure instead of parking it", () => {
       const preceding = verdicts.filter((v) => v < pollAt);
       expect(preceding.length, "a retry poll runs before any verdict check").toBeGreaterThan(0);
       const nearest = Math.max(...preceding);
-      expect(pollAt - nearest).toBeLessThan(900);
+      // The verdict branch now also holds the never-recorded handover check (topupNeverRecorded),
+      // so the poll sits a little further below it; it must still be the very next block.
+      expect(pollAt - nearest).toBeLessThan(1400);
     }
   });
 
