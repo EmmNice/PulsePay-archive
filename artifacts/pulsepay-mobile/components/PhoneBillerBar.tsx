@@ -110,7 +110,7 @@ export function PhoneBillerBar({
           value={value}
           onChangeText={onChangeText}
           placeholder={placeholder}
-          placeholderTextColor={colors.mutedForeground}
+          placeholderTextColor={`${colors.mutedForeground}99`}
           keyboardType="phone-pad"
           style={[styles.input, { color: colors.foreground }]}
           maxLength={14}

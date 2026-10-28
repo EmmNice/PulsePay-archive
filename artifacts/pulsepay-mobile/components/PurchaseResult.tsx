@@ -81,7 +81,7 @@ export function PurchaseResult({
       showsVerticalScrollIndicator={false}
     >
       <SuccessHeader
-        tone={shown.tone === 'success' ? 'success' : 'pending'}
+        tone={shown.tone}
         title={shown.title}
         subtitle={shown.body}
       />

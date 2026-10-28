@@ -147,7 +147,7 @@ export default function TabLayout() {
       <Tabs.Screen
         name="more"
         options={{
-          title: 'Services',
+          title: 'More',
           tabBarLabel: tabLabel('Services'),
           tabBarIcon: ({ color, size }) =>
             isIOS ? (

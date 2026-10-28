@@ -98,7 +98,7 @@ describe('the bottom tab bar', () => {
 
   it('signals the active tab with weight as well as tint', () => {
     expect(LAYOUT).toMatch(/focused \?\s*'PlusJakartaSans_700Bold'/);
-    for (const tab of ['Home', 'Money', 'Fin', 'Cards', 'Services']) {
+    for (const tab of ['Home', 'Money', 'Fin', 'Cards', 'More']) {
       expect(LAYOUT, `${tab} does not use tabLabel`).toContain(`tabLabel('${tab}')`);
     }
   });

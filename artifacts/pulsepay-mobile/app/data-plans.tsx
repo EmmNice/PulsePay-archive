@@ -453,7 +453,10 @@ function DataPlansScreen() {
 
         <View style={{ gap: 8 }}>
           <View style={styles.plansHeader}>
-            <Text style={[styles.sectionLabel, { color: colors.foreground }]}>How long do you need?</Text>
+            {/* Only once there is a number: a heading over nothing reads as a broken screen. */}
+            {phoneReady && (
+              <Text style={[styles.sectionLabel, { color: colors.foreground }]}>How long do you need?</Text>
+            )}
             {/*
               The network as the PROVIDER reports it, labelled as confirmation rather
               than as a second opinion. Previously this read "GLO · live prices" beside a

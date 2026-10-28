@@ -10,7 +10,7 @@ export function SuccessHeader({
 }: {
   title: string;
   subtitle?: string | null;
-  tone?: 'success' | 'pending';
+  tone?: 'success' | 'pending' | 'refunded';
   size?: number;
 }) {
   const colors = useColors();
@@ -25,14 +25,14 @@ export function SuccessHeader({
             width: size,
             height: size,
             borderRadius: size / 2,
-            backgroundColor: succeeded ? colors.primaryFill : `${colors.warning}18`,
+            backgroundColor: succeeded ? colors.primaryFill : tone === 'refunded' ? colors.muted : `${colors.warning}18`,
           },
         ]}
       >
         <Feather
-          name={succeeded ? 'check' : 'clock'}
+          name={succeeded ? 'check' : tone === 'refunded' ? 'rotate-ccw' : 'clock'}
           size={Math.round(size * 0.52)}
-          color={succeeded ? colors.primaryForeground : colors.warning}
+          color={succeeded ? colors.primaryForeground : tone === 'refunded' ? colors.foreground : colors.warning}
         />
       </View>
 

@@ -17,7 +17,8 @@ export interface PurchaseResponse {
 
 export interface PurchaseOutcome {
   delivered: boolean;
-  tone: 'success' | 'pending';
+  /** `refunded`: it did not go through and the money is back. Not pending, so not a clock. */
+  tone: 'success' | 'pending' | 'refunded';
   title: string;
   body: string;
   showHistoryHint: boolean;
@@ -72,7 +73,7 @@ function deliveredOutcome(what: string): PurchaseOutcome {
 function refundedOutcome(what: string): PurchaseOutcome {
   return {
     delivered: false,
-    tone: 'pending',
+    tone: 'refunded',
     title: 'Transaction not completed',
     body: `${what} could not be completed. Your wallet has been refunded in full. No further action is required.`,
     showHistoryHint: true,
