@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import { Feather } from '@expo/vector-icons';
@@ -9,6 +8,7 @@ import type { AccountNextAction } from '@/hooks/useAccountNumber';
 import type { BalanceDisplay } from '@/lib/dashboardState';
 import { useBalanceVisibility } from '@/hooks/useBalanceVisibility';
 import { MASKED_BALANCE } from '@/lib/balanceVisibility';
+import { useColors } from '@/hooks/useColors';
 
 interface BalanceCardProps {
   balance: string | number | BalanceDisplay;
@@ -51,6 +51,7 @@ export const BalanceCard = React.memo(function BalanceCard({
     typeof balance === 'object' && balance !== null && 'kind' in balance
       ? balance
       : { kind: 'amount', amount: Number(balance) || 0, stale: false };
+  const colors = useColors();
   const { masked: hidden, preference, toggle } = useBalanceVisibility();
   const [copied, setCopied] = useState(false);
 
@@ -62,19 +63,12 @@ export const BalanceCard = React.memo(function BalanceCard({
   };
 
   return (
-    <LinearGradient
-      colors={['#D86552', '#C34430', '#9F3724']}
-      start={{ x: 0, y: 0 }}
-      end={{ x: 1, y: 1 }}
-      style={styles.card}
-    >
-      {}
-      <View style={styles.circle1} pointerEvents="none" />
-      <View style={styles.circle2} pointerEvents="none" />
+    <View style={styles.card}>
 
       {/*
         Laid out like the reference: the account line on top, the balance centred and large, and the
-        "last updated" note under it. The coral ground stays — it is PulsePay's colour.
+        "last updated" note under it, straight on the screen background. Coral is kept for the
+        one thing that should stand out: the Send Money button.
       */}
       {accountNumber ? (
         <TouchableOpacity
@@ -90,25 +84,21 @@ export const BalanceCard = React.memo(function BalanceCard({
             point where somebody outside has to pick a bank from a list — see the Add money screen.
           */}
           <Text style={styles.acctLine} numberOfLines={1}>
-            <Text style={styles.acctBank}>PulsePay · </Text>
-            <Text style={styles.acctNumber} selectable>
+            <Text style={[styles.acctBank, { color: colors.mutedForeground }]}>PulsePay · </Text>
+            <Text style={[styles.acctNumber, { color: colors.foreground }]} selectable>
               {accountNumber}
             </Text>
           </Text>
-          <View style={[styles.copyPill, copied && styles.copyPillDone]}>
-            <Feather
-              name={copied ? 'check' : 'copy'}
-              size={12}
-              color={copied ? '#0E3F26' : '#FFFFFF'}
-            />
-            <Text style={[styles.copyPillText, copied && { color: '#0E3F26' }]}>
+          <View style={[styles.copyPill, { backgroundColor: colors.accent }]}>
+            <Feather name={copied ? 'check' : 'copy'} size={12} color={colors.accentForeground} />
+            <Text style={[styles.copyPillText, { color: colors.accentForeground }]}>
               {copied ? 'Copied' : 'Copy'}
             </Text>
           </View>
         </TouchableOpacity>
       ) : (
         <TouchableOpacity
-          style={styles.acctChip}
+          style={[styles.acctChip, { backgroundColor: colors.card, borderColor: colors.border }]}
           onPress={() => {
             if (onResolveAccount && (nextAction === 'GENERATE_ACCOUNT' || nextAction === 'RETRY_PROVISIONING')) {
               onResolveAccount();
@@ -130,16 +120,16 @@ export const BalanceCard = React.memo(function BalanceCard({
                   : 'shield'
             }
             size={12}
-            color="rgba(255,255,255,0.7)"
+            color={colors.primary}
           />
-          <Text style={styles.acctText}>{accountChipLabel(nextAction, resolvingAccount)}</Text>
+          <Text style={[styles.acctText, { color: colors.foreground }]}>{accountChipLabel(nextAction, resolvingAccount)}</Text>
         </TouchableOpacity>
       )}
 
       <View style={styles.balanceRow}>
         {display.kind === 'unavailable' ? (
           <View style={styles.balanceUnavailable}>
-            <Text style={styles.balanceUnavailableText} testID="balance-unavailable">
+            <Text style={[styles.balanceUnavailableText, { color: colors.foreground }]} testID="balance-unavailable">
               Balance unavailable
             </Text>
             {onRetryBalance ? (
@@ -150,15 +140,15 @@ export const BalanceCard = React.memo(function BalanceCard({
                 hitSlop={8}
                 testID="balance-retry"
               >
-                <Text style={styles.balanceRetryText}>Try again</Text>
+                <Text style={[styles.balanceRetryText, { color: colors.primary }]}>Try again</Text>
               </TouchableOpacity>
             ) : null}
           </View>
         ) : display.kind === 'pending' ? (
-          <View style={styles.balancePending} testID="balance-pending" />
+          <View style={[styles.balancePending, { backgroundColor: colors.card }]} testID="balance-pending" />
         ) : (
           <Text
-            style={styles.balance}
+            style={[styles.balance, { color: colors.foreground }]}
             numberOfLines={1}
             adjustsFontSizeToFit
             accessibilityLabel={hidden ? 'Balance hidden' : formatNaira(display.amount)}
@@ -170,7 +160,7 @@ export const BalanceCard = React.memo(function BalanceCard({
         <TouchableOpacity
           onPress={toggle}
           hitSlop={{ top: 14, bottom: 14, left: 14, right: 14 }}
-          style={styles.eyeToggle}
+          style={[styles.eyeToggle, { backgroundColor: colors.card, borderColor: colors.border }]}
           activeOpacity={0.6}
           accessibilityRole="button"
           accessibilityLabel={hidden ? 'Show balance' : 'Hide balance'}
@@ -178,65 +168,56 @@ export const BalanceCard = React.memo(function BalanceCard({
           disabled={preference === null}
           testID="balance-eye-toggle"
         >
-          <Feather name={hidden ? 'eye-off' : 'eye'} size={16} color="#FFFFFF" />
+          <Feather name={hidden ? 'eye-off' : 'eye'} size={16} color={colors.foreground} />
         </TouchableOpacity>
       </View>
 
       {display.kind === 'amount' && display.stale && lastUpdatedLabel && !hidden ? (
-        <Text style={styles.balanceStale} testID="balance-stale">
+        <Text style={[styles.balanceStale, { color: colors.mutedForeground }]} testID="balance-stale">
           Last updated {lastUpdatedLabel} · updating…
         </Text>
       ) : (
-        <Text style={styles.balanceCaption}>Available balance</Text>
+        <Text style={[styles.balanceCaption, { color: colors.mutedForeground }]}>Available balance</Text>
       )}
 
       {}
       <View style={styles.actions}>
         <TouchableOpacity
-          style={[styles.actionBtn, styles.actionSecondary]}
+          style={[styles.actionBtn, styles.actionSecondary, { backgroundColor: colors.card, borderColor: colors.border }]}
           onPress={() => router.push('/add-money')}
           activeOpacity={0.8}
           accessibilityRole="button"
           accessibilityLabel="Add money"
         >
-          <Feather name="plus-circle" size={16} color="#FFFFFF" />
-          <Text style={styles.actionText}>Add Money</Text>
+          <Feather name="plus-circle" size={16} color={colors.foreground} />
+          <Text style={[styles.actionText, { color: colors.foreground }]}>Add Money</Text>
         </TouchableOpacity>
         {}
         <TouchableOpacity
-          style={[styles.actionBtn, styles.actionPrimary]}
+          style={[styles.actionBtn, styles.actionPrimary, { backgroundColor: colors.primaryFill, borderColor: colors.primaryFill }]}
           onPress={() => router.push('/(tabs)/transfer')}
           activeOpacity={0.8}
           accessibilityRole="button"
           accessibilityLabel="Send money"
         >
-          {}
-          <Feather name="arrow-up-right" size={16} color="#8A2E1C" />
-          <Text style={[styles.actionText, styles.actionTextPrimary]}>Send Money</Text>
+          <Feather name="arrow-up-right" size={16} color={colors.primaryForeground} />
+          <Text style={[styles.actionText, { color: colors.primaryForeground }]}>Send Money</Text>
         </TouchableOpacity>
       </View>
-    </LinearGradient>
+    </View>
   );
 });
 
 const styles = StyleSheet.create({
-  card: {
-    borderRadius: 20,
-    paddingHorizontal: 18,
-    paddingTop: 18,
-    paddingBottom: 18,
-    overflow: 'hidden',
-    position: 'relative',
-    alignItems: 'center',
-    gap: 10,
-  },
+  // No fill of its own: the balance sits on the screen background. Colours come from the theme.
+  card: { alignItems: 'center', gap: 10, paddingTop: 6 },
   eyeToggle: {
     width: 30,
     height: 30,
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 8,
-    backgroundColor: 'rgba(255,255,255,0.18)',
+    borderWidth: StyleSheet.hairlineWidth,
   },
   balanceRow: {
     flexDirection: 'row',
@@ -244,44 +225,21 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 10,
     maxWidth: '100%',
-    marginTop: 4,
+    marginTop: 2,
   },
   balance: {
     // Plus Jakarta Sans, not Outfit: Outfit has no ₦ glyph (transferRailAndGlyphs.test).
     fontFamily: 'PlusJakartaSans_800ExtraBold',
     fontSize: 38,
-    color: '#FFFFFF',
     letterSpacing: -0.6,
     flexShrink: 1,
   },
-  balancePending: {
-    height: 46,
-    width: 170,
-    borderRadius: 10,
-    backgroundColor: 'rgba(255,255,255,0.18)',
-  },
+  balancePending: { height: 46, width: 170, borderRadius: 10 },
   balanceUnavailable: { height: 46, justifyContent: 'center', alignItems: 'center', gap: 2 },
-  balanceUnavailableText: {
-    fontFamily: 'PlusJakartaSans_600SemiBold',
-    fontSize: 19,
-    color: 'rgba(255,255,255,0.92)',
-  },
-  balanceRetryText: {
-    fontFamily: 'PlusJakartaSans_700Bold',
-    fontSize: 12.5,
-    color: '#FFFFFF',
-    textDecorationLine: 'underline',
-  },
-  balanceStale: {
-    fontFamily: 'PlusJakartaSans_500Medium',
-    fontSize: 12,
-    color: 'rgba(255,255,255,0.72)',
-  },
-  balanceCaption: {
-    fontFamily: 'PlusJakartaSans_500Medium',
-    fontSize: 12,
-    color: 'rgba(255,255,255,0.72)',
-  },
+  balanceUnavailableText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 19 },
+  balanceRetryText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 12.5, textDecorationLine: 'underline' },
+  balanceStale: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12 },
+  balanceCaption: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12 },
   acctChip: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -289,51 +247,28 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 999,
-    backgroundColor: 'rgba(255,255,255,0.14)',
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.22)',
   },
-  acctText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5, color: 'rgba(255,255,255,0.92)' },
-  acctBlock: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingLeft: 14,
-    paddingRight: 5,
-    paddingVertical: 5,
-    borderRadius: 999,
-    backgroundColor: 'rgba(255,255,255,0.14)',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.22)',
-    maxWidth: '100%',
-  },
+  acctText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
+  acctBlock: { flexDirection: 'row', alignItems: 'center', gap: 8, maxWidth: '100%' },
   acctLine: { flexShrink: 1 },
-  acctBank: {
-    fontFamily: 'PlusJakartaSans_500Medium',
-    fontSize: 13,
-    color: 'rgba(255,255,255,0.8)',
-  },
+  acctBank: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14 },
   acctNumber: {
     fontFamily: 'PlusJakartaSans_700Bold',
-    fontSize: 13.5,
-    color: '#FFFFFF',
-    letterSpacing: 0.8,
+    fontSize: 14,
+    letterSpacing: 0.6,
     fontVariant: ['tabular-nums'],
   },
   copyPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 10,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: 'rgba(255,255,255,0.26)',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.34)',
+    gap: 4,
+    paddingHorizontal: 8,
+    height: 24,
+    borderRadius: 6,
   },
-  copyPillDone: { backgroundColor: '#8FE3B0', borderColor: '#8FE3B0' },
-  copyPillText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 12, color: '#FFFFFF' },
-  actions: { flexDirection: 'row', gap: 12, alignSelf: 'stretch', marginTop: 6 },
+  copyPillText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 11.5 },
+  actions: { flexDirection: 'row', gap: 12, alignSelf: 'stretch', marginTop: 8 },
   actionBtn: {
     flex: 1,
     flexDirection: 'row',
@@ -344,34 +279,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     borderRadius: 999,
   },
-  actionSecondary: {
-    backgroundColor: 'rgba(255,255,255,0.22)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.4)',
-  },
-  actionPrimary: {
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#FFFFFF',
-  },
-  actionText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 14.5, color: '#FFFFFF' },
-  actionTextPrimary: { color: '#8A2E1C', fontFamily: 'PlusJakartaSans_700Bold' },
-  circle1: {
-    position: 'absolute',
-    width: 140,
-    height: 140,
-    borderRadius: 70,
-    backgroundColor: 'rgba(255,255,255,0.06)',
-    right: -30,
-    top: -40,
-  },
-  circle2: {
-    position: 'absolute',
-    width: 100,
-    height: 100,
-    borderRadius: 50,
-    backgroundColor: 'rgba(255,255,255,0.05)',
-    left: -20,
-    bottom: -30,
-  },
+  actionSecondary: { borderWidth: StyleSheet.hairlineWidth },
+  actionPrimary: { borderWidth: 1 },
+  actionText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 14.5 },
 });

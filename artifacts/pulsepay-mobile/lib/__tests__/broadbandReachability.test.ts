@@ -39,7 +39,8 @@ describe('broadband is reachable from the Services tab', () => {
 
   it('the Services screen renders the rows it is given, so a new row needs no extra wiring', () => {
     const more = code('app/(tabs)/more.tsx');
-    expect(more).toMatch(/SERVICE_ROWS/);
+    // filterServices returns SERVICE_ROWS (all of it for an empty search).
+    expect(more).toMatch(/filterServices\(/);
     expect(more).toMatch(/router\.push\(/);
   });
 

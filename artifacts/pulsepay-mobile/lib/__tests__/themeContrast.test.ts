@@ -5,10 +5,7 @@ import { describe, expect, it } from "vitest";
 
 const ROOT = path.join(__dirname, "..", "..");
 
-const ALLOWED: Record<string, string> = {
-  "components/BalanceCard.tsx:actionTextPrimary":
-    "Sits on the balance card's light primary action chip, which is a fixed light surface in both themes.",
-};
+const ALLOWED: Record<string, string> = {};
 
 function lightness(hex: string): number {
   const h = hex.replace("#", "");

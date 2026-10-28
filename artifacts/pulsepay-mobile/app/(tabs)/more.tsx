@@ -1,100 +1,93 @@
-import React from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useState } from 'react';
+import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
-import { useAuth } from '@/context/AuthContext';
-import { Avatar } from '@/components/Avatar';
-import { MenuGroup, MenuRow } from '@/components/MenuList';
-import { fullName, initials } from '@/lib/profileLogic';
-import { accountStanding } from '@/lib/kyc';
-import { SERVICE_ROWS } from '@/lib/homeActions';
+import { SERVICE_SECTIONS, filterServices } from '@/lib/homeActions';
 
 /**
- * Services tab.
+ * Services tab: every payment and money feature as square tiles, grouped by section, with a
+ * search field that narrows the grid as you type.
  *
- * A profile card that opens Account details, help on its own card where it is easy to find, then
- * every service as a row on one grouped card, and sign out last. Each row carries a square icon
- * tile and one line saying what it is for.
+ * Account matters live on the More screen behind the profile photo (app/account.tsx).
  */
 export default function MoreScreen() {
   const colors = useColors();
-  const { user, logout } = useAuth();
   const { topPad, tabBarClearance } = useScreenLayout();
-  const standing = accountStanding(user);
-  const help = SERVICE_ROWS.find((s) => s.route === '/support');
-  const services = SERVICE_ROWS.filter((s) => s !== help);
-
-  const handleLogout = async () => {
-    await logout();
-    router.replace('/(auth)/login');
-  };
+  const [query, setQuery] = useState('');
+  const shown = filterServices(query);
 
   return (
     <ScrollView
       style={[styles.flex, { backgroundColor: colors.background }]}
       contentContainerStyle={[styles.content, { paddingTop: topPad + 12 }]}
       showsVerticalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
     >
       <Text style={[styles.title, { color: colors.foreground }]}>Services</Text>
 
-      <TouchableOpacity
-        style={[styles.profile, { backgroundColor: colors.card, borderColor: colors.border }]}
-        onPress={() => router.push('/account')}
-        activeOpacity={0.7}
-        accessibilityRole="button"
-        accessibilityLabel={`Account details for ${fullName(user ?? {})}`}
-        testID="services-profile"
-      >
-        <View style={styles.profileTop}>
-          <View>
-            <Avatar url={user?.profileImageUrl} size={64} fallback={initials(user ?? {})} radius={32} />
-            <View style={[styles.tierBadge, { backgroundColor: colors.primary, borderColor: colors.card }]}>
-              <Feather name="star" size={10} color="#FFFFFF" />
-            </View>
-          </View>
-          <Feather name="chevron-right" size={20} color={colors.mutedForeground} />
-        </View>
-        <Text style={[styles.name, { color: colors.foreground }]} numberOfLines={2}>
-          {fullName(user ?? {}).toUpperCase()}
-        </Text>
-        <Text style={[styles.standing, { color: colors.mutedForeground }]} numberOfLines={1}>
-          {standing.label}
-          {user?.email ? ` · ${user.email}` : ''}
-        </Text>
-      </TouchableOpacity>
+      <View style={[styles.search, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        <Feather name="search" size={17} color={colors.mutedForeground} />
+        <TextInput
+          value={query}
+          onChangeText={setQuery}
+          placeholder="Search for anything"
+          placeholderTextColor={colors.mutedForeground}
+          style={[styles.searchInput, { color: colors.foreground }]}
+          autoCorrect={false}
+          autoCapitalize="none"
+          returnKeyType="search"
+          accessibilityLabel="Search services"
+          testID="services-search"
+        />
+        {query.length > 0 ? (
+          <TouchableOpacity onPress={() => setQuery('')} hitSlop={8} accessibilityLabel="Clear search">
+            <Feather name="x" size={16} color={colors.mutedForeground} />
+          </TouchableOpacity>
+        ) : null}
+      </View>
 
-      {help ? (
-        <MenuGroup>
-          <MenuRow
-            icon={help.icon as keyof typeof Feather.glyphMap}
-            label="Get Help"
-            description={help.description}
-            onPress={() => router.push(help.route as any)}
-            last
-            testID="service-support"
-          />
-        </MenuGroup>
+      {shown.length === 0 ? (
+        <Text style={[styles.empty, { color: colors.mutedForeground }]}>
+          Nothing matches &ldquo;{query.trim()}&rdquo;.
+        </Text>
       ) : null}
 
-      <MenuGroup>
-        {services.map((s, i) => (
-          <MenuRow
-            key={s.label}
-            icon={s.icon as keyof typeof Feather.glyphMap}
-            label={s.label}
-            description={s.description}
-            onPress={() => router.push(s.route as any)}
-            last={i === services.length - 1}
-            testID={`service-${s.route.replace('/', '')}`}
-          />
-        ))}
-      </MenuGroup>
-
-      <MenuGroup>
-        <MenuRow icon="log-out" label="Sign out" onPress={handleLogout} last tone="destructive" />
-      </MenuGroup>
+      {SERVICE_SECTIONS.map((section) => {
+        const tiles = shown.filter((s) => s.section === section);
+        if (tiles.length === 0) return null;
+        return (
+          <View key={section} style={styles.section}>
+            <Text style={[styles.sectionTitle, { color: colors.foreground }]}>{section}</Text>
+            <View style={styles.grid}>
+              {tiles.map((s) => (
+                <View key={s.route} style={styles.cell}>
+                  <TouchableOpacity
+                    style={[styles.tile, { backgroundColor: colors.card, borderColor: colors.border }]}
+                    onPress={() => router.push(s.route as any)}
+                    activeOpacity={0.7}
+                    accessibilityRole="button"
+                    accessibilityLabel={s.label}
+                    testID={`service-${s.route.replace(/[/()]/g, '')}`}
+                  >
+                    <Feather name={s.icon as keyof typeof Feather.glyphMap} size={22} color={colors.primary} />
+                    <Text
+                      style={[styles.tileLabel, { color: colors.foreground }]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.8}
+                      maxFontSizeMultiplier={1.15}
+                    >
+                      {s.label}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              ))}
+            </View>
+          </View>
+        );
+      })}
 
       <View style={{ height: tabBarClearance }} />
     </ScrollView>
@@ -103,31 +96,31 @@ export default function MoreScreen() {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  content: { paddingHorizontal: 16, gap: 14 },
-  title: {
-    fontFamily: 'PlusJakartaSans_700Bold',
-    fontSize: 17,
-    textAlign: 'center',
-    marginBottom: 10,
-  },
-  profile: {
+  content: { paddingHorizontal: 16, gap: 20 },
+  title: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 17, textAlign: 'center' },
+  search: {
+    height: 48,
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
-    padding: 18,
-    gap: 4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
   },
-  profileTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 },
-  tierBadge: {
-    position: 'absolute',
-    right: -4,
-    bottom: -2,
-    width: 22,
-    height: 22,
-    borderRadius: 6,
-    borderWidth: 2,
+  searchInput: { flex: 1, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, paddingVertical: 0 },
+  empty: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', paddingVertical: 24 },
+  section: { gap: 10 },
+  sectionTitle: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -4, rowGap: 8 },
+  cell: { width: '25%', paddingHorizontal: 4 },
+  tile: {
+    aspectRatio: 1,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 10,
+    paddingHorizontal: 4,
   },
-  name: { fontFamily: 'Outfit_700Bold', fontSize: 24, letterSpacing: -0.2, lineHeight: 29 },
-  standing: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
+  tileLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11.5 },
 });

@@ -63,28 +63,23 @@ describe('the balance card CTAs are pills with legible labels', () => {
     expect(BALANCE).toMatch(/actionBtn:\s*\{[\s\S]*?height:\s*48/);
   });
 
-  it('the secondary CTA has a ground and a border strong enough to carry white text', () => {
-    const secondary = BALANCE.match(/actionSecondary:\s*\{[\s\S]*?\}/)?.[0] ?? '';
-    const fill = Number(secondary.match(/rgba\(255,255,255,([\d.]+)\)/)?.[1] ?? 0);
-    expect(fill).toBeGreaterThanOrEqual(0.2);
+  it('the secondary CTA has an edge, so it reads as a button on the plain background', () => {
+    const secondary = BALANCE.match(/actionSecondary:\s*\{[^}]*\}/)?.[0] ?? '';
     expect(secondary).toMatch(/borderWidth:/);
+    expect(BALANCE).toMatch(/styles\.actionSecondary, \{ backgroundColor: colors\.card, borderColor: colors\.border \}/);
   });
 
-  it('the primary CTA label and its icon are the same colour', () => {
-    const label = BALANCE.match(/actionTextPrimary:\s*\{[^}]*color:\s*'(#[0-9A-Fa-f]{6})'/)?.[1];
-    expect(label, 'actionTextPrimary colour not found').toBeTruthy();
-    const arrow = BALANCE.match(/name="arrow-up-right"[^>]*color="(#[0-9A-Fa-f]{6})"/)?.[1];
-    expect(arrow, 'Send Money arrow colour not found').toBeTruthy();
-    expect(arrow!.toLowerCase()).toBe(label!.toLowerCase());
+  it('the primary CTA is the brand fill, with its label and icon in the matching foreground', () => {
+    expect(BALANCE).toMatch(/styles\.actionPrimary, \{ backgroundColor: colors\.primaryFill/);
+    expect(BALANCE).toMatch(/name="arrow-up-right" size=\{16\} color=\{colors\.primaryForeground\}/);
+    expect(BALANCE).toMatch(/Send Money/);
   });
 
-  it('the copy pill is distinguishable from the block it sits inside', () => {
-    const pill = BALANCE.match(/copyPill:\s*\{[\s\S]*?\n  \}/)?.[0] ?? '';
-    const block = BALANCE.match(/acctBlock:\s*\{[\s\S]*?\n  \}/)?.[0] ?? '';
-    const alpha = (s: string) => Number(s.match(/backgroundColor:\s*'rgba\(255,255,255,([\d.]+)\)'/)?.[1] ?? 0);
-    expect(alpha(pill), 'copyPill fill not found').toBeGreaterThan(0);
-    expect(alpha(block), 'acctBlock fill not found').toBeGreaterThan(0);
-    expect(alpha(pill) - alpha(block)).toBeGreaterThanOrEqual(0.1);
+  it('takes every colour from the theme, so it is right in light and dark mode', () => {
+    expect(BALANCE).toMatch(/useColors\(\)/);
+    expect(BALANCE).not.toMatch(/#[0-9A-Fa-f]{6}/);
+    expect(BALANCE).not.toMatch(/rgba\(/);
+    expect(BALANCE).not.toMatch(/LinearGradient/);
   });
 });
 

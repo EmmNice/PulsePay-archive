@@ -9,8 +9,8 @@ function read(...parts: string[]): string {
 }
 
 const BADGE_SCREENS = [
-  ['More tab profile card', ['app', '(tabs)', 'more.tsx']],
-  ['Account screen', ['app', 'account.tsx']],
+  ['More screen profile card', ['app', 'account.tsx']],
+  ['Account details screen', ['app', 'account-details.tsx']],
   ['Personal details screen', ['app', 'profile.tsx']],
 ] as const;
 

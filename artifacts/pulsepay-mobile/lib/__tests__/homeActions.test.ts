@@ -4,6 +4,8 @@ import {
   HOME_RECENT_TX_COUNT,
   QUICK_ACTIONS,
   SERVICE_ROWS,
+  SERVICE_SECTIONS,
+  filterServices,
   hasHiddenQuickActions,
   hiddenQuickActionCount,
   homeActionRoutes,
@@ -67,17 +69,11 @@ describe('recent activity on Home', () => {
   });
 });
 
-describe('the Services tab is not a second copy of Home', () => {
-  it('repeats none of Home’s quick actions, except the two management screens', () => {
-    const homeRoutes = new Set(homeActionRoutes());
-    const overlap = SERVICE_ROWS.filter((s) => homeRoutes.has(s.route)).map((s) => s.label);
-    expect(overlap.sort()).toEqual(['Pulse Vault', 'Subscriptions']);
-  });
-
-  it('no longer lists the bills and top-ups', () => {
-    const labels = SERVICE_ROWS.map((s) => s.label);
-    for (const gone of ['Airtime', 'Data', 'Electricity', 'Cable TV']) {
-      expect(labels, `${gone} is still duplicated in Services`).not.toContain(gone);
+describe('the Services tab is the full catalogue', () => {
+  it('contains every Home quick action, so Home is only a shortcut into it', () => {
+    const services = new Set(SERVICE_ROWS.map((s) => s.route));
+    for (const route of homeActionRoutes()) {
+      expect(services.has(route), `${route} is on Home but not in Services`).toBe(true);
     }
   });
 
@@ -87,46 +83,29 @@ describe('the Services tab is not a second copy of Home', () => {
     expect(row!.label).toBe('Subscriptions');
   });
 
-  it('keeps what Home does not offer', () => {
-    expect(SERVICE_ROWS.map((s) => s.label)).toEqual([
-      'Transactions',
-      'Pulse Vault',
-      'Broadband',
-      'Request limit upgrade',
-      'Name and date of birth',
-      'PulseGifts',
-      'Referrals',
-      'Subscriptions',
-      'Help & support',
-    ]);
+  it('puts every tile in a known section, and leaves no section empty', () => {
+    for (const s of SERVICE_ROWS) expect(SERVICE_SECTIONS).toContain(s.section);
+    for (const sec of SERVICE_SECTIONS) {
+      expect(SERVICE_ROWS.some((s) => s.section === sec), `${sec} is empty`).toBe(true);
+    }
   });
 
-  it('offers the limit upgrade to EVERY customer, not only those who qualify', () => {
-    const row = SERVICE_ROWS.find((s) => s.route === '/limit-upgrade');
-    expect(row, 'the limit upgrade must be reachable from Services').toBeDefined();
-    expect(row!.label).toBe('Request limit upgrade');
-  });
-
-  it('offers Pulse Vault as ONE row, not an embedded list of vaults', () => {
-    const row = SERVICE_ROWS.find((s) => s.label === 'Pulse Vault');
-    expect(row, 'Pulse Vault must be reachable from Services').toBeDefined();
-    expect(row!.route).toBe('/vault');
-  });
-
-  it('does not list Fin, which is now a tab of its own', () => {
-    const labels = SERVICE_ROWS.map((s) => s.label).join(' | ');
-    expect(labels).not.toMatch(/Fin/);
-    expect(SERVICE_ROWS.map((s) => s.route)).not.toContain('/money-ai');
-    expect(SERVICE_ROWS.map((s) => s.route)).not.toContain('/(tabs)/fin');
-  });
-
-  it('still has enough rows to be worth a tab', () => {
-    expect(SERVICE_ROWS.length).toBeGreaterThanOrEqual(3);
-  });
-
-  it('every row has a real-looking route, and none is listed twice', () => {
+  it('lists no route twice', () => {
     const routes = SERVICE_ROWS.map((s) => s.route);
-    for (const r of routes) expect(r.startsWith('/')).toBe(true);
     expect(new Set(routes).size).toBe(routes.length);
+  });
+
+  it('leaves account matters to the More screen', () => {
+    const routes = SERVICE_ROWS.map((s) => s.route);
+    for (const gone of ['/support', '/limit-upgrade', '/name-change', '/security', '/kyc']) {
+      expect(routes, `${gone} belongs on More`).not.toContain(gone);
+    }
+  });
+
+  it('search matches labels and sections, and an empty query shows everything', () => {
+    expect(filterServices('')).toEqual(SERVICE_ROWS);
+    expect(filterServices('elec').map((s) => s.label)).toEqual(['Electricity']);
+    expect(filterServices('bills').length).toBe(5);
+    expect(filterServices('zzz')).toEqual([]);
   });
 });

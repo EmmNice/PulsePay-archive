@@ -31,25 +31,44 @@ export function hiddenQuickActionCount(): number {
   return Math.max(0, QUICK_ACTIONS.length - HOME_COLLAPSED_COUNT);
 }
 
+export type ServiceSection = 'Bills' | 'Money' | 'Cards and gifts';
+
+export const SERVICE_SECTIONS: ServiceSection[] = ['Bills', 'Money', 'Cards and gifts'];
+
 export interface ServiceRow {
   icon: string;
   label: string;
-  /** One line under the label saying what the screen is for. */
-  description: string;
+  section: ServiceSection;
   route: string;
 }
 
+/**
+ * The Services tab: every payment and money feature, as a tile grid grouped by section.
+ *
+ * It is the full catalogue, so Home's quick actions are a shortcut subset of it. Account
+ * matters (help, statements, limits, verification, security, preferences) live on the
+ * More screen behind the profile photo instead; see app/account.tsx.
+ */
 export const SERVICE_ROWS: ServiceRow[] = [
-  { icon: 'list', label: 'Transactions', description: 'Your history, receipts and statements.', route: '/transactions' },
-  { icon: 'target', label: 'Pulse Vault', description: 'Put money aside for a goal.', route: '/vault' },
-  { icon: 'wifi', label: 'Broadband', description: 'Pay for home and office internet.', route: '/broadband' },
-  { icon: 'trending-up', label: 'Request limit upgrade', description: 'Raise how much you can send and hold.', route: '/limit-upgrade' },
-  { icon: 'edit-3', label: 'Name and date of birth', description: 'Correct the details on your account.', route: '/name-change' },
-  { icon: 'award', label: 'PulseGifts', description: 'Buy and send gift cards.', route: '/gift-cards' },
-  { icon: 'gift', label: 'Referrals', description: 'Invite friends to PulsePay.', route: '/referrals' },
-  { icon: 'refresh-cw', label: 'Subscriptions', description: 'Payments that renew on their own.', route: '/subscriptions' },
-  { icon: 'help-circle', label: 'Help & support', description: 'Get support or send feedback.', route: '/support' },
+  { icon: 'smartphone', label: 'Airtime', section: 'Bills', route: '/airtime' },
+  { icon: 'wifi', label: 'Data', section: 'Bills', route: '/data-plans' },
+  { icon: 'zap', label: 'Electricity', section: 'Bills', route: '/electricity' },
+  { icon: 'tv', label: 'Cable TV', section: 'Bills', route: '/cable' },
+  { icon: 'globe', label: 'Broadband', section: 'Bills', route: '/broadband' },
+  { icon: 'repeat', label: 'Transfer', section: 'Money', route: '/(tabs)/transfer' },
+  { icon: 'plus-circle', label: 'Add Money', section: 'Money', route: '/add-money' },
+  { icon: 'target', label: 'Pulse Vault', section: 'Money', route: '/vault' },
+  { icon: 'refresh-cw', label: 'Subscriptions', section: 'Money', route: '/subscriptions' },
+  { icon: 'credit-card', label: 'Cards', section: 'Cards and gifts', route: '/(tabs)/cards' },
+  { icon: 'award', label: 'PulseGifts', section: 'Cards and gifts', route: '/gift-cards' },
+  { icon: 'gift', label: 'Referrals', section: 'Cards and gifts', route: '/referrals' },
 ];
+
+export function filterServices(query: string): ServiceRow[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return SERVICE_ROWS;
+  return SERVICE_ROWS.filter((s) => s.label.toLowerCase().includes(q) || s.section.toLowerCase().includes(q));
+}
 
 export function homeActionRoutes(): string[] {
   return QUICK_ACTIONS.map((a) => a.route);

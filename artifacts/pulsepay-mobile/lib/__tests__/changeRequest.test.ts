@@ -206,10 +206,12 @@ describe('the personal details screen', () => {
     expect(screen).not.toContain('/name-change');
   });
 
-  it('leaves exactly one entry point to the form, under Services', () => {
+  it('leaves exactly one entry point to the form, on the More screen', () => {
+    const more = read('artifacts/pulsepay-mobile/app/account.tsx');
+    expect(more).toContain("route: '/name-change'");
+    expect(more).toContain('Name and Date of Birth');
     const services = read('artifacts/pulsepay-mobile/lib/homeActions.ts');
-    expect(services).toContain("route: '/name-change'");
-    expect(services).toContain('Name and date of birth');
+    expect(services).not.toContain("route: '/name-change'");
   });
 
   it('no longer carries the form itself, so there is one place a correction is requested', () => {

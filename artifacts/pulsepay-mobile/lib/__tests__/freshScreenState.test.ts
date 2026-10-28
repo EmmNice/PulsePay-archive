@@ -129,6 +129,7 @@ const WRAPPED: ReadonlyArray<[string, string]> = [
   ['app/notifications.tsx', "'/notifications'"],
   ['app/profile.tsx', "'/profile'"],
   ['app/account.tsx', "'/account'"],
+  ['app/account-details.tsx', "'/account-details'"],
   ['app/referrals.tsx', "'/referrals'"],
   ['app/subscriptions.tsx', 'SUBSCRIPTIONS_SECTION_ROUTES'],
   ['app/subscription-detail.tsx', "'/subscription-detail'"],
