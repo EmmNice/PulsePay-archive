@@ -67,12 +67,28 @@ concurrency:
   group: ota-${{ github.event.inputs.channel }}
   cancel-in-progress: false
 
+# The job only reads the repository; EXPO_TOKEN is what publishes.
+permissions:
+  contents: read
+
 jobs:
   publish:
     name: ${{ github.event.inputs.channel }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # The `production` GitHub environment is where required reviewers belong (Settings →
+    # Environments → production). Until reviewers are configured there it adds no wait, but
+    # the job is already restricted to main below.
+    environment: ${{ github.event.inputs.channel == 'production' && 'production' || 'preview' }}
     steps:
+      # A production OTA reaches every installed store build on its next launch, so it may only
+      # be published from main. Any other ref can still publish to preview/development.
+      - name: Production updates ship from main only
+        if: github.event.inputs.channel == 'production' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Production OTA updates can only be published from main (this run is on $GITHUB_REF)."
+          exit 1
+
       - uses: actions/checkout@v4
 
       - uses: pnpm/action-setup@v4
@@ -143,18 +159,24 @@ jobs:
       # file sets and never match.
       - name: Publish the update
         working-directory: artifacts/pulsepay-mobile
+        # Inputs go through env, never straight into the script: a free-text message containing
+        # `"; …` would otherwise run as shell in a step that holds EXPO_TOKEN.
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           EAS_NO_VCS: '1'
+          OTA_CHANNEL: ${{ github.event.inputs.channel }}
+          OTA_MESSAGE: ${{ github.event.inputs.message }}
         run: |
           pnpm exec eas update \
-            --branch "${{ github.event.inputs.channel }}" \
-            --message "${{ github.event.inputs.message }}" \
+            --branch "$OTA_CHANNEL" \
+            --message "$OTA_MESSAGE" \
             --non-interactive
 
       - name: What happens next
+        env:
+          OTA_CHANNEL: ${{ github.event.inputs.channel }}
         run: |
-          echo "Published to the '${{ github.event.inputs.channel }}' channel."
+          echo "Published to the '$OTA_CHANNEL' channel."
           echo ""
           echo "On a phone that already has the app:"
           echo "  1. Open it once  - the update downloads in the background, old code still runs"

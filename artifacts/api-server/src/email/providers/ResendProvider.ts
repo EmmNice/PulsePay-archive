@@ -15,6 +15,11 @@ import type {
   SendResult,
 } from "../types.js";
 
+/** Resend API calls. Without a signal, one stalled socket holds the outbox drain until its cron timeout. */
+const RESEND_API_TIMEOUT_MS = 15_000;
+/** Attachment downloads can be several MB, so they get longer. */
+const RESEND_DOWNLOAD_TIMEOUT_MS = 30_000;
+
 const SIGNATURE_TOLERANCE_SECONDS = 5 * 60;
 
 const NAME = "resend";
@@ -71,6 +76,7 @@ export class ResendProvider implements EmailProvider {
     try {
       const res = await fetch(`${emailConfig.resend.baseUrl}/emails`, {
         method: "POST",
+        signal: AbortSignal.timeout(RESEND_API_TIMEOUT_MS),
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${apiKey}`,
@@ -214,7 +220,7 @@ export class ResendProvider implements EmailProvider {
     try {
       const res = await fetch(
         `${emailConfig.resend.baseUrl}/emails/receiving/${encodeURIComponent(emailId)}`,
-        { headers: { Authorization: `Bearer ${apiKey}` } },
+        { headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(RESEND_API_TIMEOUT_MS) },
       );
       if (!res.ok) {
         console.error(`[email:${NAME}] inbound body fetch failed — HTTP ${res.status}`);
@@ -238,7 +244,7 @@ export class ResendProvider implements EmailProvider {
         `${emailConfig.resend.baseUrl}/emails/receiving/${encodeURIComponent(
           ref.providerEmailId,
         )}/attachments/${encodeURIComponent(ref.providerAttachmentId)}`,
-        { headers: { Authorization: `Bearer ${apiKey}` } },
+        { headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(RESEND_API_TIMEOUT_MS) },
       );
       if (!meta.ok) {
         console.error(`[email:${NAME}] attachment metadata failed — HTTP ${meta.status}`);
@@ -247,7 +253,7 @@ export class ResendProvider implements EmailProvider {
       const json = (await meta.json()) as { download_url?: string; content_type?: string };
       if (!json?.download_url) return null;
 
-      const file = await fetch(json.download_url);
+      const file = await fetch(json.download_url, { signal: AbortSignal.timeout(RESEND_DOWNLOAD_TIMEOUT_MS) });
       if (!file.ok) {
         console.error(`[email:${NAME}] attachment download failed — HTTP ${file.status}`);
         return null;

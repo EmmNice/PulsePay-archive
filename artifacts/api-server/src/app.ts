@@ -73,6 +73,7 @@ import { runStatementVerificationMigration } from "./migrate_statement_verificat
 import { diagnoseBootFailure } from "./dbConfig";
 import { adminHostBootMessage, adminHostGuard, legacySessionCookieShim } from "./admin-isolation";
 import { bearerSessionShim } from "./bearerSession";
+import { csrfOriginGuard } from "./csrfOriginGuard";
 import { runRefreshTokensMigration } from "./migrate_refresh_tokens";
 import { runDeviceModelMigration } from "./migrate_device_model";
 import { runPurgeUtilityDiscountsMigration } from "./migrate_purge_utility_discounts";
@@ -446,6 +447,14 @@ app.use((req, res, next) => {
 });
 
 /*
+ * CSRF: refuse state-changing /api/ requests that a browser reports as coming from an
+ * untrusted origin. Uses the CORS allowlist above so the two cannot drift apart. Mounted
+ * before the body parsers and the session so a forged request costs no parsing and never
+ * touches the session. See csrfOriginGuard.ts for the full rule and its exemptions.
+ */
+app.use(csrfOriginGuard(isAllowedOrigin));
+
+/*
  * ── Response compression ──────────────────────────────────────────────────────
  *
  * There was none. Every JSON response — including the transaction history, which is
@@ -649,8 +658,21 @@ app.use(securityHeaders);
  * `railway.toml` allows enough time for that to happen. The healthcheck is a readiness
  * probe; it should tell the truth and be given time, not be made to lie so it passes.
  */
-type BootState = "booting" | "ready" | "failed";
+type BootState = "booting" | "ready" | "failed" | "draining";
 let bootState: BootState = "booting";
+
+/**
+ * Shutdown has begun (SIGTERM from the platform). `/api/health` answers 503 from here on so
+ * nothing new is routed to this container while in-flight requests finish. One-way: a
+ * draining process never becomes ready again, even if boot completes after the signal.
+ */
+export function beginDraining(): void {
+  bootState = "draining";
+}
+
+function isDraining(): boolean {
+  return bootState === "draining";
+}
 const PROCESS_STARTED_AT = new Date().toISOString();
 
 /**
@@ -2378,6 +2400,8 @@ app.use("/api/", generalApiLimiter);
    * traffic here. Last statement in the IIFE on purpose — anything after it would be work
    * happening on a container already declared ready.
    */
+  // A SIGTERM may have arrived while migrations ran; a draining process never turns ready.
+  if (isDraining()) return;
   bootState = "ready";
   logger.info(
     { startedAt: PROCESS_STARTED_AT, bootSeconds: Math.round(process.uptime()) },

@@ -3,6 +3,8 @@ import { smsConfig } from "../config.js";
 import { recordProviderFailure } from "../../providerDiag.js";
 import { maskPhoneForLog, normaliseNigerianMsisdn } from "../phone.js";
 
+const SMS_SEND_TIMEOUT_MS = 10_000;
+
 export class TermiiProvider implements SmsProvider {
   readonly name = "termii";
 
@@ -37,6 +39,8 @@ export class TermiiProvider implements SmsProvider {
           channel: "generic",
           api_key: apiKey,
         }),
+        // OTP SMS is sent on the request path; a stalled Termii socket must not hang sign-in.
+        signal: AbortSignal.timeout(SMS_SEND_TIMEOUT_MS),
       });
       const data = (await res.json().catch(() => ({}))) as any;
 

@@ -174,6 +174,14 @@ export function invalidateToken(): void {
 /** Default timeout for all WAAS requests (30 seconds). */
 const WAAS_REQUEST_TIMEOUT_MS = parseInt(process.env.PAYMENT_REQUEST_TIMEOUT_MS ?? "30000", 10);
 
+/**
+ * Timeout for the raw multipart KYC/KYB uploads below, which return the Response to their caller
+ * instead of going through `waasRequest`. They carry identity documents, so they get twice the
+ * JSON budget, but they must still have one: without a signal a stalled 9PSB socket holds the
+ * request (or the cron pass polling corporate status) open indefinitely.
+ */
+const WAAS_UPLOAD_TIMEOUT_MS = WAAS_REQUEST_TIMEOUT_MS * 2;
+
 async function waasRequest<T = any>(
   method: string,
   path: string,
@@ -1208,6 +1216,7 @@ export async function walletUpgradeFileUploadRaw(formData: FormData): Promise<Re
     headers: { Authorization: `Bearer ${token}` },
     // Do NOT set Content-Type — the browser/node sets it with the boundary
     body: formData as any,
+    signal: AbortSignal.timeout(WAAS_UPLOAD_TIMEOUT_MS),
   });
 }
 
@@ -1260,6 +1269,7 @@ export async function walletUpgradeTier3MultipartRaw(formData: FormData): Promis
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
     body: formData as any,
+    signal: AbortSignal.timeout(WAAS_UPLOAD_TIMEOUT_MS),
   });
 }
 
@@ -1796,6 +1806,7 @@ export async function corporateSubmitRaw(p: CorporateSubmitParams): Promise<Resp
     headers: { Authorization: `Bearer ${token}` },
     // No Content-Type — the runtime sets it with the multipart boundary.
     body: buildCorporateFormData(p) as any,
+    signal: AbortSignal.timeout(WAAS_UPLOAD_TIMEOUT_MS),
   });
 }
 
@@ -1806,6 +1817,7 @@ export async function corporateUpdateRaw(p: CorporateSubmitParams): Promise<Resp
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
     body: buildCorporateFormData(p) as any,
+    signal: AbortSignal.timeout(WAAS_UPLOAD_TIMEOUT_MS),
   });
 }
 
@@ -1831,7 +1843,11 @@ export async function corporateStatus(tin: string): Promise<CorporateStatusResul
   const token = await getToken();
   const res = await fetch(
     `${psbBaseUrl()}/waas/api/v1/corporates/status?tin=${encodeURIComponent(tin)}`,
-    { method: "GET", headers: { Authorization: `Bearer ${token}` } },
+    {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(WAAS_REQUEST_TIMEOUT_MS),
+    },
   );
   const text = await res.text();
   let data: any;

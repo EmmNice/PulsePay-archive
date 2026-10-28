@@ -1,4 +1,5 @@
 import { httpServer } from "./app";
+import { installGracefulShutdown } from "./shutdown";
 import { logger } from "./lib/logger";
 
 const rawPort = process.env["PORT"];
@@ -23,3 +24,6 @@ httpServer.on("error", (err) => {
   logger.error({ err }, "Error listening on port");
   process.exit(1);
 });
+
+// SIGTERM/SIGINT drain in-flight requests and cron passes before exiting. See shutdown.ts.
+installGracefulShutdown();

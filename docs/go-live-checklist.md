@@ -50,6 +50,14 @@ The review screen is the next admin build; the endpoints are recorded in the con
 retired now rather than after a UI exists, so there is no window in which one administrator can still
 move money alone.
 
+## Railway stops reading `railway.toml` on 2026-12-01 — migrate before then
+
+Railway has deprecated Config as Code. After 2026-12-01 this service silently loses its build
+command (including `APP_TARGET=customer`), the pre-deploy migration, `NODE_ENV=production`, the
+healthcheck and `drainingSeconds`. Migrate with `railway config pull`, confirm
+`railway config plan` shows no changes, then remove `railway.toml`. Details and the rest of the
+October 2026 audit's owner items are in `production-readiness-audit-2026-10.md`.
+
 ## Environment still pointing at sandboxes
 
 - **`VTPASS_BASE_URL` is unset**, so it defaults to the VTpass **sandbox**. Must be

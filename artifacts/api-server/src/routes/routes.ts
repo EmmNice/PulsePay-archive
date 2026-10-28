@@ -449,6 +449,7 @@ import {
   activeSmsProviderProblem,
 } from "../sms";
 import {
+  authLimiter,
   financialLimiter,
   pinVerifyLimiter,
   otpLimiter,
@@ -4789,7 +4790,7 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/auth/password", isAuthenticated, checkSuspension, async (req: any, res) => {
+  app.patch("/api/auth/password", isAuthenticated, checkSuspension, authLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { currentPassword, newPassword } = req.body;
@@ -8784,7 +8785,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/transfers/verify-account", isAuthenticated, async (req, res) => {
+  app.post("/api/transfers/verify-account", isAuthenticated, accountLookupLimiter, async (req, res) => {
     try {
       const { accountNumber, bankCode } = req.body;
       if (!accountNumber || !bankCode) { res.status(400).json({ message: "Account number and bank code required" }); return; }
@@ -18778,7 +18779,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     }
   });
 
-  app.post("/api/wallet/fund-card/verify", isAuthenticated, checkSuspension, requireNoPnd, async (req: any, res) => {
+  app.post("/api/wallet/fund-card/verify", isAuthenticated, checkSuspension, requireNoPnd, financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { reference, amount } = req.body;
