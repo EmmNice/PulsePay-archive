@@ -60,7 +60,9 @@ describe('the launch window is used', () => {
   });
 
   it('hydrates with the authenticated customer, never before one is known', () => {
-    expect(authContext).toMatch(/hydrateQueryCache\(me\.id\)/);
+    // The second argument is the sign-in epoch (#727): a snapshot from an earlier session is
+    // discarded rather than hydrated into this one.
+    expect(authContext).toMatch(/hydrateQueryCache\(me\.id(\)|,\s*startedEpoch\))/);
   });
 });
 
