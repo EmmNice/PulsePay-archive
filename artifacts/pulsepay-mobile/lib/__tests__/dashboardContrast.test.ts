@@ -54,25 +54,10 @@ describe('the label metrics the measured guard depends on are untouched', () => 
   });
 });
 
-describe('the balance card CTAs are pills with legible labels', () => {
-  it('both CTAs are pill-shaped, not rounded rectangles', () => {
-    expect(BALANCE).toMatch(/actionBtn:\s*\{[\s\S]*?borderRadius:\s*999/);
-  });
-
-  it('both CTAs share a fixed height, so they cannot drift apart as the font scales', () => {
-    expect(BALANCE).toMatch(/actionBtn:\s*\{[\s\S]*?height:\s*48/);
-  });
-
-  it('the secondary CTA has an edge, so it reads as a button on the plain background', () => {
-    const secondary = BALANCE.match(/actionSecondary:\s*\{[^}]*\}/)?.[0] ?? '';
-    expect(secondary).toMatch(/borderWidth:/);
-    expect(BALANCE).toMatch(/styles\.actionSecondary, \{ backgroundColor: colors\.card, borderColor: colors\.border \}/);
-  });
-
-  it('the primary CTA is the brand fill, with its label and icon in the matching foreground', () => {
-    expect(BALANCE).toMatch(/styles\.actionPrimary, \{ backgroundColor: colors\.primaryFill/);
-    expect(BALANCE).toMatch(/name="arrow-up-right" size=\{16\} color=\{colors\.primaryForeground\}/);
-    expect(BALANCE).toMatch(/Send Money/);
+describe('the balance card', () => {
+  it('has no buttons under the balance, as on Kuda', () => {
+    expect(BALANCE).not.toMatch(/Send Money/);
+    expect(BALANCE).not.toContain('styles.actions');
   });
 
   it('takes every colour from the theme, so it is right in light and dark mode', () => {

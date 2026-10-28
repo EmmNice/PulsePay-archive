@@ -46,7 +46,7 @@ describe('a Visa card has its own face', () => {
     expect(line, 'the rejected steel is back').not.toContain('#7C8A99');
   });
 
-  it('keeps every Verve stop neutral, so the face reads black rather than navy', () => {
+  it('keeps every Verve stop neutral, so the face reads graphite rather than navy', () => {
     const line = CARD.split('\n').find((l) => l.includes('const VERVE_STOPS'))!;
     const stops = [...line.matchAll(/#([0-9A-Fa-f]{6})/g)].map((m) => m[1]!.toUpperCase());
     expect(stops.length, 'VERVE_STOPS should still be a five-stop ramp').toBe(5);

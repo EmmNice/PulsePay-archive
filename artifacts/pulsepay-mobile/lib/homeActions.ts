@@ -9,11 +9,11 @@ export const HOME_COLLAPSED_COUNT = 4;
 export const HOME_RECENT_TX_COUNT = 3;
 
 export const QUICK_ACTIONS: QuickAction[] = [
+  { icon: 'repeat', label: 'Transfer', route: '/(tabs)/transfer' },
   { icon: 'smartphone', label: 'Airtime', route: '/airtime' },
   { icon: 'wifi', label: 'Data', route: '/data-plans' },
   { icon: 'zap', label: 'Electricity', route: '/electricity' },
   { icon: 'tv', label: 'Cable TV', route: '/cable' },
-  { icon: 'repeat', label: 'Transfer', route: '/(tabs)/transfer' },
   { icon: 'credit-card', label: 'Cards', route: '/(tabs)/cards' },
   { icon: 'refresh-cw', label: 'Subscriptions', route: '/subscriptions' },
   { icon: 'target', label: 'Vault', route: '/vault' },
@@ -57,8 +57,6 @@ export const SERVICE_ROWS: ServiceRow[] = [
   { icon: 'zap', label: 'Electricity', section: 'Bills', route: '/electricity', keywords: ['light', 'nepa', 'power', 'meter', 'prepaid', 'postpaid', 'disco'] },
   { icon: 'tv', label: 'Cable TV', section: 'Bills', route: '/cable', keywords: ['dstv', 'gotv', 'startimes', 'television', 'decoder'] },
   { icon: 'globe', label: 'Broadband', section: 'Bills', route: '/broadband', keywords: ['internet', 'wifi', 'router', 'home internet'] },
-  { icon: 'repeat', label: 'Transfer', section: 'Money', route: '/(tabs)/transfer', keywords: ['send', 'send money', 'bank', 'pay someone'] },
-  { icon: 'plus-circle', label: 'Add Money', section: 'Money', route: '/add-money', keywords: ['fund', 'deposit', 'top up wallet', 'account number'] },
   { icon: 'target', label: 'Pulse Vault', section: 'Money', route: '/vault', keywords: ['save', 'savings', 'goal'] },
   { icon: 'refresh-cw', label: 'Subscriptions', section: 'Money', route: '/subscriptions', keywords: ['recurring', 'auto renew', 'renewal'] },
   { icon: 'calendar', label: 'Schedule', section: 'Money', route: '/scheduled-transfers', keywords: ['scheduled transfer', 'standing order', 'repeat payment', 'pay later', 'future'] },
@@ -78,6 +76,9 @@ export const SERVICE_ROWS: ServiceRow[] = [
  */
 export const HOME_SEARCH_ROWS: ServiceRow[] = [
   ...SERVICE_ROWS,
+  // Not tiles on Services (Transfer is on Home, Add Money on the Send screen), but still searchable.
+  { icon: 'repeat', label: 'Transfer', section: 'Money', route: '/(tabs)/transfer', keywords: ['send', 'send money', 'bank', 'pay someone'] },
+  { icon: 'plus-circle', label: 'Add Money', section: 'Money', route: '/add-money', keywords: ['fund', 'deposit', 'top up wallet', 'account number'] },
   { icon: 'users', label: 'Send to PulsePay', section: 'Money', route: '/send-internal', keywords: ['pulsepay user', 'tag', 'free transfer'] },
   { icon: 'send', label: 'Bank Transfer', section: 'Money', route: '/send-external', keywords: ['other bank', 'account number', 'nip'] },
   { icon: 'user', label: 'Account Details', section: 'Account', route: '/account-details', keywords: ['profile', 'account number', 'tag', 'phone', 'email', 'address'] },

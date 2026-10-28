@@ -51,11 +51,11 @@ const colors = {
     border: '#3A363D',
     input: '#46414A',
     success: '#F0A091',
-    successForeground: '#0F1115',
+    successForeground: '#1C1A1F',
     credit: '#3DD68C',
-    creditForeground: '#0F1115',
+    creditForeground: '#1C1A1F',
     warning: '#F5B54A',
-    warningForeground: '#0F1115',
+    warningForeground: '#1C1A1F',
     /** Menu and service icon tiles: a solid pastel with a dark glyph, the same in every theme. */
     tile: '#F4B8AC',
     tileInk: '#1C1A1F',
@@ -88,7 +88,7 @@ const colors = {
     success: '#C4B5FD',
     successForeground: '#1A1033',
     credit: '#4ADE80',
-    creditForeground: '#0F1115',
+    creditForeground: '#1C1A1F',
     warning: '#FBBF24',
     warningForeground: '#1A1033',
     /** Menu and service icon tiles: a solid pastel with a dark glyph, the same in every theme. */

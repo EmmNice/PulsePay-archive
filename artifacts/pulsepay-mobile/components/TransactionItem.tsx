@@ -10,6 +10,7 @@ import {
   txSubtitle,
   txTitle,
 } from '@/lib/transactionsLogic';
+import { recipientInitials } from '@/lib/transferLogic';
 import type { Transaction } from '@/lib/types';
 
 interface TransactionItemProps {
@@ -30,13 +31,16 @@ function TransactionItemComponent({ tx, myWalletId, onPress, inset = false, last
   const status = statusPresentation(tx.status);
 
   const iconName = (meta.icon as keyof typeof Feather.glyphMap) ?? 'activity';
-  const iconBg = isCredit ? `${colors.credit}18` : `${colors.destructive}18`;
-  const iconColor = isCredit ? colors.credit : colors.destructive;
+  // A small arrow on the icon says which way the money went; the icon itself stays neutral.
+  const badgeColor = isCredit ? colors.credit : colors.destructive;
   const amountColor = isCredit ? colors.credit : colors.foreground;
+  const failed = status.tone === 'destructive';
 
   const title = txTitle(tx, myWalletId);
   const subtitle = txSubtitle(tx, formatDate(tx.createdAt), myWalletId);
   const amount = parseAmount(tx.amount);
+  // A transfer to or from a person shows their initials, the way banking apps show a contact.
+  const initials = meta.category === 'transfer' && tx.counterpartyName ? recipientInitials(tx.counterpartyName) : '';
 
   const Container: React.ComponentType<any> = onPress ? TouchableOpacity : View;
 
@@ -53,8 +57,15 @@ function TransactionItemComponent({ tx, myWalletId, onPress, inset = false, last
         ? { activeOpacity: 0.7, accessibilityRole: 'button' as const }
         : {})}
     >
-      <View style={[styles.iconWrap, { backgroundColor: iconBg }]}>
-        <Feather name={iconName} size={18} color={iconColor} />
+      <View style={[styles.iconWrap, { backgroundColor: colors.secondary }]}>
+        {initials ? (
+          <Text style={[styles.initials, { color: colors.foreground }]}>{initials}</Text>
+        ) : (
+          <Feather name={iconName} size={18} color={colors.foreground} />
+        )}
+        <View style={[styles.badge, { backgroundColor: badgeColor, borderColor: colors.background }]}>
+          <Feather name={isCredit ? 'arrow-down-left' : 'arrow-up-right'} size={9} color={colors.background} />
+        </View>
       </View>
       <View style={styles.info}>
         <Text style={[styles.desc, { color: colors.foreground }]} numberOfLines={1}>
@@ -62,14 +73,19 @@ function TransactionItemComponent({ tx, myWalletId, onPress, inset = false, last
         </Text>
         <Text style={[styles.date, { color: colors.mutedForeground }]} numberOfLines={1}>
           {subtitle}
-          {status.tone === 'pending' && ' · Pending'}
-          {status.tone === 'destructive' && ` · ${status.label}`}
         </Text>
       </View>
-      <Text style={[styles.amount, { color: amountColor }]}>
-        {isCredit ? '+' : '-'}
-        {formatNaira(amount)}
-      </Text>
+      <View style={styles.end}>
+        <Text style={[styles.amount, { color: amountColor }, failed && styles.struck]}>
+          {isCredit ? '+' : '\u2212'}
+          {formatNaira(amount)}
+        </Text>
+        {status.tone === 'pending' || failed ? (
+          <Text style={[styles.status, { color: failed ? colors.destructive : colors.warning }]}>
+            {failed ? status.label : 'Pending'}
+          </Text>
+        ) : null}
+      </View>
     </Container>
   );
 }
@@ -117,9 +133,33 @@ const styles = StyleSheet.create({
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 12,
   },
-  amount:{
-    fontFamily: 'PlusJakartaSans_600SemiBold',
+  initials: {
+    fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 14,
+  },
+  badge: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  end: {
+    alignItems: 'flex-end',
+    gap: 3,
     flexShrink: 0,
+  },
+  amount: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 14.5,
+  },
+  struck: { textDecorationLine: 'line-through' },
+  status: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    fontSize: 11.5,
   },
 });

@@ -22,12 +22,12 @@ describe('the collapsed quick-action grid', () => {
     expect(HOME_COLLAPSED_COUNT % 4).toBe(0);
   });
 
-  it('leads the quick section with the four bill services', () => {
+  it('leads with Transfer, then the bills people pay most, as Kuda does', () => {
     expect(visibleQuickActions(false).map((a) => a.label)).toEqual([
+      'Transfer',
       'Airtime',
       'Data',
       'Electricity',
-      'Cable TV',
     ]);
   });
 
@@ -38,7 +38,7 @@ describe('the collapsed quick-action grid', () => {
 
   it('keeps the non-service actions behind "View more"', () => {
     const hidden = visibleQuickActions(true).slice(HOME_COLLAPSED_COUNT).map((a) => a.label);
-    expect(hidden).toEqual(['Transfer', 'Cards', 'Subscriptions', 'Vault']);
+    expect(hidden).toEqual(['Cable TV', 'Cards', 'Subscriptions', 'Vault']);
   });
 
   it('no longer offers a "Vault" tile that opens the create form', () => {
@@ -71,11 +71,24 @@ describe('recent activity on Home', () => {
 });
 
 describe('the Services tab is the full catalogue', () => {
-  it('contains every Home quick action, so Home is only a shortcut into it', () => {
+  it('contains every Home quick action except Transfer, which lives on Home', () => {
     const services = new Set(SERVICE_ROWS.map((s) => s.route));
-    for (const route of homeActionRoutes()) {
+    for (const route of homeActionRoutes().filter((r) => r !== '/(tabs)/transfer')) {
       expect(services.has(route), `${route} is on Home but not in Services`).toBe(true);
     }
+  });
+
+  it('has no Transfer or Add Money tile, and does have Schedule', () => {
+    const labels = SERVICE_ROWS.map((s) => s.label);
+    expect(labels).not.toContain('Transfer');
+    expect(labels).not.toContain('Add Money');
+    expect(labels).toContain('Schedule');
+  });
+
+  it('still finds Transfer and Add Money from the Home search', () => {
+    const labels = HOME_SEARCH_ROWS.map((s) => s.label);
+    expect(labels).toContain('Transfer');
+    expect(labels).toContain('Add Money');
   });
 
   it('offers Subscriptions, which is where a recurring charge is stopped', () => {

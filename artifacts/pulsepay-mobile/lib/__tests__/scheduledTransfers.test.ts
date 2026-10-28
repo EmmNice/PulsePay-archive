@@ -52,10 +52,10 @@ describe('schedule wording', () => {
 
 describe('Send Money offers scheduling where Kuda does', () => {
   const send = readFileSync(join(__dirname, '..', '..', 'app', '(tabs)', 'transfer.tsx'), 'utf8');
-  it('has a Schedule tile in place of Add Money', () => {
-    expect(send).toContain("route: '/scheduled-transfers'");
-    expect(send).toContain("short: 'Schedule'");
-    expect(send).not.toContain("short: 'Add Money'");
+  it('has Add Money where Schedule was; Schedule is on Services', () => {
+    expect(send).toContain("short: 'Add Money'");
+    expect(send).toContain("route: '/add-money'");
+    expect(send).not.toContain("route: '/scheduled-transfers'");
   });
 
   it('asks for the PIN once, when the schedule is created', () => {

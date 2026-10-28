@@ -32,6 +32,22 @@ export interface CardTransaction {
 
 export { LOGO_REQUEST_HEADERS } from './billerLogos';
 
+export type CardNetwork = 'VISA' | 'MASTERCARD' | 'VERVE';
+
+/** The card network from `card.cardType`, or null when it is not one we draw. */
+export function cardNetworkOf(cardType: string | null | undefined): CardNetwork | null {
+  const s = String(cardType ?? '').trim().toUpperCase();
+  return s === 'VISA' || s === 'MASTERCARD' || s === 'VERVE' ? s : null;
+}
+
+/**
+ * A recurring card merchant (`GET /api/subscriptions/card-merchants`) in the shape `MerchantMark`
+ * draws, so subscriptions and card transactions show the same logo.
+ */
+export function merchantFromSummary(s: { merchantKey: string; label: string; logoUrl: string | null }): CardTransactionMerchant {
+  return { key: s.merchantKey, label: s.label, logoUrl: s.logoUrl, logoUrlDark: null, mark: null, bg: null, fg: null };
+}
+
 export function merchantLogoUrl(
   merchant: CardTransactionMerchant | null | undefined,
   theme: 'light' | 'dark' = 'light',

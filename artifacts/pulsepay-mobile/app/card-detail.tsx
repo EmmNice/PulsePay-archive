@@ -1740,7 +1740,7 @@ function CardDetailScreen() {
                               <Feather name={ownOp.icon} size={17} color={ownOperationColor} />
                             </View>
                           ) : (
-                            <MerchantMark merchant={tx.merchant} title={title} size={40} />
+                            <MerchantMark merchant={tx.merchant} title={title} size={40} network={card?.cardType} />
                           )}
                           {}
                           <View style={{ flex: 1, minWidth: 0, marginLeft: 12, marginRight: 8 }}>
@@ -1796,6 +1796,7 @@ function CardDetailScreen() {
             {mode === 'transaction-detail' && (
               <CardTransactionDetail
                 tx={(txQ.data ?? []).find((t) => t.id === selectedTxId) ?? null}
+                network={card?.cardType}
                 onBack={goBack}
               />
             )}
@@ -1982,9 +1983,12 @@ function SettingsRow({
 
 function CardTransactionDetail({
   tx,
+  network,
   onBack,
 }: {
   tx: CardTransaction | null;
+  /** The paying card's network, shown when the merchant has no logo. */
+  network?: string | null;
   onBack: () => void;
 }) {
   const colors = useColors();
@@ -2056,7 +2060,7 @@ function CardTransactionDetail({
             />
           </View>
         ) : (
-          <MerchantMark merchant={tx.merchant} title={title} size={52} />
+          <MerchantMark merchant={tx.merchant} title={title} size={52} network={network} />
         )}
         <Text
           style={[

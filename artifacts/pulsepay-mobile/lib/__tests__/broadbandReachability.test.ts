@@ -44,13 +44,13 @@ describe('broadband is reachable from the Services tab', () => {
     expect(more).toMatch(/router\.push\(/);
   });
 
-  it('does NOT touch the Home Airtime/Data/Electricity/Cable arrangement', () => {
+  it('does NOT touch the Home Transfer/Airtime/Data/Electricity arrangement', () => {
     expect(QUICK_ACTIONS.map((a) => a.route)).not.toContain('/broadband');
     expect(QUICK_ACTIONS.slice(0, 4).map((a) => a.label)).toEqual([
+      'Transfer',
       'Airtime',
       'Data',
       'Electricity',
-      'Cable TV',
     ]);
   });
 });

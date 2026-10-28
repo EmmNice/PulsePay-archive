@@ -7,7 +7,7 @@ const source = fs.readFileSync(CARD_ITEM, 'utf8');
 
 describe('the PulsePay colourways are untouched', () => {
   const PALETTES: Record<string, string[]> = {
-    GRAPHITE_STOPS: ['#26262B', '#131316', '#08080A', '#101013', '#1C1C21'],
+    GRAPHITE_STOPS: ['#3A363D', '#322E35', '#28252B', '#2E2A31', '#38343B'],
     BURGUNDY_STOPS: ['#7E1F2A', '#5E1520', '#3D0C15', '#4A1019', '#651822'],
     TERMINATED_STOPS: ['#2E2A29', '#262322', '#1F1D1C'],
     FROZEN_STOPS: ['#241A1B', '#2E2124', '#1D1617'],

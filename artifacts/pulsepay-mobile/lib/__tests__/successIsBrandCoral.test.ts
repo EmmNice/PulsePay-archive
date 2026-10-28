@@ -91,6 +91,7 @@ describe('the palette says which colour means what', () => {
 describe('credit is used only where it means money arriving', () => {
   const ALLOWED: Record<string, string> = {
     'components/TransactionItem.tsx': 'credit vs debit in the transaction list',
+    'components/CardActivity.tsx': 'money in on a card transaction row',
     'app/card-detail.tsx': 'incoming vs outgoing card activity amounts',
     'app/transaction-detail.tsx': 'incoming vs outgoing on one transaction',
     'app/transactions.tsx': 'the Received and Net summary cards',

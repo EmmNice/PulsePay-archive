@@ -67,8 +67,8 @@ export const BalanceCard = React.memo(function BalanceCard({
 
       {/*
         Laid out like the reference: the account line on top, the balance centred and large, and the
-        "last updated" note under it, straight on the screen background. Coral is kept for the
-        one thing that should stand out: the Send Money button.
+        "last updated" note under it, straight on the screen background. No buttons under it, as on
+        Kuda: Transfer is the first Quick Access tile and Add Money is on the Send screen.
       */}
       {accountNumber ? (
         <TouchableOpacity
@@ -178,30 +178,6 @@ export const BalanceCard = React.memo(function BalanceCard({
         <Text style={[styles.balanceCaption, { color: colors.mutedForeground }]}>Available balance</Text>
       )}
 
-      {}
-      <View style={styles.actions}>
-        <TouchableOpacity
-          style={[styles.actionBtn, styles.actionSecondary, { backgroundColor: colors.card, borderColor: colors.border }]}
-          onPress={() => router.push('/add-money')}
-          activeOpacity={0.8}
-          accessibilityRole="button"
-          accessibilityLabel="Add money"
-        >
-          <Feather name="plus-circle" size={16} color={colors.foreground} />
-          <Text style={[styles.actionText, { color: colors.foreground }]}>Add Money</Text>
-        </TouchableOpacity>
-        {}
-        <TouchableOpacity
-          style={[styles.actionBtn, styles.actionPrimary, { backgroundColor: colors.primaryFill, borderColor: colors.primaryFill }]}
-          onPress={() => router.push('/(tabs)/transfer')}
-          activeOpacity={0.8}
-          accessibilityRole="button"
-          accessibilityLabel="Send money"
-        >
-          <Feather name="arrow-up-right" size={16} color={colors.primaryForeground} />
-          <Text style={[styles.actionText, { color: colors.primaryForeground }]}>Send Money</Text>
-        </TouchableOpacity>
-      </View>
     </View>
   );
 });
@@ -265,18 +241,4 @@ const styles = StyleSheet.create({
     height: 28,
     borderRadius: 7,
   },
-  actions: { flexDirection: 'row', gap: 12, alignSelf: 'stretch', marginTop: 8 },
-  actionBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    height: 48,
-    paddingHorizontal: 10,
-    borderRadius: 999,
-  },
-  actionSecondary: { borderWidth: StyleSheet.hairlineWidth },
-  actionPrimary: { borderWidth: 1 },
-  actionText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 14.5 },
 });
