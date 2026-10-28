@@ -1,0 +1,21 @@
+{
+  "name": "pulsepay-infra",
+  "private": true,
+  "version": "0.0.0",
+  "description": "AWS infrastructure for PulsePay (CDK). Not part of the pnpm workspace.",
+  "scripts": {
+    "build": "tsc --noEmit",
+    "synth": "cdk synth",
+    "diff": "cdk diff"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "aws-cdk": "^2.1100.0",
+    "ts-node": "^10.9.2",
+    "typescript": "~5.9.3"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "^2.220.0",
+    "constructs": "^10.4.2"
+  }
+}

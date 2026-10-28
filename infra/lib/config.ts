@@ -1,0 +1,109 @@
+import { Duration } from "aws-cdk-lib";
+import * as ec2 from "aws-cdk-lib/aws-ec2";
+import * as logs from "aws-cdk-lib/aws-logs";
+
+export type EnvName = "dev" | "prod";
+
+export interface EnvConfig {
+  name: EnvName;
+  vpcCidr: string;
+  natGateways: number;
+  db: {
+    instanceType: ec2.InstanceType;
+    multiAz: boolean;
+    allocatedStorageGb: number;
+    maxAllocatedStorageGb: number;
+    backupRetention: Duration;
+    deletionProtection: boolean;
+  };
+  api: {
+    cpu: number;
+    memoryMiB: number;
+    desiredCount: number;
+  };
+  logRetention: logs.RetentionDays;
+  /** Custom hostnames, once DNS validation is possible. Empty = CloudFront default domain only. */
+  apiDomains: string[];
+  adminDomains: string[];
+}
+
+export const ACCOUNT = "359469026543";
+export const REGION = "us-east-1";
+
+export const ENVIRONMENTS: Record<EnvName, EnvConfig> = {
+  dev: {
+    name: "dev",
+    vpcCidr: "10.60.0.0/16",
+    natGateways: 1,
+    db: {
+      instanceType: ec2.InstanceType.of(ec2.InstanceClass.T4G, ec2.InstanceSize.MICRO),
+      multiAz: false,
+      allocatedStorageGb: 20,
+      maxAllocatedStorageGb: 50,
+      backupRetention: Duration.days(7),
+      deletionProtection: false,
+    },
+    api: { cpu: 512, memoryMiB: 1024, desiredCount: 1 },
+    logRetention: logs.RetentionDays.TWO_WEEKS,
+    apiDomains: [],
+    adminDomains: [],
+  },
+  prod: {
+    name: "prod",
+    vpcCidr: "10.61.0.0/16",
+    natGateways: 2,
+    db: {
+      instanceType: ec2.InstanceType.of(ec2.InstanceClass.T4G, ec2.InstanceSize.MEDIUM),
+      multiAz: true,
+      allocatedStorageGb: 50,
+      maxAllocatedStorageGb: 200,
+      backupRetention: Duration.days(14),
+      deletionProtection: true,
+    },
+    // One task until the remaining bare setInterval jobs move onto scheduleJob (see the spec).
+    api: { cpu: 1024, memoryMiB: 2048, desiredCount: 1 },
+    logRetention: logs.RetentionDays.THREE_MONTHS,
+    apiDomains: [],
+    adminDomains: [],
+  },
+};
+
+/** Secret keys the API reads from Secrets Manager (`pulsepay/<env>/app`). Values never live in git. */
+export const APP_SECRET_KEYS = [
+  "DATABASE_URL",
+  "SESSION_SECRET",
+  "KYC_ENCRYPTION_KEY",
+  "PSB_VAS_REFERENCE_ERA",
+  "PSB_BASE_URL",
+  "PSB_WAAS_CLIENT_ID",
+  "PSB_WAAS_CLIENT_SECRET",
+  "PSB_WAAS_USERNAME",
+  "PSB_WAAS_PASSWORD",
+  "PSB_WEBHOOK_USERNAME",
+  "PSB_WEBHOOK_PASSWORD",
+  "PSB_VAS_API_KEY",
+  "PSB_VAS_SECRET_KEY",
+  "PSB_VAS_DEBIT_ACCOUNT",
+  "SWERV_BUSINESS_ID",
+  "SWERV_PUBLIC_KEY",
+  "SWERV_SECRET_KEY",
+  "SWERV_WEBHOOK_SECRET",
+  "VTPASS_API_KEY",
+  "VTPASS_PUBLIC_KEY",
+  "VTPASS_SECRET_KEY",
+  "FLW_SECRET_KEY",
+  "FLW_SECRET_HASH",
+  "RESEND_API_KEY",
+  "RESEND_WEBHOOK_SECRET",
+  "GEMINI_API_KEY",
+  "BRANDFETCH_API_KEY",
+  "BRANDFETCH_CLIENT_ID",
+  "EXPO_ACCESS_TOKEN",
+  "VAPID_PUBLIC_KEY",
+  "VAPID_PRIVATE_KEY",
+  "STAFF_BOOTSTRAP_EMAIL",
+  "STAFF_BOOTSTRAP_NAME",
+  "STAFF_BOOTSTRAP_PASSWORD",
+  "ADMIN_USER_ID",
+  "SUPPORT_EMAIL",
+] as const;

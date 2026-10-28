@@ -1,0 +1,18 @@
+# Same fileset as .railwayignore: git-tracked source only; the image installs and builds itself.
+node_modules
+**/node_modules
+.pnpm-store
+.git
+**/dist
+out-tsc
+*.tsbuildinfo
+.bundle-check
+**/.bundle-check
+**/.expo
+**/.expo-shared
+**/*.map
+.agents
+.env
+.env.*
+infra/cdk.out
+infra/node_modules

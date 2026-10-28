@@ -64,10 +64,28 @@ export function resolveClientAddress(peer: unknown, cfConnectingIp: unknown): st
  * device recognition, allowlists — so no consumer has to remember to do it. Mount immediately after
  * `trust proxy` is set and before anything reads `req.ip`.
  */
+/**
+ * `CloudFront-Viewer-Address` is "<ip>:<port>" (IPv6 unbracketed). Returns the address part.
+ */
+export function addressFromViewerHeader(value: unknown): string | null {
+  const raw = String(Array.isArray(value) ? value[0] : (value ?? "")).trim();
+  const cut = raw.lastIndexOf(":");
+  if (cut <= 0) return null;
+  return normaliseAddress(raw.slice(0, cut));
+}
+
+/**
+ * On AWS the load balancer is internal and reachable only through CloudFront, so `req.ip` is a
+ * CloudFront edge. `TRUST_CLOUDFRONT_VIEWER_ADDRESS=true` (set only by the AWS stack) makes the
+ * viewer header the hop instead. If Cloudflare sits in front of CloudFront, that hop is a
+ * Cloudflare address and `CF-Connecting-IP` then resolves the visitor as before.
+ */
+const trustCloudFrontViewer = process.env.TRUST_CLOUDFRONT_VIEWER_ADDRESS === "true";
+
 export function cloudflareClientIp(req: Request, _res: Response, next: NextFunction): void {
-  const peer = req.ip;
+  const peer = (trustCloudFrontViewer && addressFromViewerHeader(req.headers["cloudfront-viewer-address"])) || req.ip;
   const resolved = resolveClientAddress(peer, req.headers["cf-connecting-ip"]);
-  if (resolved && resolved !== peer) {
+  if (resolved && resolved !== req.ip) {
     Object.defineProperty(req, "ip", { value: resolved, configurable: true, enumerable: true });
   }
   next();
