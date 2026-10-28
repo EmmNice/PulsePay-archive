@@ -112,7 +112,7 @@ describe("transaction PIN gate — the only door money leaves through", () => {
 });
 
 describe("every money-out endpoint is behind the PIN gate", () => {
-  const routes = read("routes/routes.ts");
+  const routes = (read("routes/routes.ts") + "\n" + read("transfers/externalCore.ts"));
 
   it("routes the bill endpoints through requirePinForDebit", () => {
     const billRoutes =
@@ -250,7 +250,7 @@ describe("break-glass super-admin", () => {
 });
 
 describe("admin endpoints are authenticated", () => {
-  const routes = read("routes/routes.ts");
+  const routes = (read("routes/routes.ts") + "\n" + read("transfers/externalCore.ts"));
 
   it("GET /api/admin/session no longer accepts an identity from the query string", () => {
     const line = routes.split("\n").find((l) => l.includes('app.get("/api/admin/session"'));
@@ -269,7 +269,7 @@ describe("user identifiers", () => {
 });
 
 describe("external transfer money integrity", () => {
-  const routes = read("routes/routes.ts");
+  const routes = (read("routes/routes.ts") + "\n" + read("transfers/externalCore.ts"));
 
   it("treats a CONFIRMED provider failure as failed, not pending", () => {
     expect(routes).not.toContain('settled = result.status === "SUCCESS" ? "completed" : "pending";\n            await storage.updateBankTransferStatus');
@@ -286,7 +286,9 @@ describe("external transfer money integrity", () => {
   it("returns the money on every branch of the transfer route that knows nothing was sent", () => {
     const start = routes.indexOf('app.post("/api/transfers/external"');
     expect(start, "the external transfer route was not found").toBeGreaterThan(-1);
-    const route = routes.slice(start, routes.indexOf("\n  app.", start + 100));
+    const route =
+      routes.slice(start, routes.indexOf("\n  app.", start + 100)) +
+      require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "transfers", "externalCore.ts"), "utf8");
 
     const calls = route.match(/autoReverseFailedTransfer\(/g) ?? [];
     expect(calls.length, "expected all four provable-failure branches to return the money").toBe(4);

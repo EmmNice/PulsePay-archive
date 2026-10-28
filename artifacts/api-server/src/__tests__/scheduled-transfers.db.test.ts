@@ -14,10 +14,26 @@ const { rowsOf } = await import("../dbRows.js");
 const executeRows = async (q: Parameters<typeof testDb.execute>[0]) => rowsOf(await testDb.execute(q));
 vi.mock("../db", () => ({ get db() { return testDb; }, pool: {}, executeRows }));
 vi.mock("../db.js", () => ({ get db() { return testDb; }, pool: {}, executeRows }));
+// The bank leg calls the provider; here it is a stub whose verdict each test sets.
+const external = vi.hoisted(() => ({ calls: 0, next: null as null | (() => Promise<unknown>) }));
+vi.mock("../transfers/externalCore.js", () => ({
+  executeExternalTransfer: async () => {
+    external.calls++;
+    if (!external.next) throw new Error("no stub");
+    return external.next();
+  },
+}));
+vi.mock("../transfers/externalCore", () => ({
+  executeExternalTransfer: async () => {
+    external.calls++;
+    if (!external.next) throw new Error("no stub");
+    return external.next();
+  },
+}));
 
 const { runDueScheduledTransfers } = await import("../scheduledTransfers/runner.js");
 const { validateSchedule, RETRY_AFTER_MS } = await import("../scheduledTransfers/policy.js");
-const { CREATE_SCHEDULED_TRANSFERS_SQL, CREATE_SCHEDULED_TRANSFER_RUNS_SQL, SCHEDULED_TRANSFER_INDEXES_SQL } =
+const { CREATE_SCHEDULED_TRANSFERS_SQL, CREATE_SCHEDULED_TRANSFER_RUNS_SQL, SCHEDULED_TRANSFER_INDEXES_SQL, SCHEDULED_TRANSFER_UPGRADE_SQL } =
   await import("../migrate_scheduled_transfers.js");
 
 const { users, wallets } = schema;
@@ -33,6 +49,7 @@ beforeAll(async () => {
   for (const st of await kit.generateMigration(kit.generateDrizzleJson({}), kit.generateDrizzleJson(schema))) await client.exec(st);
   await client.exec(CREATE_SCHEDULED_TRANSFERS_SQL);
   await client.exec(CREATE_SCHEDULED_TRANSFER_RUNS_SQL);
+  for (const ddl of SCHEDULED_TRANSFER_UPGRADE_SQL) await client.exec(ddl);
   for (const ddl of SCHEDULED_TRANSFER_INDEXES_SQL) await client.exec(ddl);
   for (const id of ["ada", "bola"]) await testDb.insert(users).values({ id, email: `${id}@x.co`, firstName: id, kycTier: 3 } as never);
   adaWallet = (await testDb.insert(wallets).values({ userId: "ada", balance: "0.00" }).returning())[0]!.id;
@@ -45,7 +62,18 @@ beforeEach(async () => {
     UPDATE users SET is_suspended = false;
   `);
   await setBalances(1000, 0);
+  external.calls = 0;
+  external.next = null;
 });
+
+async function bankSchedule(opts: { amount: number; frequency: string; nextRunAt: Date; day?: number | null }) {
+  const [row] = await executeRows(sql`
+    INSERT INTO scheduled_transfers (user_id, kind, bank_code, bank_name, account_number, account_name, recipient_name, amount, frequency, execution_day, execution_hour, start_date, next_run_at)
+    VALUES ('ada', 'external', '058', 'GTBank', '0123456789', 'Chinaza Okeke', 'Chinaza Okeke', ${opts.amount.toFixed(2)}, ${opts.frequency}, ${opts.day ?? null}, 9, '2026-11-01', ${opts.nextRunAt.toISOString()}::timestamptz)
+    RETURNING id
+  `);
+  return (row as any).id as number;
+}
 
 async function setBalances(ada: number, bola: number) {
   await testDb.execute(sql`UPDATE wallets SET balance = ${ada.toFixed(2)} WHERE id = ${adaWallet}`);
@@ -185,7 +213,58 @@ describe("a payment that cannot be made", () => {
   });
 });
 
+describe("a scheduled bank transfer", () => {
+  const sent = (settled: string) => async () => ({
+    transfer: { id: 9, publicReference: "PP-TX-123" }, settled, fee: 25, feeType: "standard", total: 1025, ledgerTxId: 77, ledgerRowReference: null,
+  });
+
+  it("is dispatched once, recorded, and the schedule moves on", async () => {
+    external.next = sent("pending");
+    const id = await bankSchedule({ amount: 1000, frequency: "monthly", day: 2, nextRunAt: DUE });
+    const at = new Date(DUE.getTime() + 1000);
+    const out = await runDueScheduledTransfers(at);
+    await runDueScheduledTransfers(at);
+    expect(external.calls).toBe(1);
+    expect(out[0]).toMatchObject({ status: "succeeded", kind: "external", reference: "PP-TX-123" });
+    const runs = await runsOf(id);
+    expect(runs.map((r) => r.status)).toEqual(["succeeded"]);
+    const s = await getSchedule(id);
+    expect(new Date(s.next_run_at).toISOString()).toBe("2026-12-02T08:00:00.000Z");
+    expect(s.runs_succeeded).toBe(1);
+  });
+
+  it("records a refused payout as failed (its money is returned by the transfer path)", async () => {
+    external.next = sent("failed");
+    const id = await bankSchedule({ amount: 1000, frequency: "monthly", day: 2, nextRunAt: DUE });
+    const out = await runDueScheduledTransfers(new Date(DUE.getTime() + 1000));
+    expect(out[0]).toMatchObject({ status: "skipped" });
+    expect((await runsOf(id)).map((r) => r.status)).toEqual(["failed"]);
+  });
+
+  it("retries once after 3 hours when the wallet is short, without moving money", async () => {
+    external.next = async () => { throw new Error("Insufficient balance. You need ₦1,025"); };
+    const id = await bankSchedule({ amount: 1000, frequency: "monthly", day: 2, nextRunAt: DUE });
+    const at = new Date(DUE.getTime() + 1000);
+    const out = await runDueScheduledTransfers(at);
+    expect(out[0]).toMatchObject({ status: "retrying" });
+    const s = await getSchedule(id);
+    expect(new Date(s.next_run_at).getTime()).toBe(at.getTime() + RETRY_AFTER_MS);
+    expect(new Date(s.retrying_for).getTime()).toBe(DUE.getTime());
+    expect((await runsOf(id)).map((r) => r.status)).toEqual(["retrying"]);
+  });
+});
+
 describe("validateSchedule", () => {
+  it("runs a yearly payment on the same date each year, at any chosen minute", async () => {
+    const { nextRunAfter } = await import("../scheduledTransfers/policy.js");
+    const v = validateSchedule({ amount: 100, frequency: "yearly", startDate: "2026-12-25", executionHour: 7, executionMinute: 45 }, new Date("2026-10-28T12:00:00Z"));
+    expect(v.ok && v.schedule.firstRunAt.toISOString()).toBe("2026-12-25T06:45:00.000Z");
+    const next = nextRunAfter({ frequency: "yearly", executionDay: null, executionHour: 7, executionMinute: 45, endDate: null }, new Date("2026-12-25T06:45:00.000Z"));
+    expect(next!.toISOString()).toBe("2027-12-25T06:45:00.000Z");
+    const feb = validateSchedule({ amount: 100, frequency: "yearly", startDate: "2028-02-29" }, new Date("2026-10-28T12:00:00Z"));
+    expect(feb.ok).toBe(false);
+  });
+
   const now = new Date("2026-10-28T12:00:00.000Z");
 
   it("puts a one-off on its date at the chosen Lagos hour", () => {

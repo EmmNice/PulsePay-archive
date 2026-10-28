@@ -545,6 +545,7 @@ import {
 } from "../accountLifecycle";
 import { notifyAllUsers, notifyUser } from "../notifications/notifyUser";
 import { performInternalTransferTx } from "../transfers/internalCore";
+import { executeExternalTransfer } from "../transfers/externalCore";
 import { nextRunAfter, validateSchedule } from "../scheduledTransfers/policy";
 
 import { isExpoPushToken, pushConfig } from "../notifications/config";
@@ -673,7 +674,7 @@ async function emailUser(userId: string, subject: string, html: string) {
   } catch (_) {}
 }
 
-async function notifyAdminsTransferNeedsRefund(t: {
+export async function notifyAdminsTransferNeedsRefund(t: {
   id: number;
   userId?: string | null;
   amount: string | number;
@@ -1821,13 +1822,18 @@ export async function registerRoutes(
   const MAX_ACTIVE_SCHEDULES = 20;
   const scheduleView = (r: any) => ({
     id: r.id,
+    kind: r.kind,
     toUserId: r.to_user_id,
+    bankCode: r.bank_code,
+    bankName: r.bank_name ?? (r.kind === "internal" ? "PulsePay" : null),
+    accountNumber: r.account_number ?? r.recipient_account,
     recipientName: r.recipient_name,
     recipientAccount: r.recipient_account,
     amount: Number(r.amount),
     note: r.note,
     frequency: r.frequency,
     executionHour: r.execution_hour,
+    executionMinute: r.execution_minute ?? 0,
     startDate: r.start_date instanceof Date ? r.start_date.toISOString().slice(0, 10) : String(r.start_date).slice(0, 10),
     endDate: r.end_date ? (r.end_date instanceof Date ? r.end_date.toISOString().slice(0, 10) : String(r.end_date).slice(0, 10)) : null,
     nextRunAt: r.next_run_at,
@@ -1865,19 +1871,57 @@ export async function registerRoutes(
     async (req: any, res) => {
       try {
         const userId = getUserId(req);
-        const { toUserId, note } = req.body ?? {};
-        if (!toUserId || typeof toUserId !== "string") { res.status(400).json({ message: "Choose who to pay." }); return; }
-        if (toUserId === userId) { res.status(400).json({ message: "You cannot schedule a transfer to yourself." }); return; }
-        if (note != null && (typeof note !== "string" || note.length > 100)) { res.status(400).json({ message: "Keep the note under 100 characters." }); return; }
+        const body = req.body ?? {};
+        const { note } = body;
+        if (note != null && (typeof note !== "string" || note.length > 100)) { res.status(400).json({ message: "Keep the narration under 100 characters." }); return; }
 
-        const checked = validateSchedule(req.body ?? {}, new Date());
+        const checked = validateSchedule(body, new Date());
         if (!checked.ok) { res.status(400).json({ message: checked.message }); return; }
         const sch = checked.schedule;
 
-        const [recipient] = await db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName }).from(users).where(eq(users.id, toUserId));
-        const recipientWallet = recipient ? await storage.getWallet(toUserId) : null;
-        if (!recipient || !recipientWallet) { res.status(404).json({ message: "We could not find that PulsePay account." }); return; }
-        const [recipientVA] = await db.select({ accountNumber: virtualAccounts.accountNumber }).from(virtualAccounts).where(eq(virtualAccounts.userId, toUserId)).limit(1);
+        // Where it goes: a PulsePay account (paid instantly, by user id) or another bank.
+        let toUserId: string | null = typeof body.toUserId === "string" && body.toUserId ? body.toUserId : null;
+        const accountNumber = String(body.accountNumber ?? "").replace(/\D/g, "");
+        const bankCode = String(body.bankCode ?? "").trim();
+        if (!toUserId && accountNumber) {
+          // A PulsePay account number is always paid as a PulsePay transfer, whatever bank was picked.
+          const own = await storage.getVirtualAccountByNumber(accountNumber);
+          if (own) toUserId = own.user.id;
+        }
+        const kind: "internal" | "external" = toUserId ? "internal" : "external";
+        if (toUserId === userId) { res.status(400).json({ message: "You cannot schedule a transfer to yourself." }); return; }
+
+        let recipientName = "";
+        let recipientAccount: string | null = null;
+        let bank: { code: string; name: string; account: string; accountName: string } | null = null;
+
+        if (kind === "internal") {
+          const [recipient] = await db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName }).from(users).where(eq(users.id, toUserId!));
+          const recipientWallet = recipient ? await storage.getWallet(toUserId!) : null;
+          if (!recipient || !recipientWallet) { res.status(404).json({ message: "We could not find that PulsePay account." }); return; }
+          const [recipientVA] = await db.select({ accountNumber: virtualAccounts.accountNumber }).from(virtualAccounts).where(eq(virtualAccounts.userId, toUserId!)).limit(1);
+          recipientName = [recipient.firstName, recipient.lastName].filter(Boolean).join(" ").trim() || "PulsePay user";
+          recipientAccount = recipientVA?.accountNumber ?? null;
+        } else {
+          const [me] = await db.select({ kycTier: users.kycTier, bvnVerified: users.bvnVerified }).from(users).where(eq(users.id, userId));
+          if ((me?.kycTier ?? 0) < 1 && !me?.bvnVerified) {
+            res.status(403).json({ code: "KYC_REQUIRED", message: "Please complete BVN verification (KYC Tier 1) before scheduling bank transfers." });
+            return;
+          }
+          const accountName = String(body.accountName ?? "").trim();
+          if (!bankCode || accountNumber.length !== 10 || !accountName) {
+            res.status(400).json({ message: "Choose the bank and enter a 10-digit account number we can confirm." });
+            return;
+          }
+          if (sch.amount < MINIMUM_TRANSFER_NGN) {
+            res.status(400).json({ code: "BELOW_MINIMUM_TRANSFER", message: `The minimum bank transfer is ₦${MINIMUM_TRANSFER_NGN}.` });
+            return;
+          }
+          const bankName = await resolveRecipientBankName({ bankCode, clientSupplied: body.bankName, loadBanks: transfers.getBanks });
+          bank = { code: bankCode, name: bankName, account: accountNumber, accountName };
+          recipientName = accountName;
+          recipientAccount = accountNumber;
+        }
 
         const [{ count }] = await executeRows<{ count: number }>(sql`
           SELECT count(*)::int AS count FROM scheduled_transfers WHERE user_id = ${userId} AND status IN ('active', 'paused')
@@ -1887,12 +1931,14 @@ export async function registerRoutes(
           return;
         }
 
-        const recipientName = [recipient.firstName, recipient.lastName].filter(Boolean).join(" ").trim() || "PulsePay user";
         const [row] = await executeRows(sql`
           INSERT INTO scheduled_transfers
-            (user_id, to_user_id, recipient_name, recipient_account, amount, note, frequency, execution_day, execution_hour, start_date, end_date, next_run_at, authorisation_method)
+            (user_id, kind, to_user_id, bank_code, bank_name, account_number, account_name, recipient_name, recipient_account,
+             amount, note, frequency, execution_day, execution_hour, execution_minute, start_date, end_date, next_run_at, authorisation_method)
           VALUES
-            (${userId}, ${toUserId}, ${recipientName}, ${recipientVA?.accountNumber ?? null}, ${sch.amount.toFixed(2)}, ${note?.trim() || null}, ${sch.frequency}, ${sch.executionDay}, ${sch.executionHour}, ${sch.startDate}::date, ${sch.endDate}::date, ${sch.firstRunAt.toISOString()}::timestamptz, ${"pin"})
+            (${userId}, ${kind}, ${toUserId}, ${bank?.code ?? null}, ${bank?.name ?? null}, ${bank?.account ?? null}, ${bank?.accountName ?? null},
+             ${recipientName}, ${recipientAccount}, ${sch.amount.toFixed(2)}, ${note?.trim() || null}, ${sch.frequency}, ${sch.executionDay},
+             ${sch.executionHour}, ${sch.executionMinute}, ${sch.startDate}::date, ${sch.endDate}::date, ${sch.firstRunAt.toISOString()}::timestamptz, ${"pin"})
           RETURNING *
         `);
         res.status(201).json(scheduleView(row));
@@ -1924,6 +1970,7 @@ export async function registerRoutes(
           frequency: current.frequency,
           executionDay: current.execution_day,
           executionHour: current.execution_hour,
+          executionMinute: current.execution_minute ?? 0,
           endDate: current.end_date ? String(current.end_date instanceof Date ? current.end_date.toISOString() : current.end_date).slice(0, 10) : null,
         };
         const now = new Date();
@@ -8960,177 +9007,17 @@ export async function registerRoutes(
         },
         persistStatuses: [502],
         handler: async () => {
-      let TRANSFER_FEE = 0;
-      let feeType = "standard";
-      let total = parsed;
-      let ledgerTxId: number | null = null;
-      let ledgerRowReference: string | null = null;
-      const transferReference = generatePublicReference();
-      const transfer = await db.transaction(async (tx) => {
-        await assertSpendWithinLimits(tx, {
-          userId,
-          walletId: wallet.id,
-          amount: parsed,
-        });
-
-        const feeResult = await applyTransferFee(userId, parsed, tx);
-        TRANSFER_FEE = feeResult.fee;
-        feeType = feeResult.feeType;
-        total = koboToNumber(addKobo(toKobo(parsed), toKobo(TRANSFER_FEE)));
-
-        const [updated] = await tx
-          .update(wallets)
-          .set({ balance: sql`${wallets.balance} - ${total.toFixed(2)}::numeric` })
-          .where(sql`${wallets.id} = ${wallet.id} AND ${wallets.balance} >= ${total.toFixed(2)}::numeric`)
-          .returning();
-        if (!updated) throw new Error(`Insufficient balance. You need ₦${total.toLocaleString()} (amount + ₦${TRANSFER_FEE} fee)`);
-
-        const [t] = await tx.insert(bankTransfers).values({
-          userId,
-          walletId: wallet.id,
-          amount: parsed.toFixed(2),
-          fee: TRANSFER_FEE.toFixed(2),
-          recipientBankCode: bankCode,
-          recipientBankName: bankName,
-          recipientAccountNumber: accountNumber,
-          recipientAccountName: accountName,
-          narration: narration || "PulsePay Transfer",
-          status: "pending",
-          publicReference: transferReference,
-          gatewayReference: transferReference,
-        }).returning();
-
-        await tx.insert(platformRevenue).values({
-          type: "transfer_margin",
-          amount: TRANSFER_FEE.toFixed(2),
-          wholesaleCost: feeResult.wholesaleCost.toFixed(2),
-          netMargin: feeResult.netMargin.toFixed(2),
-          referenceId: String(t.id),
-          description: `Transfer fee (${feeType}, tier: ${feeResult.tierLabel}) from user ${userId}`,
-        });
-
-        const [ledgerRow] = await tx.insert(transactions).values({
-          fromWalletId: wallet.id,
-          toWalletId: null,
-          amount: total.toFixed(2),
-          type: "bank_transfer",
-          status: "pending",
-          gatewayTransactionReference: transferLedgerReference(t.id),
-          note: `Bank transfer to ${accountName} (${accountNumber}) — ${narration || ""}`,
-          ...runningBalance(updated.balance, total, "DEBIT"),
-        }).returning({ id: transactions.id, ref: transactions.walletTransactionReference });
-        ledgerTxId = ledgerRow?.id ?? null;
-        ledgerRowReference = ledgerRow?.ref ? String(ledgerRow.ref) : null;
-
-        return t;
-      });
-
-      let settled: "completed" | "pending" | "failed" = "pending";
-      if (transfers.transferProviderEnabled) {
-        try {
-          const va = await storage.getVirtualAccount(userId);
-          const sourceAccount: string | undefined = va?.accountNumber;
-
-          if (sourceAccount) {
-            const result = await transfers.sendMoney({
-              amount: parsed,
-              reference: transferReference,
-              narration: narration || "PulsePay Transfer",
-              destinationBankCode: bankCode,
-              destinationAccountNumber: accountNumber,
-              destinationAccountName: accountName,
-              sourceAccountNumber: sourceAccount,
-            });
-            if (result.status === "FAILED") {
-              settled = "failed";
-              await storage.autoReverseFailedTransfer(
-                transfer.id,
-                "The provider rejected the payout at dispatch with a confirmed FAILED response, " +
-                  "so no money left PulsePay. Returned automatically.",
-              );
-            } else {
-              settled = result.status === "SUCCESS" ? "completed" : "pending";
-              await storage.updateBankTransferStatus(transfer.id, settled, transferReference);
-            }
-          } else {
-            settled = "failed";
-            recordProviderFailure("transfers", "sendMoney", {
-              message:
-                "No provisioned payout account at dispatch — the payout was not attempted. " +
-                "The pre-flight check passed, so this is a race, not a mis-provisioned user.",
-            });
-            await storage.autoReverseFailedTransfer(
-              transfer.id,
-              "PulsePay had no provisioned payout account for this customer at the moment of " +
-                "dispatch, so no request was ever sent to the provider and no money left " +
-                "PulsePay. Returned automatically.",
-            );
-            console.error(
-              `[Transfer] Transfer ${transfer.id} had no source account at dispatch — no payout ` +
-                `was attempted and the debit was returned automatically.`,
-            );
-          }
-        } catch (mErr: any) {
-          console.error("[Transfer] Disbursement error:", mErr.message);
-          if (transfers.isRefusedBeforeDispatch(mErr)) {
-            let verdict: Awaited<ReturnType<typeof transfers.getDisbursementStatus>> | null = null;
-            try {
-              verdict = await transfers.getDisbursementStatus(transferProviderReference(transfer));
-            } catch (qErr: any) {
-              console.error(`[Transfer] Post-refusal TSQ failed for transfer ${transfer.id}:`, qErr?.message);
-            }
-            if (verdict?.status === "FAILED") {
-              settled = "failed";
-              const evidence = verdict.providerResponseCode
-                ? `9PSB responseCode ${verdict.providerResponseCode}: ${verdict.providerMessage || "no message"}`
-                : "the provider has no record of it";
-              const outcome = await storage.autoReverseFailedTransfer(
-                transfer.id,
-                `The provider refused the request before it created a transaction (${mErr?.message ?? "no message"}). ` +
-                `Confirmed by a status query: ${evidence}. No money left PulsePay. Returned automatically.`,
-              );
-              if (outcome && "returned" in outcome) {
-                console.error(
-                  `[Transfer] Transfer ${transfer.id} was refused before dispatch and confirmed absent at the ` +
-                  `provider → \u20A6${outcome.returned} returned to the customer automatically`,
-                );
-              } else if (outcome) {
-                console.error(
-                  `[Transfer] Transfer ${transfer.id} was confirmed failed but the automatic return ` +
-                  `did not apply → left in the admin refund queue`,
-                );
-                notifyAdminsTransferNeedsRefund({
-                  id: transfer.id,
-                  amount: transfer.amount,
-                  recipientAccountName: accountName,
-                  recipientAccountNumber: accountNumber,
-                }).catch(() => {});
-              }
-            }
-          }
-        }
-      } else if (!isProductionEnv) {
-        settled = "completed";
-        await storage.updateBankTransferStatus(transfer.id, "completed");
-      } else {
-        settled = "failed";
-        recordProviderFailure("transfers", "sendMoney", {
-          message: "No transfer provider is configured in production — payout was not attempted.",
-        });
-        await storage.autoReverseFailedTransfer(
-          transfer.id,
-          "No transfer provider is configured, so the payout was never attempted and no money " +
-            "left PulsePay. Returned automatically.",
-        );
-      }
-
-      if (ledgerTxId !== null) {
-        await db
-          .update(transactions)
-          .set({ status: settled })
-          .where(eq(transactions.id, ledgerTxId))
-          .catch((e) => console.error("[Transfer] Ledger status update failed:", e?.message));
-      }
+      /*
+       * Debit, dispatch and (on a refused payout) reversal live in transfers/externalCore.ts, shared
+       * with the scheduled-transfer runner so a scheduled bank payment follows the same path.
+       */
+      const sent = await executeExternalTransfer(
+        { userId, walletId: wallet.id, amount: parsed, bankCode, bankName, accountNumber, accountName, narration },
+        { notifyAdminsTransferNeedsRefund },
+      );
+      const { transfer, settled, ledgerTxId, ledgerRowReference } = sent;
+      const TRANSFER_FEE = sent.fee;
+      const total = sent.total;
 
       const updatedWallet = await storage.getWallet(userId);
       const newBalance = parseFloat(updatedWallet?.balance || "0");

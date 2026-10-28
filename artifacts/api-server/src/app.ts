@@ -29,7 +29,7 @@ import { runFinWatch } from "./fin/watch";
 import { runPreDebitSweep } from "./subscriptions/preDebit";
 import { runDueAutoFunding } from "./vault/autoFund";
 import { notifyAutoFundOutcomes } from "./vault/autoFundNotify";
-import { registerRoutes } from "./routes/routes";
+import { notifyAdminsTransferNeedsRefund, registerRoutes } from "./routes/routes";
 import { serveStatic } from "./static";
 import { terminalErrorHandler } from "./http-errors";
 import {
@@ -2323,7 +2323,7 @@ app.use("/api/", generalApiLimiter);
   scheduleJob(
     { name: "scheduled-transfers", intervalMs: 5 * 60_000, bootDelayMs: 45_000, jitterMs: 30_000, timeoutMs: 4 * 60_000, critical: true },
     async () => {
-      const outcomes = await runDueScheduledTransfers();
+      const outcomes = await runDueScheduledTransfers(new Date(), 50, { notifyAdminsTransferNeedsRefund });
       if (outcomes.length) await notifyScheduledTransferOutcomes(outcomes);
       return outcomes.length;
     },

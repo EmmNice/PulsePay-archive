@@ -146,10 +146,13 @@ describe('the mobile palette is derived from the web one', () => {
 
   it('accounts for every colour in the mobile light palette', () => {
     const ALIASES = ['text', 'tint'];
+    // Mobile-only: the icon tiles on menu screens. The web has no equivalent surface.
+    const MOBILE_ONLY = ['tile', 'tileInk'];
     const accounted = new Set([
       ...Object.keys(TRANSCRIBED),
       ...Object.keys(KNOWN_DIVERGENCES),
       ...ALIASES,
+      ...MOBILE_ONLY,
     ]);
     const unaccounted = Object.keys(mobile).filter((t) => !accounted.has(t));
     expect(

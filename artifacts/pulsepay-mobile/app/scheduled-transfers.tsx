@@ -7,6 +7,7 @@ import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { Button } from '@/components/Button';
+import { CalendarArt } from '@/components/CalendarArt';
 import { api, formatNaira } from '@/lib/api';
 import { toUserMessage } from '@/lib/errors';
 import { appAlert } from '@/lib/appDialog';
@@ -49,7 +50,14 @@ export default function ScheduledTransfersScreen() {
         contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 32 }]}
         refreshControl={<RefreshControl refreshing={q.isRefetching} onRefresh={() => void q.refetch()} tintColor={colors.primary} />}
       >
-        <Button title="Schedule a transfer" onPress={() => router.push('/schedule-transfer')} icon={<Feather name="plus" size={18} color={colors.primaryForeground} />} />
+        <View style={styles.hero}>
+          <CalendarArt size={list.length ? 120 : 176} />
+          <Text style={[styles.heroTitle, { color: colors.foreground }]}>Pay on time, every time</Text>
+          <Text style={[styles.heroText, { color: colors.mutedForeground }]}>
+            Send money to any bank account on the date you choose, once or on repeat.
+          </Text>
+        </View>
+        <Button title="Schedule a transfer" onPress={() => router.push('/schedule-transfer')} testID="schedule-new" />
 
         {q.isLoading ? (
           <ActivityIndicator style={{ marginTop: 40 }} color={colors.primary} />
@@ -58,15 +66,9 @@ export default function ScheduledTransfersScreen() {
             <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>We couldn&apos;t load your schedules.</Text>
             <TouchableOpacity onPress={() => void q.refetch()}><Text style={[styles.link, { color: colors.primary }]}>Try again</Text></TouchableOpacity>
           </View>
-        ) : list.length === 0 ? (
-          <View style={styles.empty}>
-            <Feather name="calendar" size={34} color={colors.mutedForeground} />
-            <Text style={[styles.emptyTitle, { color: colors.foreground }]}>No scheduled transfers</Text>
-            <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
-              Send money to someone on PulsePay on a date you choose, once or on repeat.
-            </Text>
-          </View>
-        ) : (
+        ) : list.length === 0 ? null : (
+          <>
+          <Text style={[styles.section, { color: colors.mutedForeground }]}>Your schedules</Text>
           <View style={[styles.group, { backgroundColor: colors.card, borderColor: colors.border }]}>
             {list.map((s, i) => (
               <View
@@ -77,6 +79,9 @@ export default function ScheduledTransfersScreen() {
                 <View style={styles.itemTop}>
                   <View style={{ flex: 1, minWidth: 0 }}>
                     <Text style={[styles.name, { color: colors.foreground }]} numberOfLines={1}>{s.recipientName ?? 'PulsePay user'}</Text>
+                    <Text style={[styles.meta, { color: colors.mutedForeground }]} numberOfLines={1}>
+                      {[s.kind === 'external' ? s.bankName : 'PulsePay', s.recipientAccount].filter(Boolean).join(' · ')}
+                    </Text>
                     <Text style={[styles.meta, { color: colors.mutedForeground }]} numberOfLines={1}>{describeCadence(s)}</Text>
                   </View>
                   <Text style={[styles.amount, { color: colors.foreground }]}>{formatNaira(s.amount)}</Text>
@@ -110,6 +115,7 @@ export default function ScheduledTransfersScreen() {
               </View>
             ))}
           </View>
+          </>
         )}
       </ScrollView>
     </View>
@@ -119,6 +125,10 @@ export default function ScheduledTransfersScreen() {
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   content: { paddingHorizontal: 16, paddingTop: 8, gap: 16 },
+  hero: { alignItems: 'center', gap: 8, paddingTop: 8, paddingHorizontal: 16 },
+  heroTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 20, textAlign: 'center', marginTop: 4 },
+  heroText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', lineHeight: 20 },
+  section: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13, marginTop: 8, marginBottom: -6 },
   group: { borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   item: { padding: 16, gap: 6 },
   itemTop: { flexDirection: 'row', alignItems: 'center', gap: 12 },

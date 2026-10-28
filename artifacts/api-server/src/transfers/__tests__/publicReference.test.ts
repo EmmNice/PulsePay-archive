@@ -97,7 +97,7 @@ const codeOnly = (s: string) =>
 
 describe("the internal join and provider correlation stay distinct", () => {
   const storage = codeOnly(read("storage.ts"));
-  const routes = codeOnly(read("routes/routes.ts"));
+  const routes = codeOnly((read("routes/routes.ts") + "\n" + read("transfers/externalCore.ts")));
   const providerAdapter = codeOnly(read("psb-transfers.ts"));
   const webhookHandler = codeOnly(read("webhooks/handleInboundWebhook.ts"));
 
@@ -185,7 +185,7 @@ describe("the migration", () => {
 });
 
 describe("the receipt shows the customer-facing reference, not the join key", () => {
-  const routes = read("routes/routes.ts");
+  const routes = (read("routes/routes.ts") + "\n" + read("transfers/externalCore.ts"));
   const code = routes.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[^:])\/\/.*$/gm, "$1");
 
   it("no longer puts the provider/join reference on the receipt", () => {

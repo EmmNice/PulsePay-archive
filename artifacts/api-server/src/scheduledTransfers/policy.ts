@@ -13,8 +13,8 @@ import {
  * Times are Lagos wall-clock: a customer who picks "the 25th at 9am" means 9am in Nigeria.
  * Monthly schedules run on day 1 to 28, so the date exists in every month.
  */
-export type ScheduleFrequency = "once" | "daily" | "weekly" | "monthly";
-export const SCHEDULE_FREQUENCIES: readonly ScheduleFrequency[] = ["once", "daily", "weekly", "monthly"];
+export type ScheduleFrequency = "once" | "daily" | "weekly" | "monthly" | "yearly";
+export const SCHEDULE_FREQUENCIES: readonly ScheduleFrequency[] = ["once", "daily", "weekly", "monthly", "yearly"];
 
 export type ScheduleStatus = "active" | "paused" | "cancelled" | "completed";
 
@@ -31,11 +31,11 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const OFFSET_MS = LAGOS_UTC_OFFSET_MINUTES * 60 * 1000;
 
 /** A YYYY-MM-DD date at `hour`:00 Lagos time, as an instant. Null if the date is not real. */
-export function lagosInstant(date: string, hour: number): Date | null {
+export function lagosInstant(date: string, hour: number, minute = 0): Date | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date ?? "");
   if (!m) return null;
   const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  const utc = Date.UTC(y, mo - 1, d, hour, 0, 0, 0) - OFFSET_MS;
+  const utc = Date.UTC(y, mo - 1, d, hour, minute, 0, 0) - OFFSET_MS;
   const check = new Date(utc + OFFSET_MS);
   if (check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d) return null;
   return new Date(utc);
@@ -54,6 +54,7 @@ export interface ScheduleInput {
   startDate: unknown;
   endDate?: unknown;
   executionHour?: unknown;
+  executionMinute?: unknown;
 }
 
 export interface ResolvedSchedule {
@@ -62,20 +63,31 @@ export interface ResolvedSchedule {
   startDate: string;
   endDate: string | null;
   executionHour: number;
+  executionMinute: number;
   executionDay: number | null;
   firstRunAt: Date;
 }
 
 export type ScheduleValidation = { ok: true; schedule: ResolvedSchedule } | { ok: false; message: string };
 
-export function cadenceOf(s: Pick<ResolvedSchedule, "frequency" | "executionDay" | "executionHour">): Cadence | null {
-  if (s.frequency === "once") return null;
+type CadenceFields = Pick<ResolvedSchedule, "frequency" | "executionDay" | "executionHour"> & { executionMinute?: number | null };
+
+/** Daily, weekly and monthly use the vault auto-fund cadence; once and yearly are handled here. */
+export function cadenceOf(s: CadenceFields): Cadence | null {
+  if (s.frequency === "once" || s.frequency === "yearly") return null;
   return {
     frequency: s.frequency,
     executionDay: s.frequency === "daily" ? null : s.executionDay,
     executionHour: s.executionHour,
-    executionMinute: 0,
+    executionMinute: s.executionMinute ?? 0,
   };
+}
+
+/** The same month and day a year later, at the same Lagos time. */
+function nextYearly(scheduledFor: Date, hour: number, minute: number): Date {
+  const l = new Date(scheduledFor.getTime() + OFFSET_MS);
+  const ymd = `${l.getUTCFullYear() + 1}-${String(l.getUTCMonth() + 1).padStart(2, "0")}-${String(l.getUTCDate()).padStart(2, "0")}`;
+  return lagosInstant(ymd, hour, minute)!;
 }
 
 export function validateSchedule(input: ScheduleInput, now: Date): ScheduleValidation {
@@ -86,11 +98,13 @@ export function validateSchedule(input: ScheduleInput, now: Date): ScheduleValid
 
   const frequency = String(input.frequency ?? "") as ScheduleFrequency;
   if (!SCHEDULE_FREQUENCIES.includes(frequency)) {
-    return { ok: false, message: "Choose once, daily, weekly or monthly." };
+    return { ok: false, message: "Choose once, daily, weekly, monthly or yearly." };
   }
 
   const hour = input.executionHour === undefined || input.executionHour === null ? DEFAULT_EXECUTION_HOUR : Number(input.executionHour);
   if (!Number.isInteger(hour) || hour < 0 || hour > 23) return { ok: false, message: "Choose an hour between 0 and 23." };
+  const minute = input.executionMinute === undefined || input.executionMinute === null ? 0 : Number(input.executionMinute);
+  if (!Number.isInteger(minute) || minute < 0 || minute > 59) return { ok: false, message: "Choose a minute between 0 and 59." };
 
   const startDate = String(input.startDate ?? "");
   const startAt = lagosInstant(startDate, 0);
@@ -117,15 +131,19 @@ export function validateSchedule(input: ScheduleInput, now: Date): ScheduleValid
     }
     executionDay = parts.dayOfMonth;
   }
+  if (frequency === "yearly" && startDate.slice(5) === "02-29") {
+    return { ok: false, message: "Yearly payments cannot start on 29 February, because most years do not have one." };
+  }
 
   let firstRunAt: Date;
-  if (frequency === "once") {
-    firstRunAt = lagosInstant(startDate, hour)!;
+  if (frequency === "once" || frequency === "yearly") {
+    firstRunAt = lagosInstant(startDate, hour, minute)!;
     if (firstRunAt.getTime() <= now.getTime()) {
-      return { ok: false, message: "Choose a date and time in the future." };
+      if (frequency === "once") return { ok: false, message: "Choose a date and time in the future." };
+      firstRunAt = nextYearly(firstRunAt, hour, minute);
     }
   } else {
-    const cadence = cadenceOf({ frequency, executionDay, executionHour: hour })!;
+    const cadence = cadenceOf({ frequency, executionDay, executionHour: hour, executionMinute: minute })!;
     // The first slot on or after the start date that is still in the future.
     const from = new Date(Math.max(now.getTime(), startAt.getTime() - 1));
     firstRunAt = firstOccurrenceAtOrAfter(cadence, from);
@@ -134,7 +152,11 @@ export function validateSchedule(input: ScheduleInput, now: Date): ScheduleValid
     }
   }
 
-  return { ok: true, schedule: { amount, frequency, startDate, endDate, executionHour: hour, executionDay, firstRunAt } };
+  if (frequency === "yearly" && endDate && firstRunAt.getTime() > lagosInstant(endDate, 23)!.getTime()) {
+    return { ok: false, message: "No payment falls between the start and end dates." };
+  }
+
+  return { ok: true, schedule: { amount, frequency, startDate, endDate, executionHour: hour, executionMinute: minute, executionDay, firstRunAt } };
 }
 
 /**
@@ -142,12 +164,16 @@ export function validateSchedule(input: ScheduleInput, now: Date): ScheduleValid
  * a one-off is done after its run, and a recurring schedule stops after its end date.
  */
 export function nextRunAfter(
-  s: Pick<ResolvedSchedule, "frequency" | "executionDay" | "executionHour" | "endDate">,
+  s: Pick<ResolvedSchedule, "frequency" | "executionDay" | "executionHour" | "endDate"> & { executionMinute?: number | null },
   scheduledFor: Date,
 ): Date | null {
-  const cadence = cadenceOf(s);
-  if (!cadence) return null;
-  const next = nextOccurrenceAfter(cadence, scheduledFor);
+  if (s.frequency === "once") return null;
+  let next: Date;
+  if (s.frequency === "yearly") {
+    next = nextYearly(scheduledFor, s.executionHour, s.executionMinute ?? 0);
+  } else {
+    next = nextOccurrenceAfter(cadenceOf(s)!, scheduledFor);
+  }
   if (s.endDate) {
     const endAt = lagosInstant(s.endDate, 23);
     if (endAt && next.getTime() > endAt.getTime()) return null;

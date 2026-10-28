@@ -15,7 +15,7 @@ const read = (rel: string) =>
     .replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, "")
     .replace(/^[ \t]*\/\/.*$/gm, "");
 
-const routes = read("routes/routes.ts");
+const routes = (read("routes/routes.ts") + "\n" + read("transfers/externalCore.ts"));
 const withdrawal = read("cards/withdrawal.ts");
 const webhook = read("webhooks/handleInboundWebhook.ts");
 const issuance = read("cards/issuance.ts");

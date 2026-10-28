@@ -26,8 +26,8 @@ describe('quick-action icons sit on a neutral ground, not a tint of themselves',
     expect(HOME).toMatch(/actionTile:\s*\{[\s\S]*?borderWidth:/);
   });
 
-  it('keeps the glyph at full brand strength', () => {
-    expect(HOME).toMatch(/color=\{colors\.primary\}/);
+  it('draws a solid, filled glyph in the text colour, as the reference app does', () => {
+    expect(HOME).toMatch(/<AppIcon name=\{a\.icon[^>]*color=\{colors\.foreground\}/);
   });
 });
 

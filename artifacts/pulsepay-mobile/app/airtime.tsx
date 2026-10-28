@@ -7,6 +7,7 @@ import {
   Text,
   TouchableOpacity,
   View,
+  TextInput,
 } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -21,7 +22,6 @@ import { CurrencyInput } from '@/components/CurrencyInput';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
-import { PhoneBillerBar } from '@/components/PhoneBillerBar';
 import { detectNetwork, isCompleteNigerianMsisdn, networkLabel } from '@workspace/nigeria';
 import { ProviderMark } from '@/components/ProviderMark';
 import { useAuth } from '@/context/AuthContext';
@@ -81,6 +81,31 @@ function AirtimeScreen() {
     () => recentRecipients(recentQ.data, { exclude: myPhone }),
     [recentQ.data, myPhone],
   );
+  /** "My Number" first, then the recent recipients, each with its own label. */
+  const recentNumbers = useMemo(
+    () => [
+      ...(myPhone.length === 11 ? [{ phone: myPhone, label: 'My Number' }] : []),
+      ...recents.map((r) => {
+        const net = detectNetwork(r.phone);
+        return { phone: r.phone, label: net ? networkLabel(net) : 'Recent' };
+      }),
+    ],
+    [myPhone, recents],
+  );
+  const [contactNote, setContactNote] = useState<string | null>(null);
+  const chooseContact = async () => {
+    setContactNote(null);
+    const { pickContactPhone } = await import('@/lib/contactPicker');
+    const outcome = await pickContactPhone();
+    if (outcome.status === 'picked') {
+      handlePhoneChange(outcome.contact.phone);
+      setContactNote(outcome.contact.name || null);
+    } else if (outcome.status === 'denied') {
+      setContactNote('Contacts access is off. You can still type the number.');
+    } else if (outcome.status === 'unavailable') {
+      setContactNote('Contacts are unavailable on this device.');
+    }
+  };
   const insets = useSafeAreaInsets();
   /*
    * No default network — it used to be `'MTN'`.
@@ -405,28 +430,90 @@ function AirtimeScreen() {
         showsVerticalScrollIndicator={false}
       >
         {/*
-          One bar: the network on the left, the number in the middle, recents behind the
-          chevron. This replaced a phone field, a wrapped grid of recent-number pills and
-          a four-tile network row — three blocks that between them filled the first
-          viewport before a single price was visible, and which asked for the network
-          twice (detected from the number, then offered again as tiles).
+          Laid out like the reference app: recent numbers first (one tap fills the number and the
+          network), then the number with "Choose Contact", then the four networks as tiles. The
+          network is still detected from the number as it is typed; the tiles let the customer
+          correct it, which matters for a ported number.
         */}
-        <PhoneBillerBar
-          label="Phone number"
-          value={phoneNumber}
-          onChangeText={handlePhoneChange}
-          billerId={network ?? undefined}
-          billerLabel={network ? NETWORKS.find((n) => n.id === network)?.label ?? null : null}
-          billerKind="network"
-          billerOptions={NETWORKS.map((n) => ({ id: n.id, label: n.label }))}
-          onSelectBiller={setNetwork}
-          recents={[
-            ...(myPhone.length === 11 ? [myPhone] : []),
-            ...recents.map((r) => r.phone),
-          ]}
-          onPickContact={(phone) => handlePhoneChange(phone)}
-          detected={!!network && !!detectNetwork(phoneNumber)}
-        />
+        {recentNumbers.length > 0 ? (
+          <View style={{ gap: 10 }}>
+            <Text style={[styles.smallLabel, { color: colors.foreground }]}>Most Recent</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.mostRecentRow}>
+              {recentNumbers.map((r) => {
+                const net = detectNetwork(r.phone);
+                return (
+                  <TouchableOpacity
+                    key={r.phone}
+                    style={styles.mostRecentItem}
+                    onPress={() => handlePhoneChange(r.phone)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${r.label}, ${formatNgPhone(r.phone)}`}
+                    testID={`airtime-recent-${r.phone}`}
+                  >
+                    {net ? <ProviderMark id={net} kind="network" size={46} /> : (
+                      <View style={[styles.recentBlank, { backgroundColor: colors.card }]}>
+                        <Feather name="phone" size={18} color={colors.mutedForeground} />
+                      </View>
+                    )}
+                    <Text style={[styles.recentLabel, { color: colors.foreground }]} numberOfLines={1}>{r.label}</Text>
+                    <Text style={[styles.recentNumber, { color: colors.mutedForeground }]} numberOfLines={1}>{r.phone}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
+        ) : null}
+
+        <View style={{ gap: 8 }}>
+          <View style={styles.labelRow}>
+            <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Phone Number</Text>
+            <TouchableOpacity onPress={() => void chooseContact()} hitSlop={8} accessibilityRole="button" testID="airtime-choose-contact">
+              <Text style={[styles.contactLink, { color: colors.foreground }]}>Choose Contact</Text>
+            </TouchableOpacity>
+          </View>
+          <TextInput
+            value={phoneNumber}
+            onChangeText={handlePhoneChange}
+            keyboardType="phone-pad"
+            maxLength={14}
+            placeholder="0801 234 5678"
+            placeholderTextColor={colors.mutedForeground}
+            style={[styles.phoneInput, { backgroundColor: colors.card, borderColor: colors.border, color: colors.foreground }]}
+            accessibilityLabel="Phone number"
+            testID="airtime-phone"
+          />
+          {contactNote ? <Text style={[styles.hintText, { color: colors.mutedForeground }]}>{contactNote}</Text> : null}
+        </View>
+
+        <View style={{ gap: 10 }}>
+          <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Choose Network</Text>
+          <View style={styles.networkGrid}>
+            {NETWORKS.map((n) => {
+              const selected = network === n.id;
+              return (
+                <TouchableOpacity
+                  key={n.id}
+                  onPress={() => setNetwork(n.id)}
+                  style={[
+                    styles.networkTile,
+                    { backgroundColor: colors.card, borderColor: selected ? colors.primary : colors.border },
+                    selected && styles.networkTileSelected,
+                  ]}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: selected }}
+                  accessibilityLabel={n.label}
+                  testID={`airtime-network-${n.id}`}
+                >
+                  <ProviderMark id={n.id} kind="network" size={34} />
+                  <Text style={[styles.networkLabel, { color: colors.foreground }]}>{n.label.toUpperCase()}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          {network && detectNetwork(phoneNumber) === network ? (
+            <Text style={[styles.hintText, { color: colors.mutedForeground }]}>Network detected from the number. Tap another if it has moved network.</Text>
+          ) : null}
+        </View>
 
         {/*
           Say when we could not tell, rather than leaving a silently unselected row.
@@ -435,7 +522,7 @@ function AirtimeScreen() {
         */}
         {phoneNumber.length >= 4 && !network && (
           <Text style={[styles.hintText, { color: colors.mutedForeground }]}>
-            We could not tell which network this number is on. Please choose it above.
+            We could not tell which network this number is on. Please choose it below.
           </Text>
         )}
 
@@ -532,6 +619,19 @@ function AirtimeScreen() {
 }
 
 const styles = StyleSheet.create({
+  smallLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
+  mostRecentRow: { gap: 18, paddingRight: 8 },
+  mostRecentItem: { width: 84, alignItems: 'center', gap: 4 },
+  recentBlank: { width: 46, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center' },
+  recentLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12, marginTop: 2 },
+  recentNumber: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11 },
+  labelRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  contactLink: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 13 },
+  phoneInput: { height: 54, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, fontFamily: 'PlusJakartaSans_500Medium', fontSize: 17 },
+  networkGrid: { flexDirection: 'row', gap: 8 },
+  networkTile: { flex: 1, aspectRatio: 1.1, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center', gap: 8 },
+  networkTileSelected: { borderWidth: 2 },
+  networkLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12 },
   flex: { flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
@@ -555,7 +655,6 @@ const styles = StyleSheet.create({
   recentName: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11, textAlign: 'center' },
   networkBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1.5 },
   networkDot: { width: 10, height: 10, borderRadius: 5 },
-  networkLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
   quickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   quickBtn: { paddingHorizontal: 14, paddingVertical: 8, borderWidth: 1 },
   quickText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },

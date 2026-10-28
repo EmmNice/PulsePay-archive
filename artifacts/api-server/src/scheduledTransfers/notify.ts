@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { users } from "@workspace/db";
 import { db } from "../db";
 import { notifyUser } from "../notifications/notifyUser";
-import { sendEmail, transferReceivedEmailHtml, transferSentEmailHtml, formatNaira } from "../email";
+import { bankTransferEmailHtml, sendEmail, transferReceivedEmailHtml, transferSentEmailHtml, formatNaira } from "../email";
 import type { ScheduledTransferOutcome } from "./runner";
 
 /**
@@ -36,9 +36,30 @@ async function notifyOne(o: ScheduledTransferOutcome): Promise<void> {
       category: "MONEY",
       ...route,
     });
+    if (o.kind === "external") {
+      const [owner] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, o.userId));
+      if (owner?.email) {
+        await sendEmail({
+          to: owner.email,
+          subject: `Scheduled transfer of ${amount} sent to ${to}`,
+          html: bankTransferEmailHtml({
+            firstName: owner.firstName || "there",
+            amount: o.amount,
+            fee: o.fee ?? 0,
+            accountName: o.recipientName || "",
+            bankName: o.bankName || "",
+            accountNumber: o.accountNumber || "",
+            narration: o.note || "Scheduled transfer",
+            newBalance: 0,
+            reference: o.reference ?? null,
+          }),
+        }).catch(() => {});
+      }
+      return;
+    }
     const [sender, recipient] = await Promise.all([
       db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, o.userId)).then((r) => r[0]),
-      db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, o.toUserId)).then((r) => r[0]),
+      db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, o.toUserId!)).then((r) => r[0]),
     ]);
     const senderName = sender?.firstName || "PulsePay User";
     const recipientName = recipient?.firstName || o.recipientName || "PulsePay User";

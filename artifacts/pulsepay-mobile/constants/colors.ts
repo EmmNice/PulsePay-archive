@@ -25,6 +25,9 @@ const colors = {
     creditForeground: '#FFFFFF',
     warning: '#9A5B0F',
     warningForeground: '#FFFFFF',
+    /** Menu and service icon tiles: a solid pastel with a dark glyph, the same in every theme. */
+    tile: '#F4B8AC',
+    tileInk: '#1C1A1F',
   },
   /** Dark is graphite: a warm charcoal, not black. Used for Dark and for System at night. */
   dark: {
@@ -53,6 +56,9 @@ const colors = {
     creditForeground: '#0F1115',
     warning: '#F5B54A',
     warningForeground: '#0F1115',
+    /** Menu and service icon tiles: a solid pastel with a dark glyph, the same in every theme. */
+    tile: '#F4B8AC',
+    tileInk: '#1C1A1F',
   },
 
   /**
@@ -85,6 +91,9 @@ const colors = {
     creditForeground: '#0F1115',
     warning: '#FBBF24',
     warningForeground: '#1A1033',
+    /** Menu and service icon tiles: a solid pastel with a dark glyph, the same in every theme. */
+    tile: '#C4B5FD',
+    tileInk: '#1A1033',
   },
 
   radius: 10,

@@ -22,7 +22,9 @@ const ROUTES_CODE = codeOnly(ROUTES);
 const externalTransferBlock = (): string => {
   const start = ROUTES_CODE.indexOf('scope: "transfer.external"');
   expect(start, "could not locate the external transfer route").toBeGreaterThan(-1);
-  return ROUTES_CODE.slice(start, start + 12_000);
+  // The money movement is in transfers/externalCore.ts, which the route calls.
+  const core = codeOnly(fs.readFileSync(path.join(SRC, "transfers", "externalCore.ts"), "utf8"));
+  return ROUTES_CODE.slice(start, start + 12_000) + core;
 };
 
 const calls: { url: string; body: any }[] = [];

@@ -1,6 +1,6 @@
 import { forwardRef } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { Feather } from '@expo/vector-icons';
+import Svg, { Polygon } from 'react-native-svg';
 
 import { PulsePayMark } from '@/components/PulsePayMark';
 import { useColors } from '@/hooks/useColors';
@@ -22,45 +22,69 @@ export const ReceiptCard = forwardRef<View, { data: ReceiptData }>(function Rece
           ? { ground: `${colors.warning}18`, ink: colors.warning }
           : { ground: colors.muted, ink: colors.mutedForeground };
 
+  const reference = shortReference(data.reference);
+
+  /*
+   * Laid out like a paper receipt (the Stripe receipt the customer pointed at): a coral diagonal
+   * band with the PulsePay mark on a round badge, "Receipt from PulsePay" and its number, the
+   * amount, then a Summary box and the details. The faint mark behind it all is the watermark.
+   */
   return (
     <View ref={ref} collapsable={false} style={styles.capture}>
       <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-        {}
         <View style={styles.watermark} pointerEvents="none">
           <PulsePayMark size={170} color={colors.foreground} />
         </View>
 
-        {}
+        <View style={styles.band} pointerEvents="none">
+          <Svg width="100%" height="100%" viewBox="0 0 100 40" preserveAspectRatio="none">
+            <Polygon points="0,0 100,0 100,16 0,34" fill={colors.primary} />
+            <Polygon points="62,0 100,0 100,16 62,22.9" fill="#FFFFFF" fillOpacity={0.12} />
+          </Svg>
+        </View>
+        <View style={[styles.badge, { backgroundColor: '#FFFFFF', borderColor: `${colors.primary}40` }]}>
+          <PulsePayMark size={30} color={colors.primary} />
+        </View>
 
-        {}
-        {}
+        <Text style={[styles.heading, { color: colors.foreground }]}>Receipt from PulsePay</Text>
+        {reference ? (
+          <Text style={[styles.number, { color: colors.mutedForeground }]}>Receipt #{reference}</Text>
+        ) : null}
+
         <View style={styles.amountRow}>
           {data.incoming ? null : (
             <Text style={[styles.amountSign, { color: colors.foreground }]}>-</Text>
           )}
           <Text style={[styles.amount, { color: colors.foreground }]}>{data.amount}</Text>
         </View>
-        <Text style={[styles.title, { color: colors.mutedForeground }]}>{data.title}</Text>
 
         <View style={[styles.status, { backgroundColor: ground, borderColor: `${ink}33` }]}>
           <Text style={[styles.statusText, { color: ink }]}>{data.statusLabel}</Text>
         </View>
 
-        <View style={[styles.rule, { backgroundColor: colors.border }]} />
+        <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>SUMMARY</Text>
+        <View style={[styles.summary, { backgroundColor: colors.muted, borderColor: colors.border }]}>
+          <View style={styles.summaryRow}>
+            <Text style={[styles.summaryText, { color: colors.foreground }]} numberOfLines={2}>{data.title}</Text>
+            <Text style={[styles.summaryText, { color: colors.foreground }]}>{data.amount}</Text>
+          </View>
+          <View style={[styles.rule, { backgroundColor: colors.border }]} />
+          <View style={styles.summaryRow}>
+            <Text style={[styles.summaryTotal, { color: colors.foreground }]}>{data.incoming ? 'Amount received' : 'Amount paid'}</Text>
+            <Text style={[styles.summaryTotal, { color: colors.foreground }]}>{data.amount}</Text>
+          </View>
+        </View>
 
-        {}
         <Row label="Date" value={formatReceiptTimestamp(data.createdAt)} colors={colors} />
 
         {data.rows.map((row) => (
           <Row key={`${row.label}-${row.value}`} label={row.label} value={row.value} colors={colors} />
         ))}
 
-        {}
         {data.accountName ? (
           <Row label="From" value={data.accountName} colors={colors} />
         ) : null}
 
-        {}
         {shortReference(data.reference) ? (
           <Row
             label="Reference"
@@ -102,7 +126,7 @@ function Row({
 const styles = StyleSheet.create({
   capture: { width: '100%' },
   card: {
-    borderRadius: 20,
+    borderRadius: 16,
     borderWidth: 1,
     paddingHorizontal: 18,
     paddingTop: 16,
@@ -122,10 +146,27 @@ const styles = StyleSheet.create({
     opacity: 0.08,
     transform: [{ rotate: '-22deg' }],
   },
+  band: { position: 'absolute', top: 0, left: 0, right: 0, height: 96 },
+  badge: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    borderWidth: 3,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 34,
+    marginBottom: 10,
+  },
+  heading: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17, textAlign: 'center' },
+  number: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, marginBottom: 10 },
+  sectionLabel: { alignSelf: 'flex-start', fontFamily: 'PlusJakartaSans_700Bold', fontSize: 11, letterSpacing: 0.6, marginTop: 16, marginBottom: 6 },
+  summary: { width: '100%', borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingVertical: 10, marginBottom: 10 },
+  summaryRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 12, paddingVertical: 4 },
+  summaryText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13.5, flexShrink: 1 },
+  summaryTotal: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 14 },
   amountRow: { flexDirection: 'row', alignItems: 'baseline' },
   amountSign: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 30, marginRight: 7 },
   amount: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 30, letterSpacing: 0 },
-  title: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, textAlign: 'center' },
   status: {
     paddingHorizontal: 10,
     paddingVertical: 4,
@@ -134,7 +175,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   statusText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11.5, letterSpacing: 0.3 },
-  rule: { height: StyleSheet.hairlineWidth, width: '100%', marginVertical: 10 },
+  rule: { height: StyleSheet.hairlineWidth, width: '100%', marginVertical: 6 },
   row: {
     flexDirection: 'row',
     justifyContent: 'space-between',

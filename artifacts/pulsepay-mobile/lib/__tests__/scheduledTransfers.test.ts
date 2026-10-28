@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describeCadence, describeNextRun, startDateProblem } from '../scheduledTransfers';
+import {
+  defaultRunTime,
+  describeCadence,
+  describeNextRun,
+  FREQUENCY_OPTIONS,
+  HOUR_OPTIONS,
+  isInPast,
+  MINUTE_OPTIONS,
+  startDateProblem,
+} from '../scheduledTransfers';
 
 describe('schedule wording', () => {
   it('describes each frequency in plain words', () => {
@@ -10,6 +19,23 @@ describe('schedule wording', () => {
     expect(describeCadence({ frequency: 'weekly', startDate: '2026-11-02', executionHour: 18 })).toBe('Every Monday at 6:00 PM');
     expect(describeCadence({ frequency: 'monthly', startDate: '2026-11-25', executionHour: 9 })).toBe('Monthly on the 25th at 9:00 AM');
     expect(describeCadence({ frequency: 'monthly', startDate: '2026-11-01', executionHour: 9 })).toBe('Monthly on the 1st at 9:00 AM');
+    expect(describeCadence({ frequency: 'yearly', startDate: '2026-12-24', executionHour: 7, executionMinute: 45 })).toBe('Every year on 24 Dec at 7:45 AM');
+  });
+
+  it('offers only repeating choices in the frequency dropdown, and every minute of the day', () => {
+    expect(FREQUENCY_OPTIONS.map((o) => o.value)).toEqual(['daily', 'weekly', 'monthly', 'yearly']);
+    expect(HOUR_OPTIONS).toHaveLength(24);
+    expect(MINUTE_OPTIONS).toHaveLength(60);
+  });
+
+  it('picks 9:00 AM when no time is chosen, or the next hour for a payment later today', () => {
+    // 10:20 Lagos on 28 Oct 2026 is 09:20 UTC.
+    const now = Date.UTC(2026, 9, 28, 9, 20);
+    expect(defaultRunTime('2026-10-29', now)).toEqual({ hour: 9, minute: 0 });
+    expect(defaultRunTime('2026-10-28', now)).toEqual({ hour: 11, minute: 0 });
+    expect(defaultRunTime('2026-10-28', Date.UTC(2026, 9, 28, 6, 0))).toEqual({ hour: 9, minute: 0 });
+    expect(isInPast('2026-10-28', 10, 0, now)).toBe(true);
+    expect(isInPast('2026-10-28', 11, 0, now)).toBe(false);
   });
 
   it('says why there is no next payment', () => {

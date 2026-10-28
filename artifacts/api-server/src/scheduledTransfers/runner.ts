@@ -4,6 +4,7 @@ import { db, executeRows } from "../db";
 import { rowsOf } from "../dbRows";
 import { getControlBool } from "../controls";
 import { performInternalTransferTx } from "../transfers/internalCore";
+import { executeExternalTransfer, type ExternalTransferDeps } from "../transfers/externalCore";
 import {
   classifyFailure,
   failureMessage,
@@ -37,7 +38,10 @@ import {
 export interface ScheduledTransferOutcome {
   scheduleId: number;
   userId: string;
-  toUserId: string;
+  kind: "internal" | "external";
+  toUserId: string | null;
+  bankName?: string | null;
+  accountNumber?: string | null;
   amount: number;
   status: "succeeded" | "retrying" | "skipped";
   reason?: string;
@@ -53,7 +57,13 @@ export interface ScheduledTransferOutcome {
 interface ScheduleRow {
   id: number;
   user_id: string;
-  to_user_id: string;
+  kind: "internal" | "external";
+  to_user_id: string | null;
+  bank_code: string | null;
+  bank_name: string | null;
+  account_number: string | null;
+  account_name: string | null;
+  execution_minute: number | null;
   recipient_name: string | null;
   amount: string;
   note: string | null;
@@ -69,7 +79,26 @@ const asDate = (v: Date | string) => (v instanceof Date ? v : new Date(v));
 const isoDate = (v: unknown): string | null =>
   v == null ? null : v instanceof Date ? v.toISOString().slice(0, 10) : String(v).slice(0, 10);
 
-export async function runDueScheduledTransfers(now: Date = new Date(), limit = 50): Promise<ScheduledTransferOutcome[]> {
+/** A claimed bank-transfer occurrence, paid after the claim commits (it calls the provider). */
+interface DeferredExternal {
+  deferred: true;
+  scheduleId: number;
+  occurrenceKey: string;
+  occurrenceAt: Date;
+  attempt: number;
+  retryAllowed: boolean;
+  walletId: number;
+  row: ScheduleRow;
+  finished: boolean;
+}
+
+const noDeps: ExternalTransferDeps = { notifyAdminsTransferNeedsRefund: async () => {} };
+
+export async function runDueScheduledTransfers(
+  now: Date = new Date(),
+  limit = 50,
+  deps: ExternalTransferDeps = noDeps,
+): Promise<ScheduledTransferOutcome[]> {
   const due = await executeRows<{ id: number }>(sql`
     SELECT id FROM scheduled_transfers
     WHERE status = 'active' AND next_run_at IS NOT NULL AND next_run_at <= ${now.toISOString()}::timestamptz
@@ -85,8 +114,10 @@ export async function runDueScheduledTransfers(now: Date = new Date(), limit = 5
   if (!transfersOpen) return outcomes;
   for (const { id } of due) {
     try {
-      const outcome = await runOne(id, now);
-      if (outcome) outcomes.push(outcome);
+      const claimed = await runOne(id, now);
+      if (!claimed) continue;
+      if ("deferred" in claimed) outcomes.push(await payExternal(claimed, now, deps));
+      else outcomes.push(claimed);
     } catch (err) {
       // A crash on one schedule must not stop the rest. Nothing was committed for it.
       console.error(`[ScheduledTransfers] schedule ${id} errored; it will be retried on the next tick`, err);
@@ -95,7 +126,7 @@ export async function runDueScheduledTransfers(now: Date = new Date(), limit = 5
   return outcomes;
 }
 
-async function runOne(scheduleId: number, now: Date): Promise<ScheduledTransferOutcome | null> {
+async function runOne(scheduleId: number, now: Date): Promise<ScheduledTransferOutcome | DeferredExternal | null> {
   return db.transaction(async (tx) => {
     const [row] = rowsOf<ScheduleRow>(
       await tx.execute(sql`
@@ -116,6 +147,7 @@ async function runOne(scheduleId: number, now: Date): Promise<ScheduledTransferO
       frequency: row.frequency,
       executionDay: row.execution_day,
       executionHour: row.execution_hour,
+      executionMinute: row.execution_minute ?? 0,
       endDate: isoDate(row.end_date),
     };
     const following = nextRunAfter(schedule, occurrenceAt);
@@ -123,13 +155,16 @@ async function runOne(scheduleId: number, now: Date): Promise<ScheduledTransferO
     const base = {
       scheduleId,
       userId: row.user_id,
+      kind: row.kind ?? "internal",
       toUserId: row.to_user_id,
+      bankName: row.bank_name,
+      accountNumber: row.account_number,
       amount,
       recipientName: row.recipient_name,
       note: row.note,
     };
 
-    const record = async (status: "succeeded" | "retrying" | "skipped", extra: { reason?: string; reference?: string; fee?: number; transactionId?: number | null }) => {
+    const record = async (status: "pending" | "succeeded" | "retrying" | "skipped", extra: { reason?: string; reference?: string; fee?: number; transactionId?: number | null }) => {
       const inserted = rowsOf<{ id: number }>(
         await tx.execute(sql`
           INSERT INTO scheduled_transfer_runs (schedule_id, occurrence_key, attempt, scheduled_for, status, amount, fee, transaction_id, reference, reason)
@@ -142,7 +177,7 @@ async function runOne(scheduleId: number, now: Date): Promise<ScheduledTransferO
       if (inserted.length === 0) throw new Error("SCHEDULED_RUN_ALREADY_RECORDED");
     };
 
-    const advance = async (status: "succeeded" | "retrying" | "skipped", message: string, retry: boolean) => {
+    const advance = async (status: "pending" | "succeeded" | "retrying" | "skipped", message: string, retry: boolean) => {
       const nextRunAt = retry ? new Date(now.getTime() + RETRY_AFTER_MS) : following;
       const finished = !retry && !nextRunAt;
       await tx.execute(sql`
@@ -176,8 +211,28 @@ async function runOne(scheduleId: number, now: Date): Promise<ScheduledTransferO
     if (!sender || sender.isSuspended) return skip("account");
 
     const [senderWallet] = await tx.select({ id: wallets.id }).from(wallets).where(eq(wallets.userId, row.user_id));
-    const [recipientWallet] = await tx.select({ id: wallets.id }).from(wallets).where(eq(wallets.userId, row.to_user_id));
     if (!senderWallet) return skip("account");
+
+    if (row.kind === "external") {
+      // Claim the occurrence and move the schedule on, then pay after this commits: a bank
+      // transfer calls the provider, which must never happen inside a database transaction.
+      // The claim (a 'pending' run row) is what stops a second worker paying it again.
+      await record("pending", {});
+      const finished = await advance("pending", "Sending", false);
+      return {
+        deferred: true as const,
+        scheduleId,
+        occurrenceKey,
+        occurrenceAt,
+        attempt,
+        retryAllowed: attempt === 1 && (following === null || following.getTime() - now.getTime() > RETRY_AFTER_MS),
+        walletId: senderWallet.id,
+        row,
+        finished,
+      };
+    }
+
+    const [recipientWallet] = await tx.select({ id: wallets.id }).from(wallets).where(eq(wallets.userId, row.to_user_id!));
     if (!recipientWallet) return skip("recipient");
 
     // The money moves in a savepoint, so a refused payment rolls back alone and the run row
@@ -212,4 +267,78 @@ async function runOne(scheduleId: number, now: Date): Promise<ScheduledTransferO
       return skip(kind, detail);
     }
   });
+}
+
+/** Pays a claimed bank-transfer occurrence and records how it went. */
+async function payExternal(c: DeferredExternal, now: Date, deps: ExternalTransferDeps): Promise<ScheduledTransferOutcome> {
+  const { row } = c;
+  const amount = Number(row.amount);
+  const base = {
+    scheduleId: c.scheduleId,
+    userId: row.user_id,
+    kind: "external" as const,
+    toUserId: null,
+    bankName: row.bank_name,
+    accountNumber: row.account_number,
+    amount,
+    recipientName: row.account_name ?? row.recipient_name,
+    note: row.note,
+  };
+  const finishRun = async (status: "succeeded" | "retrying" | "skipped" | "failed", extra: { reason?: string; reference?: string | null; fee?: number; transactionId?: number | null }) => {
+    await db.execute(sql`
+      UPDATE scheduled_transfer_runs SET status = ${status}, reason = ${extra.reason ?? null}, reference = ${extra.reference ?? null},
+        fee = ${extra.fee != null ? extra.fee.toFixed(2) : null}, transaction_id = ${extra.transactionId ?? null}
+      WHERE schedule_id = ${c.scheduleId} AND occurrence_key = ${c.occurrenceKey} AND attempt = ${c.attempt}
+    `);
+  };
+  const noteOnSchedule = async (outcome: string, message: string, succeeded: boolean) => {
+    await db.execute(sql`
+      UPDATE scheduled_transfers SET last_outcome = ${outcome}, last_message = ${message},
+        runs_succeeded = runs_succeeded + ${succeeded ? 1 : 0}, updated_at = now()
+      WHERE id = ${c.scheduleId}
+    `);
+  };
+
+  try {
+    const sent = await executeExternalTransfer(
+      {
+        userId: row.user_id,
+        walletId: c.walletId,
+        amount,
+        bankCode: row.bank_code!,
+        bankName: row.bank_name ?? "",
+        accountNumber: row.account_number!,
+        accountName: row.account_name!,
+        narration: row.note || "Scheduled transfer",
+      },
+      deps,
+    );
+    const reference = sent.transfer.publicReference ?? sent.ledgerRowReference ?? null;
+    if (sent.settled === "failed") {
+      const reason = "The receiving bank refused it, so the money was returned to your wallet.";
+      await finishRun("failed", { reason, reference, fee: sent.fee, transactionId: sent.ledgerTxId });
+      await noteOnSchedule("skipped", reason, false);
+      return { ...base, status: "skipped", reason, reference: reference ?? undefined, scheduleFinished: c.finished };
+    }
+    await finishRun("succeeded", { reference, fee: sent.fee, transactionId: sent.ledgerTxId });
+    await noteOnSchedule("succeeded", sent.settled === "completed" ? "Sent" : "Sent, confirming with the bank", true);
+    return { ...base, status: "succeeded", reference: reference ?? undefined, fee: sent.fee, scheduleFinished: c.finished };
+  } catch (err) {
+    // Thrown before any money moved: limits, hold or not enough money.
+    const kind = classifyFailure(err);
+    const reason = failureMessage(kind, (err as { rejection?: { message?: string } })?.rejection?.message);
+    if (kind === "error") console.error(`[ScheduledTransfers] bank schedule ${c.scheduleId} payment failed`, err);
+    if (kind === "insufficient_funds" && c.retryAllowed) {
+      await finishRun("retrying", { reason });
+      await db.execute(sql`
+        UPDATE scheduled_transfers SET status = 'active', next_run_at = ${new Date(now.getTime() + RETRY_AFTER_MS).toISOString()}::timestamptz,
+          retrying_for = ${c.occurrenceAt.toISOString()}::timestamptz, last_outcome = 'retrying', last_message = ${reason}, updated_at = now()
+        WHERE id = ${c.scheduleId} AND status IN ('active', 'completed')
+      `);
+      return { ...base, status: "retrying", reason, scheduleFinished: false };
+    }
+    await finishRun("skipped", { reason });
+    await noteOnSchedule("skipped", reason, false);
+    return { ...base, status: "skipped", reason, scheduleFinished: c.finished };
+  }
 }

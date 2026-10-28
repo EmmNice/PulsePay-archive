@@ -3,6 +3,7 @@ import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 
 import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { AppIcon } from '@/components/AppIcon';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
@@ -210,7 +211,7 @@ export default function PayScreen() {
                 accessibilityRole="button"
                 accessibilityLabel={`${item.label}. ${item.description}`}
               >
-                <Feather name={item.icon} size={21} color={colors.primary} />
+                <AppIcon name={item.icon} size={21} color={colors.foreground} />
                 <Text style={[styles.tileLabel, { color: colors.foreground }]} numberOfLines={1}>
                   {item.short}
                 </Text>

@@ -40,12 +40,14 @@ export function DateField({
   const minYmd = min ? parseYmd(min) : null;
   const maxYmd = max ? parseYmd(max) : null;
 
+  // With no value yet, open on the earliest allowed month rather than a fixed one.
+  const anchor = selected ?? minYmd;
   const [cursor, setCursor] = useState<{ year: number; month: number }>(() =>
-    selected ? { year: selected.year, month: selected.month } : { year: 2026, month: 1 },
+    anchor ? { year: anchor.year, month: anchor.month } : { year: 2026, month: 1 },
   );
 
   useEffect(() => {
-    if (open && selected) setCursor({ year: selected.year, month: selected.month });
+    if (open && anchor) setCursor({ year: anchor.year, month: anchor.month });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, value]);
 

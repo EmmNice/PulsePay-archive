@@ -3,6 +3,7 @@ import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 
 import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { AppIcon } from '@/components/AppIcon';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { SERVICE_SECTIONS, filterServices } from '@/lib/homeActions';
 
@@ -71,7 +72,7 @@ export default function MoreScreen() {
                     accessibilityLabel={s.label}
                     testID={`service-${s.route.replace(/[/()]/g, '')}`}
                   >
-                    <Feather name={s.icon as keyof typeof Feather.glyphMap} size={22} color={colors.primary} />
+                    <AppIcon name={s.icon as keyof typeof Feather.glyphMap} size={22} color={colors.foreground} />
                     <Text
                       style={[styles.tileLabel, { color: colors.foreground }]}
                       numberOfLines={1}

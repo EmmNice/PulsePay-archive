@@ -3,6 +3,7 @@ import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { AppIcon } from '@/components/AppIcon';
 
 /**
  * List primitives for the menu-style screens (Services, Account details, Help, Security, Limits).
@@ -47,15 +48,16 @@ export function MenuIcon({
 }) {
   const colors = useColors();
   const destructive = tone === 'destructive';
+  // Solid pastel tile with a dark filled glyph, as the reference app draws its menu icons.
   const ground = destructive
-    ? `${colors.destructive}14`
+    ? `${colors.destructive}1F`
     : look === 'tile'
-      ? colors.accent
+      ? colors.tile
       : colors.secondary;
-  const ink = destructive ? colors.destructive : look === 'tile' ? colors.primary : colors.foreground;
+  const ink = destructive ? colors.destructive : look === 'tile' ? colors.tileInk : colors.foreground;
   return (
     <View style={[look === 'tile' ? styles.tile : styles.subtle, { backgroundColor: ground }]}>
-      <Feather name={name} size={look === 'tile' ? 18 : 15} color={ink} />
+      <AppIcon name={name} size={look === 'tile' ? 18 : 15} color={ink} />
     </View>
   );
 }
@@ -217,7 +219,7 @@ const styles = StyleSheet.create({
   },
   row: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 60 },
   rowGrouped: { paddingLeft: 16, paddingRight: 14 },
-  tile: { width: 36, height: 36, borderRadius: 6, alignItems: 'center', justifyContent: 'center' },
+  tile: { width: 38, height: 38, borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
   subtle: { width: 28, height: 28, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
   body: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, alignSelf: 'stretch', paddingVertical: 15 },
   text: { flex: 1, gap: 2 },

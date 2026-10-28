@@ -3,6 +3,7 @@ import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-nati
 import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { AppIcon } from '@/components/AppIcon';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 
 interface PayTile {
@@ -68,7 +69,7 @@ export default function BillsScreen() {
                   accessibilityRole="button"
                   accessibilityLabel={t.label}
                 >
-                  <Feather name={t.icon} size={22} color={colors.primary} />
+                  <AppIcon name={t.icon} size={22} color={colors.foreground} />
                   <Text
                     style={[styles.tileLabel, { color: colors.foreground }]}
                     numberOfLines={1}

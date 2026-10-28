@@ -134,10 +134,10 @@ describe("resolving cannot break a transfer", () => {
 });
 
 function routesCode(): string {
-  const src = fs.readFileSync(
-    path.join(import.meta.dirname, "..", "..", "routes", "routes.ts"),
-    "utf8",
-  );
+  const src =
+    fs.readFileSync(path.join(import.meta.dirname, "..", "..", "routes", "routes.ts"), "utf8") +
+    "\n" +
+    fs.readFileSync(path.join(import.meta.dirname, "..", "externalCore.ts"), "utf8");
   return src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 }
 

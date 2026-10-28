@@ -14,6 +14,7 @@ import { router } from 'expo-router';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { AppIcon } from '@/components/AppIcon';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
 import { api, ApiError } from '@/lib/api';
@@ -379,7 +380,7 @@ function HomeScreen() {
                         { backgroundColor: colors.card, borderColor: colors.border },
                       ]}
                     >
-                      <Feather name={a.icon as keyof typeof Feather.glyphMap} size={22} color={colors.primary} />
+                      <AppIcon name={a.icon as keyof typeof Feather.glyphMap} size={22} color={colors.foreground} />
                       <Text
                         style={[styles.actionLabel, { color: colors.foreground }]}
                         numberOfLines={1}

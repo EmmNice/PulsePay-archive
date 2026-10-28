@@ -54,6 +54,32 @@ export const CREATE_SCHEDULED_TRANSFER_RUNS_SQL = `
   )
 `;
 
+/**
+ * Bank transfers, yearly schedules and a chosen minute, added after the first release. Written as
+ * ALTERs so they apply to the tables already in production as well as to a fresh database.
+ */
+export const SCHEDULED_TRANSFER_UPGRADE_SQL = [
+  `ALTER TABLE scheduled_transfers ADD COLUMN IF NOT EXISTS bank_code TEXT`,
+  `ALTER TABLE scheduled_transfers ADD COLUMN IF NOT EXISTS bank_name TEXT`,
+  `ALTER TABLE scheduled_transfers ADD COLUMN IF NOT EXISTS account_number TEXT`,
+  `ALTER TABLE scheduled_transfers ADD COLUMN IF NOT EXISTS account_name TEXT`,
+  `ALTER TABLE scheduled_transfers ADD COLUMN IF NOT EXISTS execution_minute INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE scheduled_transfers ALTER COLUMN to_user_id DROP NOT NULL`,
+  `ALTER TABLE scheduled_transfers DROP CONSTRAINT IF EXISTS scheduled_transfers_kind_check`,
+  `ALTER TABLE scheduled_transfers ADD CONSTRAINT scheduled_transfers_kind_check CHECK (kind IN ('internal', 'external'))`,
+  `ALTER TABLE scheduled_transfers DROP CONSTRAINT IF EXISTS scheduled_transfers_frequency_check`,
+  `ALTER TABLE scheduled_transfers ADD CONSTRAINT scheduled_transfers_frequency_check CHECK (frequency IN ('once', 'daily', 'weekly', 'monthly', 'yearly'))`,
+  `ALTER TABLE scheduled_transfers DROP CONSTRAINT IF EXISTS scheduled_transfers_minute_check`,
+  `ALTER TABLE scheduled_transfers ADD CONSTRAINT scheduled_transfers_minute_check CHECK (execution_minute BETWEEN 0 AND 59)`,
+  `ALTER TABLE scheduled_transfers DROP CONSTRAINT IF EXISTS scheduled_transfers_destination_check`,
+  `ALTER TABLE scheduled_transfers ADD CONSTRAINT scheduled_transfers_destination_check CHECK (
+     (kind = 'internal' AND to_user_id IS NOT NULL)
+     OR (kind = 'external' AND bank_code IS NOT NULL AND account_number IS NOT NULL AND account_name IS NOT NULL)
+   )`,
+  `ALTER TABLE scheduled_transfer_runs DROP CONSTRAINT IF EXISTS scheduled_transfer_runs_status_check`,
+  `ALTER TABLE scheduled_transfer_runs ADD CONSTRAINT scheduled_transfer_runs_status_check CHECK (status IN ('pending', 'succeeded', 'retrying', 'skipped', 'failed'))`,
+];
+
 export const SCHEDULED_TRANSFER_INDEXES_SQL = [
   `CREATE INDEX IF NOT EXISTS scheduled_transfers_due_idx ON scheduled_transfers (next_run_at) WHERE status = 'active'`,
   `CREATE INDEX IF NOT EXISTS scheduled_transfers_user_idx ON scheduled_transfers (user_id, created_at DESC)`,
@@ -63,6 +89,7 @@ export const SCHEDULED_TRANSFER_INDEXES_SQL = [
 export async function runScheduledTransfersMigration(): Promise<void> {
   await pool.query(CREATE_SCHEDULED_TRANSFERS_SQL);
   await pool.query(CREATE_SCHEDULED_TRANSFER_RUNS_SQL);
+  for (const ddl of SCHEDULED_TRANSFER_UPGRADE_SQL) await pool.query(ddl);
   for (const ddl of SCHEDULED_TRANSFER_INDEXES_SQL) await pool.query(ddl);
   console.log("[Migration] Scheduled transfers ready");
 }

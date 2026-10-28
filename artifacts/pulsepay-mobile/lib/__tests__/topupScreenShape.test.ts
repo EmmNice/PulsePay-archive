@@ -9,9 +9,31 @@ const DATA = codeOnly(read('app/data-plans.tsx'));
 const AIRTIME = codeOnly(read('app/airtime.tsx'));
 const BAR = codeOnly(read('components/PhoneBillerBar.tsx'));
 
+describe('airtime screen, laid out like the reference app', () => {
+  const SRC = AIRTIME;
+  it('leads with the most recent numbers, the customer\'s own first', () => {
+    expect(SRC).toContain('Most Recent');
+    expect(SRC).toContain("label: 'My Number'");
+    expect(SRC).toContain('recentRecipients(');
+    expect(SRC).toContain('exclude: myPhone');
+  });
+
+  it('asks for the number with Choose Contact beside the label', () => {
+    expect(SRC).toContain('Phone Number');
+    expect(SRC).toContain('Choose Contact');
+    expect(SRC).toContain('pickContactPhone');
+  });
+
+  it('offers the four networks as tiles, detected from the number but correctable', () => {
+    expect(SRC).toContain('Choose Network');
+    expect(SRC).toContain('NETWORKS.map((n)');
+    expect(SRC).toContain('detectNetwork(');
+    expect(SRC).toContain('onPress={() => setNetwork(n.id)}');
+  });
+});
+
 describe.each([
   ['data', DATA, 'data'],
-  ['airtime', AIRTIME, 'airtime'],
 ])('%s screen', (_name, SRC, prefix) => {
   it('asks for the number and the network in ONE bar, number-led', () => {
     expect(SRC).toContain('<PhoneBillerBar');
