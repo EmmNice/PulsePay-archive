@@ -63,6 +63,7 @@ export const NOTIFICATION_ROUTES: Readonly<Record<string, string>> = {
   '/vaults': '/vault',
   '/vault': '/vault',
   '/referrals': '/referrals',
+  '/scheduled-transfers': '/scheduled-transfers',
   '/settings': '/settings',
   '/kyc': '/kyc',
 };

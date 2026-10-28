@@ -544,6 +544,9 @@ import {
   retentionPolicy,
 } from "../accountLifecycle";
 import { notifyAllUsers, notifyUser } from "../notifications/notifyUser";
+import { performInternalTransferTx } from "../transfers/internalCore";
+import { nextRunAfter, validateSchedule } from "../scheduledTransfers/policy";
+
 import { isExpoPushToken, pushConfig } from "../notifications/config";
 import { deepLinkConfig } from "../deepLinks/config";
 import { isProduction as isProductionEnv, testModeAllowed, testModeRequestedButRefused } from "../env";
@@ -1805,6 +1808,143 @@ export async function registerRoutes(
       res.status(500).json({ message: "Failed to load subscriptions. Please try again." });
     }
   });
+
+  /*
+   * ── Scheduled transfers (PulsePay to PulsePay) ─────────────────────────────
+   *
+   * Creating one needs the transaction PIN (requirePinForDebit): that PIN entry is the customer's
+   * authority for every payment on the schedule, the same way a subscription mandate works. Each
+   * payment is then made by scheduledTransfers/runner.ts through the same transfer core as a
+   * transfer made by hand, so limits, holds and the fee all apply at the moment it runs.
+   * Pausing and cancelling move no money and need no PIN.
+   */
+  const MAX_ACTIVE_SCHEDULES = 20;
+  const scheduleView = (r: any) => ({
+    id: r.id,
+    toUserId: r.to_user_id,
+    recipientName: r.recipient_name,
+    recipientAccount: r.recipient_account,
+    amount: Number(r.amount),
+    note: r.note,
+    frequency: r.frequency,
+    executionHour: r.execution_hour,
+    startDate: r.start_date instanceof Date ? r.start_date.toISOString().slice(0, 10) : String(r.start_date).slice(0, 10),
+    endDate: r.end_date ? (r.end_date instanceof Date ? r.end_date.toISOString().slice(0, 10) : String(r.end_date).slice(0, 10)) : null,
+    nextRunAt: r.next_run_at,
+    status: r.status,
+    runsSucceeded: r.runs_succeeded,
+    lastRunAt: r.last_run_at,
+    lastOutcome: r.last_outcome,
+    lastMessage: r.last_message,
+    createdAt: r.created_at,
+  });
+
+  app.get("/api/scheduled-transfers", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const rows = await executeRows(sql`
+        SELECT * FROM scheduled_transfers WHERE user_id = ${userId} AND status <> 'cancelled'
+        ORDER BY (status = 'active') DESC, next_run_at ASC NULLS LAST, created_at DESC LIMIT 100
+      `);
+      res.json(rows.map(scheduleView));
+    } catch (e) {
+      internalError(res, e, "Could not load your scheduled transfers");
+    }
+  });
+
+  app.post(
+    "/api/scheduled-transfers",
+    isAuthenticated,
+    checkSuspension,
+    requireService("transfers_enabled"),
+    financialLimiter,
+    requireNoLockout,
+    requirePinForDebit(getUserId),
+    enforceKycLimits,
+    enforceComplianceLimits,
+    async (req: any, res) => {
+      try {
+        const userId = getUserId(req);
+        const { toUserId, note } = req.body ?? {};
+        if (!toUserId || typeof toUserId !== "string") { res.status(400).json({ message: "Choose who to pay." }); return; }
+        if (toUserId === userId) { res.status(400).json({ message: "You cannot schedule a transfer to yourself." }); return; }
+        if (note != null && (typeof note !== "string" || note.length > 100)) { res.status(400).json({ message: "Keep the note under 100 characters." }); return; }
+
+        const checked = validateSchedule(req.body ?? {}, new Date());
+        if (!checked.ok) { res.status(400).json({ message: checked.message }); return; }
+        const sch = checked.schedule;
+
+        const [recipient] = await db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName }).from(users).where(eq(users.id, toUserId));
+        const recipientWallet = recipient ? await storage.getWallet(toUserId) : null;
+        if (!recipient || !recipientWallet) { res.status(404).json({ message: "We could not find that PulsePay account." }); return; }
+        const [recipientVA] = await db.select({ accountNumber: virtualAccounts.accountNumber }).from(virtualAccounts).where(eq(virtualAccounts.userId, toUserId)).limit(1);
+
+        const [{ count }] = await executeRows<{ count: number }>(sql`
+          SELECT count(*)::int AS count FROM scheduled_transfers WHERE user_id = ${userId} AND status IN ('active', 'paused')
+        `);
+        if (count >= MAX_ACTIVE_SCHEDULES) {
+          res.status(400).json({ message: `You can have up to ${MAX_ACTIVE_SCHEDULES} scheduled transfers. Cancel one to add another.` });
+          return;
+        }
+
+        const recipientName = [recipient.firstName, recipient.lastName].filter(Boolean).join(" ").trim() || "PulsePay user";
+        const [row] = await executeRows(sql`
+          INSERT INTO scheduled_transfers
+            (user_id, to_user_id, recipient_name, recipient_account, amount, note, frequency, execution_day, execution_hour, start_date, end_date, next_run_at, authorisation_method)
+          VALUES
+            (${userId}, ${toUserId}, ${recipientName}, ${recipientVA?.accountNumber ?? null}, ${sch.amount.toFixed(2)}, ${note?.trim() || null}, ${sch.frequency}, ${sch.executionDay}, ${sch.executionHour}, ${sch.startDate}::date, ${sch.endDate}::date, ${sch.firstRunAt.toISOString()}::timestamptz, ${"pin"})
+          RETURNING *
+        `);
+        res.status(201).json(scheduleView(row));
+      } catch (e) {
+        internalError(res, e, "Could not create the scheduled transfer");
+      }
+    },
+  );
+
+  const changeSchedule = (action: "pause" | "resume" | "cancel") => async (req: any, res: any) => {
+    try {
+      const userId = getUserId(req);
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) { res.status(400).json({ message: "Invalid schedule" }); return; }
+      const [current] = await executeRows<any>(sql`SELECT * FROM scheduled_transfers WHERE id = ${id} AND user_id = ${userId}`);
+      if (!current) { res.status(404).json({ message: "Scheduled transfer not found" }); return; }
+      if (current.status === "cancelled" || current.status === "completed") {
+        res.status(409).json({ message: `This schedule is already ${current.status}.` });
+        return;
+      }
+      let updated: any;
+      if (action === "pause") {
+        [updated] = await executeRows(sql`UPDATE scheduled_transfers SET status = 'paused', updated_at = now() WHERE id = ${id} RETURNING *`);
+      } else if (action === "cancel") {
+        [updated] = await executeRows(sql`UPDATE scheduled_transfers SET status = 'cancelled', next_run_at = NULL, retrying_for = NULL, updated_at = now() WHERE id = ${id} RETURNING *`);
+      } else {
+        // Resume from the next date still ahead, so a paused schedule never pays for dates it missed.
+        const sched = {
+          frequency: current.frequency,
+          executionDay: current.execution_day,
+          executionHour: current.execution_hour,
+          endDate: current.end_date ? String(current.end_date instanceof Date ? current.end_date.toISOString() : current.end_date).slice(0, 10) : null,
+        };
+        const now = new Date();
+        let next: Date | null = current.next_run_at ? new Date(current.next_run_at) : null;
+        if (current.frequency === "once") {
+          if (!next || next <= now) { res.status(409).json({ message: "The date for this one-off payment has passed. Create a new one." }); return; }
+        } else {
+          while (next && next <= now) next = nextRunAfter(sched, next);
+          if (!next) { res.status(409).json({ message: "This schedule has no payments left before its end date." }); return; }
+        }
+        [updated] = await executeRows(sql`UPDATE scheduled_transfers SET status = 'active', next_run_at = ${next.toISOString()}::timestamptz, retrying_for = NULL, updated_at = now() WHERE id = ${id} RETURNING *`);
+      }
+      res.json(scheduleView(updated));
+    } catch (e) {
+      internalError(res, e, "Could not change the scheduled transfer");
+    }
+  };
+  app.post("/api/scheduled-transfers/:id/pause", isAuthenticated, changeSchedule("pause"));
+  app.post("/api/scheduled-transfers/:id/resume", isAuthenticated, checkSuspension, changeSchedule("resume"));
+  app.post("/api/scheduled-transfers/:id/cancel", isAuthenticated, changeSchedule("cancel"));
+
 
   app.post(api.subscriptions.create.path, isAuthenticated, idempotent("wallet.subscription", fingerprintOf({ body: ["name", "amount", "frequency", "nextPaymentDate"] })), checkSuspension, requireKycVerified, checkPermission("canUseWallet"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("wallet.subscription"), async (req: any, res) => {
     try {
@@ -8500,84 +8640,25 @@ export async function registerRoutes(
         clientKey: readIdempotencyKey(req),
         request: { toUserId, amount: parsed.toFixed(2), note: note ?? null },
         handler: async () => {
-      let senderNewBalance = 0;
-      let recipientNewBalance = 0;
-      let persistedRef = "";
-      let p2pQuote: Awaited<ReturnType<typeof applyP2PTransferFee>> | null = null;
-      let p2pFee = 0;
-      let p2pTotal = parsed;
-      await db.transaction(async (tx) => {
-        await assertSpendWithinLimits(tx, {
-          userId: senderId,
-          walletId: senderWallet.id,
+      /*
+       * The money movement is shared with the scheduled-transfer runner (transfers/internalCore.ts),
+       * so a scheduled payment applies exactly the same limits, fee and balance rules as this one.
+       */
+      const moved = await db.transaction((tx) =>
+        performInternalTransferTx(tx, {
+          senderId,
+          senderWalletId: senderWallet.id,
+          recipientWalletId: recipientWallet.id,
           amount: parsed,
-        });
-
-        /*
-         * PulsePay-to-PulsePay pricing, as configured by admins (pricing.ts, controls.ts p2p_*).
-         * Decided here, after the per-customer spend lock and before the debit, so the free-allowance
-         * count cannot be raced. The recipient always receives `parsed`; the fee is the sender's.
-         */
-        p2pQuote = await applyP2PTransferFee(senderWallet.id, tx);
-        p2pFee = p2pQuote.fee;
-        p2pTotal = koboToNumber(addKobo(toKobo(parsed), toKobo(p2pFee)));
-
-        const [senderUpdated] = await tx
-          .update(wallets)
-          .set({ balance: sql`${wallets.balance} - ${p2pTotal.toFixed(2)}::numeric` })
-          .where(sql`${wallets.id} = ${senderWallet.id} AND ${wallets.balance} >= ${p2pTotal.toFixed(2)}::numeric`)
-          .returning();
-        if (!senderUpdated) {
-          const [existing] = await tx.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.id, senderWallet.id));
-          throw new Error(
-            p2pFee > 0
-              ? `Insufficient balance. This transfer needs ₦${p2pTotal.toLocaleString()} (amount + ₦${p2pFee.toLocaleString()} PulsePay fee). Available: ₦${parseFloat(existing?.balance || "0").toLocaleString()}`
-              : `Insufficient balance. Available: ₦${parseFloat(existing?.balance || "0").toLocaleString()}`,
-          );
-        }
-        senderNewBalance = parseFloat(senderUpdated.balance);
-        // The sender's balance after the transfer leg and before the fee leg.
-        const afterTransferLeg = koboToNumber(addKobo(toKobo(senderUpdated.balance), toKobo(p2pFee))).toFixed(2);
-
-        const recipientCap = await balanceCapForWallet(tx, recipientWallet.id);
-        const [recipientUpdated] = await tx
-          .update(wallets)
-          .set({ balance: sql`${wallets.balance} + ${parsed.toFixed(2)}::numeric` })
-          .where(
-            recipientCap === undefined
-              ? sql`${wallets.id} = ${recipientWallet.id}`
-              : sql`${wallets.id} = ${recipientWallet.id} AND ${wallets.balance} + ${parsed.toFixed(2)}::numeric <= ${recipientCap.toFixed(2)}::numeric`,
-          )
-          .returning();
-        if (!recipientUpdated) throw new Error("RECIPIENT_CAP_EXCEEDED");
-        recipientNewBalance = parseFloat(recipientUpdated.balance);
-        const inserted = await tx.insert(transactions).values([
-          { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_out", status: "completed", note: note || `Transfer to user`,
-            ...runningBalance(afterTransferLeg, parsed.toFixed(2), "DEBIT") },
-          { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_in", status: "completed", note: note || `Transfer received`,
-            ...runningBalance(recipientUpdated.balance, parsed.toFixed(2), "CREDIT") },
-        ]).returning({ id: transactions.id, ref: transactions.walletTransactionReference });
-        persistedRef = inserted[0]?.ref ?? "";
-
-        if (p2pFee > 0) {
-          // Its own ledger row, so history, statements and the journal (income:fees) show it.
-          await tx.insert(transactions).values({
-            fromWalletId: senderWallet.id,
-            toWalletId: null,
-            amount: p2pFee.toFixed(2),
-            type: P2P_FEE_TRANSACTION_TYPE,
-            status: "completed",
-            note: "PulsePay transfer fee",
-            ...runningBalance(senderUpdated.balance, p2pFee.toFixed(2), "DEBIT"),
-          });
-          await tx.insert(platformRevenue).values({
-            type: P2P_FEE_TRANSACTION_TYPE,
-            amount: p2pFee.toFixed(2),
-            referenceId: String(inserted[0]?.id ?? ""),
-            description: `PulsePay transfer fee (${p2pQuote!.feeType}, ${p2pQuote!.usedInWindow} sent in window)`,
-          });
-        }
-      });
+          note,
+        }),
+      );
+      const senderNewBalance = moved.senderNewBalance;
+      const recipientNewBalance = moved.recipientNewBalance;
+      const persistedRef = moved.reference;
+      const p2pQuote = moved.quote;
+      const p2pFee = moved.fee;
+      const p2pTotal = moved.total;
 
       const [senderUser, recipientUser] = await Promise.all([
         db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, senderId)).then(r => r[0]),

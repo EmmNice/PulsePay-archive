@@ -113,6 +113,9 @@ import { runBannerDestinationMigration } from "./migrate_banner_destination";
 import { runSupportCsatMigration } from "./migrate_support_csat";
 import { runAdminNameRequestMigration } from "./migrate_admin_name_requests";
 import { runVaultAutoFundMigration } from "./migrate_vault_autofund";
+import { runScheduledTransfersMigration } from "./migrate_scheduled_transfers";
+import { runDueScheduledTransfers } from "./scheduledTransfers/runner";
+import { notifyScheduledTransferOutcomes } from "./scheduledTransfers/notify";
 import { runVaultPayoutMigration } from "./migrate_vault_payouts";
 import { runVaultStaleBalanceMigration } from "./migrate_vault_stale_balances";
 
@@ -1845,6 +1848,13 @@ app.use("/api/", generalApiLimiter);
   }
 
   try {
+    // Scheduled transfers. If this fails the runner's queries fail and roll back; no money moves.
+    await runScheduledTransfersMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Scheduled transfers migration FAILED — scheduled payments will not run until this is fixed (no money is at risk)");
+  }
+
+  try {
     /*
      * fin_budgets, fin_goals, fin_memory, fin_alerts_sent.
      *
@@ -2306,6 +2316,19 @@ app.use("/api/", generalApiLimiter);
    * transaction (its own docblock), so the engine returns outcomes and they are notified here — the
    * same split `startVaultPayoutSettlement` uses for its emails.
    */
+  /*
+   * Scheduled transfers. Moves money, so it is critical and runs on one instance at a time (the job
+   * lease), with each payment also guarded by its own run row (scheduledTransfers/runner.ts).
+   */
+  scheduleJob(
+    { name: "scheduled-transfers", intervalMs: 5 * 60_000, bootDelayMs: 45_000, jitterMs: 30_000, timeoutMs: 4 * 60_000, critical: true },
+    async () => {
+      const outcomes = await runDueScheduledTransfers();
+      if (outcomes.length) await notifyScheduledTransferOutcomes(outcomes);
+      return outcomes.length;
+    },
+  );
+
   scheduleJob(
     {
       name: "vault-auto-fund",

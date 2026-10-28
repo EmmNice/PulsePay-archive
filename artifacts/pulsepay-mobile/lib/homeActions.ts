@@ -61,6 +61,7 @@ export const SERVICE_ROWS: ServiceRow[] = [
   { icon: 'plus-circle', label: 'Add Money', section: 'Money', route: '/add-money', keywords: ['fund', 'deposit', 'top up wallet', 'account number'] },
   { icon: 'target', label: 'Pulse Vault', section: 'Money', route: '/vault', keywords: ['save', 'savings', 'goal'] },
   { icon: 'refresh-cw', label: 'Subscriptions', section: 'Money', route: '/subscriptions', keywords: ['recurring', 'auto renew', 'renewal'] },
+  { icon: 'calendar', label: 'Schedule', section: 'Money', route: '/scheduled-transfers', keywords: ['scheduled transfer', 'standing order', 'repeat payment', 'pay later', 'future'] },
   { icon: 'credit-card', label: 'Cards', section: 'Cards and gifts', route: '/(tabs)/cards', keywords: ['virtual card', 'dollar card', 'usd', 'naira card'] },
   { icon: 'award', label: 'PulseGifts', section: 'Cards and gifts', route: '/gift-cards', keywords: ['gift card', 'voucher'] },
   { icon: 'gift', label: 'Referrals', section: 'Cards and gifts', route: '/referrals', keywords: ['invite', 'refer', 'friends', 'bonus'] },
