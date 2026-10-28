@@ -286,7 +286,7 @@ const customerShellStyle = `
       #pre-loader .pp-word {
         display: flex;
         opacity: 0;
-        font-family: 'Outfit', 'Inter', system-ui, sans-serif;
+        font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
         font-weight: 700;
         font-size: 30px;
         letter-spacing: ${TRACKING}px;
@@ -422,7 +422,7 @@ const adminShellStyle = `
         z-index: 9999;
         flex-direction: column;
         gap: 16px;
-        font-family: 'Inter', system-ui, sans-serif;
+        font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
       }
       #pre-loader .spinner {
         width: 40px;

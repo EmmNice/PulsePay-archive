@@ -12,6 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 
 import { PulsePayMark } from '@/components/PulsePayMark';
+import { CounterpartyLogo } from '@/components/CounterpartyLogo';
 import { ShareReceipt } from '@/components/ShareReceipt';
 import {
   formatReceiptTimestamp,
@@ -71,7 +72,10 @@ export const FullReceiptDocument = forwardRef<View, { data: ReceiptData }>(
         <View style={styles.amountRow}>
           <Text style={styles.amount}>{data.amount}</Text>
         </View>
-        <Text style={styles.what}>{data.title}</Text>
+        <View style={styles.whatRow}>
+          {data.mark ? <CounterpartyLogo spec={data.mark} size={26} /> : null}
+          <Text style={styles.what}>{data.title}</Text>
+        </View>
 
         <View style={[styles.statusPill, { borderColor: tint }]}>
           <Text style={[styles.statusText, { color: tint }]}>{data.statusLabel}</Text>
@@ -297,6 +301,7 @@ const styles = StyleSheet.create({
     color: PAPER.ink,
     letterSpacing: 0,
   },
+  whatRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   what: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13.5, color: PAPER.muted, marginTop: 2 },
   statusPill: {
     alignSelf: 'flex-start',

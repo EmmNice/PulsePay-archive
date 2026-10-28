@@ -169,10 +169,12 @@ export {
  */
 export {
   BANK_BRANDS,
+  BANK_DOMAINS,
   PULSEPAY_BANK_BRAND,
   UNKNOWN_BANK_COLOURS,
   bankBrandByCode,
   bankBrandByName,
+  bankDomain,
   bankShortLabel,
   bankTile,
   normaliseBankName,

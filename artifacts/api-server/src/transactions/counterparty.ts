@@ -5,6 +5,7 @@ import { bankTransfers, transactionOrigins, users, wallets } from "@workspace/db
 import { isInternalReference, sanitizeCustomerNote } from "./customerFacing.js";
 import { customerReference, referenceDate } from "./customerReference.js";
 import { sanitizeProductTitle } from "../bills/productTitle.js";
+import { bankLogoUrl } from "../billers/bankLogo.js";
 
 export interface CounterpartySource {
   id: number;
@@ -229,6 +230,7 @@ export async function withCounterparties<T extends CounterpartySource>(
 ): Promise<(T & {
   counterpartyName?: string | null;
   counterpartyBank?: string | null;
+  counterpartyBankLogoUrl?: string | null;
   counterpartyAccountNumber?: string | null;
   counterpartyIsPulsePay?: boolean;
   displayTitle?: string;
@@ -280,6 +282,7 @@ export async function withCounterparties<T extends CounterpartySource>(
         ? {
             counterpartyName: c.name,
             ...(c.bank !== undefined ? { counterpartyBank: c.bank } : {}),
+            ...(c.bank && !c.isPulsePay ? { counterpartyBankLogoUrl: bankLogoUrl({ name: c.bank }) } : {}),
             ...(c.accountNumber !== undefined
               ? { counterpartyAccountNumber: c.accountNumber }
               : {}),

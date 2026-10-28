@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
-const SCREEN = read('app/support/index.tsx');
+const SCREEN = read('app/support/help.tsx');
 const CREATE = read('app/support/create.tsx');
 
 const codeOnly = (source: string): string =>
@@ -12,9 +12,9 @@ const codeOnly = (source: string): string =>
 const SCREEN_CODE = codeOnly(SCREEN);
 
 describe('the header names the centre', () => {
-  it('is titled "Support center" with the 24/7 subtitle', () => {
-    expect(SCREEN_CODE).toContain('title="Support center"');
-    expect(SCREEN_CODE).toContain('subtitle="Here for you, 24/7"');
+  it('is the FAQs screen behind Get Help', () => {
+    expect(SCREEN_CODE).toContain('title="FAQs"');
+    expect(SCREEN_CODE).toContain('subtitle="Answers and help topics"');
   });
 
   it('carries the account avatar top-right', () => {
@@ -174,5 +174,18 @@ describe('the pieces that must survive a rewrite', () => {
     expect(SCREEN_CODE).toContain('PulsePay Support · Powered by PulseAssist');
     const mentions = SCREEN_CODE.match(/PulseAssist/g) ?? [];
     expect(mentions).toHaveLength(1);
+  });
+});
+
+describe('Get Help is laid out like Kuda', () => {
+  const HELP = read('app/support/index.tsx');
+  it('offers chat, payment reports, report history and FAQs', () => {
+    for (const id of ['help-${r.key}']) expect(HELP).toContain(id);
+    for (const t of ["title: 'Chat with us'", "title: 'Report a payment'", "title: 'Report history'", "title: 'FAQs'"]) expect(HELP).toContain(t);
+    expect(HELP).toContain("router.push('/support/help')");
+    expect(HELP).toContain("router.push('/support/tickets')");
+  });
+  it('only offers Call us when a support number is configured', () => {
+    expect(HELP).toMatch(/SUPPORT_PHONE\s*\n?\s*\?/);
   });
 });

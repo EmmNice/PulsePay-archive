@@ -925,8 +925,8 @@ describe("USD card eligibility", () => {
     expect((await kycSync.cardEligibilityFor(USER, "NGN")).code).toBe("ELIGIBLE");
     const usd = await kycSync.cardEligibilityFor(USER, "USD");
     expect(usd.eligible).toBe(false);
-    expect(usd.code).toBe("ISSUER_KYC_ACTION_REQUIRED");
-    expect(usd.message).toMatch(/naira card/);
+    expect(usd.code).toBe("ISSUER_USD_DOCUMENTS_REQUIRED");
+    expect(usd.message).toMatch(/passport photograph/);
   });
 
   it("refuses when the issuer is unconfigured", async () => {

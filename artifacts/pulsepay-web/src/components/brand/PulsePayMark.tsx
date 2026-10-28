@@ -78,7 +78,7 @@ export function PulsePayLockup({
       <PulsePayMark size={size} variant={variant} title="PulsePay" />
       {}
       <span
-        className={`whitespace-nowrap text-xl font-bold tracking-tight ${
+        className={`whitespace-nowrap text-xl font-bold ${
           onSolid ? "text-white" : "text-foreground"
         }`}
       >

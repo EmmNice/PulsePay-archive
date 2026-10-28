@@ -313,6 +313,8 @@ import { getBillerCatalogue, resolveCataloguePrice } from "../billerCatalogue.js
 import * as cardMerchantService from "../cards/merchantService";
 import { descriptorFor, parseMerchantDescriptor } from "../cards/merchantDescriptor";
 import * as brandLogo from "../billers/brandLogo";
+import { bankLogoUrl } from "../billers/bankLogo";
+import { saveUsdDocuments, usdDocumentsFor } from "../cards/usdDocuments";
 import {
   validateDirectors,
   serialiseDirectors,
@@ -8790,7 +8792,7 @@ export async function registerRoutes(
         res.status(502).json({ message: "Could not load the bank list. Please try again." });
         return;
       }
-      res.json(banks);
+      res.json(banks.map((b: any) => ({ ...b, logoUrl: bankLogoUrl({ code: b.code, name: b.name }) })));
     } catch (e: any) {
       console.error("[Banks] Failed to fetch from 9PSB:", e.message);
       res.status(502).json({ message: "Could not load the bank list. Please try again." });
@@ -9357,6 +9359,65 @@ export async function registerRoutes(
       res.json({ currency, ...eligibility });
     } catch (e: any) {
       internalError(res, e, "Could not check card eligibility");
+    }
+  });
+
+  /*
+   * The ID photo and passport photograph a USD card needs. Stored privately; Swerv receives
+   * signed links that expire (see cards/usdDocuments.ts). Naira cards never need these.
+   */
+  app.post("/api/cards/usd-documents", isAuthenticated, checkSuspension, financialLimiter, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const decode = (value: unknown): Buffer | null => {
+        const raw = String(value ?? "").replace(/^data:image\/[a-z]+;base64,/i, "").trim();
+        if (!raw || raw.length > 4_000_000) return null;
+        const buf = Buffer.from(raw, "base64");
+        const jpeg = buf[0] === 0xff && buf[1] === 0xd8;
+        const png = buf[0] === 0x89 && buf[1] === 0x50;
+        return buf.length >= 5_000 && (jpeg || png) ? buf : null;
+      };
+      const doc = decode(req.body?.document);
+      const passport = decode(req.body?.passport);
+      if (!doc || !passport) {
+        res.status(400).json({ code: "USD_DOCUMENTS_INVALID", message: "Take a clear photo of your ID and a passport photograph, then try again." });
+        return;
+      }
+      const [me] = await db.select({ kycTier: users.kycTier }).from(users).where(eq(users.id, userId));
+      if ((me?.kycTier ?? 0) < 2) {
+        res.status(403).json({ code: "KYC_TIER_REQUIRED", message: "Complete Tier 2 verification first." });
+        return;
+      }
+      const ext = (b: Buffer) => (b[0] === 0x89 ? ".png" : ".jpg");
+      const documentKey = await StorageService.putKycDocument(userId, doc, `usd-id${ext(doc)}`);
+      const passportKey = await StorageService.putKycDocument(userId, passport, `usd-passport${ext(passport)}`);
+      await saveUsdDocuments(userId, documentKey, passportKey);
+      await cardKycSync.resubmitFullKycForUsd(userId);
+      const eligibility = await cardKycSync.cardEligibilityFor(userId, "USD");
+      res.json({ success: true, currency: "USD", ...eligibility });
+    } catch (e: any) {
+      internalError(res, e, "Could not save your documents");
+    }
+  });
+
+  /** Swerv downloads the two USD pictures from here, with a signed link that expires. */
+  app.get("/api/cards/usd-documents/:token", async (req: any, res) => {
+    try {
+      const claim = verifyDocToken(String(req.params.token));
+      if (!claim) { res.status(401).json({ message: "Invalid or expired link" }); return; }
+      const docs = await usdDocumentsFor(claim.userId);
+      if (!docs || (claim.docPath !== docs.documentKey && claim.docPath !== docs.passportKey)) {
+        res.status(404).json({ message: "Not found" });
+        return;
+      }
+      const file = await StorageService.getDocument(claim.docPath);
+      if (!file) { res.status(404).json({ message: "Not found" }); return; }
+      res.setHeader("Cache-Control", "private, no-store");
+      res.setHeader("Content-Type", file.contentType);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.send(file.body);
+    } catch (e: any) {
+      res.status(500).json({ message: "Failed to serve document" });
     }
   });
 

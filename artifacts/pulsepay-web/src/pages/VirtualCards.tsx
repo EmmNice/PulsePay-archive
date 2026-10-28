@@ -570,7 +570,7 @@ export function CardVisual({ card, showDetails, revealedCard }: {
    * future, and NGN/USD may need to swap palettes again (as they already have
    * once) without touching the actual gradient art.
    *
-   * GRAPHITE = a near-black gradient with a highlight at the top-left as if lit
+   * GRAPHITE = a warm graphite gradient with a highlight at the top-left as if lit
    *       from one source, a repeating diagonal hairline texture standing in
    *       for a brushed-metal finish, and the brand coral held to a quiet
    *       ember at the bottom-left fold and along the right edge — visible,
@@ -609,7 +609,7 @@ export function CardVisual({ card, showDetails, revealedCard }: {
     "linear-gradient(150deg, #7E1F2A 0%, #5E1520 28%, #3D0C15 56%, #4A1019 80%, #651822 100%)";
   const graphiteBg =
     "radial-gradient(circle at 15% 8%, rgba(255,255,255,0.05), transparent 40%), " +
-    "linear-gradient(160deg, #26262B 0%, #131316 28%, #08080A 56%, #101013 80%, #1C1C21 100%)";
+    "linear-gradient(160deg, #3A363D 0%, #322E35 28%, #28252B 56%, #2E2A31 80%, #38343B 100%)";
 
   /*
    * Currency → colourway assignment: NGN carries the coral/espresso colourway,
@@ -4055,7 +4055,7 @@ export default function VirtualCards() {
           {/* Header row */}
           <div className="relative flex items-center justify-between mb-5">
             <div>
-              <h1 className="text-xl font-bold text-white tracking-tight">Your Cards</h1>
+              <h1 className="text-xl font-bold text-white">Your Cards</h1>
               <p className="text-white/50 text-xs mt-0.5">Premium virtual cards</p>
             </div>
             {canCreate ? (

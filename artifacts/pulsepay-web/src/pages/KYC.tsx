@@ -580,7 +580,7 @@ export default function KYC() {
 
         {}
         <div className="space-y-1 mb-6">
-          <h1 className="text-2xl font-bold tracking-tight">
+          <h1 className="text-2xl font-bold">
             {kycTier >= 3 ? "Verification complete" : "Complete your verification"}
           </h1>
           <p className="text-muted-foreground text-sm">

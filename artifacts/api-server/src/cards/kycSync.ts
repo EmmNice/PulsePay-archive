@@ -11,6 +11,7 @@ import type { CustomerDTO, VerifiedKycProfile } from "../payment/types/dtos";
 import { UnsupportedOperationError } from "../payment/types/errors";
 import { assertProviderUsable } from "../payment/config/providerEnvironment.js";
 import { parseSwervTier } from "../payment/adapters/SwervAdapter.js";
+import { usdDocumentLinks, usdDocumentsFor } from "./usdDocuments.js";
 
 const KYC_SYNC_CURRENCY: CardCurrency = "USD";
 
@@ -122,6 +123,26 @@ export async function retryCardKycNow(userId: string, reason?: string): Promise<
     );
   }
   await reviveSkippedCardKycSync(userId, reason);
+}
+
+/**
+ * Send FULL KYC again after the customer adds the USD documents. The tier-2 row may already be
+ * synced (the naira card took tier ONE), so it is reset to pending and the drain resubmits it with
+ * the document links now in the profile.
+ */
+export async function resubmitFullKycForUsd(userId: string): Promise<void> {
+  const provider = cardIssuerName(KYC_SYNC_CURRENCY);
+  const result = await db.execute(sql`
+    UPDATE card_kyc_sync
+       SET status = 'pending', attempts = 0, next_attempt_at = now(), operation = 'usd_documents_submitted',
+           provider_call_started_at = NULL, provider_accepted_at = NULL, review_after = NULL,
+           last_error = NULL, claim_token = NULL, lease_expires_at = NULL, updated_at = now()
+     WHERE user_id = ${userId} AND provider = ${provider} AND tier = ${FULL_KYC_TIER}
+       AND status <> 'processing'
+  `);
+  const moved = (result as unknown as { rowCount?: number }).rowCount ?? 0;
+  if (moved === 0) await enqueueCardKycSync({ userId, tier: FULL_KYC_TIER, reason: "usd_documents_submitted" });
+  console.log(`[CardKycSync] FULL KYC requeued for user ${userId} after USD documents were added`);
 }
 
 const REVIVABLE_REFUSALS: readonly ProfileRefusal[] = [
@@ -393,6 +414,9 @@ export async function buildVerifiedProfile(
     }
     profile.documentNumber = idNumber;
     profile.documentType = mapIdType(user.kycIdType, user.ninVerified);
+    // With the ID photo and passport photograph on file, Swerv gets FULL KYC (needed for USD).
+    const usdDocs = await usdDocumentsFor(userId);
+    if (usdDocs) Object.assign(profile, usdDocumentLinks(userId, usdDocs));
   }
 
   const street = user.streetAddress?.trim();
@@ -873,6 +897,7 @@ export type CardEligibilityCode =
   | "ISSUER_CUSTOMER_MISSING"
   | "ISSUER_KYC_PENDING"
   | "ISSUER_KYC_ACTION_REQUIRED"
+  | "ISSUER_USD_DOCUMENTS_REQUIRED"
   | "ISSUER_KYC_REJECTED"
   | "ISSUER_NOT_CONFIGURED"
   | "CARD_DETAILS_REQUIRED";
@@ -1175,15 +1200,24 @@ export async function cardEligibilityFor(
     // tier TWO, which requires an ID document image and passport photograph PulsePay does not
     // collect yet, so say so plainly instead of taking an issuance fee Swerv would refuse.
     if (currency === "USD" && (parseSwervTier(record.tier) ?? 0) < 2) {
+      const docs = await usdDocumentsFor(userId);
+      if (docs) {
+        return {
+          ...withSynced,
+          eligible: false,
+          code: "ISSUER_KYC_PENDING",
+          terminal: false,
+          retryable: true,
+          message: "We are checking your ID for the USD card. This usually takes a few minutes.",
+        };
+      }
       return {
         ...withSynced,
         eligible: false,
-        code: "ISSUER_KYC_ACTION_REQUIRED",
+        code: "ISSUER_USD_DOCUMENTS_REQUIRED",
         terminal: true,
         retryable: false,
-        message:
-          "USD cards need a photo of your ID and a passport photograph, which we will ask for " +
-          "soon. You can create a naira card now.",
+        message: "A USD card needs a photo of your ID and a passport photograph. Add them to continue.",
       };
     }
     return { ...withSynced, eligible: true, code: "ELIGIBLE", message: "Eligible." };

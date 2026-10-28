@@ -126,7 +126,7 @@ export function TransactionReceipt({ tx, open, onOpenChange }: TxReceiptProps) {
             <Icon className={`w-8 h-8 ${isCredit ? "text-money-in" : "text-muted-foreground"}`} />
           </div>
           {}
-          <p className={`text-3xl font-bold font-mono tracking-tight ${isCredit ? "text-money-in" : "text-foreground"}`}>
+          <p className={`text-3xl font-bold font-mono ${isCredit ? "text-money-in" : "text-foreground"}`}>
             <span className="tracking-normal mr-1">{isCredit ? "+" : "−"}</span>
             ₦{Number(tx.amount).toLocaleString("en-NG")}
           </p>

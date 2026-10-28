@@ -17,6 +17,7 @@ import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/Button';
 import { Avatar } from '@/components/Avatar';
+import { PinKeypad } from '@/components/PinKeypad';
 import { initials } from '@/lib/profileLogic';
 import {
   checkBiometricAvailability,
@@ -40,8 +41,11 @@ import { markFinNeedsFreshThread } from '@/lib/finThreadReset';
 export function AppLockGate({ children }: { children: React.ReactNode }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { user, isLoading, biometricEnabled, biometricUnlock, unlockWithPassword, logout, resetFinThread } =
+  const { user, isLoading, biometricEnabled, biometricUnlock, unlockWithPassword, verifyPin, logout, resetFinThread } =
     useAuth();
+  // With a transaction PIN, the lock opens with it on a keypad, like Kuda's passcode screen.
+  const hasPin = !!(user?.hasPin ?? user?.pinSet);
+  const [pin, setPin] = useState('');
 
   const [locked, setLocked] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -205,6 +209,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
     markedFreshThread.current = false;
     setLocked(false);
     setPassword('');
+    setPin('');
     setError(null);
     setShowPasswordEntry(false);
   }, [resetFinThread]);
@@ -218,29 +223,54 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
         await finishUnlock();
         return;
       }
-      setShowPasswordEntry(true);
+      setShowPasswordEntry(!hasPin);
+      const fallback = hasPin ? 'Enter your passcode.' : 'Enter your password.';
       if (outcome.reason === 'unavailable') {
-        setError('Biometrics are not available on this device. Enter your password.');
+        setError(`Biometrics are not available on this device. ${fallback}`);
       } else if (outcome.reason === 'lockout') {
-        setError('Too many biometric attempts. Enter your password.');
+        setError(`Too many biometric attempts. ${fallback}`);
       } else if (outcome.reason !== 'cancelled') {
-        setError('We could not verify you. Enter your password.');
+        setError(`We could not verify you. ${fallback}`);
       }
     } finally {
       setBusy(false);
     }
-  }, [biometricUnlock, finishUnlock]);
+  }, [biometricUnlock, finishUnlock, hasPin]);
+
+  // The passcode is the transaction PIN, checked by the server with the same attempt limit.
+  const submitPin = useCallback(async (entered: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await verifyPin(entered);
+      if (result.valid) {
+        await finishUnlock();
+        return;
+      }
+      setPin('');
+      if (result.code === 'PIN_SETUP_REQUIRED' || result.locked) {
+        setShowPasswordEntry(true);
+      }
+      setError(
+        result.attemptsLeft !== undefined && !result.locked
+          ? `Incorrect passcode. ${result.attemptsLeft} attempt${result.attemptsLeft === 1 ? '' : 's'} left.`
+          : (result.message ?? 'Incorrect passcode.'),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }, [verifyPin, finishUnlock]);
 
   useEffect(() => {
     if (!locked || biometricAttempted || busy) return;
     if (!biometricEnabled || Platform.OS === 'web') {
-      setShowPasswordEntry(true);
+      setShowPasswordEntry(!hasPin);
       setBiometricAttempted(true);
       return;
     }
     setBiometricAttempted(true);
     void tryBiometric();
-  }, [locked, biometricAttempted, busy, biometricEnabled, tryBiometric]);
+  }, [locked, biometricAttempted, busy, biometricEnabled, tryBiometric, hasPin]);
 
   const submitPassword = useCallback(async () => {
     if (!password.trim()) {
@@ -273,6 +303,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
   }, [password, unlockWithPassword, finishUnlock, logout]);
 
   const firstName = user?.firstName || 'there';
+  const displayName = [user?.firstName, user?.lastName].filter(Boolean).join(' ') || firstName;
   const maskedEmail =
     typeof user?.email === 'string' ? user.email.replace(/(.{2}).+(@.+)/, '$1***$2') : null;
 
@@ -290,10 +321,10 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
         >
           <View style={styles.lockBody}>
             {}
-            <Avatar url={user?.profileImageUrl} size={72} fallback={initials(user ?? {})} radius={36} />
+            <Avatar url={user?.profileImageUrl} size={84} fallback={initials(user ?? {})} radius={42} />
 
-            <Text style={[styles.lockWelcome, { color: colors.mutedForeground }]}>Welcome Back</Text>
-            <Text style={[styles.lockTitle, { color: colors.foreground }]}>{firstName}</Text>
+            <Text style={[styles.lockTitle, { color: colors.foreground }]}>Welcome back</Text>
+            <Text style={[styles.lockWelcome, { color: colors.foreground }]}>{displayName}</Text>
 
             {}
             {maskedEmail ? (
@@ -309,7 +340,26 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
               </TouchableOpacity>
             ) : null}
 
-            {busy && !showPasswordEntry ? (
+            {hasPin && !showPasswordEntry ? (
+              <View style={styles.passcode} testID="lock-passcode">
+                <View style={styles.passcodeLabel}>
+                  <Feather name="lock" size={14} color={colors.primary} />
+                  <Text style={[styles.passcodeText, { color: colors.foreground }]}>Passcode</Text>
+                </View>
+                <PinKeypad
+                  value={pin}
+                  onChange={(next) => {
+                    setPin(next);
+                    setError(null);
+                  }}
+                  onComplete={(entered) => void submitPin(entered)}
+                  disabled={busy}
+                  testIDPrefix="lock-pin"
+                />
+              </View>
+            ) : null}
+
+            {busy && !showPasswordEntry && !hasPin ? (
               <ActivityIndicator style={{ marginTop: 24 }} color={colors.primary} />
             ) : null}
 
@@ -434,8 +484,11 @@ const styles = StyleSheet.create({
   },
   checking: { justifyContent: 'center' },
   lockBody: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 6, width: '100%' },
-  lockWelcome: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, marginTop: 14 },
-  lockTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 24 },
+  lockWelcome: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15 },
+  lockTitle: { fontFamily: 'PlusJakartaSans_800ExtraBold', fontSize: 26, marginTop: 16 },
+  passcode: { width: '100%', alignItems: 'center', gap: 6, marginTop: 28 },
+  passcodeLabel: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  passcodeText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   emailChip: {
     flexDirection: 'row',
     alignItems: 'center',

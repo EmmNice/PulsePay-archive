@@ -440,7 +440,7 @@ function SendInternalScreen() {
        */
       setReviewOpen(false);
       if (sent?.receipt) {
-        setTransferReceipt(buildTransferReceipt(sent.receipt, receiptOwner, narration));
+        setTransferReceipt(buildTransferReceipt(sent.receipt, receiptOwner, narration, { kind: 'pulsepay' }));
       }
       setStep('success');
     } catch (err: unknown) {

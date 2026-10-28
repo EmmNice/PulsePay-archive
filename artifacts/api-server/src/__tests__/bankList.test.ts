@@ -101,6 +101,6 @@ describe("the cache never holds an empty list", () => {
       codeOnly.indexOf('app.get("/api/transfers/banks"') + 1200,
     );
     expect(handler).toContain("if (!banks.length)");
-    expect(handler.indexOf("if (!banks.length)")).toBeLessThan(handler.indexOf("res.json(banks)"));
+    expect(handler.indexOf("if (!banks.length)")).toBeLessThan(handler.indexOf("res.json(banks.map("));
   });
 });

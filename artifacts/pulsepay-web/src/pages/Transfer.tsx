@@ -1102,7 +1102,7 @@ export default function Transfer() {
                     if (transferType === "internal") setInternalAmount(raw);
                     else setExternalAmount(raw);
                   }}
-                  className="w-full h-16 text-3xl font-bold pl-10 pr-4 rounded-xl border border-border/60 bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary tracking-tight"
+                  className="w-full h-16 text-3xl font-bold pl-10 pr-4 rounded-xl border border-border/60 bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
                   data-testid="input-amount"
                 />
               </div>

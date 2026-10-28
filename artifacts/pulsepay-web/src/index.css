@@ -27,9 +27,9 @@
 
 :root {
   /* --- Typeface ------------------------------------------------------- */
-  --font-display: 'Inter', system-ui, sans-serif;
-  --font-body: 'Inter', system-ui, sans-serif;
-  --font-sans: 'Inter', system-ui, sans-serif;
+  --font-display: 'Plus Jakarta Sans', system-ui, sans-serif;
+  --font-body: 'Plus Jakarta Sans', system-ui, sans-serif;
+  --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
   --font-serif: ui-serif, Georgia, serif;
   --font-mono: ui-monospace, 'SFMono-Regular', 'Menlo', monospace;
 
@@ -675,7 +675,6 @@
     font-family: var(--font-body);
     font-size: 0.9375rem;   /* 15px body baseline */
     line-height: 1.4667;    /* 22px */
-    font-feature-settings: "cv11", "ss01";
     overflow-x: hidden;
     max-width: 100vw;
   }
@@ -691,7 +690,7 @@
 
   h1, h2, h3, h4, h5, h6 {
     font-family: var(--font-display);
-    @apply tracking-tight font-bold;
+    @apply font-bold;
   }
 
   /* Money, account numbers, references and dates must never shift width
@@ -727,21 +726,21 @@
     font-size: 2rem;        /* 32 */
     line-height: 2.375rem;  /* 38 */
     font-weight: 700;
-    letter-spacing: -0.02em;
+    letter-spacing: 0;
   }
   .text-title {
     font-family: var(--font-display);
     font-size: 1.5rem;      /* 24 */
     line-height: 1.875rem;  /* 30 */
     font-weight: 700;
-    letter-spacing: -0.015em;
+    letter-spacing: 0;
   }
   .text-heading {
     font-family: var(--font-display);
     font-size: 1.25rem;     /* 20 */
     line-height: 1.625rem;  /* 26 */
     font-weight: 600;
-    letter-spacing: -0.01em;
+    letter-spacing: 0;
   }
   .text-subheading {
     font-family: var(--font-display);
@@ -803,8 +802,8 @@
     font-family: var(--font-display);
     font-size: var(--mk-display-xl);
     line-height: 0.92;
-    font-weight: 900;
-    letter-spacing: -0.04em;
+    font-weight: 800;
+    letter-spacing: 0;
     text-transform: uppercase;
   }
   .mk-display-lg {
@@ -812,14 +811,14 @@
     font-size: var(--mk-display-lg);
     line-height: 1;
     font-weight: 800;
-    letter-spacing: -0.035em;
+    letter-spacing: 0;
   }
   .mk-display-md {
     font-family: var(--font-display);
     font-size: var(--mk-display-md);
     line-height: 1.08;
     font-weight: 800;
-    letter-spacing: -0.03em;
+    letter-spacing: 0;
   }
   .mk-lede {
     font-size: var(--mk-lede);
@@ -930,7 +929,7 @@
   .mk-screen-sm { font-size: 0.6875rem; line-height: 1rem; }
   .mk-screen-md { font-size: 0.8125rem; line-height: 1.125rem; }
   .mk-screen-lg { font-size: 1.0625rem; line-height: 1.375rem; }
-  .mk-screen-xl { font-size: 1.625rem; line-height: 1.875rem; letter-spacing: -0.02em; }
+  .mk-screen-xl { font-size: 1.625rem; line-height: 1.875rem; letter-spacing: 0; }
 
   /* ---- Interaction states -------------------------------------------
      These class names are already consumed by button.tsx / badge.tsx and

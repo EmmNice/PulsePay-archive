@@ -1,6 +1,7 @@
 import { bankShortLabel, bankTile } from '@workspace/nigeria';
 
 export interface BankOption {
+  logoUrl?: string | null;
   code: string;
   name: string;
 }

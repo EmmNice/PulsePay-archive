@@ -69,6 +69,8 @@ export interface Transaction {
   createdAt: string;
   counterpartyName?: string | null;
   counterpartyBank?: string | null;
+  /** The bank's logo, from the server's logo service. Absent when we do not know the bank. */
+  counterpartyBankLogoUrl?: string | null;
   counterpartyAccountNumber?: string | null;
   counterpartyIsPulsePay?: boolean | null;
   displayTitle?: string | null;
@@ -185,6 +187,7 @@ export interface Vault {
 export interface Bank {
   code: string;
   name: string;
+  logoUrl?: string | null;
 }
 
 export interface AccountVerification {

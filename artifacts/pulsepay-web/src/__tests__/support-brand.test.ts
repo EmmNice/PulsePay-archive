@@ -53,7 +53,7 @@ describe.each(TREES)("$app: $root", ({ root }) => {
 
 describe("the credit survives, on both platforms", () => {
   it("the mobile support hub credits it", () => {
-    const hub = readFileSync(join(MOBILE, "app", "support", "index.tsx"), "utf8");
+    const hub = readFileSync(join(MOBILE, "app", "support", "help.tsx"), "utf8");
     expect(hub).toContain("Powered by PulseAssist");
     expect(hub).toContain("PulsePay Support");
   });

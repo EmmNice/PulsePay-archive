@@ -29,7 +29,7 @@ export function BankLogo({
 
   return (
     <span
-      className={`${TILE[size]} shrink-0 rounded-lg flex items-center justify-center font-bold tracking-tight leading-none text-center ${className}`}
+      className={`${TILE[size]} shrink-0 rounded-lg flex items-center justify-center font-bold leading-none text-center ${className}`}
       style={{ backgroundColor: tile.bg, color: tile.fg }}
       title={tile.label || undefined}
       {...(decorative

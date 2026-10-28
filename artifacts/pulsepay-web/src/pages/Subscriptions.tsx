@@ -130,7 +130,7 @@ export default function Subscriptions() {
                         fields (an older server, or no fee), with no caption rather than an empty
                         one. See `lib/subscriptionCharge.ts`.
                       */}
-                      <p className="text-3xl font-bold tracking-tight">{charge.headline}</p>
+                      <p className="text-3xl font-bold">{charge.headline}</p>
                       {charge.caption && (
                         <p className="text-xs text-muted-foreground mt-1">{charge.caption}</p>
                       )}

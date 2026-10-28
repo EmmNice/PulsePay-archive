@@ -107,7 +107,7 @@ function SummaryCell({
       <p className="truncate text-micro uppercase tracking-wider text-muted-foreground">{label}</p>
       <p
         className={cn(
-          "mt-0.5 flex items-center gap-0.5 whitespace-nowrap text-label font-bold tabular-nums tracking-tight",
+          "mt-0.5 flex items-center gap-0.5 whitespace-nowrap text-label font-bold tabular-nums",
           tone === "warning"
             ? "text-warning"
             : tone === "success"

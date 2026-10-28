@@ -9,7 +9,7 @@ export default function NotFound() {
           <rect width="36" height="36" rx="10" fill="hsl(var(--primary))" />
           <path d="M21 5L10 20H18L15 31L26 16H18L21 5Z" fill="white" strokeLinejoin="round" />
         </svg>
-        <span className="text-xl font-bold text-foreground tracking-tight">
+        <span className="text-xl font-bold text-foreground">
           Pulse<span className="text-primary">Pay</span>
         </span>
       </div>
@@ -24,7 +24,7 @@ export default function NotFound() {
           </svg>
         </div>
 
-        <p className="text-5xl font-extrabold text-foreground mb-3 tracking-tight">404</p>
+        <p className="text-5xl font-extrabold text-foreground mb-3">404</p>
         <h1 className="text-xl font-bold text-foreground mb-2">Page not found</h1>
         <p className="text-sm text-muted-foreground leading-relaxed mb-8">
           The page you're looking for doesn't exist or has been moved.

@@ -114,6 +114,7 @@ import { runSupportCsatMigration } from "./migrate_support_csat";
 import { runAdminNameRequestMigration } from "./migrate_admin_name_requests";
 import { runVaultAutoFundMigration } from "./migrate_vault_autofund";
 import { runScheduledTransfersMigration } from "./migrate_scheduled_transfers";
+import { runCardUsdDocumentsMigration } from "./cards/usdDocuments";
 import { runDueScheduledTransfers } from "./scheduledTransfers/runner";
 import { notifyScheduledTransferOutcomes } from "./scheduledTransfers/notify";
 import { runVaultPayoutMigration } from "./migrate_vault_payouts";
@@ -546,7 +547,7 @@ declare module "http" {
 export const DEFAULT_JSON_LIMIT = "512kb";
 export const LARGE_JSON_LIMIT = "6mb";
 /** Routes that legitimately carry a large JSON body. Keep this list as short as possible. */
-export const LARGE_JSON_ROUTES: readonly string[] = ["/api/kyc/tier1"];
+export const LARGE_JSON_ROUTES: readonly string[] = ["/api/kyc/tier1", "/api/cards/usd-documents"];
 
 const captureRawBody = (req: any, _res: any, buf: Buffer) => {
   req.rawBody = buf;
@@ -1852,6 +1853,13 @@ app.use("/api/", generalApiLimiter);
     await runScheduledTransfersMigration();
   } catch (e) {
     logger.error({ err: e }, "Scheduled transfers migration FAILED — scheduled payments will not run until this is fixed (no money is at risk)");
+  }
+
+  try {
+    // USD card ID and passport photos. Without it, USD cards stay unavailable; naira cards are unaffected.
+    await runCardUsdDocumentsMigration();
+  } catch (e) {
+    logger.error({ err: e }, "card_usd_documents migration FAILED — USD card verification uploads will fail until this is fixed");
   }
 
   try {

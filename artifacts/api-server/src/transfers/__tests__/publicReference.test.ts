@@ -238,7 +238,7 @@ describe("the detail screen names the same reference the receipt does", () => {
   it('gives the customer-facing reference the name "Reference"', () => {
     const at = code.indexOf("displayReference &&");
     expect(at).toBeGreaterThan(-1);
-    expect(code.slice(at, at + 240)).toContain('label="Reference"');
+    expect(code.slice(at, at + 240)).toContain('label="Transaction Reference"');
   });
 
   it("prefers the server's reference over deriving one on the client", () => {
@@ -253,7 +253,7 @@ describe("the detail screen names the same reference the receipt does", () => {
 
   it("keeps the ledger UUID, but only claims the name when nothing else can", () => {
     expect(code).toMatch(
-      /label=\{displayReference \? 'Transaction ID' : 'Reference'\}/,
+      /label=\{displayReference \? 'Transaction ID' : 'Transaction Reference'\}/,
     );
   });
 });

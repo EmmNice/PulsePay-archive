@@ -3,6 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import Svg, { Polygon } from 'react-native-svg';
 
 import { PulsePayMark } from '@/components/PulsePayMark';
+import { CounterpartyLogo } from '@/components/CounterpartyLogo';
 import { useColors } from '@/hooks/useColors';
 import { formatReceiptTimestamp, shortReference, type ReceiptData } from '@/lib/receipt';
 
@@ -65,7 +66,10 @@ export const ReceiptCard = forwardRef<View, { data: ReceiptData }>(function Rece
         <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>SUMMARY</Text>
         <View style={[styles.summary, { backgroundColor: colors.muted, borderColor: colors.border }]}>
           <View style={styles.summaryRow}>
-            <Text style={[styles.summaryText, { color: colors.foreground }]} numberOfLines={2}>{data.title}</Text>
+            <View style={styles.summaryWho}>
+              {data.mark ? <CounterpartyLogo spec={data.mark} size={28} /> : null}
+              <Text style={[styles.summaryText, { color: colors.foreground }]} numberOfLines={2}>{data.title}</Text>
+            </View>
             <Text style={[styles.summaryText, { color: colors.foreground }]}>{data.amount}</Text>
           </View>
           <View style={[styles.rule, { backgroundColor: colors.border }]} />
@@ -162,6 +166,7 @@ const styles = StyleSheet.create({
   sectionLabel: { alignSelf: 'flex-start', fontFamily: 'PlusJakartaSans_700Bold', fontSize: 11, letterSpacing: 0.6, marginTop: 16, marginBottom: 6 },
   summary: { width: '100%', borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingVertical: 10, marginBottom: 10 },
   summaryRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 12, paddingVertical: 4 },
+  summaryWho: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
   summaryText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13.5, flexShrink: 1 },
   summaryTotal: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 14 },
   amountRow: { flexDirection: 'row', alignItems: 'baseline' },

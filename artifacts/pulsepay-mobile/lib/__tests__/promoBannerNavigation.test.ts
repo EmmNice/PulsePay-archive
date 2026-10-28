@@ -7,7 +7,7 @@ const SOURCE = readFileSync(
   'utf8',
 );
 const SUPPORT_SOURCE = readFileSync(
-  path.join(import.meta.dirname, '..', '..', 'app', 'support', 'index.tsx'),
+  path.join(import.meta.dirname, '..', '..', 'app', 'support', 'help.tsx'),
   'utf8',
 );
 const HOME_SOURCE = readFileSync(

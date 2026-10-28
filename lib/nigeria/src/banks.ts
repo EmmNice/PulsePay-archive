@@ -293,3 +293,57 @@ export function bankBrandByName(name: string | null | undefined): BankBrand | un
   if (!normalised) return undefined;
   return BANK_BRANDS.find((b) => b.match.test(normalised));
 }
+
+/**
+ * Each bank's own website, which is what a logo service looks a brand up by. Only the domain
+ * lives here; the logo image comes from the server's logo service and is drawn over the tile, so
+ * a missing or wrong logo falls back to the tile above rather than an empty square.
+ */
+export const BANK_DOMAINS: Readonly<Record<string, string>> = {
+  gtb: "gtbank.com",
+  zenith: "zenithbank.com",
+  access: "accessbankplc.com",
+  uba: "ubagroup.com",
+  firstbank: "firstbanknigeria.com",
+  fidelity: "fidelitybank.ng",
+  union: "unionbankng.com",
+  sterling: "sterling.ng",
+  wema: "wemabank.com",
+  polaris: "polarisbanklimited.com",
+  keystone: "keystonebankng.com",
+  fcmb: "fcmb.com",
+  stanbic: "stanbicibtcbank.com",
+  stanchart: "sc.com",
+  ecobank: "ecobank.com",
+  unity: "unitybankng.com",
+  heritage: "hbng.com",
+  citi: "citi.com",
+  kuda: "kuda.com",
+  opay: "opayweb.com",
+  palmpay: "palmpay.com",
+  moniepoint: "moniepoint.com",
+  "9psb": "9psb.com.ng",
+  providus: "providusbank.com",
+  vfd: "vbank.ng",
+  sparkle: "sparkle.ng",
+  rubies: "rubies.ng",
+  mintyn: "mintyn.com",
+  jaiz: "jaizbankplc.com",
+  taj: "tajbank.com",
+  lotus: "lotusbank.com",
+  globus: "globusbank.com",
+  titan: "titantrustbank.com",
+  parallex: "parallexbank.com",
+  premiumtrust: "premiumtrustbank.com",
+  signature: "signaturebankng.com",
+  optimus: "optimusbank.com",
+  suntrust: "suntrustng.com",
+};
+
+/** The website of the bank named or coded, for its logo, or null when we do not know it. */
+export function bankDomain(input: { code?: string | null; name?: string | null }): string | null {
+  const name = (input.name ?? "").trim();
+  const code = (input.code ?? "").trim();
+  const brand = (name ? bankBrandByName(name) : undefined) ?? (code ? BY_CODE.get(code) : undefined);
+  return brand ? BANK_DOMAINS[brand.id] ?? null : null;
+}

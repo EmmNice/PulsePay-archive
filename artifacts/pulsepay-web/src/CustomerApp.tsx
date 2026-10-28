@@ -107,7 +107,7 @@ function StaleBuildScreen() {
         </div>
 
         <div className="space-y-2">
-          <h1 className="text-xl font-bold text-foreground tracking-tight">
+          <h1 className="text-xl font-bold text-foreground">
             A new version of PulsePay is ready
           </h1>
           <p className="text-sm text-muted-foreground leading-relaxed max-w-xs mx-auto">
@@ -181,7 +181,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryStat
             </div>
 
             <div className="space-y-2">
-              <h1 className="text-xl font-bold text-foreground tracking-tight">
+              <h1 className="text-xl font-bold text-foreground">
                 Something went wrong
               </h1>
               <p className="text-sm text-muted-foreground leading-relaxed max-w-xs mx-auto">

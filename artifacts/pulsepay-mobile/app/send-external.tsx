@@ -25,6 +25,7 @@ import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { groupAmountInput, sanitiseAmountInput } from '@workspace/money-rules';
 import { amountToWords } from '@workspace/statement-period';
+import { normaliseBankName } from '@workspace/nigeria';
 import { Banner } from '@/components/StateViews';
 import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';
 import { useAccountNumber } from '@/hooks/useAccountNumber';
@@ -43,6 +44,7 @@ import {
   type Beneficiary,
 } from '@/lib/transferLogic';
 import { ReceiptCard } from '@/components/ReceiptCard';
+import { BankLogo } from '@/components/CounterpartyLogo';
 import { SuccessHeader } from '@/components/SuccessHeader';
 import { ViewFullReceipt } from '@/components/FullReceipt';
 import { ShareReceipt } from '@/components/ShareReceipt';
@@ -115,6 +117,14 @@ function SendExternalScreen() {
   });
 
   const banks = banksQ.data ?? [];
+
+  // "Repeat transaction" knows the bank's name but not its code; pick the code once the list loads.
+  useEffect(() => {
+    if (bankCode || !bankName || banks.length === 0) return;
+    const key = normaliseBankName(bankName);
+    const match = banks.find((b) => normaliseBankName(b.name) === key);
+    if (match) setBankCode(match.code);
+  }, [banks, bankCode, bankName]);
   const [bankQuery, setBankQuery] = useState('');
   const filteredBanks = filterBanks(banks, bankQuery);
 
@@ -324,7 +334,14 @@ function SendExternalScreen() {
       );
       setReviewOpen(false);
       if (sent?.receipt) {
-        setTransferReceipt(buildTransferReceipt(sent.receipt, receiptOwner, narration));
+        setTransferReceipt(
+          buildTransferReceipt(sent.receipt, receiptOwner, narration, {
+            kind: 'bank',
+            name: bankName,
+            code: bankCode,
+            logoUrl: banks.find((b) => b.code === bankCode)?.logoUrl ?? null,
+          }),
+        );
       }
       if (sent?.status === 'completed' && sent?.success === true) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -1024,16 +1041,7 @@ function SendExternalScreen() {
                       accessibilityState={{ selected: chosen }}
                     >
                       {}
-                      {(() => {
-                        const tile = bankBadge({ code: b.code, name: b.name }, 4);
-                        return (
-                          <View style={[styles.bankMark, { backgroundColor: tile.bg }]}>
-                            <Text style={[styles.bankMarkText, { color: tile.fg }]} numberOfLines={1}>
-                              {tile.short || '—'}
-                            </Text>
-                          </View>
-                        );
-                      })()}
+                      <BankLogo name={b.name} code={b.code} logoUrl={b.logoUrl} size={36} />
                       <Text style={[styles.bankName, { color: colors.foreground }]} numberOfLines={1}>
                         {b.name}
                       </Text>

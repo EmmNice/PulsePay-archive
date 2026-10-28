@@ -56,7 +56,7 @@ export default function AcceptAdminInvite() {
           <div className="w-14 h-14 rounded-2xl bg-primary flex items-center justify-center mb-4 shadow-lg ">
             <Shield className="w-7 h-7 text-primary-foreground" />
           </div>
-          <h1 className="text-white text-xl font-bold tracking-tight">PulsePay Admin</h1>
+          <h1 className="text-white text-xl font-bold">PulsePay Admin</h1>
           <p className="text-white/40 text-sm mt-1">Admin Account Setup</p>
         </div>
 

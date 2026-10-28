@@ -26,7 +26,8 @@ import { PinSheet } from '@/components/PinSheet';
 import { PulsePayMark } from '@/components/PulsePayMark';
 import { api, ApiError, formatNaira, parseAmount } from '@/lib/api';
 import { toUserMessage } from '@/lib/errors';
-import { bankBadge, filterBanks } from '@/lib/transferLogic';
+import { filterBanks } from '@/lib/transferLogic';
+import { BankLogo } from '@/components/CounterpartyLogo';
 import type { Bank } from '@/lib/types';
 import {
   defaultRunTime,
@@ -425,12 +426,7 @@ function BankTile({ code, name }: { code: string; name: string }) {
       </View>
     );
   }
-  const tile = bankBadge({ code, name }, 4);
-  return (
-    <View style={[styles.bankMark, { backgroundColor: tile.bg }]}>
-      <Text style={[styles.bankMarkText, { color: tile.fg }]} numberOfLines={1}>{tile.short || '—'}</Text>
-    </View>
-  );
+  return <BankLogo name={name} code={code} size={32} />;
 }
 
 const styles = StyleSheet.create({

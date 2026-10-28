@@ -69,7 +69,7 @@ describe('it does NOT leave the card section', () => {
         .split(',')
         .map((s) => s.trim().replace(/^'|'$/g, ''))
         .filter(Boolean),
-    ).toEqual(['/cards', '/card-detail', '/create-card']);
+    ).toEqual(['/cards', '/card-detail', '/create-card', '/card-usd-verify']);
   });
 });
 

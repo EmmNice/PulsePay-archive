@@ -193,7 +193,7 @@ function StatCard({ icon: Icon, label, value, color, sub, trend }: { icon: any; 
         )}
       </div>
       <p className="text-xs font-medium text-muted-foreground mb-1">{label}</p>
-      <p className="text-2xl font-bold text-foreground tracking-tight leading-none">{value}</p>
+      <p className="text-2xl font-bold text-foreground leading-none">{value}</p>
       {sub && <p className="text-caption text-muted-foreground mt-2">{sub}</p>}
     </div>
   );

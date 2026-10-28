@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -73,7 +74,7 @@ describe('the downloaded receipt', () => {
 
   it('keeps the share row inside the full receipt too', () => {
     expect(tx).toContain('<ViewFullReceipt receipt={receiptData()} />');
-    expect(tx).toMatch(/<ShareReceipt[\s\S]{0,300}label="Download receipt"/);
+    expect(tx).toMatch(/<ShareReceipt[\s\S]{0,300}label="Share receipt"/);
   });
 });
 
@@ -93,5 +94,20 @@ describe('the purchase copy reads like a bank', () => {
     for (const title of ['Transaction successful', 'Transaction in progress', 'Transaction not completed']) {
       expect(outcome).toContain(title);
     }
+  });
+});
+
+describe('the transaction screen follows Kuda', () => {
+  const src = readFileSync(path.join(__dirname, '..', '..', 'app', 'transaction-detail.tsx'), 'utf8');
+  it('has the status card with its steps, the logo beside who it went to, and the two actions', () => {
+    expect(src).toContain('testID="tx-status-card"');
+    expect(src).toContain('<CounterpartyLogo spec={mark}');
+    expect(src).toContain("Recipient hasn&apos;t received the money?");
+    expect(src).toContain('Report an issue');
+    expect(src).toContain('Repeat transaction');
+  });
+  it('reports with the transaction attached, so support sees which payment', () => {
+    expect(src).toMatch(/transactionId: String\(tx\.id\)/);
+    expect(src).toContain("report('money_not_received')");
   });
 });

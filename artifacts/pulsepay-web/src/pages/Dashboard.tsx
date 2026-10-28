@@ -316,7 +316,7 @@ export default function Dashboard() {
                 <Skeleton className="h-12 w-44 bg-foreground/20 mb-1" />
               ) : (
                 <div
-                  className={`${balanceFontClass} font-extrabold tracking-tight leading-none mb-3 transition-all tabular-nums`}
+                  className={`${balanceFontClass} font-extrabold leading-none mb-3 transition-all tabular-nums`}
                   data-testid="text-balance"
                   aria-label={showBalance ? `${balance.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Naira` : "Balance hidden"}
                   aria-live="polite"

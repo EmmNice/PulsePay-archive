@@ -29,7 +29,7 @@ import {
   saveActiveCardIssuance,
   type PersistedCardIssuance,
 } from '@/lib/cardIssuanceStorage';
-import { MastercardMark, VisaMark } from '@/components/CardItem';
+import { CardItem, MastercardMark, VerveMark, VisaMark } from '@/components/CardItem';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import { CARD_SECTION_ROUTES } from '@/context/CardSessionContext';
 import { useAuth } from '@/context/AuthContext';
@@ -63,13 +63,13 @@ import { useAuth } from '@/context/AuthContext';
 const CURRENCIES = [
   {
     id: 'USD' as const,
-    title: 'USD Card',
+    title: 'USD card',
     hint: 'For global online payments',
     flag: '🇺🇸',
   },
   {
     id: 'NGN' as const,
-    title: 'NGN Card',
+    title: 'Naira card',
     hint: 'For local Nigerian payments',
     flag: '🇳🇬',
   },
@@ -335,6 +335,8 @@ function CreateCardScreen() {
     issuerCode === 'ISSUER_KYC_REJECTED' ||
     issuerCode === 'ISSUER_KYC_ACTION_REQUIRED' ||
     issuerCode === 'ISSUER_NOT_CONFIGURED';
+  // A USD card needs an ID photo and a passport photograph; this one the customer can fix in-app.
+  const usdDocumentsNeeded = issuerCode === 'ISSUER_USD_DOCUMENTS_REQUIRED';
 
   const liveCards = (cardsQ.data ?? []).filter((c) => c.status !== 'terminated');
   const heldCurrencies = new Set(liveCards.map((c) => (c.currency ?? '').toUpperCase()));
@@ -401,6 +403,7 @@ function CreateCardScreen() {
     needsDetails ||
     issuerPending ||
     issuerRefused ||
+    usdDocumentsNeeded ||
     issuanceInProgress ||
     selectedHeld ||
     !pricing ||
@@ -574,6 +577,7 @@ function CreateCardScreen() {
     // Says what is happening rather than what is impossible: this one clears itself.
     if (issuerPending) return 'Setting up your card profile…';
     if (issuerRefused) return 'Card profile needs attention';
+    if (usdDocumentsNeeded) return 'Add your ID to continue';
     if (postcodeIsTheOnlyGap) return 'Add your postcode to continue';
     // The pending case gets its own label: "you already have one" reads as a refusal, and the
     // customer has in fact just bought this one.
@@ -612,26 +616,14 @@ function CreateCardScreen() {
           </Text>
         </View>
 
-        {/* Currency tiles, side by side as on web. */}
-        <View style={styles.tiles}>
+        <View style={[styles.segment, { backgroundColor: colors.card, borderColor: colors.border }]} accessibilityRole="radiogroup">
           {CURRENCIES.map((c) => {
             const held = heldCurrencies.has(c.id);
             const selected = currency === c.id;
             return (
               <TouchableOpacity
                 key={c.id}
-                /*
-                  Switching currency CLEARS the error. It did not, and that was the bug.
-                  
-                  Every failure reachable here is specific to one currency — the issuer's card
-                  profile, an FX price change, one-card-per-currency — but `error` was a single
-                  string with no currency attached, so a failed USD attempt left its red banner
-                  sitting under the NGN tile. A customer who then tapped NGN was told their
-                  card profile was still being set up when nothing about NGN had been tried.
-                  
-                  Reported as "the error for USD shouldn't appear when I click NGN", which is
-                  exactly right: these are separate products and their failures are not shared.
-                */
+                // Switching currency clears the error: a failure belongs to one currency's card.
                 onPress={() => {
                   if (held) return;
                   setError('');
@@ -642,101 +634,108 @@ function CreateCardScreen() {
                 activeOpacity={0.8}
                 accessibilityRole="radio"
                 accessibilityState={{ checked: selected, disabled: held }}
+                testID={`button-currency-${c.id}`}
                 style={[
-                  styles.tile,
-                  {
-                    borderColor: held ? colors.border : selected ? colors.primary : colors.border,
-                    backgroundColor: held
-                      ? colors.muted
-                      : selected
-                        ? `${colors.primary}0F`
-                        : colors.card,
-                    opacity: held ? 0.6 : 1,
-                    borderRadius: 16,
-                  },
+                  styles.segmentItem,
+                  selected && { backgroundColor: colors.background, borderColor: colors.border },
+                  held && { opacity: 0.5 },
                 ]}
               >
-                <View style={styles.tileTop}>
-                  <Text style={styles.flag}>{c.flag}</Text>
-                  {/*
-                    Web tints this badge with its `info` token. The mobile palette
-                    has no `info`, and inventing one to match a single badge would
-                    put a colour in the theme that nothing else uses and nobody
-                    maintains. The flag and the "USD Card" / "NGN Card" title
-                    already distinguish the two tiles, so the badge stays neutral.
-                  */}
-                  <View style={[styles.badge, { backgroundColor: colors.muted }]}>
-                    <Text style={[styles.badgeText, { color: colors.mutedForeground }]}>{c.id}</Text>
-                  </View>
-                </View>
-                <Text style={[styles.tileTitle, { color: colors.foreground }]}>{c.title}</Text>
-                <Text style={[styles.tileHint, { color: colors.mutedForeground }]}>
-                  {held ? 'You already have one — terminate it to create another' : c.hint}
+                <Text style={styles.flag}>{c.flag}</Text>
+                <Text style={[styles.segmentText, { color: selected ? colors.foreground : colors.mutedForeground }]}>
+                  {c.title}
                 </Text>
               </TouchableOpacity>
             );
           })}
         </View>
 
-        {/*
-          ── The card scheme, USD only ────────────────────────────────────────────
-          Shown on a dark swatch rather than a plain tile, for two reasons that happen to agree: the
-          Visa and Mastercard marks are drawn for reversed use on a dark card face, and a customer
-          choosing between two networks is better served by seeing what the card will actually look
-          like than by reading two words.
+        <View style={styles.preview} pointerEvents="none">
+          <CardItem
+            card={{
+              id: 0,
+              cardId: 'preview',
+              maskedNumber: '',
+              expiryMonth: '',
+              expiryYear: '',
+              currency,
+              balance: 0,
+              status: 'active',
+              nameOnCard: [user?.firstName, user?.lastName].filter(Boolean).join(' ').toUpperCase() || null,
+              cardType: currency === 'USD' ? network : 'VERVE',
+            } as Card}
+            showMasked={false}
+          />
+        </View>
+        <Text style={[styles.tileHint, { color: colors.mutedForeground, textAlign: 'center' }]}>
+          {heldCurrencies.has(currency)
+            ? 'You already have one. Terminate it to create another.'
+            : CURRENCIES.find((c) => c.id === currency)?.hint}
+        </Text>
 
-          Naira has no picker because Verve is the only naira scheme the issuer supports — a control
-          with one option is worse than no control.
+        {/*
+          The network. A dollar card can be Mastercard or Visa; a naira card is always Verve, so it is
+          shown as a fact rather than a choice.
         */}
-        {currency === 'USD' && (
-          <View style={{ gap: 8 }}>
-            <Text style={[styles.feeHeadText, { color: colors.mutedForeground }]}>CARD NETWORK</Text>
-            <View style={styles.tiles}>
-              {(['MASTERCARD', 'VISA'] as const).map((n) => {
-                const selected = network === n;
-                return (
-                  <TouchableOpacity
-                    key={n}
-                    // Same rule as the currency tiles: changing the product clears a product-specific error.
-                    onPress={() => {
-                      setError('');
-                      setIdempotencyKey(null);
-                      setNetwork(n);
-                    }}
-                    activeOpacity={0.8}
-                    accessibilityRole="radio"
-                    accessibilityState={{ checked: selected }}
-                    accessibilityLabel={n === 'MASTERCARD' ? 'Mastercard' : 'Visa'}
-                    testID={`button-network-${n}`}
-                    style={[
-                      styles.tile,
-                      {
-                        borderColor: selected ? colors.primary : colors.border,
-                        backgroundColor: selected ? `${colors.primary}0F` : colors.card,
-                        borderRadius: 16,
-                      },
-                    ]}
-                  >
-                    <View style={styles.networkSwatch}>
-                      {n === 'MASTERCARD' ? <MastercardMark size={22} /> : <VisaMark width={36} />}
-                    </View>
-                    <Text style={[styles.tileTitle, { color: colors.foreground }]}>
-                      {n === 'MASTERCARD' ? 'Mastercard' : 'Visa'}
-                    </Text>
-                    <Text style={[styles.tileHint, { color: colors.mutedForeground }]}>
-                      {n === 'MASTERCARD'
-                        ? 'Widely accepted for international payments'
-                        : 'Accepted by some merchants that decline Mastercard'}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
+        <View style={{ gap: 8 }}>
+          <Text style={[styles.feeHeadText, { color: colors.mutedForeground }]}>CARD NETWORK</Text>
+          <View style={[styles.networkGroup, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            {(currency === 'USD' ? (['MASTERCARD', 'VISA'] as const) : (['VERVE'] as const)).map((n, i, all) => {
+              const selected = currency === 'USD' ? network === n : true;
+              const label = n === 'MASTERCARD' ? 'Mastercard' : n === 'VISA' ? 'Visa' : 'Verve';
+              const hint =
+                n === 'MASTERCARD'
+                  ? 'Widely accepted for international payments'
+                  : n === 'VISA'
+                    ? 'Accepted by some merchants that decline Mastercard'
+                    : 'For payments in Nigeria';
+              return (
+                <TouchableOpacity
+                  key={n}
+                  // Same rule as the currency: changing the product clears a product-specific error.
+                  onPress={() => {
+                    if (n === 'VERVE') return;
+                    setError('');
+                    setIdempotencyKey(null);
+                    setNetwork(n);
+                  }}
+                  disabled={n === 'VERVE'}
+                  activeOpacity={0.8}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: selected }}
+                  accessibilityLabel={label}
+                  testID={`button-network-${n}`}
+                  style={[
+                    styles.networkRow,
+                    i < all.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+                  ]}
+                >
+                  <View style={styles.networkChip}>
+                    {n === 'MASTERCARD' ? (
+                      <MastercardMark size={18} wordmark={false} />
+                    ) : n === 'VISA' ? (
+                      <VisaMark width={34} color="#1A1F71" />
+                    ) : (
+                      <VerveMark height={14} />
+                    )}
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.networkLabel, { color: colors.foreground }]}>{label}</Text>
+                    <Text style={[styles.tileHint, { color: colors.mutedForeground }]}>{hint}</Text>
+                  </View>
+                  <View style={[styles.radio, { borderColor: selected ? colors.primary : colors.border }]}>
+                    {selected ? <View style={[styles.radioDot, { backgroundColor: colors.primary }]} /> : null}
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          {currency === 'USD' ? (
             <Text style={[styles.tileHint, { color: colors.mutedForeground }]}>
               Same price either way. You cannot change the network after the card is created.
             </Text>
-          </View>
-        )}
+          ) : null}
+        </View>
 
         {/*
           THE FEE TABLE. Creating a card is an immediate, real wallet debit, so the
@@ -901,6 +900,22 @@ function CreateCardScreen() {
           chevron on a row that goes nowhere invites the tapping this notice exists to prevent.
           The screen polls, so this replaces itself.
         */}
+        {usdDocumentsNeeded && (
+          <TouchableOpacity
+            onPress={() => router.push('/card-usd-verify')}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            style={[styles.notice, { backgroundColor: colors.accent, borderRadius: 14 }]}
+            testID="notice-usd-documents"
+          >
+            <Feather name="camera" size={16} color={colors.accentForeground} />
+            <Text style={[styles.noticeText, { color: colors.accentForeground, flex: 1 }]}>
+              A USD card needs a photo of your ID and a passport photograph. Tap to add them.
+            </Text>
+            <Feather name="chevron-right" size={16} color={colors.accentForeground} />
+          </TouchableOpacity>
+        )}
+
         {issuerPending && (
           <View
             style={[styles.notice, { backgroundColor: `${colors.primary}14`, borderRadius: 14 }]}
@@ -1027,6 +1042,10 @@ function CreateCardScreen() {
            * is not still on screen behind it.
            */
           onPress={() => {
+            if (usdDocumentsNeeded) {
+              router.push('/card-usd-verify');
+              return;
+            }
             setError('');
             setPinError('');
             if (!idempotencyKey) setIdempotencyKey(newIdempotencyKey());
@@ -1034,7 +1053,7 @@ function CreateCardScreen() {
           }}
           loading={loading || readinessLoading}
           size="lg"
-          disabled={blocked}
+          disabled={blocked && !usdDocumentsNeeded}
           icon={!blocked ? <Feather name="plus" size={16} color="#FFFFFF" /> : undefined}
         />
 
@@ -1148,6 +1167,16 @@ function CreateCardScreen() {
 }
 
 const styles = StyleSheet.create({
+  segment: { flexDirection: 'row', borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, padding: 4 },
+  segmentItem: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 11, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, borderColor: 'transparent' },
+  segmentText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 14.5 },
+  preview: { alignItems: 'center' },
+  networkGroup: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
+  networkRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 13 },
+  networkChip: { width: 52, height: 34, borderRadius: 8, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
+  networkLabel: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 15 },
+  radio: { width: 20, height: 20, borderRadius: 10, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
+  radioDot: { width: 10, height: 10, borderRadius: 5 },
   /*
    * The postcode prompt. Centred rather than bottom-anchored: it is one field with a keyboard
    * about to cover the lower half of the screen, and a bottom sheet would be pushed into the

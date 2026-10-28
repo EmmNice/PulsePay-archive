@@ -16,7 +16,7 @@ const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const codeOnly = (source: string): string =>
   source.replace(/^\s*\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
 
-const SCREEN = read('app/support/index.tsx');
+const SCREEN = read('app/support/help.tsx');
 const SCREEN_CODE = codeOnly(SCREEN);
 const SKELETON = read('components/SupportSkeleton.tsx');
 

@@ -1,3 +1,4 @@
+import type { CounterpartyMarkSpec } from './counterpartyMark';
 /**
  * ─────────────────────────────────────────────────────────────────────────────
  * Transaction receipts — a real file, not a paragraph of text.
@@ -109,6 +110,8 @@ export interface ReceiptData {
    */
   accountName?: string | null;
   accountNumber?: string | null;
+  /** The logo beside who it went to: their bank, the biller, or PulsePay. */
+  mark?: CounterpartyMarkSpec | null;
 }
 
 /*

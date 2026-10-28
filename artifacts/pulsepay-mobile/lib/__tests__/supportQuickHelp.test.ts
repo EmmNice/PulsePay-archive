@@ -72,7 +72,7 @@ describe('it is a FAQ — every question has an answer', () => {
 
 describe('the support screen renders the admin-managed notice, not a hardcoded card', () => {
   const source = fs
-    .readFileSync(path.join(MOBILE, 'app', 'support', 'index.tsx'), 'utf8')
+    .readFileSync(path.join(MOBILE, 'app', 'support', 'help.tsx'), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/\/\/[^\n]*/g, '');
 

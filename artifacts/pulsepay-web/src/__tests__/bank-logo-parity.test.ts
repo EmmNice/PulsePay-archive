@@ -76,9 +76,9 @@ describe("the tile appears where a customer picks or confirms a bank", () => {
     expect(ADD_FUNDS).not.toMatch(/Building2/);
   });
 
-  it("mobile's two existing tile slots use the shared colours", () => {
-    expect(MOBILE_SEND_EXTERNAL).toMatch(/bankBadge\(\{ code: b\.code, name: b\.name \}/);
-    expect(MOBILE_SEND_EXTERNAL).toMatch(/backgroundColor: tile\.bg/);
+  it("mobile's bank picker draws the bank's logo over the shared tile", () => {
+    expect(MOBILE_SEND_EXTERNAL).toMatch(/<BankLogo name=\{b\.name\} code=\{b\.code\} logoUrl=\{b\.logoUrl\}/);
+    expect(MOBILE_SEND_EXTERNAL).toMatch(/bankBadge\(\{ code: bankCode, name: bankName \}/);
     expect(MOBILE_SEND_EXTERNAL).not.toMatch(/styles\.bankMark, \{ backgroundColor: `\$\{colors\.primary\}14` \}/);
   });
 });

@@ -11,35 +11,15 @@
     <!-- Colours the browser/OS chrome around the app (Android address bar, PWA
          splash). Absent before, so the shell fell back to white. -->
     <meta name="theme-color" content="#D86552" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#1C1A1F" media="(prefers-color-scheme: dark)" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <!--
-      ONE font family, and it is the only one the app has ever used.
-
-      This requested TWENTY-FIVE families — Architects Daughter, DM Sans, Fira Code,
-      Geist, Geist Mono, IBM Plex Mono, IBM Plex Sans, JetBrains Mono, Libre
-      Baskerville, Lora, Merriweather, Montserrat, Open Sans, Outfit, Oxanium,
-      Playfair Display, Plus Jakarta Sans, Poppins, Roboto, Roboto Mono, Source Code
-      Pro, Source Serif 4, Space Grotesk, Space Mono — most with full variable weight
-      ranges, in a single render-blocking cross-origin stylesheet.
-
-      Twenty-four of them were never referenced anywhere. `index.css` defines
-      --font-display, --font-body and --font-sans as Inter, with --font-serif and
-      --font-mono resolving to system stacks (`ui-serif`, `ui-monospace`) that need no
-      download at all. Verified by grepping every one of those family names across
-      `src/` and `shell/`: zero hits.
-
-      On a Nigerian 3G connection this was very plausibly the single largest
-      contributor to time-to-first-paint — larger than the JavaScript bundle — because
-      it blocks rendering and no amount of code splitting can help a blocking
-      stylesheet in <head>.
-
-      `opsz` and the italic axis are kept for Inter: the optical-size axis is what
-      makes small text legible on a phone, and italics are used in body copy.
+      One family, the same one the mobile app uses (Plus Jakarta Sans, 400 to 800), so the site
+      and the app read as one product. No negative letter-spacing anywhere, as in the app.
     -->
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,400..800;1,400..800&display=swap"
       rel="stylesheet"
     >
     <script src="/theme-init.js"></script>

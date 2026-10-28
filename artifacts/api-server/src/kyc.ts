@@ -190,8 +190,8 @@ function docTokenSecret(): string {
   return "dev_session_secret";
 }
 
-export function generateDocToken(userId: string, docPath: string): string {
-  const expiry = Math.floor(Date.now() / 1000) + DOC_TOKEN_TTL;
+export function generateDocToken(userId: string, docPath: string, ttlSeconds: number = DOC_TOKEN_TTL): string {
+  const expiry = Math.floor(Date.now() / 1000) + ttlSeconds;
   const payload = `${userId}:${docPath}:${expiry}`;
   const sig = crypto.createHmac("sha256", docTokenSecret()).update(payload).digest("hex");
   return Buffer.from(JSON.stringify({ u: userId, d: docPath, e: expiry, s: sig })).toString("base64url");
