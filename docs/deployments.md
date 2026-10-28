@@ -10,7 +10,10 @@ infrastructure is defined in `infra/` (AWS CDK); see `infra/README.md` for the s
 | dev CloudFront domains (stack outputs `ApiUrl`, `AdminUrl`) | The same, for dev | same, `PulsePay-dev` |
 | Mobile apps | Expo / EAS | `artifacts/pulsepay-mobile` (see its `docs/building.md`) |
 
-Traffic path: Cloudflare (proxied) → CloudFront → internal ALB → Fargate. The ALB has no public
+Traffic path: CloudFront → internal ALB → Fargate. The Cloudflare records for `pulsepay.com.ng`,
+`www` and `staff` are DNS-only (grey cloud). Proxying CloudFront through Cloudflare dropped about
+1 request in 20 between the two edges, which the mobile app reported as "cannot reach PulsePay".
+Do not turn the proxy back on for these names. The ALB has no public
 address. Outbound calls leave from fixed NAT IPs: prod `100.59.165.186`, `32.199.15.154`; dev
 `3.83.227.50`. Give these to any provider that allowlists callers (9PSB, Flutterwave).
 
