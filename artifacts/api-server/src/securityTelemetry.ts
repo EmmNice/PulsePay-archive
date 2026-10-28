@@ -1752,45 +1752,20 @@ async function sendCriticalAlert(type: SecurityEventType, severity: Severity, op
   const { emailDeliverable } = await import("./email/send");
   if (!emailDeliverable()) return;
   try {
-    const { sendEmail } = await import("./email");
+    const { sendEmail, securityAlertEmailHtml } = await import("./email");
     await sendEmail({
       to: alertTo,
       subject: `[PulsePay ${severity.toUpperCase()}] Security event: ${type}`,
-      html: `
-        <div style="font-family:sans-serif;max-width:560px;margin:0 auto">
-          <h2 style="color:${severity === "critical" ? "#dc2626" : "#ea580c"}">
-            ${severity === "critical" ? "🚨" : "⚠️"} PulsePay Security Alert — ${severity.toUpperCase()}
-          </h2>
-          <table style="width:100%;border-collapse:collapse;font-size:14px">
-            <tr><td style="padding:6px 0;color:#6b7280;width:120px">Event type</td><td style="padding:6px 0;font-weight:600">${type}</td></tr>
-            <tr><td style="padding:6px 0;color:#6b7280">Severity</td><td style="padding:6px 0;font-weight:600;color:${severity === "critical" ? "#dc2626" : "#ea580c"}">${severity.toUpperCase()}</td></tr>
-            <tr><td style="padding:6px 0;color:#6b7280">IP address</td><td style="padding:6px 0">${options.ipAddress ?? "unknown"}</td></tr>
-            <tr><td style="padding:6px 0;color:#6b7280">Endpoint</td><td style="padding:6px 0">${options.endpoint ?? "N/A"}</td></tr>
-            <tr><td style="padding:6px 0;color:#6b7280">User ID</td><td style="padding:6px 0">${options.userId ?? "N/A"}</td></tr>
-            <tr><td style="padding:6px 0;color:#6b7280">Details</td><td style="padding:6px 0">${options.details ?? "No details"}</td></tr>
-            <tr><td style="padding:6px 0;color:#6b7280">Time</td><td style="padding:6px 0">${new Date().toISOString()}</td></tr>
-          </table>
-          ${
-            /*
-             * Only rendered when something was actually held back. An operator must never
-             * have to wonder whether an alert represents one occurrence or four hundred —
-             * that ambiguity is the thing that makes a coalesced channel untrustworthy.
-             */
-            suppressedSincePrevious > 0
-              ? `<p style="font-size:13px;color:#b45309;background:#fffbeb;border:1px solid #fde68a;padding:10px;border-radius:8px;margin-top:16px">
-                   <strong>${suppressedSincePrevious}</strong> further occurrence(s) of this event
-                   were recorded in the last ${Math.round(ALERT_COALESCE_WINDOW_MS / 60000)} minutes
-                   and not emailed separately. The full list is in the Security tab.
-                 </p>`
-              : ""
-          }
-          <p style="font-size:12px;color:#9ca3af;margin-top:24px">
-            Log in to the PulsePay Admin Console → Security tab to view the full event log.
-            Repeat occurrences of the same event for the same account are grouped for
-            ${Math.round(ALERT_COALESCE_WINDOW_MS / 60000)} minutes; every one is still recorded.
-          </p>
-        </div>
-      `,
+      html: securityAlertEmailHtml({
+        type,
+        severity,
+        ipAddress: options.ipAddress,
+        endpoint: options.endpoint,
+        userId: options.userId,
+        details: options.details,
+        suppressedSincePrevious,
+        coalesceMinutes: Math.round(ALERT_COALESCE_WINDOW_MS / 60000),
+      }),
     });
   } catch (_) {
     // Non-blocking — alert failure must never crash the app

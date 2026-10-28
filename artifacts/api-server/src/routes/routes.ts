@@ -416,7 +416,7 @@ import { logCapabilityRouting, primaryProviderFor, providerConfigured } from "..
 import { adminClearDeviceBinding } from "../device-auth";
 import { PaymentService } from "../payment";
 import { logComplianceAudit, handleVerificationFailure, enforceComplianceLimits } from "../compliance";
-import { sendEmail, brandedNoticeEmailHtml, EMAIL_BRAND, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, profileChangeApprovedEmailHtml, profileChangeRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, guestTicketAlertEmailHtml,
+import { sendEmail, brandedNoticeEmailHtml, EMAIL_BRAND, otpEmailHtml, adminOtpEmailHtml, serviceStatusEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, profileChangeApprovedEmailHtml, profileChangeRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, guestTicketAlertEmailHtml,
   loginAlertEmailHtml, debitAlertEmailHtml, creditAlertEmailHtml,
   accountLockedEmailHtml, passwordChangedEmailHtml, largeTxAlertEmailHtml,
   statementDeliveryEmailHtml,
@@ -13068,21 +13068,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       adminOtpStore.set(userId, { code: codeHash, expiresAt: otpExpiresAt, attempts: 0 });
       await db.update(users).set({ adminOtpCode: codeHash, adminOtpExpiresAt: otpExpiresAt } as any).where(eq(users.id, userId));
 
-      const otpHtml = `
-        <div style="font-family:sans-serif;max-width:480px;margin:0 auto;background:#0a0a12;border-radius:16px;padding:32px;color:#fff">
-          <div style="text-align:center;margin-bottom:24px">
-            <div style="width:56px;height:56px;background:${EMAIL_BRAND.coral};border-radius:14px;display:inline-flex;align-items:center;justify-content:center">
-              <span style="font-size:28px">🛡️</span>
-            </div>
-            <h1 style="margin:12px 0 4px;font-size:20px;font-weight:700">Admin Access OTP</h1>
-            <p style="color:#ffffff60;font-size:13px;margin:0">PulsePay Admin Console</p>
-          </div>
-          <p style="color:#ffffff90;font-size:14px;margin-bottom:8px">Your one-time verification code is:</p>
-          <div style="background:#ffffff10;border:1px solid #ffffff20;border-radius:12px;padding:20px;text-align:center;margin-bottom:20px">
-            <span style="font-size:36px;font-weight:800;letter-spacing:12px;color:${EMAIL_BRAND.coralOnDark}">${code}</span>
-          </div>
-          <p style="color:#ffffff50;font-size:12px;text-align:center">Expires in 5 minutes. Do not share this code with anyone.</p>
-        </div>`;
+      const otpHtml = adminOtpEmailHtml(code);
 
       if (emailDeliverable()) {
         await sendEmail({ to: user.email, subject: "PulsePay Admin OTP — " + code, html: otpHtml });
@@ -21589,7 +21575,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
             sendEmail({
               to: alertEmail,
               subject: "PulsePay is back online",
-              html: `<p>PulsePay recovered at ${new Date().toISOString()}. Database is responding normally.</p>`,
+              html: serviceStatusEmailHtml({ down: false }),
             }).catch(() => {});
           }
         }
@@ -21601,13 +21587,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           sendEmail({
             to: alertEmail,
             subject: "PulsePay is DOWN — database unreachable",
-            html: `
-              <h2 style="color:#dc2626">🚨 PulsePay Alert</h2>
-              <p><strong>Time:</strong> ${new Date().toISOString()}</p>
-              <p><strong>Issue:</strong> Database health check failed 3 times in a row.</p>
-              <p><strong>Error:</strong> ${err.message}</p>
-              <p>Check the pulsepay-prod-api service in AWS ECS and its CloudWatch logs (/pulsepay/prod/api) immediately.</p>
-            `,
+            html: serviceStatusEmailHtml({ down: true, error: err.message }),
           }).catch(() => {});
           failCount = 0;
         }

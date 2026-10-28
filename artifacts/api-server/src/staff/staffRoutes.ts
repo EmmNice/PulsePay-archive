@@ -10,6 +10,7 @@ import { staffAccounts as staffAccountsTable, staffInvites } from "@workspace/db
 import { db } from "../db";
 import { isProduction } from "../env";
 import { emailDeliverable, sendEmail } from "../email/send";
+import { staffInviteEmailHtml } from "../email";
 import { getClientIp } from "../securityTelemetry";
 import {
   ASSIGNABLE_DEPARTMENTS,
@@ -534,13 +535,12 @@ export function registerStaffRoutes(app: Express): void {
           await sendEmail({
             to: email,
             subject: "You've been invited to the PulsePay staff console",
-            html: `
-              <div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:32px">
-                <h1 style="font-size:20px">PulsePay Staff invitation</h1>
-                <p>${name.fullName}, you've been invited as <b>${roleResult.roles.join(", ")}</b> (${dept.department}).</p>
-                <p><a href="${link}">Accept your invitation and set a password</a></p>
-                <p style="color:#888;font-size:12px">This link expires in 48 hours.</p>
-              </div>`,
+            html: staffInviteEmailHtml({
+              fullName: name.fullName,
+              roles: roleResult.roles,
+              department: dept.department,
+              inviteLink: link,
+            }),
           });
         }
 

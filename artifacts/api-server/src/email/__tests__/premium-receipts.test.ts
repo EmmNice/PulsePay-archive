@@ -60,10 +60,11 @@ describe("the logo header", () => {
     }
   });
 
-  it("sets the wordmark in the brand coral, as type", () => {
+  it("sets the mark in the brand coral and the wordmark in ink, as type", () => {
     const html = email.welcomeEmailHtml("Godson");
     expect(html).toContain(`bgcolor="${email.EMAIL_BRAND.coral}"`);
-    expect(html).toMatch(/color:#ffffff;">PulsePay</);
+    expect(html).toMatch(/color:#ffffff;">P</);
+    expect(html).toMatch(new RegExp(`color:${email.EMAIL_BRAND.ink};">PulsePay<`));
   });
 
   it("has no gradient slab anywhere", () => {
@@ -95,7 +96,7 @@ describe("one accent colour, used for one thing", () => {
   it("puts the amount in ink on a hairline panel, not white on a coloured slab", () => {
     for (const [name, html] of allReceipts()) {
       expect(html, `${name} amount panel lost its border`).toMatch(
-        new RegExp(`border:1px solid ${email.EMAIL_BRAND.line};border-radius:12px;background:#FFFBFA`),
+        new RegExp(`border:1px solid ${email.EMAIL_BRAND.line};border-radius:10px;background:#F9FAFB`),
       );
       expect(html, `${name} still prints the amount in white`).not.toMatch(
         /font-size:3[0-9]px;font-weight:800;color:#ffffff/,
@@ -274,17 +275,22 @@ describe("the footer says what a phishing copy will not", () => {
       expect(legal, "legal must come last").toBeGreaterThan(support);
     });
 
-    it("is a bordered neutral band, so it reads as a footer and not as content", () => {
+    it("sits outside the card on the page colour, so it reads as a footer and not as content", () => {
       const html = email.welcomeEmailHtml("Godson");
-      expect(html).toContain('bgcolor="#F9FAFB"');
-      expect(html).toMatch(/border-top:1px solid #E5E7EB;border-bottom:1px solid #E5E7EB/);
+      const card = html.indexOf('class="pp-card"');
+      const cardEnd = html.indexOf("</table>", html.lastIndexOf("</tr>", html.indexOf("pp-footer")));
+      expect(card).toBeGreaterThan(-1);
+      expect(html.indexOf("pp-footer")).toBeGreaterThan(card);
+      expect(cardEnd).toBeGreaterThan(-1);
+      // The legal line is separated from the support line by a hairline.
+      expect(html).toMatch(new RegExp(`border-top:1px solid ${email.EMAIL_BRAND.line};">&copy;`));
     });
 
     it("sets the footer at a contrast that can actually be read", () => {
       const html = email.welcomeEmailHtml("Godson");
-      const footer = html.slice(html.indexOf('bgcolor="#F9FAFB"'));
-      expect(footer).not.toContain("#9ca3af");
-      expect(footer.match(/color:#6b7280/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+      const footer = html.slice(html.indexOf("pp-footer"));
+      expect(footer).not.toContain("#98A2B3");
+      expect(footer.match(/color:#667085/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
     });
   });
 });
