@@ -755,8 +755,8 @@ describe("verifyCustomerAddress", () => {
   });
 });
 
-describe("submitCustomerKyc sends the identity document", () => {
-  const full = {
+describe("submitCustomerKyc follows Swerv's tier contract", () => {
+  const verified = {
     tier: 2,
     firstName: "Ada",
     lastName: "Obi",
@@ -769,64 +769,54 @@ describe("submitCustomerKyc sends the identity document", () => {
     country: "NG",
     address: { street: "12 Awolowo Road", city: "Ikoyi", state: "Lagos", postalCode: "101233" },
   } as never;
+  const withImages = {
+    ...(verified as object),
+    documentImageUrl: "https://files.example/doc.jpg",
+    passportPhotoUrl: "https://files.example/photo.jpg",
+  } as never;
 
-  it("nests the document as { type, number } inside information", async () => {
+  it("sends tier ONE with the full information block when no document images exist", async () => {
     request
       .mockResolvedValueOnce({ message: "Customer kyc submitted successfully" })
-      .mockResolvedValueOnce({ id: "cus_1", status: "APPROVED", tier: "TWO" });
+      .mockResolvedValueOnce({ id: "cus_1", status: "APPROVED", tier: "ONE" });
 
-    await adapter.submitCustomerKyc({ customerId: "cus_1", profile: full });
+    await adapter.submitCustomerKyc({ customerId: "cus_1", profile: verified });
 
     expect(request.mock.calls[0][1]).toBe("/customers/cus_1/kyc");
-    expect(request.mock.calls[0][2]).toMatchObject({
-      tier: "FULL",
-      information: {
-        bvn: "22222222222",
-        postal_code: "101233",
-        document: { type: "NIN", number: "12345678901" },
-      },
-    });
-  });
-
-  it("does not use any of the flatter spellings that were rejected", async () => {
-    request
-      .mockResolvedValueOnce({ message: "ok" })
-      .mockResolvedValueOnce({ id: "cus_1", status: "APPROVED" });
-
-    await adapter.submitCustomerKyc({ customerId: "cus_1", profile: full });
     const body = request.mock.calls[0][2] as Record<string, unknown>;
-    const info = body.information as Record<string, unknown>;
-
-    expect(info.document_type).toBeUndefined();
-    expect(info.document_number).toBeUndefined();
-    expect(info.identity_type).toBeUndefined();
-    expect(body.tier2).toBeUndefined();
-    expect(typeof info.document).toBe("object");
+    expect(body).toMatchObject({
+      tier: "ONE",
+      information: { bvn: "22222222222", postal_code: "101233", country: "NG", phone_number: expect.any(String) },
+    });
+    expect(body.document).toBeUndefined();
   });
 
-  it("sends no document at all for a tier-1 profile, which has none", async () => {
+  it("sends FULL with the document block, image URLs included, when PulsePay holds them", async () => {
     request
       .mockResolvedValueOnce({ message: "ok" })
-      .mockResolvedValueOnce({ id: "cus_1", status: "PENDING" });
+      .mockResolvedValueOnce({ id: "cus_1", status: "APPROVED", tier: "TWO" });
 
-    await adapter.submitCustomerKyc({
-      customerId: "cus_1",
-      profile: { ...(full as object), tier: 1, documentType: undefined, documentNumber: undefined } as never,
+    await adapter.submitCustomerKyc({ customerId: "cus_1", profile: withImages });
+    const body = request.mock.calls[0][2] as Record<string, unknown>;
+
+    expect(body.tier).toBe("FULL");
+    expect(body.document).toEqual({
+      document_type: "NIN",
+      document_number: "12345678901",
+      document: "https://files.example/doc.jpg",
+      passport: "https://files.example/photo.jpg",
     });
-
-    const info = (request.mock.calls[0][2] as { information: Record<string, unknown> }).information;
-    expect(info.document).toBeUndefined();
-    expect(info.bvn).toBe("22222222222");
+    expect((body.information as Record<string, unknown>).document).toBeUndefined();
   });
 
   it.each([["documentType"], ["documentNumber"]])(
-    "refuses rather than sending a blank when %s is missing at tier 2",
+    "refuses rather than sending a blank %s with FULL",
     async (field) => {
       request.mockClear();
       await expect(
         adapter.submitCustomerKyc({
           customerId: "cus_1",
-          profile: { ...(full as object), [field]: undefined } as never,
+          profile: { ...(withImages as object), [field]: undefined } as never,
         }),
       ).rejects.toThrow(new RegExp(field));
       expect(request).not.toHaveBeenCalled();
@@ -1207,8 +1197,13 @@ describe("Swerv's tier is a word, not a number", () => {
     expect(customer.cardEligible).toBe(true);
   });
 
-  it("keeps an APPROVED / ONE transition unknown while FULL KYC settles", async () => {
+  it("treats an approved tier ONE customer as card-ready (naira); USD is gated per currency", async () => {
     request.mockResolvedValueOnce({ id: "cus_1", status: "APPROVED", tier: "ONE" });
+    expect((await adapter.getCustomer("cus_1")).cardEligible).toBe(true);
+  });
+
+  it("keeps a PENDING tier ONE customer unknown", async () => {
+    request.mockResolvedValueOnce({ id: "cus_1", status: "PENDING", tier: "ONE" });
     expect((await adapter.getCustomer("cus_1")).cardEligible).toBeUndefined();
   });
 

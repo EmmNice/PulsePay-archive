@@ -264,6 +264,9 @@ export interface VerifiedKycProfile {
   bvn?: string;
   documentType?: string;
   documentNumber?: string;
+  /** Short-lived URLs to the ID document image and passport photograph, when PulsePay holds them. */
+  documentImageUrl?: string;
+  passportPhotoUrl?: string;
   address?: {
     street: string;
     city: string;

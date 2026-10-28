@@ -103,6 +103,16 @@ export function parseSwervTier(tier: string | null | undefined): number | undefi
 
 const CONTRACTED_CURRENCIES: readonly string[] = ["USD", "NGN"];
 
+/**
+ * Swerv KYC tiers, as their API names them.
+ *
+ * ONE takes BVN, date of birth, phone and residential address, and is approved synchronously for
+ * a Nigerian BVN. It is enough for the naira (Verve) card. FULL additionally needs the ID document
+ * and a passport photograph as image URLs; without them Swerv answers 500 "Field validation for
+ * 'Document' failed", which used to leave every customer at "card profile needs attention".
+ * FULL is sent only when PulsePay can supply both images.
+ */
+const SWERV_KYC_TIER_BASIC = "ONE";
 const SWERV_KYC_TIER = "FULL";
 
 const SWERV_CARD_CREATION_MINIMUM_AMOUNT = 1;
@@ -622,7 +632,8 @@ export class SwervAdapter implements IPaymentProvider {
       if (!profile.address?.city) missing.push("address.city");
       if (!profile.address?.state) missing.push("address.state");
       if (!profile.address?.postalCode) missing.push("address.postalCode");
-      if (profile.tier >= 2) {
+      const withDocuments = !!(profile.documentImageUrl && profile.passportPhotoUrl);
+      if (withDocuments) {
         if (!profile.documentType) missing.push("documentType");
         if (!profile.documentNumber) missing.push("documentNumber");
       }
@@ -659,22 +670,20 @@ export class SwervAdapter implements IPaymentProvider {
         city: profile.address!.city,
         state: profile.address!.state,
         postal_code: profile.address!.postalCode,
-        ...(profile.documentType && profile.documentNumber
-          ? { document: { type: profile.documentType, number: profile.documentNumber } }
-          : {}),
       };
 
-      const body: Record<string, unknown> = {
-        tier: SWERV_KYC_TIER,
-        information,
-      };
-
-      if (profile.documentNumber) {
-        body.document = {
-          document_number: profile.documentNumber,
-          document_type: profile.documentType,
-        };
-      }
+      const body: Record<string, unknown> = withDocuments
+        ? {
+            tier: SWERV_KYC_TIER,
+            information,
+            document: {
+              document_type: profile.documentType,
+              document_number: profile.documentNumber,
+              document: profile.documentImageUrl,
+              passport: profile.passportPhotoUrl,
+            },
+          }
+        : { tier: SWERV_KYC_TIER_BASIC, information };
 
       await swervClient.request<SwervSuccessResponse>(
         "POST",
@@ -1109,12 +1118,10 @@ export class SwervAdapter implements IPaymentProvider {
     const providerTier = parseSwervTier(raw.tier);
     if (providerTier === undefined) return undefined;
 
-    const fullKyc = providerTier >= 2;
-    // APPROVED/ONE is a transitional sandbox response after FULL KYC submission, not a
-    // rejection. Preserve the tri-state contract: only explicit failed/blacklisted states are
-    // false; a customer below FULL is unknown until Swerv advances or the bounded worker review
-    // expires. Returning false here used to poison provider_customers and stop polling forever.
-    if (!fullKyc) return undefined;
+    // An approved tier ONE customer can hold a naira card; USD additionally needs tier TWO, which
+    // `cardEligibilityFor` checks per currency from the stored provider tier. Only explicit
+    // failed/blacklisted states are false; anything unconfirmed stays unknown so polling continues.
+    if (providerTier < 1) return undefined;
     if (!activeStatuses.has(status)) return undefined;
     return true;
   }

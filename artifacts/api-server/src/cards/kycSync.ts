@@ -10,6 +10,7 @@ import type { ProviderName } from "../payment/types/IPaymentProvider";
 import type { CustomerDTO, VerifiedKycProfile } from "../payment/types/dtos";
 import { UnsupportedOperationError } from "../payment/types/errors";
 import { assertProviderUsable } from "../payment/config/providerEnvironment.js";
+import { parseSwervTier } from "../payment/adapters/SwervAdapter.js";
 
 const KYC_SYNC_CURRENCY: CardCurrency = "USD";
 
@@ -1170,6 +1171,21 @@ export async function cardEligibilityFor(
   const withSynced = { ...base, syncedKycTier: record.syncedKycTier };
   const tierDelivered = (record.syncedKycTier ?? 0) >= requiredTier;
   if (record.cardEligible === true && tierDelivered) {
+    // Swerv's tier ONE (BVN, DOB, phone, address) is enough for a naira card. A USD card needs
+    // tier TWO, which requires an ID document image and passport photograph PulsePay does not
+    // collect yet, so say so plainly instead of taking an issuance fee Swerv would refuse.
+    if (currency === "USD" && (parseSwervTier(record.tier) ?? 0) < 2) {
+      return {
+        ...withSynced,
+        eligible: false,
+        code: "ISSUER_KYC_ACTION_REQUIRED",
+        terminal: true,
+        retryable: false,
+        message:
+          "USD cards need a photo of your ID and a passport photograph, which we will ask for " +
+          "soon. You can create a naira card now.",
+      };
+    }
     return { ...withSynced, eligible: true, code: "ELIGIBLE", message: "Eligible." };
   }
 

@@ -905,15 +905,28 @@ describe("USD card eligibility", () => {
     expect(adapter).not.toMatch(/cardEligible:\s*false/);
   });
 
-  it("is eligible with Tier 2 delivered and the issuer's approval", async () => {
+  it("is eligible for USD with Tier 2 delivered and Swerv tier TWO approved", async () => {
     await seedUser();
     await client.exec(`
-      INSERT INTO provider_customers (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible)
-      VALUES ('${USER}', 'swerv', 'cus_1', 2, true);
+      INSERT INTO provider_customers (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible, tier)
+      VALUES ('${USER}', 'swerv', 'cus_1', 2, true, 'TWO');
     `);
     const e = await kycSync.cardEligibilityFor(USER, "USD");
     expect(e.eligible).toBe(true);
     expect(e.code).toBe("ELIGIBLE");
+  });
+
+  it("is eligible for NGN on Swerv tier ONE, but not for USD", async () => {
+    await seedUser();
+    await client.exec(`
+      INSERT INTO provider_customers (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible, tier)
+      VALUES ('${USER}', 'swerv', 'cus_1', 2, true, 'ONE');
+    `);
+    expect((await kycSync.cardEligibilityFor(USER, "NGN")).code).toBe("ELIGIBLE");
+    const usd = await kycSync.cardEligibilityFor(USER, "USD");
+    expect(usd.eligible).toBe(false);
+    expect(usd.code).toBe("ISSUER_KYC_ACTION_REQUIRED");
+    expect(usd.message).toMatch(/naira card/);
   });
 
   it("refuses when the issuer is unconfigured", async () => {
@@ -1089,8 +1102,8 @@ describe("re-reading a verdict that cannot be right", () => {
   it("does not ask when the stored verdict is already yes", async () => {
     await seedUser();
     await client.exec(`
-      INSERT INTO provider_customers (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible, status)
-      VALUES ('${USER}', 'swerv', '${CUSTOMER}', 2, true, 'APPROVED');
+      INSERT INTO provider_customers (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible, status, tier)
+      VALUES ('${USER}', 'swerv', '${CUSTOMER}', 2, true, 'APPROVED', 'TWO');
     `);
 
     const e = await kycSync.cardEligibilityFor(USER, "USD");
