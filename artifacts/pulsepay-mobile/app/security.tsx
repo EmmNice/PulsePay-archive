@@ -5,6 +5,7 @@ import {
   Text,
   TouchableOpacity,
   View,
+  Switch,
 } from 'react-native';
 import { router } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -298,7 +299,7 @@ function SecurityCenterScreen() {
             icon="unlock"
             title="Biometric login"
             subtitle="Face ID or fingerprint to unlock the app"
-            badge={biometricEnabled ? { label: 'On', tone: colors.success } : undefined}
+            toggle={biometricEnabled}
             trailing={biometricBusy ? 'loading' : undefined}
             onPress={() => toggleBiometric(!biometricEnabled)}
             colors={colors}
@@ -320,7 +321,7 @@ function SecurityCenterScreen() {
                   ? 'Approves transfers, card funding, reveal & termination'
                   : 'Skip typing your transaction PIN on this device'
             }
-            badge={txnBioEnrolledHere ? { label: 'On', tone: colors.success } : undefined}
+            toggle={txnBioEnrolledHere}
             trailing={txnBioBusy ? 'loading' : undefined}
             onPress={() => toggleTxnBiometric(!txnBioEnrolledHere)}
             colors={colors}
@@ -489,6 +490,7 @@ function Row({
   title,
   subtitle,
   badge,
+  toggle,
   trailing,
   onPress,
   colors,
@@ -499,6 +501,8 @@ function Row({
   title: string;
   subtitle: string;
   badge?: { label: string; tone: string };
+  /** An on/off setting: shows a switch in place of the arrow. The row's onPress flips it. */
+  toggle?: boolean;
   trailing?: 'chevron-right' | 'x' | 'loading';
   onPress: () => void;
   colors: ReturnType<typeof useColors>;
@@ -525,7 +529,8 @@ function Row({
         !last && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
       ]}
       onPress={onPress}
-      accessibilityRole="button"
+      accessibilityRole={toggle === undefined ? 'button' : 'switch'}
+      accessibilityState={toggle === undefined ? undefined : { checked: toggle }}
     >
       {/*
         Branded tile, not a grey one.
@@ -562,6 +567,19 @@ function Row({
         )}
         {trailing === 'loading' ? (
           <ActivityIndicator size="small" color={colors.mutedForeground} />
+        ) : toggle !== undefined ? (
+          /*
+            Display only: the whole row is the touch target and its onPress flips the setting, so
+            the switch must not take the press itself (that would fire the change twice).
+          */
+          <View pointerEvents="none">
+            <Switch
+              value={toggle}
+              trackColor={{ false: colors.input, true: colors.primary }}
+              thumbColor="#FFFFFF"
+              ios_backgroundColor={colors.input}
+            />
+          </View>
         ) : (
           <Feather name={trailing === 'x' ? 'x' : 'chevron-right'} size={16} color={colors.mutedForeground} />
         )}

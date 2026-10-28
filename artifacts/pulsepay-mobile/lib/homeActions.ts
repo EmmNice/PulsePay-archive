@@ -6,7 +6,7 @@ export interface QuickAction {
 
 export const HOME_COLLAPSED_COUNT = 4;
 
-export const HOME_RECENT_TX_COUNT = 2;
+export const HOME_RECENT_TX_COUNT = 3;
 
 export const QUICK_ACTIONS: QuickAction[] = [
   { icon: 'smartphone', label: 'Airtime', route: '/airtime' },
@@ -34,19 +34,21 @@ export function hiddenQuickActionCount(): number {
 export interface ServiceRow {
   icon: string;
   label: string;
+  /** One line under the label saying what the screen is for. */
+  description: string;
   route: string;
 }
 
 export const SERVICE_ROWS: ServiceRow[] = [
-  { icon: 'list', label: 'Transactions', route: '/transactions' },
-  { icon: 'target', label: 'Pulse Vault', route: '/vault' },
-  { icon: 'wifi', label: 'Broadband', route: '/broadband' },
-  { icon: 'trending-up', label: 'Request limit upgrade', route: '/limit-upgrade' },
-  { icon: 'edit-3', label: 'Name and date of birth', route: '/name-change' },
-  { icon: 'award', label: 'PulseGifts', route: '/gift-cards' },
-  { icon: 'gift', label: 'Referrals', route: '/referrals' },
-  { icon: 'refresh-cw', label: 'Subscriptions', route: '/subscriptions' },
-  { icon: 'help-circle', label: 'Help & support', route: '/support' },
+  { icon: 'list', label: 'Transactions', description: 'Your history, receipts and statements.', route: '/transactions' },
+  { icon: 'target', label: 'Pulse Vault', description: 'Put money aside for a goal.', route: '/vault' },
+  { icon: 'wifi', label: 'Broadband', description: 'Pay for home and office internet.', route: '/broadband' },
+  { icon: 'trending-up', label: 'Request limit upgrade', description: 'Raise how much you can send and hold.', route: '/limit-upgrade' },
+  { icon: 'edit-3', label: 'Name and date of birth', description: 'Correct the details on your account.', route: '/name-change' },
+  { icon: 'award', label: 'PulseGifts', description: 'Buy and send gift cards.', route: '/gift-cards' },
+  { icon: 'gift', label: 'Referrals', description: 'Invite friends to PulsePay.', route: '/referrals' },
+  { icon: 'refresh-cw', label: 'Subscriptions', description: 'Payments that renew on their own.', route: '/subscriptions' },
+  { icon: 'help-circle', label: 'Help & support', description: 'Get support or send feedback.', route: '/support' },
 ];
 
 export function homeActionRoutes(): string[] {

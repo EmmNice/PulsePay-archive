@@ -16,9 +16,13 @@ interface TransactionItemProps {
   tx: Transaction;
   myWalletId?: number | null;
   onPress?: () => void;
+  /** Row sits inside a grouped card: pad the sides to match the card. */
+  inset?: boolean;
+  /** Last row of a group: no divider under it. */
+  last?: boolean;
 }
 
-function TransactionItemComponent({ tx, myWalletId, onPress }: TransactionItemProps) {
+function TransactionItemComponent({ tx, myWalletId, onPress, inset = false, last = false }: TransactionItemProps) {
   const colors = useColors();
 
   const meta = classifyTransaction(tx, myWalletId);
@@ -38,13 +42,18 @@ function TransactionItemComponent({ tx, myWalletId, onPress }: TransactionItemPr
 
   return (
     <Container
-      style={[styles.row, { borderBottomColor: colors.border }]}
+      style={[
+        styles.row,
+        inset && styles.rowInset,
+        { borderBottomColor: colors.border },
+        last && styles.rowLast,
+      ]}
       onPress={onPress}
       {...(onPress
         ? { activeOpacity: 0.7, accessibilityRole: 'button' as const }
         : {})}
     >
-      <View style={[styles.iconWrap, { backgroundColor: iconBg, borderRadius: 12 }]}>
+      <View style={[styles.iconWrap, { backgroundColor: iconBg }]}>
         <Feather name={iconName} size={18} color={iconColor} />
       </View>
       <View style={styles.info}>
@@ -73,7 +82,9 @@ export const TransactionItem = React.memo(
     prev.tx.amount === next.tx.amount &&
     prev.tx.note === next.tx.note &&
     prev.tx.counterpartyName === next.tx.counterpartyName &&
-    prev.myWalletId === next.myWalletId,
+    prev.myWalletId === next.myWalletId &&
+    prev.inset === next.inset &&
+    prev.last === next.last,
 );
 
 const styles = StyleSheet.create({
@@ -84,9 +95,12 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 14,
   },
+  rowInset: { paddingHorizontal: 14 },
+  rowLast: { borderBottomWidth: 0 },
   iconWrap: {
     width: 42,
     height: 42,
+    borderRadius: 21,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
@@ -96,8 +110,8 @@ const styles = StyleSheet.create({
     gap: 3,
   },
   desc: {
-    fontFamily: 'PlusJakartaSans_500Medium',
-    fontSize: 14,
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 14.5,
   },
   date: {
     fontFamily: 'PlusJakartaSans_400Regular',

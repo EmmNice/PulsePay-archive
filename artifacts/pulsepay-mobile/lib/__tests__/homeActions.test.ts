@@ -62,8 +62,8 @@ describe('the collapsed quick-action grid', () => {
 });
 
 describe('recent activity on Home', () => {
-  it('lists two payments, not a page of them', () => {
-    expect(HOME_RECENT_TX_COUNT).toBe(2);
+  it('lists three payments in one grouped card, not a page of them', () => {
+    expect(HOME_RECENT_TX_COUNT).toBe(3);
   });
 });
 

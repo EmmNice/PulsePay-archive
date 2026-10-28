@@ -18,12 +18,12 @@ describe('quick-action icons sit on a neutral ground, not a tint of themselves',
     expect(HOME).not.toMatch(/backgroundColor:\s*`\$\{colors\.primary\}[0-9A-Fa-f]{2}`/);
   });
 
-  it('uses a surface token for the icon card', () => {
-    expect(HOME).toMatch(/styles\.actionIcon,[\s\S]{0,120}backgroundColor:\s*colors\.card/);
+  it('uses a surface token for the tile', () => {
+    expect(HOME).toMatch(/styles\.actionTile,[\s\S]{0,120}backgroundColor:\s*colors\.card/);
   });
 
-  it('gives the icon card an edge, so it reads as a card on either theme', () => {
-    expect(HOME).toMatch(/actionIcon:\s*\{[\s\S]*?borderWidth:/);
+  it('gives the tile an edge, so it reads as a card on either theme', () => {
+    expect(HOME).toMatch(/actionTile:\s*\{[\s\S]*?borderWidth:/);
   });
 
   it('keeps the glyph at full brand strength', () => {
@@ -41,8 +41,12 @@ describe('the label metrics the measured guard depends on are untouched', () => 
     expect(tile).not.toMatch(/paddingHorizontal|paddingLeft|paddingRight/);
   });
 
-  it('the icon card is still 56 wide, so it cannot widen the tile', () => {
-    expect(HOME).toMatch(/actionIcon:\s*\{[\s\S]*?width:\s*56/);
+  it('the tile card is inset by the 3px the label measurement assumes', () => {
+    expect(HOME).toMatch(/actionTile:\s*\{[^}]*marginHorizontal:\s*3\b/);
+  });
+
+  it('the home screen uses the 16px side padding the label measurement assumes', () => {
+    expect(HOME).toMatch(/content:\s*\{\s*paddingHorizontal:\s*16\b/);
   });
 
   it('the font-scale cap is still set', () => {

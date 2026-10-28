@@ -13,9 +13,10 @@ const font = fontkit.openSync(FONT_PATH);
 
 const FONT_SIZE = 10;
 const LETTER_SPACING = -0.1;
-const SCREEN_PADDING = 20;
+const SCREEN_PADDING = 16;
 const COLUMNS = 4;
-const TILE_INNER_PADDING = 0;
+// Each tile's card is inset 3 on each side inside its quarter of the row (a 6px gutter).
+const TILE_INNER_PADDING = 3;
 
 const MIN_SUPPORTED_WIDTH = 360;
 

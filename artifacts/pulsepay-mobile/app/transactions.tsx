@@ -51,6 +51,10 @@ const MONTHS = [
 
 type CategoryFilter = TxCategory | 'all';
 
+function dayLabel(iso: string): string {
+  return new Date(iso).toLocaleDateString('en-NG', { month: 'short', day: '2-digit', year: 'numeric' });
+}
+
 function TransactionsScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
@@ -95,25 +99,14 @@ function TransactionsScreen() {
 
   const summary = useMemo(() => monthlySummary(filtered, myWalletId), [filtered, myWalletId]);
 
-  const isCurrentMonth = viewYear === now.getFullYear() && viewMonth === now.getMonth();
-
-  const prevMonth = () => {
-    if (viewMonth === 0) {
-      setViewMonth(11);
-      setViewYear((y) => y - 1);
-    } else {
-      setViewMonth((m) => m - 1);
+  const recentMonths = useMemo(() => {
+    const out: { year: number; month: number }[] = [];
+    for (let i = 0; i < 12; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      out.push({ year: d.getFullYear(), month: d.getMonth() });
     }
-  };
-  const nextMonth = () => {
-    if (isCurrentMonth) return;
-    if (viewMonth === 11) {
-      setViewMonth(0);
-      setViewYear((y) => y + 1);
-    } else {
-      setViewMonth((m) => m + 1);
-    }
-  };
+    return out;
+  }, [now]);
 
   const openDetail = (tx: Transaction) =>
     router.push({ pathname: '/transaction-detail', params: { id: String(tx.id) } });
@@ -123,8 +116,7 @@ function TransactionsScreen() {
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
       <ScreenHeader
-        title="Transactions"
-        subtitle={`${MONTHS[viewMonth]} ${viewYear}`}
+        title="Transaction History"
         right={
           <TouchableOpacity
             onPress={() => setShowStatement(true)}
@@ -147,29 +139,38 @@ function TransactionsScreen() {
         refreshing={manual.refreshing}
         ListHeaderComponent={
           <View style={styles.headerBlock}>
-            {}
-            <View style={[styles.monthNav, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              <TouchableOpacity onPress={prevMonth} hitSlop={8} accessibilityLabel="Previous month">
-                <Feather name="chevron-left" size={22} color={colors.foreground} />
-              </TouchableOpacity>
-              <View style={styles.monthCenter}>
-                <Text style={[styles.monthLabel, { color: colors.foreground }]}>
-                  {MONTHS[viewMonth]} {viewYear}
-                </Text>
-                <Text style={[styles.monthCount, { color: colors.mutedForeground }]}>
-                  {summary.count} transaction{summary.count !== 1 ? 's' : ''}
-                </Text>
-              </View>
-              <TouchableOpacity
-                onPress={nextMonth}
-                hitSlop={8}
-                disabled={isCurrentMonth}
-                accessibilityLabel="Next month"
-                style={{ opacity: isCurrentMonth ? 0.3 : 1 }}
-              >
-                <Feather name="chevron-right" size={22} color={colors.foreground} />
-              </TouchableOpacity>
-            </View>
+            {/* The last twelve months as tabs, newest first. */}
+            <FlatList
+              horizontal
+              data={recentMonths}
+              keyExtractor={(m) => `${m.year}-${m.month}`}
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.monthTabs}
+              renderItem={({ item: m }) => {
+                const active = m.year === viewYear && m.month === viewMonth;
+                return (
+                  <TouchableOpacity
+                    onPress={() => {
+                      setViewYear(m.year);
+                      setViewMonth(m.month);
+                    }}
+                    style={[styles.monthTab, active && { borderBottomColor: colors.primary }]}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: active }}
+                    accessibilityLabel={`${MONTHS[m.month]} ${m.year}, ${active ? `${summary.count} transactions` : 'show'}`}
+                  >
+                    <Text
+                      style={[
+                        styles.monthTabText,
+                        { color: active ? colors.foreground : colors.mutedForeground },
+                      ]}
+                    >
+                      {MONTHS[m.month]} {m.year}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              }}
+            />
 
             {}
             <View style={styles.summaryRow}>
@@ -238,9 +239,21 @@ function TransactionsScreen() {
             />
           </View>
         }
-        renderItem={({ item }) => (
-          <TransactionItem tx={item} myWalletId={myWalletId} onPress={() => openDetail(item)} />
-        )}
+        renderItem={({ item, index }) => {
+          // A full-width date band above the first payment of each day.
+          const day = dayLabel(item.createdAt);
+          const startsDay = index === 0 || dayLabel(filtered[index - 1].createdAt) !== day;
+          return (
+            <View>
+              {startsDay ? (
+                <View style={[styles.dayBand, { backgroundColor: colors.card }]}>
+                  <Text style={[styles.dayBandText, { color: colors.mutedForeground }]}>{day}</Text>
+                </View>
+              ) : null}
+              <TransactionItem tx={item} myWalletId={myWalletId} onPress={() => openDetail(item)} inset />
+            </View>
+          );
+        }}
         ListEmptyComponent={
           txQ.isLoading ? (
             <ActivityIndicator style={styles.loader} color={colors.primary} />
@@ -532,20 +545,13 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   stmtBtnText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
-  list: { paddingHorizontal: 20, paddingTop: 4 },
-  headerBlock: { gap: 14, paddingBottom: 8 },
-  monthNav: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 16,
-    paddingHorizontal: 12,
-    paddingVertical: 12,
-  },
-  monthCenter: { alignItems: 'center', gap: 2 },
-  monthLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
-  monthCount: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
+  list: { paddingTop: 4 },
+  headerBlock: { gap: 14, paddingBottom: 12, paddingHorizontal: 16 },
+  monthTabs: { gap: 22 },
+  monthTab: { paddingVertical: 8, borderBottomWidth: 2, borderBottomColor: 'transparent' },
+  monthTabText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 14 },
+  dayBand: { paddingHorizontal: 16, paddingVertical: 8 },
+  dayBandText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
   summaryRow: { flexDirection: 'row', gap: 10 },
   summaryCard: {
     flex: 1,

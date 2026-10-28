@@ -3,6 +3,7 @@ import {
   computeScreenLayout,
   TAB_BAR_ROW_ANDROID,
   TAB_BAR_ROW_IOS,
+  TAB_BAR_FLOAT_GAP,
 } from '../layout';
 
 const IPHONE_WITH_INDICATOR = { top: 59, bottom: 34 };
@@ -12,10 +13,10 @@ const ANDROID_THREE_BUTTON = { top: 24, bottom: 48 };
 const ANDROID_NO_INSETS = { top: 24, bottom: 0 };
 
 describe('tab bar height', () => {
-  it('is the platform row plus the bottom inset', () => {
+  it('is the floating pill plus whatever sits below it', () => {
     for (const insets of [IPHONE_WITH_INDICATOR, IPHONE_NO_INDICATOR]) {
       expect(computeScreenLayout('ios', insets).tabBarHeight).toBe(
-        TAB_BAR_ROW_IOS + insets.bottom,
+        TAB_BAR_ROW_IOS + Math.max(insets.bottom, TAB_BAR_FLOAT_GAP),
       );
     }
     for (const insets of [
@@ -24,24 +25,19 @@ describe('tab bar height', () => {
       ANDROID_NO_INSETS,
     ]) {
       expect(computeScreenLayout('android', insets).tabBarHeight).toBe(
-        TAB_BAR_ROW_ANDROID + insets.bottom,
+        TAB_BAR_ROW_ANDROID + Math.max(insets.bottom, TAB_BAR_FLOAT_GAP),
       );
     }
   });
 
-  it('still reproduces 83 on the device the old constant was measured on', () => {
-    expect(computeScreenLayout('ios', IPHONE_WITH_INDICATOR).tabBarHeight).toBe(83);
+  it('floats above the system inset', () => {
+    expect(computeScreenLayout('ios', IPHONE_WITH_INDICATOR).tabBarFloat).toBe(34);
+    expect(computeScreenLayout('android', ANDROID_THREE_BUTTON).tabBarFloat).toBe(48);
   });
 
-  it('collapses to the bare row when the device reserves nothing', () => {
-    expect(computeScreenLayout('ios', IPHONE_NO_INDICATOR).tabBarHeight).toBe(49);
-    expect(computeScreenLayout('android', ANDROID_NO_INSETS).tabBarHeight).toBe(56);
-  });
-
-  it('exceeds 83 where the navigation bar is deeper than a home indicator', () => {
-    expect(
-      computeScreenLayout('android', ANDROID_THREE_BUTTON).tabBarHeight,
-    ).toBeGreaterThan(83);
+  it('never sits flush on the bottom edge when the device reserves nothing', () => {
+    expect(computeScreenLayout('ios', IPHONE_NO_INDICATOR).tabBarFloat).toBe(TAB_BAR_FLOAT_GAP);
+    expect(computeScreenLayout('android', ANDROID_NO_INSETS).tabBarFloat).toBe(TAB_BAR_FLOAT_GAP);
   });
 
   it('uses each platform its own row, not one platform for both', () => {
