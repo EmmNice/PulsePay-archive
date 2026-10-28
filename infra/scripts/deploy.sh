@@ -64,9 +64,10 @@ TASK_ARN="$(aws ecs run-task --cluster "pulsepay-$ENV_NAME" --launch-type FARGAT
   --network-configuration "awsvpcConfiguration={subnets=[$(out AppSubnets)],securityGroups=[$(out ApiSecurityGroupId)],assignPublicIp=DISABLED}" \
   --query 'tasks[0].taskArn' --output text)"
 echo "migration task $TASK_ARN"
+# GuardDuty injects a sidecar into every task, so the exit code is read from the named container.
 aws ecs wait tasks-stopped --cluster "pulsepay-$ENV_NAME" --tasks "$TASK_ARN"
 EXIT_CODE="$(aws ecs describe-tasks --cluster "pulsepay-$ENV_NAME" --tasks "$TASK_ARN" \
-  --query 'tasks[0].containers[0].exitCode' --output text)"
+  --query "tasks[0].containers[?name=='migrate'].exitCode | [0]" --output text)"
 [[ "$EXIT_CODE" == 0 ]] || { echo "migration exited $EXIT_CODE; service not rolled" >&2; exit 1; }
 
 # 2. Roll the service. ECS starts new tasks, waits for /api/health, then drains the old ones;
