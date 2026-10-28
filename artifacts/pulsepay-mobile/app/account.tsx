@@ -30,7 +30,6 @@ const MORE_GROUPS: MoreRow[][] = [
   ],
   [
     { icon: 'lock', label: 'Security', description: 'PIN, password, biometrics and your devices.', route: '/security' },
-    { icon: 'bell', label: 'Notifications', description: 'What we tell you about, and how.', route: '/notifications' },
     { icon: 'settings', label: 'App Preferences', description: 'Appearance, language and privacy.', route: '/settings' },
   ],
 ];

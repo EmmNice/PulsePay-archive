@@ -41,3 +41,18 @@ describe("USD card documents", () => {
     expect(routes).toContain("await cardKycSync.resubmitFullKycForUsd(userId)");
   });
 });
+
+describe("changing the transaction PIN", () => {
+  const routes = readFileSync(join(__dirname, "..", "routes", "routes.ts"), "utf8");
+  it("needs the current PIN, an email code and, with a phone on file, an SMS code", () => {
+    const set = routes.slice(routes.indexOf('app.post("/api/user/pin/set"'), routes.indexOf('app.post("/api/pin/change-codes"'));
+    expect(set).toContain('code: "CHANGE_CODES_REQUIRED"');
+    expect(set).toContain('verifyCode({ userId, channel: "PIN_CHANGE", code: String(emailCode) })');
+    expect(set).toContain('verifyCode({ userId, channel: "PIN_CHANGE_SMS", code: String(smsCode) })');
+    expect(set.indexOf("verifyTransferPin(userId, oldPin)")).toBeLessThan(set.indexOf("CHANGE_CODES_REQUIRED"));
+  });
+  it("sends the email code and the SMS code from one request", () => {
+    expect(routes).toContain('issueCode({ userId, channel: "PIN_CHANGE", destination: u.email');
+    expect(routes).toContain('issueCode({ userId, channel: "PIN_CHANGE_SMS", destination: u.phone');
+  });
+});

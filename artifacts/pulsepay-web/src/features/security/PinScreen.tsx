@@ -90,6 +90,8 @@ type PinPhase =
   | "enter-new"
   | "confirm-new"
   | "enter-old"
+  | "change-email-code"
+  | "change-sms-code"
   | "enter-change-new"
   | "confirm-change-new"
   | "enter-otp"
@@ -101,6 +103,8 @@ const PIN_META: Record<PinPhase, { title: string; sub: string }> = {
   "enter-new":          { title: "Set Transfer PIN",   sub: "Choose a secure 4-digit PIN for all transfers" },
   "confirm-new":        { title: "Confirm Your PIN",   sub: "Re-enter the same 4 digits to confirm" },
   "enter-old":          { title: "Change Transfer PIN", sub: "Enter your current PIN to continue" },
+  "change-email-code":  { title: "Check your email",   sub: "Enter the 6-digit code we emailed you" },
+  "change-sms-code":    { title: "Check your phone",   sub: "Enter the 6-digit code we sent by SMS" },
   "enter-change-new":   { title: "New Transfer PIN",   sub: "Choose a new 4-digit PIN" },
   "confirm-change-new": { title: "Confirm New PIN",    sub: "Re-enter your new PIN to confirm" },
   "enter-otp":          { title: "Enter Reset Code",   sub: "Enter the 6-digit code sent to your email" },
@@ -130,7 +134,9 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
   const [error, setError] = useState("");
   const [otpSending, setOtpSending] = useState(false);
 
-  const isOtpPhase = phase === "enter-otp";
+  // A PIN change also needs a code by email and, with a phone on the account, one by SMS.
+  const [changeCodes, setChangeCodes] = useState<{ email: string; sms: string; smsRequired: boolean; maskedPhone: string | null }>({ email: "", sms: "", smsRequired: false, maskedPhone: null });
+  const isOtpPhase = phase === "enter-otp" || phase === "change-email-code" || phase === "change-sms-code";
   const isPasswordPhase = phase === "enter-password";
 
   function confirmPassword() {
@@ -145,8 +151,8 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
   const maxLen = isOtpPhase ? 6 : 4;
   const meta = PIN_META[phase];
 
-  const snap = useRef({ phase, entry, firstEntry, oldPin, savedOtp });
-  snap.current = { phase, entry, firstEntry, oldPin, savedOtp };
+  const snap = useRef({ phase, entry, firstEntry, oldPin, savedOtp, changeCodes });
+  snap.current = { phase, entry, firstEntry, oldPin, savedOtp, changeCodes };
 
   function addDigit(d: string) {
     if (isLoading) return;
@@ -164,7 +170,7 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
   }
 
   const advance = useCallback(async (currentEntry: string) => {
-    const { phase, firstEntry, oldPin, savedOtp } = snap.current;
+    const { phase, firstEntry, oldPin, savedOtp, changeCodes } = snap.current;
     setError("");
 
     switch (phase) {
@@ -185,6 +191,18 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
 
       case "enter-old":
         setOldPin(currentEntry);
+        setEntry("");
+        await sendChangeCodes();
+        break;
+
+      case "change-email-code":
+        setChangeCodes((c) => ({ ...c, email: currentEntry }));
+        setEntry("");
+        setPhase(changeCodes.smsRequired ? "change-sms-code" : "enter-change-new");
+        break;
+
+      case "change-sms-code":
+        setChangeCodes((c) => ({ ...c, sms: currentEntry }));
         setEntry("");
         setPhase("enter-change-new");
         break;
@@ -240,7 +258,7 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
     try {
       await apiRequest("POST", "/api/user/pin/set", {
         pin,
-        ...(old ? { oldPin: old } : {}),
+        ...(old ? { oldPin: old, emailCode: snap.current.changeCodes.email, ...(snap.current.changeCodes.sms ? { smsCode: snap.current.changeCodes.sms } : {}) } : {}),
         ...(password ? { password } : {}),
       });
       await queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
@@ -257,12 +275,34 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
         setPhase("enter-password");
         return;
       }
+      if (code === "CHANGE_CODES_REQUIRED" || /^(EMAIL|SMS)_CODE_/.test(String(code ?? ""))) {
+        setFirstEntry("");
+        setEntry("");
+        setPhase(String(code).startsWith("SMS") ? "change-sms-code" : "change-email-code");
+        return;
+      }
       if (msg.includes("WRONG_PIN") || msg.toLowerCase().includes("incorrect")) {
         setPhase("enter-old");
       }
       setEntry("");
     } finally {
       setIsLoading(false);
+    }
+  }
+
+  async function sendChangeCodes() {
+    setOtpSending(true);
+    try {
+      const res = await apiRequest("POST", "/api/pin/change-codes");
+      const data = await res.json();
+      setMaskedEmail(data.maskedEmail || "your email");
+      setChangeCodes({ email: "", sms: "", smsRequired: !!data.smsRequired, maskedPhone: data.maskedPhone ?? null });
+      setPhase("change-email-code");
+    } catch (e: any) {
+      setError(e.message || "We could not send the codes. Try again.");
+      setPhase("enter-old");
+    } finally {
+      setOtpSending(false);
     }
   }
 
@@ -312,7 +352,7 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
         <div className="flex items-center gap-3 px-1 pt-2 pb-4">
           <div>
             <h1 className="text-lg font-bold text-foreground">{meta.title}</h1>
-            <p className="text-xs text-muted-foreground">{isOtpPhase && maskedEmail ? `Code sent to ${maskedEmail}` : meta.sub}</p>
+            <p className="text-xs text-muted-foreground">{phase === "change-sms-code" && changeCodes.maskedPhone ? `Code sent to ${changeCodes.maskedPhone}` : isOtpPhase && maskedEmail ? `Code sent to ${maskedEmail}` : meta.sub}</p>
           </div>
         </div>
 

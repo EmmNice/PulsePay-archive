@@ -22,6 +22,20 @@ const GREETING =
   "Hi! You're chatting with PulsePay Support. Ask me anything and I'll do my best to help. " +
   "If it's something the team needs to handle, I'll bring one of them in.";
 
+
+/**
+ * The conversation itself is always on white paper, in every theme, like Kuda's chat: dark text,
+ * grey bubbles for us, outlined white bubbles for the customer. Only the screen chrome follows the theme.
+ */
+const CHAT = {
+  paper: '#FFFFFF',
+  ink: '#1C1A1F',
+  muted: '#6B6870',
+  ours: '#F1F0F3',
+  theirs: '#FFFFFF',
+  line: '#E3E1E6',
+} as const;
+
 export default function SupportChatScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
@@ -100,7 +114,7 @@ export default function SupportChatScreen() {
       if (item.author === 'system') {
         return (
           <View style={styles.systemRow}>
-            <Text style={[styles.systemText, { color: colors.mutedForeground }]}>{item.text}</Text>
+            <Text style={[styles.systemText, { color: CHAT.muted }]}>{item.text}</Text>
           </View>
         );
       }
@@ -130,7 +144,7 @@ export default function SupportChatScreen() {
           <View style={styles.bubbleColumn}>
             {}
             {isAgent && (
-              <Text style={[styles.authorName, { color: colors.mutedForeground }]}>
+              <Text style={[styles.authorName, { color: CHAT.muted }]}>
                 {item.authorName ?? 'PulsePay Support'}
               </Text>
             )}
@@ -138,20 +152,11 @@ export default function SupportChatScreen() {
               style={[
                 styles.bubble,
                 isCustomer
-                  ? { backgroundColor: colors.primary }
-                  : {
-                      backgroundColor: colors.card,
-                      borderWidth: StyleSheet.hairlineWidth,
-                      borderColor: colors.border,
-                    },
+                  ? { backgroundColor: CHAT.theirs, borderWidth: 1, borderColor: CHAT.line, borderBottomRightRadius: 6 }
+                  : { backgroundColor: CHAT.ours, borderBottomLeftRadius: 6 },
               ]}
             >
-              <Text
-                style={[
-                  styles.bubbleText,
-                  { color: isCustomer ? colors.primaryForeground : colors.foreground },
-                ]}
-              >
+              <Text style={[styles.bubbleText, { color: CHAT.ink }]}>
                 {item.text}
               </Text>
             </View>
@@ -278,7 +283,7 @@ export default function SupportChatScreen() {
       )}
 
       <KeyboardAvoidingView
-        style={styles.flex}
+        style={[styles.flex, { backgroundColor: CHAT.paper }]}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}
       >
@@ -292,6 +297,7 @@ export default function SupportChatScreen() {
             data={messages}
             keyExtractor={(m) => String(m.seq)}
             renderItem={renderMessage}
+            style={{ backgroundColor: CHAT.paper }}
             contentContainerStyle={[styles.messagesList, { paddingBottom: 12 }]}
             onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
             ListEmptyComponent={
@@ -299,17 +305,10 @@ export default function SupportChatScreen() {
                 <View style={[styles.avatar, { backgroundColor: `${colors.primary}18` }]}>
                   <AssistMark size={13} color={colors.primary} strokeWidth={2} />
                 </View>
-                <View
-                  style={[
-                    styles.bubble,
-                    {
-                      backgroundColor: colors.card,
-                      borderWidth: StyleSheet.hairlineWidth,
-                      borderColor: colors.border,
-                    },
-                  ]}
-                >
-                  <Text style={[styles.bubbleText, { color: colors.foreground }]}>{GREETING}</Text>
+                <View style={styles.bubbleColumn}>
+                  <View style={[styles.bubble, { backgroundColor: CHAT.ours, borderBottomLeftRadius: 6 }]}>
+                    <Text style={[styles.bubbleText, { color: CHAT.ink }]}>{GREETING}</Text>
+                  </View>
                 </View>
               </View>
             }
@@ -331,11 +330,11 @@ export default function SupportChatScreen() {
           <View
             style={[
               styles.closedBar,
-              { borderTopColor: colors.border, paddingBottom: bottomPad + 12 },
+              { backgroundColor: CHAT.paper, borderTopColor: CHAT.line, paddingBottom: bottomPad + 12 },
             ]}
             testID="chat-closed-bar"
           >
-            <Text style={[styles.closedText, { color: colors.mutedForeground }]}>
+            <Text style={[styles.closedText, { color: CHAT.muted }]}>
               This chat has been resolved. Start a new chat if you need anything else.
             </Text>
             <TouchableOpacity
@@ -355,8 +354,8 @@ export default function SupportChatScreen() {
             style={[
               styles.inputRow,
               {
-                backgroundColor: colors.background,
-                borderTopColor: colors.border,
+                backgroundColor: CHAT.paper,
+                borderTopColor: CHAT.line,
                 paddingBottom: bottomPad + 12,
               },
             ]}
@@ -370,13 +369,13 @@ export default function SupportChatScreen() {
                 setInput(value);
               }}
               placeholder={connected || waiting ? 'Message our support team…' : 'Ask PulsePay Support…'}
-              placeholderTextColor={colors.mutedForeground}
+              placeholderTextColor={CHAT.muted}
               style={[
                 styles.input,
                 {
-                  backgroundColor: colors.card,
-                  borderColor: colors.border,
-                  color: colors.foreground,
+                  backgroundColor: CHAT.ours,
+                  borderColor: CHAT.line,
+                  color: CHAT.ink,
                 },
               ]}
               onSubmitEditing={onSend}
@@ -411,10 +410,10 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   loadingWrap: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   messagesList: { paddingHorizontal: 16, paddingTop: 12 },
-  messageBubbleWrap: { flexDirection: 'row', marginBottom: 12 },
+  messageBubbleWrap: { flexDirection: 'row', marginBottom: 12, paddingRight: 4 },
   userBubbleWrap: { justifyContent: 'flex-end' },
   assistantBubbleWrap: { justifyContent: 'flex-start', alignItems: 'flex-start' },
-  bubbleColumn: { maxWidth: '78%' },
+  bubbleColumn: { maxWidth: '78%', flexShrink: 1 },
   authorName: {
     fontFamily: 'PlusJakartaSans_600SemiBold',
     fontSize: 11,
@@ -439,6 +438,7 @@ const styles = StyleSheet.create({
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 14,
     lineHeight: 20,
+    flexShrink: 1,
   },
   systemRow: { alignItems: 'center', marginBottom: 12, paddingHorizontal: 24 },
   systemText: {

@@ -10,13 +10,14 @@ import { recordProviderFailure } from "./providerDiag.js";
 import { logSecurityEvent } from "./securityTelemetry.js";
 import { isTestModeAllowed } from "./env.js";
 
-export type Channel = "EMAIL" | "PHONE" | "PIN_RESET";
+export type Channel = "EMAIL" | "PHONE" | "PIN_RESET" | "PIN_CHANGE" | "PIN_CHANGE_SMS";
 
-const EMAIL_CHANNELS: readonly Channel[] = ["EMAIL", "PIN_RESET"];
+const EMAIL_CHANNELS: readonly Channel[] = ["EMAIL", "PIN_RESET", "PIN_CHANGE"];
 
-const EMAIL_SUBJECTS: Record<"EMAIL" | "PIN_RESET", string> = {
+const EMAIL_SUBJECTS: Record<"EMAIL" | "PIN_RESET" | "PIN_CHANGE", string> = {
   EMAIL: "Your PulsePay verification code",
   PIN_RESET: "PulsePay — Transfer PIN Reset Code",
+  PIN_CHANGE: "PulsePay — Code to change your transaction PIN",
 };
 
 export const CODE_TTL_MS = 10 * 60 * 1000;
@@ -83,7 +84,7 @@ export async function issueCode(opts: {
     const result = await sendEmail({
       to: destination,
       from: emailConfig.securityFrom,
-      subject: EMAIL_SUBJECTS[channel as "EMAIL" | "PIN_RESET"],
+      subject: EMAIL_SUBJECTS[channel as "EMAIL" | "PIN_RESET" | "PIN_CHANGE"],
       html: otpEmailHtml(opts.firstName?.trim() || "there", code),
     });
     if (!result.ok) {

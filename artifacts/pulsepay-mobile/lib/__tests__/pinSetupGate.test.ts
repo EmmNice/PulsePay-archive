@@ -66,7 +66,7 @@ describe('the setup screen', () => {
   const screen = read('app/(auth)/pin-setup.tsx');
 
   it('asks for the account password before a first PIN', () => {
-    expect(screen).toContain("const firstStep: Step = isChange ? 'current' : 'password';");
+    expect(screen).toContain("const firstStep: Step = isReset ? 'resetCode' : isChange ? 'current' : 'password';");
     expect(screen).toContain('...(password ? { password } : {})');
   });
 
@@ -82,5 +82,18 @@ describe('the setup screen', () => {
     const leaveAt = screen.indexOf("pathname: '/(auth)/pin-done'", submitAt);
     expect(refreshAt).toBeGreaterThan(submitAt);
     expect(refreshAt).toBeLessThan(leaveAt);
+  });
+});
+
+describe('changing or resetting the PIN proves it is the customer', () => {
+  const pinScreen = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'app', '(auth)', 'pin-setup.tsx'), 'utf8');
+  it('asks for an email code and an SMS code to change the PIN', () => {
+    expect(pinScreen).toContain("api.post<ChangeCodes>('/api/pin/change-codes', {})");
+    expect(pinScreen).toContain('oldPin: currentPin, emailCode');
+    expect(pinScreen).toContain('codes?.smsRequired');
+  });
+  it('resets a forgotten PIN with an emailed code', () => {
+    expect(pinScreen).toContain("api.post<{ maskedEmail?: string }>('/api/pin/reset-request', {})");
+    expect(pinScreen).toContain("'/api/pin/reset-verify', { otp: emailCode, newPin: pin }");
   });
 });

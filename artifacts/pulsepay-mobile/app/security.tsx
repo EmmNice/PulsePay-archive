@@ -187,7 +187,8 @@ function SecurityCenterScreen() {
         contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 32 }]}
         showsVerticalScrollIndicator={false}
       >
-        {/* Posture */}
+        {/* Posture: only when something needs doing, as on Kuda's security screen. */}
+        {!posture.secure ? (
         <View
           style={[
             styles.posture,
@@ -227,9 +228,35 @@ function SecurityCenterScreen() {
             ) : null}
           </View>
         </View>
+        ) : null}
 
-        {/* Sign-in & authorisation */}
-        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Sign-in & authorisation</Text>
+        {/* Sign in */}
+        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Sign in</Text>
+        <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          <Row
+            first
+            icon="lock"
+            title="Change password"
+            subtitle="The password you sign in with"
+            onPress={() => setShowPassword((v) => !v)}
+            trailing={showPassword ? 'x' : 'chevron-right'}
+            colors={colors}
+          />
+          {showPassword && <ChangePasswordForm colors={colors} onDone={() => setShowPassword(false)} />}
+          <Row
+            icon="unlock"
+            title="Biometric login"
+            subtitle="Face ID or fingerprint to unlock the app"
+            toggle={biometricEnabled}
+            trailing={biometricBusy ? 'loading' : undefined}
+            onPress={() => toggleBiometric(!biometricEnabled)}
+            colors={colors}
+            last
+          />
+        </View>
+
+        {/* Transaction PIN */}
+        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Transaction PIN</Text>
         <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
           {/*
             Named "Transaction PIN", and it says what it does NOT cover.
@@ -246,10 +273,10 @@ function SecurityCenterScreen() {
           <Row
             first
             icon="key"
-            title="Transaction PIN"
+            title={hasPin ? 'Change Transaction PIN' : 'Set Transaction PIN'}
             subtitle={
               hasPin
-                ? 'Authorises transfers and card funding. Not your card PIN.'
+                ? 'Confirmed with codes sent to your email and phone. Not your card PIN.'
                 : 'Required to authorise every payment. Separate from your card PIN.'
             }
             badge={hasPin ? { label: 'Set', tone: colors.success } : { label: 'Not set', tone: colors.warning }}
@@ -272,6 +299,15 @@ function SecurityCenterScreen() {
             }
             colors={colors}
           />
+          {hasPin ? (
+            <Row
+              icon="refresh-cw"
+              title="Reset Transaction PIN"
+              subtitle="Forgot it? Reset it with a code sent to your email"
+              onPress={() => router.push('/(auth)/pin-setup?mode=reset')}
+              colors={colors}
+            />
+          ) : null}
           <Row
             icon="credit-card"
             title="Card PIN"
@@ -284,24 +320,6 @@ function SecurityCenterScreen() {
             */
             subtitle="Set per card, where your card supports one"
             onPress={() => router.push('/(tabs)/cards')}
-            colors={colors}
-          />
-          <Row
-            icon="lock"
-            title="Password"
-            subtitle="Change the password you sign in with"
-            onPress={() => setShowPassword((v) => !v)}
-            trailing={showPassword ? 'x' : 'chevron-right'}
-            colors={colors}
-          />
-          {showPassword && <ChangePasswordForm colors={colors} onDone={() => setShowPassword(false)} />}
-          <Row
-            icon="unlock"
-            title="Biometric login"
-            subtitle="Face ID or fingerprint to unlock the app"
-            toggle={biometricEnabled}
-            trailing={biometricBusy ? 'loading' : undefined}
-            onPress={() => toggleBiometric(!biometricEnabled)}
             colors={colors}
           />
           {/*
@@ -387,7 +405,7 @@ function SecurityCenterScreen() {
         />
 
         {/* Sessions */}
-        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Where you're signed in</Text>
+        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Devices</Text>
         <Text style={[styles.sectionHint, { color: colors.mutedForeground }]}>
           Sign out any device you don't recognise.
         </Text>

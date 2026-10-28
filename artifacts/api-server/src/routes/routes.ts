@@ -15795,6 +15795,28 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         const result = await verifyTransferPin(userId, oldPin);
         if (result.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Account locked. Too many failed attempts.", lockedUntil: result.lockedUntil }); return; }
         if (!result.valid) { res.status(401).json({ code: "WRONG_PIN", message: "Incorrect current PIN.", attemptsLeft: result.attemptsLeft }); return; }
+
+        // Changing the PIN also needs the codes we send by email and by SMS (see /api/pin/change-codes).
+        const [contact] = await db.select({ phone: users.phone }).from(users).where(eq(users.id, userId));
+        // The SMS code is required once an SMS provider is connected; the sandbox code never counts.
+        const needsSms = !!contact?.phone && smsDeliverable();
+        const { emailCode, smsCode } = req.body ?? {};
+        if (!emailCode || (needsSms && !smsCode)) {
+          res.status(400).json({
+            code: "CHANGE_CODES_REQUIRED",
+            message: needsSms
+              ? "Enter the codes we sent to your email and phone."
+              : "Enter the code we sent to your email.",
+            smsRequired: needsSms,
+          });
+          return;
+        }
+        const emailOk = await verifyCode({ userId, channel: "PIN_CHANGE", code: String(emailCode) });
+        if (!emailOk.ok) { res.status(400).json({ code: "EMAIL_CODE_" + emailOk.code, message: `Email code: ${emailOk.message}` }); return; }
+        if (needsSms) {
+          const smsOk = await verifyCode({ userId, channel: "PIN_CHANGE_SMS", code: String(smsCode) });
+          if (!smsOk.ok) { res.status(400).json({ code: "SMS_CODE_" + smsOk.code, message: `SMS code: ${smsOk.message}` }); return; }
+        }
       } else {
         // No current PIN to prove — a first PIN, or one cleared by a forced reset.
         /*
@@ -15870,6 +15892,35 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       });
     } catch (e: any) {
       internalError(res, e, "Failed to set PIN.");
+    }
+  });
+
+  /** Sends the two codes a PIN change needs: one by email, one by SMS to the phone on the account. */
+  app.post("/api/pin/change-codes", isAuthenticated, financialLimiter, otpLimiter, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [u] = await db.select({ email: users.email, phone: users.phone, firstName: users.firstName, transferPinHash: users.transferPinHash }).from(users).where(eq(users.id, userId));
+      if (!u?.email) { res.status(404).json({ message: "User not found." }); return; }
+      if (!u.transferPinHash) { res.status(400).json({ code: "NO_PIN", message: "You have no PIN to change yet." }); return; }
+      const email = await issueCode({ userId, channel: "PIN_CHANGE", destination: u.email, firstName: u.firstName });
+      const sms = u.phone && smsDeliverable()
+        ? await issueCode({ userId, channel: "PIN_CHANGE_SMS", destination: u.phone, firstName: u.firstName })
+        : null;
+      logSecurityEvent("pin_change_codes_sent", {
+        userId,
+        ipAddress: getClientIp(req),
+        details: `PIN change codes sent to ${email.masked}${sms ? ` and ${sms.masked}` : ""}`,
+      });
+      res.json({
+        maskedEmail: email.masked,
+        emailSent: email.sent,
+        smsRequired: !!sms,
+        maskedPhone: sms?.masked ?? null,
+        smsSent: sms?.sent ?? false,
+        smsUndeliverable: sms?.undeliverable ?? false,
+      });
+    } catch (e: any) {
+      internalError(res, e, "Failed to send the codes.");
     }
   });
 

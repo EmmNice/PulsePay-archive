@@ -669,6 +669,7 @@ export type SecurityEventType =
   /** A wrong password while setting a PIN with no current PIN to prove. Repeats mean someone is guessing. */
   | "pin_set_password_rejected"
   | "pin_reset_otp_sent"
+  | "pin_change_codes_sent"
   | "pin_reset"
   | "compliance_override"
   | "str_export"
@@ -1304,6 +1305,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   pin_set: "low",
   pin_set_password_rejected: "medium",
   pin_reset_otp_sent: "low",
+  pin_change_codes_sent: "low",
   pin_reset: "low",
   compliance_override: "high",
   str_export: "medium",

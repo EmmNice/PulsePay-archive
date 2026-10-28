@@ -176,6 +176,10 @@ export function PinSetupModal({ open, onClose, onSuccess, isReset, hasPin }: Pin
       const msg = e.message || "Failed to set PIN. Please try again.";
       const code = e?.code ?? e?.body?.code;
       setError(msg);
+      if (code === "CHANGE_CODES_REQUIRED") {
+        setError("Changing a PIN needs codes sent to your email and phone. Change it under Security, Transfer PIN.");
+        return;
+      }
       if (code === "PASSWORD_REQUIRED" || code === "WRONG_PASSWORD") {
         setStep("password");
         setPassword("");

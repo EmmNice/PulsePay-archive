@@ -102,12 +102,10 @@ export function PinKeypad({
                 styles.box,
                 {
                   borderColor: error ? colors.destructive : filled ? colors.primary : colors.border,
-                  backgroundColor: filled ? `${colors.primary}14` : colors.card,
+                  backgroundColor: filled ? colors.primary : 'transparent',
                 },
               ]}
-            >
-              {filled ? <View style={[styles.boxDot, { backgroundColor: colors.primary }]} /> : null}
-            </View>
+            />
           );
         })}
       </Animated.View>
@@ -134,12 +132,8 @@ export function PinKeypad({
                   testID={`${testIDPrefix}-key-${key}`}
                   style={({ pressed }) => [
                     styles.key,
-                    key !== 'del' && { backgroundColor: colors.card, borderColor: colors.border },
-                    pressed &&
-                      key !== 'del' && {
-                        backgroundColor: colors.muted,
-                        transform: [{ scale: 0.97 }],
-                      },
+                    // Plain digits, no circles, like Kuda; a soft circle shows only while pressed.
+                    pressed && { backgroundColor: colors.muted },
                   ]}
                 >
                   {key === 'del' ? (
@@ -166,16 +160,13 @@ const ROWS: readonly string[][] = [
 
 const styles = StyleSheet.create({
   wrap: { gap: 14 },
-  boxes: { flexDirection: 'row', justifyContent: 'center', gap: 14 },
+  boxes: { flexDirection: 'row', justifyContent: 'center', gap: 22, paddingVertical: 10 },
   box: {
-    width: 54,
-    height: 60,
-    borderRadius: 14,
+    width: 16,
+    height: 16,
+    borderRadius: 8,
     borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
-  boxDot: { width: 12, height: 12, borderRadius: 6 },
   error: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5, textAlign: 'center' },
 
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
@@ -193,10 +184,9 @@ const styles = StyleSheet.create({
     width: 76,
     height: 76,
     borderRadius: 38,
-    borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
   },
   keySpacer: { width: 76, height: 76 },
-  keyText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 26 },
+  keyText: { fontFamily: 'PlusJakartaSans_800ExtraBold', fontSize: 32 },
 });

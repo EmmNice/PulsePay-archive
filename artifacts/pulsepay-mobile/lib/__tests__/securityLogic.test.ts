@@ -204,7 +204,7 @@ describe('the Security screen layout', () => {
   });
 
   it('marks Transaction PIN as the first row, which is the one that was clipping', () => {
-    expect(src).toMatch(/<Row\s+first\s+icon="key"\s+title="Transaction PIN"/);
+    expect(src).toMatch(/<Row\s+first\s+icon="key"\s+title=\{hasPin \? 'Change Transaction PIN'/);
   });
 
   it('renders the biometric explanation as a titled banner with a 3pt accent', () => {
