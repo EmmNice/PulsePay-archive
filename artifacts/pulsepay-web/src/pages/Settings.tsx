@@ -59,7 +59,7 @@ export default function Settings() {
   const { toast } = useToast();
   const { theme, setTheme } = useTheme();
 
-  const isLocalAuth = user?.authProvider !== "replit";
+  const isLocalAuth = (user?.authProvider ?? "local") === "local";
 
   return (
     <Layout title="App preferences">

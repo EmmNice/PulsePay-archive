@@ -13,7 +13,7 @@
  *   • tsc type-checks source, not the bundle.
  *   • vitest imports the modules directly, unbundled, so pdfkit resolved fine.
  *   • the web build is a different package entirely.
- *   • Railway's health check DID catch it, and correctly kept the previous deploy
+ *   • The deploy health check DID catch it, and correctly kept the previous deploy
  *     serving — which meant production looked healthy while five merged PRs sat
  *     undeployed behind a build that could never start. A silent rollback is the
  *     worst kind of failure: nothing is down, so nothing alerts.
@@ -55,7 +55,7 @@ console.log("  normal API bundle excludes funding-identity prepare DDL ✓");
 /*
  * The CLI must be able to TERMINATE, and shipping one that cannot is not a visible failure.
  *
- * Railway runs `prepare` as `preDeployCommand`, which is a gate: it waits for the container to
+ * The deploy runs `prepare` as a one-off task before the service rolls, which is a gate: it waits for the container to
  * exit before starting the new image. The first release of this CLI did its work, logged
  * `prepare/index phase complete`, and then never exited — `db.ts` builds the shared pool with
  * `min: 2` and `keepAlive: true`, so two live sockets kept Node's event loop from ever emptying.

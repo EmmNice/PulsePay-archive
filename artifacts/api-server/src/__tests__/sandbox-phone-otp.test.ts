@@ -50,7 +50,7 @@ describe("sandbox phone code — activation", () => {
     expect(sandboxPhoneCode()).toBeNull();
 
     delete process.env.NODE_ENV;
-    process.env.RAILWAY_SERVICE_ID = "service-id";
+    process.env.ECS_CONTAINER_METADATA_URI_V4 = "http://169.254.170.2/v4/task";
     expect(sandboxPhoneCode()).toBeNull();
 
     for (const nodeEnv of ["test", "development"]) {

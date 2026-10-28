@@ -25,7 +25,7 @@ async function buildAll() {
        */
       path.resolve(artifactDir, "src/migrate_kyc_docs_to_s3.ts"),
       /*
-       * The funding-identity rollout is a deployment CLI, never an application import. Railway
+       * The funding-identity rollout is a deployment CLI, never an application import. The deploy
        * runs its prepare phase before starting a new server, and operators invoke finalize only
        * after every old instance has drained.
        */
@@ -66,7 +66,7 @@ async function buildAll() {
        *   1. pdfkit -> fontkit -> @swc/helpers/cjs/_define_property.cjs could not be
        *      resolved inside the bundle, so `import PDFDocument from "pdfkit"` threw
        *      MODULE_NOT_FOUND at module load. statements.ts imports it at the top
-       *      level, so the process died before the server ever listened, the Railway
+       *      level, so the process died before the server ever listened, the platform
        *      health check failed, and the previous deploy kept serving. Nothing was
        *      down, so nothing alerted — five subsequent merges queued up behind a
        *      build that could never boot.

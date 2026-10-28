@@ -336,7 +336,7 @@ export class EnvironmentStack extends Stack {
       AI_BEDROCK_REGION: this.region,
       AI_PROVIDER: "bedrock",
       // Anthropic models are refused for this account's billing country, so both tasks run on
-      // Amazon Nova, as on Railway. src/ai/identityGuard.ts stops Nova's stock "built by Amazon"
+      // Amazon Nova. src/ai/identityGuard.ts stops Nova's stock "built by Amazon"
       // self-introduction from reaching customers.
       BEDROCK_FIN_AI_MODEL: "us.amazon.nova-lite-v1:0",
       BEDROCK_GENERAL_AI_MODEL: "us.amazon.nova-lite-v1:0",
@@ -472,7 +472,7 @@ export class EnvironmentStack extends Stack {
     });
 
     if (cfg.legacyDatabaseCopy) {
-      // pg_dump | pg_restore from the Railway-era RDS instance into this environment's database.
+      // pg_dump | pg_restore from the previous RDS instance into this environment's database.
       // TLS is verified against the RDS CA bundle on both ends.
       const legacyDb = secretsmanager.Secret.fromSecretNameV2(this, "LegacyDbSecret", `pulsepay/${cfg.name}/legacy-db`);
       const copyTask = new ecs.FargateTaskDefinition(this, "LegacyDbCopyTask", {

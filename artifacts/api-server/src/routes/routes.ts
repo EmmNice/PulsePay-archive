@@ -2225,7 +2225,7 @@ export async function registerRoutes(
         "egressIp is the OUTBOUND address this server calls providers from — this is what " +
         "Flutterwave IP Whitelisting (Settings → API → IP Whitelisting) needs, NOT the app URL. " +
         "If allObservedIps has more than one entry, or if this value changes between calls, the " +
-        "host is handing out DYNAMIC egress addresses (Railway does this): whitelisting a single " +
+        "host is handing out DYNAMIC egress addresses: whitelisting a single " +
         "IP will break on the next redeploy. For reliable whitelisting the platform must be " +
         "given a STATIC/dedicated egress IP and that one address whitelisted.",
     });
@@ -16572,7 +16572,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       await logAdminAction(req, { action: "ENABLE_WEBHOOK_IP_ALLOWLIST", category: "SECURITY" });
       return res.json({
         success: true,
-        message: `Webhook IP allowlist enabled for ${ips.length} IP(s). Also set WEBHOOK_IP_ALLOWLIST_ENABLED=true in Railway to persist across restarts.`,
+        message: `Webhook IP allowlist enabled for ${ips.length} IP(s). Also set WEBHOOK_IP_ALLOWLIST_ENABLED=true in the service environment to persist across restarts.`,
       });
     } catch (e: any) { return internalError(res, e); }
   });
@@ -21584,7 +21584,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
               <p><strong>Time:</strong> ${new Date().toISOString()}</p>
               <p><strong>Issue:</strong> Database health check failed 3 times in a row.</p>
               <p><strong>Error:</strong> ${err.message}</p>
-              <p>Check Railway dashboard immediately: <a href="https://railway.app">railway.app</a></p>
+              <p>Check the pulsepay-prod-api service in AWS ECS and its CloudWatch logs (/pulsepay/prod/api) immediately.</p>
             `,
           }).catch(() => {});
           failCount = 0;

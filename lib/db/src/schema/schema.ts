@@ -2983,7 +2983,7 @@ export const supportTicketMessages = pgTable(
  *
  * The bytes are NOT copied here or onto local disk. Two reasons:
  *
- *   1. Railway's filesystem is ephemeral. KYC uploads already prove what that
+ *   1. A container filesystem is ephemeral. KYC uploads already prove what that
  *      costs: documents written to local disk vanish on the next redeploy. There
  *      is no object store configured yet, so persisting attachment bytes would
  *      manufacture a second silent data-loss bug rather than a feature.

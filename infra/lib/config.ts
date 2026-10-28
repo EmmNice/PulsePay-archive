@@ -9,7 +9,7 @@ export interface EnvConfig {
   vpcCidr: string;
   natGateways: number;
   db: {
-    /** `pulsepay-prod-postgres` is taken by the Railway-era database until it is retired. */
+    /** `pulsepay-prod-postgres` is taken by the previous database until it is retired. */
     instanceIdentifier: string;
     instanceType: ec2.InstanceType;
     multiAz: boolean;
@@ -32,8 +32,8 @@ export interface EnvConfig {
   /** Import this bucket for KYC documents instead of creating one. */
   existingDocumentsBucket?: string;
   /**
-   * Cutover only: a one-off task that copies the Railway-era database into this environment's.
-   * Its source URL lives in `pulsepay/<env>/legacy-db`. Remove once Railway is retired.
+   * Cutover only: a one-off task that copies the previous database into this environment's.
+   * Its source URL lives in `pulsepay/<env>/legacy-db`. Remove once that database is retired.
    */
   legacyDatabaseCopy?: boolean;
 }

@@ -19,7 +19,7 @@
  *
  *     pnpm --filter @workspace/api-server db:doctor
  *
- * Run it INSIDE the deployment (Railway one-off command, `fly ssh`, an ECS exec) when
+ * Run it INSIDE the deployment (a one-off ECS task) when
  * you need to know whether the network path from the app itself works. Reachability from
  * a laptop proves nothing about reachability from the container, and with a managed
  * database that is usually the whole question.
@@ -224,7 +224,7 @@ if (!tcp.ok) {
       ? "A timeout with working DNS is almost always a firewall, not the database.\n" +
         "For AWS RDS, check in this order:\n" +
         "  1. Security group: does its INBOUND rule allow TCP 5432 from wherever this\n" +
-        "     is running? A Railway/Fly container has no fixed IP on most plans, so a\n" +
+        "     is running? A container without a fixed egress IP cannot be allowlisted, so a\n" +
         "     rule scoped to one address will not match it.\n" +
         "  2. Public accessibility: an instance in a private subnet with\n" +
         "     'Publicly accessible = No' is unreachable from outside the VPC, whatever\n" +

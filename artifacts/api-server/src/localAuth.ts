@@ -151,7 +151,7 @@ export function isPlausibleEmail(email: string): boolean {
  *
  * Without a timeout, req.session.save() never rejects when the Postgres session
  * store loses its connection (stale Neon socket) — the request handler hangs
- * forever, exhausts the connection pool, and Railway kills the process.
+ * forever, exhausts the connection pool, and the platform kills the process.
  *
  * Callers MUST check the return value and treat anything other than "ok" as a
  * failed login — returning success when the session was never persisted causes

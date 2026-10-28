@@ -6,8 +6,8 @@ import { logger } from "./lib/logger";
 /*
  * ── Graceful shutdown ─────────────────────────────────────────────────────────
  *
- * Railway sends SIGTERM to the old deployment when a new one goes live, then SIGKILL
- * after the service's draining period (`drainingSeconds` in railway.toml). Without a
+ * ECS sends SIGTERM to the old task when a new one is healthy, then SIGKILL after the
+ * container stop timeout (40s in infra/lib/environment-stack.ts). Without a
  * handler Node exits on SIGTERM immediately, which drops in-flight requests — including a
  * transfer between its debit and the provider call, or between the provider's answer and
  * the status write — and cuts running cron passes mid-batch.
@@ -20,7 +20,7 @@ import { logger } from "./lib/logger";
  *   4. waits for running cron passes, up to the grace period;
  *   5. closes the database pool and exits 0.
  *
- * SHUTDOWN_GRACE_MS must stay below `drainingSeconds`, or SIGKILL lands first and the
+ * SHUTDOWN_GRACE_MS must stay below the stop timeout, or SIGKILL lands first and the
  * work this exists to protect is cut anyway.
  */
 const SHUTDOWN_GRACE_MS = Number(process.env.SHUTDOWN_GRACE_MS ?? 25_000);

@@ -36,7 +36,7 @@
  *
  * Against a deployed environment, with its real variables injected and nothing else running:
  *
- *   railway run --service PulsePay -- pnpm run go-live:dry-run
+ *   run as a one-off ECS task in the target environment: pnpm run go-live:dry-run
  *
  * Exits non-zero when anything would refuse, so it can become a release gate.
  */

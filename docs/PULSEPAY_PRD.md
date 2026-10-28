@@ -76,7 +76,7 @@ back with no orphan row. To reproduce:
 artifacts/api-server/scripts/run-ledger-adversarial.sh   # starts its own throwaway PostgreSQL
 ```
 
-The harness refuses to run against a host that looks managed (RDS, Railway, Supabase, Neon) because it
+The harness refuses to run against a host that looks managed (RDS, Supabase, Neon) because it
 drops and recreates tables. Point it only at something disposable.
 
 ---
@@ -671,7 +671,7 @@ timezone-aware is the *business day*: where one day ends and the next begins for
 - **Daily reconciliation close — 23:59 WAT.**
 
 There is no default timezone, deliberately. The anchors previously came from `Date.prototype.setHours`,
-which means "whatever timezone this process happens to be in" — UTC on Railway. So a schedule written as
+which means "whatever timezone this process happens to be in" — UTC on the servers. So a schedule written as
 23:59 silently closed the Nigerian day at 00:59 the following morning, and an hour of every day was
 counted against the day before it. The intent was invisible in the code and would have changed if the
 host ever did. An anchor that does not say which clock it means is not a specification, so the type now

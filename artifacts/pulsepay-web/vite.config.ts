@@ -7,7 +7,7 @@ import tailwindcss from 'tailwindcss';
 import autoprefixer from 'autoprefixer';
 
 // PORT is required at runtime (dev server / preview) but not during `vite build`.
-// Default to 3000 so CI / Railway build steps don't throw.
+// Default to 3000 so CI and image builds don't throw.
 const rawPort = process.env.PORT;
 const port = rawPort ? Number(rawPort) : 3000;
 if (Number.isNaN(port) || port <= 0) {
@@ -41,9 +41,9 @@ if (isBuild && !APP_TARGETS.includes(rawTarget as AppTarget)) {
   throw new Error(
     `APP_TARGET must be "customer" or "admin" for a production build, but it was ` +
       `${rawTarget === undefined ? "not set" : `"${rawTarget}"`}.\n\n` +
-      `  APP_TARGET=customer  → customer app   (pulsepay.com.ng, Railway)\n` +
+      `  APP_TARGET=customer  → customer app   (pulsepay.com.ng)\n` +
       `  APP_TARGET=admin     → admin console  (admin.pulsepay.com.ng, Vercel)\n\n` +
-      `Both values are pinned in railway.toml and vercel.json. If you are seeing ` +
+      `Both values are pinned: customer in the Dockerfile, admin in the AWS admin build. If you are seeing ` +
       `this, the build is not running through either of them.`,
   );
 }
@@ -109,7 +109,7 @@ function shellPlugin(target: AppTarget): Plugin {
  * from Vercel to Cloudflare Pages is entirely a matter of two things Cloudflare reads from
  * the output directory: an SPA fallback and response headers. Emitting them here — rather
  * than committing files under `public/` — keeps them out of the CUSTOMER artifact, which
- * is served by the Express app on Railway and would otherwise carry two inert Cloudflare
+ * is served by the Express app and would otherwise carry two inert Cloudflare
  * files at `/_headers` and `/_redirects`. This is the same pattern `shellPlugin` already
  * uses for `theme-init.js`: emit the target-specific file, ship only the correct one.
  *
@@ -130,7 +130,7 @@ function shellPlugin(target: AppTarget): Plugin {
 function cloudflarePagesPlugin(target: AppTarget): Plugin {
   // The customer production Content-Security-Policy, verbatim from the API server's
   // buildCsp(), so the admin origin is no weaker than the customer origin. connect-src
-  // includes https: which permits the cross-origin call to the Railway API — the admin
+  // includes https: which permits the cross-origin call to the API — the admin
   // app is cross-origin to the API by design (see docs/deployments.md).
   const csp = [
     `default-src 'self'`,
@@ -218,10 +218,10 @@ const targetAliases: Record<AppTarget, Record<string, string>> = {
  * `commit` field that `/api/health` reports is what distinguishes a real bug from a
  * customer who simply needs to reload.
  *
- * Railway supplies the SHA during the build. Locally there is none, and "dev" is a more
+ * The build supplies GIT_COMMIT_SHA. Locally there is none, and "dev" is a more
  * honest answer than a fabricated hash.
  */
-const buildId = (process.env.RAILWAY_GIT_COMMIT_SHA ?? '').slice(0, 7) || 'dev';
+const buildId = (process.env.GIT_COMMIT_SHA ?? '').slice(0, 7) || 'dev';
 
 export default defineConfig({
   base: basePath,

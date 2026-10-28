@@ -62,7 +62,7 @@ policy", because the periods are configuration and a document can drift.
 ### Where KYC document bytes live
 
 `kyc_doc_path` names an object, and until 2026-08-15 that object was a file on the
-container filesystem. On Railway that filesystem is ephemeral, so the retention
+container filesystem. In a container that filesystem is ephemeral, so the retention
 period above was not being honoured for the documents themselves: they were
 destroyed on the next deploy while the row that referenced them survived. The
 policy said the evidence was retained; the evidence was not.

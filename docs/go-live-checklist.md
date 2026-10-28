@@ -50,13 +50,10 @@ The review screen is the next admin build; the endpoints are recorded in the con
 retired now rather than after a UI exists, so there is no window in which one administrator can still
 move money alone.
 
-## Railway stops reading `railway.toml` on 2026-12-01 — migrate before then
+## Hosting — DONE
 
-Railway has deprecated Config as Code. After 2026-12-01 this service silently loses its build
-command (including `APP_TARGET=customer`), the pre-deploy migration, `NODE_ENV=production`, the
-healthcheck and `drainingSeconds`. Migrate with `railway config pull`, confirm
-`railway config plan` shows no changes, then remove `railway.toml`. Details and the rest of the
-October 2026 audit's owner items are in `production-readiness-audit-2026-10.md`.
+PulsePay moved to AWS on 2026-10-28 (`docs/aws-cutover-2026-10-28.md`). Remaining owner items are
+in `production-readiness-audit-2026-10.md`.
 
 ## Environment still pointing at sandboxes
 
@@ -112,10 +109,10 @@ that our endpoint is "IP-restricted ahead of Basic auth" **unconditionally**. It
 only true when the flag is on. The text now reports the deployment's actual posture, so nobody
 chases callback IPs that a sandbox test does not need.
 
-## Credentials pasted into a chat transcript — rotate
+## Credentials shared outside a secret manager — rotate
 
-Expo (`EXPO_TOKEN`), Railway project token, and the Swerv business id and secret key were shared in
-conversation while debugging. Rotate all three; none of them can be considered private.
+Expo (`EXPO_TOKEN`), the former hosting project token, the AWS access keys used for the migration, and the Swerv business id and secret key were shared
+outside a secret manager while debugging. Rotate them all; none of them can be considered private.
 
 **Provider session response samples:** the 9PSB WAAS collection contains only redacted session-cookie
 placeholders. The former samples remain reachable in Git history, so ask 9PSB to invalidate the

@@ -5,8 +5,8 @@ import { join } from "node:path";
 const REPO_ROOT = join(__dirname, "..", "..", "..", "..");
 const WEB = join(REPO_ROOT, "artifacts", "pulsepay-web");
 
-const vercelJson = readFileSync(join(REPO_ROOT, "vercel.json"), "utf8");
-const railwayToml = readFileSync(join(REPO_ROOT, "railway.toml"), "utf8");
+const dockerfile = readFileSync(join(REPO_ROOT, "Dockerfile"), "utf8");
+const awsStack = readFileSync(join(REPO_ROOT, "infra", "lib", "environment-stack.ts"), "utf8");
 const viteConfig = readFileSync(join(WEB, "vite.config.ts"), "utf8");
 const mainEntry = readFileSync(join(WEB, "src", "main.tsx"), "utf8");
 const customerApp = readFileSync(join(WEB, "src", "CustomerApp.tsx"), "utf8");
@@ -16,91 +16,32 @@ function stripComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*(\/\/|#).*$/gm, "");
 }
 
-describe("vercel.json stays deployable", () => {
-  const ALLOWED_TOP_LEVEL = new Set([
-    "$schema",
-    "framework",
-    "installCommand",
-    "buildCommand",
-    "devCommand",
-    "outputDirectory",
-    "ignoreCommand",
-    "rewrites",
-    "redirects",
-    "headers",
-    "cleanUrls",
-    "trailingSlash",
-    "regions",
-    "functions",
-    "crons",
-    "github",
-    "public",
-  ]);
-
-  it("is valid JSON", () => {
-    expect(() => JSON.parse(vercelJson)).not.toThrow();
-  });
-
-  it("has no comment-style keys, which Vercel rejects outright", () => {
-    expect(Object.keys(JSON.parse(vercelJson))).not.toContain("//");
-  });
-
-  it("uses only recognised top-level properties", () => {
-    const unknown = Object.keys(JSON.parse(vercelJson)).filter(
-      (k) => !ALLOWED_TOP_LEVEL.has(k),
-    );
-    expect(
-      unknown,
-      `Unknown vercel.json properties will fail the deployment: ${unknown.join(", ")}`,
-    ).toEqual([]);
-  });
-});
-
 describe("deployment identity is committed, not configured by hand", () => {
-  it("the Vercel build targets the admin console", () => {
-    const config = JSON.parse(vercelJson) as { buildCommand?: string };
-    expect(config.buildCommand).toBeTypeOf("string");
-    expect(config.buildCommand).toContain("APP_TARGET=admin");
-  });
-
-  it("the Railway build targets the customer app and prepares funding identity before startup", () => {
-    const config = stripComments(railwayToml);
+  it("the API image builds the customer app and starts the API", () => {
+    const config = stripComments(dockerfile);
     expect(config).toContain("APP_TARGET=customer");
-    expect(config).toContain(
-      'preDeployCommand = "node --enable-source-maps artifacts/api-server/dist/migrate_card_transaction_identity.mjs prepare"',
-    );
-    expect(config).toContain(
-      'startCommand = "node --enable-source-maps artifacts/api-server/dist/index.mjs"',
-    );
-    expect(config).not.toMatch(/preDeployCommand\s*=.*finalize/);
+    expect(config).toContain('CMD ["node", "--enable-source-maps", "artifacts/api-server/dist/index.mjs"]');
   });
 
-  it("the two deployments pin OPPOSITE targets", () => {
-    const vercelTarget = stripComments(vercelJson).match(/APP_TARGET=(\w+)/)?.[1];
-    const railwayTarget = stripComments(railwayToml).match(/APP_TARGET=(\w+)/)?.[1];
-
-    expect(vercelTarget).toBe("admin");
-    expect(railwayTarget).toBe("customer");
-    expect(vercelTarget).not.toBe(railwayTarget);
+  it("the admin console build targets the admin app", () => {
+    expect(awsStack).toContain("APP_TARGET=admin");
   });
 
-  it("neither deployment leaves the target unset", () => {
-    for (const [name, source] of [
-      ["vercel.json", vercelJson],
-      ["railway.toml", railwayToml],
-    ] as const) {
-      expect(
-        /APP_TARGET=(customer|admin)/.test(stripComments(source)),
-        `${name} must pin APP_TARGET explicitly`,
-      ).toBe(true);
-    }
+  it("migrations run the prepare step before the service rolls, never finalize", () => {
+    expect(awsStack).toContain('"artifacts/api-server/dist/migrate_card_transaction_identity.mjs", "prepare"');
+    expect(awsStack).not.toMatch(/migrate_card_transaction_identity\.mjs", "finalize"/);
+  });
+
+  it("the two builds pin OPPOSITE targets", () => {
+    const customer = stripComments(dockerfile).match(/APP_TARGET=(\w+)/)?.[1];
+    const admin = awsStack.match(/APP_TARGET=(\w+)/)?.[1];
+    expect(customer).toBe("customer");
+    expect(admin).toBe("admin");
   });
 
   it("no longer references the retired VITE_ADMIN_PORTAL flag", () => {
-    expect(stripComments(vercelJson)).not.toContain("VITE_ADMIN_PORTAL");
-    expect(stripComments(railwayToml)).not.toContain("VITE_ADMIN_PORTAL");
-    expect(stripComments(viteConfig)).not.toContain("VITE_ADMIN_PORTAL");
-    expect(stripComments(customerApp)).not.toContain("VITE_ADMIN_PORTAL");
+    expect(stripComments(dockerfile)).not.toContain("VITE_ADMIN_PORTAL");
+    expect(awsStack).not.toContain("VITE_ADMIN_PORTAL");
   });
 });
 

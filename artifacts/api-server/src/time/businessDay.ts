@@ -10,7 +10,7 @@
  * at 00:59 Tuesday WAT, having already counted the first hour of Tuesday as Monday's.
  *
  * The anchors used to come from `Date.prototype.setHours`, which silently means "whatever timezone this
- * process happens to be in". On Railway that is UTC, so the intent was invisible in the code and would
+ * process happens to be in". On the servers that is UTC, so the intent was invisible in the code and would
  * have changed if the host ever did. The timezone is now a required, explicit argument. There is no
  * default: a function that guesses a timezone is how the wrong day gets reported.
  *

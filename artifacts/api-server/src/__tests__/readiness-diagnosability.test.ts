@@ -134,7 +134,7 @@ describe("a sandbox provider host is blocking in production", () => {
 
   it("still blocks on a hosted deployment that has had NODE_ENV cleared", () => {
     const r = computeReadiness(
-      { RAILWAY_ENVIRONMENT: "production", PSB_BASE_URL: SANDBOX } as NodeJS.ProcessEnv,
+      { ECS_CONTAINER_METADATA_URI_V4: "http://169.254.170.2/v4/task", PSB_BASE_URL: SANDBOX } as NodeJS.ProcessEnv,
       flags(),
     );
     expect(r.checks.providerHostsLive.configured).toBe(false);

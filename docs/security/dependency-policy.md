@@ -84,6 +84,6 @@ These are separate from the audit gate and worth not losing:
   which an audit cannot catch because no advisory exists yet.
 - **`onlyBuiltDependencies`** — an allowlist of packages permitted to run install scripts,
   so an arbitrary postinstall cannot execute.
-- **`--frozen-lockfile`** everywhere (CI, Railway, Vercel) — the resolved tree is the
+- **`--frozen-lockfile`** everywhere (CI and the image build) — the resolved tree is the
   reviewed tree.
 - **`overrides`** pinning a single copy of shared/native-adjacent packages.

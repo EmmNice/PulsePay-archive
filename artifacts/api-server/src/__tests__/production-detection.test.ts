@@ -2,17 +2,13 @@ import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
-const RAILWAY_VARS = [
-  "RAILWAY_ENVIRONMENT",
-  "RAILWAY_PROJECT_ID",
-  "RAILWAY_SERVICE_ID",
-  "RAILWAY_ENVIRONMENT_NAME",
-];
+// ECS sets one of these in every task; nothing else does.
+const PLATFORM_VARS = ["ECS_CONTAINER_METADATA_URI_V4", "ECS_CONTAINER_METADATA_URI"];
 
 const ORIGINAL = { ...process.env };
 
 beforeEach(() => {
-  for (const v of [...RAILWAY_VARS, "NODE_ENV"]) delete process.env[v];
+  for (const v of [...PLATFORM_VARS, "NODE_ENV"]) delete process.env[v];
 });
 
 afterEach(() => {
@@ -46,7 +42,7 @@ describe("what counts as production", () => {
   });
 
   it("a MISSING NODE_ENV on a hosted deployment — the case that was open", async () => {
-    for (const marker of RAILWAY_VARS) {
+    for (const marker of PLATFORM_VARS) {
       const env = await loadEnv({ NODE_ENV: undefined, [marker]: "some-value" });
       expect(env.isProduction, `not detected via ${marker}`).toBe(true);
       expect(env.productionInferredFromPlatform, marker).toBe(true);
@@ -55,7 +51,7 @@ describe("what counts as production", () => {
   });
 
   it("an empty NODE_ENV on a hosted deployment", async () => {
-    const env = await loadEnv({ NODE_ENV: "", RAILWAY_PROJECT_ID: "p1" });
+    const env = await loadEnv({ NODE_ENV: "", ECS_CONTAINER_METADATA_URI_V4: "http://169.254.170.2/v4/t" });
     expect(env.isProduction).toBe(true);
   });
 });
@@ -67,18 +63,18 @@ describe("what does not count as production", () => {
   });
 
   it("an explicit development, even on a hosted deployment", async () => {
-    const env = await loadEnv({ NODE_ENV: "development", RAILWAY_PROJECT_ID: "p1" });
+    const env = await loadEnv({ NODE_ENV: "development", ECS_CONTAINER_METADATA_URI_V4: "http://169.254.170.2/v4/t" });
     expect(env.isProduction).toBe(false);
     expect(env.productionInferredFromPlatform).toBe(false);
   });
 
   it("an explicit test, even on a hosted deployment", async () => {
-    const env = await loadEnv({ NODE_ENV: "test", RAILWAY_ENVIRONMENT: "ci" });
+    const env = await loadEnv({ NODE_ENV: "test", ECS_CONTAINER_METADATA_URI: "http://169.254.170.2/v3/t" });
     expect(env.isProduction).toBe(false);
   });
 
   it("a development value with a stray space", async () => {
-    const env = await loadEnv({ NODE_ENV: " development ", RAILWAY_PROJECT_ID: "p1" });
+    const env = await loadEnv({ NODE_ENV: " development ", ECS_CONTAINER_METADATA_URI_V4: "http://169.254.170.2/v4/t" });
     expect(env.isProduction).toBe(false);
   });
 });

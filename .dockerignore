@@ -1,4 +1,4 @@
-# Same fileset as .railwayignore: git-tracked source only; the image installs and builds itself.
+# Git-tracked source only: the image installs dependencies and builds itself.
 node_modules
 **/node_modules
 .pnpm-store

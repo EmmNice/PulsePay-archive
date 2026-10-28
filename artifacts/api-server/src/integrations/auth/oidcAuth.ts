@@ -97,14 +97,9 @@ export async function setupAuth(app: Express) {
 
   /*
    * PulsePay has no single sign-on. Every customer registers and signs in with the PulsePay email,
-   * password and PIN flow (localAuth.ts). This used to register a Replit OIDC provider whenever
-   * REPL_ID was set — a second, unadvertised way to create and enter accounts, with no password,
-   * that also bypassed the registration gate. It is gone; these legacy URLs only send people to the
-   * real sign-in page. Staff sign in through the separate staff console (staff/), not here.
+   * password and PIN flow (localAuth.ts). These legacy URLs only send people to the real sign-in
+   * page. Staff sign in through the separate staff console (staff/), not here.
    */
-  if (process.env.REPL_ID) {
-    console.warn("[Auth] REPL_ID is set but OIDC sign-in is disabled: PulsePay supports PulsePay accounts only.");
-  }
   app.get("/api/login", (_req, res) => res.redirect("/login"));
   app.get("/api/callback", (_req, res) => res.redirect("/login"));
   app.get("/api/logout", (req, res) => {

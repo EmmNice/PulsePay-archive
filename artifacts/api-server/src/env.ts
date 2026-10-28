@@ -4,12 +4,8 @@ export const NODE_ENV = RAW_NODE_ENV.trim().toLowerCase();
 
 const explicitlyNonProduction = NODE_ENV === "development" || NODE_ENV === "test";
 
-const hostedDeployment = !!(
-  process.env.RAILWAY_ENVIRONMENT ||
-  process.env.RAILWAY_PROJECT_ID ||
-  process.env.RAILWAY_SERVICE_ID ||
-  process.env.RAILWAY_ENVIRONMENT_NAME
-);
+/** Running in an ECS task (the platform sets the task-metadata endpoint). */
+const hostedDeployment = isHostedPlatform(process.env);
 
 export const isProduction = NODE_ENV === "production" || (!explicitlyNonProduction && hostedDeployment);
 
@@ -41,13 +37,7 @@ export function mockCardsRefusedIn(env: NodeJS.ProcessEnv): boolean {
 
 function isProductionEnvOf(env: NodeJS.ProcessEnv): boolean {
   const nodeEnv = (env.NODE_ENV ?? "").trim().toLowerCase();
-  const hosted = !!(
-    env.RAILWAY_ENVIRONMENT ||
-    env.RAILWAY_PROJECT_ID ||
-    env.RAILWAY_SERVICE_ID ||
-    env.RAILWAY_ENVIRONMENT_NAME
-  );
-  return nodeEnv === "production" || hosted;
+  return nodeEnv === "production" || isHostedPlatform(env);
 }
 
 const SANDBOX_HOST_MARKERS = ["102.216.128.75", "sandbox", "staging", "uat", "localhost", "127.0.0.1"];
@@ -184,4 +174,9 @@ export function lazyProviderBaseUrl(
     cached = resolveProviderBaseUrl(name, read(), devDefault);
     return cached;
   };
+}
+
+/** True inside an ECS task: the platform always sets the task-metadata endpoint. */
+export function isHostedPlatform(env: NodeJS.ProcessEnv): boolean {
+  return !!(env.ECS_CONTAINER_METADATA_URI_V4 || env.ECS_CONTAINER_METADATA_URI);
 }

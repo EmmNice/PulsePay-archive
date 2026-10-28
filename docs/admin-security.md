@@ -246,7 +246,7 @@ accumulate a count. Fixed to `req.ip`.
 4. Point `ADMIN_AUDIT_SIEM_URL` at a collector and **confirm events arrive**.
 5. Decide the ZTNA/VPN egress, then set `ADMIN_ALLOWED_IPS` and enable the allowlist —
    and only then set `ADMIN_SESSION_IP_BINDING=strict` (§2).
-6. Rotate the two Vercel tokens that were exposed in this session's transcript.
+6. Rotate any hosting tokens that have been shared outside a secret manager.
 
 ## What is verified, and how
 

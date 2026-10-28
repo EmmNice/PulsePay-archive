@@ -143,9 +143,9 @@ describe("no route hands an exception message to a caller on a 500", () => {
 });
 
 describe("CORS does not trust a hosting platform wildcard", () => {
-  it("no longer allows any *.vercel.app or *.replit.dev origin", () => {
+  it("no longer allows any shared hosting-platform wildcard origin", () => {
     expect(app).not.toContain("[a-z0-9-]+\\.vercel\\.app");
-    expect(app).not.toContain('origin.endsWith(".replit.dev")');
+    expect(app).not.toMatch(/origin\.endsWith\("\.[a-z]+\.dev"\)/);
   });
 
   it("still allows localhost, which a stranger cannot register", () => {
@@ -159,7 +159,7 @@ describe("CORS does not trust a hosting platform wildcard", () => {
   });
 
   it("no longer advertises the wildcards in its boot log", () => {
-    expect(app).not.toContain("(+ localhost, *.vercel.app, *.replit.dev)");
+    expect(app).not.toMatch(/\(\+ localhost, \*\.vercel\.app/);
   });
 });
 

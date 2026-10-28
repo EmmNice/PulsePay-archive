@@ -129,7 +129,7 @@ const app: Express = express();
 const httpServer = createServer(app);
 
 // Trust the first proxy layer — required for correct client IP in rate
-// limiters behind any reverse proxy (Railway included).
+// limiters behind any reverse proxy.
 app.set("trust proxy", 1);
 // Behind Cloudflare, `req.ip` above is a Cloudflare edge. This makes it the visitor. See clientAddress.ts.
 app.use(cloudflareClientIp);
@@ -211,7 +211,7 @@ _envOrigins.forEach((o) => _hardcodedOrigins.add(o));
 /**
  * Dev conveniences are OPT-IN, not opt-out.
  *
- * Deriving this from `NODE_ENV !== "production"` is unsafe here: Railway does not
+ * Deriving this from `NODE_ENV !== "production"` is unsafe here: a hosting platform does not
  * set NODE_ENV automatically (see the note in the static-serving block below), so
  * an unset or misspelled value would silently re-open wildcard cross-origin
  * access on a live deployment. Observed exactly that — the wildcard was still
@@ -280,12 +280,10 @@ function isAllowedOrigin(origin: string | undefined): boolean {
     /*
      * Deliberately NO hosting-platform wildcards here any more.
      *
-     * This block used to also allow `https://<anything>.vercel.app` and anything
-     * ending `.replit.dev`. Combined with `Access-Control-Allow-Credentials: true`
-     * and production cookies at SameSite=None, that handed full credentialed read
-     * access to whoever could register a free subdomain on those hosts — and
-     * `.replit.dev` was an unanchored `endsWith`, so it did not even require a
-     * subdomain boundary.
+     * This block used to also allow shared hosting-platform subdomains. Combined with
+     * `Access-Control-Allow-Credentials: true` and production cookies at SameSite=None,
+     * that handed full credentialed read access to whoever could register a free
+     * subdomain on those hosts.
      *
      * It was gated behind ALLOW_DEV_CORS, which is a control that depends on nobody
      * ever setting one variable on a deployment serving real users. There is already
@@ -342,7 +340,7 @@ if (nodeEnvHasWhitespace) {
 }
 /*
  * A MISSING NODE_ENV is the other half of the same problem, and trimming does not
- * help with it: Railway does not set the variable, so until somebody adds it by
+ * help with it: a platform that does not set the variable, so until somebody adds it by
  * hand `NODE_ENV === "production"` is false on a live deployment and cookies,
  * HSTS and the CSP all take their development branch. Production is now inferred
  * from the platform's own markers — say so, so it is not a silent inference.
@@ -379,8 +377,8 @@ if (testModeRequestedButRefused) {
 /**
  * ── ONE CANONICAL HOST ────────────────────────────────────────────────────────
  *
- * `www.pulsepay.com.ng` currently answers with Railway's own "Application not found" 404, on every
- * path, because the DNS record exists and points at Railway while the domain was never attached to the
+ * `www.pulsepay.com.ng` once answered with the hosting platform's own "Application not found" 404, on
+ * every path, because the DNS record existed while the domain was never attached to the
  * service. A customer who types the `www` form — which is most people, and what a browser autocompletes
  * from an old bookmark — gets a bare JSON error from the platform, not from us.
  *
@@ -637,7 +635,7 @@ app.use(securityHeaders);
  * `index.ts` calls `httpServer.listen()` as soon as this module is imported — it does not
  * await the boot IIFE below. So for as long as the ~24 migrations take, the process is
  * listening but NO route is registered, and `/api/health` (which used to live inside
- * `registerRoutes`) did not exist yet. Railway's healthcheck got a bare Express 404,
+ * `registerRoutes`) did not exist yet. The platform healthcheck got a bare Express 404,
  * treated the deploy as unhealthy, and with `healthcheckTimeout = 30` it gave up while the
  * migrations were still running.
  *
@@ -655,7 +653,7 @@ app.use(securityHeaders);
  * Answering 200 while the routes do not exist would let the platform cut traffic over to a
  * container that 404s every API call — trading a failed deploy for a brief outage, which is
  * worse because it reaches customers. So this reports NOT READY until boot finishes, and
- * `railway.toml` allows enough time for that to happen. The healthcheck is a readiness
+ * the load balancer health check grace period allows enough time for that to happen. The healthcheck is a readiness
  * probe; it should tell the truth and be given time, not be made to lie so it passes.
  */
 type BootState = "booting" | "ready" | "failed" | "draining";
@@ -685,8 +683,8 @@ const PROCESS_STARTED_AT = new Date().toISOString();
 app.get("/api/health", (_req, res) => {
   const body = {
     status: bootState === "ready" ? "ok" : bootState,
-    commit: (process.env.RAILWAY_GIT_COMMIT_SHA ?? process.env.GIT_COMMIT_SHA)?.slice(0, 7) ?? "unknown",
-    branch: process.env.RAILWAY_GIT_BRANCH ?? "unknown",
+    commit: process.env.GIT_COMMIT_SHA?.slice(0, 7) ?? "unknown",
+    branch: process.env.GIT_BRANCH ?? "unknown",
     /*
      * When this process started. A timestamp that has not moved after a deploy is the
      * clearest possible evidence that the deploy did not take effect.
@@ -2057,7 +2055,7 @@ app.use("/api/", generalApiLimiter);
    * 1/5/15/60/240-minute backoff, while a fresh approval and the intentional Tier-1-to-Tier-2
    * second pass no longer wait behind a one-minute timer.
    *
-   * `scheduleJob` provides the distributed lease, so multiple Railway instances cannot drain
+   * `scheduleJob` provides the distributed lease, so multiple instances cannot drain
    * this non-idempotent provider queue concurrently. The five-row batch is bounded below this
    * job's 12-minute timeout even if Swerv's calls and one authentication retry all exhaust their
    * network deadlines; the scheduler lease lasts three times longer. Keep provider calls behind
@@ -2368,7 +2366,7 @@ app.use("/api/", generalApiLimiter);
   });
   // Serve the React frontend whenever the dist/public directory exists.
   // Checking the directory (rather than NODE_ENV) is more reliable because
-  // Railway does not automatically set NODE_ENV=production — it must be
+  // The platform does not set NODE_ENV=production by itself — it must be
   // declared explicitly, and omitting it caused "Cannot GET /" in production.
   const distPublic = path.resolve(__dirname, "public");
   if (fs.existsSync(distPublic)) {
@@ -2428,7 +2426,7 @@ app.use("/api/", generalApiLimiter);
    *   4. `httpServer.listen()` in index.ts succeeding regardless, because it does not
    *      wait for this IIFE — so the log still said "Server listening".
    *
-   * Railway's healthcheck hits /api/health, which is registered inside
+   * The load balancer health check hits /api/health, which is registered inside
    * `registerRoutes`, so the deploy would fail its healthcheck and the platform would
    * keep the previous release serving. Nothing would be down and nothing would alert:
    * exactly the silent-rollback failure that verify-bundle.mjs was written to catch,

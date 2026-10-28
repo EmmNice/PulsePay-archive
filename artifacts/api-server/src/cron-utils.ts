@@ -112,7 +112,7 @@ export type JobFn = (ctx: JobContext) => Promise<JobResult>;
  * A wall-clock time of day in a named timezone.
  *
  * `timezone` is required and has no default. It was previously implicit — the anchors came from
- * `Date.prototype.setHours`, which means "whatever timezone this process is in", so on Railway a
+ * `Date.prototype.setHours`, which means "whatever timezone this process is in", so on a UTC host a
  * schedule written as 23:59 silently ran at 23:59 UTC and would have moved if the host changed. An
  * anchor that does not say which clock it refers to is not a specification.
  */

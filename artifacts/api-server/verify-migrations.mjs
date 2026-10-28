@@ -13,7 +13,7 @@
  * grounds that serving money routes without idempotency, fraud monitoring, card
  * encryption or the subscription biller's uniqueness index is worse than an outage.
  * Being fatal is correct, and it is exactly why a bad one is a production outage rather
- * than a degraded feature: the container will not start, Railway will hold the previous
+ * than a degraded feature: the container will not start, the deploy will hold the previous
  * deploy, and the symptom is "nothing deployed" rather than "something broke".
  *
  * So this runs the same artefact against a real Postgres, waits for it to listen, and

@@ -86,7 +86,7 @@ describe("/api/health reports what is actually deployed", () => {
   const handler = APP.slice(healthAt, healthAt + 1400);
 
   it("returns the deployed commit", () => {
-    expect(handler).toContain("RAILWAY_GIT_COMMIT_SHA");
+    expect(handler).toContain("GIT_COMMIT_SHA");
   });
 
   it("reports process start time, so a deploy that did not take effect is visible", () => {

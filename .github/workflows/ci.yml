@@ -122,7 +122,7 @@ jobs:
 
       # APP_TARGET is mandatory and the build refuses to guess. That refusal is
       # deliberate — "unset" silently meaning "customer" is how the admin console once
-      # came to build and serve the customer app. See railway.toml.
+      # came to build and serve the customer app. See the Dockerfile.
       - name: Web production build (customer)
         run: APP_TARGET=customer pnpm --filter @workspace/pulsepay-web run build
 

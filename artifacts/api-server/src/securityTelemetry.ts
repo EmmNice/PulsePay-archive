@@ -914,7 +914,7 @@ export type SecurityEventType =
   /**
    * A caller tried to bind a device id no client could have produced, and it was refused.
    *
-   * Added after one of these bound a live account to `kiro-diagnostic-1` — a hand-written id from a
+   * Added after one of these bound a live account to `manual-diagnostic-1` — a hand-written id from a
    * diagnostic run against production. Binding accepted it, overwrote the customer's real
    * `bound_device_id`, issued the request-signing secret to a device that does not exist and evicted
    * their sessions, so every transfer and card withdrawal failed for six days.

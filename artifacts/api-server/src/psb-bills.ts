@@ -1473,7 +1473,7 @@ export async function reconcilePendingBills(): Promise<void> {
 
 /**
  * PREREQUISITES (before relying on this provider in production):
- *  1. Set PSB_VAS_API_KEY / PSB_VAS_SECRET_KEY / PSB_VAS_DEBIT_ACCOUNT in Railway.
+ *  1. Set PSB_VAS_API_KEY / PSB_VAS_SECRET_KEY / PSB_VAS_DEBIT_ACCOUNT in the app secret (Secrets Manager).
  *  2. Populate `bills_product_map_9psb` via setProductMap() with real billerIds
  *     (fetched live from getCategories()/getCategoryBillers() against sandbox).
  *  3. Frontend: the data-purchase flow must fetch live plans via getDataPlans()

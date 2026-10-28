@@ -44,7 +44,7 @@ const { Pool } = require('pg');
  */
 const URL = process.env.LEDGER_TEST_DATABASE_URL
   || 'postgres://postgres:ledgertest@127.0.0.1:55432/ledger_test';
-if (/rds\.amazonaws\.com|railway|supabase|neon\.tech/i.test(URL)) {
+if (/rds\.amazonaws\.com|supabase|neon\.tech/i.test(URL)) {
   console.error('REFUSING: LEDGER_TEST_DATABASE_URL looks like a managed/production host.');
   console.error('This harness DROPs and recreates tables. Point it at a throwaway database.');
   process.exit(3);

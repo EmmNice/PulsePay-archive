@@ -11,6 +11,7 @@ import {
 import { providerEnvironmentReport } from "./payment/config/providerEnvironment";
 import { psbReferenceEraIssue } from "./psb-reference-era";
 import { recentProviderFailures } from "./providerDiag";
+import { isHostedPlatform } from "./env";
 
 type BillsRouting = {
   chain: string[];
@@ -337,7 +338,7 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     swervWebhookSecret: !!env.SWERV_WEBHOOK_SECRET,
     providerHostsLive: (() => {
       const nodeEnv = (env.NODE_ENV ?? "").trim().toLowerCase();
-      const hosted = !!(env.RAILWAY_ENVIRONMENT || env.RAILWAY_SERVICE_ID || env.RAILWAY_PROJECT_ID);
+      const hosted = isHostedPlatform(env);
       const productionish = nodeEnv === "production" || (nodeEnv === "" && hosted);
       if (!productionish) return true;
       return providerUrlWarnings(env).length === 0;
@@ -430,8 +431,8 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     bills: { ...readBillsRouting(), recentVends: flags.recentBillVends ?? [] },
 
     deployment: {
-      commit: (env.RAILWAY_GIT_COMMIT_SHA ?? env.VERCEL_GIT_COMMIT_SHA ?? env.GIT_COMMIT_SHA ?? "(unknown)").slice(0, 40),
-      branch: env.RAILWAY_GIT_BRANCH ?? env.VERCEL_GIT_COMMIT_REF ?? "(unknown)",
+      commit: (env.GIT_COMMIT_SHA ?? "(unknown)").slice(0, 40),
+      branch: env.GIT_BRANCH ?? "(unknown)",
       startedAt: PROCESS_STARTED_AT,
       uptimeSeconds: Math.round(process.uptime()),
     },
@@ -540,7 +541,7 @@ export function computeSecurityConfig(
   if (isProd && !documentStorage.durable) {
     warnings.push(
       "KYC DOCUMENTS ARE NOT DURABLE — identity documents are written to the container " +
-      "filesystem, which Railway destroys on every deploy and restart. Uploaded passports, " +
+      "filesystem, which the container loses on every deploy and restart. Uploaded passports, " +
       "licences and utility bills are being permanently lost while the database keeps " +
       "pointing at them, and these are AML records with a retention obligation. " +
       "Set KYC_S3_BUCKET and verify with POST /api/admin/diag/storage/self-test.",

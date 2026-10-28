@@ -127,7 +127,7 @@ export default function SecurityCenter() {
 
   const hasPin = Boolean((user as any)?.hasPin);
   const kycTier = (user as any)?.kycTier ?? 0;
-  const isLocalAuth = user?.authProvider !== "replit";
+  const isLocalAuth = (user?.authProvider ?? "local") === "local";
   const others = (sessions ?? []).filter((s) => !s.isCurrent);
   const biometricOn = isBiometricEnabled();
   const faceRecoveryAvailable = Boolean(

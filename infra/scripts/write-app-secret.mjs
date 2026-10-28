@@ -2,10 +2,9 @@
 // Creates or updates `pulsepay/<env>/app` in Secrets Manager.
 //
 // Usage:
-//   railway variables --service PulsePay --json \
-//     | node infra/scripts/write-app-secret.mjs <dev|prod>
+//   node infra/scripts/write-app-secret.mjs <dev|prod> < variables.json
 //
-// Reads provider credentials from the JSON on stdin (Railway's variables today), then replaces
+// Reads provider credentials from the JSON on stdin (a JSON object of KEY: value), then replaces
 // everything that must be unique per environment: the database URL, the session and PII keys,
 // the 9PSB reference namespace and the staff bootstrap password. Nothing is printed except key
 // names, so the output is safe to keep in a terminal log.

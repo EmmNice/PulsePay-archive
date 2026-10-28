@@ -24,7 +24,7 @@ VPC, security groups, IAM roles, secrets and buckets, and every resource is tagg
 `APP_SECRET_KEYS` in `lib/config.ts`. Write it with:
 
 ```sh
-railway variables --service PulsePay --json | node infra/scripts/write-app-secret.mjs dev
+node infra/scripts/write-app-secret.mjs dev < variables.json
 ```
 
 The script copies provider credentials and generates the values that must differ per environment

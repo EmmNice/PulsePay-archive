@@ -178,7 +178,7 @@ Exit code is 0 when healthy and 1 for any diagnosed fault, so it can gate a depl
 **Run it inside the deployment**, not just from a laptop:
 
 ```bash
-# Railway one-off command, or fly ssh console, or ECS exec
+# a one-off ECS task (pulsepay-<env>-migrate) with a command override
 pnpm --filter @workspace/api-server db:doctor
 ```
 
