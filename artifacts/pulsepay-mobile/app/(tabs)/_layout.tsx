@@ -148,7 +148,7 @@ export default function TabLayout() {
         name="more"
         options={{
           title: 'More',
-          tabBarLabel: tabLabel('Services'),
+          tabBarLabel: tabLabel('More'),
           tabBarIcon: ({ color, size }) =>
             isIOS ? (
               <SymbolView name="square.grid.2x2" tintColor={color} size={size ?? 22} />
