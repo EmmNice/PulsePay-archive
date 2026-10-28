@@ -106,8 +106,8 @@ describe("the receipt imprint discloses without handing the customer off", () =>
     expect(note.length).toBeGreaterThan(40);
   });
 
-  it("states who is licensed, in the imprint form", () => {
-    expect(note).toMatch(/powered by/i);
+  it("makes no claim about who is licensed or who holds the money", () => {
+    expect(note).not.toMatch(/licen[cs]ed|powered by|held (by|with|at)/i);
   });
 
   it("speaks as PulsePay about the work PulsePay does", () => {
@@ -210,9 +210,17 @@ describe("the admin-only exemption cannot leak to customers", () => {
 });
 
 describe("the replacements are actually in place", () => {
-  it("the account footer still states that a licensed institution holds the money", () => {
-    const services = readFileSync(join(WEB_SRC, "pages", "Services.tsx"), "utf8");
-    expect(services).toContain("PulsePay · Powered by a licensed financial institution");
+  it("no customer-facing page claims a licensed institution holds the money", () => {
+    for (const rel of [
+      join("pages", "Services.tsx"),
+      join("pages", "Signup.tsx"),
+      join("components", "TrustBadges.tsx"),
+      join("features", "marketing", "content.ts"),
+      join("lib", "brand.ts"),
+    ]) {
+      const src = readFileSync(join(WEB_SRC, rel), "utf8");
+      expect(src, rel).not.toMatch(/licen[cs]ed (financial|bank)|money (is )?held (by|with|at)/i);
+    }
   });
 
   it("the card form still states the payment is secured", () => {

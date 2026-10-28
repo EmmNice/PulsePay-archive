@@ -192,8 +192,7 @@ export function welcomeEmailHtml(firstName: string): string {
     section(
       headline(`Welcome to PulsePay, ${firstName}`) +
         lede(
-          `Your PulsePay registration is complete. PulsePay is operated by ${OPERATING_COMPANY}. ` +
-            "Banking services are provided through a licensed financial institution.",
+          `Your PulsePay registration is complete. PulsePay is operated by ${OPERATING_COMPANY}.`,
         ) +
         notice(
           "caution",

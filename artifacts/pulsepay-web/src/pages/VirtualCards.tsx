@@ -37,7 +37,7 @@ import {
 import { describePinWeakness } from "@workspace/pin-policy";
 import { PulsePayMark } from "@/components/brand/PulsePayMark";
 
-interface VirtualCard {
+export interface VirtualCard {
   id: number;
   cardId: string;
   maskedNumber?: string;
@@ -536,7 +536,7 @@ function BillingAddressPanel({ line, postalCode }: { line: string; postalCode: s
   );
 }
 
-function CardVisual({ card, showDetails, revealedCard }: {
+export function CardVisual({ card, showDetails, revealedCard }: {
   card: VirtualCard;
   showDetails: boolean;
   revealedCard?: { fullCardNumber: string; cvv: string } | null;

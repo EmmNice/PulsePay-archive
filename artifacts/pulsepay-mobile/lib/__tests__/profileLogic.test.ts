@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   AVATAR_SEEDS,
+  standardAvatarUrl,
   buildNamePayload,
   dicebearAvatarUrl,
   fullName,
@@ -34,9 +35,30 @@ describe('dicebearAvatarUrl / seeds', () => {
     expect(AVATAR_SEEDS).toHaveLength(24);
   });
   it('builds an encoded dicebear url', () => {
-    expect(dicebearAvatarUrl('Ada Lovelace')).toBe(
-      'https://api.dicebear.com/9.x/avataaars/svg?seed=Ada%20Lovelace&backgroundColor=b6e3f4,c0aede,d1d4f9,ffd5dc,ffdfbf&radius=50',
+    expect(dicebearAvatarUrl('Ada Lovelace')).toMatch(
+      /^https:\/\/api\.dicebear\.com\/9\.x\/avataaars\/svg\?seed=Ada%20Lovelace&/,
     );
+  });
+
+  it('asks for a calm, natural look rather than the library defaults', () => {
+    const url = dicebearAvatarUrl('Felix');
+    expect(url).toContain('mouth=smile,default');
+    expect(url).toContain('eyes=default,happy');
+    expect(url).toContain('accessoriesProbability=0');
+    // No yellow (f8d25c) or orange (fd9841) skin, no pink (f59797) hair.
+    expect(url).not.toMatch(/f8d25c|fd9841|f59797/);
+  });
+
+  it('shows an avatar chosen under the old look in the new one, from its seed', () => {
+    const old =
+      'https://api.dicebear.com/9.x/avataaars/svg?seed=Felix&backgroundColor=b6e3f4,c0aede,d1d4f9,ffd5dc,ffdfbf&radius=50';
+    expect(standardAvatarUrl(old)).toBe(dicebearAvatarUrl('Felix'));
+  });
+
+  it('leaves uploaded photos and empty values alone', () => {
+    expect(standardAvatarUrl('data:image/png;base64,AAA')).toBe('data:image/png;base64,AAA');
+    expect(standardAvatarUrl(null)).toBeNull();
+    expect(standardAvatarUrl(undefined)).toBeUndefined();
   });
 });
 

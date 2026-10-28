@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   FlatList,
   Pressable,
+  TextInput,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -42,7 +43,10 @@ import { unreadCount, type InboxNotification } from '@/lib/notificationsLogic';
 import { initials } from '@/lib/profileLogic';
 import { useClipboardAccountSuggestion } from '@/hooks/useClipboardAccountSuggestion';
 import { formatAccountForDisplay } from '@/lib/clipboardAccount';
+import { MenuGroup, MenuRow } from '@/components/MenuList';
 import {
+  filterServices,
+  HOME_SEARCH_ROWS,
   HOME_RECENT_TX_COUNT,
   hasHiddenQuickActions,
   hiddenQuickActionCount,
@@ -58,6 +62,9 @@ function HomeScreen() {
   const { user, hydratedCacheAgeMs } = useAuth();
   const [refreshing, setRefreshing] = useState(false);
   const [actionsExpanded, setActionsExpanded] = useState(false);
+  const [query, setQuery] = useState('');
+  const searching = query.trim().length > 0;
+  const results = searching ? filterServices(query, HOME_SEARCH_ROWS) : [];
 
   const [waitedPastBudget, setWaitedPastBudget] = useState(false);
   useEffect(() => {
@@ -180,18 +187,26 @@ function HomeScreen() {
         >
           <Avatar url={user?.profileImageUrl} size={44} fallback={initials(user ?? {})} radius={22} />
         </TouchableOpacity>
-        <Pressable
-          onPress={() => router.push({ pathname: '/transactions', params: { focus: 'search' } })}
-          style={[styles.search, { backgroundColor: colors.card, borderColor: colors.border }]}
-          accessibilityRole="search"
-          accessibilityLabel="Search your transactions"
-          testID="home-search"
-        >
+        <View style={[styles.search, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Feather name="search" size={17} color={colors.mutedForeground} />
-          <Text style={[styles.searchText, { color: colors.mutedForeground }]} numberOfLines={1}>
-            Search transactions
-          </Text>
-        </Pressable>
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search"
+            placeholderTextColor={colors.mutedForeground}
+            style={[styles.searchInput, { color: colors.foreground }]}
+            autoCorrect={false}
+            autoCapitalize="none"
+            returnKeyType="search"
+            accessibilityLabel="Search PulsePay"
+            testID="home-search"
+          />
+          {query.length > 0 ? (
+            <TouchableOpacity onPress={() => setQuery('')} hitSlop={8} accessibilityLabel="Clear search">
+              <Feather name="x" size={16} color={colors.mutedForeground} />
+            </TouchableOpacity>
+          ) : null}
+        </View>
         <TouchableOpacity
           style={[styles.headerBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
           onPress={() => router.push('/notifications')}
@@ -221,7 +236,35 @@ function HomeScreen() {
         </TouchableOpacity>
       </View>
 
-      {showSkeleton ? (
+      {/*
+        Searching replaces the dashboard with results from everywhere in the app (every Services
+        tile and every account screen), and clearing the field brings the dashboard back.
+      */}
+      {searching ? (
+        <View style={styles.results}>
+          {results.length === 0 ? (
+            <Text style={[styles.emptyText, styles.noResults, { color: colors.mutedForeground }]}>
+              Nothing matches &ldquo;{query.trim()}&rdquo;. Try a word like airtime, limit or help.
+            </Text>
+          ) : (
+            <MenuGroup testID="home-search-results">
+              {results.map((r, i) => (
+                <MenuRow
+                  key={r.route}
+                  icon={r.icon as keyof typeof Feather.glyphMap}
+                  label={r.label}
+                  description={r.section}
+                  onPress={() => {
+                    setQuery('');
+                    router.push(r.route as any);
+                  }}
+                  last={i === results.length - 1}
+                />
+              ))}
+            </MenuGroup>
+          )}
+        </View>
+      ) : showSkeleton ? (
         <DashboardSkeleton showBanner={reserveBanner} />
       ) : (
         <>
@@ -426,7 +469,9 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 12,
   },
-  searchText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15 },
+  searchInput: { flex: 1, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, paddingVertical: 0 },
+  results: { gap: 12 },
+  noResults: { textAlign: 'center', paddingVertical: 24, lineHeight: 20 },
   headerBtn: {
     width: 44,
     height: 44,

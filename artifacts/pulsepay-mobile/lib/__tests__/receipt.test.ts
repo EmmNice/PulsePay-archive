@@ -224,7 +224,7 @@ describe('the receipt footer', () => {
   });
 
   it('attributes the regulated part to the partners, naming neither scheme nor provider', () => {
-    expect(RECEIPT_PLATFORM_NOTE).toContain('Powered by licensed banking partners.');
+    expect(RECEIPT_PLATFORM_NOTE).not.toMatch(/licen[cs]ed|powered by/i);
     expect(RECEIPT_PLATFORM_NOTE, 'NDIC must not be claimed on a receipt').not.toContain('NDIC');
     expect(RECEIPT_PLATFORM_NOTE, 'the provider is not named to customers here').not.toContain('9PSB');
   });

@@ -68,7 +68,22 @@ export const SERVICE_ROWS: ServiceRow[] = [
   { icon: 'trending-up', label: 'Limit Upgrade', section: 'Account', route: '/limit-upgrade', keywords: ['limit', 'increase', 'raise', 'tier', 'upgrade'] },
   { icon: 'file-text', label: 'Statements', section: 'Account', route: '/transactions', keywords: ['statement', 'history', 'transactions', 'receipt', 'report'] },
   { icon: 'lock', label: 'Security', section: 'Account', route: '/security', keywords: ['pin', 'password', 'biometric', 'face id', 'fingerprint', 'devices'] },
-  { icon: 'more-horizontal', label: 'More', section: 'Account', route: '/account', keywords: ['settings', 'profile', 'account', 'verification', 'notifications', 'preferences'] },
+  { icon: 'more-horizontal', label: 'More', section: 'Account', route: '/account', keywords: ['settings', 'profile', 'account', 'verification', 'notifications', 'preferences', 'name', 'date of birth'] },
+];
+
+/**
+ * What the Home search can find: the whole Services catalogue plus the account screens that live
+ * on More, so one search box reaches everything in the app.
+ */
+export const HOME_SEARCH_ROWS: ServiceRow[] = [
+  ...SERVICE_ROWS,
+  { icon: 'users', label: 'Send to PulsePay', section: 'Money', route: '/send-internal', keywords: ['pulsepay user', 'tag', 'free transfer'] },
+  { icon: 'send', label: 'Bank Transfer', section: 'Money', route: '/send-external', keywords: ['other bank', 'account number', 'nip'] },
+  { icon: 'user', label: 'Account Details', section: 'Account', route: '/account-details', keywords: ['profile', 'account number', 'tag', 'phone', 'email', 'address'] },
+  { icon: 'shield', label: 'Identity Verification', section: 'Account', route: '/kyc', keywords: ['kyc', 'bvn', 'nin', 'verify', 'tier'] },
+  { icon: 'briefcase', label: 'Business Verification', section: 'Account', route: '/business', keywords: ['business', 'cac', 'merchant', 'qr'] },
+  { icon: 'bell', label: 'Notifications', section: 'Account', route: '/notifications', keywords: ['alerts', 'inbox', 'messages'] },
+  { icon: 'settings', label: 'App Preferences', section: 'Account', route: '/settings', keywords: ['dark mode', 'theme', 'appearance', 'language', 'privacy'] },
 ];
 
 function norm(text: string): string {

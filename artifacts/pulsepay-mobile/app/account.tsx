@@ -81,7 +81,8 @@ function AccountScreen() {
             {name.toUpperCase()}
           </Text>
           <Text style={[styles.standing, { color: colors.mutedForeground }]} numberOfLines={1}>
-            {standing.headline} Account
+            {/* "Pro Tier 2 Account": the name first, then the tier. A granted label has no tier. */}
+            {standing.badge ? `${standing.label} ${standing.badge} Account` : `${standing.label} Account`}
           </Text>
         </TouchableOpacity>
 

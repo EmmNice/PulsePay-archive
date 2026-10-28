@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Camera, Check, X } from "lucide-react";
+import { dicebearAvatarUrl, standardAvatarUrl } from "@/lib/avatar";
 
 const AVATAR_SEEDS = [
   "Felix","Zara","Marcus","Aisha","Kwame","Nina","Chidi","Amara",
@@ -7,9 +8,7 @@ const AVATAR_SEEDS = [
   "Adaeze","Uche","Tobi","Sade","Yemi","Lola","Femi","Dayo",
 ];
 
-function avatarUrl(seed: string) {
-  return `https://api.dicebear.com/9.x/avataaars/svg?seed=${encodeURIComponent(seed)}&backgroundColor=b6e3f4,c0aede,d1d4f9,ffd5dc,ffdfbf&radius=50`;
-}
+const avatarUrl = dicebearAvatarUrl;
 
 interface AvatarPickerProps {
   currentUrl?: string | null;
@@ -72,7 +71,7 @@ export function AvatarPicker({ currentUrl, onSelectAvatar, onSelectFile, uploadi
             <div className="grid grid-cols-6 gap-3">
               {AVATAR_SEEDS.map(seed => {
                 const url = avatarUrl(seed);
-                const isSelected = currentUrl === url;
+                const isSelected = standardAvatarUrl(currentUrl) === url;
                 return (
                   <button key={seed} type="button"
                     onClick={() => { onSelectAvatar(url); setOpen(false); }}

@@ -26,19 +26,21 @@ describe("the dead endpoint is gone from every client", () => {
     }
   });
 
-  it("both forms go through submitPublicEnquiry", () => {
-    for (const [name, code] of [["Home.tsx", home], ["Contact.tsx", contact]] as const) {
-      expect(code, name).toContain("submitPublicEnquiry(");
-      expect(code, name).toContain("enquiryReceivedMessage(");
-    }
+  it("the contact form goes through submitPublicEnquiry", () => {
+    expect(contact).toContain("submitPublicEnquiry(");
+    expect(contact).toContain("enquiryReceivedMessage(");
+  });
+
+  it("the landing page carries no form of its own", () => {
+    expect(home).not.toMatch(/<form\b/);
+    expect(home).not.toContain("submitPublicEnquiry(");
   });
 });
 
 describe("the payload is what the endpoint actually accepts", () => {
   it("sends a name, which the landing form never did", () => {
     expect(shared).toMatch(/name: input\.name/);
-    expect(home).toContain('id="contact-name"');
-    expect(home).toMatch(/!contactForm\.name/);
+    expect(contact).toMatch(/name: \w+\.name/);
   });
 
   it("sends taxonomy ids, not colour names", () => {
@@ -51,7 +53,6 @@ describe("the payload is what the endpoint actually accepts", () => {
 
   it("keeps presentation out of the shared taxonomy", () => {
     expect(shared).not.toContain("bg-info-surface");
-    expect(home).toContain("TYPE_STYLES");
     expect(contact).toContain("TYPE_STYLES");
   });
 });
@@ -100,7 +101,6 @@ describe("a rejected response keeps the server's own explanation", () => {
 
 describe("what the sender typed survives a failure", () => {
   it.each([
-    ["Home.tsx", home, 'setContactForm({ name: "", email: ""'],
     ["Contact.tsx", contact, 'setForm({ name: "", email: ""'],
   ])("%s clears the form only after success", (_name, code, clearCall) => {
     const clearAt = code.indexOf(clearCall);

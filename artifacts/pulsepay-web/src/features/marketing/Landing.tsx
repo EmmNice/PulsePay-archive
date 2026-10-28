@@ -1,10 +1,8 @@
 import { Link } from "wouter";
-import { ArrowRight, ArrowUp, Check, Clock, ReceiptText } from "lucide-react";
-import { useMemo, useState } from "react";
-import { formatNaira } from "@/lib/format";
-import { CALCULATOR, LANDING, MOCK } from "./content";
-import { bankTransferFee, feeRows, usePublicPricing } from "./pricing";
-import { ProductScreen } from "./PhoneScreens";
+import { ArrowRight, Check } from "lucide-react";
+import { lazy, Suspense } from "react";
+import { ART, LANDING, type ArtKey } from "./content";
+import { feeRows, usePublicPricing } from "./pricing";
 import { SmartLink } from "./Sections";
 
 /**
@@ -62,120 +60,40 @@ export function LandingHero() {
   );
 }
 
-/* ── 2. Three hero cards (the band continues behind their top half) ─────── */
+/* ── 2. Two hero cards (the band continues behind their top half) ─────── */
+
+function Art({ name, className = "", eager = false }: { name: ArtKey; className?: string; eager?: boolean }) {
+  const a = ART[name];
+  return (
+    <img
+      src={a.src}
+      alt={a.alt}
+      width={a.width}
+      height={a.height}
+      loading={eager ? "eager" : "lazy"}
+      decoding="async"
+      className={`pointer-events-none select-none object-contain ${className}`}
+    />
+  );
+}
+
+const CardStack = lazy(() => import("./CardStack"));
+const SingleCard = lazy(() => import("./CardStack").then((m) => ({ default: m.SingleCard })));
 
 function CardGraphic() {
   return (
-    <div aria-hidden className="absolute inset-x-0 bottom-0 h-80">
-      <div className="mk-card-graphic bottom-24 left-4 rotate-[-12deg] bg-primary-fill">
-        <div className="flex h-full flex-col justify-between p-5 text-primary-foreground">
-          <div className="flex items-center justify-between">
-            <span className="text-subheading">PulsePay</span>
-            <span className="text-caption font-semibold opacity-90">NGN</span>
-          </div>
-          <div className="h-7 w-10 rounded-md bg-primary-foreground/30" />
-          <span className="text-body-strong tabular-nums tracking-widest">•••• •••• •••• {MOCK.card.last4}</span>
-        </div>
-      </div>
-      <div className="mk-card-graphic bottom-4 left-16 rotate-[-4deg] bg-mk-page">
-        <div className="flex h-full flex-col justify-between p-5 text-foreground">
-          <div className="flex items-center justify-between">
-            <span className="text-subheading">PulsePay</span>
-            <span className="text-caption font-semibold text-muted-foreground">USD</span>
-          </div>
-          <div>
-            <p className="text-caption text-muted-foreground">{MOCK.card.label}</p>
-            <p className="text-heading tabular-nums">{MOCK.card.balance}</p>
-          </div>
-          <span className="text-body-strong tabular-nums tracking-widest text-muted-foreground">•••• 7310</span>
-        </div>
-      </div>
+    <div className="absolute inset-x-0 bottom-0 h-80 px-4 pb-6">
+      <Suspense fallback={null}>
+        <CardStack />
+      </Suspense>
     </div>
   );
 }
 
 function VaultChart() {
-  const bars = LANDING.heroCards.vault.chart;
   return (
-    <div aria-hidden className="absolute inset-x-7 bottom-8">
-      <div className="flex h-56 items-end gap-3">
-        {bars.map((b, i) => {
-          const last = i === bars.length - 1;
-          return (
-            <div key={b.label} className="flex h-full flex-1 flex-col items-center justify-end gap-2">
-              <div className="relative flex h-full w-full items-end rounded-full bg-mk-page/40">
-                <div className={`mk-bar ${last ? "bg-primary-fill" : "bg-mk-ink"}`} style={{ height: `${Math.round(b.value * 100)}%` }}>
-                  {last && (
-                    <span className="-mt-6 ml-auto mr-auto flex h-12 w-12 -translate-y-6 items-center justify-center rounded-full border-4 border-primary-surface bg-mk-page text-foreground">
-                      <ArrowUp className="h-5 w-5" strokeWidth={3} />
-                    </span>
-                  )}
-                </div>
-              </div>
-              <span className="text-caption font-semibold text-foreground">{b.label}</span>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-function EmbeddedCalculator() {
-  const [amount, setAmount] = useState<number>(CALCULATOR.defaultAmount);
-  const { data, isLoading } = usePublicPricing();
-  const fee = useMemo(() => (data ? bankTransferFee(data, amount) : null), [data, amount]);
-  return (
-    <div id="send" className="mk-panel scroll-mt-24 bg-mk-page p-5 text-foreground sm:p-7" data-testid="transfer-calculator">
-      <div className="flex justify-end">
-        <span className="inline-flex items-center gap-2 rounded-full bg-mk-panel px-3 py-1.5 text-label font-semibold">
-          <ReceiptText className="h-4 w-4" /> Fee shown before you pay
-        </span>
-      </div>
-      <label htmlFor="calc-amount" className="mt-3 block text-label text-muted-foreground">{CALCULATOR.youSend}</label>
-      <div className="mt-1 flex items-center justify-between gap-3">
-        <span className="rounded-full bg-mk-panel px-3 py-1.5 text-body-strong">NGN</span>
-        <input
-          id="calc-amount"
-          inputMode="numeric"
-          autoComplete="off"
-          value={amount ? amount.toLocaleString("en-NG") : ""}
-          onChange={(e) => setAmount(Number(e.target.value.replace(/\D/g, "")) || 0)}
-          className="mk-display-md min-w-0 flex-1 bg-transparent text-right tabular-nums outline-none"
-          data-testid="input-calculator-amount"
-        />
-      </div>
-      <div className="mt-5 flex items-center justify-between gap-3">
-        <span className="text-label text-muted-foreground">{CALCULATOR.recipientGets}</span>
-        <span className="mk-display-md tabular-nums">{amount ? formatNaira(amount, { kobo: false }) : "\u2014"}</span>
-      </div>
-      <div className="mt-5 space-y-4 border-t border-mk-line pt-5">
-        <div className="flex items-center gap-3">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-mk-line"><Clock className="h-5 w-5" /></span>
-          <div>
-            <p className="text-caption text-muted-foreground">{CALCULATOR.arrives}</p>
-            <p className="text-body-strong">{CALCULATOR.arrivesValue}</p>
-          </div>
-        </div>
-        <div className="flex items-center gap-3">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-mk-line"><ReceiptText className="h-5 w-5" /></span>
-          <div className="flex-1">
-            <p className="text-caption text-muted-foreground">{CALCULATOR.fee}</p>
-            <p className="text-body-strong" data-testid="text-calculator-fee">
-              {isLoading
-                ? CALCULATOR.loading
-                : !data
-                  ? CALCULATOR.unavailable
-                  : fee === null
-                    ? CALCULATOR.belowMinimum(formatNaira(data.bankTransfer.minimumAmount, { kobo: false }))
-                    : `${formatNaira(fee)} · ${CALCULATOR.total} ${formatNaira(amount + fee)}`}
-            </p>
-          </div>
-        </div>
-      </div>
-      <Link href={CALCULATOR.cta.href} className="mk-pill mk-pill-lg mt-6 w-full bg-primary-fill text-primary-foreground hover:bg-primary-hover">
-        {CALCULATOR.cta.label}
-      </Link>
+    <div className="absolute inset-x-0 bottom-0 flex h-72 items-end justify-center px-6 pb-6">
+      <Art name="vault" eager className="h-full w-auto max-w-full" />
     </div>
   );
 }
@@ -186,20 +104,12 @@ export function LandingHeroCards() {
     <section className="relative bg-mk-page">
       <div aria-hidden className="absolute inset-x-0 top-0 h-56 bg-mk-hero" />
       <div className="relative px-3 sm:px-5">
-        <div className="mx-auto grid max-w-screen-2xl gap-4 lg:grid-cols-[1fr_1.35fr_1fr]">
+        <div className="mx-auto grid max-w-screen-2xl gap-4 lg:grid-cols-2">
           <article className="mk-hero-card bg-mk-ink p-7 sm:p-8">
             <h2 className="text-title text-primary">{c.cards.title}</h2>
             <p className="mt-4 text-body text-mk-on-ink">{c.cards.body}</p>
             <TextLink href={c.cards.link.href} className="mt-2 text-mk-on-ink">{c.cards.link.label}</TextLink>
             <CardGraphic />
-          </article>
-          <article className="mk-hero-card bg-mk-ink p-3 pt-7 sm:p-4 sm:pt-8">
-            <div className="px-4 pb-6 sm:px-4">
-              <h2 className="text-title text-primary">{c.send.title}</h2>
-              <p className="mt-4 text-body text-mk-on-ink">{c.send.body}</p>
-              <TextLink href={c.send.link.href} className="mt-2 text-mk-on-ink">{c.send.link.label}</TextLink>
-            </div>
-            <EmbeddedCalculator />
           </article>
           <article className="mk-hero-card bg-primary-surface p-7 sm:p-8">
             <h2 className="text-title text-foreground">{c.vault.title}</h2>
@@ -280,15 +190,22 @@ export function LandingTrust() {
 
 /* ── 5. Use cases ─────────────────────────────────────────────────────────── */
 
-function RingTile({ tone, icon: Icon }: { tone: Tone; icon: React.ComponentType<{ className?: string }> }) {
+function RingTile({ tone, art }: { tone: Tone; art: ArtKey }) {
   const t = TONE[tone];
   return (
-    <div className={`mk-tile ${t.bg}`} aria-hidden>
-      <div className={`mk-ring h-[110%] w-[110%] ${t.ring[0]}`} />
-      <div className={`mk-ring h-[78%] w-[78%] ${t.ring[1]}`} />
-      <div className={`mk-ring flex h-[46%] w-[46%] items-center justify-center ${t.ring[2]}`}>
-        <Icon className={`h-1/2 w-1/2 ${tone === "soft" ? "text-primary" : t.icon}`} />
-      </div>
+    <div className={`mk-tile ${t.bg}`}>
+      <div className={`mk-ring h-[110%] w-[110%] ${t.ring[0]}`} aria-hidden />
+      <div className={`mk-ring h-[78%] w-[78%] ${t.ring[1]}`} aria-hidden />
+      {art === "card" ? (
+        // The real card face, not a drawing of one.
+        <div className="relative flex h-full w-full items-center justify-center">
+          <Suspense fallback={null}>
+            <SingleCard network="MASTERCARD" />
+          </Suspense>
+        </div>
+      ) : (
+        <Art name={art} className="relative h-[72%] w-[72%]" />
+      )}
     </div>
   );
 }
@@ -305,7 +222,7 @@ export function LandingUseCases() {
         <div className="mk-scroll-x pb-2">
           {u.items.map((it) => (
             <article key={it.id} className="w-[78%] sm:w-[46%] lg:w-[calc(25%-15px)]">
-              <RingTile tone={it.tone} icon={it.icon} />
+              <RingTile tone={it.tone} art={it.art} />
               <h3 className="mt-6 text-title text-foreground">{it.title}</h3>
               <p className="mt-3 text-body text-muted-foreground">{it.body}</p>
             </article>
@@ -330,7 +247,7 @@ export function LandingSafety() {
         <div className="mt-12 grid gap-6 md:grid-cols-3">
           {s.items.map((it) => (
             <article key={it.id}>
-              <RingTile tone={it.tone} icon={it.icon} />
+              <RingTile tone={it.tone} art={it.art} />
               <h3 className="mt-6 text-title text-foreground">{it.title}</h3>
               <p className="mt-3 text-body text-muted-foreground">{it.body}</p>
             </article>
@@ -358,7 +275,15 @@ export function LandingApp() {
         <div className="mk-scroll-x -mr-[var(--mk-gutter)] pr-[var(--mk-gutter)] pb-2">
           {a.screens.map((s, i) => (
             <figure key={s.id} className={`mk-panel flex w-[19.5rem] flex-col items-center gap-5 px-6 pb-6 pt-8 ${i % 2 === 0 ? "bg-mk-hero" : "bg-mk-ink"}`}>
-              <ProductScreen id={s.id} label={s.caption} />
+              <div className="flex h-64 w-full items-center justify-center">
+                {s.art === "card" ? (
+                  <Suspense fallback={null}>
+                    <SingleCard network="VISA" />
+                  </Suspense>
+                ) : (
+                  <Art name={s.art} className="max-h-full w-auto max-w-full" />
+                )}
+              </div>
               <figcaption className={`text-center text-body-strong ${i % 2 === 0 ? "text-mk-hero-ink" : "text-mk-on-ink"}`}>{s.caption}</figcaption>
             </figure>
           ))}
@@ -410,21 +335,3 @@ export function LandingEverywhere() {
   );
 }
 
-/* ── 10. Footnotes ────────────────────────────────────────────────────────── */
-
-export function LandingFootnotes() {
-  return (
-    <section className="bg-mk-subtle py-14">
-      <div className="mk-container">
-        <ol className="mk-panel space-y-4 bg-mk-page p-6 sm:p-10">
-          {LANDING.footnotes.map((n, i) => (
-            <li key={n} className="text-body text-muted-foreground">
-              <span className="mr-2 font-bold text-foreground">{i + 1}</span>
-              {n}
-            </li>
-          ))}
-        </ol>
-      </div>
-    </section>
-  );
-}

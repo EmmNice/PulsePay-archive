@@ -75,8 +75,7 @@ function SignupBrandPanel() {
             Your money deserves<br />a better home.
           </h2>
           <p className="text-primary-foreground/70 mt-3 text-base leading-relaxed max-w-sm">
-            One app for transfers, bills, airtime and a dollar card — with your money held
-            at a licensed financial institution.
+            One app for transfers, bills, airtime and a dollar card.
           </p>
         </motion.div>
 

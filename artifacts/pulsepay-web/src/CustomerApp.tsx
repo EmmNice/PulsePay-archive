@@ -1,4 +1,5 @@
 import { Switch, Route, Redirect, useLocation } from "wouter";
+import { standardAvatarUrl } from "@/lib/avatar";
 import { queryClient, API_BASE } from "./lib/queryClient";
 import { lazyRoute } from "./lib/lazyRoute";
 import {
@@ -367,7 +368,7 @@ function AppLockScreen({ onUnlocked, user }: Props) {
   }
 
   const firstName = user?.firstName || "there";
-  const avatarUrl = user?.profileImageUrl as string | undefined;
+  const avatarUrl = standardAvatarUrl(user?.profileImageUrl as string | undefined);
 
   const initials = [user?.firstName, user?.lastName]
     .filter(Boolean)

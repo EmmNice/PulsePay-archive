@@ -104,7 +104,7 @@ function footerBlock(unsubscribeMailto?: string): string {
           <td class="pp-gutter pp-footer" style="padding:${SPACE.lg} ${LAYOUT.GUTTER} 0;">
             <p style="${p("footnote", TEXT.body, "font-weight:600;")}">PulsePay will never request your transaction PIN, password, or OTP.</p>
             <p style="${p("footnote", TEXT.muted)}">Need assistance? Email <a href="mailto:support@pulsepay.com.ng" style="color:${EMAIL_BRAND.coralInk};text-decoration:none;font-weight:600;">support@pulsepay.com.ng</a> or open Help &amp; support in the app.</p>
-            <p style="${p("legal", TEXT.muted, `margin-top:${SPACE.md};padding-top:${SPACE.md};border-top:1px solid ${EMAIL_BRAND.line};`)}">&copy; ${copyrightYear()} PulsePay, operated by ${OPERATING_COMPANY}. Banking services are provided through a licensed financial institution.</p>${unsub}
+            <p style="${p("legal", TEXT.muted, `margin-top:${SPACE.md};padding-top:${SPACE.md};border-top:1px solid ${EMAIL_BRAND.line};`)}">&copy; ${copyrightYear()} PulsePay, operated by ${OPERATING_COMPANY}.</p>${unsub}
           </td>
         </tr>`;
 }

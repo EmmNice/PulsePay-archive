@@ -22,11 +22,34 @@ export interface PublicFeeSchedule {
   updatedAt: string;
 }
 
+/**
+ * Whether a response really is a fee schedule. The landing page renders fees from it directly, so a
+ * malformed body (an old server, a proxy error page) must read as "unavailable", not crash the page.
+ */
+export function isPublicFeeSchedule(v: unknown): v is PublicFeeSchedule {
+  const s = v as PublicFeeSchedule | null;
+  return (
+    !!s &&
+    typeof s === "object" &&
+    !!s.bankTransfer &&
+    typeof s.bankTransfer.minimumAmount === "number" &&
+    Array.isArray(s.bankTransfer.brackets) &&
+    s.bankTransfer.brackets.every((b) => typeof b?.fee === "number" && typeof b?.minAmount === "number") &&
+    !!s.pulsepayTransfer &&
+    typeof s.pulsepayTransfer.mode === "string" &&
+    !!s.deposit &&
+    typeof s.deposit.type === "string" &&
+    !!s.cards?.usd &&
+    !!s.cards?.ngn
+  );
+}
+
 export function usePublicPricing() {
-  return useQuery<PublicFeeSchedule>({
+  return useQuery<unknown, Error, PublicFeeSchedule | undefined>({
     queryKey: ["/api/pricing/public"],
     staleTime: 5 * 60 * 1000,
     retry: 1,
+    select: (data) => (isPublicFeeSchedule(data) ? data : undefined),
   });
 }
 

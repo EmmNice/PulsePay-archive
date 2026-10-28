@@ -4,6 +4,7 @@ import {
   HOME_RECENT_TX_COUNT,
   QUICK_ACTIONS,
   SERVICE_ROWS,
+  HOME_SEARCH_ROWS,
   SERVICE_SECTIONS,
   filterServices,
   hasHiddenQuickActions,
@@ -119,5 +120,27 @@ describe('the Services tab is the full catalogue', () => {
     const internet = filterServices('internet').map((s) => s.label);
     expect(internet).toEqual(['Data', 'Broadband']);
     expect(filterServices('data')[0].label).toBe('Data');
+  });
+});
+
+describe('the Home search reaches everything', () => {
+  it('covers every Services tile', () => {
+    for (const row of SERVICE_ROWS) expect(HOME_SEARCH_ROWS).toContain(row);
+  });
+
+  it('finds account screens that are not on Services', () => {
+    expect(filterServices('dark mode', HOME_SEARCH_ROWS).map((s) => s.label)).toEqual(['App Preferences']);
+    expect(filterServices('bvn', HOME_SEARCH_ROWS).map((s) => s.label)).toEqual(['Identity Verification']);
+    expect(filterServices('account details', HOME_SEARCH_ROWS)[0].label).toBe('Account Details');
+  });
+
+  it('lists no route twice', () => {
+    const routes = HOME_SEARCH_ROWS.map((s) => s.route);
+    expect(new Set(routes).size).toBe(routes.length);
+  });
+
+  it('leaves the name correction form to More, via the More result', () => {
+    expect(HOME_SEARCH_ROWS.map((s) => s.route)).not.toContain('/name-change');
+    expect(filterServices('date of birth', HOME_SEARCH_ROWS).map((s) => s.label)).toEqual(['More']);
   });
 });

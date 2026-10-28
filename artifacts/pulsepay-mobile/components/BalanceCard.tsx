@@ -89,11 +89,9 @@ export const BalanceCard = React.memo(function BalanceCard({
               {accountNumber}
             </Text>
           </Text>
+          {/* Icon only: a copy glyph that turns into a tick for a moment once copied. */}
           <View style={[styles.copyPill, { backgroundColor: colors.accent }]}>
-            <Feather name={copied ? 'check' : 'copy'} size={12} color={colors.accentForeground} />
-            <Text style={[styles.copyPillText, { color: colors.accentForeground }]}>
-              {copied ? 'Copied' : 'Copy'}
-            </Text>
+            <Feather name={copied ? 'check' : 'copy'} size={14} color={colors.accentForeground} />
           </View>
         </TouchableOpacity>
       ) : (
@@ -260,14 +258,12 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   copyPill: {
-    flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    height: 24,
-    borderRadius: 6,
+    justifyContent: 'center',
+    width: 28,
+    height: 28,
+    borderRadius: 7,
   },
-  copyPillText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 11.5 },
   actions: { flexDirection: 'row', gap: 12, alignSelf: 'stretch', marginTop: 8 },
   actionBtn: {
     flex: 1,

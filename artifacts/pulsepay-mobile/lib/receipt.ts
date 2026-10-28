@@ -341,7 +341,7 @@ export const RECEIPT_PLATFORM_LINE = 'PulsePay • Digital Payment Layer';
 
 /** The paragraph under it. Set smaller and quieter — see the footer styles in both renderers. */
 export const RECEIPT_PLATFORM_NOTE =
-  'We build smart payment interfaces and transaction infrastructure to make everyday money transfers instant, seamless, and reliable. Powered by licensed banking partners.';
+  'We build smart payment interfaces and transaction infrastructure to make everyday money transfers instant, seamless, and reliable.';
 
 export function formatReceiptTimestamp(iso?: string | null): string {
   if (!iso) return "—";

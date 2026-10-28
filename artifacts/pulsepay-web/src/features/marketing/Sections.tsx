@@ -252,9 +252,6 @@ export function SecurityBand({ showLink = true }: { showLink?: boolean }) {
           ))}
         </div>
         <div className="mt-10 flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
-          <p className="flex items-center gap-2.5 text-body-strong text-mk-on-ink">
-            <Lock className="h-5 w-5 text-primary" /> {SECURITY.custody}
-          </p>
           {showLink && (
             <Link href={SECURITY.cta.href} className="mk-pill border-2 border-mk-on-ink/40 text-mk-on-ink hover:border-mk-on-ink">
               {SECURITY.cta.label} <ArrowRight className="h-4 w-4" />

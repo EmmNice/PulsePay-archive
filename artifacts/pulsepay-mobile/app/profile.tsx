@@ -24,6 +24,7 @@ import { TIER_DISPLAY, accountStanding } from '@/lib/kyc';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
   AVATAR_SEEDS,
+  standardAvatarUrl,
   dicebearAvatarUrl,
   fullName,
   initials,
@@ -42,6 +43,7 @@ function Avatar({
   fallback: string;
   colors: ReturnType<typeof useColors>;
 }) {
+  url = standardAvatarUrl(url);
   const isSvg = !!url && url.startsWith('http') && url.includes('dicebear');
   if (url && isSvg) {
     return <SvgUri width={size} height={size} uri={url} />;

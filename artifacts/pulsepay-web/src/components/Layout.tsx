@@ -1,5 +1,6 @@
 import { Link, useLocation } from "wouter";
 import { useAuth } from "@/hooks/use-auth";
+import { standardAvatarUrl } from "@/lib/avatar";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { prefersDarkScheme, readLocal } from "@/lib/safeStorage";
@@ -53,7 +54,7 @@ function AvatarButton({ user, onClick }: { user: any; onClick: () => void }) {
       aria-label="Your account"
     >
       {user?.profileImageUrl ? (
-        <img src={user.profileImageUrl} alt="" className="h-full w-full object-cover" />
+        <img src={standardAvatarUrl(user.profileImageUrl)} alt="" className="h-full w-full object-cover" />
       ) : (
         <div className="flex h-full w-full items-center justify-center bg-primary-surface text-caption font-bold text-accent-foreground">
           {initials(

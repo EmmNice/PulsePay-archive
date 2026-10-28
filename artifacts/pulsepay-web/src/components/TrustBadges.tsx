@@ -1,7 +1,7 @@
 import { ShieldCheck, Lock, Fingerprint } from "lucide-react";
 
 const BADGES = [
-  { icon: ShieldCheck, label: "Licensed financial institution" },
+  { icon: ShieldCheck, label: "Fraud screening on every payment" },
   { icon: Lock, label: "256-bit encryption" },
   { icon: Fingerprint, label: "PIN on every payment" },
 ];

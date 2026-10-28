@@ -52,11 +52,14 @@ describe("the landing page's contact section is reachable from its own navigatio
 });
 
 describe("neither contact form invents a person", () => {
-  it("uses an instruction as the name placeholder on both surfaces", () => {
+  it("uses an instruction as the name placeholder on the contact form", () => {
     const contact = readFileSync(join(SRC, "pages", "Contact.tsx"), "utf8");
-    for (const [name, src] of [["Home", HOME], ["Contact", contact]] as const) {
-      expect(src, `${name} name field`).toContain('placeholder="Your full name"');
-    }
+    expect(contact).toContain('placeholder="Your full name"');
+  });
+
+  it("keeps the form off the landing page, which links to it instead", () => {
+    expect(CODE).not.toMatch(/<form\b/);
+    expect(CODE).toContain('href="/contact"');
   });
 
   it("does not reintroduce an invented name in any customer-facing placeholder", () => {
