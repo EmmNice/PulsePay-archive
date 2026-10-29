@@ -74,10 +74,10 @@ async function inApp(ticket: NotifiableTicket, title: string, body: string): Pro
     await db.insert(notifications).values({
       userId: ticket.userId,
       title,
-      message: body,
+      body,
       type: "support",
       isRead: false,
-    } as any);
+    });
   } catch (e: any) {
     console.error(`[SupportNotify] in-app write failed for ${ticket.reference}:`, e?.message);
   }
