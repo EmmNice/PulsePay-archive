@@ -60,7 +60,6 @@ function SettingsScreen() {
   const [pushToggling, setPushToggling] = useState(false);
   const [lockMode, setLockMode] = useState<LockMode>(DEFAULT_LOCK_MODE);
   const [lockSheetOpen, setLockSheetOpen] = useState(false);
-  const [referralCopied, setReferralCopied] = useState(false);
   const [quickEnrolled, setQuickEnrolled] = useState<boolean | null>(null);
   const [quickToggling, setQuickToggling] = useState(false);
   const [quickHardware, setQuickHardware] = useState(false);
@@ -85,18 +84,6 @@ function SettingsScreen() {
       cancelled = true;
     };
   }, []);
-
-  const handleCopyReferral = async (code: string) => {
-    try {
-      const Clipboard = await import('expo-clipboard');
-      await Clipboard.setStringAsync(code);
-      setReferralCopied(true);
-      setTimeout(() => setReferralCopied(false), 2000);
-      appAlert('Referral code copied!', `${code} is on your clipboard — paste it anywhere.`);
-    } catch {
-      appAlert('Could not copy', 'Please try again, or type the code manually.');
-    }
-  };
 
   const handleLockModeChange = async (mode: LockMode) => {
     setLockMode(mode);
@@ -405,23 +392,6 @@ function SettingsScreen() {
           </View>
         )}
 
-        {}
-        <View style={styles.section}>
-          <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>ACCOUNT</Text>
-          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
-            <InfoRow label="KYC Tier" value={`Tier ${user?.kycTier ?? 0}`} />
-            {user?.tag && <InfoRow label="Tag" value={`@${user.tag}`} />}
-            {}
-            {user?.referralCode && (
-              <InfoRow
-                label="Referral code"
-                value={user.referralCode}
-                onCopy={() => void handleCopyReferral(user.referralCode!)}
-                copied={referralCopied}
-              />
-            )}
-          </View>
-        </View>
 
         {/* Sign out lives on More only; this screen is preferences. */}
         <TouchableOpacity
@@ -499,50 +469,6 @@ function SettingsScreen() {
     </View>
   );
 }
-
-function InfoRow({
-  label,
-  value,
-  onCopy,
-  copied,
-}: {
-  label: string;
-  value: string;
-  onCopy?: () => void;
-  copied?: boolean;
-}) {
-  const colors = useColors();
-  return (
-    <View style={[infoStyles.row, { borderBottomColor: colors.border }]}>
-      <Text style={[infoStyles.label, { color: colors.mutedForeground }]}>{label}</Text>
-      <View style={infoStyles.valueGroup}>
-        <Text style={[infoStyles.value, { color: colors.foreground }]}>{value}</Text>
-        {onCopy && (
-          <TouchableOpacity
-            onPress={onCopy}
-            hitSlop={10}
-            accessibilityRole="button"
-            accessibilityLabel={`Copy ${label}`}
-            testID="settings-copy-referral"
-          >
-            <Feather
-              name={copied ? 'check' : 'copy'}
-              size={16}
-              color={copied ? colors.success : colors.primary}
-            />
-          </TouchableOpacity>
-        )}
-      </View>
-    </View>
-  );
-}
-
-const infoStyles = StyleSheet.create({
-  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 16, paddingHorizontal: 16, borderBottomWidth: StyleSheet.hairlineWidth },
-  valueGroup: { flexDirection: 'row', alignItems: 'center', gap: 10, flexShrink: 1 },
-  label: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14 },
-  value: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
-});
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },

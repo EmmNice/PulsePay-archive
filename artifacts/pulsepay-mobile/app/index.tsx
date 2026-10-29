@@ -5,6 +5,7 @@ import { Feather } from '@expo/vector-icons';
 import { useAuth } from '@/context/AuthContext';
 import { registrationHref, registrationStop } from '@/lib/registrationGate';
 import { useColors } from '@/hooks/useColors';
+import { TopLoadingBar } from '@/components/TopLoadingBar';
 import { runProbes } from '@/lib/diagnostics';
 import {
   classify,
@@ -53,11 +54,16 @@ function LaunchWait() {
   }, []);
 
   if (!disclose) {
-    return <View style={{ flex: 1, backgroundColor: colors.background }} />;
+    return (
+      <View style={{ flex: 1, backgroundColor: colors.background }}>
+        <TopLoadingBar visible />
+      </View>
+    );
   }
 
   return (
     <View style={[styles.wrap, { backgroundColor: colors.background }]}>
+      <TopLoadingBar visible />
       {}
       <Text style={[styles.waitTitle, { color: colors.foreground }]}>Still connecting…</Text>
       <Text style={[styles.body, { color: colors.mutedForeground }]}>
@@ -121,6 +127,7 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
 
   return (
     <View style={[styles.wrap, { backgroundColor: colors.background }]}>
+      <TopLoadingBar visible={retrying} />
       {}
       <View style={[styles.iconWrap, { backgroundColor: colors.secondary }]}>
         <Feather name={sessionRecoveryIconFor(verdict)} size={30} color={colors.primaryFill} />

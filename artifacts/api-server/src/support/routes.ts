@@ -1408,8 +1408,14 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       if (isTicketPriority(wanted) && wanted !== ticket.priority) {
         await TicketService.setPriority(ticket.id, wanted, actor, "Set when the case was opened");
       }
-      // The person who opened it owns it until they hand it on.
-      await TicketService.assign(ticket.id, adminId, actor, adminName);
+      // The person who opened it owns it until they hand it on. Staff-only accounts have no users
+      // row (the column references users.id), so for them the case simply waits in the Open queue.
+      // The case already exists and the customer has been told, so this must never fail the request.
+      if (admin) {
+        await TicketService.assign(ticket.id, adminId, actor, adminName).catch((err: any) =>
+          console.warn(`[Support] could not assign ${ticket.reference} to its creator:`, err?.message),
+        );
+      }
 
       await auditLog(req, "SUPPORT_CREATE_FOR_CUSTOMER", "support_ticket", ticket.reference, {
         userId: customer.id,

@@ -13,6 +13,7 @@ import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { TopLoadingBar } from '@/components/TopLoadingBar';
 import { useAuth } from '@/context/AuthContext';
 import { Logo } from '@/components/Logo';
 import { LaunchEmergence } from '@/components/LaunchEmergence';
@@ -311,6 +312,7 @@ export default function LoginScreen() {
           </TouchableOpacity>
         </View>
       </ScrollView>
+      <TopLoadingBar visible={loading} />
     </KeyboardAvoidingView>
   );
 }

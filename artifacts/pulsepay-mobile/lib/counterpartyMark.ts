@@ -52,6 +52,7 @@ export interface MarkSource {
 
 const BILL_TYPES = /airtime|data|electric|cable|broadband|bill/i;
 const CARD_TYPES = /card/i;
+const REFUND_TYPES = /refund|reversal|chargeback/i;
 
 /** Which card a card row is about ("USD card issuance fee" → USD), so its network can be looked up. */
 export function cardCurrencyFromText(...texts: Array<string | null | undefined>): 'NGN' | 'USD' | null {
@@ -78,7 +79,10 @@ export function markForTransaction(tx: MarkSource): CounterpartyMarkSpec | null 
   if (BILL_TYPES.test(String(tx.type ?? ''))) {
     const id = billerIdFromText(tx.displayTitle, tx.note);
     const brand = id ? ALL_BRANDS.find((b) => b.id === id) : undefined;
-    return brand ? { kind: 'biller', id: brand.id, billerKind: brand.kind } : null;
+    if (brand) return { kind: 'biller', id: brand.id, billerKind: brand.kind };
+    // A refund that does not name its biller was paid back by PulsePay, so it wears our mark
+    // rather than an empty space.
+    return REFUND_TYPES.test(String(tx.type ?? '')) ? { kind: 'pulsepay' } : null;
   }
   if (CARD_TYPES.test(String(tx.type ?? '')) && !tx.counterpartyBank) {
     return {
@@ -88,6 +92,7 @@ export function markForTransaction(tx: MarkSource): CounterpartyMarkSpec | null 
     };
   }
   const bank = String(tx.counterpartyBank ?? '').trim();
+  if (!bank && REFUND_TYPES.test(String(tx.type ?? ''))) return { kind: 'pulsepay' };
   if (bank) return { kind: 'bank', name: bank, logoUrl: tx.counterpartyBankLogoUrl ?? null };
   return null;
 }

@@ -84,24 +84,6 @@ describe("no dark text colour is applied without a theme override", () => {
   });
 });
 
-describe("the settings rows specifically", () => {
-  it("InfoRow reads its colours from the theme", () => {
-    const src = fs.readFileSync(path.join(ROOT, "app/settings.tsx"), "utf8");
-    const component = src.slice(src.indexOf("function InfoRow"));
-    const body = component.slice(0, component.indexOf("const infoStyles"));
-    expect(body).toMatch(/useColors\(\)/);
-    expect(body).toMatch(/color: colors\.foreground/);
-    expect(body).toMatch(/color: colors\.mutedForeground/);
-    expect(body).toMatch(/borderBottomColor: colors\.border/);
-  });
-
-  it("its StyleSheet carries geometry only", () => {
-    const src = fs.readFileSync(path.join(ROOT, "app/settings.tsx"), "utf8");
-    const block = src.slice(src.indexOf("const infoStyles"));
-    expect(block).not.toMatch(/color:\s*'#/);
-  });
-});
-
 describe("the detector itself works", () => {
   it("treats near-black as dark and near-white as light", () => {
     expect(lightness("#0F172A")).toBeLessThan(0.2);

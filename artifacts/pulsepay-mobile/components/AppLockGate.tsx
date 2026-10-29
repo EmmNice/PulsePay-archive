@@ -15,6 +15,7 @@ import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { TopLoadingBar } from '@/components/TopLoadingBar';
 import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/Button';
 import { Avatar } from '@/components/Avatar';
@@ -532,6 +533,8 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
           <ActivityIndicator color={colors.primary} />
         </View>
       )}
+      {/* Checking the passcode or password: the line across the top says it is working. */}
+      <TopLoadingBar visible={locked && busy} testID="lock-loading-bar" />
     </View>
   );
 }
