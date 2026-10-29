@@ -31,6 +31,7 @@ export interface ChatSession {
   preview: string | null;
   triageState: TriageState;
   agentStaffId: string | null;
+  agentPhotoUrl: string | null;
   agentName: string | null;
   waitingSince: string | null;
   claimedAt: string | null;
@@ -85,6 +86,7 @@ function mapSession(r: any): ChatSession {
     preview: r.preview ?? null,
     triageState: normaliseTriage(r.triage_state),
     agentStaffId: r.agent_staff_id ?? null,
+    agentPhotoUrl: r.agent_photo_url ?? null,
     agentName: r.agent_name ?? null,
     waitingSince: r.waiting_since ?? null,
     claimedAt: r.claimed_at ?? null,
@@ -778,6 +780,19 @@ export async function takeOverSession(
     });
     await notify(client, sessionId, { status: true, queue: true });
     await client.query("COMMIT");
+    // The agent's photo, best-effort and after the takeover is committed, so a missing photo or
+    // staff table can never block a customer from reaching a human.
+    try {
+      const photo = await pool.query(
+        `UPDATE support_chat_sessions
+            SET agent_photo_url = (SELECT photo_url FROM staff_accounts WHERE id = $2)
+          WHERE id = $1 RETURNING agent_photo_url`,
+        [sessionId, staffId],
+      );
+      session.agentPhotoUrl = photo.rows[0]?.agent_photo_url ?? null;
+    } catch {
+      session.agentPhotoUrl = null;
+    }
     return { session, escalation: mapEscalation(escalation.rows[0]), joinedMessage, deduped: false };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});

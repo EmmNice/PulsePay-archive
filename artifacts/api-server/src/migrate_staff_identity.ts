@@ -38,6 +38,10 @@ export function staffIdentityCommands(): string[] {
     `CREATE UNIQUE INDEX IF NOT EXISTS staff_accounts_staff_id_idx ON staff_accounts (staff_id);`,
     `CREATE UNIQUE INDEX IF NOT EXISTS staff_accounts_email_idx ON staff_accounts (email);`,
     `CREATE INDEX IF NOT EXISTS staff_accounts_status_idx ON staff_accounts (status);`,
+    // A profile photo customers see when this person answers them in support chat.
+    `ALTER TABLE staff_accounts ADD COLUMN IF NOT EXISTS photo_url text;`,
+    // The agent's photo, copied onto the chat when they take it over (customers never see staff ids).
+    `ALTER TABLE IF EXISTS support_chat_sessions ADD COLUMN IF NOT EXISTS agent_photo_url text;`,
 
     `
     CREATE TABLE IF NOT EXISTS staff_webauthn_credentials (

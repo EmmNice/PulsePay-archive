@@ -1,3 +1,9 @@
+/**
+ * PulsePay's own logo colour. Like Visa's blue or Glo's green, a brand mark keeps its colour in every
+ * theme; only the app's own accents follow the theme.
+ */
+export const PULSEPAY_BRAND_FILL = '#D0472F';
+
 const colors = {
   light: {
     text: '#151A21',

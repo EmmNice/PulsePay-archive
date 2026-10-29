@@ -79,7 +79,7 @@ describe("live-chat realtime contracts", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(customer.frames).toContainEqual({
       t: "status", sessionId: 7, status: "WITH_AGENT", state: "HUMAN_ACTIVE",
-      contractVersion: 2, agentName: "Ada Obi",
+      contractVersion: 2, agentName: "Ada Obi", agentPhotoUrl: null,
     });
     expect(staff.frames).toContainEqual({
       t: "queue", sessionId: 7, status: "HUMAN_ACTIVE", updatedAt: state.session.updatedAt,

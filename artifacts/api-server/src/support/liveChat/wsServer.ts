@@ -142,6 +142,7 @@ async function onConnection(
       sessionId: session!.id,
       ...contract,
       agentName: session!.agentName,
+      agentPhotoUrl: session!.agentPhotoUrl ?? null,
       sinceSeq,
       serverTime: new Date().toISOString(),
     });

@@ -63,6 +63,15 @@ export function supportAiCommands(): string[] {
      )`,
     `CREATE INDEX IF NOT EXISTS support_kb_entries_active_idx
        ON support_kb_entries (is_active, priority DESC)`,
+    // Training documents (PDF, Word, text). Each is split into sections stored as KB entries.
+    `CREATE TABLE IF NOT EXISTS support_kb_documents (
+       id SERIAL PRIMARY KEY, title TEXT NOT NULL, filename TEXT NOT NULL, kind VARCHAR NOT NULL,
+       bytes INTEGER NOT NULL DEFAULT 0, chars INTEGER NOT NULL DEFAULT 0, sections INTEGER NOT NULL DEFAULT 0,
+       category VARCHAR, is_active BOOLEAN NOT NULL DEFAULT TRUE, created_by VARCHAR,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+    `ALTER TABLE support_kb_entries ADD COLUMN IF NOT EXISTS document_id INTEGER`,
+    `CREATE INDEX IF NOT EXISTS support_kb_entries_document_idx ON support_kb_entries (document_id)`,
 
     `CREATE TABLE IF NOT EXISTS support_handoffs (
        id SERIAL PRIMARY KEY, reference TEXT NOT NULL, user_id VARCHAR, account_number VARCHAR,
@@ -98,6 +107,7 @@ export function supportAiCommands(): string[] {
     // Existing deployments still carry the original default and generated CHECK name. Drop every
     // CHECK that constrains status before transforming rows, without assuming its generated name.
     `ALTER TABLE support_chat_sessions ALTER COLUMN status DROP DEFAULT`,
+    `ALTER TABLE support_chat_sessions ADD COLUMN IF NOT EXISTS agent_photo_url text`,
     `DO $$
        DECLARE constraint_name text;
        BEGIN

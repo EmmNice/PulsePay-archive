@@ -55,8 +55,14 @@ function collectionReply(state: TriageState): string {
   const guidance = verifiedGuidance(state);
   const prompt = nextCollectionPrompt(state);
   if (guidance) return `${guidance}\n\n${prompt}`;
+  // Asked for a person: say so plainly, then gather what the team needs (name, email and account
+  // number come from the signed-in account, so they are never asked for).
+  if (state.humanRequested) {
+    return `Sure, I'll connect you with someone from our support team. Fill in the short form below and they'll pick it up, or tell me here:\n\n${prompt}`;
+  }
   if (state.noVerifiedKnowledge) {
-    return `I couldn't find a verified knowledge-base answer for this issue, so I won't guess.\n\n${prompt}`;
+    // Never mention internal tooling to a customer; just keep helping.
+    return `I'm sorry about that. Let me get the details so the right person can sort it out.\n\n${prompt}`;
   }
   return prompt;
 }

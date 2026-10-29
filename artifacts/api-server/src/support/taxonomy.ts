@@ -37,6 +37,7 @@ export const SUPPORT_CATEGORIES: Category[] = [
       { id: "transaction_failed", label: "Payment failed but I was debited", sensitive: true },
       { id: "wrong_amount", label: "Wrong amount was charged", sensitive: true },
       { id: "token_missing", label: "Electricity token not received" },
+      { id: "pending", label: "Purchase is still pending", sensitive: true },
       COMMON_OTHER,
     ],
   },

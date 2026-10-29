@@ -7,10 +7,10 @@ import { CHAT_NOTIFY_CHANNEL, messagesSince, sessionById, type ChatMessage, type
 export type WireMessage = Omit<ChatMessage, "authorStaffId"> & { authorStaffId?: string | null };
 
 export type ServerFrame =
-  | { t: "hello"; sessionId: number; status: SessionStatus | LegacyCustomerStatus; state: SessionStatus; contractVersion: 2; agentName: string | null; sinceSeq: number; serverTime: string }
+  | { t: "hello"; sessionId: number; status: SessionStatus | LegacyCustomerStatus; state: SessionStatus; contractVersion: 2; agentName: string | null; agentPhotoUrl?: string | null; sinceSeq: number; serverTime: string }
   | { t: "queue_hello"; serverTime: string }
   | { t: "message"; message: WireMessage }
-  | { t: "status"; sessionId: number; status: SessionStatus | LegacyCustomerStatus; state: SessionStatus; contractVersion: 2; agentName: string | null }
+  | { t: "status"; sessionId: number; status: SessionStatus | LegacyCustomerStatus; state: SessionStatus; contractVersion: 2; agentName: string | null; agentPhotoUrl?: string | null }
   | { t: "queue"; sessionId: number; status: SessionStatus; updatedAt: string }
   | { t: "pong" }
   | { t: "error"; code: string; message: string };
@@ -110,6 +110,7 @@ async function broadcastStatus(sessionId: number): Promise<void> {
           sessionId,
           ...contract,
           agentName: session.agentName,
+          agentPhotoUrl: session.agentPhotoUrl ?? null,
         });
       }
       // Staff sockets also form the existing authenticated admin realtime audience. Queue events

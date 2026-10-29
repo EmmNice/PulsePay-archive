@@ -102,7 +102,7 @@ export function PinKeypad({
   };
 
   return (
-    <View style={styles.wrap}>
+    <View style={[styles.wrap, lock && styles.lockWrap]}>
       {}
       <Animated.View style={[styles.boxes, lock && styles.lockDots, { transform: [{ translateX: shake }] }]}>
         {Array.from({ length }).map((_, i) => {
@@ -238,12 +238,14 @@ const styles = StyleSheet.create({
   deleteText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 16 },
 
   // The app lock, after Kuda.
-  lockDots: { gap: 30, paddingVertical: 18 },
+  // Full width, so the three columns reach the screen edges as Kuda's do.
+  lockWrap: { alignSelf: 'stretch', width: '100%' },
+  lockDots: { gap: 30, paddingVertical: 14 },
   lockDot: { width: 8, height: 8, borderRadius: 4 },
   lockDotFilled: { width: 10, height: 10, borderRadius: 5 },
-  lockKeypad: { alignSelf: 'stretch', gap: 26, marginTop: 28 },
-  lockKeyRow: { justifyContent: 'space-between', gap: 0, paddingHorizontal: 4 },
-  lockKey: { width: 90, height: 64, borderRadius: 32 },
-  lockKeyText: { fontSize: 34 },
+  lockKeypad: { alignSelf: 'stretch', gap: 18, marginTop: 20 },
+  lockKeyRow: { justifyContent: 'space-between', gap: 0, paddingHorizontal: 0 },
+  lockKey: { width: 96, height: 62, borderRadius: 31 },
+  lockKeyText: { fontSize: 36, letterSpacing: -0.5 },
   lockActionText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 16 },
 });

@@ -42,6 +42,7 @@ const CATEGORY_PATTERNS: Array<{ category: string; issueType: string; pattern: R
   { category: "transfer", issueType: "transaction_failed", pattern: /\btransfer\b.{0,35}\b(?:failed|declined|debited)\b/i },
   { category: "transfer", issueType: "transaction_reversed", pattern: /\btransfer\b.{0,35}\b(?:reversed|reversal)\b/i },
   { category: "transfer", issueType: "delayed", pattern: /\btransfer\b.{0,35}\b(?:pending|delayed|taking too long)\b/i },
+  { category: "payment", issueType: "pending", pattern: /\b(?:airtime|data|electricity|cable|dstv|gotv|recharge|top[- ]?up|purchase|bill)\b.{0,45}\b(?:pending|processing|stuck|delayed|taking too long)\b|\b(?:pending|stuck)\b.{0,30}\b(?:airtime|data|electricity|cable|purchase|recharge)\b/i },
   { category: "payment", issueType: "not_delivered", pattern: /\b(?:airtime|data|electricity|payment)\b.{0,45}\b(?:not delivered|not received|missing)\b/i },
   { category: "payment", issueType: "transaction_failed", pattern: /\bpayment\b.{0,35}\b(?:failed|debited)\b/i },
   { category: "payment", issueType: "token_missing", pattern: /\b(?:electricity|meter)\b.{0,25}\btoken\b.{0,25}\b(?:missing|not received)\b/i },
@@ -60,7 +61,7 @@ const CATEGORY_PATTERNS: Array<{ category: string; issueType: string; pattern: R
 const CATEGORY_FALLBACKS: Array<{ category: string; pattern: RegExp }> = [
   { category: "security", pattern: /\b(?:security|fraud|hack|compromis|unauthori[sz]ed)\b/i },
   { category: "transfer", pattern: /\b(?:transfer|recipient|beneficiary)\b/i },
-  { category: "payment", pattern: /\b(?:airtime|data bundle|electricity|payment)\b/i },
+  { category: "payment", pattern: /\b(?:airtime|data(?: bundle| purchase| plan)?|electricity|cable|recharge|top[- ]?up|payment)\b/i },
   { category: "card", pattern: /\bcard\b/i },
   { category: "wallet", pattern: /\b(?:wallet|balance|funding|account number)\b/i },
   { category: "bills", pattern: /\b(?:bill|subscription)\b/i },
@@ -71,7 +72,7 @@ const CATEGORY_FALLBACKS: Array<{ category: string; pattern: RegExp }> = [
 
 const HUMAN_REQUEST = /\b(?:speak|talk|chat|connect|transfer|hand(?:\s+)?over|escalate)\s+(?:me\s+)?(?:to|with)?\s*(?:a\s+|an\s+)?(?:human|person|agent|representative|support specialist|customer service)|\b(?:human|live agent|real person|support agent|customer service representative)\b/i;
 const URGENT = /\b(?:fraud|scam(?:med)?|hack(?:ed)?|compromis(?:e|ed)|account takeover|unauthori[sz]ed|not mine|stolen account)\b|\bi did(?:\s+not|n't)\s+(?:make|authori[sz]e)\s+(?:(?:this|that|the)\s+)?(?:transaction|transfer|payment|charge|debit)\b/i;
-const UNAVAILABLE_REFERENCE = /\b(?:do not|don't|dont|cannot|can't|cant)\s+(?:have|find|see|access)\s+(?:the\s+)?(?:transaction\s+)?(?:reference|ref)|\b(?:reference|ref)\s+(?:is\s+)?(?:unavailable|missing|unknown|not available)|\bno\s+(?:transaction\s+)?(?:reference|ref)\b/i;
+const UNAVAILABLE_REFERENCE = /\b(?:i\s+)?(?:do not|don't|don’t|dont)\s+(?:have|know)\s+(?:it|one|that)\b|\b(?:do not|don't|dont|cannot|can't|cant)\s+(?:have|find|see|access)\s+(?:the\s+)?(?:transaction\s+)?(?:reference|ref)|\b(?:reference|ref)\s+(?:is\s+)?(?:unavailable|missing|unknown|not available)|\bno\s+(?:transaction\s+)?(?:reference|ref)\b/i;
 const NOT_APPLICABLE_REFERENCE = /\b(?:reference|ref)\s+(?:is\s+)?(?:not applicable|n\/?a)|\b(?:not applicable|n\/?a)\s+(?:for\s+)?(?:the\s+)?(?:reference|ref)\b/i;
 const TROUBLESHOOTING = /\b(?:i\s+)?(?:already\s+)?(?:tried|checked|restarted|updated|waited|retried|contacted|followed|confirmed|cleared|reinstalled)|\b(?:not tried anything|tried nothing|no troubleshooting)\b/i;
 const ISSUE_LANGUAGE = /\b(?:failed|failing|pending|missing|wrong|declined|blocked|locked|charged|debited|refund|reversal|problem|issue|error|cannot|can't|cant|didn't|did not|not received|not working|stolen|fraud|hack|compromis|unauthori[sz]ed)\b/i;
@@ -301,9 +302,9 @@ export function nextCollectionPrompt(state: TriageState): string {
   const next = requiredMissing(state)[0] ?? null;
   switch (next) {
     case "category":
-      return "Briefly tell me what you need help with, such as a transfer, payment, card, wallet, account, KYC, or security issue.";
+      return "What do you need help with? For example a transfer, airtime or data, a card, your wallet, your account or verification.";
     case "reference":
-      return "Share the relevant transaction or case reference. If you cannot access one or it does not apply, say “reference unavailable” or “not applicable”.";
+      return "If you have the transaction reference (it's on the receipt), please share it. If not, just say “I don't have it”.";
     case "description":
       return "In one or two sentences, tell me what happened and what you expected to happen.";
     case "troubleshooting":

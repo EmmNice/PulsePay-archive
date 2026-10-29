@@ -24,6 +24,7 @@ import { DateField } from '@/components/DateField';
 import { SelectField } from '@/components/SelectField';
 import { PinSheet } from '@/components/PinSheet';
 import { PulsePayMark } from '@/components/PulsePayMark';
+import { PULSEPAY_BRAND_FILL } from '@/constants/colors';
 import { api, ApiError, formatNaira, parseAmount } from '@/lib/api';
 import { toUserMessage } from '@/lib/errors';
 import { filterBanks } from '@/lib/transferLogic';
@@ -424,8 +425,8 @@ function BankTile({ code, name }: { code: string; name: string }) {
   const colors = useColors();
   if (code === PULSEPAY_BANK.code) {
     return (
-      <View style={[styles.bankMark, { backgroundColor: colors.primaryFill }]}>
-        <PulsePayMark size={18} color={colors.primaryForeground} />
+      <View style={[styles.bankMark, { backgroundColor: PULSEPAY_BRAND_FILL }]}>
+        <PulsePayMark size={18} color="#FFFFFF" />
       </View>
     );
   }

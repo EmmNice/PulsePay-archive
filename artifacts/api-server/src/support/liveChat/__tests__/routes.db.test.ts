@@ -304,4 +304,27 @@ describe("professional support HTTP authorization and takeover", () => {
     expect(retryResolve.status).toBe(200);
     expect(await retryResolve.json()).toMatchObject({ deduped: true, session: { status: "RESOLVED" } });
   });
+
+  it("queues the chat for a person in one step from the handover form", async () => {
+    const h = { "Content-Type": "application/json", "x-user-id": "customer-form" };
+    const opened = await fetch(`${base}/api/support/chat/sessions`, { method: "POST", headers: h, body: JSON.stringify({ fresh: true }) });
+    const id = ((await opened.json()) as any).session.id;
+    const post = (body: unknown) =>
+      fetch(`${base}/api/support/chat/sessions/${id}/handover-form`, { method: "POST", headers: h, body: JSON.stringify(body) });
+
+    expect((await post({ email: "nope", accountNumber: "123", whatHappened: "x" })).status).toBe(400);
+
+    const ok = await post({
+      email: "godson@example.com",
+      accountNumber: "1100097175",
+      whatHappened: "My data purchase has been pending for over two hours",
+    });
+    expect(ok.status).toBe(200);
+    const body = (await ok.json()) as any;
+    expect(body.handover).toBe(true);
+    expect(body.session).toMatchObject({ status: "WAITING_AGENT", state: "ESCALATION_PENDING" });
+    expect(await store.escalationForSession(id)).toMatchObject({
+      issueDescription: expect.stringContaining("pending for over two hours"),
+    });
+  });
 });

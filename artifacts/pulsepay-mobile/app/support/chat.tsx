@@ -13,12 +13,16 @@ import {
   View,
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
+import { Image } from 'expo-image';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColors } from '@/hooks/useColors';
 import { AssistMark } from '@/components/brand/AssistMark';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useLiveChat, type LiveChatMessage, type LiveChatSession } from '@/lib/liveChat';
+import { HandoverForm } from '@/components/HandoverForm';
+import { useAuth } from '@/context/AuthContext';
+import { useAccountNumber } from '@/hooks/useAccountNumber';
 
 const GREETING =
   "Hi! You're chatting with PulsePay Support. Ask me anything and I'll do my best to help. " +
@@ -42,6 +46,8 @@ export default function SupportChatScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const flatListRef = useRef<FlatList>(null);
+  const { user } = useAuth();
+  const { accountNumber } = useAccountNumber();
 
   const {
     session,
@@ -56,6 +62,7 @@ export default function SupportChatScreen() {
     loadError,
     send,
     startNew,
+    reload,
     refreshSessions,
     openSession,
     noteDraftChanged,
@@ -129,6 +136,7 @@ export default function SupportChatScreen() {
     }
   }, [refreshSessions]);
 
+  const agentPhoto = session?.agentPhotoUrl ?? null;
   const renderMessage = useCallback(
     ({ item }: { item: LiveChatMessage }) => {
       const isCustomer = item.author === 'customer';
@@ -156,7 +164,9 @@ export default function SupportChatScreen() {
                 { backgroundColor: isAgent ? `${colors.success}1F` : `${colors.primary}18` },
               ]}
             >
-              {isAgent ? (
+              {isAgent && agentPhoto ? (
+                <Image source={{ uri: agentPhoto }} style={styles.avatarPhoto} contentFit="cover" />
+              ) : isAgent ? (
                 <Feather name="user" size={13} color={colors.success} />
               ) : (
                 <AssistMark size={13} color={colors.primary} strokeWidth={2} />
@@ -186,7 +196,7 @@ export default function SupportChatScreen() {
         </View>
       );
     },
-    [colors],
+    [colors, agentPhoto],
   );
 
   const renderHistoryRow = useCallback(
@@ -224,6 +234,7 @@ export default function SupportChatScreen() {
     <View style={[styles.flex, { backgroundColor: CHAT.paper }]}>
       <ChatHeader
         agent={session?.agentName ?? null}
+        agentPhoto={agentPhoto}
         title="PulsePay Support"
         subtitle={subtitle}
         right={
@@ -336,7 +347,15 @@ export default function SupportChatScreen() {
               </View>
             }
             ListFooterComponent={
-              sending ? (
+              session && session.status === 'AI_ACTIVE' && session.triage?.humanRequested && !sending ? (
+                <HandoverForm
+                  sessionId={session.id}
+                  email={user?.email ?? null}
+                  accountNumber={accountNumber ?? null}
+                  accent={colors.primaryFill}
+                  onSubmitted={() => void reload().catch(() => undefined)}
+                />
+              ) : sending ? (
                 <View style={[styles.messageBubbleWrap, styles.assistantBubbleWrap]}>
                   <View style={[styles.avatar, { backgroundColor: `${colors.primary}18` }]}>
                     <AssistMark size={13} color={colors.primary} strokeWidth={2} />
@@ -433,7 +452,19 @@ export default function SupportChatScreen() {
 /** The team, as on Kuda: the PulsePay mark, then the agent on this chat, or the team's initials. */
 const TEAM = ['S', 'T'];
 
-function ChatHeader({ title, subtitle, right, agent }: { title: string; subtitle: string; right?: React.ReactNode; agent: string | null }) {
+function ChatHeader({
+  title,
+  subtitle,
+  right,
+  agent,
+  agentPhoto,
+}: {
+  title: string;
+  subtitle: string;
+  right?: React.ReactNode;
+  agent: string | null;
+  agentPhoto: string | null;
+}) {
   const faces = agent ? [agent.charAt(0).toUpperCase()] : TEAM;
   const insets = useSafeAreaInsets();
   return (
@@ -445,17 +476,26 @@ function ChatHeader({ title, subtitle, right, agent }: { title: string; subtitle
         <View style={[styles.face, { backgroundColor: CHAT.ours, zIndex: 3 }]}>
           <AssistMark size={16} color={CHAT.ink} strokeWidth={2} />
         </View>
-        {faces.map((f, i) => (
-          <View key={`${f}-${i}`} style={[styles.face, styles.faceOverlap, { backgroundColor: '#D0472F', zIndex: 2 - i }]}>
-            <Text style={styles.faceText}>{f}</Text>
+        {agent && agentPhoto ? (
+          <View style={[styles.face, styles.faceOverlap, { zIndex: 2, overflow: 'hidden' }]}>
+            <Image source={{ uri: agentPhoto }} style={styles.facePhoto} contentFit="cover" />
           </View>
-        ))}
+        ) : (
+          faces.map((f, i) => (
+            <View key={`${f}-${i}`} style={[styles.face, styles.faceOverlap, { backgroundColor: '#D0472F', zIndex: 2 - i }]}>
+              <Text style={styles.faceText}>{f}</Text>
+            </View>
+          ))
+        )}
       </View>
       <View style={{ flex: 1, minWidth: 0 }}>
-        <Text style={[styles.chatHeaderTitle, { color: CHAT.ink }]} numberOfLines={1}>{title}</Text>
+        <Text style={[styles.chatHeaderTitle, { color: CHAT.ink }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>
+          {title}
+        </Text>
+        {/* Two lines allowed, so "Usually replies in a few minutes" is never cut off. */}
         <View style={styles.chatHeaderSubRow}>
-          <Feather name="clock" size={12} color={CHAT.muted} />
-          <Text style={[styles.chatHeaderSub, { color: CHAT.muted }]} numberOfLines={1}>{subtitle}</Text>
+          <Feather name="clock" size={12} color={CHAT.muted} style={{ marginTop: 2 }} />
+          <Text style={[styles.chatHeaderSub, { color: CHAT.muted }]} numberOfLines={2}>{subtitle}</Text>
         </View>
       </View>
       {right}
@@ -468,10 +508,12 @@ const styles = StyleSheet.create({
   faces: { flexDirection: 'row', alignItems: 'center' },
   face: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#FFFFFF' },
   faceOverlap: { marginLeft: -10 },
+  facePhoto: { width: '100%', height: '100%' },
+  avatarPhoto: { width: '100%', height: '100%', borderRadius: 999 },
   faceText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 13, color: '#FFFFFF' },
-  chatHeaderTitle: { fontFamily: 'PlusJakartaSans_800ExtraBold', fontSize: 18 },
-  chatHeaderSubRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 1 },
-  chatHeaderSub: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
+  chatHeaderTitle: { fontFamily: 'PlusJakartaSans_800ExtraBold', fontSize: 17 },
+  chatHeaderSubRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 5, marginTop: 1 },
+  chatHeaderSub: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5, flexShrink: 1, lineHeight: 16 },
   flex: { flex: 1 },
   loadingWrap: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   messagesList: { paddingHorizontal: 16, paddingTop: 12 },
@@ -486,6 +528,7 @@ const styles = StyleSheet.create({
     marginLeft: 2,
   },
   avatar: {
+    overflow: 'hidden',
     width: 26,
     height: 26,
     borderRadius: 13,
@@ -525,7 +568,7 @@ const styles = StyleSheet.create({
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 12,
   },
-  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 18 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   historyPanel: {
     marginHorizontal: 16,
     marginTop: 10,

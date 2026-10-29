@@ -1,7 +1,7 @@
 import crypto from "crypto";
 
 import bcrypt from "bcryptjs";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import type { Express, Request, Response } from "express";
 import rateLimit from "express-rate-limit";
 
@@ -396,8 +396,62 @@ export function registerStaffRoutes(app: Express): void {
     res.json({ staff: req.staff, authority: describeStaffAuthority(normaliseRoles(req.staff?.roles)) });
   });
 
-  app.get("/api/staff/me", staffGate, (req: Request, res: Response) => {
-    res.json({ staff: req.staff, authority: describeStaffAuthority(normaliseRoles(req.staff?.roles)) });
+  app.get("/api/staff/me", staffGate, async (req: Request, res: Response) => {
+    let photoUrl: string | null = null;
+    try {
+      const r: any = await db.execute(sql`SELECT photo_url FROM staff_accounts WHERE id = ${req.staff!.id}`);
+      photoUrl = (r?.rows ?? r)?.[0]?.photo_url ?? null;
+    } catch {
+      photoUrl = null;
+    }
+    res.json({
+      staff: req.staff ? { ...req.staff, photoUrl } : null,
+      authority: describeStaffAuthority(normaliseRoles(req.staff?.roles)),
+    });
+  });
+
+  /*
+   * The staff member's own profile photo, shown to customers when they answer a support chat.
+   * A small JPEG/PNG/WebP data URL (the console resizes it before upload). Copied onto any chat
+   * they are on right now, so the customer sees it without waiting for a new chat.
+   */
+  const STAFF_PHOTO_MAX_CHARS = 350_000;
+  app.put("/api/staff/me/photo", staffGate, async (req: Request, res: Response) => {
+    try {
+      const dataUrl = String(req.body?.dataUrl ?? "");
+      if (!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUrl)) {
+        res.status(400).json({ message: "Choose a PNG, JPEG or WebP image." });
+        return;
+      }
+      if (dataUrl.length > STAFF_PHOTO_MAX_CHARS) {
+        res.status(413).json({ message: "That image is too large. Please choose a smaller one." });
+        return;
+      }
+      await db.execute(sql`UPDATE staff_accounts SET photo_url = ${dataUrl}, updated_at = now() WHERE id = ${req.staff!.id}`);
+      await db.execute(sql`UPDATE support_chat_sessions SET agent_photo_url = ${dataUrl}
+        WHERE agent_staff_id = ${req.staff!.id} AND status = 'HUMAN_ACTIVE'`).catch(() => {});
+      await recordStaffAudit({
+        actorStaffId: req.staff!.staffId,
+        action: "STAFF_PHOTO_UPDATE",
+        targetType: "staff_account",
+        targetId: req.staff!.id,
+        ipAddress: getClientIp(req),
+      });
+      res.json({ ok: true, photoUrl: dataUrl });
+    } catch (e) {
+      internalError(res, e);
+    }
+  });
+
+  app.delete("/api/staff/me/photo", staffGate, async (req: Request, res: Response) => {
+    try {
+      await db.execute(sql`UPDATE staff_accounts SET photo_url = NULL, updated_at = now() WHERE id = ${req.staff!.id}`);
+      await db.execute(sql`UPDATE support_chat_sessions SET agent_photo_url = NULL
+        WHERE agent_staff_id = ${req.staff!.id} AND status = 'HUMAN_ACTIVE'`).catch(() => {});
+      res.json({ ok: true, photoUrl: null });
+    } catch (e) {
+      internalError(res, e);
+    }
   });
 
   app.post("/api/staff/webauthn/register/options", staffGate, async (req: Request, res: Response) => {

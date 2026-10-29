@@ -6,6 +6,7 @@ import { MastercardMark, VerveMark, VisaMark } from '@/components/CardItem';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { useColors } from '@/hooks/useColors';
+import { PULSEPAY_BRAND_FILL } from '@/constants/colors';
 import { ProviderMark } from '@/components/ProviderMark';
 import { PulsePayMark } from '@/components/PulsePayMark';
 import { LOGO_REQUEST_HEADERS } from '@/lib/billerLogos';
@@ -139,8 +140,8 @@ export function CounterpartyLogo({ spec, size = 40 }: { spec: CounterpartyMarkSp
   if (!spec) return null;
   if (spec.kind === 'pulsepay') {
     return (
-      <View style={[styles.tile, { width: size, height: size, borderRadius: size / 2, backgroundColor: colors.primaryFill }]}>
-        <PulsePayMark size={Math.round(size * 0.5)} color={colors.primaryForeground} />
+      <View style={[styles.tile, { width: size, height: size, borderRadius: size / 2, backgroundColor: PULSEPAY_BRAND_FILL }]}>
+        <PulsePayMark size={Math.round(size * 0.5)} color="#FFFFFF" />
       </View>
     );
   }

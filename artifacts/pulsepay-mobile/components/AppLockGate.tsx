@@ -378,7 +378,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
           ]}
           accessibilityViewIsModal
         >
-          <ScrollView style={styles.lockScroll} contentContainerStyle={styles.lockBody} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+          <ScrollView style={styles.lockScroll} contentContainerStyle={[styles.lockBody, passcodeOnly && styles.lockBodyPasscode]} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             {}
             <Avatar url={user?.profileImageUrl} size={84} fallback={initials(user ?? {})} radius={42} />
 
@@ -550,8 +550,10 @@ const styles = StyleSheet.create({
   lockBody: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', gap: 6, paddingBottom: 12 },
   lockWelcome: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15 },
   lockTitle: { fontFamily: 'PlusJakartaSans_800ExtraBold', fontSize: 26, marginTop: 16 },
-  lockTitleKuda: { fontSize: 30, letterSpacing: 0.5, marginTop: 22 },
-  passcode: { width: '100%', alignItems: 'center', gap: 6, marginTop: 56 },
+  lockTitleKuda: { fontSize: 32, letterSpacing: 0.2, marginTop: 20 },
+  passcode: { width: '100%', alignItems: 'center', gap: 6, marginTop: 40 },
+  // Top-aligned with the passcode keypad, so a tall keypad never pushes the photo off the top.
+  lockBodyPasscode: { justifyContent: 'flex-start', paddingTop: 8 },
   passcodeLabel: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   passcodeText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   emailChip: {

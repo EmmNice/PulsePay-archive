@@ -7,7 +7,7 @@ import { eq } from "drizzle-orm";
 import { supportChatLimiter } from "../../security";
 import type { AssistantTurn } from "./assistant.js";
 import { customerStateContract } from "./contract.js";
-import { customerTriage } from "./triage.js";
+import { collectFromCustomer, customerTriage, withHandoverReason } from "./triage.js";
 import { drainSupportNotificationIntents } from "./notificationWorker.js";
 import { processSupportTurn } from "./workflow.js";
 import * as store from "./store.js";
@@ -46,6 +46,7 @@ function customerSession(session: store.ChatSession) {
     preview: session.preview,
     triage: customerTriage(session.triageState),
     agentName: session.agentName,
+    agentPhotoUrl: session.agentPhotoUrl ?? null,
     waitingSince: session.waitingSince,
     claimedAt: session.claimedAt,
     closedAt: session.closedAt,
@@ -252,6 +253,67 @@ export function registerLiveChatRoutes(app: Express, deps: Deps): void {
       }
     },
   );
+
+  /*
+   * The "talk to a person" form. When the customer asks for a human, the app shows a short form
+   * (email, account number, what happened, optional reference). Submitting it fills the dossier
+   * the queue needs in one step and places the chat in the professional support queue, instead of
+   * walking the customer through five questions.
+   */
+  app.post("/api/support/chat/sessions/:id/handover-form", isAuthenticated, supportChatLimiter, async (req: any, res) => {
+    const session = await ownedSession(req, res);
+    if (!session) return;
+    try {
+      const email = String(req.body?.email ?? "").trim().slice(0, 200);
+      const accountNumber = String(req.body?.accountNumber ?? "").replace(/\D/g, "");
+      const whatHappened = String(req.body?.whatHappened ?? "").trim().slice(0, 1500);
+      const reference = String(req.body?.reference ?? "").trim().slice(0, 80);
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+        return void res.status(400).json({ code: "EMAIL_INVALID", message: "Enter the email address on your PulsePay account." });
+      }
+      if (accountNumber.length !== 10) {
+        return void res.status(400).json({ code: "ACCOUNT_NUMBER_INVALID", message: "Enter your 10-digit PulsePay account number." });
+      }
+      if (whatHappened.length < 8) {
+        return void res.status(400).json({ code: "DESCRIPTION_REQUIRED", message: "Tell us briefly what happened." });
+      }
+      if (session.status === "ESCALATION_PENDING" || session.status === "HUMAN_ACTIVE") {
+        return void res.json({ session: customerSession(session), alreadyQueued: true });
+      }
+      if (session.status !== "AI_ACTIVE") {
+        return void res.status(409).json({ code: "CHAT_CLOSED", message: "This chat has ended. Start a new one to reach the team." });
+      }
+
+      await store.updateTriage(session.id, (current) => {
+        let next = collectFromCustomer(current, whatHappened);
+        if (reference) next = collectFromCustomer(next, `reference ${reference}`);
+        return withHandoverReason(
+          {
+            ...next,
+            humanRequested: true,
+            category: next.category ?? "other",
+            description: `${whatHappened} (Contact email: ${email}. Account number: ${accountNumber}.)`,
+            referenceDisposition: next.referenceDisposition === "unknown" ? "unavailable" : next.referenceDisposition,
+            troubleshooting: next.troubleshooting.length ? next.troubleshooting : ["Customer asked for a person and filled in the support form"],
+            expectedResolution: next.expectedResolution ?? "Speak to a support specialist",
+          },
+          "Customer asked for a person and filled in the support form",
+        );
+      }, ["AI_ACTIVE"]);
+
+      const reply =
+        "Thank you. Your details are with our support team and you're in the queue. " +
+        "Stay on this chat and a specialist will reply here.";
+      const dossier = await store.createEscalation(session.id, reply, `handover-form:${session.id}`);
+      void drainSupportNotificationIntents().catch(() => {});
+      const current = (await store.sessionById(session.id))!;
+      res.json({ session: customerSession(current), reply: dossier?.created ? reply : null, handover: true });
+    } catch (err: any) {
+      if (sendStateError(res, err)) return;
+      console.error("[LiveChat] handover form failed:", err?.message);
+      res.status(500).json({ message: "Could not send your details. Please try again." });
+    }
+  });
 
   // Kept for old clients. Handover remains backend/assistant-led; this endpoint never creates one.
   app.post("/api/support/chat/sessions/:id/request-agent", isAuthenticated, async (req: any, res) => {

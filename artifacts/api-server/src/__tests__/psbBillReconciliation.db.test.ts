@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 
@@ -18,11 +18,12 @@ vi.mock("../db", () => ({
 const getTopupStatus = vi.fn();
 const getBillsPaymentStatus = vi.fn();
 let recoveryEnabled = true;
+let sandboxHost = true;
 
 vi.mock("../psb-vas", () => ({
   psbVasEnabled: false,
   get psbVasRecoveryEnabled() { return recoveryEnabled; },
-  vasSandboxMode: () => true,
+  vasSandboxMode: () => sandboxHost,
   toPsbNetworkName: (n: string) => n.trim().toUpperCase(),
   purchaseAirtime: vi.fn(),
   purchaseData: vi.fn(),
@@ -255,7 +256,42 @@ describe("a stated verdict is acted on", () => {
   });
 });
 
-describe("silence is not a verdict", () => {
+describe("sandbox testing returns an unconfirmed vend", () => {
+  it("refunds once past the deadline when the provider never confirmed it", async () => {
+    sandboxHost = true;
+    const { walletId, txId } = await seedProcessing({ minutesOld: 90, balance: "500.00" });
+    getTopupStatus.mockResolvedValue({ status: "pending" });
+
+    await reconcilePendingBills();
+    await reconcilePendingBills();
+
+    const row = await rowOf(txId);
+    expect(row.status).toBe("refunded");
+    expect(row.reconciliation_status).toBe("RESOLVED");
+    expect(await refundRows(txId)).toHaveLength(1);
+    expect(Number(await balanceOf(walletId))).toBeGreaterThan(500);
+  });
+
+  it("can be switched off, and then escalates instead", async () => {
+    sandboxHost = true;
+    process.env.SANDBOX_REFUND_UNRESOLVED_BILLS = "false";
+    try {
+      const { txId } = await seedProcessing({ minutesOld: 90 });
+      getTopupStatus.mockResolvedValue({ status: "pending" });
+      await reconcilePendingBills();
+      const row = await rowOf(txId);
+      expect(row.status).toBe("processing");
+      expect(row.reconciliation_status).toBe("REQUIRED");
+    } finally {
+      delete process.env.SANDBOX_REFUND_UNRESOLVED_BILLS;
+    }
+  });
+});
+
+describe("silence is not a verdict (live)", () => {
+  beforeEach(() => { sandboxHost = false; });
+  afterEach(() => { sandboxHost = true; });
+
   it("leaves an unresolved row alone while it is within the deadline", async () => {
     const { walletId, txId } = await seedProcessing({ minutesOld: 5 });
     getTopupStatus.mockResolvedValue({ status: "pending" });
@@ -270,7 +306,7 @@ describe("silence is not a verdict", () => {
   });
 
   it("escalates past the deadline WITHOUT refunding", async () => {
-    const { walletId, txId } = await seedProcessing({ minutesOld: 90, balance: "500.00" });
+    const { walletId, txId } = await seedProcessing({ minutesOld: 26 * 60, balance: "500.00" });
     getTopupStatus.mockResolvedValue({ status: "pending" });
 
     await reconcilePendingBills();
@@ -284,7 +320,7 @@ describe("silence is not a verdict", () => {
   });
 
   it("escalates rather than refunds when 9PSB has no record of the reference", async () => {
-    const { walletId, txId } = await seedProcessing({ minutesOld: 90 });
+    const { walletId, txId } = await seedProcessing({ minutesOld: 26 * 60 });
     getTopupStatus.mockResolvedValue({ status: "404" });
 
     await reconcilePendingBills();
@@ -296,7 +332,7 @@ describe("silence is not a verdict", () => {
   });
 
   it("uses the bills endpoint for electricity and cable, and escalates those too", async () => {
-    const { walletId, txId } = await seedProcessing({ minutesOld: 90, type: "cable" });
+    const { walletId, txId } = await seedProcessing({ minutesOld: 26 * 60, type: "cable" });
     getBillsPaymentStatus.mockResolvedValue({ status: "pending" });
 
     await reconcilePendingBills();
@@ -311,6 +347,8 @@ describe("silence is not a verdict", () => {
 });
 
 describe("requery bookkeeping", () => {
+  beforeEach(() => { sandboxHost = false; });
+  afterEach(() => { sandboxHost = true; });
   it("records the attempt and the provider's own words, before interpreting them", async () => {
     const { txId } = await seedProcessing({ minutesOld: 5 });
     getTopupStatus.mockResolvedValue({ status: "pending" });

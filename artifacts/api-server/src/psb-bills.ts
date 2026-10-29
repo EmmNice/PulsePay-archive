@@ -27,7 +27,7 @@ import { recordProviderCost } from "./billProviderCost.js";
 /* 9PSB rejects anything that is not a valid NGN number, and a smartcard id is not one. */
 import { normalizeNgPhone } from "./localAuth.js";
 import { isFlutterwaveTaggedPlanId } from "./billers/flutterwavePlanTag.js";
-import { RECONCILIATION_REQUIRED } from "./migrate_reconciliation.js";
+import { RECONCILIATION_REQUIRED, RECONCILIATION_RESOLVED } from "./migrate_reconciliation.js";
 import { describeBackoff, isRequeryDue } from "./bills/requeryBackoff.js";
 import { claimBillRefund, markBillRefunded } from "./bills/outcomeRecord.js";
 import { catalogueBillerId } from "./billerCatalogue.js";
@@ -1246,6 +1246,13 @@ const BILL_TYPES: BillKind[] = ["airtime", "data", "electricity", "cable"];
 const SANDBOX_TERMINAL_MS = parseInt(process.env.PSB_VAS_SANDBOX_STUCK_MS ?? "1800000", 10); // 30 min
 const PRODUCTION_ESCALATE_MS = 24 * 60 * 60 * 1000;
 
+/** Sandbox testing refunds an unconfirmed vend after the deadline; live never does. */
+export function sandboxRefundsUnresolved(sandbox: boolean): boolean {
+  if (!sandbox) return false;
+  if ((process.env.PROVIDER_ENV ?? "").trim().toLowerCase() === "live") return false;
+  return (process.env.SANDBOX_REFUND_UNRESOLVED_BILLS ?? "true").trim().toLowerCase() !== "false";
+}
+
 export async function reconcilePendingBills(): Promise<void> {
   const now = Date.now();
   const olderThan = new Date(now - 3 * 60 * 1000);
@@ -1369,6 +1376,36 @@ export async function reconcilePendingBills(): Promise<void> {
         if (claimed && tx.fromWalletId) {
           const did = await refundOnce(tx.id, tx.fromWalletId, Number(tx.amount), `Auto-refund: ${tx.type} #${tx.id} failed at provider`);
           console.log(`[9PsbBillRecon] Bill tx ${tx.id} FAILED → refunded=${did}`);
+        }
+      } else if (tx.createdAt && new Date(tx.createdAt) < escalateBefore && sandboxRefundsUnresolved(sandbox)) {
+        /*
+         * ── SANDBOX ONLY: AN UNCONFIRMED VEND IS RETURNED TO THE CUSTOMER ─────
+         *
+         * The owner's rule while testing on 9PSB's sandbox: if the provider has not confirmed a vend
+         * within the deadline, refund it. The sandbox vends nothing real, so no airtime can have
+         * landed and the refund cannot pay twice. Live keeps the human review in the branch below.
+         * Turned off with SANDBOX_REFUND_UNRESOLVED_BILLS=false.
+         */
+        const claimed = await claimBillRefund({
+          transactionId: tx.id,
+          provider: "psb",
+          evidence: s.status || status,
+          note:
+            `9PSB sandbox gave no verdict within ${Math.round(terminalAfterMs / 60000)}m ` +
+            `(last status: ${s.status || status}). Refunded automatically because sandbox vends nothing real.`,
+        });
+        if (claimed && tx.fromWalletId) {
+          await db
+            .update(transactions)
+            .set({ reconciliationStatus: RECONCILIATION_RESOLVED })
+            .where(eq(transactions.id, tx.id));
+          const did = await refundOnce(
+            tx.id,
+            tx.fromWalletId,
+            Number(tx.amount),
+            `Refund: ${tx.type} #${tx.id} was not confirmed by the provider`,
+          );
+          console.log(`[9PsbBillRecon] Sandbox bill tx ${tx.id} unconfirmed after the deadline → refunded=${did}`);
         }
       } else if (tx.createdAt && new Date(tx.createdAt) < escalateBefore) {
         /*

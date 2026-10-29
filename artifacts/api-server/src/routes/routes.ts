@@ -553,7 +553,7 @@ import { nextRunAfter, validateSchedule } from "../scheduledTransfers/policy";
 
 import { isExpoPushToken, pushConfig } from "../notifications/config";
 import { deepLinkConfig } from "../deepLinks/config";
-import { isProduction as isProductionEnv, testModeAllowed, testModeRequestedButRefused } from "../env";
+import { isProduction as isProductionEnv, looksLikeSandboxUrl, testModeAllowed, testModeRequestedButRefused } from "../env";
 import { dateOfBirthWritePatch, readDateOfBirth } from "../userDateOfBirth.js";
 import {
   enforceKycLimits,
@@ -18407,6 +18407,13 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     );
   })();
 
+  /** True only while testing against 9PSB's sandbox host, never on live. */
+  const sandboxReturnsUnconfirmedTransfers = (): boolean => {
+    if ((process.env.PROVIDER_ENV ?? "").trim().toLowerCase() === "live") return false;
+    if ((process.env.SANDBOX_REFUND_UNRESOLVED_TRANSFERS ?? "true").trim().toLowerCase() === "false") return false;
+    return looksLikeSandboxUrl(process.env.PSB_BASE_URL || "http://102.216.128.75:9090");
+  };
+
   (function startTransferReconciliation() {
     const SETTLE_MINUTES = 10;
     const HARD_FAIL_MINUTES = 30;
@@ -18471,6 +18478,18 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
                   );
                   notifyAdminsOfStuckTransfer(t, Math.round(ageMin), true).catch(() => {});
                 }
+              } else if (ageMin >= ESCALATE_MINUTES && sandboxReturnsUnconfirmedTransfers()) {
+                /*
+                 * Sandbox testing only: a payout 9PSB has not confirmed within the hour is returned,
+                 * because sandbox money never leaves. Live keeps the human review below.
+                 * Turned off with SANDBOX_REFUND_UNRESOLVED_TRANSFERS=false.
+                 */
+                const outcome = await storage.autoReverseFailedTransfer(
+                  t.id,
+                  `9PSB sandbox did not confirm this transfer within ${ESCALATE_MINUTES} minutes. ` +
+                    `Returned automatically during sandbox testing.`,
+                );
+                console.log(`[TransferRecon] Sandbox transfer ${t.id} unconfirmed after ${Math.round(ageMin)}min → returned`, outcome);
               } else if (ageMin >= ESCALATE_MINUTES) {
                 console.warn(`[TransferRecon] Transfer ${t.id} still PENDING after ${Math.round(ageMin)}min — escalating to admins`);
                 notifyAdminsOfStuckTransfer(t, Math.round(ageMin)).catch(() => {});
