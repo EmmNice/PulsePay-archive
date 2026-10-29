@@ -1,7 +1,7 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { db } from "../db.js";
-import { bankTransfers, transactionOrigins, users, wallets } from "@workspace/db";
+import { bankTransfers, transactionOrigins, transactions, users, wallets } from "@workspace/db";
 import { isInternalReference, sanitizeCustomerNote } from "./customerFacing.js";
 import { customerReference, referenceDate } from "./customerReference.js";
 import { sanitizeProductTitle } from "../bills/productTitle.js";
@@ -224,6 +224,37 @@ async function applyRecordedOrigins(
   }
 }
 
+/** "(Glo)" from "Airtime top-up (Glo) for 0915…": the network a bill purchase was for. */
+function networkInNote(note: string | null | undefined): string | null {
+  return /\(([^)]+)\)/.exec(String(note ?? ""))?.[1]?.trim() || null;
+}
+
+/**
+ * Bill refunds that do not name their network ("Refund: airtime #43 was not confirmed…"), keyed by
+ * row id, with the network read from the purchase they refund (REFUND-<id>). The app picks the
+ * network's logo from the note, so without this the refund had no logo to show.
+ */
+async function refundNetworks(rows: readonly CounterpartySource[]): Promise<Map<number, string>> {
+  const wanted = new Map<number, number>();
+  for (const row of rows) {
+    if (String((row as any).type ?? "") !== "bill_refund" || networkInNote(row.note)) continue;
+    const m = /^REFUND-(\d+)$/.exec(String(row.gatewayTransactionReference ?? ""));
+    if (m) wanted.set(row.id, Number(m[1]));
+  }
+  const out = new Map<number, string>();
+  if (wanted.size === 0) return out;
+  const originals = await db
+    .select({ id: transactions.id, note: transactions.note })
+    .from(transactions)
+    .where(inArray(transactions.id, [...new Set(wanted.values())]));
+  const byId = new Map(originals.map((o) => [o.id, networkInNote(o.note)]));
+  for (const [rowId, originalId] of wanted) {
+    const network = byId.get(originalId);
+    if (network) out.set(rowId, network);
+  }
+  return out;
+}
+
 export async function withCounterparties<T extends CounterpartySource>(
   rows: readonly T[],
   myWalletId: number,
@@ -243,6 +274,7 @@ export async function withCounterparties<T extends CounterpartySource>(
       publicReferences: new Map<number, string>(),
     };
   });
+  const refundNetwork = await refundNetworks(rows).catch(() => new Map<number, string>());
 
   return rows.map((row) => {
     const c = enriched.counterparties.get(row.id);
@@ -254,9 +286,12 @@ export async function withCounterparties<T extends CounterpartySource>(
       referenceOverride = { gatewayTransactionReference: null };
     const hasReferenceOverride = "gatewayTransactionReference" in referenceOverride;
 
-    const cleanNote = sanitizeCustomerNote(row.note);
+    const network = refundNetwork.get(row.id);
+    // "Refund: airtime #43 …" → "Refund: airtime (Glo) #43 …", for display only; the row is unchanged.
+    const sourceNote = network && row.note ? row.note.replace(/^(Refund: [^#(]+?)\s*(#|$)/, `$1 (${network}) $2`).trim() : row.note;
+    const cleanNote = sanitizeCustomerNote(sourceNote);
     const noteOverride =
-      row.note && cleanNote !== row.note ? { note: cleanNote } : {};
+      sourceNote && cleanNote !== row.note ? { note: cleanNote } : {};
 
     const displayTitle = sanitizeProductTitle(cleanNote);
     const titleOverride = displayTitle && displayTitle !== cleanNote ? { displayTitle } : {};
