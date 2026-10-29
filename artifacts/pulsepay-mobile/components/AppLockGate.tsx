@@ -112,10 +112,24 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
     }
   }, [signedIn, engageLock]);
 
+  /*
+   * Whether this run of the app has seen the customer signed out. If it has, the next sign-in was
+   * just made with a password or biometrics, which IS the unlock, so the lock must not fire on top
+   * of it. A session restored at launch (never signed out in this run) is still checked.
+   */
+  const sawSignedOut = useRef(false);
   useEffect(() => {
     if (isLoading) return;
     if (!signedIn) {
+      sawSignedOut.current = true;
       setLocked(false);
+      return;
+    }
+    if (sawSignedOut.current) {
+      sawSignedOut.current = false;
+      lastActivity.current = Date.now();
+      departed.current = false;
+      void clearBackgroundedAt();
       return;
     }
     void evaluateLock();

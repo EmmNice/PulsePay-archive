@@ -27,6 +27,7 @@ import {
   type BiometricLoginAvailability,
 } from '@/lib/biometricLogin';
 import { appAlert } from '@/lib/appDialog';
+import { withLockSuppressed } from '@/lib/lockSuppression';
 
 export default function LoginScreen() {
   const colors = useColors();
@@ -81,7 +82,7 @@ export default function LoginScreen() {
             text: `Use ${label}`,
             onPress: async () => {
               try {
-                const outcome = await enableBiometricLogin();
+                const outcome = await withLockSuppressed(() => enableBiometricLogin());
                 if (!outcome.enrolled && outcome.reason === 'keystore_refused') {
                   appAlert(
                     'Could not set up quick sign-in',
@@ -178,7 +179,7 @@ export default function LoginScreen() {
   return (
     <KeyboardAvoidingView
       style={[styles.flex, { backgroundColor: colors.background }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <ScrollView
         contentContainerStyle={[

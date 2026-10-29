@@ -46,3 +46,10 @@ describe('the app passcode', () => {
     expect((await checkAppPasscode('u1', '482915')).ok).toBe(true);
   });
 });
+
+describe('signing in is the unlock', () => {
+  it('does not lock again straight after a password or biometric sign-in', () => {
+    expect(gate).toContain('const sawSignedOut = useRef(false)');
+    expect(gate).toMatch(/if \(sawSignedOut\.current\) \{[\s\S]*?void clearBackgroundedAt\(\);[\s\S]*?return;/);
+  });
+});

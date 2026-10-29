@@ -1,3 +1,5 @@
+import Colors from '@/constants/colors';
+import * as SystemUI from 'expo-system-ui';
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { useColorScheme as useSystemColorScheme } from 'react-native';
 import { preferenceStore } from '@/lib/secureStorage';
@@ -51,6 +53,12 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const palette: ThemePalette =
     preference === 'system' ? (systemScheme === 'dark' ? 'dark' : 'light') : preference;
   const effective: 'light' | 'dark' = palette === 'light' ? 'light' : 'dark';
+
+  // The window behind every screen takes the theme's background, so a gap (the keyboard closing,
+  // a screen sliding) never shows a white strip.
+  useEffect(() => {
+    void SystemUI.setBackgroundColorAsync(Colors[palette].background).catch(() => {});
+  }, [palette]);
 
   return (
     <ThemeContext.Provider value={{ preference, effective, palette, setPreference, loading }}>
