@@ -7,10 +7,15 @@ import { join } from "node:path";
 import { bankDomain } from "@workspace/nigeria";
 import { verifyDocToken } from "../kyc";
 import { usdDocumentLinks, USD_DOC_LINK_TTL_SECONDS } from "../cards/usdDocuments";
+import { bankLogoUrl } from "../billers/bankLogo";
 
 describe("bank logos", () => {
   it("finds a bank's website from the name 9PSB sends, or its code", () => {
     expect(bankDomain({ name: "Opay Digital Services Limited" })).toBe("opayweb.com");
+    expect(bankLogoUrl({ name: "Opay Digital Services Limited" })).toBe("https://pulsepay.com.ng/brand/banks/paycom.png");
+    expect(bankLogoUrl({ name: "Guaranty Trust Bank" })).toBe("https://pulsepay.com.ng/brand/banks/guaranty-trust-bank.png");
+    expect(bankLogoUrl({ name: "Kuda Microfinance Bank" })).toBe("https://pulsepay.com.ng/brand/banks/kuda-bank.png");
+    expect(bankLogoUrl({ name: "Moniepoint MFB" })).toBe("https://pulsepay.com.ng/brand/banks/moniepoint-mfb-ng.png");
     expect(bankDomain({ name: "Guaranty Trust Bank" })).toBe("gtbank.com");
     expect(bankDomain({ code: "057" })).toBe("zenithbank.com");
     expect(bankDomain({ name: "Some New Microfinance Bank" })).toBeNull();

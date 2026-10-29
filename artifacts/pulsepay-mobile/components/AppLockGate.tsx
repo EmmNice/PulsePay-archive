@@ -418,7 +418,9 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
                 <TouchableOpacity
                   style={styles.resetRow}
                   onPress={() => {
-                    void logout().then(() => router.replace('/(auth)/forgot-password'));
+                    router.dismissAll?.();
+                    router.replace('/(auth)/forgot-password');
+                    void logout();
                   }}
                   accessibilityRole="button"
                 >
@@ -459,9 +461,9 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
             style={styles.signOutRow}
             onPress={async () => {
               await clearBackgroundedAt();
-              setLocked(false);
-              await logout();
               router.replace('/(auth)/login');
+              await logout();
+              setLocked(false);
             }}
             accessibilityRole="button"
           >

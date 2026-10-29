@@ -55,7 +55,6 @@ function SecurityCenterScreen() {
   );
   const qc = useQueryClient();
 
-  const [showPassword, setShowPassword] = useState(false);
   const [biometricBusy, setBiometricBusy] = useState(false);
 
   /*
@@ -249,7 +248,7 @@ function SecurityCenterScreen() {
             first
             icon="unlock"
             title="Biometrics"
-            subtitle="Face ID or fingerprint to unlock the app"
+            subtitle="Open the app with your face or fingerprint"
             toggle={biometricEnabled}
             trailing={biometricBusy ? 'loading' : undefined}
             onPress={() => toggleBiometric(!biometricEnabled)}
@@ -258,7 +257,7 @@ function SecurityCenterScreen() {
           <Row
             icon="grid"
             title="App passcode"
-            subtitle={passcodeOn ? 'On. Your 6 digits open the app. Not your transaction PIN.' : 'Set 6 digits to open the app instead of your password'}
+            subtitle={passcodeOn ? 'On. 6 digits to open the app' : '6 digits to open the app'}
             badge={passcodeOn ? undefined : { label: 'Off', tone: colors.mutedForeground }}
             onPress={() => router.push('/app-passcode')}
             colors={colors}
@@ -266,7 +265,7 @@ function SecurityCenterScreen() {
           <Row
             icon="key"
             title="Transaction PIN"
-            subtitle={hasPin ? 'Reset the PIN that approves payments, with a code by SMS or email. Not your card PIN.' : 'Set the PIN that approves every payment'}
+            subtitle={hasPin ? 'The 4 digits that approve payments' : 'Set the PIN that approves payments'}
             badge={hasPin ? undefined : { label: 'Not set', tone: colors.warning }}
             onPress={() => router.push(hasPin ? '/pin-change' : '/(auth)/pin-setup')}
             colors={colors}
@@ -274,7 +273,7 @@ function SecurityCenterScreen() {
           <Row
             icon="eye-off"
             title="Private Mode"
-            subtitle="Hide your balance until you tap to show it"
+            subtitle="Hide your balance on screen"
             toggle={balance.masked}
             onPress={balance.toggle}
             colors={colors}
@@ -284,15 +283,16 @@ function SecurityCenterScreen() {
             title={`${txnBioLabel.charAt(0).toUpperCase()}${txnBioLabel.slice(1)} for payments`}
             subtitle={
               !txnBioAvailable
-                ? 'Set up Face ID or a fingerprint in your device settings to use this'
+                ? 'Set up a fingerprint on your phone first'
                 : txnBioEnrolledHere
-                  ? 'Approves transfers, card funding, reveal & termination'
-                  : 'Skip typing your transaction PIN on this device'
+                  ? 'Approve payments with your face or fingerprint'
+                  : 'Approve payments without typing your PIN'
             }
             toggle={txnBioEnrolledHere}
             trailing={txnBioBusy ? 'loading' : undefined}
             onPress={() => toggleTxnBiometric(!txnBioEnrolledHere)}
             colors={colors}
+            last
           />
           {/*
             Why it is off, when the device could do it: a PIN, password or phone change revokes every
@@ -316,23 +316,7 @@ function SecurityCenterScreen() {
               </View>
             </View>
           )}
-          <Row
-            icon="lock"
-            title="Password"
-            subtitle="Change the password you sign in with"
-            onPress={() => setShowPassword((v) => !v)}
-            trailing={showPassword ? 'x' : 'chevron-right'}
-            colors={colors}
-          />
-          {showPassword && <ChangePasswordForm colors={colors} onDone={() => setShowPassword(false)} />}
-          <Row
-            icon="credit-card"
-            title="Card PIN"
-            subtitle="Set per card, where your card supports one"
-            onPress={() => router.push('/(tabs)/cards')}
-            colors={colors}
-            last
-          />
+
         </View>
 
         {/*
@@ -555,94 +539,6 @@ function Row({
   );
 }
 
-function ChangePasswordForm({ colors, onDone }: { colors: ReturnType<typeof useColors>; onDone: () => void }) {
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [serverError, setServerError] = useState<string | null>(null);
-  const [done, setDone] = useState<string | null>(null);
-
-  const validation = validatePasswordChange({ currentPassword, newPassword, confirmPassword });
-
-  const mutation = useMutation({
-    mutationFn: () =>
-      api.patch<{ message?: string; transferHoldMessage?: string }>('/api/auth/password', {
-        currentPassword,
-        newPassword,
-      }),
-    onSuccess: (res) => {
-      setServerError(null);
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      setDone(res?.transferHoldMessage || res?.message || 'Password changed. Other devices were signed out.');
-    },
-    onError: (e) => setServerError(e instanceof ApiError ? e.message : 'Could not change your password.'),
-  });
-
-  if (done) {
-    return (
-      <View style={[styles.passwordForm, { borderTopColor: colors.border }]}>
-        <View style={styles.doneRow}>
-          <Feather name="check-circle" size={18} color={colors.success} />
-          <Text style={[styles.doneText, { color: colors.foreground }]}>{done}</Text>
-        </View>
-        <Button title="Done" size="sm" variant="outline" onPress={onDone} style={{ marginTop: 12 }} />
-      </View>
-    );
-  }
-
-  return (
-    <View style={[styles.passwordForm, { borderTopColor: colors.border }]}>
-      <FormInput
-        label="Current password"
-        value={currentPassword}
-        onChangeText={setCurrentPassword}
-        secureTextEntry
-        placeholder="Your current password"
-      />
-      <FormInput
-        label="New password"
-        value={newPassword}
-        onChangeText={setNewPassword}
-        secureTextEntry
-        placeholder="At least 8 characters"
-        error={newPassword.length > 0 ? validation.errors.newPassword : undefined}
-      />
-      <FormInput
-        label="Confirm new password"
-        value={confirmPassword}
-        onChangeText={setConfirmPassword}
-        secureTextEntry
-        placeholder="Repeat new password"
-        error={confirmPassword.length > 0 ? validation.errors.confirmPassword : undefined}
-      />
-      {serverError && <Text style={[styles.errorText, { color: colors.destructive }]}>{serverError}</Text>}
-      <Text style={[styles.holdNote, { color: colors.mutedForeground }]}>
-        Changing your password signs out your other devices and briefly holds transfers as a safety measure.
-      </Text>
-      <Button
-        title="Change password"
-        onPress={() => {
-          setServerError(null);
-          mutation.mutate();
-        }}
-        loading={mutation.isPending}
-        disabled={!validation.valid || mutation.isPending}
-        style={{ marginTop: 4 }}
-      />
-    </View>
-  );
-}
-
-/**
- * The card radius, named because three separate things have to agree on it.
- *
- * The card clips its children, so a row that wants its own background to follow the
- * card's curve has to use the same number. Leaving it as a literal in four places is
- * how the top row ends up with a 12 while the card has a 16 and the corner shows a
- * hairline of card colour under the pressed row.
- */
 const CARD_RADIUS = 16;
 
 const styles = StyleSheet.create({

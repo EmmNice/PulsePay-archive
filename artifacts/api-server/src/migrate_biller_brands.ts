@@ -89,6 +89,21 @@ export function billerBrandCommands(): string[] {
        AND logo_url_dark IS NULL
        AND logo_url LIKE 'https://cdn.brandfetch.io/%';
     `,
+
+    // Glo and T2 have no usable logo at the logo service, so we host their real marks ourselves.
+    // An admin's own upload is never overwritten.
+    `
+    UPDATE biller_brands
+       SET custom_logo_url = 'https://pulsepay.com.ng/brand/networks/glo.png',
+           custom_logo_url_dark = 'https://pulsepay.com.ng/brand/networks/glo.png', updated_at = now()
+     WHERE biller_id = 'Glo' AND custom_logo_url IS NULL;
+    `,
+    `
+    UPDATE biller_brands
+       SET custom_logo_url = 'https://pulsepay.com.ng/brand/networks/t2.png',
+           custom_logo_url_dark = 'https://pulsepay.com.ng/brand/networks/t2.png', updated_at = now()
+     WHERE biller_id = '9mobile' AND custom_logo_url IS NULL;
+    `,
   ];
 }
 
