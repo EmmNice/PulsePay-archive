@@ -332,6 +332,15 @@ export const DUAL_CONTROL_ACTIONS: Record<string, DualControlAction> = {
     risk: "critical",
     appliesWhen: (req) => (req.body as any)?.suspend === false || (req.body as any)?.suspend === "false",
   },
+  /** Refunding a bill the provider never gave a verdict on. Marking it delivered moves no money. */
+  BILL_STUCK_REFUND: {
+    key: "BILL_STUCK_REFUND",
+    label: "Refunding an unresolved bill payment",
+    targetType: "transaction",
+    risk: "critical",
+    approverRole: "finance",
+    appliesWhen: (req) => (req.body as any)?.outcome === "refund",
+  },
   VELOCITY_LIMITS_UPDATE: {
     key: "VELOCITY_LIMITS_UPDATE",
     label: "System transaction limit change",

@@ -62,7 +62,7 @@ export function sessionRecoveryHeadlineFor(verdict: Verdict): string {
 export const SESSION_RECOVERY_TITLE = 'Unable to load account';
 
 export const SESSION_RECOVERY_BODY =
-  "We couldn't refresh your account data. Please check your connection and try again.";
+  "We couldn't reach your account just now. Check that you're connected to the internet, then tap Retry.";
 
 export function sessionRecoveryBodyFor(verdict: Verdict): string {
   switch (verdict) {
@@ -70,11 +70,11 @@ export function sessionRecoveryBodyFor(verdict: Verdict): string {
     case 'unknown':
       return SESSION_RECOVERY_BODY;
     case 'ours_blocked':
-      return 'Your internet is working, but it cannot reach PulsePay from this network — try again, or switch between Wi-Fi and mobile data.';
+      return 'Your internet is working, but this network can’t reach PulsePay. Try switching between Wi-Fi and mobile data.';
     case 'ours_erroring':
-      return "This one is on us rather than your connection, and we're on it — please try again in a moment.";
+      return "Something went wrong on our side, not with your connection. Please try again in a moment.";
     case 'healthy':
-      return 'This is on our side, not your connection — please try again in a moment.';
+      return "We're having trouble on our side loading your account. Please try again shortly.";
   }
 }
 

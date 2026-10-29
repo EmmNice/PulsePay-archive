@@ -111,6 +111,30 @@ function footerBlock(unsubscribeMailto?: string): string {
         </tr>`;
 }
 
+/**
+ * Removes every box from an email's content: fills, borders, rounded corners and the padding that
+ * went with them, on divs, spans and tables. What is left reads straight down the page, as in
+ * Kuda's emails. Buttons (their cells) and the thin divider lines between rows are kept.
+ */
+export function flattenBoxes(html: string): string {
+  return html.replace(/<(div|span|table)\b([^>]*)>/gi, (whole, tag: string, attrs: string) => {
+    if (/class="[^"]*pp-btn/.test(attrs)) return whole;
+    const m = attrs.match(/style="([^"]*)"/);
+    let next = attrs.replace(/\sbgcolor="[^"]*"/gi, "");
+    if (!m) return `<${tag}${next}>`;
+    const style = m[1];
+    const boxed = /(^|;)\s*(background(-color)?|border(?!-collapse)[a-z-]*)\s*:/i.test(style);
+    let cleaned = style
+      .replace(/(^|;)\s*background(-color)?\s*:[^;]*/gi, "$1")
+      .replace(/(^|;)\s*border(?!-collapse)[a-z-]*\s*:[^;]*/gi, "$1");
+    if (boxed) cleaned = cleaned.replace(/(^|;)\s*padding\s*:[^;]*/gi, "$1");
+    if (boxed && /display\s*:\s*inline-block/i.test(cleaned)) cleaned = cleaned.replace(/(^|;)\s*display\s*:\s*inline-block/gi, "$1");
+    cleaned = cleaned.replace(/;{2,}/g, ";").replace(/^;/, "");
+    next = next.replace(m[0], `style="${cleaned}"`);
+    return `<${tag}${next}>`;
+  });
+}
+
 export function shell(
   sections: string,
   opts: { preheader?: string; unsubscribeMailto?: string; label?: string } = {},
@@ -134,7 +158,7 @@ ${responsiveStyles()}
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:${LAYOUT.CONTENT_MAX};margin:0 auto;">
         <tr><td class="pp-band">${lockup(opts.label)}</td></tr>
         <tr><td class="pp-frame" style="padding:0 ${SPACE.md};">
-          <table role="presentation" class="pp-card" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${SURFACE.card}" style="max-width:${LAYOUT.CONTENT_MAX};margin:0 auto;background:${SURFACE.card};border-radius:${RADIUS.sm};overflow:hidden;">${sections}${footerBlock(opts.unsubscribeMailto)}
+          <table role="presentation" class="pp-card" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${SURFACE.card}" style="max-width:${LAYOUT.CONTENT_MAX};margin:0 auto;background:${SURFACE.card};border-radius:${RADIUS.sm};overflow:hidden;">${flattenBoxes(sections)}${footerBlock(opts.unsubscribeMailto)}
           </table>
         </td></tr>
       </table>
@@ -183,12 +207,10 @@ function cssOf(step: keyof typeof TYPE, colour: string): string {
 
 /** The figure a receipt is about. Ink on a hairline panel; the amount is the loudest thing. */
 export function amountPanel(label: string, amount: string): string {
-  return `<table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation" bgcolor="${SURFACE.panel}" style="margin:${SPACE.lg} 0;border:1px solid ${EMAIL_BRAND.line};border-radius:${RADIUS.md};background:${SURFACE.panel};">
-    <tr><td style="padding:22px 24px;">
+  return `<div style="margin:${SPACE.lg} 0;">
       <div style="${cssOf("eyebrow", TEXT.muted)}">${escapeHtml(label)}</div>
-      <div class="pp-display" style="margin-top:6px;${cssOf("display", TEXT.heading)}letter-spacing:-0.5px;">${escapeHtml(amount)}</div>
-    </td></tr>
-  </table>`;
+      <div class="pp-display" style="margin-top:6px;${cssOf("display", TEXT.heading)}">${escapeHtml(amount)}</div>
+    </div>`;
 }
 
 /**
@@ -237,8 +259,8 @@ export function receiptSummary(lines: Array<[string, string]>, total: [string, s
         <td align="right" style="padding:10px 0;${cssOf("body", TEXT.heading)}white-space:nowrap;">${escapeHtml(value)}</td>
       </tr>`;
   return `<div style="margin:0 0 ${SPACE.sm};${cssOf("eyebrow", TEXT.muted)}">Summary</div>
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${SURFACE.panel}" style="margin:0 0 ${SPACE.lg};border:1px solid ${EMAIL_BRAND.line};border-radius:${RADIUS.md};background:${SURFACE.panel};">
-    <tr><td style="padding:8px 22px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 ${SPACE.lg};">
+    <tr><td style="padding:0;">
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${lines.map(([l, v]) => row(l, v)).join("")}
         <tr>
           <td style="padding:12px 0 10px;border-top:1px solid ${EMAIL_BRAND.line};${cssOf("body", TEXT.heading)}font-weight:700;">${escapeHtml(total[0])}</td>
@@ -261,7 +283,8 @@ export function receiptHelp(): string {
 
 export function pill(label: string, tone: ToneName): string {
   const t = TONE[tone];
-  return `<span style="display:inline-block;padding:3px 10px;border:1px solid ${t.line};background:${t.bg};color:${t.fg};border-radius:${RADIUS.pill};font-family:${FONT.sans};font-size:11px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;line-height:1.5;">${escapeHtml(label)}</span>`;
+  // Coloured words, no capsule, as in Kuda's emails.
+  return `<span style="color:${t.fg};font-family:${FONT.sans};font-size:12px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;line-height:1.5;">${escapeHtml(label)}</span>`;
 }
 
 export function infoRow(

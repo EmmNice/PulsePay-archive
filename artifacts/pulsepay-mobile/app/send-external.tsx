@@ -33,8 +33,8 @@ import { useClipboardAccountSuggestion } from '@/hooks/useClipboardAccountSugges
 import { formatAccountForDisplay } from '@/lib/clipboardAccount';
 import { toUserMessage } from '@/lib/errors';
 import {
-  bankBadge,
   filterBanks,
+  popularBanks,
   isInternalBeneficiary,
   matchBeneficiaries,
   maskAccountForDisplay,
@@ -127,6 +127,7 @@ function SendExternalScreen() {
   }, [banks, bankCode, bankName]);
   const [bankQuery, setBankQuery] = useState('');
   const filteredBanks = filterBanks(banks, bankQuery);
+  const popular = bankQuery.trim() ? [] : popularBanks(banks);
 
   const beneficiariesQ = useQuery({
     queryKey: ['beneficiaries'],
@@ -410,16 +411,7 @@ function SendExternalScreen() {
             </Text>
           </View>
           {}
-          {(() => {
-            const badge = bankBadge({ code: bankCode, name: bankName }, 6);
-            return badge.short ? (
-              <View style={[styles.beneHeaderBank, { backgroundColor: badge.bg }]}>
-                <Text style={[styles.beneHeaderBankText, { color: badge.fg }]} numberOfLines={1}>
-                  {badge.short}
-                </Text>
-              </View>
-            ) : null;
-          })()}
+          {bankName ? <BankLogo name={bankName} code={bankCode} size={32} /> : null}
         </View>
       ) : null}
 
@@ -462,10 +454,6 @@ function SendExternalScreen() {
                   {recentRecipients.map((b) => {
                     const active =
                       accountNumber === b.recipientAccountNumber && bankCode === b.recipientBankCode;
-                    const badge = bankBadge(
-                      { code: b.recipientBankCode, name: b.recipientBankName },
-                      4,
-                    );
                     return (
                       <TouchableOpacity
                         key={`${b.recipientAccountNumber}:${b.recipientBankCode}`}
@@ -478,40 +466,15 @@ function SendExternalScreen() {
                         testID={`transfer-recent-${b.recipientAccountNumber}`}
                       >
                         <View style={styles.stripAvatarWrap}>
+                          {/* The recipient's bank logo, ringed when this is the chosen recipient. */}
                           <View
                             style={[
                               styles.stripAvatar,
-                              {
-                                backgroundColor: active ? colors.primary : `${colors.primary}1F`,
-                                borderColor: active ? colors.primary : 'transparent',
-                              },
+                              { backgroundColor: colors.card, borderColor: active ? colors.primaryFill : colors.border },
                             ]}
                           >
-                            <Text
-                              style={[
-                                styles.stripInitials,
-                                { color: active ? colors.primaryForeground : colors.primary },
-                              ]}
-                            >
-                              {recipientInitials(b.recipientAccountName)}
-                            </Text>
+                            <BankLogo name={b.recipientBankName} code={b.recipientBankCode} size={44} />
                           </View>
-                          {}
-                          {badge.short ? (
-                            <View
-                              style={[
-                                styles.stripBadge,
-                                { backgroundColor: badge.bg, borderColor: colors.card },
-                              ]}
-                            >
-                              <Text
-                                style={[styles.stripBadgeText, { color: badge.fg }]}
-                                numberOfLines={1}
-                              >
-                                {badge.short}
-                              </Text>
-                            </View>
-                          ) : null}
                         </View>
                         <Text
                           style={[
@@ -682,9 +645,7 @@ function SendExternalScreen() {
                     style={[styles.beneItem, { borderBottomColor: colors.border }]}
                     onPress={() => pickBeneficiary(b)}
                   >
-                    <View style={[styles.beneAvatar, { backgroundColor: `${colors.primary}18` }]}>
-                      <Feather name="user" size={14} color={colors.primary} />
-                    </View>
+                    <BankLogo name={b.recipientBankName} code={b.recipientBankCode} size={30} />
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={[styles.beneName, { color: colors.foreground }]} numberOfLines={1}>{b.recipientAccountName}</Text>
                       <Text style={[styles.beneMeta, { color: colors.mutedForeground }]} numberOfLines={1}>
@@ -1025,6 +986,33 @@ function SendExternalScreen() {
               </View>
             ) : (
               <ScrollView style={styles.bankList} keyboardShouldPersistTaps="handled">
+                {popular.length > 0 ? (
+                  <View testID="popular-banks">
+                    <Text style={[styles.bankSection, { color: colors.mutedForeground }]}>Popular banks</Text>
+                    <View style={styles.popularGrid}>
+                      {popular.map(({ label, bank: b }) => (
+                        <TouchableOpacity
+                          key={`popular-${b.code}`}
+                          style={styles.popularItem}
+                          onPress={() => {
+                            setBankCode(b.code);
+                            setBankName(b.name);
+                            setShowBankPicker(false);
+                            setBankQuery('');
+                          }}
+                          accessibilityRole="button"
+                          accessibilityLabel={b.name}
+                        >
+                          <BankLogo name={b.name} code={b.code} logoUrl={b.logoUrl} size={44} />
+                          <Text style={[styles.popularLabel, { color: colors.foreground }]} numberOfLines={1}>
+                            {label}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                    <Text style={[styles.bankSection, { color: colors.mutedForeground }]}>All banks</Text>
+                  </View>
+                ) : null}
                 {filteredBanks.map((b) => {
                   const chosen = b.code === bankCode;
                   return (
@@ -1264,6 +1252,10 @@ const styles = StyleSheet.create({
   bankState: { alignItems: 'center', justifyContent: 'center', gap: 10, paddingVertical: 32, paddingHorizontal: 16 },
   bankStateText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, textAlign: 'center' },
   bankList: { flexGrow: 0 },
+  bankSection: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5, marginTop: 6, marginBottom: 10 },
+  popularGrid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 14, marginBottom: 14 },
+  popularItem: { width: '33.33%', alignItems: 'center', gap: 6 },
+  popularLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12, textAlign: 'center' },
   bankItem: {
     flexDirection: 'row',
     alignItems: 'center',

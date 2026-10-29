@@ -78,7 +78,7 @@ describe("the tile appears where a customer picks or confirms a bank", () => {
 
   it("mobile's bank picker draws the bank's logo over the shared tile", () => {
     expect(MOBILE_SEND_EXTERNAL).toMatch(/<BankLogo name=\{b\.name\} code=\{b\.code\} logoUrl=\{b\.logoUrl\}/);
-    expect(MOBILE_SEND_EXTERNAL).toMatch(/bankBadge\(\{ code: bankCode, name: bankName \}/);
+    expect(MOBILE_SEND_EXTERNAL).toContain("<BankLogo name={bankName} code={bankCode}");
     expect(MOBILE_SEND_EXTERNAL).not.toMatch(/styles\.bankMark, \{ backgroundColor: `\$\{colors\.primary\}14` \}/);
   });
 });

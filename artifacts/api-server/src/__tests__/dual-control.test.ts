@@ -345,7 +345,14 @@ describe("the middleware", () => {
 describe("the policy", () => {
   it("covers every action under dual control, and nothing has been added silently", () => {
     expect(Object.keys(DUAL_CONTROL_ACTIONS).sort())
-      .toEqual(["USER_BALANCE_ADJUST", "USER_PND_LIFT", "USER_UNSUSPEND", "VELOCITY_LIMITS_UPDATE"]);
+      .toEqual(["BILL_STUCK_REFUND", "USER_BALANCE_ADJUST", "USER_PND_LIFT", "USER_UNSUSPEND", "VELOCITY_LIMITS_UPDATE"]);
+  });
+
+  it("controls only REFUNDING an unresolved bill; marking it delivered moves no money", () => {
+    const action = DUAL_CONTROL_ACTIONS.BILL_STUCK_REFUND;
+    expect(action.appliesWhen?.({ body: { outcome: "refund" } } as any)).toBe(true);
+    expect(action.appliesWhen?.({ body: { outcome: "delivered" } } as any)).toBe(false);
+    expect(action.approverRole).toBe("finance");
   });
 
   it("controls only the LIFTING of Post No Debit, never the applying", () => {

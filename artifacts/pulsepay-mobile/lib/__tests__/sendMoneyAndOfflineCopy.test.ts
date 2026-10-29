@@ -142,7 +142,7 @@ describe('the account-load screen tells the truth per verdict', () => {
       expect(sessionRecoveryBodyFor(verdict)).toBe(SESSION_RECOVERY_BODY);
     }
     expect(SESSION_RECOVERY_BODY).toBe(
-      "We couldn't refresh your account data. Please check your connection and try again.",
+      "We couldn't reach your account just now. Check that you're connected to the internet, then tap Retry.",
     );
   });
 

@@ -7,13 +7,14 @@ import { AppIcon } from '@/components/AppIcon';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
+import { BankLogo, CounterpartyLogo } from '@/components/CounterpartyLogo';
 import {
   accountFromQuery,
   beneficiaryDestination,
+  isInternalBeneficiary,
   searchRecipients,
   maskAccountForDisplay,
   recentBeneficiaries,
-  recipientInitials,
   recipientShortName,
   type Beneficiary,
 } from '@/lib/transferLogic';
@@ -238,11 +239,12 @@ export default function PayScreen() {
                       accessibilityRole="button"
                       accessibilityLabel={`Send money to ${name}, account ${maskAccountForDisplay(b.recipientAccountNumber)}`}
                     >
-                      <View style={[styles.recentAvatar, { backgroundColor: colors.accent }]}>
-                        <Text style={[styles.recentInitials, { color: colors.accentForeground }]}>
-                          {recipientInitials(name)}
-                        </Text>
-                      </View>
+                      {/* The recipient's bank logo, as banking apps show; PulsePay's mark for PulsePay users. */}
+                      {isInternalBeneficiary(b) ? (
+                        <CounterpartyLogo spec={{ kind: 'pulsepay' }} size={42} />
+                      ) : (
+                        <BankLogo name={b.recipientBankName} code={b.recipientBankCode} size={42} />
+                      )}
                       <View
                         style={[
                           styles.recentBody,

@@ -7,7 +7,10 @@ import { ALL_BRANDS, type BillerKind } from './providerBrands';
 export type CounterpartyMarkSpec =
   | { kind: 'bank'; name: string; code?: string | null; logoUrl?: string | null }
   | { kind: 'biller'; id: string; billerKind: BillerKind }
-  | { kind: 'pulsepay' };
+  | { kind: 'pulsepay' }
+  | { kind: 'card'; network: CardNetwork | null };
+
+export type CardNetwork = 'VERVE' | 'MASTERCARD' | 'VISA';
 
 /** Words people and providers use for each biller, matched against a bill's description. */
 const BILLER_WORDS: ReadonlyArray<{ id: string; words: RegExp }> = [
@@ -48,6 +51,18 @@ export interface MarkSource {
 }
 
 const BILL_TYPES = /airtime|data|electric|cable|broadband|bill/i;
+const CARD_TYPES = /card/i;
+
+/** The card scheme a card row names ("USD card issuance fee ($3) · Mastercard" → MASTERCARD). */
+export function cardNetworkFromText(...texts: Array<string | null | undefined>): CardNetwork | null {
+  const text = texts.filter(Boolean).join(' ');
+  if (/\bverve\b/i.test(text)) return 'VERVE';
+  if (/\bmaster ?card\b/i.test(text)) return 'MASTERCARD';
+  if (/\bvisa\b/i.test(text)) return 'VISA';
+  // A naira card is always Verve.
+  if (/\b(ngn|naira) card\b/i.test(text)) return 'VERVE';
+  return null;
+}
 
 /** The logo for a transaction, or null when there is nothing honest to show. */
 export function markForTransaction(tx: MarkSource): CounterpartyMarkSpec | null {
@@ -56,6 +71,9 @@ export function markForTransaction(tx: MarkSource): CounterpartyMarkSpec | null 
     const id = billerIdFromText(tx.displayTitle, tx.note);
     const brand = id ? ALL_BRANDS.find((b) => b.id === id) : undefined;
     return brand ? { kind: 'biller', id: brand.id, billerKind: brand.kind } : null;
+  }
+  if (CARD_TYPES.test(String(tx.type ?? '')) && !tx.counterpartyBank) {
+    return { kind: 'card', network: cardNetworkFromText(tx.displayTitle, tx.note) };
   }
   const bank = String(tx.counterpartyBank ?? '').trim();
   if (bank) return { kind: 'bank', name: bank, logoUrl: tx.counterpartyBankLogoUrl ?? null };

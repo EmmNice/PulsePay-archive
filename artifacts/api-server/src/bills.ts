@@ -233,14 +233,19 @@ const BILL_RECONCILERS: Partial<Record<ProviderName, BillReconciler>> = {
 };
 
 export const reconcilePendingBills = async () => {
+  // Every provider still runs; a failed pass is rethrown afterwards so the job records FAILED
+  // and the scheduled_job_failing alert can fire, instead of reporting SUCCESS.
+  const failed: string[] = [];
   for (const [name, reconciler] of Object.entries(BILL_RECONCILERS) as Array<
     [ProviderName, BillReconciler]
   >) {
     if (!reconciler.runWhenVendingDisabled && !billProviderEligible(name)) continue;
-    await reconciler.run().catch((e: any) =>
-      console.error(`[BillRecon] ${name} pass failed:`, e?.message),
-    );
+    await reconciler.run().catch((e: any) => {
+      console.error(`[BillRecon] ${name} pass failed:`, e?.message);
+      failed.push(`${name}: ${String(e?.message ?? e)}`);
+    });
   }
+  if (failed.length) throw new Error(`[BillRecon] ${failed.join("; ")}`);
 };
 
 export const activeBillProviders = (): ProviderName[] => providersFor("bills");

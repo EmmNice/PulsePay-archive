@@ -22,6 +22,34 @@ export function filterBanks(banks: BankOption[], query: string): BankOption[] {
   return banks.filter((b) => b.name.toLowerCase().includes(q));
 }
 
+// Banks most Nigerians send to, in the order a picker shows them. Each pattern picks the first
+// list entry whose name matches, so near-duplicates in the provider list ("Kuda", "Kuda MFB") collapse.
+const POPULAR_BANK_PATTERNS: Array<[string, RegExp]> = [
+  ['OPay', /^opay\b/i],
+  ['Moniepoint', /^moniepoint/i],
+  ['PalmPay', /^palm\s?pay/i],
+  ['Kuda', /^kuda/i],
+  ['GTBank', /^(guaranty trust|gtbank|gt bank)/i],
+  ['Access', /^access bank(?! diamond)/i],
+  ['Zenith', /^zenith bank/i],
+  ['UBA', /^(united bank for africa|uba\b)/i],
+  ['First Bank', /^first bank/i],
+];
+
+export interface PopularBank {
+  label: string;
+  bank: BankOption;
+}
+
+export function popularBanks(banks: BankOption[]): PopularBank[] {
+  const out: PopularBank[] = [];
+  for (const [label, pattern] of POPULAR_BANK_PATTERNS) {
+    const bank = banks.find((b) => pattern.test(b.name.trim()));
+    if (bank) out.push({ label, bank });
+  }
+  return out;
+}
+
 export function isInternalBeneficiary(b: Beneficiary): boolean {
   const code = String(b.recipientBankCode ?? "").trim().toLowerCase();
   return (

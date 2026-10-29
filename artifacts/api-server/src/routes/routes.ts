@@ -494,6 +494,7 @@ import { maskAdminTransfer, maskAdminUser } from "../piiMask";
 import { traceTransaction, traceToCsv } from "../admin/transactionTrace";
 import { searchCustomers, buildCustomerProfile } from "../admin/customerLookup";
 import { reconciliationExceptions } from "../bills/reconciliationExceptions";
+import { resolveStuckBill } from "../bills/resolveStuck";
 import { RECONCILIATION_REQUIRED } from "../migrate_reconciliation";
 import {
   lockStaffNameOnFirstSignIn,
@@ -13552,6 +13553,73 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     },
   );
 
+  /*
+   * Close a bill the provider never gave a verdict on (reconciliation_status = REQUIRED).
+   * `delivered` moves no money; `refund` credits the wallet once and needs a second finance
+   * approver (BILL_STUCK_REFUND). The provider is asked again first; see bills/resolveStuck.ts.
+   */
+  app.post(
+    "/api/admin/bills/:id/resolve",
+    isAdminMiddleware,
+    isFinanceAdminMiddleware,
+    dualControl(DUAL_CONTROL_ACTIONS.BILL_STUCK_REFUND),
+    async (req: any, res) => {
+      try {
+        const transactionId = Number(req.params.id);
+        const outcome = req.body?.outcome;
+        const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+        if (!Number.isInteger(transactionId) || transactionId <= 0) {
+          res.status(400).json({ message: "Invalid transaction id." });
+          return;
+        }
+        if (outcome !== "delivered" && outcome !== "refund") {
+          res.status(400).json({ message: 'outcome must be "delivered" or "refund".' });
+          return;
+        }
+        if (reason.length < 10) {
+          res.status(400).json({ message: "Say how you confirmed the outcome (at least 10 characters)." });
+          return;
+        }
+        const result = await resolveStuckBill(
+          { transactionId, outcome, reason: reason.slice(0, 300), adminEmail: req.user?.email ?? "admin" },
+          {
+            async requery({ type, billProvider, reference }) {
+              if (billProvider === "flutterwave") {
+                const s = await flutterwave.getBillStatus(reference);
+                return {
+                  verdict: s.status === "SUCCESS" ? "SUCCESS" : s.status === "FAILED" ? "FAILED" : "UNRESOLVED",
+                  raw: s.rawStatus || s.status,
+                };
+              }
+              const ref = reference.replace(/^PPY-/i, "").toUpperCase();
+              const s =
+                type === "airtime" || type === "data"
+                  ? await psbVas.getTopupStatus(ref)
+                  : await psbVas.getBillsPaymentStatus(ref);
+              const raw = String(s.status || "").trim().toLowerCase();
+              return {
+                verdict: raw === "success" ? "SUCCESS" : raw === "failed" ? "FAILED" : "UNRESOLVED",
+                raw: s.status || "no status",
+              };
+            },
+          },
+        );
+        if (!result.ok) {
+          res.status(result.status).json({ code: result.code, message: result.message, providerSaid: result.providerSaid });
+          return;
+        }
+        await auditLog(req, outcome === "refund" ? "BILL_STUCK_REFUNDED" : "BILL_STUCK_MARKED_DELIVERED", "transaction", String(transactionId), {
+          reason,
+          providerSaid: result.providerSaid,
+          refundCredited: result.refundCredited ?? null,
+        });
+        res.json(result);
+      } catch (e: any) {
+        internalError(res, e, "Could not resolve this bill payment");
+      }
+    },
+  );
+
   app.get(
     "/api/admin/diag/ledger",
     isAdminMiddleware,
@@ -18339,10 +18407,17 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     const ESCALATE_MINUTES = 60;
 
     async function reconcilePendingTransfers() {
-      try {
-        const stale = await storage.getStalePendingTransfers(SETTLE_MINUTES);
-        if (stale.length === 0) return;
-        console.log(`[TransferRecon] Checking ${stale.length} stale pending transfer(s)`);
+      /*
+       * Failures are counted and rethrown at the end. This used to swallow everything, so the job
+       * recorded SUCCESS while 9PSB was unreachable and the scheduled_job_failing alert never fired.
+       * Every transfer is still tried before the throw.
+       */
+      let requeryFailures = 0;
+      let itemErrors = 0;
+      const stale = await storage.getStalePendingTransfers(SETTLE_MINUTES);
+      if (stale.length === 0) return;
+      console.log(`[TransferRecon] Checking ${stale.length} stale pending transfer(s)`);
+      {
 
         for (const t of stale) {
           const ageMin = (Date.now() - new Date(t.createdAt ?? Date.now()).getTime()) / 60000;
@@ -18364,6 +18439,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
                     ` (9PSB responseCode ${result.providerResponseCode}: ${result.providerMessage || "no message"})`;
                 }
               } catch (qErr: any) {
+                requeryFailures++;
+                console.warn(`[TransferRecon] Requery failed for transfer ${t.id}: ${qErr?.message}`);
                 if (ageMin >= ESCALATE_MINUTES) notifyAdminsOfStuckTransfer(t, Math.round(ageMin)).catch(() => {});
                 continue;
               }
@@ -18413,11 +18490,16 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
               }
             }
           } catch (innerErr: any) {
+            itemErrors++;
             console.error(`[TransferRecon] Error on transfer ${t.id}:`, innerErr.message);
           }
         }
-      } catch (err: any) {
-        console.error("[TransferRecon] Cron error:", err.message);
+      }
+      if (itemErrors > 0 || (requeryFailures > 0 && requeryFailures === stale.length)) {
+        throw new Error(
+          `[TransferRecon] pass incomplete: ${requeryFailures}/${stale.length} requeries failed, ` +
+            `${itemErrors} transfer(s) errored`,
+        );
       }
     }
 

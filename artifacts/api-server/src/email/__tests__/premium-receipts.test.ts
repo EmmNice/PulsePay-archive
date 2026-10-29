@@ -115,11 +115,10 @@ describe("one accent colour, used for one thing", () => {
     }
   });
 
-  it("puts the amount in ink on a hairline panel, not white on a coloured slab", () => {
+  it("puts the amount in ink straight on the page, with no box around it", () => {
     for (const [name, html] of allReceipts()) {
-      expect(html, `${name} amount panel lost its border`).toMatch(
-        new RegExp(`border:1px solid ${email.EMAIL_BRAND.line};border-radius:10px;background:#F9FAFB`),
-      );
+      const card = html.slice(html.indexOf('class="pp-card"'), html.indexOf("pp-footer"));
+      expect(card, `${name} still draws a filled box`).not.toMatch(/background:#F9FAFB|bgcolor="#F9FAFB"|border-radius:10px;background/);
       expect(html, `${name} still prints the amount in white`).not.toMatch(
         /font-size:3[0-9]px;font-weight:800;color:#ffffff/,
       );
@@ -326,5 +325,15 @@ describe("customer-supplied text cannot become markup", () => {
     expect(html).not.toContain("<script>bad()");
     expect(html).not.toContain('onerror="alert(1)"');
     expect(html).toContain("&lt;script&gt;");
+  });
+});
+
+describe("emails read straight down, like Kuda's, with no boxes", () => {
+  it("draws no filled or bordered box in any template's content", async () => {
+    const mod = await import("../../email.js");
+    for (const html of [mod.loginAlertEmailHtml("Godson", "Samsung SM-S911U1 · PulsePay app (Android)", "105.1.1.1", "29/10/2026, 07:07"), mod.welcomeEmailHtml("Godson")]) {
+      const card = html.slice(html.indexOf('class="pp-card"'), html.indexOf("pp-footer"));
+      expect(card).not.toMatch(/<(div|span)[^>]*style="[^"]*(background|border(?!-collapse)[a-z-]*)\s*:/i);
+    }
   });
 });

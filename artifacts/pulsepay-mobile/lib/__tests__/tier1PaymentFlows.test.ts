@@ -80,7 +80,7 @@ describe('2. bank transfer is ordered so the amount is reachable', () => {
     );
     expect(header).toMatch(/recipientInitials\(accountName\)/);
     expect(header).toMatch(/maskAccountForDisplay\(accountNumber\)/);
-    expect(header).toMatch(/bankBadge\(\{ code: bankCode, name: bankName \}/);
+    expect(header).toContain('<BankLogo name={bankName} code={bankCode}');
   });
 
   it('runs account input → amount → pills → narration → sticky CTA, in that order', () => {

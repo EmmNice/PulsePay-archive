@@ -17,18 +17,43 @@ const ALIASES: Record<string, string> = {
   uba: "united-bank-for-africa",
   access: "access-bank",
   zenith: "zenith-bank",
+  fcmb: "first-city-monument-bank",
+  gtbank: "guaranty-trust-bank",
+  stanbic: "stanbic-ibtc-bank",
+  wema: "wema-bank",
+  sterling: "sterling-bank",
+  fidelity: "fidelity-bank",
+  polaris: "polaris-bank",
+  ecobank: "ecobank-nigeria",
 };
 
+/** The name with the words every bank shares taken out, so "Kuda Microfinance Bank" meets "Kuda Bank". */
+function core(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/\(.*?\)/g, " ")
+    .replace(/\b(microfinance|micro finance|mfb|mfbank|bank|plc|limited|ltd|nigeria|nig|company|services|digital|of)\b/g, " ")
+    .replace(/[^a-z0-9]/g, "");
+}
+const BY_CORE = new Map<string, string>();
+for (const [, , slug] of BANK_LOGO_INDEX) {
+  const k = core(slug.replace(/-/g, " "));
+  if (k && !BY_CORE.has(k)) BY_CORE.set(k, slug);
+}
+
 function slugFor(input: { code?: string | null; name?: string | null }): string | null {
-  const key = normaliseBankName(input.name ?? "").replace(/[^a-z0-9]/g, "");
+  const name = input.name ?? "";
+  const key = normaliseBankName(name).replace(/[^a-z0-9]/g, "");
   if (key) {
     if (BY_NAME.has(key)) return BY_NAME.get(key)!;
-    // "Opay Digital Services Limited" against "OPay Digital Services Limited (OPay)": prefix either way.
-    for (const [name, slug] of BY_NAME) {
-      if (name.length >= 6 && (name.startsWith(key) || key.startsWith(name))) return slug;
-    }
-    const brand = bankBrandByName(input.name);
+    // A known brand ("FCMB", "GTBank", "Opay") goes to its own logo before any loose match.
+    const brand = bankBrandByName(name);
     if (brand && ALIASES[brand.id]) return ALIASES[brand.id];
+    const c = core(name);
+    if (c.length >= 3 && BY_CORE.has(c)) return BY_CORE.get(c)!;
+    for (const [n, slug] of BY_NAME) {
+      if (n.length >= 6 && (n.startsWith(key) || key.startsWith(n))) return slug;
+    }
   }
   const code = (input.code ?? "").trim();
   return (code && BY_CODE.get(code)) || null;

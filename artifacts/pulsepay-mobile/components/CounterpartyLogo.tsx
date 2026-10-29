@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
-import { useQueryClient } from '@tanstack/react-query';
+import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
+import { MastercardMark, VerveMark, VisaMark } from '@/components/CardItem';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '@/lib/api';
 import { useColors } from '@/hooks/useColors';
 import { ProviderMark } from '@/components/ProviderMark';
 import { PulsePayMark } from '@/components/PulsePayMark';
 import { LOGO_REQUEST_HEADERS } from '@/lib/billerLogos';
-import { bankBadge } from '@/lib/transferLogic';
 import { normaliseBankName } from '@workspace/nigeria';
 import type { CounterpartyMarkSpec } from '@/lib/counterpartyMark';
 
@@ -28,12 +30,18 @@ export function BankLogo({
   logoUrl?: string | null;
   size?: number;
 }) {
-  const qc = useQueryClient();
+  const colors = useColors();
   const [failed, setFailed] = useState(false);
-  const tile = bankBadge({ code: code ?? null, name }, 4);
+  // Same key and lifetime as the send screens, so this shares their cached list (one request per hour).
+  const banksQ = useQuery({
+    queryKey: ['banks'],
+    queryFn: () => api.get<BankRow[]>('/api/transfers/banks'),
+    staleTime: 60 * 60 * 1000,
+    enabled: !logoUrl,
+  });
   let url = logoUrl ?? null;
   if (!url) {
-    const banks = qc.getQueryData<BankRow[]>(['banks']) ?? [];
+    const banks = banksQ.data ?? [];
     const key = normaliseBankName(name);
     url = banks.find((b) => (code && b.code === code) || (key && normaliseBankName(b.name) === key))?.logoUrl ?? null;
   }
@@ -42,7 +50,7 @@ export function BankLogo({
 
   return (
     <View
-      style={[styles.tile, { width: size, height: size, borderRadius: radius, backgroundColor: show ? '#FFFFFF' : tile.bg }]}
+      style={[styles.tile, { width: size, height: size, borderRadius: radius, backgroundColor: show ? '#FFFFFF' : colors.secondary }]}
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
     >
@@ -56,9 +64,8 @@ export function BankLogo({
           onError={() => setFailed(true)}
         />
       ) : (
-        <Text style={[styles.short, { color: tile.fg, fontSize: Math.round(size * 0.24) }]} numberOfLines={1}>
-          {tile.short || '—'}
-        </Text>
+        // No logo for this bank: a plain bank building, as other banking apps show.
+        <MaterialCommunityIcons name="bank" size={Math.round(size * 0.5)} color={colors.mutedForeground} />
       )}
     </View>
   );
@@ -76,6 +83,36 @@ export function CounterpartyLogo({ spec, size = 40 }: { spec: CounterpartyMarkSp
     );
   }
   if (spec.kind === 'biller') return <ProviderMark id={spec.id} kind={spec.billerKind} size={size} />;
+  if (spec.kind === 'card') {
+    // The card scheme's logo on white, as the card itself shows it; a plain card when the scheme is unknown.
+    return (
+      <View
+        style={[
+          styles.tile,
+          {
+            width: size,
+            height: size,
+            borderRadius: size / 2,
+            backgroundColor: spec.network ? '#FFFFFF' : colors.secondary,
+            borderWidth: spec.network ? StyleSheet.hairlineWidth : 0,
+            borderColor: colors.border,
+          },
+        ]}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+      >
+        {spec.network === 'MASTERCARD' ? (
+          <MastercardMark size={Math.round(size * 0.36)} wordmark={false} />
+        ) : spec.network === 'VISA' ? (
+          <VisaMark width={Math.round(size * 0.66)} color="#1A1F71" />
+        ) : spec.network === 'VERVE' ? (
+          <VerveMark height={Math.round(size * 0.26)} />
+        ) : (
+          <Feather name="credit-card" size={Math.round(size * 0.45)} color={colors.mutedForeground} />
+        )}
+      </View>
+    );
+  }
   return <BankLogo name={spec.name} code={spec.code} logoUrl={spec.logoUrl} size={size} />;
 }
 

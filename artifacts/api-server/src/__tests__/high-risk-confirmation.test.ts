@@ -51,6 +51,6 @@ describe("the dead confirmation middleware is gone and stays gone", () => {
   it("keeps the dual-control machinery, which IS mounted", () => {
     expect(FOUR_EYES_CODE).toContain("export function requireDualControl");
     expect(FOUR_EYES_CODE).toContain("DUAL_CONTROL_ACTIONS");
-    expect([...ROUTES_CODE.matchAll(/dualControl\(DUAL_CONTROL_ACTIONS\./g)].length).toBe(3);
+    expect([...ROUTES_CODE.matchAll(/dualControl\(DUAL_CONTROL_ACTIONS\./g)].length).toBe(4);
   });
 });

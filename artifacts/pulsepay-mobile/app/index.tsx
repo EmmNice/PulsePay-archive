@@ -122,8 +122,8 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
   return (
     <View style={[styles.wrap, { backgroundColor: colors.background }]}>
       {}
-      <View style={[styles.iconWrap, { backgroundColor: `${colors.warning}18` }]}>
-        <Feather name={sessionRecoveryIconFor(verdict)} size={30} color={colors.warning} />
+      <View style={[styles.iconWrap, { backgroundColor: colors.secondary }]}>
+        <Feather name={sessionRecoveryIconFor(verdict)} size={30} color={colors.primaryFill} />
       </View>
       {}
       <Text style={[styles.title, { color: colors.foreground }]}>
@@ -142,14 +142,14 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
         style={[
           styles.button,
           {
-            backgroundColor: colors.primary,
+            backgroundColor: colors.primaryFill,
             borderRadius: colors.radius,
-            opacity: retrying || waitSeconds > 0 ? 0.6 : 1,
+            opacity: retrying || waitSeconds > 0 ? 0.75 : 1,
           },
         ]}
       >
         {}
-        <Text style={[styles.buttonText, { color: colors.primaryForeground }]}>
+        <Text style={[styles.buttonText, { color: '#FFFFFF' }]}>
           {retryButtonLabel({ retrying, waitSeconds })}
         </Text>
       </TouchableOpacity>
@@ -164,19 +164,19 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
 
 const styles = StyleSheet.create({
   wrap: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32, gap: 14 },
-  iconWrap: { width: 64, height: 64, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  iconWrap: { width: 72, height: 72, borderRadius: 36, alignItems: 'center', justifyContent: 'center' },
   title: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 22, letterSpacing: 0, textAlign: 'center' },
   waitTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 18, letterSpacing: 0, textAlign: 'center' },
   body: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, lineHeight: 21, textAlign: 'center' },
   button: {
-    marginTop: 10,
-    minWidth: 200,
+    marginTop: 18,
+    alignSelf: 'stretch',
     height: 52,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 24,
   },
-  buttonText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
+  buttonText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 16 },
   secondary: { paddingVertical: 10, paddingHorizontal: 16 },
   secondaryText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
 });

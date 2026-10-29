@@ -81,6 +81,16 @@ export interface PrepareIssuanceInput {
   issuanceUsd: number;
 }
 
+/**
+ * " · Verve" / " · Mastercard" / " · Visa" for the fee row, so the customer's history can show the
+ * card scheme's logo. A naira card is always Verve; a dollar card without a stated network gets none.
+ */
+export function issuanceNetworkSuffix(currency: string, network?: string | null): string {
+  const n = String(network ?? (currency === "NGN" ? "VERVE" : "")).toUpperCase();
+  const label = n === "VERVE" ? "Verve" : n === "MASTERCARD" ? "Mastercard" : n === "VISA" ? "Visa" : "";
+  return label ? ` · ${label}` : "";
+}
+
 export async function prepareCardIssuance(input: PrepareIssuanceInput) {
   const id = randomUUID();
   const placeholderCardId = `ISSUANCE-${id}`;
@@ -120,7 +130,7 @@ export async function prepareCardIssuance(input: PrepareIssuanceInput) {
         INSERT INTO transactions
           (from_wallet_id,to_wallet_id,amount,type,direction,status,note,available_balance_before,available_balance_after)
         VALUES (${input.walletId},NULL,${input.issuanceFeeNgn.toFixed(2)},'card_issuance_fee','DEBIT','completed',
-                ${`${input.currency} card issuance fee (${input.feeLabel})`},
+                ${`${input.currency} card issuance fee (${input.feeLabel})${issuanceNetworkSuffix(input.currency, input.network)}`},
                 ${(after + input.issuanceFeeNgn).toFixed(2)},${after.toFixed(2)})
         RETURNING id, wallet_transaction_reference
       `);

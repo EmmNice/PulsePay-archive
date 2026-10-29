@@ -112,9 +112,9 @@ describe('recent recipients on the Send money screen', () => {
     );
   });
 
-  it('uses the same name and initials helpers as the transfer form', () => {
+  it('shows each recipient with their bank logo and the same short name as the transfer form', () => {
     const src = screen();
-    expect(src).toContain('recipientInitials(');
+    expect(src).toContain('<BankLogo name={b.recipientBankName} code={b.recipientBankCode}');
     expect(src).toContain('recipientShortName(');
   });
 });
