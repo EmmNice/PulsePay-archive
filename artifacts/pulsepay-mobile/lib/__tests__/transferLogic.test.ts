@@ -399,7 +399,8 @@ describe('send-external states the fee, the total and the floor before the PIN',
           'utf8',
         ),
       );
-      expect(sheet).toContain('const payable = charge ? charge.total : quote ? quote.payable : amount;');
+      // Airtime/data pay the full price, less any cashback the customer chose to spend.
+      expect(sheet).toContain('const payable = charge ? charge.total : Math.round((amount - paidWithCashback) * 100) / 100;');
       expect(sheet).toMatch(/\{formatNaira\(payable\)\}/);
       expect(sheet).toContain('checkAffordability(payable, sourceBalance)');
       expect(sheet, 'the spinner must not quote the pre-fee amount').toMatch(

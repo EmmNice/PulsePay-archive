@@ -23,14 +23,25 @@ import { PinKeypad, PinPromptHeader, PIN_LENGTH as SHARED_PIN_LENGTH } from '@/c
 import { ProviderMark } from '@/components/ProviderMark';
 import { formatNaira } from '@/lib/api';
 import { useTxnBiometricStepUp, type TxnBiometricScope } from '@/hooks/useTxnBiometricStepUp';
-import { useDiscountRules } from '@/hooks/useDiscountRules';
+import { useQuery } from '@tanstack/react-query';
+import { Switch } from 'react-native';
+import { api } from '@/lib/api';
 import { utilityFeeRows } from '@/lib/utilityFee';
 import {
   checkAffordability,
-  quoteDiscount,
   utilityCharge,
   type BillKind as DiscountKind,
 } from '@workspace/money-rules';
+
+/** What the server says this purchase earns, and what cashback could pay. See /api/cashback/quote. */
+interface CashbackPreview {
+  price: number;
+  percent: number | null;
+  cashback: number;
+  balance: number;
+  paidWithCashback: number;
+  paidFromWallet: number;
+}
 import type { BillerKind } from '@/lib/providerBrands';
 
 const PIN_LENGTH = SHARED_PIN_LENGTH;
@@ -67,6 +78,7 @@ export function CheckoutSheet({
   utilityFeeUnavailable = false,
   onRetryUtilityFee,
   feeLabels,
+  onUseCashbackChange,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -91,6 +103,8 @@ export function CheckoutSheet({
   utilityFeeUnavailable?: boolean;
   onRetryUtilityFee?: () => void;
   feeLabels?: { base: string; fee?: string; total?: string };
+  /** Airtime and data only: tells the screen whether to spend the cashback balance on this purchase. */
+  onUseCashbackChange?: (useCashback: boolean) => void;
 }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -100,23 +114,41 @@ export function CheckoutSheet({
 
   const { pin, setPin, reset } = usePinDigits({ busy: processing, error });
 
-  const rules = useDiscountRules();
-  const quote = discountKind
-    ? quoteDiscount({
-        kind: discountKind,
-        faceValue: amount,
-        biller: discountBiller ?? brandId,
-        planId: discountPlanId,
-        rules,
-      })
-    : null;
-  const discount = quote?.discount ?? 0;
-  const percent = quote?.percent ?? null;
+  /*
+   * Cashback, not a discount: the customer pays the full price and earns cashback once the
+   * purchase is confirmed. The figure comes from the server, which recomputes it on purchase;
+   * nothing here can change what is earned.
+   */
+  const [useCashback, setUseCashback] = useState(false);
+  const cashbackEligible = discountKind === 'airtime' || discountKind === 'data';
+  const biller = discountBiller ?? brandId ?? '';
+  const cashbackQ = useQuery<CashbackPreview>({
+    queryKey: ['cashback-quote', discountKind, biller, discountPlanId ?? null, amount, useCashback],
+    queryFn: () =>
+      api.get<CashbackPreview>(
+        `/api/cashback/quote?kind=${discountKind}&network=${encodeURIComponent(biller)}&amount=${amount}` +
+          `${discountPlanId ? `&planId=${encodeURIComponent(discountPlanId)}` : ''}&useCashback=${useCashback}`,
+      ),
+    enabled: visible && cashbackEligible && !!biller && amount > 0,
+    staleTime: 30_000,
+  });
+  const preview = cashbackQ.data;
+  const cashbackBalance = preview?.balance ?? 0;
+  const paidWithCashback = useCashback ? preview?.paidWithCashback ?? 0 : 0;
+  const earns = preview?.cashback ?? 0;
+  const percent = preview?.percent ?? null;
+  useEffect(() => {
+    if (!visible) setUseCashback(false);
+  }, [visible]);
+  useEffect(() => {
+    onUseCashbackChange?.(useCashback && paidWithCashback > 0);
+  }, [useCashback, paidWithCashback, onUseCashbackChange]);
 
   const hasUtilityFee = typeof utilityFee === 'number';
   const charge = hasUtilityFee ? utilityCharge(amount, utilityFee) : null;
 
-  const payable = charge ? charge.total : quote ? quote.payable : amount;
+  // What leaves the wallet: the full price, less any cashback the customer chose to spend.
+  const payable = charge ? charge.total : Math.round((amount - paidWithCashback) * 100) / 100;
 
   const affordability = checkAffordability(payable, sourceBalance);
   const cannotAfford = !affordability.affordable;
@@ -130,15 +162,16 @@ export function CheckoutSheet({
           total: 'Total payable',
         }),
       ]
-    : discount > 0
+    : cashbackEligible
       ? [
           ...rows,
-          { label: 'Original amount', value: formatNaira(amount) },
-          {
-            label: percent ? `Discount (${percent}%)` : 'Discount applied',
-            value: `-${formatNaira(discount)}`,
-            positive: true,
-          },
+          { label: 'Purchase amount', value: formatNaira(amount) },
+          ...(paidWithCashback > 0
+            ? [{ label: 'Paid with cashback', value: `-${formatNaira(paidWithCashback)}`, positive: true }]
+            : []),
+          ...(earns > 0
+            ? [{ label: percent ? `Cashback (${percent}%)` : 'Cashback', value: `+${formatNaira(earns)}`, positive: true }]
+            : []),
         ]
       : rows;
 
@@ -272,13 +305,13 @@ export function CheckoutSheet({
                 bounces={false}
               >
                 {}
-                {discount > 0 ? (
+                {paidWithCashback > 0 ? (
                   <Text style={[styles.faceValue, { color: colors.mutedForeground }]}>
                     {formatNaira(amount)}
                   </Text>
                 ) : null}
                 <Text
-                  style={[styles.amount, { color: colors.foreground }, discount > 0 && { marginTop: 0 }]}
+                  style={[styles.amount, { color: colors.foreground }, paidWithCashback > 0 && { marginTop: 0 }]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
                   minimumFontScale={0.7}
@@ -286,12 +319,11 @@ export function CheckoutSheet({
                 >
                   {formatNaira(payable)}
                 </Text>
-                {discount > 0 ? (
+                {earns > 0 ? (
                   <View style={[styles.savePill, { backgroundColor: `${colors.credit}1A` }]}>
-                    <Feather name="tag" size={12} color={colors.credit} />
-                    <Text style={[styles.saveText, { color: colors.credit }]} testID="checkout-saving">
-                      You save {formatNaira(discount)}
-                      {percent ? ` (${percent}%)` : ''}
+                    <Feather name="gift" size={12} color={colors.credit} />
+                    <Text style={[styles.saveText, { color: colors.credit }]} testID="checkout-cashback">
+                      Earn {formatNaira(earns)} cashback{percent ? ` (${percent}%)` : ''} once it's delivered
                     </Text>
                   </View>
                 ) : null}
@@ -333,6 +365,32 @@ export function CheckoutSheet({
                     </View>
                   ))}
                 </View>
+
+                {cashbackEligible && cashbackBalance > 0 ? (
+                  <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                    <View style={styles.row}>
+                      <View style={styles.sourceLeft}>
+                        <View style={[styles.sourceIcon, { backgroundColor: `${colors.credit}1A` }]}>
+                          <Feather name="gift" size={15} color={colors.credit} />
+                        </View>
+                        <View>
+                          <Text style={[styles.sourceName, { color: colors.foreground }]}>Use cashback</Text>
+                          <Text style={[styles.rowLabel, { color: colors.mutedForeground }]}>
+                            {formatNaira(cashbackBalance)} available
+                          </Text>
+                        </View>
+                      </View>
+                      <Switch
+                        value={useCashback}
+                        onValueChange={setUseCashback}
+                        trackColor={{ true: colors.primaryFill, false: colors.border }}
+                        thumbColor="#FFFFFF"
+                        testID="checkout-use-cashback"
+                        accessibilityLabel={`Use cashback, ${formatNaira(cashbackBalance)} available`}
+                      />
+                    </View>
+                  </View>
+                ) : null}
 
                 <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
                   <View style={styles.row}>

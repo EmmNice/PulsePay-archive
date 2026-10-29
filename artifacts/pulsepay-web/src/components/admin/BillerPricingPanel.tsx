@@ -11,7 +11,7 @@ export function BillerPricingPanel() {
         <h2 className="text-lg font-semibold">Biller pricing</h2>
         <p className="mt-1 text-sm text-muted-foreground">
           What customers are charged for airtime, data, cable and electricity — and the margin
-          we keep. Discounts are applied by the server at checkout; the app only displays them.
+          we keep. Cashback is calculated and credited by the server; the app only displays it.
         </p>
       </div>
 
@@ -122,13 +122,13 @@ function GlobalCommissionSettings() {
 const COMMISSION_KEYS = [
   {
     key: "airtime_commission_percent",
-    label: "Airtime — default discount",
+    label: "Airtime — default cashback",
     hint: "Used for any network with no rule below. Server default is 5%.",
     fallback: 5,
   },
   {
     key: "data_commission_percent",
-    label: "Data — default discount",
+    label: "Data — default cashback",
     hint: "Used for any plan with no flat rule below. Server default is 0%.",
     fallback: 0,
   },

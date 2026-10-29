@@ -1,4 +1,5 @@
 import { koboToNumber, percentOfKobo, subKobo, toKobo } from "./money.js";
+import { CASHBACK_MAX_FLAT_NGN, CASHBACK_MAX_PERCENT } from "./cashback/limits.js";
 
 export type BillKind = "airtime" | "data" | "cable" | "electricity";
 
@@ -165,7 +166,37 @@ export async function getDiscountRules(): Promise<DiscountRules> {
   }
 }
 
+/** Thrown when a rule table holds a rate the cashback engine would refuse. Nothing is saved. */
+export class DiscountRulesInvalidError extends Error {
+  constructor(readonly problems: string[]) {
+    super(`Invalid cashback rules: ${problems.join("; ")}`);
+    this.name = "DiscountRulesInvalidError";
+  }
+}
+
+/** Out-of-range values in a rule table (these rates now set cashback). Empty = valid. */
+export function discountRuleProblems(rules: unknown): string[] {
+  const problems: string[] = [];
+  if (!rules || typeof rules !== "object") return problems;
+  const r = rules as Record<string, unknown>;
+  const each = (kind: "airtime" | "data", max: number, unit: (v: number) => string) => {
+    const table = r[kind];
+    if (!table || typeof table !== "object" || Array.isArray(table)) return;
+    for (const [k, raw] of Object.entries(table as Record<string, unknown>)) {
+      const v = typeof raw === "number" ? raw : Number(raw);
+      if (!Number.isFinite(v)) problems.push(`${kind}.${k} must be a number`);
+      else if (v < 0 || v > max) problems.push(`${kind}.${k}: ${unit(v)} is outside the allowed range (max ${unit(max)})`);
+    }
+  };
+  each("airtime", CASHBACK_MAX_PERCENT, (v) => `${v}%`);
+  each("data", CASHBACK_MAX_FLAT_NGN, (v) => `₦${v}`);
+  return problems;
+}
+
 export async function setDiscountRules(rules: unknown): Promise<DiscountRules> {
+  const asObject = typeof rules === "string" ? (() => { try { return JSON.parse(rules); } catch { return {}; } })() : rules;
+  const problems = discountRuleProblems(asObject);
+  if (problems.length) throw new DiscountRulesInvalidError(problems);
   const parsed = parseDiscountRules(typeof rules === "string" ? rules : JSON.stringify(rules ?? {}));
   const clean = customerFacingDiscountRules(parsed);
   const value = JSON.stringify(clean);

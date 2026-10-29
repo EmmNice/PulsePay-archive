@@ -88,6 +88,7 @@ import { runRequestSigningMigration } from "./migrate_request_signing";
 import { runWebauthnMigration } from "./migrate_webauthn";
 import { runFinMigration } from "./migrate_fin";
 import { runSupportAiMigration } from "./migrate_support_ai";
+import { runCashbackMigration } from "./migrate_cashback";
 import { runTier2PendingMigration } from "./migrate_tier2_pending";
 import { runQrMigration } from "./migrate_qr";
 import { runBusinessKybMigration } from "./migrate_business_kyb";
@@ -1580,6 +1581,12 @@ app.use("/api/", generalApiLimiter);
       { err: e },
       "Support AI migration failed — the assistant will fall back to built-in knowledge and handoffs cannot be recorded, continuing to serve",
     );
+  }
+  // Its own step: airtime and data still sell (without cashback) if this ever fails.
+  try {
+    await runCashbackMigration();
+  } catch (e: any) {
+    console.error("[Migration] Cashback tables FAILED — purchases continue without cashback:", e?.message);
   }
 
   try {

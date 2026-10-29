@@ -101,6 +101,9 @@ interface LivePlan {
   discount?: number;
   /** The percentage, when the discount came from `data_commission_percent`. */
   discountPercent?: number | null;
+  /** Cashback earned once delivered (the full price is paid), and its rate when a percentage. */
+  cashback?: number;
+  cashbackPercent?: number | null;
   cadence: 'daily' | 'weekly' | 'monthly' | 'extended';
   bucket: string;
   label: string;
@@ -178,6 +181,7 @@ function DataPlansScreen() {
   const [unconfirmed, setUnconfirmed] = useState(false);
   /** The order-review sheet, shown between the form and the PIN. */
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [useCashback, setUseCashback] = useState(false);
   /** The bundle picker. See components/DataBundleSheet.tsx. */
   const [sheetOpen, setSheetOpen] = useState(false);
   /*
@@ -316,6 +320,7 @@ function DataPlansScreen() {
         network,
         phoneNumber: phoneNumber.trim(),
         planId,
+        ...(useCashback ? { useCashback: true } : {}),
         ...(pin ? { pin } : {}),
         ...(biometricAuthorization ? { biometricAuthorization } : {}),
       // A 9PSB data vend runs ~18s. The default read budget is too tight.
@@ -699,13 +704,14 @@ function DataPlansScreen() {
         processing={loading}
         error={pinError}
         /*
-         * The already-discounted price, so the sheet's headline and the charge match. The
-         * server (GET /api/data/plans) has applied both the percentage and any flat rule, so
-         * `discountKind` is deliberately NOT passed here — letting the sheet re-derive from the
-         * flat rules alone would miss the percentage and, worse, could double-count a flat one.
-         * The saving is already shown on the plan tile.
+         * The full plan price: data now earns cashback after delivery instead of a discount. The
+         * sheet asks the server for the reward (GET /api/cashback/quote), so it matches the charge.
          */
-        amount={chosenPlan ? (chosenPlan.payable ?? chosenPlan.price) : 0}
+        amount={chosenPlan ? chosenPlan.price : 0}
+        discountKind="data"
+        discountBiller={network ?? undefined}
+        discountPlanId={chosenPlan?.planId ?? null}
+        onUseCashbackChange={setUseCashback}
         productName={chosenPlan ? `${chosenPlan.size} · ${chosenPlan.validity}` : 'Data plan'}
         brandId={network ?? undefined}
         brandKind="network"

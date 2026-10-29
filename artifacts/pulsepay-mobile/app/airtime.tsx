@@ -118,6 +118,7 @@ function AirtimeScreen() {
    */
   const queryClient = useQueryClient();
   const [network, setNetwork] = useState<string | null>(null);
+  const [useCashback, setUseCashback] = useState(false);
   const [phoneNumber, setPhoneNumber] = useState('');
   const [amount, setAmount] = useState('');
   const [loading, setLoading] = useState(false);
@@ -264,6 +265,8 @@ function AirtimeScreen() {
           network,
           phoneNumber: phoneNumber.trim(),
           amount: String(amt),
+          // Only the choice to spend cashback is sent; the server works out the amount and reward.
+          ...(useCashback ? { useCashback: true } : {}),
           ...(pin ? { pin } : {}),
           ...(biometricAuthorization ? { biometricAuthorization } : {}),
         },
@@ -608,6 +611,7 @@ function AirtimeScreen() {
         brandKind="network"
         discountKind="airtime"
         discountBiller={network ?? undefined}
+        onUseCashbackChange={setUseCashback}
         rows={[
           { label: 'Recipient', value: formatNgPhone(phoneNumber) || phoneNumber },
           { label: 'Fee', value: 'Free', muted: true },

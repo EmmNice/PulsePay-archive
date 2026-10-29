@@ -23,6 +23,9 @@ export interface SheetPlan {
   payable?: number;
   discount?: number;
   discountPercent?: number | null;
+  /** Cashback this plan earns once delivered; the full price is paid. */
+  cashback?: number;
+  cashbackPercent?: number | null;
   bucket: string;
 }
 
@@ -35,12 +38,17 @@ export interface SheetBucket {
 export function planPricing(p: SheetPlan): { payable: number; saved: number; badge: string | null } {
   const payable = p.payable ?? p.price;
   const saved = p.discount ?? Math.max(0, p.price - payable);
+  const cashback = p.cashback ?? 0;
   const badge =
     saved > 0
       ? p.discountPercent
         ? `Save ${p.discountPercent}%`
         : `Save ₦${saved.toLocaleString()}`
-      : null;
+      : cashback > 0
+        ? p.cashbackPercent
+          ? `${p.cashbackPercent}% cashback`
+          : `₦${cashback.toLocaleString()} cashback`
+        : null;
   return { payable, saved, badge };
 }
 

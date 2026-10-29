@@ -267,7 +267,11 @@ describe("external transfer ledger row", () => {
 
   it("enforces limits at every wallet-debit call site", () => {
     const sites = routes.match(/enforceLimitsForUserId: userId/g) ?? [];
-    expect(sites.length).toBe(5);
+    expect(sites.length).toBe(3);
+    // Airtime and data debit through the cashback engine, which passes the buyer's id through.
+    const engine = read("cashback/engine.ts");
+    expect(routes.match(/cashbackEngine\.chargeBillPurchase\(storage, \{\s*userId,/g) ?? []).toHaveLength(2);
+    expect(engine).toContain("enforceLimitsForUserId: input.userId");
   });
 
   it("maps a limit breach to 400, not an opaque 500", () => {

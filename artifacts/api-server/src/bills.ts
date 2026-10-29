@@ -121,6 +121,13 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
     reportRefundedBill(opts, result.message ?? "provider declined the vend", true);
   }
 
+  // Confirmed at the provider: airtime/data cashback is earned now (idempotent; the route also
+  // awards so it can show the credit, and the sweep catches anything missed).
+  if (result.status === "delivered" && (opts.kind === "airtime" || opts.kind === "data")) {
+    const { awardBillCashbackSafely } = await import("./cashback/engine.js");
+    awardBillCashbackSafely(opts.transactionId);
+  }
+
   return result;
 }
 

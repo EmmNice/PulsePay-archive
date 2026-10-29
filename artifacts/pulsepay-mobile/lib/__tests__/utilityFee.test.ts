@@ -109,8 +109,9 @@ describe('the checkout sheet blocks a payment it cannot price', () => {
     expect(sheet).toContain('const payable = charge ? charge.total');
   });
 
-  it('keeps the discount path for the products that really have one', () => {
-    expect(sheetCode).toContain('quoteDiscount(');
-    expect(sheet).toContain('checkout-saving');
+  it('shows airtime and data cashback, quoted by the server, instead of a discount', () => {
+    expect(sheetCode).not.toContain('quoteDiscount(');
+    expect(sheetCode).toContain('/api/cashback/quote');
+    expect(sheet).toContain('checkout-cashback');
   });
 });

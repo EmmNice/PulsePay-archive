@@ -99,6 +99,22 @@ export const CORE_ACCOUNTS: Array<{
       "across a matched pair; a non-zero balance means a transfer has one leg.",
   },
   {
+    code: "liability:cashback",
+    name: "Customer cashback balances",
+    type: "LIABILITY",
+    currency: "NGN",
+    allowNegative: true,
+    note: "Cashback owed to customers. Spendable only on airtime and data, never withdrawable.",
+  },
+  {
+    code: "expense:cashback",
+    name: "Cashback rewards",
+    type: "EXPENSE",
+    currency: "NGN",
+    allowNegative: true,
+    note: "The cost of cashback awarded on airtime and data, net of reversals.",
+  },
+  {
     code: "liability:vault",
     name: "Customer vault savings",
     type: "LIABILITY",
@@ -194,6 +210,7 @@ export const POSTING_RULES: Array<{
   { txnType: "vault_withdrawal", walletSide: "CREDIT", counterCode: "liability:vault", note: "Vault unlocked to the wallet." },
   { txnType: "vault_maturity", walletSide: "CREDIT", counterCode: "liability:vault", note: "Vault matured to the wallet." },
   { txnType: "transfer_in", walletSide: "CREDIT", counterCode: "liability:internal_clearing", note: "Receiving leg of an internal transfer." },
+  { txnType: "cashback_redemption", walletSide: "CREDIT", counterCode: "liability:cashback", note: "Cashback balance spent on airtime or data, moved into the wallet for the purchase." },
 
   { txnType: "airtime", walletSide: "DEBIT", counterCode: "asset:vas_prepaid", note: "Airtime purchase." },
   { txnType: "data", walletSide: "DEBIT", counterCode: "asset:vas_prepaid", note: "Data purchase." },
@@ -209,6 +226,7 @@ export const POSTING_RULES: Array<{
   { txnType: "card_fee_recovery", walletSide: "DEBIT", counterCode: "income:fees", note: "Arrears collection for a card fee." },
   { txnType: "card_reversal_recovery", walletSide: "DEBIT", counterCode: "asset:card_at_issuer", note: "Recovering a reversed card withdrawal." },
   { txnType: "vault_deposit", walletSide: "DEBIT", counterCode: "liability:vault", note: "Wallet money locked into a vault." },
+  { txnType: "cashback_restore", walletSide: "DEBIT", counterCode: "liability:cashback", note: "Cashback a refunded purchase had spent, returned to the cashback balance." },
   { txnType: "vault_break_penalty", walletSide: "DEBIT", counterCode: "income:fees", note: "Early vault break penalty." },
   { txnType: "kyc_lookup_fee", walletSide: "DEBIT", counterCode: "income:fees", note: "BVN/NIN lookup fee." },
   { txnType: "p2p_transfer_fee", walletSide: "DEBIT", counterCode: "income:fees", note: "PulsePay-to-PulsePay transfer fee (after the free allowance)." },

@@ -116,7 +116,8 @@ describe("broadband is verified before the debit, not after", () => {
     const route = ROUTES_CODE.slice(ROUTES_CODE.indexOf("const isBroadband = !!input.provider"));
     const handler = route.slice(0, route.indexOf("delivery.status === \"refunded\""));
     const check = handler.indexOf("BROADBAND_ACCOUNT_NOT_FOUND");
-    const debit = handler.indexOf("storage.debitWallet");
+    // The debit now happens inside cashbackEngine.chargeBillPurchase (full price + cashback quote).
+    const debit = handler.indexOf("cashbackEngine.chargeBillPurchase");
     expect(check).toBeGreaterThan(-1);
     expect(debit).toBeGreaterThan(-1);
     expect(check).toBeLessThan(debit);

@@ -1,12 +1,11 @@
 import { Layout } from "@/components/Layout";
 import { useWallet } from "@/hooks/use-wallet";
 import { Button } from "@/components/ui/button";
-import { useDiscountRules } from "@/hooks/use-discount-rules";
-import { quoteDiscount } from "@workspace/money-rules";
+import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError } from "@/lib/queryClient";
 import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
@@ -28,6 +27,15 @@ const NETWORKS = [
 ];
 
 const QUICK_AMOUNTS = [100, 200, 500, 1000, 2000, 5000];
+
+type CashbackQuote = {
+  price: number;
+  percent: number;
+  cashback: number;
+  balance: number;
+  paidWithCashback: number;
+  paidFromWallet: number;
+};
 
 type AirtimeStep = "network" | "details" | "review" | "pin" | "processing" | "result";
 
@@ -54,15 +62,23 @@ export default function Airtime() {
 
   const balance = parseFloat(wallet?.balance ?? "0");
   const numericAmount = parseFloat(rawAmount.replace(/,/g, "")) || 0;
-  const discountRules = useDiscountRules();
-  const quote = quoteDiscount({
-    kind: "airtime",
-    faceValue: numericAmount,
-    biller: selectedNetwork,
-    rules: discountRules,
+  const [useCashback, setUseCashback] = useState(false);
+  // The server works out the cashback; the customer always pays the full airtime value.
+  const quoteUrl = selectedNetwork && numericAmount > 0
+    ? `/api/cashback/quote?kind=airtime&network=${encodeURIComponent(selectedNetwork)}&amount=${numericAmount}&useCashback=${useCashback}`
+    : null;
+  const { data: cashbackQuote } = useQuery<CashbackQuote>({
+    queryKey: [quoteUrl ?? "/api/cashback/quote"],
+    enabled: !!quoteUrl,
+    placeholderData: (prev) => prev,
   });
-  const youPay = quote.payable;
-  const insufficient = youPay > 0 && youPay > balance;
+  const cashbackBalance = cashbackQuote?.balance ?? 0;
+  const cashbackPercent = quoteUrl ? cashbackQuote?.percent ?? 0 : 0;
+  const cashbackReward = quoteUrl ? cashbackQuote?.cashback ?? 0 : 0;
+  const paidWithCashback = quoteUrl && useCashback ? cashbackQuote?.paidWithCashback ?? 0 : 0;
+  const youPay = numericAmount;
+  const fromWallet = Math.max(0, Math.round((youPay - paidWithCashback) * 100) / 100);
+  const insufficient = youPay > 0 && fromWallet > balance;
 
   const mutation = useMutation({
     mutationFn: async (auth: { pin?: string; webauthnAuthorization?: string } = {}) => {
@@ -70,6 +86,7 @@ export default function Airtime() {
         network: selectedNetwork,
         phoneNumber,
         amount: String(numericAmount),
+        ...(useCashback && paidWithCashback > 0 ? { useCashback: true } : {}),
         ...(auth.pin ? { pin: auth.pin } : {}),
         ...(auth.webauthnAuthorization ? { webauthnAuthorization: auth.webauthnAuthorization } : {}),
       });
@@ -136,6 +153,7 @@ export default function Airtime() {
     setSelectedNetwork("");
     setPhoneNumber("");
     setRawAmount("");
+    setUseCashback(false);
     setReceiptData(null);
   }
 
@@ -318,18 +336,30 @@ export default function Airtime() {
                   <span className="text-muted-foreground">Airtime value</span>
                   <span className="font-semibold">₦{numericAmount.toLocaleString()}</span>
                 </div>
-                {quote.discount > 0 && (
+                {paidWithCashback > 0 && (
                   <div className="flex justify-between text-sm">
-                    <span className="text-muted-foreground">
-                      {quote.percent ? `${quote.percent}% discount` : "Discount"}
-                    </span>
-                    <span className="font-semibold text-success">-₦{quote.discount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
+                    <span className="text-muted-foreground">Paid with cashback</span>
+                    <span className="font-semibold">₦{paidWithCashback.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
                   </div>
                 )}
                 <div className="border-t border-border/50 pt-2 flex justify-between">
                   <span className="font-bold text-foreground">You pay</span>
                   <span className="font-bold text-lg text-primary">₦{youPay.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
                 </div>
+                {cashbackReward > 0 && (
+                  <div className="flex justify-between text-sm">
+                    <span className="text-muted-foreground">Cashback ({cashbackPercent}%)</span>
+                    <span className="font-semibold text-primary">+₦{cashbackReward.toLocaleString("en-NG", { minimumFractionDigits: 2 })} once delivered</span>
+                  </div>
+                )}
+                {cashbackBalance > 0 && (
+                  <label className="flex items-center justify-between gap-3 pt-1 text-sm cursor-pointer">
+                    <span className="text-muted-foreground">
+                      Use cashback (₦{cashbackBalance.toLocaleString("en-NG", { minimumFractionDigits: 2 })} available)
+                    </span>
+                    <Switch checked={useCashback} onCheckedChange={setUseCashback} aria-label="Use cashback" />
+                  </label>
+                )}
                 {insufficient && <p className="text-xs text-destructive font-medium">Insufficient balance</p>}
               </div>
             )}
@@ -385,18 +415,22 @@ export default function Airtime() {
                   <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Airtime Value</span>
                   <span className="text-sm font-semibold text-right text-foreground">₦{numericAmount.toLocaleString()}</span>
                 </div>
-                {quote.discount > 0 && (
+                {paidWithCashback > 0 && (
                   <div className="flex items-start justify-between gap-4">
-                    <span className="text-xs text-muted-foreground shrink-0 pt-0.5">
-                      {quote.percent ? `Discount (${quote.percent}%)` : "Discount"}
-                    </span>
-                    <span className="text-sm font-semibold text-right text-success">-₦{quote.discount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
+                    <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Paid with cashback</span>
+                    <span className="text-sm font-semibold text-right text-foreground">₦{paidWithCashback.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
                   </div>
                 )}
                 <div className="border-t border-border/40 pt-3 flex items-start justify-between gap-4">
                   <span className="text-xs font-bold text-foreground shrink-0">You Pay</span>
                   <span className="text-base font-black text-primary">₦{youPay.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
                 </div>
+                {cashbackReward > 0 && (
+                  <div className="flex items-start justify-between gap-4">
+                    <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Cashback ({cashbackPercent}%)</span>
+                    <span className="text-sm font-semibold text-right text-primary">+₦{cashbackReward.toLocaleString("en-NG", { minimumFractionDigits: 2 })} once delivered</span>
+                  </div>
+                )}
               </div>
             </div>
 

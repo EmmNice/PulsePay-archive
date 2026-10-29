@@ -308,7 +308,9 @@ import {
   quoteDiscount,
   quoteDataPurchase,
   setDiscountRules,
+  discountRuleProblems,
 } from "../billerDiscounts.js";
+import * as cashbackEngine from "../cashback/engine";
 import { getBillerCatalogue, resolveCataloguePrice } from "../billerCatalogue.js";
 import * as cardMerchantService from "../cards/merchantService";
 import { descriptorFor, parseMerchantDescriptor } from "../cards/merchantDescriptor";
@@ -838,6 +840,32 @@ const requireNoLockout = async (req: any, res: any, next: any) => {
 const KYC_MAY_BE_SIMULATED = testModeAllowed;
 
 const REFUNDED_BILL_STATUS = 409;
+
+/**
+ * What the customer is told about cashback on a purchase: the rate, the reward, whether it has
+ * landed yet, what cashback paid, and the cashback balance now. Awards synchronously when the
+ * vend is already confirmed, so the success screen can show the credited balance.
+ */
+async function cashbackResponse(
+  transactionId: number,
+  charge: { applied: number; quote: { percent: number | null; amount: number } },
+  userId: string,
+  providerStatus: "delivered" | "pending",
+) {
+  let credited = false;
+  if (providerStatus === "delivered" && charge.quote.amount > 0) {
+    const o = await cashbackEngine.awardBillCashback(transactionId).catch(() => null);
+    credited = !!o && (o.awarded || o.reason === "already_awarded");
+  }
+  const balance = await cashbackEngine.cashbackBalance(userId).catch(() => null);
+  return {
+    percent: charge.quote.percent,
+    amount: charge.quote.amount,
+    status: charge.quote.amount <= 0 ? "none" : credited ? "credited" : "pending",
+    paidWithCashback: charge.applied,
+    balance,
+  };
+}
 
 async function billPurchaseResponse(
   transactionId: number,
@@ -1460,40 +1488,31 @@ export async function registerRoutes(
     internalError(res, err, fallbackMessage);
   };
 
-  app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", fingerprintOf({ body: ["network", "phoneNumber", "amount"] })), checkSuspension, requireFundingAccount(getUserId), requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.airtime"), async (req: any, res) => {
+  app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", fingerprintOf({ body: ["network", "phoneNumber", "amount", "useCashback"] })), checkSuspension, requireFundingAccount(getUserId), requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.airtime"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.airtime.input.parse(req.body);
       const amount = parseFloat(input.amount);
-      const globalAirtimePct = await getControlNumber("airtime_commission_percent");
-      const discountRules = await getDiscountRules();
-      const perNetwork = quoteDiscount({
-        kind: "airtime",
-        faceValue: amount,
-        biller: input.network,
-        rules: discountRules,
-      });
-      const quote =
-        perNetwork.discount > 0
-          ? perNetwork
-          : quoteDiscount({
-              kind: "airtime",
-              faceValue: amount,
-              biller: input.network,
-              rules: { airtime: { [input.network]: globalAirtimePct } },
-            });
-      const airtimeCommissionPct = quote.percent ?? 0;
-      const airtimeCommissionKobo = toKobo(quote.discount);
-      const discountedAmount = quote.payable;
-
+      /*
+       * Cashback, not a discount: the customer pays the FULL price. The reward is computed here
+       * from the admin's configured rate and paid only once the vend is confirmed. Nothing the
+       * app sends about cashback is trusted except the choice to spend the cashback balance.
+       */
+      const useCashback = req.body?.useCashback === true;
       const wallet = await getOrCreateWallet(userId);
-      const { transaction, wallet: updatedWallet } = await storage.debitWallet(
-        wallet.id,
-        discountedAmount,
-        `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
-        "airtime",
-        { enforceLimitsForUserId: userId },
-      );
+      const charge = await cashbackEngine.chargeBillPurchase(storage, {
+        userId,
+        walletId: wallet.id,
+        kind: "airtime",
+        price: amount,
+        network: input.network,
+        note: `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
+        useCashback,
+      });
+      const { transaction, wallet: updatedWallet } = charge;
+      const airtimeCommissionPct = charge.quote.percent ?? 0;
+      const airtimeCommissionKobo = toKobo(charge.quote.amount);
+      const discountedAmount = amount;
       await bindMoneyInFlight(req, `bill.airtime:tx=${transaction.id}`);
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       const delivery = await bills.deliverBill({
@@ -1503,7 +1522,7 @@ export async function registerRoutes(
         customerId: input.phoneNumber,
         amount,
         walletId: wallet.id,
-        refundAmount: discountedAmount,
+        refundAmount: amount,
         refundNote: `Refund: airtime (${input.network}) for ${input.phoneNumber} failed`,
         needsValidation: false,
         emailAddress: u?.email || undefined,
@@ -1520,10 +1539,11 @@ export async function registerRoutes(
           airtimeCommission,
           String(transaction.id),
           `Airtime commission ${airtimeCommissionPct}% (${input.network}) for user ${userId}`,
-          { wholesaleCost: discountedAmount, netMargin: airtimeCommission },
+          { wholesaleCost: amount - airtimeCommission, netMargin: airtimeCommission },
         ).catch(() => {});
       }
       const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
+      const airtimeCashback = await cashbackResponse(transaction.id, charge, userId, providerStatus);
       if (u?.email && providerStatus === "delivered") {
         sendEmail({
           to: u.email,
@@ -1531,7 +1551,7 @@ export async function registerRoutes(
           html: billPaidEmailHtml({ firstName: u.firstName || "there", type: "Airtime", amount: discountedAmount, description: `${input.network} airtime for ${input.phoneNumber}`, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
-      res.status(201).json(await billPurchaseResponse(transaction.id, providerStatus));
+      res.status(201).json(await billPurchaseResponse(transaction.id, providerStatus, { cashback: airtimeCashback }));
     } catch (err: any) {
       respondToDebitFailure(res, err, "Failed to process airtime");
     }
@@ -1549,6 +1569,8 @@ export async function registerRoutes(
       const pct = await getControlNumber("data_commission_percent");
       const rules = await getDiscountRules();
       const network = catalogue.network;
+      const cashbackConfig = await cashbackEngine.loadCashbackConfig();
+      const cbNetwork = network;
       const plans = catalogue.plans.map((p) => {
         const q = quoteDataPurchase({
           faceValue: p.price,
@@ -1557,7 +1579,10 @@ export async function registerRoutes(
           dataCommissionPercent: pct,
           rules,
         });
-        return { ...p, payable: q.payable, discount: q.discount, discountPercent: q.percent };
+        // Full price is paid; the configured reward is earned as cashback after delivery.
+        const cb = cashbackEngine.computeCashback({ ...cashbackConfig, kind: "data", price: p.price, network: cbNetwork, planId: p.planId });
+        void q;
+        return { ...p, payable: p.price, discount: 0, discountPercent: null, cashback: cb.amount, cashbackPercent: cb.percent };
       });
       payload = { ...catalogue, plans };
     }
@@ -1580,6 +1605,8 @@ export async function registerRoutes(
       const pct = await getControlNumber("data_commission_percent");
       const rules = await getDiscountRules();
       const keyedOn = catalogue.provider;
+      const cashbackConfig = await cashbackEngine.loadCashbackConfig();
+      const cbNetwork = keyedOn;
       const plans = catalogue.plans.map((p) => {
         const q = quoteDataPurchase({
           faceValue: p.price,
@@ -1588,14 +1615,17 @@ export async function registerRoutes(
           dataCommissionPercent: pct,
           rules,
         });
-        return { ...p, payable: q.payable, discount: q.discount, discountPercent: q.percent };
+        // Full price is paid; the configured reward is earned as cashback after delivery.
+        const cb = cashbackEngine.computeCashback({ ...cashbackConfig, kind: "data", price: p.price, network: cbNetwork, planId: p.planId });
+        void q;
+        return { ...p, payable: p.price, discount: 0, discountPercent: null, cashback: cb.amount, cashbackPercent: cb.percent };
       });
       payload = { ...catalogue, plans };
     }
     res.json(payload);
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", fingerprintOf({ body: ["network", "phoneNumber", "provider", "customerId", "planId"] })), checkSuspension, requireFundingAccount(getUserId), requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.data", async (req: any) => {
+  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", fingerprintOf({ body: ["network", "phoneNumber", "provider", "customerId", "planId", "useCashback"] })), checkSuspension, requireFundingAccount(getUserId), requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.data", async (req: any) => {
     const body = req.body ?? {};
     if (typeof body.planId !== "string") return NaN;
     if (typeof body.provider === "string") {
@@ -1622,17 +1652,8 @@ export async function registerRoutes(
         return;
       }
       const amount = resolved.plan.price;
-      const dataCommissionPct = await getControlNumber("data_commission_percent");
-      const dataRules = await getDiscountRules();
-      const dataQuote = quoteDataPurchase({
-        faceValue: amount,
-        network: productLabel,
-        planId: input.planId,
-        dataCommissionPercent: dataCommissionPct,
-        rules: dataRules,
-      });
-      const dataCommissionKobo = toKobo(dataQuote.discount);
-      const dataChargeAmount = dataQuote.payable;
+      // Full price; the configured reward is earned as cashback after delivery (see airtime).
+      const dataChargeAmount = amount;
 
       if (isBroadband) {
         const check = await bills
@@ -1663,13 +1684,19 @@ export async function registerRoutes(
       }
 
       const wallet = await getOrCreateWallet(userId);
-      const { transaction, wallet: updatedWallet } = await storage.debitWallet(
-        wallet.id,
-        dataChargeAmount,
-        `${isBroadband ? "Broadband" : "Data bundle"} (${productLabel} ${resolved.plan.size} · ${resolved.plan.validity}) for ${destination}`,
-        "data",
-        { enforceLimitsForUserId: userId },
-      );
+      const charge = await cashbackEngine.chargeBillPurchase(storage, {
+        userId,
+        walletId: wallet.id,
+        kind: "data",
+        price: amount,
+        network: productLabel,
+        planId: input.planId,
+        note: `${isBroadband ? "Broadband" : "Data bundle"} (${productLabel} ${resolved.plan.size} · ${resolved.plan.validity}) for ${destination}`,
+        useCashback: req.body?.useCashback === true,
+      });
+      const { transaction, wallet: updatedWallet } = charge;
+      const dataCommissionPct = charge.quote.percent ?? 0;
+      const dataCommissionKobo = toKobo(charge.quote.amount);
       await bindMoneyInFlight(req, `bill.data:tx=${transaction.id}`);
       const [u] = await db.select({ email: users.email, firstName: users.firstName, phone: users.phone }).from(users).where(eq(users.id, userId));
       const delivery = await bills.deliverBill({
@@ -1679,7 +1706,7 @@ export async function registerRoutes(
         customerId: destination,
         amount,
         walletId: wallet.id,
-        refundAmount: dataChargeAmount,
+        refundAmount: amount,
         refundNote: `Refund: ${isBroadband ? "broadband" : "data"} (${productLabel} - ${input.planId}) for ${destination} failed`,
         needsValidation: false,
         emailAddress: u?.email || undefined,
@@ -1696,10 +1723,11 @@ export async function registerRoutes(
           dataCommission,
           String(transaction.id),
           `${isBroadband ? "Broadband" : "Data"} commission ${dataCommissionPct}% (${productLabel} - ${input.planId}) for user ${userId}`,
-          { wholesaleCost: dataChargeAmount, netMargin: dataCommission },
+          { wholesaleCost: amount - dataCommission, netMargin: dataCommission },
         ).catch(() => {});
       }
       const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
+      const dataCashback = await cashbackResponse(transaction.id, charge, userId, providerStatus);
       if (u?.email && providerStatus === "delivered") {
         sendEmail({
           to: u.email,
@@ -1707,7 +1735,7 @@ export async function registerRoutes(
           html: billPaidEmailHtml({ firstName: u.firstName || "there", type: isBroadband ? "Broadband" : "Data", amount: dataChargeAmount, description: `${productLabel} ${isBroadband ? "broadband" : "data"} for ${destination}`, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
-      res.status(201).json(await billPurchaseResponse(transaction.id, providerStatus));
+      res.status(201).json(await billPurchaseResponse(transaction.id, providerStatus, { cashback: dataCashback }));
     } catch (err: any) {
       respondToDebitFailure(res, err, "Failed to process data purchase");
     }
@@ -11946,6 +11974,54 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
+  /* ── Cashback ─────────────────────────────────────────────────────────── */
+
+  /** The customer's cashback balance, what is still pending, and the movement history. */
+  app.get("/api/cashback", isAuthenticated, async (req: any, res) => {
+    try {
+      res.json(await cashbackEngine.cashbackSummary(getUserId(req)));
+    } catch (e: any) {
+      internalError(res, e, "Could not load your cashback");
+    }
+  });
+
+  /**
+   * The reward a purchase would earn, shown before the customer confirms. Computed by the same
+   * engine the purchase uses; the purchase recomputes it anyway, so this is only a preview.
+   */
+  app.get("/api/cashback/quote", isAuthenticated, async (req: any, res) => {
+    try {
+      const kind = String(req.query.kind ?? "");
+      const price = Number(req.query.amount);
+      const network = String(req.query.network ?? "").trim();
+      if ((kind !== "airtime" && kind !== "data") || !Number.isFinite(price) || price <= 0 || !network) {
+        res.status(400).json({ message: "kind (airtime|data), network and amount are required." });
+        return;
+      }
+      const userId = getUserId(req);
+      const balance = await cashbackEngine.cashbackBalance(userId);
+      const useCashback = req.query.useCashback === "true";
+      const applied = useCashback ? Math.min(balance, price) : 0;
+      const quote = await cashbackEngine.quoteCashback({
+        kind,
+        price,
+        applied,
+        network,
+        planId: req.query.planId ? String(req.query.planId) : null,
+      });
+      res.json({
+        price,
+        percent: quote.percent,
+        cashback: quote.amount,
+        balance,
+        paidWithCashback: applied,
+        paidFromWallet: Math.round((price - applied) * 100) / 100,
+      });
+    } catch (e: any) {
+      internalError(res, e, "Could not quote cashback");
+    }
+  });
+
   app.get("/api/billers/discounts", isAuthenticated, async (_req: any, res) => {
     try {
       res.json({ rules: customerFacingDiscountRules(await getDiscountRules()) });
@@ -12046,15 +12122,68 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.put("/api/admin/billers/discounts", isAdminMiddleware, async (req: any, res) => {
+  /** Programme totals and the latest movements, for finance. */
+  app.get("/api/admin/cashback", isAdminMiddleware, isFinanceAdminMiddleware, async (_req: any, res) => {
+    try {
+      const totals: any = await db.execute(sql`
+        SELECT kind, COUNT(*)::int AS n, COALESCE(SUM(amount), 0) AS total FROM cashback_entries GROUP BY kind`);
+      const outstanding: any = await db.execute(sql`SELECT COALESCE(SUM(balance), 0) AS total FROM cashback_accounts`);
+      const recent: any = await db.execute(sql`
+        SELECT id, user_id, kind, amount, source_transaction_id, balance_after, percent, note, actor, created_at
+          FROM cashback_entries ORDER BY id DESC LIMIT 100`);
+      res.json({
+        totals: (totals?.rows ?? totals),
+        outstanding: Number((outstanding?.rows ?? outstanding)?.[0]?.total ?? 0),
+        budget: await getControlNumber("cashback_budget_ngn"),
+        maxPerTransaction: await getControlNumber("cashback_max_per_txn_ngn"),
+        recent: (recent?.rows ?? recent),
+      });
+    } catch (e: any) {
+      internalError(res, e, "Could not load cashback totals");
+    }
+  });
+
+  /** Take back cashback earned on a purchase (e.g. a disputed one). Audited; once per purchase. */
+  app.post("/api/admin/cashback/:txId/reverse", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    try {
+      const txId = Number(req.params.txId);
+      const reason = String(req.body?.reason ?? "").trim();
+      if (!Number.isInteger(txId) || txId <= 0) {
+        res.status(400).json({ message: "Invalid transaction id." });
+        return;
+      }
+      if (reason.length < 10) {
+        res.status(400).json({ message: "Give the reason for reversing (at least 10 characters)." });
+        return;
+      }
+      const result = await cashbackEngine.reverseCashbackByAdmin(txId, `admin:${getUserId(req)}`, reason.slice(0, 250));
+      if ("error" in result) {
+        res.status(409).json({ message: result.error });
+        return;
+      }
+      await auditLog(req, "CASHBACK_REVERSED", "transaction", String(txId), { reason, reversed: result.reversed });
+      res.json(result);
+    } catch (e: any) {
+      internalError(res, e, "Could not reverse that cashback");
+    }
+  });
+
+  // These rates now set airtime and data CASHBACK, so changing them is a finance decision.
+  app.put("/api/admin/billers/discounts", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
     try {
       const requested = req.body?.rules ?? {};
+      const problems = discountRuleProblems(requested);
+      if (problems.length) {
+        res.status(400).json({ code: "CASHBACK_RULES_INVALID", message: problems.join(" "), problems });
+        return;
+      }
       const saved = await setDiscountRules(requested);
       const rejectedKinds = ["cable", "electricity"].filter((kind) => {
         const table = (requested as Record<string, unknown>)?.[kind];
         return !!table && typeof table === "object" && Object.keys(table as object).length > 0;
       });
       await auditLog(req, "BILLER_DISCOUNTS_UPDATE", "bank_control", "biller_instant_discounts", {
+        appliesAs: "cashback",
         saved,
         ...(rejectedKinds.length > 0 ? { rejectedKinds } : {}),
       });
@@ -18255,6 +18384,13 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   })();
 
   // Settles bills a provider left pending, refunding the ones it never delivered.
+  scheduleJob(
+    { name: "cashback-award-sweep", intervalMs: 10 * 60 * 1000, bootDelayMs: 90_000, jitterMs: 30_000, timeoutMs: 5 * 60_000 },
+    async () => {
+      const n = await cashbackEngine.sweepCashbackAwards();
+      if (n > 0) console.log(`[Cashback] sweep awarded ${n} purchase(s)`);
+    },
+  );
   scheduleJob(
     { name: "bill-reconcile", intervalMs: 10 * 60 * 1000, bootDelayMs: 30_000, jitterMs: 15_000, timeoutMs: 8 * 60_000, critical: true },
     () => bills.reconcilePendingBills(),

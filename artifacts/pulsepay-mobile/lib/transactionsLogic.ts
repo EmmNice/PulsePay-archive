@@ -92,6 +92,8 @@ const TYPE_ICONS: Readonly<Record<string, string>> = {
   card_funding: 'credit-card',
   card_withdrawal: 'credit-card',
   card_maintenance_fee: 'credit-card',
+  cashback_redemption: 'gift',
+  cashback_restore: 'gift',
   card_issuance_fee: 'credit-card',
   card_creation_fee: 'credit-card',
   card_issuance_refund: 'credit-card',

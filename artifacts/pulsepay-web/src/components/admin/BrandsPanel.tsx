@@ -536,15 +536,15 @@ export function DiscountSettings() {
     },
     onSuccess: () => {
       toast({
-        title: "Discounts saved",
-        description: "Applied at checkout immediately — customers see the new total on their next purchase.",
+        title: "Cashback rates saved",
+        description: "Applies to purchases made from now on. Purchases already made keep the rate they were quoted.",
       });
       void queryClient.invalidateQueries({ queryKey: ["/api/admin/billers/discounts"] });
       setDraft(null);
     },
     onError: (e) =>
       toast({
-        title: "Could not save discounts",
+        title: "Could not save cashback rates",
         description: e instanceof Error ? e.message : "Please try again.",
         variant: "destructive",
       }),
@@ -595,7 +595,7 @@ export function DiscountSettings() {
   return (
     <div>
       <div className="mb-1 flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-bold text-foreground">Biller Settings — instant discounts</h2>
+        <h2 className="text-lg font-bold text-foreground">Biller Settings — cashback rates</h2>
         <Button
           size="sm"
           onClick={submit}
@@ -603,19 +603,21 @@ export function DiscountSettings() {
           variant={dirty ? "default" : "outline"}
           data-testid="button-save-discounts"
         >
-          {save.isPending ? "Saving…" : "Save discounts"}
+          {save.isPending ? "Saving…" : "Save cashback rates"}
         </Button>
       </div>
       <p className="mb-4 text-sm text-muted-foreground">
-        An <span className="font-medium text-foreground">instant discount</span> at checkout, not a
-        cashback credit. Airtime and data only — ₦1,000 of airtime at 2% debits the customer ₦980 and still delivers ₦1,000 —
-        the difference is our commission. Leave a field empty for no discount.
+        The customer pays the full price and receives{" "}
+        <span className="font-medium text-foreground">cashback</span> once the provider confirms
+        delivery. Airtime and data only — ₦1,000 of airtime at 2% charges ₦1,000 and credits ₦20
+        cashback, which can only be spent on airtime and data. Maximum 20%. Leave a field empty for
+        no cashback.
       </p>
 
       {rulesQ.isLoading ? (
         <Skeleton className="h-40 w-full" />
       ) : rulesQ.isError ? (
-        <p className="text-sm text-destructive">Could not load discount rules.</p>
+        <p className="text-sm text-destructive">Could not load cashback rates.</p>
       ) : (
         <Card className="space-y-6 p-card">
           <section>
@@ -629,7 +631,7 @@ export function DiscountSettings() {
               Cable TV & electricity — use the convenience fee instead
             </h3>
             <p className="text-sm text-muted-foreground">
-              These are not discountable: the cable and electricity checkout routes charge the
+              These do not earn cashback: the cable and electricity checkout routes charge the
               package price <span className="font-medium text-foreground">plus</span> a fee, and never
               subtract. Set the amounts in{" "}
               <span className="font-medium text-foreground">Utility fees — per biller</span> below —
@@ -641,7 +643,7 @@ export function DiscountSettings() {
           </section>
 
           <section>
-            <h3 className="mb-2 text-body-strong text-foreground">Data — flat naira per plan</h3>
+            <h3 className="mb-2 text-body-strong text-foreground">Data — flat naira cashback per plan</h3>
             <DataPlanDiscountPicker
               rules={rules.data ?? {}}
               onChange={(planId, value) => setValue('data', planId, value)}

@@ -99,6 +99,11 @@ const OPS_ONLY: Record<string, string> = {
   "/api/admin/users/:userId/balance":
     "retired tombstone; intentionally unreachable so stale clients receive migration guidance",
 
+  "/api/admin/cashback":
+    "finance report read by hand while the cashback screen is built; rates are set in Biller Pricing",
+  "/api/admin/cashback/:txId/reverse":
+    "finance recovery action, run by hand after an investigation; it is audited and never takes a balance below zero",
+
   "/api/admin/me/authority": "operator introspection; permissions panel is the next admin build",
 
   "/api/admin/diag/ai-health": "diagnostic, run by hand",

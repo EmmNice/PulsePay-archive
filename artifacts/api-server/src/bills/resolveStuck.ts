@@ -93,6 +93,10 @@ export async function resolveStuckBill(
     if (!done.length) {
       return { ok: false, status: 409, code: "ALREADY_RESOLVED", message: "Another pass resolved this first." };
     }
+    if (tx.type === "airtime" || tx.type === "data") {
+      const { awardBillCashbackSafely } = await import("../cashback/engine.js");
+      awardBillCashbackSafely(tx.id);
+    }
     return { ok: true, outcome: "completed", providerSaid };
   }
 

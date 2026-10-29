@@ -1361,6 +1361,10 @@ export async function reconcilePendingBills(): Promise<void> {
         await db.update(transactions).set({ status: "completed" })
           .where(and(eq(transactions.id, tx.id), eq(transactions.status, "processing")));
         console.log(`[9PsbBillRecon] Bill tx ${tx.id} confirmed SUCCESS → completed`);
+        if (tx.type === "airtime" || tx.type === "data") {
+          const { awardBillCashbackSafely } = await import("./cashback/engine.js");
+          awardBillCashbackSafely(tx.id);
+        }
       } else if (status === "FAILED") {
         /*
          * The conditional claim is preserved exactly — it is what makes a concurrent sweep and a

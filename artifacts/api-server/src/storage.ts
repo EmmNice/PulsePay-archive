@@ -703,6 +703,25 @@ export class DatabaseStorage implements IStorage {
         availableBalanceBefore: koboToNumber(balanceBeforeKobo).toFixed(2),
         availableBalanceAfter: koboToNumber(balanceAfterKobo).toFixed(2),
       }).returning();
+      /*
+       * A refunded airtime/data purchase settles its cashback in the SAME transaction: cashback
+       * it spent goes back to the cashback balance (and that part leaves the wallet again), and
+       * cashback it earned is taken back. Every bill refund path books `bill_refund` with
+       * `REFUND-<id>` through here, so this one hook covers them all.
+       */
+      const refundOf = type === "bill_refund" ? /^REFUND-(\d+)$/.exec(opts?.gatewayReference ?? "") : null;
+      if (refundOf) {
+        const { cashbackOnBillRefund } = await import("./cashback/engine.js");
+        const effects = await cashbackOnBillRefund(
+          tx,
+          { transactionId: Number(refundOf[1]), walletId },
+          { debitWallet: (w, a, n, t, o) => this.debitWallet(w, a, n, t, o) },
+        );
+        if (effects.restored > 0) {
+          const [after] = await tx.select().from(wallets).where(eq(wallets.id, walletId));
+          if (after) return { wallet: after, transaction: record };
+        }
+      }
       return { wallet: updated, transaction: record };
     };
     const result = opts?.tx ? await run(opts.tx) : await db.transaction(run);

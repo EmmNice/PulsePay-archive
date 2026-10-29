@@ -411,6 +411,10 @@ export async function reconcilePendingBills(): Promise<void> {
       if (s.status === "SUCCESS") {
         await markTx(tx.id, "completed", ref);
         console.log(`[FlwBillRecon] tx ${tx.id} → completed`);
+        if (tx.type === "airtime" || tx.type === "data") {
+          const { awardBillCashbackSafely } = await import("./cashback/engine.js");
+          awardBillCashbackSafely(tx.id);
+        }
         continue;
       }
       if (s.status === "FAILED") {

@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useColors } from '@/hooks/useColors';
-import { api } from '@/lib/api';
+import { api, formatNaira } from '@/lib/api';
 import { Button } from './Button';
 import { ReceiptCard } from './ReceiptCard';
 import { ShareReceipt } from './ShareReceipt';
@@ -70,6 +70,7 @@ export function PurchaseResult({
   const glyph = succeeded ? colors.primaryForeground : colors.warning;
 
   const receipt = transaction ? buildTransactionReceipt(transaction, owner) : null;
+  const cashback = (transaction as { cashback?: { amount: number; percent: number | null; status: string; balance: number | null } } | null | undefined)?.cashback ?? null;
 
   return (
     <ScrollView
@@ -85,6 +86,26 @@ export function PurchaseResult({
         title={shown.title}
         subtitle={shown.body}
       />
+
+      {/* The reward, kept apart from the price: what was paid, what was earned, the balance now. */}
+      {cashback && cashback.amount > 0 && shown.tone !== 'refunded' ? (
+        <View style={[styles.cashback, { backgroundColor: `${colors.primaryFill}14`, borderColor: `${colors.primaryFill}33` }]} testID="purchase-cashback">
+          <Feather name="gift" size={16} color={colors.primaryFill} />
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.cashbackTitle, { color: colors.foreground }]}>
+              {cashback.status === 'credited' || resolutionQ.data?.status === 'completed'
+                ? `${formatNaira(cashback.amount)} cashback earned`
+                : `${formatNaira(cashback.amount)} cashback once it's delivered`}
+              {cashback.percent ? ` (${cashback.percent}%)` : ''}
+            </Text>
+            {typeof cashback.balance === 'number' ? (
+              <Text style={[styles.cashbackSub, { color: colors.mutedForeground }]}>
+                Cashback balance {formatNaira(cashback.balance)}. Use it on airtime or data.
+              </Text>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
 
       {receipt ? (
         <View style={styles.receipt}>
@@ -121,4 +142,7 @@ const styles = StyleSheet.create({
   content: { flexGrow: 1, alignItems: 'center', paddingHorizontal: 28, gap: 10 },
   action: { marginTop: 12, width: '84%' },
   receipt: { width: '100%', marginTop: 14, gap: 2 },
+  cashback: { width: '100%', flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 12, borderWidth: 1, marginTop: 6 },
+  cashbackTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
+  cashbackSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: 2 },
 });
