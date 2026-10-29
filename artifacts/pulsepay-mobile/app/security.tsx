@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   StyleSheet,
@@ -7,11 +7,12 @@ import {
   View,
   Switch,
 } from 'react-native';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useBalanceVisibility } from '@/hooks/useBalanceVisibility';
+import { hasAppPasscode } from '@/lib/appPasscode';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
@@ -46,6 +47,12 @@ function SecurityCenterScreen() {
   const { bottomPad } = useScreenLayout();
   const { user, biometricEnabled, enableBiometric, disableBiometric } = useAuth();
   const balance = useBalanceVisibility();
+  const [passcodeOn, setPasscodeOn] = useState(false);
+  useFocusEffect(
+    useCallback(() => {
+      void hasAppPasscode(user?.id != null ? String(user.id) : null).then(setPasscodeOn);
+    }, [user?.id]),
+  );
   const qc = useQueryClient();
 
   const [showPassword, setShowPassword] = useState(false);
@@ -246,6 +253,14 @@ function SecurityCenterScreen() {
             toggle={biometricEnabled}
             trailing={biometricBusy ? 'loading' : undefined}
             onPress={() => toggleBiometric(!biometricEnabled)}
+            colors={colors}
+          />
+          <Row
+            icon="grid"
+            title="App passcode"
+            subtitle={passcodeOn ? 'On. Your 6 digits open the app. Not your transaction PIN.' : 'Set 6 digits to open the app instead of your password'}
+            badge={passcodeOn ? undefined : { label: 'Off', tone: colors.mutedForeground }}
+            onPress={() => router.push('/app-passcode')}
             colors={colors}
           />
           <Row

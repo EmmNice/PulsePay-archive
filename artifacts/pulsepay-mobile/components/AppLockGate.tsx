@@ -18,6 +18,7 @@ import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/Button';
 import { Avatar } from '@/components/Avatar';
 import { PinKeypad } from '@/components/PinKeypad';
+import { APP_PASSCODE_LENGTH, checkAppPasscode, hasAppPasscode, resetPasscodeFailures } from '@/lib/appPasscode';
 import { initials } from '@/lib/profileLogic';
 import {
   checkBiometricAvailability,
@@ -41,13 +42,16 @@ import { markFinNeedsFreshThread } from '@/lib/finThreadReset';
 export function AppLockGate({ children }: { children: React.ReactNode }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { user, isLoading, biometricEnabled, biometricUnlock, unlockWithPassword, verifyPin, logout, resetFinThread } =
+  const { user, isLoading, biometricEnabled, biometricUnlock, unlockWithPassword, logout, resetFinThread } =
     useAuth();
-  // With a transaction PIN, the lock opens with it on a keypad, like Kuda's passcode screen.
-  const hasPin = !!(user?.hasPin ?? user?.pinSet);
+  // The lock opens with the customer's own 6-digit app passcode, never the transaction PIN.
+  const [hasPin, setHasPasscode] = useState(false);
   const [pin, setPin] = useState('');
 
   const [locked, setLocked] = useState(false);
+  useEffect(() => {
+    void hasAppPasscode(user?.id != null ? String(user.id) : null).then(setHasPasscode);
+  }, [user?.id, locked]);
   const [checking, setChecking] = useState(false);
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -240,29 +244,29 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
     }
   }, [biometricUnlock, finishUnlock, hasPin]);
 
-  // The passcode is the transaction PIN, checked by the server with the same attempt limit.
+  // Checked on this phone against the stored hash; five misses switch to the password.
   const submitPin = useCallback(async (entered: string) => {
+    if (!user?.id) return;
     setBusy(true);
     setError(null);
     try {
-      const result = await verifyPin(entered);
-      if (result.valid) {
+      const result = await checkAppPasscode(String(user.id), entered);
+      if (result.ok) {
         await finishUnlock();
         return;
       }
       setPin('');
-      if (result.code === 'PIN_SETUP_REQUIRED' || result.locked) {
+      if (result.disabled) {
+        setHasPasscode(false);
         setShowPasswordEntry(true);
+        setError('Too many wrong passcodes. Enter your password.');
+        return;
       }
-      setError(
-        result.attemptsLeft !== undefined && !result.locked
-          ? `Incorrect passcode. ${result.attemptsLeft} attempt${result.attemptsLeft === 1 ? '' : 's'} left.`
-          : (result.message ?? 'Incorrect passcode.'),
-      );
+      setError(`Incorrect passcode. ${result.attemptsLeft} attempt${result.attemptsLeft === 1 ? '' : 's'} left.`);
     } finally {
       setBusy(false);
     }
-  }, [verifyPin, finishUnlock]);
+  }, [user?.id, finishUnlock]);
 
   useEffect(() => {
     if (!locked || biometricAttempted || busy) return;
@@ -285,6 +289,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
     try {
       const result = await unlockWithPassword(password);
       if (result.unlocked) {
+        await resetPasscodeFailures();
         await finishUnlock();
         return;
       }
@@ -358,6 +363,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
                   onComplete={(entered) => void submitPin(entered)}
                   disabled={busy}
                   testIDPrefix="lock-pin"
+                  length={APP_PASSCODE_LENGTH}
                 />
               </View>
             ) : null}

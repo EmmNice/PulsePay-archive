@@ -84,7 +84,7 @@ describe('an in-sheet PIN never uses the system keyboard', () => {
 
   it('the keypad fires only on the last digit, after the dot is drawn', () => {
     const pad = code('components/PinKeypad.tsx');
-    expect(pad).toMatch(/next\.length === PIN_LENGTH/);
+    expect(pad).toMatch(/next\.length === length/);
     expect(pad).toMatch(/setTimeout\(\(\) => onComplete\(next\), 110\)/);
   });
 

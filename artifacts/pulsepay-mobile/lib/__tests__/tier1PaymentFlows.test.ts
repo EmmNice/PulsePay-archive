@@ -261,7 +261,7 @@ describe('5. every payment is authorised in one sheet', () => {
   });
 
   it('submits on the fourth digit rather than needing a confirm tap', () => {
-    expect(KEYPAD).toMatch(/next\.length === PIN_LENGTH/);
+    expect(KEYPAD).toMatch(/next\.length === length/);
     expect(SHEET).toMatch(/onComplete=\{onComplete\}/);
   });
 });

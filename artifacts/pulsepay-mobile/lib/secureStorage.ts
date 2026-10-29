@@ -74,6 +74,8 @@ export async function clearCustomerSession(): Promise<void> {
   const opts = { allowInsecureWebFallback: isWeb };
   await secureStore.remove(SECURE_KEYS.session, opts).catch(() => {});
   await secureStore.remove(SECURE_KEYS.bearerTokens, opts).catch(() => {});
+  // The app passcode belongs to this sign-in; the next person to sign in sets their own.
+  await secureStore.remove("pulsepay_app_passcode", opts).catch(() => {});
   await preferenceStore.remove(PREFERENCE_KEYS.backgroundedAt).catch(() => {});
   await preferenceStore.remove(PREFERENCE_KEYS.activeCardIssuance).catch(() => {});
 }

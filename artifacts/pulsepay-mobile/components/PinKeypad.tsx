@@ -45,6 +45,7 @@ export function PinKeypad({
   disabled = false,
   error,
   testIDPrefix = 'pin',
+  length = PIN_LENGTH,
 }: {
   value: string;
   onChange: (next: string) => void;
@@ -52,6 +53,8 @@ export function PinKeypad({
   disabled?: boolean;
   error?: string;
   testIDPrefix?: string;
+  /** Digits to collect: 4 for the transaction PIN, 6 for the app passcode. */
+  length?: number;
 }) {
   const colors = useColors();
 
@@ -59,7 +62,7 @@ export function PinKeypad({
   const previousLength = useRef(value.length);
 
   useEffect(() => {
-    const wasFull = previousLength.current >= PIN_LENGTH;
+    const wasFull = previousLength.current >= length;
     previousLength.current = value.length;
     if (!error || !wasFull || value.length !== 0) return;
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
@@ -81,10 +84,10 @@ export function PinKeypad({
       onChange(value.slice(0, -1));
       return;
     }
-    if (value.length >= PIN_LENGTH) return;
+    if (value.length >= length) return;
     const next = value + key;
     onChange(next);
-    if (next.length === PIN_LENGTH) {
+    if (next.length === length) {
       setTimeout(() => onComplete(next), 110);
     }
   };
@@ -93,7 +96,7 @@ export function PinKeypad({
     <View style={styles.wrap}>
       {}
       <Animated.View style={[styles.boxes, { transform: [{ translateX: shake }] }]}>
-        {Array.from({ length: PIN_LENGTH }).map((_, i) => {
+        {Array.from({ length }).map((_, i) => {
           const filled = i < value.length;
           return (
             <View
