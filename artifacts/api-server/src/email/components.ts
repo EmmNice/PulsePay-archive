@@ -292,9 +292,9 @@ export function notice(
     ? `<div style="margin:0 0 4px;font-family:${FONT.sans};font-size:13px;font-weight:700;color:${t.fg};">${escapeHtml(opts.title)}</div>`
     : "";
   const text = opts.html ? body : escapeHtml(body);
-  return `<table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation" bgcolor="${t.bg}" style="margin:0 0 ${SPACE.lg};border:1px solid ${t.line};border-left:3px solid ${tone === "neutral" ? EMAIL_BRAND.coral : t.fg};border-radius:${RADIUS.sm};background:${t.bg};">
-    <tr><td style="padding:14px 18px;">${title}<div style="font-family:${FONT.sans};font-size:${TYPE.small.size};line-height:${TYPE.small.lh};color:${t.fg};">${text}</div></td></tr>
-  </table>`;
+  // Plain text, no box, as in Kuda's emails. Caution and critical keep their colour on the words.
+  const colour = tone === "neutral" ? TEXT.body : t.fg;
+  return `<div style="margin:0 0 ${SPACE.lg};">${title.replace(`color:${t.fg}`, `color:${colour}`)}<div style="font-family:${FONT.sans};font-size:${TYPE.body.size};line-height:${TYPE.body.lh};color:${colour};">${text}</div></div>`;
 }
 
 export function securityNotice(body: string, opts: { html?: boolean } = {}): string {
@@ -326,12 +326,11 @@ export function secondaryButton(href: string, label: string): string {
 }
 
 export function codePanel(caption: string, code: string): string {
-  return `<table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation" bgcolor="${SURFACE.panel}" style="margin:0 0 ${SPACE.lg};border:1px solid ${EMAIL_BRAND.line};border-radius:${RADIUS.md};background:${SURFACE.panel};">
-    <tr><td class="pp-code" style="padding:22px 24px;text-align:center;">
-      <div style="font-family:${FONT.mono};font-size:36px;font-weight:700;letter-spacing:10px;color:${TEXT.heading};line-height:1.2;">${escapeHtml(code)}</div>
-      <div style="margin:8px 0 0;${cssOf("small", TEXT.muted)}">${escapeHtml(caption)}</div>
-    </td></tr>
-  </table>`;
+  // The code on its own line, large and bold, with no box around it.
+  return `<div class="pp-code" style="margin:0 0 ${SPACE.lg};">
+      <div style="font-family:${FONT.sans};font-size:34px;font-weight:800;letter-spacing:6px;color:${TEXT.heading};line-height:1.2;">${escapeHtml(code)}</div>
+      <div style="margin:6px 0 0;${cssOf("small", TEXT.muted)}">${escapeHtml(caption)}</div>
+    </div>`;
 }
 
 export function pillRow(label: string, tone: ToneName): string {

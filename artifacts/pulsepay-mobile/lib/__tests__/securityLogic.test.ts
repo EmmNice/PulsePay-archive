@@ -205,7 +205,7 @@ describe('the Security screen layout', () => {
 
   it('is one flat list like Kuda, Biometrics first and the Transaction PIN on its own page', () => {
     expect(src).toMatch(/<Row\s+first\s+icon="unlock"\s+title="Biometrics"/);
-    expect(src).toContain("router.push(hasPin ? '/transaction-pin' : '/(auth)/pin-setup')");
+    expect(src).toContain("router.push(hasPin ? '/pin-change' : '/(auth)/pin-setup')");
     expect(src).toContain('title="Private Mode"');
   });
 

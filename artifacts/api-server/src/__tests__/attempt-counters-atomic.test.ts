@@ -18,7 +18,7 @@ vi.mock("../db.js", () => ({
   },
   pool: {},
 }));
-vi.mock("../email.js", () => ({ sendEmail: async () => ({ sent: true }), otpEmailHtml: () => "" }));
+vi.mock("../email.js", () => ({ sendEmail: async () => ({ sent: true }), otpEmailHtml: () => "", codeEmailHtml: () => "" }));
 vi.mock("../sms.js", () => ({
   sendSms: async () => ({ sent: true }),
   smsDeliverable: () => true,

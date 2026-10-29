@@ -266,9 +266,9 @@ function SecurityCenterScreen() {
           <Row
             icon="key"
             title="Transaction PIN"
-            subtitle={hasPin ? 'Change or reset the PIN that approves payments. Not your card PIN.' : 'Set the PIN that approves every payment'}
+            subtitle={hasPin ? 'Reset the PIN that approves payments, with a code by SMS or email. Not your card PIN.' : 'Set the PIN that approves every payment'}
             badge={hasPin ? undefined : { label: 'Not set', tone: colors.warning }}
-            onPress={() => router.push(hasPin ? '/transaction-pin' : '/(auth)/pin-setup')}
+            onPress={() => router.push(hasPin ? '/pin-change' : '/(auth)/pin-setup')}
             colors={colors}
           />
           <Row

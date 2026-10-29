@@ -52,7 +52,7 @@ export function lockDelayFor(mode: LockMode): number | null {
  * Leaving the app for under two seconds — a notification shade, a permission dialog, the OS share
  * sheet — is not treated as leaving it, even under "Immediately".
  */
-export const TRANSIENT_ABSENCE_GRACE_MS = 2_000;
+export const TRANSIENT_ABSENCE_GRACE_MS = 5_000;
 
 export function effectiveBackgroundDelayFor(mode: LockMode): number | null {
   const delay = lockDelayFor(mode);

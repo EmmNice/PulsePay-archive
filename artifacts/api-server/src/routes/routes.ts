@@ -15924,16 +15924,32 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
+  /** Which ways a PIN reset code can be sent to this customer. */
+  app.get("/api/pin/reset-options", isAuthenticated, async (req: any, res) => {
+    try {
+      const [u] = await db.select({ email: users.email, phone: users.phone }).from(users).where(eq(users.id, getUserId(req)));
+      res.json({ email: !!u?.email, sms: !!u?.phone && smsDeliverable() });
+    } catch (e: any) {
+      internalError(res, e, "Could not load the options.");
+    }
+  });
+
   app.post("/api/pin/reset-request", isAuthenticated, financialLimiter, otpLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+      const [u] = await db.select({ email: users.email, phone: users.phone, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       if (!u?.email) { res.status(404).json({ message: "User not found." }); return; }
 
+      // The customer picks SMS or email, as on Kuda. SMS only when an SMS provider is connected.
+      const wantsSms = req.body?.via === "sms";
+      if (wantsSms && (!u.phone || !smsDeliverable())) {
+        res.status(400).json({ code: "SMS_UNAVAILABLE", message: "We cannot send SMS codes right now. Choose email instead." });
+        return;
+      }
       const issued = await issueCode({
         userId,
-        channel: "PIN_RESET",
-        destination: u.email,
+        channel: wantsSms ? "PIN_RESET_SMS" : "PIN_RESET",
+        destination: wantsSms ? u.phone! : u.email,
         firstName: u.firstName,
       });
 
@@ -15943,7 +15959,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         details: `PIN reset OTP sent to ${issued.masked}`,
       });
 
-      res.json({ sent: issued.sent, maskedEmail: issued.masked, undeliverable: issued.undeliverable });
+      res.json({ sent: issued.sent, via: wantsSms ? "sms" : "email", masked: issued.masked, maskedEmail: issued.masked, undeliverable: issued.undeliverable });
     } catch (e: any) {
       internalError(res, e, "Failed to send reset code.");
     }
@@ -15957,7 +15973,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         { res.status(400).json({ message: "Valid 6-digit OTP and 4-digit PIN are required." }); return; }
       }
 
-      const outcome = await verifyCode({ userId, channel: "PIN_RESET", code: String(otp) });
+      const outcome = await verifyCode({ userId, channel: req.body?.via === "sms" ? "PIN_RESET_SMS" : "PIN_RESET", code: String(otp) });
       if (!outcome.ok) {
         res.status(400).json({
           code: outcome.code,

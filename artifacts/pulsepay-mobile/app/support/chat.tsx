@@ -92,7 +92,7 @@ export default function SupportChatScreen() {
       ? 'Waiting for a support agent'
       : session?.status === 'RESOLVED'
         ? 'This chat has been resolved'
-        : 'AI Assistant Active';
+        : 'Usually replies in a few minutes';
 
   const onSend = useCallback(async () => {
     const text = input.trim();
@@ -223,6 +223,7 @@ export default function SupportChatScreen() {
   return (
     <View style={[styles.flex, { backgroundColor: CHAT.paper }]}>
       <ChatHeader
+        agent={session?.agentName ?? null}
         title="PulsePay Support"
         subtitle={subtitle}
         right={
@@ -253,7 +254,7 @@ export default function SupportChatScreen() {
       />
 
       {}
-      {!!session && !closed && (
+      {!!session && !closed && (waiting || !live) && (
         <View style={styles.statusStrip}>
           <View
             style={[
@@ -266,9 +267,7 @@ export default function SupportChatScreen() {
               ? 'Waiting for a support agent'
               : connected
                 ? `${session.agentName || 'A support agent'} is connected`
-                : live
-                  ? 'Live'
-                  : 'Reconnecting…'}
+                : 'Reconnecting…'}
           </Text>
           {}
           {}
@@ -431,15 +430,26 @@ export default function SupportChatScreen() {
 }
 
 /** A white header, like Kuda's chat: back, the support mark, the title and who is on the chat. */
-function ChatHeader({ title, subtitle, right }: { title: string; subtitle: string; right?: React.ReactNode }) {
+/** The team, as on Kuda: the PulsePay mark, then the agent on this chat, or the team's initials. */
+const TEAM = ['S', 'T'];
+
+function ChatHeader({ title, subtitle, right, agent }: { title: string; subtitle: string; right?: React.ReactNode; agent: string | null }) {
+  const faces = agent ? [agent.charAt(0).toUpperCase()] : TEAM;
   const insets = useSafeAreaInsets();
   return (
     <View style={[styles.chatHeader, { paddingTop: insets.top + 8, borderBottomColor: CHAT.line }]}>
       <TouchableOpacity onPress={() => router.back()} hitSlop={12} accessibilityRole="button" accessibilityLabel="Back">
         <Feather name="arrow-left" size={24} color={CHAT.ink} />
       </TouchableOpacity>
-      <View style={[styles.chatHeaderMark, { backgroundColor: CHAT.ours }]}>
-        <AssistMark size={18} color={CHAT.ink} strokeWidth={2} />
+      <View style={styles.faces} accessibilityLabel="PulsePay support team">
+        <View style={[styles.face, { backgroundColor: CHAT.ours, zIndex: 3 }]}>
+          <AssistMark size={16} color={CHAT.ink} strokeWidth={2} />
+        </View>
+        {faces.map((f, i) => (
+          <View key={`${f}-${i}`} style={[styles.face, styles.faceOverlap, { backgroundColor: '#D0472F', zIndex: 2 - i }]}>
+            <Text style={styles.faceText}>{f}</Text>
+          </View>
+        ))}
       </View>
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text style={[styles.chatHeaderTitle, { color: CHAT.ink }]} numberOfLines={1}>{title}</Text>
@@ -455,7 +465,10 @@ function ChatHeader({ title, subtitle, right }: { title: string; subtitle: strin
 
 const styles = StyleSheet.create({
   chatHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingBottom: 12, backgroundColor: '#FFFFFF', borderBottomWidth: StyleSheet.hairlineWidth },
-  chatHeaderMark: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  faces: { flexDirection: 'row', alignItems: 'center' },
+  face: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#FFFFFF' },
+  faceOverlap: { marginLeft: -10 },
+  faceText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 13, color: '#FFFFFF' },
   chatHeaderTitle: { fontFamily: 'PlusJakartaSans_800ExtraBold', fontSize: 18 },
   chatHeaderSubRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 1 },
   chatHeaderSub: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },

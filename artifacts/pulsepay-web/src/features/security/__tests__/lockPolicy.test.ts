@@ -77,11 +77,11 @@ describe("reading the stored preference", () => {
 describe("elapsed background time decides the lock", () => {
   const now = 1_800_000_000_000;
 
-  it("locks immediately when that is the chosen mode, past a two-second glance", () => {
+  it("locks immediately when that is the chosen mode, past a five-second glance", () => {
     // On web "Immediately" also locks the moment the tab is hidden (CustomerApp's onHidden); this is
     // the check made on return, which shares mobile's grace for a system dialog.
     expect(
-      shouldLockAfterBackground({ mode: "immediately", backgroundedAt: now - 2_000, now }),
+      shouldLockAfterBackground({ mode: "immediately", backgroundedAt: now - 5_000, now }),
     ).toBe(true);
     expect(
       shouldLockAfterBackground({ mode: "immediately", backgroundedAt: now - 500, now }),

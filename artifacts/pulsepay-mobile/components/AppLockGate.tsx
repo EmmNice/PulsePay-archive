@@ -4,6 +4,7 @@ import {
   AppState,
   type AppStateStatus,
   Platform,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -327,7 +328,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
           ]}
           accessibilityViewIsModal
         >
-          <View style={styles.lockBody}>
+          <ScrollView style={styles.lockScroll} contentContainerStyle={styles.lockBody} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             {}
             <Avatar url={user?.profileImageUrl} size={84} fallback={initials(user ?? {})} radius={42} />
 
@@ -451,7 +452,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
                 <Text style={[styles.bioRetryText, { color: colors.mutedForeground }]}>Use password instead</Text>
               </TouchableOpacity>
             )}
-          </View>
+          </ScrollView>
 
           {}
           <TouchableOpacity
@@ -468,7 +469,6 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
             <Text style={[styles.signOut, { color: colors.mutedForeground }]}>Sign out</Text>
           </TouchableOpacity>
 
-          <Text style={[styles.securedFooter, { color: colors.mutedForeground }]}>PulsePay · Secured</Text>
         </View>
       )}
 
@@ -492,7 +492,8 @@ const styles = StyleSheet.create({
     zIndex: 1000,
   },
   checking: { justifyContent: 'center' },
-  lockBody: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 6, width: '100%' },
+  lockScroll: { flex: 1, width: '100%' },
+  lockBody: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', gap: 6, paddingBottom: 12 },
   lockWelcome: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15 },
   lockTitle: { fontFamily: 'PlusJakartaSans_800ExtraBold', fontSize: 26, marginTop: 16 },
   passcode: { width: '100%', alignItems: 'center', gap: 6, marginTop: 28 },

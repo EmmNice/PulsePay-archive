@@ -95,7 +95,7 @@ describe("the server-authoritative support lifecycle", () => {
 
   it("uses the required header title and honest status subtitles", () => {
     expect(chat).toContain('title="PulsePay Support"');
-    expect(chat).toContain("'AI Assistant Active'");
+    expect(chat).toContain("'Usually replies in a few minutes'");
     expect(chat).toContain("'Waiting for a support agent'");
     expect(chat).toContain("'This chat has been resolved'");
   });

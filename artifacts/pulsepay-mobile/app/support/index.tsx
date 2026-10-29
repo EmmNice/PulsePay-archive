@@ -17,7 +17,7 @@ const SUPPORT_PHONE = (process.env.EXPO_PUBLIC_SUPPORT_PHONE ?? '').trim();
 /** The help people look for most, as links. */
 const HELP_LINKS: Array<{ key: string; title: string; route: string }> = [
   { key: 'report', title: 'Report a transaction', route: '/transactions' },
-  { key: 'pin', title: 'Change your transaction PIN', route: '/transaction-pin' },
+  { key: 'pin', title: 'Change your transaction PIN', route: '/pin-change' },
   { key: 'limits', title: 'Raise your account limits', route: '/limit-upgrade' },
   { key: 'verify', title: 'Verify your identity', route: '/kyc' },
 ];

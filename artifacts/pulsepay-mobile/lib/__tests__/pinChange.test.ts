@@ -2,25 +2,25 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const screen = fs.readFileSync(path.join(__dirname, '..', '..', 'app', 'pin-change.tsx'), 'utf8');
-const menu = fs.readFileSync(path.join(__dirname, '..', '..', 'app', 'transaction-pin.tsx'), 'utf8');
+const read = (rel: string) => fs.readFileSync(path.join(__dirname, '..', '..', rel), 'utf8');
+const screen = read('app/pin-change.tsx');
 
-describe('changing or resetting the transaction PIN, Kuda-style', () => {
-  it('offers change and reset from the Transaction PIN page', () => {
-    expect(menu).toContain("route: '/pin-change?mode=change'");
-    expect(menu).toContain("route: '/pin-change?mode=reset'");
+describe('the transaction PIN is reset in one flow, like Kuda', () => {
+  it('lets the customer choose SMS or email for the code', () => {
+    expect(screen).toContain("'/api/pin/reset-options'");
+    expect(screen).toContain("label: 'Send via SMS'");
+    expect(screen).toContain("label: 'Send via Email'");
+    expect(screen).toContain("api.post<{ masked?: string }>('/api/pin/reset-request', { via: how })");
   });
-  it('changes with the current PIN, an email code and an SMS code when SMS is connected', () => {
-    expect(screen).toContain('await verifyPin(currentPin)');
-    expect(screen).toContain("api.post<ChangeCodes>('/api/pin/change-codes', {})");
-    expect(screen).toContain('oldPin: currentPin');
-    expect(screen).toContain('codes?.smsRequired');
-  });
-  it('resets with an emailed code and shows a resend countdown', () => {
-    expect(screen).toContain("'/api/pin/reset-request'");
-    expect(screen).toContain("'/api/pin/reset-verify', { otp: emailCode, newPin }");
+  it('then takes the code, the new PIN and a confirmation, and saves with the chosen channel', () => {
+    expect(screen).toContain('label="Verification Code"');
     expect(screen).toContain('Resending in');
     expect(screen).toContain('label="New Pin"');
     expect(screen).toContain('label="Confirm New Pin"');
+    expect(screen).toContain("'/api/pin/reset-verify', { otp: code, newPin, via }");
+  });
+  it('is the only PIN flow Security opens', () => {
+    expect(read('app/security.tsx')).toContain("router.push(hasPin ? '/pin-change' : '/(auth)/pin-setup')");
+    expect(fs.existsSync(path.join(__dirname, '..', '..', 'app', 'transaction-pin.tsx'))).toBe(false);
   });
 });

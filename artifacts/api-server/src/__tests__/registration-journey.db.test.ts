@@ -48,6 +48,7 @@ vi.mock("../email", async (importOriginal) => {
     ...actual,
     emailDeliverable: () => true,
     otpEmailHtml: (_name: string, code: string) => `CODE:${code}`,
+  codeEmailHtml: (_purpose: string, _name: string, code: string) => `CODE:${code}`,
     sendEmail: async (opts: { to: string; html?: string }) => {
       const match = /CODE:(\d{6})/.exec(String(opts.html ?? ""));
       if (match) emailedCodes.set(String(opts.to).toLowerCase(), match[1]!);

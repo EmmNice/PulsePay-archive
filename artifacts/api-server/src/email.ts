@@ -186,18 +186,44 @@ export function guestTicketAlertEmailHtml(opts: {
 }
 
 export function otpEmailHtml(firstName: string, code: string): string {
+  return codeEmailHtml("EMAIL", firstName, code);
+}
+
+export type CodePurpose = "EMAIL" | "PHONE" | "PIN_RESET" | "PIN_CHANGE" | "PIN_CHANGE_SMS";
+
+const CODE_COPY: Record<"EMAIL" | "PIN_RESET" | "PIN_CHANGE", { title: string; body: string; ignore: string; preheader: string }> = {
+  EMAIL: {
+    title: "Verify your email address",
+    body: "enter this code to confirm your email address and continue your PulsePay registration.",
+    ignore: "If you did not create a PulsePay account, you can ignore this email.",
+    preheader: "Your PulsePay verification code",
+  },
+  PIN_RESET: {
+    title: "Reset your transaction PIN",
+    body: "it looks like you are trying to reset your transaction PIN. Use the code below to set a new one.",
+    ignore: "If you did not ask to reset your PIN, ignore this email and your PIN stays the same. Then change your password, in case someone else knows it.",
+    preheader: "Your code to reset your transaction PIN",
+  },
+  PIN_CHANGE: {
+    title: "Change your transaction PIN",
+    body: "use the code below to confirm you are changing your transaction PIN.",
+    ignore: "If you are not changing your PIN, ignore this email and your PIN stays the same.",
+    preheader: "Your code to change your transaction PIN",
+  },
+};
+
+/** A one-time code email, worded for what the code is for. */
+export function codeEmailHtml(purpose: "EMAIL" | "PIN_RESET" | "PIN_CHANGE", firstName: string, code: string): string {
+  const c = CODE_COPY[purpose];
   return emailWrapper(
     section(
-      headline("Verify your email address") +
-        lede(`Hi ${escapeHtml(firstName)}, enter this code to confirm your email address and continue your PulsePay registration.`) +
-        codePanel("Expires in 5 minutes", code) +
-        securityNotice(
-          "Do not share this code with anyone. PulsePay will never ask you for it — not by email, " +
-            "not by phone, and not in the app.",
-        ) +
-        closingNote("If you did not create a PulsePay account, you can ignore this email."),
+      headline(c.title) +
+        lede(`Hi ${escapeHtml(firstName)}, ${c.body}`) +
+        codePanel("Expires in 10 minutes", code) +
+        securityNotice("Do not share this code with anyone. PulsePay will never ask you for it, by email, by phone or in the app.") +
+        closingNote(c.ignore),
     ),
-    "Your PulsePay verification code expires in 5 minutes",
+    c.preheader,
   );
 }
 
