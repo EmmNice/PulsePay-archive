@@ -10,7 +10,7 @@ import { ProviderMark } from '@/components/ProviderMark';
 import { PulsePayMark } from '@/components/PulsePayMark';
 import { LOGO_REQUEST_HEADERS } from '@/lib/billerLogos';
 import { normaliseBankName } from '@workspace/nigeria';
-import type { CounterpartyMarkSpec } from '@/lib/counterpartyMark';
+import type { CardNetwork, CounterpartyMarkSpec } from '@/lib/counterpartyMark';
 
 interface BankRow { code: string; name: string; logoUrl?: string | null }
 
@@ -71,6 +71,68 @@ export function BankLogo({
   );
 }
 
+/**
+ * The card scheme's logo on white, as the card itself shows it. A row that does not name the
+ * scheme takes it from the customer's own card of that currency; a plain card icon only when
+ * neither is known.
+ */
+function CardSchemeMark({
+  network,
+  currency,
+  size,
+}: {
+  network: CardNetwork | null;
+  currency: 'NGN' | 'USD' | null;
+  size: number;
+}) {
+  const colors = useColors();
+  const cardsQ = useQuery({
+    queryKey: ['cards'],
+    queryFn: () => api.get<Array<{ cardType?: string | null; currency?: string | null; status?: string | null }>>('/api/cards'),
+    enabled: !network,
+    staleTime: 5 * 60 * 1000,
+  });
+  let scheme = network;
+  if (!scheme) {
+    // A naira card is always Verve.
+    if (currency === 'NGN') scheme = 'VERVE';
+    else {
+      const own = (cardsQ.data ?? []).find(
+        (c) => (!currency || c.currency === currency) && c.status !== 'terminated',
+      );
+      const t = String(own?.cardType ?? '').toUpperCase();
+      scheme = t === 'VISA' || t === 'MASTERCARD' || t === 'VERVE' ? (t as CardNetwork) : null;
+    }
+  }
+  return (
+    <View
+      style={[
+        styles.tile,
+        {
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          backgroundColor: scheme ? '#FFFFFF' : colors.primaryFill,
+          borderWidth: scheme ? StyleSheet.hairlineWidth : 0,
+          borderColor: colors.border,
+        },
+      ]}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
+      {scheme === 'MASTERCARD' ? (
+        <MastercardMark size={Math.round(size * 0.36)} wordmark={false} />
+      ) : scheme === 'VISA' ? (
+        <VisaMark width={Math.round(size * 0.66)} color="#1A1F71" />
+      ) : scheme === 'VERVE' ? (
+        <VerveMark height={Math.round(size * 0.26)} />
+      ) : (
+        <Feather name="credit-card" size={Math.round(size * 0.45)} color={colors.primaryForeground} />
+      )}
+    </View>
+  );
+}
+
 /** The logo for whoever a payment went to or came from. */
 export function CounterpartyLogo({ spec, size = 40 }: { spec: CounterpartyMarkSpec | null | undefined; size?: number }) {
   const colors = useColors();
@@ -83,36 +145,7 @@ export function CounterpartyLogo({ spec, size = 40 }: { spec: CounterpartyMarkSp
     );
   }
   if (spec.kind === 'biller') return <ProviderMark id={spec.id} kind={spec.billerKind} size={size} />;
-  if (spec.kind === 'card') {
-    // The card scheme's logo on white, as the card itself shows it; a plain card when the scheme is unknown.
-    return (
-      <View
-        style={[
-          styles.tile,
-          {
-            width: size,
-            height: size,
-            borderRadius: size / 2,
-            backgroundColor: spec.network ? '#FFFFFF' : colors.primaryFill,
-            borderWidth: spec.network ? StyleSheet.hairlineWidth : 0,
-            borderColor: colors.border,
-          },
-        ]}
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-      >
-        {spec.network === 'MASTERCARD' ? (
-          <MastercardMark size={Math.round(size * 0.36)} wordmark={false} />
-        ) : spec.network === 'VISA' ? (
-          <VisaMark width={Math.round(size * 0.66)} color="#1A1F71" />
-        ) : spec.network === 'VERVE' ? (
-          <VerveMark height={Math.round(size * 0.26)} />
-        ) : (
-          <Feather name="credit-card" size={Math.round(size * 0.45)} color={colors.primaryForeground} />
-        )}
-      </View>
-    );
-  }
+  if (spec.kind === 'card') return <CardSchemeMark network={spec.network} currency={spec.currency ?? null} size={size} />;
   return <BankLogo name={spec.name} code={spec.code} logoUrl={spec.logoUrl} size={size} />;
 }
 

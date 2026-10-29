@@ -84,17 +84,20 @@ describe("the tile appears where a customer picks or confirms a bank", () => {
 });
 
 describe("the component fails safe", () => {
-  it("renders nothing rather than an empty coloured square", () => {
-    expect(bankTile({}).short).toBe("");
-    expect(BANK_LOGO).toMatch(/if \(!tile\.short\) return null/);
+  it("renders nothing when it has neither a code nor a name", () => {
+    expect(BANK_LOGO).toMatch(/if \(!code && !name\) return null/);
   });
 
-  it("takes the brand colour from data, since a bank's colour cannot be a theme token", () => {
-    expect(BANK_LOGO).toMatch(/style=\{\{ backgroundColor: tile\.bg, color: tile\.fg \}\}/);
+  it("shows the bank's own logo, and a bank building in the theme colour when there is none", () => {
+    expect(BANK_LOGO).toMatch(/<img src=\{url!\}/);
+    expect(BANK_LOGO).toMatch(/onError=\{\(\) => setFailed\(true\)\}/);
+    expect(BANK_LOGO).toMatch(/bg-primary text-primary-foreground/);
+    expect(BANK_LOGO).toMatch(/<Landmark /);
+    expect(BANK_LOGO).not.toMatch(/\{tile\.short\}/);
   });
 
   it("uses radius and type tokens, which design-lint holds at a zero baseline", () => {
-    expect(BANK_LOGO).toMatch(/rounded-lg/);
+    expect(BANK_LOGO).toMatch(/rounded-full/);
     expect(BANK_LOGO).not.toMatch(/rounded-\[/);
     expect(BANK_LOGO).not.toMatch(/text-\[/);
   });

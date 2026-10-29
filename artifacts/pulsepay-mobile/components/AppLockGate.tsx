@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Feather } from '@expo/vector-icons';
+import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/Button';
@@ -354,6 +354,13 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
     }
   }, [password, unlockWithPassword, finishUnlock, logout]);
 
+  const signOutFromLock = useCallback(async () => {
+    await clearBackgroundedAt();
+    router.replace('/(auth)/login');
+    await logout();
+    setLocked(false);
+  }, [logout]);
+
   const firstName = user?.firstName || 'there';
   const displayName = [user?.firstName, user?.lastName].filter(Boolean).join(' ') || firstName;
   const maskedEmail =
@@ -375,11 +382,13 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
             {}
             <Avatar url={user?.profileImageUrl} size={84} fallback={initials(user ?? {})} radius={42} />
 
-            <Text style={[styles.lockTitle, { color: colors.foreground }]}>Welcome back</Text>
+            <Text style={[styles.lockTitle, passcodeOnly && styles.lockTitleKuda, { color: colors.foreground }]}>
+              {passcodeOnly ? 'WELCOME BACK' : 'Welcome back'}
+            </Text>
             <Text style={[styles.lockWelcome, { color: colors.foreground }]}>{displayName}</Text>
 
-            {}
-            {maskedEmail ? (
+            {/* The passcode screen is just the name and the keypad, as Kuda shows it. */}
+            {maskedEmail && !passcodeOnly ? (
               <TouchableOpacity
                 style={[styles.emailChip, { backgroundColor: colors.muted }]}
                 onPress={() => void logout()}
@@ -395,10 +404,12 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
             {passcodeOnly ? (
               <View style={styles.passcode} testID="lock-passcode">
                 <View style={styles.passcodeLabel}>
-                  <Feather name="lock" size={14} color={colors.primary} />
+                  <MaterialCommunityIcons name="lock" size={16} color={colors.primary} />
                   <Text style={[styles.passcodeText, { color: colors.foreground }]}>Passcode</Text>
                 </View>
                 <PinKeypad
+                  variant="lock"
+                  leftAction={{ label: 'Sign Out', onPress: () => void signOutFromLock(), testID: 'lock-sign-out' }}
                   value={pin}
                   onChange={(next) => {
                     setPin(next);
@@ -500,20 +511,17 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
             )}
           </ScrollView>
 
-          {}
-          <TouchableOpacity
-            style={styles.signOutRow}
-            onPress={async () => {
-              await clearBackgroundedAt();
-              router.replace('/(auth)/login');
-              await logout();
-              setLocked(false);
-            }}
-            accessibilityRole="button"
-          >
-            <Feather name="log-out" size={15} color={colors.mutedForeground} />
-            <Text style={[styles.signOut, { color: colors.mutedForeground }]}>Sign out</Text>
-          </TouchableOpacity>
+          {/* With a passcode, Sign Out sits in the keypad's bottom-left key instead. */}
+          {!passcodeOnly ? (
+            <TouchableOpacity
+              style={styles.signOutRow}
+              onPress={() => void signOutFromLock()}
+              accessibilityRole="button"
+            >
+              <Feather name="log-out" size={15} color={colors.mutedForeground} />
+              <Text style={[styles.signOut, { color: colors.mutedForeground }]}>Sign out</Text>
+            </TouchableOpacity>
+          ) : null}
 
         </View>
       )}
@@ -542,7 +550,8 @@ const styles = StyleSheet.create({
   lockBody: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', gap: 6, paddingBottom: 12 },
   lockWelcome: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15 },
   lockTitle: { fontFamily: 'PlusJakartaSans_800ExtraBold', fontSize: 26, marginTop: 16 },
-  passcode: { width: '100%', alignItems: 'center', gap: 6, marginTop: 28 },
+  lockTitleKuda: { fontSize: 30, letterSpacing: 0.5, marginTop: 22 },
+  passcode: { width: '100%', alignItems: 'center', gap: 6, marginTop: 56 },
   passcodeLabel: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   passcodeText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   emailChip: {

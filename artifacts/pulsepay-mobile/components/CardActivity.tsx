@@ -3,6 +3,13 @@ import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { MerchantMark } from '@/components/MerchantMark';
+import { CounterpartyLogo } from '@/components/CounterpartyLogo';
+import type { CardNetwork } from '@/lib/counterpartyMark';
+
+function cardScheme(network?: string | null): CardNetwork | null {
+  const n = String(network ?? '').trim().toUpperCase();
+  return n === 'VISA' || n === 'MASTERCARD' || n === 'VERVE' ? n : null;
+}
 import { formatCardAmount } from '@/lib/cardFx';
 import {
   merchantFromSummary,
@@ -60,9 +67,14 @@ export function CardTransactionRow({
       style={[styles.row, !last && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border }]}
     >
       {own ? (
-        <View style={[styles.icon, { backgroundColor: colors.secondary }]}>
-          <Feather name={own.icon} size={18} color={colors.foreground} />
-        </View>
+        // Funding, withdrawals and fees on the card itself carry the card's scheme logo.
+        cardScheme(network) ? (
+          <CounterpartyLogo spec={{ kind: 'card', network: cardScheme(network) }} size={40} />
+        ) : (
+          <View style={[styles.icon, { backgroundColor: colors.secondary }]}>
+            <Feather name={own.icon} size={18} color={colors.foreground} />
+          </View>
+        )
       ) : (
         <MerchantMark merchant={tx.merchant} title={title} size={40} network={network} />
       )}

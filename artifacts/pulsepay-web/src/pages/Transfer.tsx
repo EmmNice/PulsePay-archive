@@ -1049,7 +1049,7 @@ export default function Transfer() {
                             className={`w-full text-left px-4 py-2.5 text-sm hover:bg-muted/60 transition-colors flex items-center gap-3 ${selectedBank === b.code ? "bg-primary/5 font-semibold text-primary" : ""}`}
                           >
                             {}
-                            <BankLogo code={b.code} name={b.name} size="sm" decorative />
+                            <BankLogo code={b.code} name={b.name} logoUrl={(b as any).logoUrl} size="sm" decorative />
                             <span className="min-w-0 flex-1 truncate">{b.name}</span>
                             {selectedBank === b.code && <CheckCircle2 className="w-4 h-4 text-primary shrink-0" />}
                           </button>

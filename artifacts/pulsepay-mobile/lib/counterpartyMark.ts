@@ -8,7 +8,7 @@ export type CounterpartyMarkSpec =
   | { kind: 'bank'; name: string; code?: string | null; logoUrl?: string | null }
   | { kind: 'biller'; id: string; billerKind: BillerKind }
   | { kind: 'pulsepay' }
-  | { kind: 'card'; network: CardNetwork | null };
+  | { kind: 'card'; network: CardNetwork | null; currency?: 'NGN' | 'USD' | null };
 
 export type CardNetwork = 'VERVE' | 'MASTERCARD' | 'VISA';
 
@@ -53,6 +53,14 @@ export interface MarkSource {
 const BILL_TYPES = /airtime|data|electric|cable|broadband|bill/i;
 const CARD_TYPES = /card/i;
 
+/** Which card a card row is about ("USD card issuance fee" → USD), so its network can be looked up. */
+export function cardCurrencyFromText(...texts: Array<string | null | undefined>): 'NGN' | 'USD' | null {
+  const text = texts.filter(Boolean).join(' ');
+  if (/\b(usd|dollar)\b|\$/i.test(text)) return 'USD';
+  if (/\b(ngn|naira)\b|₦/i.test(text)) return 'NGN';
+  return null;
+}
+
 /** The card scheme a card row names ("USD card issuance fee ($3) · Mastercard" → MASTERCARD). */
 export function cardNetworkFromText(...texts: Array<string | null | undefined>): CardNetwork | null {
   const text = texts.filter(Boolean).join(' ');
@@ -73,7 +81,11 @@ export function markForTransaction(tx: MarkSource): CounterpartyMarkSpec | null 
     return brand ? { kind: 'biller', id: brand.id, billerKind: brand.kind } : null;
   }
   if (CARD_TYPES.test(String(tx.type ?? '')) && !tx.counterpartyBank) {
-    return { kind: 'card', network: cardNetworkFromText(tx.displayTitle, tx.note) };
+    return {
+      kind: 'card',
+      network: cardNetworkFromText(tx.displayTitle, tx.note),
+      currency: cardCurrencyFromText(tx.displayTitle, tx.note),
+    };
   }
   const bank = String(tx.counterpartyBank ?? '').trim();
   if (bank) return { kind: 'bank', name: bank, logoUrl: tx.counterpartyBankLogoUrl ?? null };

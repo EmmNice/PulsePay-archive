@@ -46,6 +46,8 @@ export function PinKeypad({
   error,
   testIDPrefix = 'pin',
   length = PIN_LENGTH,
+  variant = 'default',
+  leftAction,
 }: {
   value: string;
   onChange: (next: string) => void;
@@ -55,7 +57,14 @@ export function PinKeypad({
   testIDPrefix?: string;
   /** Digits to collect: 4 for the transaction PIN, 6 for the app passcode. */
   length?: number;
+  /**
+   * `lock` is the app lock, laid out like Kuda's: small solid dots, digits spread across the
+   * width, `leftAction` in the bottom-left key and a backspace that appears once a digit is typed.
+   */
+  variant?: 'default' | 'lock';
+  leftAction?: { label: string; onPress: () => void; color?: string; testID?: string };
 }) {
+  const lock = variant === 'lock';
   const colors = useColors();
 
   const shake = useRef(new Animated.Value(0)).current;
@@ -95,10 +104,26 @@ export function PinKeypad({
   return (
     <View style={styles.wrap}>
       {}
-      <Animated.View style={[styles.boxes, { transform: [{ translateX: shake }] }]}>
+      <Animated.View style={[styles.boxes, lock && styles.lockDots, { transform: [{ translateX: shake }] }]}>
         {Array.from({ length }).map((_, i) => {
           const filled = i < value.length;
-          return (
+          return lock ? (
+            <View
+              key={i}
+              style={[
+                styles.lockDot,
+                {
+                  backgroundColor: error
+                    ? colors.destructive
+                    : filled
+                      ? colors.foreground
+                      : colors.mutedForeground,
+                  opacity: filled || error ? 1 : 0.55,
+                },
+                filled && styles.lockDotFilled,
+              ]}
+            />
+          ) : (
             <View
               key={i}
               style={[
@@ -119,12 +144,25 @@ export function PinKeypad({
         </Text>
       ) : null}
 
-      <View style={[styles.keypad, disabled && styles.keypadDisabled]}>
+      <View style={[styles.keypad, lock && styles.lockKeypad, disabled && styles.keypadDisabled]}>
         {ROWS.map((row, ri) => (
-          <View key={ri} style={styles.keyRow}>
+          <View key={ri} style={[styles.keyRow, lock && styles.lockKeyRow]}>
             {row.map((key, ki) =>
-              key === '' ? (
-                <View key={ki} style={styles.keySpacer} />
+              lock && key === '' && leftAction ? (
+                <Pressable
+                  key={ki}
+                  onPress={leftAction.onPress}
+                  accessibilityRole="button"
+                  accessibilityLabel={leftAction.label}
+                  testID={leftAction.testID ?? `${testIDPrefix}-left-action`}
+                  style={[styles.key, styles.lockKey]}
+                >
+                  <Text style={[styles.lockActionText, { color: leftAction.color ?? colors.destructive }]} numberOfLines={1}>
+                    {leftAction.label}
+                  </Text>
+                </Pressable>
+              ) : key === '' || (lock && key === 'del' && value.length === 0) ? (
+                <View key={ki} style={[styles.keySpacer, lock && styles.lockKey]} />
               ) : (
                 <Pressable
                   key={ki}
@@ -135,14 +173,19 @@ export function PinKeypad({
                   testID={`${testIDPrefix}-key-${key}`}
                   style={({ pressed }) => [
                     styles.key,
+                    lock && styles.lockKey,
                     // Plain digits, no circles, like Kuda; a soft circle shows only while pressed.
                     pressed && { backgroundColor: colors.muted },
                   ]}
                 >
                   {key === 'del' ? (
-                    <Text style={[styles.deleteText, { color: colors.destructive }]}>Delete</Text>
+                    lock ? (
+                      <Feather name="delete" size={26} color={colors.foreground} />
+                    ) : (
+                      <Text style={[styles.deleteText, { color: colors.destructive }]}>Delete</Text>
+                    )
                   ) : (
-                    <Text style={[styles.keyText, { color: colors.foreground }]}>{key}</Text>
+                    <Text style={[styles.keyText, lock && styles.lockKeyText, { color: colors.foreground }]}>{key}</Text>
                   )}
                 </Pressable>
               ),
@@ -193,4 +236,14 @@ const styles = StyleSheet.create({
   keySpacer: { width: 76, height: 76 },
   keyText: { fontFamily: 'PlusJakartaSans_800ExtraBold', fontSize: 32 },
   deleteText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 16 },
+
+  // The app lock, after Kuda.
+  lockDots: { gap: 30, paddingVertical: 18 },
+  lockDot: { width: 8, height: 8, borderRadius: 4 },
+  lockDotFilled: { width: 10, height: 10, borderRadius: 5 },
+  lockKeypad: { alignSelf: 'stretch', gap: 26, marginTop: 28 },
+  lockKeyRow: { justifyContent: 'space-between', gap: 0, paddingHorizontal: 4 },
+  lockKey: { width: 90, height: 64, borderRadius: 32 },
+  lockKeyText: { fontSize: 34 },
+  lockActionText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 16 },
 });
