@@ -44,7 +44,7 @@ import { markFinNeedsFreshThread } from '@/lib/finThreadReset';
 export function AppLockGate({ children }: { children: React.ReactNode }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { user, isLoading, biometricEnabled, biometricUnlock, unlockWithPassword, logout, resetFinThread } =
+  const { user, isLoading, biometricEnabled, biometricUnlock, unlockWithPassword, logout, resetFinThread, disableBiometric } =
     useAuth();
   /*
    * Whether this phone has an app passcode. `null` means not read yet: the lock waits for the
@@ -65,6 +65,10 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
     };
   }, [user?.id, locked]);
   const passcodeOnly = hasPin === true;
+  // A phone that already had both on (set before this rule existed) keeps only the passcode.
+  useEffect(() => {
+    if (passcodeOnly && biometricEnabled) void disableBiometric();
+  }, [passcodeOnly, biometricEnabled, disableBiometric]);
   const [checking, setChecking] = useState(false);
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
