@@ -671,7 +671,7 @@ export async function createEscalation(
     await insertMessage(client, {
       sessionId,
       author: "system",
-      text: "You're in the professional support queue. A team member will join after taking over this chat.",
+      text: "You're in the queue. Someone from our support team will reply here shortly.",
     });
     await insertNotificationIntent(client, {
       dedupeKey: `support-chat-escalated:${sessionId}`,
@@ -826,7 +826,7 @@ export async function releaseSession(sessionId: number, staffId: string): Promis
     await insertMessage(client, {
       sessionId,
       author: "system",
-      text: "This chat has returned to the professional support queue for another team member.",
+      text: "Another member of our support team will pick this up shortly.",
     });
     await notify(client, sessionId, { status: true, queue: true });
     await client.query("COMMIT");

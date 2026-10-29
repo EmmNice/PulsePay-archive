@@ -70,8 +70,8 @@ describe("shared support triage workflow", () => {
     expect(assistantReply).not.toHaveBeenCalled();
     expect(result).toMatchObject({ escalationCreated: false, session: { status: "AI_ACTIVE" } });
     expect(result.triage.humanRequested).toBe(true);
-    expect(result.reply).toContain("connect you with someone from our support team");
-    expect(result.reply).toContain("What do you need help with?");
+    expect(result.reply).toContain("pass you to someone on our support team");
+    expect(result.reply).toContain("what do you need help with?");
   });
 
   it("suppresses a model sentinel until the persisted minimum record is ready", async () => {
@@ -173,7 +173,7 @@ describe("shared support triage workflow", () => {
     ]);
     expect(results.filter((result) => result.escalationCreated)).toHaveLength(1);
     const finalReplies = (await store.messagesSince(session.id)).filter((message) =>
-      message.author === "assistant" && message.text.includes("professional support queue"));
+      message.author === "assistant" && message.text.includes("passed this to our support team"));
     expect(finalReplies).toHaveLength(1);
   });
 

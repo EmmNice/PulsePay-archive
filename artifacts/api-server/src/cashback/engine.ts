@@ -3,9 +3,9 @@
  *
  * Airtime and data used to be sold at a discount: the customer paid less up front. They now pay
  * the full price, and once the purchase is confirmed delivered they earn cashback at the SAME
- * percentage the admin already configures (the per-network airtime rates and per-plan data
- * amounts in `biller_instant_discounts`, with `airtime_commission_percent` /
- * `data_commission_percent` as the fallback). There is no second settings page.
+ * percentage the admin sets per network in Biller Settings (`biller_instant_discounts`: an
+ * airtime % and a data % for each network). A network with no percentage earns nothing; there
+ * is no default rate and no second settings page.
  *
  * Rules, all enforced here on the server:
  *
@@ -13,8 +13,7 @@
  *      written to `cashback_quotes` with the purchase. Nothing the app sends can change it, and
  *      a later percentage change cannot change what an earlier purchase earns.
  *   2. A percentage above CASHBACK_MAX_PERCENT is refused at save time and, defensively, earns
- *      nothing at purchase time. Each reward is capped by `cashback_max_per_txn_ngn`, and the
- *      total ever awarded by `cashback_budget_ngn` (0 = no budget cap).
+ *      nothing at purchase time.
  *   3. Cashback is credited only after the purchase row is `completed` (provider confirmed) and
  *      has not been refunded. UNIQUE (source_transaction_id, kind) makes every credit, spend,
  *      restore and reversal happen at most once, whatever retries or reconcilers do.
@@ -35,17 +34,15 @@ import { db } from "../db";
 import { koboToNumber, toKobo } from "../money";
 import {
   getDiscountRules,
-  quoteDataPurchase,
   quoteDiscount,
   type DiscountRules,
 } from "../billerDiscounts";
-import { getControlNumber } from "../controls";
 import { postPlatformPair } from "../ledgerPost";
 
 export type CashbackKind = "airtime" | "data";
 
-import { CASHBACK_MAX_FLAT_NGN, CASHBACK_MAX_PERCENT } from "./limits";
-export { CASHBACK_MAX_FLAT_NGN, CASHBACK_MAX_PERCENT } from "./limits";
+import { CASHBACK_MAX_PERCENT } from "./limits";
+export { CASHBACK_MAX_PERCENT } from "./limits";
 
 type Exec = { execute: (q: any) => Promise<any> };
 
@@ -73,9 +70,6 @@ export interface CashbackInput {
   network: string;
   planId?: string | null;
   rules: DiscountRules;
-  airtimeFallbackPercent: number;
-  dataFallbackPercent: number;
-  maxPerTransactionNgn: number;
 }
 
 export interface CashbackQuote {
@@ -91,6 +85,14 @@ export interface CashbackQuote {
   refused?: string;
 }
 
+/** Provider spellings of the same network ("ETISALAT", "T2") map to the name Biller Settings uses. */
+export function canonicalNetwork(network: string): string {
+  const n = String(network ?? "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+  if (n === "etisalat" || n === "t2" || n === "9mobile" || n === "ninemobile") return "9mobile";
+  if (n === "globacom") return "glo";
+  return String(network ?? "").trim();
+}
+
 export function computeCashback(input: CashbackInput): CashbackQuote {
   const priceKobo = toKobo(input.price);
   const appliedKobo = Math.min(Math.max(0, toKobo(input.applied ?? 0)), priceKobo);
@@ -98,47 +100,25 @@ export function computeCashback(input: CashbackInput): CashbackQuote {
   const base = koboToNumber(baseKobo);
   if (priceKobo <= 0 || baseKobo <= 0) return { percent: null, base, amount: 0, source: "none" };
 
-  // The configured reward on the FULL price, exactly as the discount was computed before.
-  let fullKobo = 0;
-  let percent: number | null = null;
-  let source = "none";
-  if (input.kind === "airtime") {
-    const perNetwork = quoteDiscount({ kind: "airtime", faceValue: input.price, biller: input.network, rules: input.rules });
-    const q = perNetwork.discount > 0
-      ? perNetwork
-      : quoteDiscount({
-          kind: "airtime",
-          faceValue: input.price,
-          biller: input.network,
-          rules: { airtime: { [input.network]: input.airtimeFallbackPercent } },
-        });
-    percent = q.percent;
-    fullKobo = toKobo(q.discount);
-    source = perNetwork.discount > 0 ? `airtime:${input.network}` : "airtime_commission_percent";
-  } else {
-    const q = quoteDataPurchase({
-      faceValue: input.price,
-      network: input.network,
-      planId: input.planId,
-      dataCommissionPercent: input.dataFallbackPercent,
-      rules: input.rules,
-    });
-    percent = q.percent;
-    fullKobo = toKobo(q.discount);
-    source = q.percent === null ? `data:${input.network}:${input.planId ?? ""}` : "data_commission_percent";
-  }
+  // The percentage set for this network, for this kind. No rule, no cashback.
+  const network = canonicalNetwork(input.network);
+  const q = quoteDiscount({
+    kind: "airtime",
+    faceValue: input.price,
+    biller: network,
+    rules: { airtime: (input.kind === "airtime" ? input.rules.airtime : input.rules.data) ?? {} },
+  });
+  const percent = q.percent;
+  const fullKobo = toKobo(q.discount);
+  const source = percent === null ? "none" : `${input.kind}:${network}`;
+  if (percent === null || fullKobo <= 0) return { percent: null, base, amount: 0, source: "none" };
 
-  if (percent !== null && (percent < 0 || percent > CASHBACK_MAX_PERCENT)) {
+  if (percent < 0 || percent > CASHBACK_MAX_PERCENT) {
     return { percent, base, amount: 0, source, refused: `rate ${percent}% is outside 0–${CASHBACK_MAX_PERCENT}%` };
-  }
-  if (percent === null && fullKobo > toKobo(CASHBACK_MAX_FLAT_NGN)) {
-    return { percent, base, amount: 0, source, refused: `flat amount above ₦${CASHBACK_MAX_FLAT_NGN}` };
   }
 
   // Only the wallet-funded share earns: scale down, rounding DOWN to the kobo.
   let amountKobo = Math.floor((fullKobo * baseKobo) / priceKobo);
-  const capKobo = Math.max(0, toKobo(Math.max(0, input.maxPerTransactionNgn)));
-  if (input.maxPerTransactionNgn > 0 && amountKobo > capKobo) amountKobo = capKobo;
   if (amountKobo > baseKobo) amountKobo = baseKobo;
   if (amountKobo < 0) amountKobo = 0;
   return { percent, base, amount: koboToNumber(amountKobo), source };
@@ -150,13 +130,7 @@ export { discountRuleProblems as cashbackRuleProblems } from "../billerDiscounts
 /* ── Configuration ───────────────────────────────────────────────────────── */
 
 export async function loadCashbackConfig() {
-  const [rules, airtimeFallbackPercent, dataFallbackPercent, maxPerTransactionNgn] = await Promise.all([
-    getDiscountRules(),
-    getControlNumber("airtime_commission_percent"),
-    getControlNumber("data_commission_percent"),
-    getControlNumber("cashback_max_per_txn_ngn"),
-  ]);
-  return { rules, airtimeFallbackPercent, dataFallbackPercent, maxPerTransactionNgn };
+  return { rules: await getDiscountRules() };
 }
 
 export async function quoteCashback(input: {
@@ -302,7 +276,7 @@ export async function chargeBillPurchase(
 
 export type AwardOutcome =
   | { awarded: true; amount: number; balance: number }
-  | { awarded: false; reason: "not_found" | "not_completed" | "no_reward" | "refunded" | "already_awarded" | "budget_exhausted" };
+  | { awarded: false; reason: "not_found" | "not_completed" | "no_reward" | "refunded" | "already_awarded" };
 
 /**
  * Credit a purchase's cashback, once. Safe to call from every place a bill becomes completed
@@ -331,18 +305,6 @@ export async function awardBillCashback(transactionId: number): Promise<AwardOut
       await tx.execute(sql`SELECT 1 FROM cashback_entries WHERE source_transaction_id = ${transactionId} AND kind = 'EARN'`),
     );
     if (already.length) return { awarded: false, reason: "already_awarded" } as const;
-
-    // Campaign budget, serialised so two awards cannot both fit under the cap.
-    const budget = await getControlNumber("cashback_budget_ngn", tx);
-    if (budget > 0) {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('cashback_budget'))`);
-      const spent = rowsOf<{ net: string | null }>(
-        await tx.execute(sql`
-          SELECT COALESCE(SUM(CASE WHEN kind = 'EARN' THEN amount WHEN kind = 'REVERSAL' THEN -amount ELSE 0 END), 0) AS net
-            FROM cashback_entries`),
-      )[0];
-      if (toKobo(spent?.net ?? "0") + amountKobo > toKobo(budget)) return { awarded: false, reason: "budget_exhausted" } as const;
-    }
 
     const balanceKobo = await lockAccount(tx, quote.user_id);
     const afterKobo = balanceKobo + amountKobo;

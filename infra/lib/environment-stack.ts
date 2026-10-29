@@ -20,6 +20,9 @@ import { Construct } from "constructs";
 
 import { APP_SECRET_KEYS, EnvConfig } from "./config";
 
+
+const CLAUDE_ROLE_ARN = "arn:aws:iam::040949441432:role/PulsePayBedrockInvoke";
+
 export interface EnvironmentStackProps extends StackProps {
   config: EnvConfig;
   /**
@@ -306,6 +309,15 @@ export class EnvironmentStack extends Stack {
       }),
     );
 
+    // Claude runs in the cloudspur-management account (040949441432), which can use Anthropic
+    // models. The role there trusts only this task role and requires the external ID below.
+    taskRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ["sts:AssumeRole"],
+        resources: [CLAUDE_ROLE_ARN],
+      }),
+    );
+
     taskRole.addToPolicy(
       new iam.PolicyStatement({
         actions: ["ses:SendEmail", "ses:SendRawEmail"],
@@ -339,11 +351,15 @@ export class EnvironmentStack extends Stack {
       AWS_REGION: this.region,
       AI_BEDROCK_REGION: this.region,
       AI_PROVIDER: "bedrock",
-      // Anthropic models are refused for this account's billing country, so both tasks run on
-      // Amazon Nova. src/ai/identityGuard.ts stops Nova's stock "built by Amazon"
-      // self-introduction from reaching customers.
-      BEDROCK_FIN_AI_MODEL: "us.amazon.nova-lite-v1:0",
-      BEDROCK_GENERAL_AI_MODEL: "us.amazon.nova-lite-v1:0",
+      // Anthropic models are refused for this account's billing country, so model calls assume a
+      // role in the cloudspur-management account where Claude is enabled. If that call fails the
+      // adapter answers with Amazon Nova in this account. src/ai/identityGuard.ts keeps either
+      // model from introducing itself to customers.
+      AI_BEDROCK_ROLE_ARN: CLAUDE_ROLE_ARN,
+      AI_BEDROCK_ROLE_EXTERNAL_ID: "pulsepay-support-ai",
+      BEDROCK_FIN_AI_MODEL: "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+      BEDROCK_GENERAL_AI_MODEL: "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+      AI_BEDROCK_FALLBACK_MODEL: "us.amazon.nova-lite-v1:0",
       DOCUMENT_STORAGE: "s3",
       S3_BUCKET: documents.bucketName,
       S3_REGION: this.region,

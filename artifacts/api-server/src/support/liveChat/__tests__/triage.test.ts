@@ -108,6 +108,18 @@ describe("support data minimisation", () => {
     expect(JSON.stringify(state)).not.toMatch(/1234|654321|hunter2|abc123def|4111111111111111/);
   });
 
+  it("leaves ordinary instructions about passwords and PINs readable", () => {
+    const reply = "On the sign-in screen, tap Reset password and follow the code sent to your email. Your PIN for transfers stays the same.";
+    expect(redactSupportText(reply)).toBe(reply);
+    expect(redactSupportText("my password is hunter2")).not.toContain("hunter2");
+    expect(redactSupportText("password: secret")).not.toContain("secret");
+  });
+
+  it("keeps paragraph breaks", () => {
+    expect(redactSupportText("Sure.\n\nWhat is the reference?")).toBe("Sure.\n\nWhat is the reference?");
+    expect(redactSupportText("a   b\n\n\n\nc")).toBe("a b\n\nc");
+  });
+
   it("rejects fabricated or invalid categories at escalation validation", () => {
     expect(() => escalationSnapshot({
       ...emptyTriage(),

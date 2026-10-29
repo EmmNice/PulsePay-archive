@@ -4,6 +4,7 @@ import {
   type ContentBlock,
   type Message,
 } from "@aws-sdk/client-bedrock-runtime";
+import { fromTemporaryCredentials } from "@aws-sdk/credential-providers";
 
 import { aiConfig } from "../config/AIConfig.js";
 import type {
@@ -33,18 +34,46 @@ export class BedrockAdapter implements IAIProvider {
     return aiConfig.bedrock.configured;
   }
 
-  private getClient(): BedrockRuntimeClient {
-    const region = aiConfig.bedrock.region;
-    if (this.client && this.clientRegion === region) return this.client;
+  private localClient: BedrockRuntimeClient | null = null;
+  private clientKey: string | null = null;
 
+  /** This account's own credentials (task role or explicit keys). */
+  private getLocalClient(): BedrockRuntimeClient {
+    const region = aiConfig.bedrock.region;
+    if (this.localClient && this.clientRegion === region) return this.localClient;
     const { accessKeyId, secretAccessKey, sessionToken } = aiConfig.bedrock;
-    this.client = new BedrockRuntimeClient({
+    this.localClient = new BedrockRuntimeClient({
       region,
       ...(accessKeyId && secretAccessKey
         ? { credentials: { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) } }
         : {}),
     });
     this.clientRegion = region;
+    return this.localClient;
+  }
+
+  /**
+   * The client for the primary model. When AI_BEDROCK_ROLE_ARN is set, calls run under that
+   * role (another AWS account, where Claude is enabled); the SDK refreshes the session itself.
+   */
+  private getClient(): BedrockRuntimeClient {
+    const { region, roleArn, roleExternalId } = aiConfig.bedrock;
+    if (!roleArn) return this.getLocalClient();
+    const key = `${region}|${roleArn}|${roleExternalId ?? ""}`;
+    if (this.client && this.clientKey === key) return this.client;
+    this.client = new BedrockRuntimeClient({
+      region,
+      credentials: fromTemporaryCredentials({
+        params: {
+          RoleArn: roleArn,
+          RoleSessionName: "pulsepay-ai",
+          DurationSeconds: 3600,
+          ...(roleExternalId ? { ExternalId: roleExternalId } : {}),
+        },
+        clientConfig: { region },
+      }),
+    });
+    this.clientKey = key;
     return this.client;
   }
 
@@ -56,7 +85,7 @@ export class BedrockAdapter implements IAIProvider {
       );
     }
 
-    const model = aiConfig.modelFor(request.task, "bedrock");
+    let model = aiConfig.modelFor(request.task, "bedrock");
     const messages: Message[] = request.messages.map((m) => ({
       role: m.role === "assistant" ? "assistant" : "user",
       content: [{ text: m.text }] as ContentBlock[],
@@ -77,9 +106,19 @@ export class BedrockAdapter implements IAIProvider {
         },
       });
 
-      const response = await this.getClient().send(command, {
-        abortSignal: AbortSignal.timeout(request.timeoutMs ?? aiConfig.requestTimeoutMs),
-      });
+      const timeoutMs = request.timeoutMs ?? aiConfig.requestTimeoutMs;
+      let response;
+      try {
+        response = await this.getClient().send(command, { abortSignal: AbortSignal.timeout(timeoutMs) });
+      } catch (primaryErr) {
+        // Cross-account model unavailable (role, quota, outage): answer with this account's model.
+        const fallbackModel = aiConfig.bedrock.fallbackModel;
+        if (!aiConfig.bedrock.roleArn || !fallbackModel || fallbackModel === model) throw primaryErr;
+        console.warn(`[AI] bedrock ${model} failed (${(primaryErr as Error)?.name ?? "error"}); using ${fallbackModel}`);
+        model = fallbackModel;
+        command.input.modelId = fallbackModel;
+        response = await this.getLocalClient().send(command, { abortSignal: AbortSignal.timeout(timeoutMs) });
+      }
 
       const text = (response.output?.message?.content ?? [])
         .map((block) => (block as { text?: string }).text ?? "")

@@ -1354,6 +1354,75 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     }
   });
 
+  /**
+   * Open a case on a customer's behalf (for example after a phone call). The customer gets an
+   * in-app notice and an email with the reference; the case enters the Open queue like any other.
+   */
+  app.post("/api/admin/support/tickets", isAdminMiddleware, async (req: any, res) => {
+    try {
+      const { userId, category, issueType, subject, description, priority } = req.body ?? {};
+      const customerId = String(userId ?? "").trim();
+      const [customer] = customerId ? await db.select().from(users).where(eq(users.id, customerId)) : [];
+      if (!customer) {
+        res.status(400).json({ code: "CUSTOMER_REQUIRED", message: "Choose the customer this case is for." });
+        return;
+      }
+      if (!findCategory(String(category ?? ""))) {
+        res.status(400).json({ message: "Choose a category" });
+        return;
+      }
+      if (!findIssue(String(category), String(issueType ?? ""))) {
+        res.status(400).json({ message: "Choose what went wrong" });
+        return;
+      }
+      const cleanSubject = String(subject ?? "").trim().slice(0, 160);
+      const cleanDescription = String(description ?? "").trim().slice(0, 5000);
+      if (cleanSubject.length < 3) {
+        res.status(400).json({ message: "Add a short subject the customer will recognise." });
+        return;
+      }
+      if (cleanDescription.length < 10) {
+        res.status(400).json({ message: "Describe the issue in a little more detail. The customer will see this." });
+        return;
+      }
+
+      const adminId = getUserId(req);
+      const [admin] = await db.select().from(users).where(eq(users.id, adminId));
+      const adminName = [admin?.firstName, admin?.lastName].filter(Boolean).join(" ").trim() || "PulsePay Support";
+
+      const ticket = await TicketService.create(
+        {
+          userId: customer.id,
+          source: "admin",
+          category: String(category),
+          issueType: String(issueType),
+          subject: cleanSubject,
+          description: cleanDescription,
+        },
+        { type: "agent", id: adminId, name: adminName },
+      );
+      if (!ticket) throw new Error("ticket was not created");
+
+      const actor = { type: "agent" as const, id: adminId, name: adminName };
+      const wanted = String(priority ?? "").toLowerCase();
+      if (isTicketPriority(wanted) && wanted !== ticket.priority) {
+        await TicketService.setPriority(ticket.id, wanted, actor, "Set when the case was opened");
+      }
+      // The person who opened it owns it until they hand it on.
+      await TicketService.assign(ticket.id, adminId, actor, adminName);
+
+      await auditLog(req, "SUPPORT_CREATE_FOR_CUSTOMER", "support_ticket", ticket.reference, {
+        userId: customer.id,
+        category,
+        issueType,
+      });
+      res.status(201).json({ ok: true, reference: ticket.reference });
+    } catch (e: any) {
+      console.error("[Support] admin ticket creation failed:", e?.message);
+      res.status(500).json({ message: "Could not open the case. Please try again." });
+    }
+  });
+
   app.patch("/api/admin/support/tickets/:reference/status", isAdminMiddleware, async (req: any, res) => {
     const reference = normaliseTicketReference(req.params.reference);
     const ticket = reference ? await TicketService.getByReference(reference) : null;

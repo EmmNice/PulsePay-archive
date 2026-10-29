@@ -260,7 +260,17 @@ function TransactionDetailScreen() {
                 <Text style={[styles.fieldSub, { color: colors.mutedForeground }]}>{tx.counterpartyName}</Text>
               ) : null}
             </View>
-            <CounterpartyLogo spec={mark} size={44} />
+            {mark ? (
+              <CounterpartyLogo spec={mark} size={44} />
+            ) : (
+              // Refunds, reversals and fees have no brand to show, so they get their type icon.
+              <View
+                style={[styles.typeIcon, { backgroundColor: `${colors.primaryFill}26` }]}
+                testID="transaction-detail-type-icon"
+              >
+                <Feather name={(meta.icon as keyof typeof Feather.glyphMap) ?? 'activity'} size={20} color={colors.primaryFill} />
+              </View>
+            )}
           </View>
           {description ? <Field label="Description" value={description} colors={colors} /> : null}
           <Field label="Payment Method" value={meta.label} colors={colors} />
@@ -389,6 +399,7 @@ function Field({
 }
 
 const styles = StyleSheet.create({
+  typeIcon: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   flex: { flex: 1 },
   loader: { marginTop: 60 },
   content: { paddingHorizontal: 20, paddingTop: 4, gap: 14 },

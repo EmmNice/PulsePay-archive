@@ -42,7 +42,7 @@ const { storage } = await import("../../storage");
 const engine = await import("../engine");
 const { CASHBACK_SQL } = await import("../../migrate_cashback");
 const { discountRuleProblems } = await import("../../billerDiscounts");
-const { validateControlValue } = await import("../../controls");
+const { CONTROL_KEYS } = await import("../../controls");
 
 const USER = "user-cb";
 let walletId = 0;
@@ -53,14 +53,9 @@ async function q<T = any>(text: string, params: unknown[] = []): Promise<T[]> {
 const walletBalance = async () => Number((await q<{ balance: string }>(`SELECT balance FROM wallets WHERE id = $1`, [walletId]))[0]!.balance);
 const cashback = async () => engine.cashbackBalance(USER);
 
-async function setRules(airtime: Record<string, number>, extra: Record<string, string> = {}) {
+async function setRules(airtime: Record<string, number>, data: Record<string, number> = {}) {
   await q(`DELETE FROM bank_controls`);
-  await q(`INSERT INTO bank_controls (key, value) VALUES ('biller_instant_discounts', $1)`, [JSON.stringify({ airtime })]);
-  // No fallback unless a test sets one, so only the network rule decides.
-  await q(`INSERT INTO bank_controls (key, value) VALUES ('airtime_commission_percent', $1)`, [extra.airtime_commission_percent ?? "0"]);
-  await q(`INSERT INTO bank_controls (key, value) VALUES ('data_commission_percent', '0')`);
-  await q(`INSERT INTO bank_controls (key, value) VALUES ('cashback_max_per_txn_ngn', $1)`, [extra.cashback_max_per_txn_ngn ?? "5000"]);
-  await q(`INSERT INTO bank_controls (key, value) VALUES ('cashback_budget_ngn', $1)`, [extra.cashback_budget_ngn ?? "0"]);
+  await q(`INSERT INTO bank_controls (key, value) VALUES ('biller_instant_discounts', $1)`, [JSON.stringify({ airtime, data })]);
 }
 
 const buy = (price: number, opts: { useCashback?: boolean; network?: string } = {}) =>
@@ -127,7 +122,7 @@ beforeEach(async () => {
 });
 
 describe("the calculation", () => {
-  const base = { kind: "airtime" as const, network: "MTN", airtimeFallbackPercent: 0, dataFallbackPercent: 0, maxPerTransactionNgn: 5000 };
+  const base = { kind: "airtime" as const, network: "MTN" };
 
   it("₦100 at 10% is exactly ₦10, never ₦30", () => {
     const quote = engine.computeCashback({ ...base, price: 100, rules: { airtime: { MTN: 10 } } });
@@ -145,12 +140,18 @@ describe("the calculation", () => {
     expect(engine.computeCashback({ ...base, price: 333.33, rules: { airtime: { MTN: 2.5 } } }).amount).toBe(8.33);
   });
 
-  it("caps a single reward at the per-transaction maximum", () => {
-    expect(engine.computeCashback({ ...base, maxPerTransactionNgn: 5, price: 100, rules: { airtime: { MTN: 10 } } }).amount).toBe(5);
+  it("pays nothing on a network with no percentage set", () => {
+    expect(engine.computeCashback({ ...base, network: "Glo", price: 100, rules: { airtime: { MTN: 10 } } })).toMatchObject({ amount: 0, percent: null });
+  });
+
+  it("uses the data percentage for the network on data purchases", () => {
+    const rules = { airtime: { MTN: 10 }, data: { MTN: 2 } };
+    expect(engine.computeCashback({ ...base, kind: "data", price: 1000, planId: "p1", rules })).toMatchObject({ amount: 20, percent: 2 });
+    expect(engine.computeCashback({ ...base, kind: "data", network: "Airtel", price: 1000, planId: "p1", rules }).amount).toBe(0);
   });
 
   it("refuses an out-of-range rate rather than paying it", () => {
-    const quote = engine.computeCashback({ ...base, airtimeFallbackPercent: 30, price: 100, rules: {} });
+    const quote = engine.computeCashback({ ...base, price: 100, rules: { airtime: { MTN: 30 } } });
     expect(quote.amount).toBe(0);
     expect(quote.refused).toMatch(/outside/);
   });
@@ -166,13 +167,14 @@ describe("configuration changes", () => {
     expect(discountRuleProblems({ airtime: { MTN: 30 } })).not.toHaveLength(0);
     expect(discountRuleProblems({ airtime: { MTN: -1 } })).not.toHaveLength(0);
     expect(discountRuleProblems({ airtime: { MTN: "abc" } })).not.toHaveLength(0);
-    expect(discountRuleProblems({ airtime: { MTN: 10 }, data: { "mtn:1gb": 25 } })).toHaveLength(0);
+    expect(discountRuleProblems({ airtime: { MTN: 10 }, data: { MTN: 25 } })).not.toHaveLength(0);
+    expect(discountRuleProblems({ airtime: { MTN: 10 }, data: { MTN: 5 } })).toHaveLength(0);
   });
 
-  it("caps the fallback rate controls at the cashback ceiling", () => {
-    expect(validateControlValue("airtime_commission_percent", "25").ok).toBe(false);
-    expect(validateControlValue("data_commission_percent", "20").ok).toBe(true);
-    expect(validateControlValue("cashback_max_per_txn_ngn", "60000").ok).toBe(false);
+  it("has no default rate, cap or budget setting", () => {
+    for (const key of ["airtime_commission_percent", "data_commission_percent", "cashback_max_per_txn_ngn", "cashback_budget_ngn"]) {
+      expect(CONTROL_KEYS as readonly string[], key).not.toContain(key);
+    }
   });
 
   it("applies a new rate to new purchases only, never to one already made", async () => {
@@ -246,16 +248,6 @@ describe("a ₦100 purchase at 10%", () => {
     await confirm(transaction.id);
     expect(await engine.sweepCashbackAwards()).toBe(1);
     expect(await cashback()).toBe(10);
-  });
-
-  it("stops at the campaign budget", async () => {
-    await setRules({ MTN: 10 }, { cashback_budget_ngn: "15" });
-    const a = await buy(100);
-    const b = await buy(100);
-    await confirm(a.transaction.id);
-    await confirm(b.transaction.id);
-    expect(await engine.awardBillCashback(a.transaction.id)).toMatchObject({ awarded: true });
-    expect(await engine.awardBillCashback(b.transaction.id)).toEqual({ awarded: false, reason: "budget_exhausted" });
   });
 });
 

@@ -88,10 +88,23 @@ export function redactSupportText(value: string, max = 5000): string {
       if (/^(?:locked|blocked|missing|unknown|unavailable|reset|forgot|failed|failing|received|expired|not)$/i.test(candidate)) {
         return match;
       }
+      // Without an explicit ":" or "=", only redact something that looks like a secret (it has a
+      // digit or symbol). "tap Reset password and follow the code" and "your PIN for transfers"
+      // are instructions, not credentials.
+      const explicit = separator === ":" || separator === "=";
+      if (!explicit && /^[A-Za-z]+$/.test(candidate)) {
+        return match;
+      }
       return `${label}${separator ? ` ${separator}` : ""} [redacted]`;
     },
   );
-  text = text.replace(/\s+/g, " ").trim();
+  // Keep paragraph breaks so a question asked after an explanation reads as its own line.
+  text = text
+    .replace(/\r\n?/g, "\n")
+    .replace(/[^\S\n]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
   return text.slice(0, max);
 }
 
@@ -302,17 +315,17 @@ export function nextCollectionPrompt(state: TriageState): string {
   const next = requiredMissing(state)[0] ?? null;
   switch (next) {
     case "category":
-      return "What do you need help with? For example a transfer, airtime or data, a card, your wallet, your account or verification.";
+      return "What do you need help with? For example a transfer, airtime or data, your card, your wallet, or your account.";
     case "reference":
-      return "If you have the transaction reference (it's on the receipt), please share it. If not, just say “I don't have it”.";
+      return "Do you have the transaction reference? It's on the receipt. If you don't have it, that's fine, just let me know.";
     case "description":
-      return "In one or two sentences, tell me what happened and what you expected to happen.";
+      return "Can you tell me briefly what happened, and what you expected to happen?";
     case "troubleshooting":
-      return "What have you already tried? If you have not tried anything yet, say that.";
+      return "Have you tried anything so far to fix it?";
     case "expected_resolution":
-      return "What outcome would you like from the support team?";
+      return "What would you like us to do to put this right?";
     default:
-      return "Thank you — I have the details needed for professional review.";
+      return "Thanks, I have everything I need.";
   }
 }
 

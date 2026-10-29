@@ -302,8 +302,7 @@ export function registerLiveChatRoutes(app: Express, deps: Deps): void {
       }, ["AI_ACTIVE"]);
 
       const reply =
-        "Thank you. Your details are with our support team and you're in the queue. " +
-        "Stay on this chat and a specialist will reply here.";
+        "Thanks, I've passed your details to our support team. Someone will reply in this chat shortly.";
       const dossier = await store.createEscalation(session.id, reply, `handover-form:${session.id}`);
       void drainSupportNotificationIntents().catch(() => {});
       const current = (await store.sessionById(session.id))!;

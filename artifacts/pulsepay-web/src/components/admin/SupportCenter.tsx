@@ -2,10 +2,14 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { formatDate } from "@/lib/formatDate";
 import {
+  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  Clock,
+  Inbox,
   Loader2,
   Lock,
+  Plus,
   Search,
   Send,
   StickyNote,
@@ -20,6 +24,7 @@ import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { formatNaira, humanise } from "@/lib/format";
 import { PulseAssistMark } from "@/components/brand/AssistMark";
+import { NewSupportCaseDialog } from "./NewSupportCaseDialog";
 
 
 type QueueFilter =
@@ -61,7 +66,29 @@ const SOURCE_LABEL: Record<string, string> = {
   app: "In-app",
   transaction: "Transaction",
   public: "Public contact",
+  email: "Email",
+  admin: "Opened by staff",
 };
+
+const PRIORITY_TONE: Record<string, "warning" | "destructive"> = { high: "warning", urgent: "destructive" };
+
+/** "5m", "3h", "2d": how long a case has waited, at a glance. */
+function age(iso: string): string {
+  const ms = Date.now() - new Date(iso).getTime();
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  const m = Math.floor(ms / 60_000);
+  if (m < 60) return `${Math.max(m, 1)}m`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h}h`;
+  return `${Math.floor(h / 24)}d`;
+}
+
+const SUMMARY: { key: QueueFilter; label: string; icon: typeof Inbox; statuses: string[] }[] = [
+  { key: "open", label: "Open", icon: Inbox, statuses: ["SUBMITTED", "RECEIVED", "UNDER_REVIEW", "ACTION_REQUIRED", "AWAITING_PROVIDER", "ESCALATED"] },
+  { key: "waiting_customer", label: "Awaiting customer", icon: Clock, statuses: ["ACTION_REQUIRED"] },
+  { key: "escalated", label: "Escalated", icon: AlertTriangle, statuses: ["ESCALATED"] },
+  { key: "resolved", label: "Resolved", icon: CheckCircle2, statuses: ["RESOLVED", "CLOSED"] },
+];
 
 interface ResolutionOutcome {
   code: string;
@@ -100,6 +127,7 @@ export function SupportCenter({
   const [filter, setFilter] = useState<QueueFilter>("open");
   const [search, setSearch] = useState("");
   const [activeReference, setActiveReference] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
 
   const queueKey = ["/api/admin/support/tickets", filter, search];
   const { data: queue, isLoading } = useQuery<{ tickets: QueueTicket[]; counts: any }>({
@@ -129,46 +157,72 @@ export function SupportCenter({
   }
 
   const tickets = queue?.tickets ?? [];
+  const byStatus: Record<string, number> = queue?.counts?.byStatus ?? {};
+  const countFor = (statuses: string[]) => statuses.reduce((n, st) => n + (byStatus[st] ?? 0), 0);
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-bold text-foreground">Support Center</h2>
-          <p className="text-sm text-muted-foreground">
-            Every case — in-app, transaction and public — in one queue.
-            {queue?.counts?.open != null && (
-              <span className="ml-1 font-medium text-foreground">{queue.counts.open} open</span>
-            )}
+          <h2 className="text-xl font-bold text-foreground">Support cases</h2>
+          <p className="mt-0.5 text-sm text-muted-foreground">
+            Every case from the app, transactions, email and the website, in one queue.
           </p>
         </div>
-        <div className="relative w-full max-w-xs">
+        <Button onClick={() => setCreating(true)} className="gap-1.5" data-testid="button-new-support-case">
+          <Plus className="h-4 w-4" /> New case
+        </Button>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {SUMMARY.map(({ key, label, icon: Icon, statuses }) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setFilter(key)}
+            className={`rounded-xl border bg-card p-4 text-left transition-colors ${
+              filter === key ? "border-primary ring-1 ring-primary" : "border-border/60 hover:border-primary/40"
+            }`}
+            data-testid={`support-summary-${key}`}
+          >
+            <div className="flex items-center justify-between text-muted-foreground">
+              <span className="text-xs font-medium">{label}</span>
+              <Icon className="h-4 w-4" />
+            </div>
+            <p className="mt-2 text-2xl font-bold tabular-nums text-foreground">
+              {queue ? (key === "open" ? queue.counts?.open ?? countFor(statuses) : countFor(statuses)) : "—"}
+            </p>
+          </button>
+        ))}
+      </div>
+
+      <div className="space-y-3">
+        <div className="relative">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Reference, name, email, phone, transaction"
+            placeholder="Search by reference, name, email, phone or transaction"
             className="h-10 pl-9"
             data-testid="input-support-search"
           />
         </div>
-      </div>
-
-      <div className="flex flex-wrap gap-1.5">
-        {FILTERS.map((f) => (
-          <button
-            key={f.key}
-            onClick={() => setFilter(f.key)}
-            className={`rounded-lg px-3 py-1.5 text-sm transition-colors ${
-              filter === f.key
-                ? "bg-primary-fill font-semibold text-primary-foreground"
-                : "bg-muted text-muted-foreground hover:text-foreground"
-            }`}
-            data-testid={`support-filter-${f.key}`}
-          >
-            {f.label}
-          </button>
-        ))}
+        <div className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1">
+          {FILTERS.map((f) => (
+            <button
+              key={f.key}
+              onClick={() => setFilter(f.key)}
+              className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-sm transition-colors ${
+                filter === f.key
+                  ? "bg-primary-fill font-semibold text-primary-foreground"
+                  : "bg-muted text-muted-foreground hover:text-foreground"
+              }`}
+              data-testid={`support-filter-${f.key}`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="overflow-hidden rounded-xl border border-border/60 bg-card">
@@ -177,42 +231,66 @@ export function SupportCenter({
             <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
           </div>
         ) : tickets.length === 0 ? (
-          <p className="py-12 text-center text-sm text-muted-foreground">No cases match this view.</p>
+          <div className="flex flex-col items-center gap-2 px-6 py-14 text-center">
+            <div className="flex h-11 w-11 items-center justify-center rounded-full bg-muted">
+              <Inbox className="h-5 w-5 text-muted-foreground" />
+            </div>
+            <p className="text-sm font-semibold text-foreground">
+              {search.trim() ? "No cases match your search" : filter === "open" ? "No open cases" : "No cases here"}
+            </p>
+            <p className="max-w-xs text-sm text-muted-foreground">
+              {filter === "open" && !search.trim()
+                ? "New cases from customers appear here. You can also open one for a customer."
+                : "Try another filter or search."}
+            </p>
+          </div>
         ) : (
           <div className="divide-y divide-border/60">
             {tickets.map((t) => (
               <button
                 key={t.reference}
                 onClick={() => setActiveReference(t.reference)}
-                className="flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/50"
+                className="flex w-full items-start gap-3 px-4 py-3.5 text-left transition-colors hover:bg-muted/50"
                 data-testid={`support-queue-row-${t.reference}`}
               >
                 <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-xs text-muted-foreground">{t.reference}</span>
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="truncate text-sm font-semibold text-foreground">{t.subject}</p>
+                    <span className="shrink-0 text-xs tabular-nums text-muted-foreground" title={formatDate(t.createdAt, "d MMM yyyy, h:mm a")}>
+                      {age(t.createdAt)}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                    {t.customer.name || t.customer.email || "Unknown customer"}
+                    {t.transactionReference ? ` · tx ${t.transactionReference}` : ""}
+                  </p>
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
                     <Badge variant={STATUS_TONE[t.status] ?? "info"}>{humanise(t.status)}</Badge>
-                    <Badge variant="outline">{SOURCE_LABEL[t.source] ?? t.source}</Badge>
-                    {t.priority === "high" && <Badge variant="warning">High</Badge>}
+                    {PRIORITY_TONE[t.priority] && <Badge variant={PRIORITY_TONE[t.priority]}>{humanise(t.priority)}</Badge>}
+                    <span className="font-mono text-micro text-muted-foreground">{t.reference}</span>
+                    <span className="text-micro text-muted-foreground">· {SOURCE_LABEL[t.source] ?? t.source}</span>
                     {t.aiAssisted && (
                       <span className="inline-flex items-center gap-1 text-micro text-muted-foreground">
-                        <PulseAssistMark size={12} /> AI assisted
+                        · <PulseAssistMark size={12} /> AI assisted
                       </span>
                     )}
                     {t.assignedToAdminId === adminUserId && <Badge variant="muted">Mine</Badge>}
                   </div>
-                  <p className="mt-1 truncate text-sm font-semibold text-foreground">{t.subject}</p>
-                  <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                    {t.customer.name || t.customer.email || "Unknown customer"}
-                    {t.transactionReference ? ` · tx ${t.transactionReference}` : ""}
-                    {" · "}
-                    {formatDate(t.updatedAt, "d MMM, h:mm a")}
-                  </p>
                 </div>
               </button>
             ))}
           </div>
         )}
       </div>
+
+      <NewSupportCaseDialog
+        open={creating}
+        onOpenChange={setCreating}
+        onCreated={(reference) => {
+          queryClient.invalidateQueries({ queryKey: ["/api/admin/support/tickets"] });
+          setActiveReference(reference);
+        }}
+      />
     </div>
   );
 }

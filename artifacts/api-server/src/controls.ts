@@ -2,7 +2,6 @@ import { db } from "./db";
 import { bankControls } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { MANDATE_MIN_HEADROOM_NGN } from "./subscriptions/mandate";
-import { CASHBACK_MAX_PERCENT, CASHBACK_RATE_CONTROLS } from "./cashback/limits";
 
 export interface BankControlDefaults {
   transfers_enabled: boolean;
@@ -47,12 +46,6 @@ export interface BankControlDefaults {
   p2p_free_daily_allowance: number;
   p2p_fee_after_allowance: number;
   p2p_allowance_reset: string;
-  airtime_commission_percent: number;
-  data_commission_percent: number;
-  /** Largest cashback any single airtime or data purchase can earn, in naira. 0 = no cap. */
-  cashback_max_per_txn_ngn: number;
-  /** Total cashback the programme may pay out (earned minus reversed), in naira. 0 = no budget cap. */
-  cashback_budget_ngn: number;
   referral_cash_reward_ngn: number;
   referral_cash_budget_cap_ngn: number;
   referral_cash_paid_ngn: number;
@@ -101,10 +94,6 @@ const DEFAULTS: BankControlDefaults = {
   absorb_kyc_costs: true,
   kyc_lookup_fee: 50,
   outbound_fee_flat_rate: 50,
-  airtime_commission_percent: 5,
-  data_commission_percent: 0,
-  cashback_max_per_txn_ngn: 5000,
-  cashback_budget_ngn: 0,
   referral_cash_reward_ngn: REFERRAL_CASH_REWARD_NGN_DEFAULT,
   referral_cash_budget_cap_ngn: REFERRAL_CASH_BUDGET_CAP_NGN_DEFAULT,
   referral_cash_paid_ngn: 0,
@@ -148,13 +137,6 @@ export function validateControlValue(
     if (n < 0) return { ok: false, error: `${key} cannot be negative` };
     if (key.endsWith("_percent") && n > 100) {
       return { ok: false, error: `${key} is a percentage and cannot exceed 100` };
-    }
-    // These two set the airtime and data CASHBACK rate (see cashback/engine.ts).
-    if ((CASHBACK_RATE_CONTROLS as readonly string[]).includes(key) && n > CASHBACK_MAX_PERCENT) {
-      return { ok: false, error: `${key} sets the cashback rate and cannot exceed ${CASHBACK_MAX_PERCENT}%` };
-    }
-    if (key === "cashback_max_per_txn_ngn" && n > 50_000) {
-      return { ok: false, error: `${key} cannot exceed ₦50,000` };
     }
     if (key === "p2p_free_daily_allowance" && (!Number.isInteger(n) || n > 1000)) {
       return { ok: false, error: `${key} must be a whole number of transfers between 0 and 1000` };

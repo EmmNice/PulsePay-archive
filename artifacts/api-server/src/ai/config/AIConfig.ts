@@ -34,6 +34,9 @@ interface AIConfigShape {
     readonly accessKeyId: string | undefined;
     readonly secretAccessKey: string | undefined;
     readonly sessionToken: string | undefined;
+    readonly roleArn: string | undefined;
+    readonly roleExternalId: string | undefined;
+    readonly fallbackModel: string | undefined;
     readonly configured: boolean;
     readonly credentialSource: "explicit-keys" | "ambient-role" | "none";
   };
@@ -85,6 +88,17 @@ export const aiConfig: AIConfigShape = {
     },
     get sessionToken(): string | undefined {
       return env("AWS_SESSION_TOKEN") ?? env("AI_BEDROCK_SESSION_TOKEN");
+    },
+    /** Role in another AWS account to assume for model calls (Claude lives there). */
+    get roleArn(): string | undefined {
+      return env("AI_BEDROCK_ROLE_ARN");
+    },
+    get roleExternalId(): string | undefined {
+      return env("AI_BEDROCK_ROLE_EXTERNAL_ID");
+    },
+    /** Model tried with this account's own credentials when the assumed-role call fails. */
+    get fallbackModel(): string | undefined {
+      return env("AI_BEDROCK_FALLBACK_MODEL");
     },
     get configured(): boolean {
       if (!aiConfig.bedrock.region) return false;

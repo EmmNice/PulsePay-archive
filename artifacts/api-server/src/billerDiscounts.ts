@@ -1,5 +1,5 @@
 import { koboToNumber, percentOfKobo, subKobo, toKobo } from "./money.js";
-import { CASHBACK_MAX_FLAT_NGN, CASHBACK_MAX_PERCENT } from "./cashback/limits.js";
+import { CASHBACK_MAX_PERCENT } from "./cashback/limits.js";
 
 export type BillKind = "airtime" | "data" | "cable" | "electricity";
 
@@ -81,29 +81,6 @@ export function quoteDiscount(input: {
   };
 }
 
-export function quoteDataPurchase(input: {
-  faceValue: number;
-  network: string;
-  planId?: string | null;
-  dataCommissionPercent: number;
-  rules?: DiscountRules;
-}): DiscountQuote {
-  const flat = quoteDiscount({
-    kind: "data",
-    faceValue: input.faceValue,
-    biller: input.network,
-    planId: input.planId,
-    rules: input.rules,
-  });
-  if (flat.discount > 0) return flat;
-  return quoteDiscount({
-    kind: "airtime",
-    faceValue: input.faceValue,
-    biller: input.network,
-    rules: { airtime: { [input.network]: input.dataCommissionPercent } },
-  });
-}
-
 export const APPLIED_DISCOUNT_KINDS = ["airtime", "data"] as const satisfies readonly BillKind[];
 
 export function isAppliedDiscountKind(kind: string): boolean {
@@ -179,7 +156,8 @@ export function discountRuleProblems(rules: unknown): string[] {
   const problems: string[] = [];
   if (!rules || typeof rules !== "object") return problems;
   const r = rules as Record<string, unknown>;
-  const each = (kind: "airtime" | "data", max: number, unit: (v: number) => string) => {
+  const each = (kind: "airtime" | "data", max: number) => {
+    const unit = (v: number) => `${v}%`;
     const table = r[kind];
     if (!table || typeof table !== "object" || Array.isArray(table)) return;
     for (const [k, raw] of Object.entries(table as Record<string, unknown>)) {
@@ -188,8 +166,9 @@ export function discountRuleProblems(rules: unknown): string[] {
       else if (v < 0 || v > max) problems.push(`${kind}.${k}: ${unit(v)} is outside the allowed range (max ${unit(max)})`);
     }
   };
-  each("airtime", CASHBACK_MAX_PERCENT, (v) => `${v}%`);
-  each("data", CASHBACK_MAX_FLAT_NGN, (v) => `₦${v}`);
+  // Both tables are a cashback percentage per network.
+  each("airtime", CASHBACK_MAX_PERCENT);
+  each("data", CASHBACK_MAX_PERCENT);
   return problems;
 }
 

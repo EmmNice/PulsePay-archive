@@ -128,6 +128,32 @@ export async function notifyTicketCreated(ticket: NotifiableTicket): Promise<voi
       ? `We're looking into "${subject}". You'll see every update here.`
       : "We're looking into your report. You'll see every update here.";
 
+  if (ticket.source === "admin") {
+    // Opened by our team on the customer's behalf, so they would not otherwise know it exists.
+    const opened = "We've opened a support case for you";
+    await inApp(ticket, opened, `${subject || "Your support case"}. Reference ${ticket.reference}.`);
+    const to = await recipient(ticket);
+    await email(
+      ticket,
+      `PulsePay — we've opened a support case for you (${ticket.reference})`,
+      shell(
+        opened,
+        paragraph(`Hi ${to.name},`) +
+          paragraph(
+            subject
+              ? `Our support team has opened a case for you about "${subject}".`
+              : "Our support team has opened a case for you.",
+          ) +
+          (ticket.description ? quoted(ticket.description, "neutral") : "") +
+          paragraph(
+            "We'll email you when there's an update, and you can follow the case under Help & Support in the PulsePay app.",
+          ),
+        ticket.reference,
+      ),
+    );
+    return;
+  }
+
   await inApp(ticket, title, `${line} Reference ${ticket.reference}.`);
 }
 

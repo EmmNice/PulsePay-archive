@@ -515,6 +515,12 @@ async function markTx(txId: number, status: string, providerRef?: string) {
   await db.update(transactions).set(set).where(eq(transactions.id, txId));
 }
 
+/** "Refund: airtime (Glo) #43 …": names the network from the purchase note so the app can show its logo. */
+export function sandboxRefundNote(tx: { id: number; type: string | null; note?: string | null }): string {
+  const network = /\(([^)]+)\)/.exec(String(tx.note ?? ""))?.[1]?.trim();
+  return `Refund: ${tx.type}${network ? ` (${network})` : ""} #${tx.id} was not confirmed by the provider`;
+}
+
 async function refundOnce(txId: number, walletId: number, amount: number, note: string): Promise<boolean> {
   const refundRef = `REFUND-${txId}`;
   try {
@@ -1410,7 +1416,7 @@ export async function reconcilePendingBills(): Promise<void> {
             tx.id,
             tx.fromWalletId,
             Number(tx.amount),
-            `Refund: ${tx.type} #${tx.id} was not confirmed by the provider`,
+            sandboxRefundNote(tx),
           );
           console.log(`[9PsbBillRecon] Sandbox bill tx ${tx.id} unconfirmed after the deadline → refunded=${did}`);
         }

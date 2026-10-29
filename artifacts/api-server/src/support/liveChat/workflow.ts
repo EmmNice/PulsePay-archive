@@ -51,6 +51,10 @@ async function updateTriageWhile(
   }
 }
 
+function lowerFirst(text: string): string {
+  return text ? text[0]!.toLowerCase() + text.slice(1) : text;
+}
+
 function collectionReply(state: TriageState): string {
   const guidance = verifiedGuidance(state);
   const prompt = nextCollectionPrompt(state);
@@ -58,11 +62,11 @@ function collectionReply(state: TriageState): string {
   // Asked for a person: say so plainly, then gather what the team needs (name, email and account
   // number come from the signed-in account, so they are never asked for).
   if (state.humanRequested) {
-    return `Sure, I'll connect you with someone from our support team. Fill in the short form below and they'll pick it up, or tell me here:\n\n${prompt}`;
+    return `Of course. I'll pass you to someone on our support team. Fill in the short form below and they'll pick it up from there.\n\nIf you'd rather tell me here: ${lowerFirst(prompt)}`;
   }
   if (state.noVerifiedKnowledge) {
     // Never mention internal tooling to a customer; just keep helping.
-    return `I'm sorry about that. Let me get the details so the right person can sort it out.\n\n${prompt}`;
+    return `Sorry about that. Let me get the details so the right person can sort it out.\n\n${prompt}`;
   }
   return prompt;
 }
@@ -112,7 +116,7 @@ export async function processSupportTurn(params: {
   // Security/fraud policy is independent of model availability and skips ordinary collection gates.
   if (triage.urgent) {
     if (session.status === "AI_ACTIVE") {
-      const reply = "I’m treating this as an urgent security report and placing it in the professional support queue now. Do not share your PIN, OTP, password, token, CVV, or full card details here.";
+      const reply = "I've passed this straight to our support team as an urgent security case, so someone will be with you shortly. Please don't share your PIN, OTP, password, CVV or full card number here.";
       const dossier = await store.createEscalation(params.sessionId, reply, params.responseClientToken);
       session = dossier?.session ?? (await store.sessionById(params.sessionId))!;
       return {
@@ -189,8 +193,8 @@ export async function processSupportTurn(params: {
     }
     triage = withReason;
     reply = collectingForHuman
-      ? "Thank you — I have the details needed and I’m placing this in the professional support queue now."
-      : (outcome?.reply || "I’m placing this in the professional support queue for review.");
+      ? "Thanks, that's everything I need. I've passed this to our support team and someone will reply here shortly."
+      : (outcome?.reply || "I've passed this to our support team and someone will reply here shortly.");
     degraded = false;
   } else {
     reply = outcome ? knowledgeFirstReply(outcome, triage) : collectionReply(triage);

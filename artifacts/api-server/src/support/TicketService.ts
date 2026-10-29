@@ -44,7 +44,8 @@ export interface Actor {
 
 export interface CreateTicketInput {
   userId?: string | null;
-  source: "app" | "transaction" | "public" | "email";
+  /** "admin": opened by a staff member on the customer's behalf. */
+  source: "app" | "transaction" | "public" | "email" | "admin";
   category: string;
   issueType: string;
   subject?: string;
@@ -306,9 +307,10 @@ export const TicketService = {
 
         await db.insert(supportTicketMessages).values({
           ticketId: ticket.id,
-          authorType: "customer",
-          authorId: input.userId ?? null,
-          authorName: actor.name,
+          // A case opened by staff starts with the agent's note, not words put in the customer's mouth.
+          authorType: input.source === "admin" ? "agent" : "customer",
+          authorId: input.source === "admin" ? actor.id ?? null : input.userId ?? null,
+          authorName: input.source === "admin" ? "PulsePay Support" : actor.name,
           body: input.description,
           ...(channel
             ? {

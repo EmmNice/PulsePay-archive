@@ -67,6 +67,10 @@ export const CASHBACK_SQL: readonly string[] = [
   `DROP TRIGGER IF EXISTS cashback_quotes_no_change ON cashback_quotes`,
   `CREATE TRIGGER cashback_quotes_no_change BEFORE UPDATE OR DELETE ON cashback_quotes
      FOR EACH ROW EXECUTE FUNCTION cashback_quotes_immutable()`,
+  // Cashback comes only from the per-network percentages in Biller Settings. The old default
+  // rates, per-purchase cap and budget are retired; remove their rows so none can come back.
+  `DELETE FROM bank_controls WHERE key IN
+     ('airtime_commission_percent', 'data_commission_percent', 'cashback_max_per_txn_ngn', 'cashback_budget_ngn')`,
 ];
 
 export async function runCashbackMigration(): Promise<void> {

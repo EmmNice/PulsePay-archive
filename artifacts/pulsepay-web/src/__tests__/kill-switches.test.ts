@@ -115,11 +115,11 @@ describe("the copy tells an operator what will happen", () => {
     expect(spec?.effect).toMatch(/lock/i);
   });
 
-  it("warns that clearing the airtime margin does not mean zero", () => {
-    const spec = CONTROL_GROUPS.flatMap((g) => g.items).find(
-      (i) => i.key === "airtime_commission_percent",
-    );
-    expect(spec?.effect).toMatch(/default is 5|does NOT mean zero/i);
+  it("has no default cashback rate, cap or budget switch (rates live in Biller Settings)", () => {
+    const keys = CONTROL_GROUPS.flatMap((g) => g.items.map((i) => i.key));
+    for (const k of ["airtime_commission_percent", "data_commission_percent", "cashback_max_per_txn_ngn", "cashback_budget_ngn"]) {
+      expect(keys).not.toContain(k);
+    }
   });
 
   it("warns against zeroing the transfer fee fallback", () => {

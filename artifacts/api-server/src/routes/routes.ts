@@ -306,7 +306,6 @@ import {
   customerFacingDiscountRules,
   getDiscountRules,
   quoteDiscount,
-  quoteDataPurchase,
   setDiscountRules,
   discountRuleProblems,
 } from "../billerDiscounts.js";
@@ -1566,22 +1565,11 @@ export async function registerRoutes(
     const catalogue = await getDataPlanCatalogue(phone);
     let payload: unknown = catalogue;
     if (catalogue.available && catalogue.plans.length && catalogue.network) {
-      const pct = await getControlNumber("data_commission_percent");
-      const rules = await getDiscountRules();
-      const network = catalogue.network;
+      const cbNetwork = catalogue.network;
       const cashbackConfig = await cashbackEngine.loadCashbackConfig();
-      const cbNetwork = network;
       const plans = catalogue.plans.map((p) => {
-        const q = quoteDataPurchase({
-          faceValue: p.price,
-          network,
-          planId: p.planId,
-          dataCommissionPercent: pct,
-          rules,
-        });
         // Full price is paid; the configured reward is earned as cashback after delivery.
         const cb = cashbackEngine.computeCashback({ ...cashbackConfig, kind: "data", price: p.price, network: cbNetwork, planId: p.planId });
-        void q;
         return { ...p, payable: p.price, discount: 0, discountPercent: null, cashback: cb.amount, cashbackPercent: cb.percent };
       });
       payload = { ...catalogue, plans };
@@ -1602,22 +1590,11 @@ export async function registerRoutes(
     const catalogue = await broadbandCatalogue(provider);
     let payload: unknown = catalogue;
     if (catalogue.available && catalogue.plans.length && catalogue.provider) {
-      const pct = await getControlNumber("data_commission_percent");
-      const rules = await getDiscountRules();
-      const keyedOn = catalogue.provider;
+      const cbNetwork = catalogue.provider;
       const cashbackConfig = await cashbackEngine.loadCashbackConfig();
-      const cbNetwork = keyedOn;
       const plans = catalogue.plans.map((p) => {
-        const q = quoteDataPurchase({
-          faceValue: p.price,
-          network: keyedOn,
-          planId: p.planId,
-          dataCommissionPercent: pct,
-          rules,
-        });
         // Full price is paid; the configured reward is earned as cashback after delivery.
         const cb = cashbackEngine.computeCashback({ ...cashbackConfig, kind: "data", price: p.price, network: cbNetwork, planId: p.planId });
-        void q;
         return { ...p, payable: p.price, discount: 0, discountPercent: null, cashback: cb.amount, cashbackPercent: cb.percent };
       });
       payload = { ...catalogue, plans };
@@ -1689,7 +1666,9 @@ export async function registerRoutes(
         walletId: wallet.id,
         kind: "data",
         price: amount,
-        network: productLabel,
+        // The network the provider resolved from the phone number, not the one the app sent, so
+        // a customer cannot pick a better-paying network's cashback.
+        network: (!isBroadband && "network" in resolved && resolved.network) || productLabel,
         planId: input.planId,
         note: `${isBroadband ? "Broadband" : "Data bundle"} (${productLabel} ${resolved.plan.size} · ${resolved.plan.validity}) for ${destination}`,
         useCashback: req.body?.useCashback === true,
@@ -12097,23 +12076,6 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.get("/api/admin/billers/data-plans", isAdminMiddleware, async (req: any, res) => {
-    try {
-      const phone = String(req.query.phone ?? "").replace(/\D/g, "");
-      if (phone.length < 10) {
-        res.status(400).json({
-          available: false,
-          reason: "Enter a phone number on the network you are pricing.",
-          plans: [],
-        });
-        return;
-      }
-      res.json(await getDataPlanCatalogue(phone));
-    } catch (e: any) {
-      internalError(res, e, "Could not load the data plan catalogue");
-    }
-  });
-
   app.get("/api/admin/billers/discounts", isAdminMiddleware, async (_req: any, res) => {
     try {
       res.json({ rules: await getDiscountRules() });
@@ -12134,8 +12096,6 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       res.json({
         totals: (totals?.rows ?? totals),
         outstanding: Number((outstanding?.rows ?? outstanding)?.[0]?.total ?? 0),
-        budget: await getControlNumber("cashback_budget_ngn"),
-        maxPerTransaction: await getControlNumber("cashback_max_per_txn_ngn"),
         recent: (recent?.rows ?? recent),
       });
     } catch (e: any) {

@@ -114,21 +114,6 @@ export const CONTROL_GROUPS: ControlGroup[] = [
     ],
   },
   {
-    title: "Airtime & data cashback",
-    blurb:
-      "The customer pays the full price. Once the provider confirms delivery, this percentage is credited to their cashback balance, which can only be spent on airtime and data. Network and plan rules under Biller Pricing take precedence.",
-    items: [
-      { key: "airtime_commission_percent", label: "Airtime cashback %", type: "number", fallback: 5,
-        effect: "5 means a ₦1,000 top-up costs ₦1,000 and earns ₦50 cashback. Clearing this field does NOT mean zero — the default is 5. Maximum 20." },
-      { key: "data_commission_percent", label: "Data cashback %", type: "number", fallback: 0,
-        effect: "0 means no cashback on data unless a plan rule under Biller Pricing sets one. Maximum 20." },
-      { key: "cashback_max_per_txn_ngn", label: "Cashback cap per purchase", type: "number", fallback: 5000, naira: true,
-        effect: "No single purchase earns more than this, whatever the percentage. Maximum ₦50,000." },
-      { key: "cashback_budget_ngn", label: "Total cashback budget", type: "number", fallback: 0, naira: true,
-        effect: "Awards stop once total cashback paid reaches this. 0 means no budget cap." },
-    ],
-  },
-  {
     title: "Referrals",
     blurb: "Cash paid to both sides of a successful referral, and the budget that caps it.",
     items: [

@@ -374,7 +374,7 @@ function networkForFallback(network: string | null, phone: string): string | nul
 export async function resolveDataPlan(
   phone: string,
   planId: string,
-): Promise<{ plan: NormalisedDataPlan } | { error: string }> {
+): Promise<{ plan: NormalisedDataPlan; network?: string | null } | { error: string }> {
   const catalogue = await getDataPlanCatalogue(phone);
   if (!catalogue.available) {
     return { error: catalogue.reason ?? "Data bundles are unavailable right now." };
@@ -386,5 +386,5 @@ export async function resolveDataPlan(
         "That data plan is no longer available for this number. Please choose a plan from the current list.",
     };
   }
-  return { plan };
+  return { plan, network: catalogue.network };
 }
