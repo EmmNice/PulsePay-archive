@@ -135,8 +135,24 @@ const httpServer = createServer(app);
 // Trust the first proxy layer — required for correct client IP in rate
 // limiters behind any reverse proxy.
 app.set("trust proxy", 1);
+
 // Behind Cloudflare, `req.ip` above is a Cloudflare edge. This makes it the visitor. See clientAddress.ts.
 app.use(cloudflareClientIp);
+
+/*
+ * Behind CloudFront the request reaches us over plain HTTP (CloudFront to the load balancer), so
+ * the load balancer says `X-Forwarded-Proto: http` even though the customer connected over HTTPS.
+ * express-session then refuses to send the Secure session cookie and every sign-in looks
+ * successful but the next request is unauthenticated. CloudFront writes its own
+ * `CloudFront-Forwarded-Proto` header (customers cannot set it, and the load balancer only accepts
+ * CloudFront), so it is the true scheme the customer used.
+ */
+app.use((req, _res, next) => {
+  if (String(req.headers["cloudfront-forwarded-proto"] ?? "").toLowerCase() === "https") {
+    req.headers["x-forwarded-proto"] = "https";
+  }
+  next();
+});
 
 /*
  * Stop announcing the framework.

@@ -61,3 +61,12 @@ describe("changing the transaction PIN", () => {
     expect(routes).toContain('issueCode({ userId, channel: "PIN_CHANGE_SMS", destination: u.phone');
   });
 });
+
+describe("signing in behind CloudFront", () => {
+  it("treats the customer's HTTPS connection as secure, so the session cookie is sent", () => {
+    const app = readFileSync(join(__dirname, "..", "app.ts"), "utf8");
+    expect(app).toContain('req.headers["cloudfront-forwarded-proto"]');
+    expect(app).toContain('req.headers["x-forwarded-proto"] = "https"');
+    expect(app.indexOf('req.headers["x-forwarded-proto"] = "https"')).toBeLessThan(app.indexOf("app.use(legacySessionCookieShim)"));
+  });
+});
