@@ -75,6 +75,7 @@ function RootLayoutNav() {
       <Stack.Screen name="vault-detail" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="vault-create" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="referrals" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="cashback" options={{ headerShown: false, presentation: 'modal' }} />
       {}
       <Stack.Screen name="gift-cards" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="gift-card-buy" options={{ headerShown: false, presentation: 'modal' }} />

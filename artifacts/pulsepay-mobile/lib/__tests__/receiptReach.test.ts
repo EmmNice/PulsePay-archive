@@ -30,7 +30,9 @@ describe('the receipt reaches every screen that completes a payment', () => {
   it('PurchaseResult builds the receipt and offers to share it', () => {
     const src = stripComments(read('components', 'PurchaseResult.tsx'));
     expect(src).toContain('buildTransactionReceipt(');
-    expect(src).toContain('<ReceiptCard');
+    // A short summary on the result screen; the full receipt opens from it and can be shared.
+    expect(src).not.toContain('<ReceiptCard');
+    expect(src).toContain('<ViewFullReceipt');
     expect(src).toContain('<ShareReceipt');
   });
 

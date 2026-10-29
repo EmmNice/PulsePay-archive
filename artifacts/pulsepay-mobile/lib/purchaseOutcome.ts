@@ -51,9 +51,8 @@ export function describePurchaseOutcome(
     tone: 'pending',
     title: 'Transaction in progress',
     body:
-      `Your wallet has been debited for ${what}. The transaction is being processed and ` +
-      `is usually completed within a few minutes. If it cannot be completed, your wallet ` +
-      `will be refunded automatically.`,
+      `${what} is on its way. Your wallet has been debited; if it can't be delivered ` +
+      `within a few minutes, you'll be refunded automatically.`,
     showHistoryHint: true,
     what,
   };
@@ -64,7 +63,7 @@ function deliveredOutcome(what: string): PurchaseOutcome {
     delivered: true,
     tone: 'success',
     title: 'Transaction successful',
-    body: `${what} was delivered successfully. A receipt is available in your transaction history.`,
+    body: `${what} was delivered.`,
     showHistoryHint: false,
     what,
   };
@@ -75,7 +74,7 @@ function refundedOutcome(what: string): PurchaseOutcome {
     delivered: false,
     tone: 'refunded',
     title: 'Transaction not completed',
-    body: `${what} could not be completed. Your wallet has been refunded in full. No further action is required.`,
+    body: `${what} could not be completed, so your wallet has been refunded in full.`,
     showHistoryHint: true,
     what,
   };

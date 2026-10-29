@@ -163,11 +163,19 @@ function HomeScreen() {
     revalidating: walletQ.isFetching,
   });
 
+  // The cashback balance shown under the main balance; failures just hide the line.
+  const cashbackQ = useQuery<{ balance: number }>({
+    queryKey: ['cashback'],
+    queryFn: () => api.get<{ balance: number }>('/api/cashback'),
+    staleTime: 60_000,
+    retry: false,
+  });
+
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await Promise.all([walletQ.refetch(), txQ.refetch()]);
+    await Promise.all([walletQ.refetch(), txQ.refetch(), cashbackQ.refetch()]);
     setRefreshing(false);
-  }, [walletQ, txQ]);
+  }, [walletQ, txQ, cashbackQ]);
 
   return (
     <ScrollView
@@ -287,6 +295,11 @@ function HomeScreen() {
               resolvingAccount={resolveAccount.isPending}
               onRetryBalance={() => void walletQ.refetch()}
               lastUpdatedLabel={describeCacheAge(hydratedCacheAgeMs)}
+              updatedAt={walletQ.dataUpdatedAt}
+              onRefresh={() => void onRefresh()}
+              refreshing={refreshing}
+              cashback={cashbackQ.data?.balance ?? null}
+              onOpenCashback={() => router.push('/cashback')}
             />
 
             {/*

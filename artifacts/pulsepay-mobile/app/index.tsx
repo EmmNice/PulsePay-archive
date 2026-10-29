@@ -42,7 +42,10 @@ export default function Index() {
   return <Redirect href="/(tabs)" />;
 }
 
-const LAUNCH_WAIT_DISCLOSE_MS = 1500;
+// The sliding line at the top shows progress from the first moment, so the words wait longer. A
+// cold launch from Nigeria often refreshes the sign-in token and then checks the session: two
+// trips to the server, which routinely takes more than 1.5 seconds.
+const LAUNCH_WAIT_DISCLOSE_MS = 4000;
 
 function LaunchWait() {
   const colors = useColors();

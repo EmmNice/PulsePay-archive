@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
@@ -19,6 +19,13 @@ interface BalanceCardProps {
   nextAction?: AccountNextAction;
   onResolveAccount?: () => void;
   resolvingAccount?: boolean;
+  /** When the balance was last fetched (react-query dataUpdatedAt). */
+  updatedAt?: number;
+  onRefresh?: () => void;
+  refreshing?: boolean;
+  /** Cashback balance in naira; the line is hidden while unknown. */
+  cashback?: number | null;
+  onOpenCashback?: () => void;
 }
 
 function accountChipLabel(nextAction: AccountNextAction | undefined, busy?: boolean): string {
@@ -37,6 +44,18 @@ function accountChipLabel(nextAction: AccountNextAction | undefined, busy?: bool
   }
 }
 
+/** "a few seconds ago", "2 minutes ago", "an hour ago": when the balance was last fetched. */
+export function describeUpdatedAt(updatedAt: number | null | undefined, now: number = Date.now()): string {
+  if (!updatedAt) return 'just now';
+  const s = Math.max(0, Math.round((now - updatedAt) / 1000));
+  if (s < 45) return 'a few seconds ago';
+  const m = Math.round(s / 60);
+  if (m < 2) return 'a minute ago';
+  if (m < 60) return `${m} minutes ago`;
+  const h = Math.round(m / 60);
+  return h < 2 ? 'an hour ago' : `${h} hours ago`;
+}
+
 export const BalanceCard = React.memo(function BalanceCard({
   balance,
   onRetryBalance,
@@ -46,6 +65,11 @@ export const BalanceCard = React.memo(function BalanceCard({
   nextAction,
   onResolveAccount,
   resolvingAccount,
+  updatedAt,
+  onRefresh,
+  refreshing,
+  cashback,
+  onOpenCashback,
 }: BalanceCardProps) {
   const display: BalanceDisplay =
     typeof balance === 'object' && balance !== null && 'kind' in balance
@@ -54,6 +78,12 @@ export const BalanceCard = React.memo(function BalanceCard({
   const colors = useColors();
   const { masked: hidden, preference, toggle } = useBalanceVisibility();
   const [copied, setCopied] = useState(false);
+  // Re-render twice a minute so "Last updated …" keeps telling the truth.
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setTick((n) => n + 1), 30_000);
+    return () => clearInterval(t);
+  }, []);
 
   const copyAccount = async () => {
     if (!accountNumber) return;
@@ -174,9 +204,41 @@ export const BalanceCard = React.memo(function BalanceCard({
         <Text style={[styles.balanceStale, { color: colors.mutedForeground }]} testID="balance-stale">
           Last updated {lastUpdatedLabel} · updating…
         </Text>
-      ) : (
-        <Text style={[styles.balanceCaption, { color: colors.mutedForeground }]}>Available balance</Text>
-      )}
+      ) : null}
+
+      {/* Cashback sits under the balance like Kuda's overdraft line, and opens its own screen. */}
+      {typeof cashback === 'number' ? (
+        <TouchableOpacity
+          onPress={onOpenCashback}
+          style={[styles.cashbackPill, { backgroundColor: colors.card }]}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel={hidden ? 'Cashback balance hidden. Open cashback' : `Cashback balance ${formatNaira(cashback)}. Open cashback`}
+          testID="balance-cashback"
+        >
+          <Text style={[styles.cashbackText, { color: colors.foreground }]}>
+            Cashback: {hidden ? MASKED_BALANCE : formatNaira(cashback)}
+          </Text>
+          <Feather name="chevron-right" size={15} color={colors.foreground} />
+        </TouchableOpacity>
+      ) : null}
+
+      {!(display.kind === 'amount' && display.stale && lastUpdatedLabel && !hidden) ? (
+        <TouchableOpacity
+          onPress={onRefresh}
+          disabled={!onRefresh || refreshing}
+          style={styles.updatedRow}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="Refresh balance"
+          testID="balance-updated"
+        >
+          <Text style={[styles.balanceCaption, { color: colors.mutedForeground }]}>
+            {refreshing ? 'Updating…' : `Last updated ${describeUpdatedAt(updatedAt)}`}
+          </Text>
+          <Feather name="refresh-cw" size={12} color={colors.mutedForeground} />
+        </TouchableOpacity>
+      ) : null}
 
     </View>
   );
@@ -215,6 +277,9 @@ const styles = StyleSheet.create({
   balanceRetryText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 12.5, textDecorationLine: 'underline' },
   balanceStale: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12 },
   balanceCaption: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12 },
+  updatedRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  cashbackPill: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10 },
+  cashbackText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13.5 },
   acctChip: {
     flexDirection: 'row',
     alignItems: 'center',

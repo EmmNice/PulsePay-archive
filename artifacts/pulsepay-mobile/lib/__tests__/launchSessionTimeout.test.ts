@@ -48,7 +48,7 @@ describe('(a) the cold-start session check is bounded', () => {
       /LAUNCH_WAIT_DISCLOSE_MS = (\d+)/.exec(read('app/index.tsx'))?.[1] ?? NaN,
     );
     expect(Number.isFinite(disclose)).toBe(true);
-    expect(disclose).toBeLessThanOrEqual(2_500);
+    expect(disclose).toBeLessThanOrEqual(4_000);
   });
 
   it('initAuth actually uses it on /api/auth/me', () => {
