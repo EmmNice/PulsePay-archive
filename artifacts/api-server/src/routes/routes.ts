@@ -337,6 +337,7 @@ import { timingReport, timingTotals } from "../requestTiming";
 
 const PROCESS_STARTED_AT = new Date().toISOString();
 import * as flutterwave from "../flutterwave";
+import { creditableCardAmount } from "../payment/cardSettlement";
 import { handleInboundWebhook } from "../webhooks/handleInboundWebhook";
 import {
   replayInboundWebhookQueue,
@@ -19076,7 +19077,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           }); return; }
         }
 
-        const creditAmount = flutterwave.creditableCardAmount(charge).credit;
+        const creditAmount = creditableCardAmount(charge).credit;
         if (!Number.isFinite(creditAmount) || creditAmount <= 0) {
           console.error("[fund-card/charge-saved] provider returned an unusable amount for", reference);
           { res.status(503).json({ code: "CARD_FUNDING_UNAVAILABLE", message: "We couldn't complete that payment just now. Please try again." }); return; }

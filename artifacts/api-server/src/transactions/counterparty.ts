@@ -256,7 +256,7 @@ async function refundNetworks(rows: readonly CounterpartySource[]): Promise<Map<
 }
 
 function withRefundNetwork(note: string, network: string): string {
-  return note.replace(/^(Refund: [^#(]+?)\s*(#|$)/, `$1 (${network}) $2`).trim();
+  return note.replace(/^((?:Auto-)?[Rr]efund: [^#(]+?)\s*(#|$)/, `$1 (${network}) $2`).trim();
 }
 
 export async function withCounterparties<T extends CounterpartySource>(

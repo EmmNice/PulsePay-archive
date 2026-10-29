@@ -515,6 +515,12 @@ async function markTx(txId: number, status: string, providerRef?: string) {
   await db.update(transactions).set(set).where(eq(transactions.id, txId));
 }
 
+/** "Auto-refund: airtime (MTN) #63 failed at provider": names the network so the app can show its logo. */
+export function autoRefundNote(tx: { id: number | string; type: string | null; note?: string | null }): string {
+  const network = /\(([^)]+)\)/.exec(String(tx.note ?? ""))?.[1]?.trim();
+  return `Auto-refund: ${tx.type}${network ? ` (${network})` : ""} #${tx.id} failed at provider`;
+}
+
 /** "Refund: airtime (Glo) #43 …": names the network from the purchase note so the app can show its logo. */
 export function sandboxRefundNote(tx: { id: number; type: string | null; note?: string | null }): string {
   const network = /\(([^)]+)\)/.exec(String(tx.note ?? ""))?.[1]?.trim();
@@ -1387,7 +1393,7 @@ export async function reconcilePendingBills(): Promise<void> {
             `Wallet refunded in full by the reconciler.`,
         });
         if (claimed && tx.fromWalletId) {
-          const did = await refundOnce(tx.id, tx.fromWalletId, Number(tx.amount), `Auto-refund: ${tx.type} #${tx.id} failed at provider`);
+          const did = await refundOnce(tx.id, tx.fromWalletId, Number(tx.amount), autoRefundNote(tx));
           console.log(`[9PsbBillRecon] Bill tx ${tx.id} FAILED → refunded=${did}`);
         }
       } else if (tx.createdAt && new Date(tx.createdAt) < escalateBefore && sandboxRefundsUnresolved(sandbox)) {
@@ -1502,7 +1508,7 @@ export async function reconcilePendingBills(): Promise<void> {
     const list: any[] = rows?.rows ?? rows ?? [];
     for (const tx of list) {
       if (!tx.fromWalletId) continue;
-      const did = await refundOnce(Number(tx.id), Number(tx.fromWalletId), Number(tx.amount), `Auto-refund: ${tx.type} #${tx.id} failed at provider`);
+      const did = await refundOnce(Number(tx.id), Number(tx.fromWalletId), Number(tx.amount), autoRefundNote(tx));
       if (did) console.log(`[9PsbBillRecon] Self-healed missing refund credit for bill tx ${tx.id}`);
     }
   } catch (err: any) {

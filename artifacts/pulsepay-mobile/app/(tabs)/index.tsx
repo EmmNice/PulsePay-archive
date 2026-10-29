@@ -164,9 +164,9 @@ function HomeScreen() {
   });
 
   // The cashback balance shown under the main balance; failures just hide the line.
-  const cashbackQ = useQuery<{ balance: number }>({
+  const cashbackQ = useQuery<{ balance: number; entries?: unknown[] }>({
     queryKey: ['cashback'],
-    queryFn: () => api.get<{ balance: number }>('/api/cashback'),
+    queryFn: () => api.get<{ balance: number; entries?: unknown[] }>('/api/cashback'),
     staleTime: 60_000,
     retry: false,
   });

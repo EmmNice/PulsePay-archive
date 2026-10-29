@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useState } from 'react';
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
@@ -47,23 +47,35 @@ export function cashbackEntryLabel(kind: CashbackKind, percent: number | null): 
 function CashbackScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
-  const { data, isLoading, isError, refetch, isRefetching } = useQuery<CashbackSummary>({
+  const { data, isLoading, isError, refetch } = useQuery<CashbackSummary>({
     queryKey: CASHBACK_QUERY_KEY,
     queryFn: () => api.get<CashbackSummary>('/api/cashback'),
     staleTime: 30_000,
   });
+  // The spinner shows only when the customer pulls to refresh, never for a background update,
+  // the same as Home and Transactions.
+  const [pulling, setPulling] = useState(false);
+  const onPull = useCallback(async () => {
+    setPulling(true);
+    try {
+      await refetch();
+    } finally {
+      setPulling(false);
+    }
+  }, [refetch]);
+  const entries = data?.entries ?? [];
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
       <ScreenHeader title="Cashback" />
       <ScrollView
         contentContainerStyle={[styles.content, { paddingBottom: bottomPad }]}
-        refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} tintColor={colors.primary} />}
+        refreshControl={<RefreshControl refreshing={pulling} onRefresh={() => void onPull()} tintColor={colors.primary} />}
         showsVerticalScrollIndicator={false}
       >
         <View style={[styles.hero, { backgroundColor: colors.card, borderColor: colors.border }]} testID="cashback-balance">
           <Text style={[styles.heroLabel, { color: colors.mutedForeground }]}>Cashback balance</Text>
-          {isLoading ? (
+          {data === undefined && !isError ? (
             <ActivityIndicator color={colors.primary} style={{ marginVertical: 10 }} />
           ) : (
             <Text style={[styles.heroAmount, { color: colors.foreground }]}>{formatNaira(data?.balance ?? 0)}</Text>
@@ -88,7 +100,7 @@ function CashbackScreen() {
             <Text style={[styles.emptyTitle, { color: colors.foreground }]}>Could not load your cashback</Text>
             <Text style={[styles.emptyBody, { color: colors.primary }]}>Tap to try again</Text>
           </TouchableOpacity>
-        ) : !isLoading && (data?.entries.length ?? 0) === 0 ? (
+        ) : !isLoading && entries.length === 0 ? (
           <View style={styles.empty} testID="cashback-empty">
             <Feather name="gift" size={22} color={colors.mutedForeground} />
             <Text style={[styles.emptyTitle, { color: colors.foreground }]}>No cashback yet</Text>
@@ -98,7 +110,7 @@ function CashbackScreen() {
           </View>
         ) : (
           <View style={[styles.list, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            {(data?.entries ?? []).map((e, i) => {
+            {entries.map((e, i) => {
               const label = cashbackEntryLabel(e.kind, e.percent);
               return (
                 <View
