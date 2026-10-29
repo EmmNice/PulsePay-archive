@@ -105,10 +105,29 @@ export function describeCadence(
     case 'weekly':
       return `Every ${WEEKDAYS[date.getUTCDay()]} ${at}`;
     case 'monthly':
-      return `Monthly on the ${ordinal(d)} ${at}`;
+      return d > 28 ? `Monthly on the ${ordinal(d)} (or the last day) ${at}` : `Monthly on the ${ordinal(d)} ${at}`;
     case 'yearly':
       return `Every year on ${d} ${MONTHS[m - 1]} ${at}`;
   }
+}
+
+/**
+ * A timestamp as a Date, accepting ISO and the "2026-10-29 12:00:00+00" form Postgres prints.
+ * Android's JS engine rejects the latter, which is what showed "Next: Invalid Date".
+ */
+export function parseTimestamp(raw: string | null | undefined): Date | null {
+  if (!raw) return null;
+  const iso = String(raw).trim().replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00');
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+const SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/** "Thu, 29 Oct · 1:00 PM" in Lagos time (UTC+1 all year), without relying on Intl time zones. */
+export function lagosDateTimeLabel(d: Date): string {
+  const l = new Date(d.getTime() + 60 * 60 * 1000);
+  return `${SHORT_DAYS[l.getUTCDay()]}, ${l.getUTCDate()} ${MONTHS[l.getUTCMonth()]} · ${timeLabel(l.getUTCHours(), l.getUTCMinutes())}`;
 }
 
 /** When the next payment goes, in Lagos time, or why there is none. */
@@ -116,26 +135,29 @@ export function describeNextRun(s: Pick<ScheduledTransfer, 'status' | 'nextRunAt
   if (s.status === 'paused') return 'Paused';
   if (s.status === 'completed') return 'Finished';
   if (s.status === 'cancelled') return 'Cancelled';
-  if (!s.nextRunAt) return 'No payment due';
-  const next = new Date(s.nextRunAt);
-  return `Next: ${next.toLocaleString('en-NG', {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    hour: 'numeric',
-    minute: '2-digit',
-    timeZone: 'Africa/Lagos',
-  })}`;
+  const next = parseTimestamp(s.nextRunAt);
+  if (!next) return 'No payment due';
+  return `Next: ${lagosDateTimeLabel(next)}`;
 }
 
-/** Monthly schedules run on day 1 to 28, so the date exists in every month. */
-export function startDateProblem(frequency: ScheduleFrequency, ymd: string): string | null {
-  if (frequency === 'yearly' && ymd.slice(5) === '02-29') {
-    return 'Yearly payments cannot start on 29 February, because most years do not have one.';
-  }
-  if (frequency !== 'monthly') return null;
+/**
+ * Any start date is allowed. A monthly 29th to 31st runs on a shorter month's last day, and a yearly
+ * 29 February runs on the 28th in ordinary years; `startDateNote` says so.
+ */
+export function startDateProblem(_frequency: ScheduleFrequency, _ymd: string): string | null {
+  return null;
+}
+
+/** A gentle note under the date when it does not exist in every month or year. */
+export function startDateNote(frequency: ScheduleFrequency, ymd: string): string | null {
   const day = Number(ymd.split('-')[2]);
-  return day > 28 ? 'Monthly payments can start on day 1 to 28, so the date exists in every month.' : null;
+  if (frequency === 'monthly' && day > 28) {
+    return `In months without a ${ordinal(day)}, it goes on the last day of the month.`;
+  }
+  if (frequency === 'yearly' && ymd.slice(5) === '02-29') {
+    return 'In years without 29 February, it goes on 28 February.';
+  }
+  return null;
 }
 
 /** PulsePay first in the bank list, so the instant, free option is the first one seen. */

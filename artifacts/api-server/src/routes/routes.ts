@@ -1823,6 +1823,11 @@ export async function registerRoutes(
    * Pausing and cancelling move no money and need no PIN.
    */
   const MAX_ACTIVE_SCHEDULES = 20;
+  const isoOrNull = (v: unknown): string | null => {
+    if (v === null || v === undefined || v === "") return null;
+    const d = v instanceof Date ? v : new Date(String(v).replace(" ", "T").replace(/([+-]\d{2})$/, "$1:00"));
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  };
   const scheduleView = (r: any) => ({
     id: r.id,
     kind: r.kind,
@@ -1839,13 +1844,14 @@ export async function registerRoutes(
     executionMinute: r.execution_minute ?? 0,
     startDate: r.start_date instanceof Date ? r.start_date.toISOString().slice(0, 10) : String(r.start_date).slice(0, 10),
     endDate: r.end_date ? (r.end_date instanceof Date ? r.end_date.toISOString().slice(0, 10) : String(r.end_date).slice(0, 10)) : null,
-    nextRunAt: r.next_run_at,
+    // ISO 8601 always: a raw Postgres "2026-10-29 12:00:00+00" is an Invalid Date on Android.
+    nextRunAt: isoOrNull(r.next_run_at),
     status: r.status,
     runsSucceeded: r.runs_succeeded,
-    lastRunAt: r.last_run_at,
+    lastRunAt: isoOrNull(r.last_run_at),
     lastOutcome: r.last_outcome,
     lastMessage: r.last_message,
-    createdAt: r.created_at,
+    createdAt: isoOrNull(r.created_at),
   });
 
   app.get("/api/scheduled-transfers", isAuthenticated, async (req: any, res) => {

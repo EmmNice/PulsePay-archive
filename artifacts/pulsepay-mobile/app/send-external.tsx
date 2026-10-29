@@ -15,7 +15,7 @@ import {
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
-import { Feather } from '@expo/vector-icons';
+import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
@@ -589,7 +589,12 @@ function SendExternalScreen() {
                 accessibilityLabel={bankName ? `Bank: ${bankName}. Change` : 'Choose the recipient bank'}
                 testID="transfer-bank-chip"
               >
-                <Feather name="home" size={14} color={colors.mutedForeground} />
+                {/* The chosen bank's logo, as banking apps show it; a bank icon until one is chosen. */}
+                {bankName ? (
+                  <BankLogo name={bankName} code={bankCode} size={22} />
+                ) : (
+                  <MaterialCommunityIcons name="bank" size={15} color={colors.mutedForeground} />
+                )}
                 <Text
                   style={[
                     styles.bankChipText,

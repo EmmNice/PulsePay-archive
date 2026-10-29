@@ -32,7 +32,7 @@ vi.mock("../transfers/externalCore", () => ({
 }));
 
 const { runDueScheduledTransfers } = await import("../scheduledTransfers/runner.js");
-const { validateSchedule, RETRY_AFTER_MS } = await import("../scheduledTransfers/policy.js");
+const { validateSchedule, nextRunAfter, RETRY_AFTER_MS } = await import("../scheduledTransfers/policy.js");
 const { CREATE_SCHEDULED_TRANSFERS_SQL, CREATE_SCHEDULED_TRANSFER_RUNS_SQL, SCHEDULED_TRANSFER_INDEXES_SQL, SCHEDULED_TRANSFER_UPGRADE_SQL } =
   await import("../migrate_scheduled_transfers.js");
 
@@ -279,6 +279,26 @@ describe("validateSchedule", () => {
     expect(m.ok && [m.schedule.executionDay, m.schedule.firstRunAt.toISOString()]).toEqual([25, "2026-11-25T08:00:00.000Z"]);
   });
 
+  it("accepts the 29th to 31st monthly and runs on a short month's last day", () => {
+    const v = validateSchedule({ amount: 100, frequency: "monthly", startDate: "2027-01-31", executionHour: 9 } as never, now);
+    expect(v.ok).toBe(true);
+    if (!v.ok) return;
+    expect(v.schedule.executionDay).toBe(31);
+    // 31 Jan 2027 → 28 Feb 2027 (not a leap year) → 31 Mar 2027.
+    const feb = nextRunAfter(v.schedule, v.schedule.firstRunAt)!;
+    expect(feb.toISOString()).toBe("2027-02-28T08:00:00.000Z");
+    const mar = nextRunAfter(v.schedule, feb)!;
+    expect(mar.toISOString()).toBe("2027-03-31T08:00:00.000Z");
+  });
+
+  it("runs a yearly 29 February on the 28th in ordinary years", () => {
+    const v = validateSchedule({ amount: 100, frequency: "yearly", startDate: "2027-02-28", executionHour: 9 } as never, now);
+    expect(v.ok).toBe(true);
+    const leap = { frequency: "yearly" as const, executionDay: 29, executionHour: 9, executionMinute: 0, endDate: null };
+    const next = nextRunAfter(leap, new Date("2028-02-29T08:00:00.000Z"))!;
+    expect(next.toISOString()).toBe("2029-02-28T08:00:00.000Z");
+  });
+
   it("refuses what it cannot honour", () => {
     const bad = (input: Record<string, unknown>) => {
       const v = validateSchedule(input as never, now);
@@ -288,7 +308,6 @@ describe("validateSchedule", () => {
     expect(bad({ amount: 10.555, frequency: "daily", startDate: "2026-11-01" })).toMatch(/two decimal/);
     expect(bad({ amount: 100, frequency: "hourly", startDate: "2026-11-01" })).toMatch(/once, daily/);
     expect(bad({ amount: 100, frequency: "once", startDate: "2026-10-28", executionHour: 9 })).toMatch(/future/);
-    expect(bad({ amount: 100, frequency: "monthly", startDate: "2026-11-30" })).toMatch(/day 1 to 28/);
     expect(bad({ amount: 100, frequency: "daily", startDate: "2026-11-05", endDate: "2026-11-01" })).toMatch(/after the start/);
     expect(bad({ amount: 100, frequency: "once", startDate: "2026-11-05", endDate: "2026-12-01" })).toMatch(/no end date/);
     expect(bad({ amount: 100, frequency: "daily", startDate: "2028-01-01" })).toMatch(/within a year/);

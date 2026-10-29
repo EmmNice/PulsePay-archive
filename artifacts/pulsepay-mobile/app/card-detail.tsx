@@ -25,6 +25,7 @@ import { AppDialog, type DialogAction, type DialogTone } from '@/components/AppD
 import { PinStepUp } from '@/components/PinStepUp';
 import { CurrencyInput } from '@/components/CurrencyInput';
 import { Button } from '@/components/Button';
+import { CardFundResult, type CardFundOutcome } from '@/components/CardFundResult';
 import {
   computeFundPreview,
   formatCardAmount,
@@ -92,6 +93,7 @@ function CardDetailScreen() {
   const { cardId, intent } = useLocalSearchParams<{ cardId: string; intent?: string }>();
 
   const [mode, setMode] = useState<Mode>('detail');
+  const [fundOutcome, setFundOutcome] = useState<CardFundOutcome | null>(null);
   const [selectedTxId, setSelectedTxId] = useState<number | null>(null);
   const [fundAmount, setFundAmount] = useState('');
   const [withdrawAmount, setWithdrawAmount] = useState('');
@@ -256,6 +258,19 @@ function CardDetailScreen() {
         });
         return;
       }
+
+      // The success tick, the way a bank transfer confirms, instead of only a vibration.
+      const scheme = String(card?.cardType ?? '').trim().toUpperCase();
+      setFundOutcome({
+        status: 'success',
+        amountNgn: fundNgn,
+        amountUsd: isUsd ? fundPreview?.amountUsd ?? null : null,
+        rate: isUsd ? fxQ.data?.effectiveRate ?? null : null,
+        currency: isUsd ? 'USD' : 'NGN',
+        last4: (card?.maskedNumber ?? '').replace(/\D/g, '').slice(-4) || '••••',
+        network: scheme === 'VISA' || scheme === 'MASTERCARD' || scheme === 'VERVE' ? scheme : null,
+        at: new Date(),
+      });
     } catch (err: any) {
       if (handlePinFailure(err)) return;
       if (err instanceof ApiError && err.code === 'FX_RATE_CHANGED') {
@@ -723,6 +738,10 @@ function CardDetailScreen() {
     return () => sub.remove();
   }, [mode, cardPinStep, newCardPin]);
 
+
+  if (fundOutcome) {
+    return <CardFundResult outcome={fundOutcome} onDone={() => setFundOutcome(null)} />;
+  }
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
       <View style={[styles.header, { paddingTop: insets.top + 12, borderBottomColor: colors.border }]}>

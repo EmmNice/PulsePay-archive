@@ -449,6 +449,15 @@ function SettingsScreen() {
           <Text style={[styles.logoutText, { color: colors.destructive }]}>Sign out</Text>
         </TouchableOpacity>
 
+        <TouchableOpacity
+          style={styles.closeAccount}
+          onPress={() => router.push('/close-account')}
+          accessibilityRole="button"
+          testID="settings-close-account"
+        >
+          <Text style={[styles.closeAccountText, { color: colors.mutedForeground }]}>Close account</Text>
+        </TouchableOpacity>
+
         <View style={{ height: Platform.OS === 'web' ? 34 : insets.bottom + 40 }} />
       </ScrollView>
 
@@ -593,6 +602,8 @@ const styles = StyleSheet.create({
   rowLabel: { flex: 1, fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15 },
   rowText: { flex: 1 },
   rowHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: 2 },
+  closeAccount: { alignItems: 'center', paddingVertical: 14 },
+  closeAccountText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13.5, textDecorationLine: 'underline' },
   logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, padding: 14 },
   logoutText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   navRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14, paddingHorizontal: 14 },

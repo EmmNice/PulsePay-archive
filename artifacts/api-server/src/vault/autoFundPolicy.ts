@@ -123,9 +123,7 @@ export function firstOccurrenceAtOrAfter(cadence: Cadence, from: Date): Date {
   const target = clampMonthlyDay(executionDay ?? 1);
   for (let i = 0; i <= 2; i++) {
     const month = addUtcMonths(fromL, i);
-    const day = new Date(
-      Date.UTC(month.getUTCFullYear(), month.getUTCMonth(), target, 0, 0, 0, 0),
-    );
+    const day = monthlyDayIn(month, target);
     const candidate = slotOn(day, executionHour, executionMinute);
     if (candidate > from) return candidate;
   }
@@ -149,8 +147,7 @@ export function nextOccurrenceAfter(cadence: Cadence, current: Date): Date {
   }
   const target = clampMonthlyDay(executionDay ?? 1);
   const month = addUtcMonths(currentL, 1);
-  const day = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth(), target, 0, 0, 0, 0));
-  return slotOn(day, executionHour, executionMinute);
+  return slotOn(monthlyDayIn(month, target), executionHour, executionMinute);
 }
 
 function addUtcDays(d: Date, days: number): Date {
@@ -161,9 +158,21 @@ function addUtcMonths(d: Date, months: number): Date {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + months, 1, 0, 0, 0, 0));
 }
 
+/**
+ * Day 1 to 31. Vault auto-fund only ever stores 1 to 28 (validated against MAX_MONTHLY_DAY);
+ * scheduled transfers may store 29 to 31, which `monthlyDayIn` moves to a short month's last day.
+ */
 function clampMonthlyDay(day: number): number {
   if (!Number.isInteger(day) || day < 1) return 1;
-  return Math.min(day, MAX_MONTHLY_DAY);
+  return Math.min(day, 31);
+}
+
+/** Day `target` of `month`, or the month's last day when it is shorter (the 31st in February is the 28th or 29th). */
+function monthlyDayIn(month: Date, target: number): Date {
+  const y = month.getUTCFullYear();
+  const m = month.getUTCMonth();
+  const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m, Math.min(target, lastDay), 0, 0, 0, 0));
 }
 
 export function occurrenceKeyFor(scheduledFor: Date): string {

@@ -38,6 +38,7 @@ import {
   MINUTE_OPTIONS,
   PULSEPAY_BANK,
   startDateProblem,
+  startDateNote,
   timeLabel,
   type ScheduleFrequency,
 } from '@/lib/scheduledTransfers';
@@ -143,6 +144,7 @@ export default function ScheduleTransferScreen() {
   const runTime = time ?? defaultRunTime(startDate);
   const parsedAmount = parseAmount(amount) ?? 0;
   const dateProblem = startDateProblem(effectiveFrequency, startDate);
+  const dateNote = startDateNote(effectiveFrequency, startDate);
   const ready = !!resolved && parsedAmount > 0 && !saving;
 
   const review = () => {
@@ -299,6 +301,7 @@ export default function ScheduleTransferScreen() {
           testID="schedule-start"
         />
         {dateProblem ? <Text style={[styles.hint, { color: colors.destructive }]}>{dateProblem}</Text> : null}
+        {!dateProblem && dateNote ? <Text style={[styles.hint, { color: colors.mutedForeground }]}>{dateNote}</Text> : null}
 
         {mode === 'recurring' ? (
           <>

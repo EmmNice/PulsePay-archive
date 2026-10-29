@@ -12,6 +12,21 @@ import { api, formatNaira } from '@/lib/api';
 import { toUserMessage } from '@/lib/errors';
 import { appAlert } from '@/lib/appDialog';
 import { describeCadence, describeNextRun, type ScheduledTransfer } from '@/lib/scheduledTransfers';
+import { BankLogo, CounterpartyLogo } from '@/components/CounterpartyLogo';
+
+/** Active, Paused or Finished, as a small coloured chip. */
+function StatusChip({ status }: { status: ScheduledTransfer['status'] }) {
+  const colors = useColors();
+  const tone =
+    status === 'active' ? colors.success : status === 'paused' ? colors.warning : colors.mutedForeground;
+  const label = status === 'active' ? 'Active' : status === 'paused' ? 'Paused' : status === 'completed' ? 'Finished' : 'Cancelled';
+  return (
+    <View style={[styles.chip, { backgroundColor: `${tone}1F` }]}>
+      <View style={[styles.chipDot, { backgroundColor: tone }]} />
+      <Text style={[styles.chipText, { color: tone }]}>{label}</Text>
+    </View>
+  );
+}
 
 export const SCHEDULED_TRANSFERS_KEY = ['scheduled-transfers'] as const;
 
@@ -69,52 +84,82 @@ export default function ScheduledTransfersScreen() {
         ) : list.length === 0 ? null : (
           <>
           <Text style={[styles.section, { color: colors.mutedForeground }]}>Your schedules</Text>
-          <View style={[styles.group, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            {list.map((s, i) => (
+          {list.map((s) => {
+            const active = s.status === 'active';
+            const live = active || s.status === 'paused';
+            return (
               <View
                 key={s.id}
-                style={[styles.item, i < list.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border }]}
+                style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
                 testID={`schedule-${s.id}`}
               >
                 <View style={styles.itemTop}>
+                  {s.kind === 'internal' ? (
+                    <CounterpartyLogo spec={{ kind: 'pulsepay' }} size={44} />
+                  ) : (
+                    <BankLogo name={s.bankName ?? 'Bank'} code={s.bankCode} size={44} />
+                  )}
                   <View style={{ flex: 1, minWidth: 0 }}>
                     <Text style={[styles.name, { color: colors.foreground }]} numberOfLines={1}>{s.recipientName ?? 'PulsePay user'}</Text>
                     <Text style={[styles.meta, { color: colors.mutedForeground }]} numberOfLines={1}>
                       {[s.kind === 'external' ? s.bankName : 'PulsePay', s.recipientAccount].filter(Boolean).join(' · ')}
                     </Text>
-                    <Text style={[styles.meta, { color: colors.mutedForeground }]} numberOfLines={1}>{describeCadence(s)}</Text>
                   </View>
-                  <Text style={[styles.amount, { color: colors.foreground }]}>{formatNaira(s.amount)}</Text>
+                  <View style={{ alignItems: 'flex-end', gap: 6 }}>
+                    <Text style={[styles.amount, { color: colors.foreground }]}>{formatNaira(s.amount)}</Text>
+                    <StatusChip status={s.status} />
+                  </View>
                 </View>
-                <Text style={[styles.next, { color: s.status === 'active' ? colors.foreground : colors.mutedForeground }]}>{describeNextRun(s)}</Text>
+
+                <View style={[styles.details, { backgroundColor: colors.secondary }]}>
+                  <View style={styles.detailRow}>
+                    <Feather name="repeat" size={14} color={colors.mutedForeground} />
+                    <Text style={[styles.detailText, { color: colors.foreground }]} numberOfLines={1}>{describeCadence(s)}</Text>
+                  </View>
+                  <View style={styles.detailRow}>
+                    <Feather name="calendar" size={14} color={colors.mutedForeground} />
+                    <Text style={[styles.detailText, { color: active ? colors.foreground : colors.mutedForeground }]} numberOfLines={1}>
+                      {describeNextRun(s)}
+                    </Text>
+                  </View>
+                </View>
+
                 {s.lastOutcome && s.lastOutcome !== 'succeeded' && s.lastMessage ? (
                   <Text style={[styles.warn, { color: colors.warning }]}>Last payment: {s.lastMessage}</Text>
                 ) : null}
-                {s.status === 'active' || s.status === 'paused' ? (
-                  <View style={styles.actions}>
+
+                {live ? (
+                  <View style={[styles.actionBar, { borderTopColor: colors.border }]}>
                     <TouchableOpacity
-                      onPress={() => change.mutate({ id: s.id, action: s.status === 'active' ? 'pause' : 'resume' })}
+                      onPress={() => change.mutate({ id: s.id, action: active ? 'pause' : 'resume' })}
                       disabled={change.isPending}
-                      style={[styles.action, { borderColor: colors.border }]}
+                      style={styles.actionBtn}
                       accessibilityRole="button"
+                      testID={`schedule-${s.id}-${active ? 'pause' : 'resume'}`}
                     >
-                      <Feather name={s.status === 'active' ? 'pause' : 'play'} size={14} color={colors.foreground} />
-                      <Text style={[styles.actionText, { color: colors.foreground }]}>{s.status === 'active' ? 'Pause' : 'Resume'}</Text>
+                      <View style={[styles.actionIcon, { backgroundColor: `${colors.primaryFill}1F` }]}>
+                        <Feather name={active ? 'pause' : 'play'} size={14} color={colors.primaryFill} />
+                      </View>
+                      <Text style={[styles.actionText, { color: colors.foreground }]}>{active ? 'Pause' : 'Resume'}</Text>
                     </TouchableOpacity>
+                    <View style={[styles.actionDivider, { backgroundColor: colors.border }]} />
                     <TouchableOpacity
                       onPress={() => confirmCancel(s)}
                       disabled={change.isPending}
-                      style={[styles.action, { borderColor: colors.border }]}
+                      style={styles.actionBtn}
                       accessibilityRole="button"
+                      testID={`schedule-${s.id}-cancel`}
                     >
-                      <Feather name="x" size={14} color={colors.destructive} />
-                      <Text style={[styles.actionText, { color: colors.destructive }]}>Cancel</Text>
+                      <View style={[styles.actionIcon, { backgroundColor: `${colors.destructive}1F` }]}>
+                        <Feather name="trash-2" size={14} color={colors.destructive} />
+                      </View>
+                      <Text style={[styles.actionText, { color: colors.destructive }]}>Cancel schedule</Text>
                     </TouchableOpacity>
                   </View>
                 ) : null}
               </View>
-            ))}
-          </View>
+            );
+          })}
           </>
         )}
       </ScrollView>
@@ -129,17 +174,23 @@ const styles = StyleSheet.create({
   heroTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 20, textAlign: 'center', marginTop: 4 },
   heroText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', lineHeight: 20 },
   section: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13, marginTop: 8, marginBottom: -6 },
-  group: { borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
-  item: { padding: 16, gap: 6 },
+  card: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, paddingTop: 16, paddingHorizontal: 16, gap: 12, overflow: 'hidden' },
   itemTop: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  details: { borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, gap: 8 },
+  detailRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  detailText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, flex: 1 },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
+  chipDot: { width: 6, height: 6, borderRadius: 3 },
+  chipText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11 },
+  actionBar: { flexDirection: 'row', alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth, marginHorizontal: -16 },
+  actionBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14 },
+  actionIcon: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  actionDivider: { width: StyleSheet.hairlineWidth, alignSelf: 'stretch', marginVertical: 10 },
   name: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   meta: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, marginTop: 2 },
   amount: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 15 },
-  next: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
   warn: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
-  actions: { flexDirection: 'row', gap: 8, marginTop: 6 },
-  action: { flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: StyleSheet.hairlineWidth, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
-  actionText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
+  actionText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13.5 },
   empty: { alignItems: 'center', gap: 8, paddingVertical: 40, paddingHorizontal: 24 },
   emptyTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 16 },
   emptyText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', lineHeight: 20 },

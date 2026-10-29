@@ -11,7 +11,8 @@ import {
  * without a database.
  *
  * Times are Lagos wall-clock: a customer who picks "the 25th at 9am" means 9am in Nigeria.
- * Monthly schedules run on day 1 to 28, so the date exists in every month.
+ * Monthly schedules may use any day; in a shorter month they run on its last day, as banks do
+ * (the 31st runs on 30 April and 28 February). A yearly 29 February runs on 28 February in other years.
  */
 export type ScheduleFrequency = "once" | "daily" | "weekly" | "monthly" | "yearly";
 export const SCHEDULE_FREQUENCIES: readonly ScheduleFrequency[] = ["once", "daily", "weekly", "monthly", "yearly"];
@@ -83,10 +84,17 @@ export function cadenceOf(s: CadenceFields): Cadence | null {
   };
 }
 
-/** The same month and day a year later, at the same Lagos time. */
-function nextYearly(scheduledFor: Date, hour: number, minute: number): Date {
+/**
+ * The same month and day a year later, at the same Lagos time. `day` is the day the schedule was set
+ * for, so a 29 February schedule runs on 28 February in ordinary years and on the 29th in leap years.
+ */
+function nextYearly(scheduledFor: Date, hour: number, minute: number, day?: number | null): Date {
   const l = new Date(scheduledFor.getTime() + OFFSET_MS);
-  const ymd = `${l.getUTCFullYear() + 1}-${String(l.getUTCMonth() + 1).padStart(2, "0")}-${String(l.getUTCDate()).padStart(2, "0")}`;
+  const y = l.getUTCFullYear() + 1;
+  const mo = l.getUTCMonth();
+  const lastDay = new Date(Date.UTC(y, mo + 1, 0)).getUTCDate();
+  const d = Math.min(day ?? l.getUTCDate(), lastDay);
+  const ymd = `${y}-${String(mo + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
   return lagosInstant(ymd, hour, minute)!;
 }
 
@@ -125,22 +133,16 @@ export function validateSchedule(input: ScheduleInput, now: Date): ScheduleValid
   const parts = dayParts(startDate);
   let executionDay: number | null = null;
   if (frequency === "weekly") executionDay = parts.isoWeekday;
-  if (frequency === "monthly") {
-    if (parts.dayOfMonth > 28) {
-      return { ok: false, message: "Monthly payments can start on day 1 to 28, so the date exists in every month." };
-    }
-    executionDay = parts.dayOfMonth;
-  }
-  if (frequency === "yearly" && startDate.slice(5) === "02-29") {
-    return { ok: false, message: "Yearly payments cannot start on 29 February, because most years do not have one." };
-  }
+  if (frequency === "monthly") executionDay = parts.dayOfMonth;
+  // Remembered so a yearly 29 February returns to the 29th in leap years.
+  if (frequency === "yearly") executionDay = parts.dayOfMonth;
 
   let firstRunAt: Date;
   if (frequency === "once" || frequency === "yearly") {
     firstRunAt = lagosInstant(startDate, hour, minute)!;
     if (firstRunAt.getTime() <= now.getTime()) {
       if (frequency === "once") return { ok: false, message: "Choose a date and time in the future." };
-      firstRunAt = nextYearly(firstRunAt, hour, minute);
+      firstRunAt = nextYearly(firstRunAt, hour, minute, executionDay);
     }
   } else {
     const cadence = cadenceOf({ frequency, executionDay, executionHour: hour, executionMinute: minute })!;
@@ -170,7 +172,7 @@ export function nextRunAfter(
   if (s.frequency === "once") return null;
   let next: Date;
   if (s.frequency === "yearly") {
-    next = nextYearly(scheduledFor, s.executionHour, s.executionMinute ?? 0);
+    next = nextYearly(scheduledFor, s.executionHour, s.executionMinute ?? 0, s.executionDay);
   } else {
     next = nextOccurrenceAfter(cadenceOf(s)!, scheduledFor);
   }

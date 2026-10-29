@@ -10,6 +10,8 @@ import {
   isInPast,
   MINUTE_OPTIONS,
   startDateProblem,
+  startDateNote,
+  parseTimestamp,
 } from '../scheduledTransfers';
 
 describe('schedule wording', () => {
@@ -43,10 +45,18 @@ describe('schedule wording', () => {
     expect(describeNextRun({ status: 'completed', nextRunAt: null })).toBe('Finished');
   });
 
-  it('only allows monthly start days that exist in every month', () => {
-    expect(startDateProblem('monthly', '2026-11-29')).toMatch(/day 1 to 28/);
-    expect(startDateProblem('monthly', '2026-11-28')).toBeNull();
-    expect(startDateProblem('weekly', '2026-11-30')).toBeNull();
+  it('allows the 29th to 31st and says a short month uses its last day', () => {
+    expect(startDateProblem('monthly', '2026-11-30')).toBeNull();
+    expect(startDateNote('monthly', '2026-10-31')).toMatch(/last day of the month/);
+    expect(startDateNote('monthly', '2026-11-28')).toBeNull();
+    expect(startDateNote('yearly', '2028-02-29')).toMatch(/28 February/);
+  });
+
+  it('reads the timestamp Postgres prints, which Android cannot parse on its own', () => {
+    const s = { status: 'active' as const, nextRunAt: '2026-10-29 12:00:00+00' };
+    expect(describeNextRun(s)).toBe('Next: Thu, 29 Oct · 1:00 PM');
+    expect(describeNextRun({ status: 'active', nextRunAt: '2026-10-29T12:00:00.000Z' })).toBe('Next: Thu, 29 Oct · 1:00 PM');
+    expect(parseTimestamp('nonsense')).toBeNull();
   });
 });
 
