@@ -553,6 +553,22 @@ const captureRawBody = (req: any, _res: any, buf: Buffer) => {
   req.rawBody = buf;
 };
 
+  // Every refused request (401) is logged with its path and reason, so a customer being signed
+// out can be traced. No body, token or personal data is written.
+app.use((req: any, res: any, next: any) => {
+  const json = res.json.bind(res);
+  res.json = (body: any) => {
+    if (res.statusCode === 401 && body && typeof body.code === "string") res.locals.authCode = body.code;
+    return json(body);
+  };
+  res.on("finish", () => {
+    if (res.statusCode !== 401) return;
+    const uid = String(req.session?.userId ?? "").slice(0, 8) || "-";
+    const auth = req.headers?.authorization ? "bearer" : req.headers?.cookie ? "cookie" : "none";
+    console.warn(`[Auth401] ${req.method} ${String(req.originalUrl || req.url).split("?")[0]} user=${uid} via=${auth} code=${res.locals?.authCode ?? "-"}`);
+  });
+  next();
+});
 app.use(
   [...LARGE_JSON_ROUTES],
   express.json({ limit: LARGE_JSON_LIMIT, verify: captureRawBody }),
