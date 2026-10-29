@@ -1309,7 +1309,10 @@ export async function reconcilePendingBills(): Promise<void> {
      * counted in the log line above, so a quiet sweep is visibly "nothing due" rather than looking
      * like the reconciler stopped seeing the row.
      */
-    if (!isRequeryDue(tx)) {
+    // Sandbox: a purchase past its deadline gets its final check now rather than waiting out the
+    // backoff, so the customer is refunded within the window instead of hours later.
+    const sandboxOverdue = sandboxRefundsUnresolved(sandbox) && !!tx.createdAt && new Date(tx.createdAt) < escalateBefore;
+    if (!isRequeryDue(tx) && !sandboxOverdue) {
       console.log(
         `[9PsbBillRecon] tx ${tx.id} not due yet — ${describeBackoff(tx)}`,
       );

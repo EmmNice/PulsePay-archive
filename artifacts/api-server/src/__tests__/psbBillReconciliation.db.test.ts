@@ -272,6 +272,15 @@ describe("sandbox testing returns an unconfirmed vend", () => {
     expect(Number(await balanceOf(walletId))).toBeGreaterThan(500);
   });
 
+  it("does not wait out the requery backoff once the deadline has passed", async () => {
+    sandboxHost = true;
+    const { txId } = await seedProcessing({ minutesOld: 120 });
+    await client.query(`UPDATE transactions SET requery_attempts = 11, last_requery_at = now() WHERE id = $1`, [txId]);
+    getTopupStatus.mockResolvedValue({ status: "pending" });
+    await reconcilePendingBills();
+    expect((await rowOf(txId)).status).toBe("refunded");
+  });
+
   it("can be switched off, and then escalates instead", async () => {
     sandboxHost = true;
     process.env.SANDBOX_REFUND_UNRESOLVED_BILLS = "false";
