@@ -5,6 +5,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -12,8 +13,9 @@ import {
   View,
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColors } from '@/hooks/useColors';
-import { ScreenHeader } from '@/components/ScreenHeader';
 import { AssistMark } from '@/components/brand/AssistMark';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useLiveChat, type LiveChatMessage, type LiveChatSession } from '@/lib/liveChat';
@@ -58,6 +60,26 @@ export default function SupportChatScreen() {
     openSession,
     noteDraftChanged,
   } = useLiveChat();
+
+  // Opened from Messages: a past chat by id, or a fresh one from the new-chat button.
+  const params = useLocalSearchParams<{ session?: string; new?: string }>();
+  const openedFromParams = useRef(false);
+  useEffect(() => {
+    if (openedFromParams.current || loading) return;
+    openedFromParams.current = true;
+    const id = Number(params.session);
+    if (Number.isInteger(id) && id > 0 && session?.id !== id) void openSession(id).catch(() => undefined);
+    else if (params.new === '1' && session && session.status !== 'HUMAN_ACTIVE') void startNew().catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading]);
+
+  // The chat is white in every theme, so the status bar icons are dark here.
+  useFocusEffect(
+    useCallback(() => {
+      const entry = StatusBar.pushStackEntry({ barStyle: 'dark-content', animated: true });
+      return () => StatusBar.popStackEntry(entry);
+    }, []),
+  );
 
   const [input, setInput] = useState('');
   const [showHistory, setShowHistory] = useState(false);
@@ -175,15 +197,15 @@ export default function SupportChatScreen() {
           setShowHistory(false);
           void openSession(s.id).catch(() => undefined);
         }}
-        style={[styles.historyRow, { borderColor: colors.border, backgroundColor: colors.card }]}
+        style={[styles.historyRow, { borderColor: CHAT.line, backgroundColor: CHAT.ours }]}
         testID={`chat-history-${s.id}`}
       >
         <View style={styles.flex}>
-          <Text style={[styles.historyTitle, { color: colors.foreground }]} numberOfLines={1}>
+          <Text style={[styles.historyTitle, { color: CHAT.ink }]} numberOfLines={1}>
             {s.title || 'Support chat'}
           </Text>
           {!!s.preview && (
-            <Text style={[styles.historyPreview, { color: colors.mutedForeground }]} numberOfLines={1}>
+            <Text style={[styles.historyPreview, { color: CHAT.muted }]} numberOfLines={1}>
               {s.preview}
             </Text>
           )}
@@ -199,9 +221,8 @@ export default function SupportChatScreen() {
   );
 
   return (
-    <View style={[styles.flex, { backgroundColor: colors.background }]}>
-      {}
-      <ScreenHeader
+    <View style={[styles.flex, { backgroundColor: CHAT.paper }]}>
+      <ChatHeader
         title="PulsePay Support"
         subtitle={subtitle}
         right={
@@ -215,7 +236,7 @@ export default function SupportChatScreen() {
                 testID="button-header-new-chat"
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               >
-                <Feather name="edit" size={18} color={colors.mutedForeground} />
+                <Feather name="edit" size={18} color={CHAT.muted} />
               </TouchableOpacity>
             )}
             <TouchableOpacity
@@ -225,7 +246,7 @@ export default function SupportChatScreen() {
               testID="button-chat-history"
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
-              <Feather name="clock" size={18} color={colors.mutedForeground} />
+              <Feather name="clock" size={18} color={CHAT.muted} />
             </TouchableOpacity>
           </View>
         }
@@ -240,7 +261,7 @@ export default function SupportChatScreen() {
               { backgroundColor: live ? colors.success : colors.warning },
             ]}
           />
-          <Text style={[styles.statusText, { color: colors.mutedForeground }]} testID="chat-status">
+          <Text style={[styles.statusText, { color: CHAT.muted }]} testID="chat-status">
             {waiting
               ? 'Waiting for a support agent'
               : connected
@@ -256,10 +277,10 @@ export default function SupportChatScreen() {
 
       {}
       {showHistory && (
-        <View style={[styles.historyPanel, { borderColor: colors.border }]} testID="chat-history-panel">
-          <Text style={[styles.historyHeading, { color: colors.mutedForeground }]}>Previous chats</Text>
+        <View style={[styles.historyPanel, { borderColor: CHAT.line, backgroundColor: CHAT.paper }]} testID="chat-history-panel">
+          <Text style={[styles.historyHeading, { color: CHAT.muted }]}>Previous chats</Text>
           {sessions.length === 0 ? (
-            <Text style={[styles.historyEmpty, { color: colors.mutedForeground }]}>
+            <Text style={[styles.historyEmpty, { color: CHAT.muted }]}>
               Nothing here yet.
             </Text>
           ) : (
@@ -300,6 +321,9 @@ export default function SupportChatScreen() {
             style={{ backgroundColor: CHAT.paper }}
             contentContainerStyle={[styles.messagesList, { paddingBottom: 12 }]}
             onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
+            ListHeaderComponent={
+              <Text style={[styles.intro, { color: CHAT.muted }]}>Ask us anything, or share your feedback.</Text>
+            }
             ListEmptyComponent={
               <View style={[styles.messageBubbleWrap, styles.assistantBubbleWrap]}>
                 <View style={[styles.avatar, { backgroundColor: `${colors.primary}18` }]}>
@@ -406,7 +430,35 @@ export default function SupportChatScreen() {
   );
 }
 
+/** A white header, like Kuda's chat: back, the support mark, the title and who is on the chat. */
+function ChatHeader({ title, subtitle, right }: { title: string; subtitle: string; right?: React.ReactNode }) {
+  const insets = useSafeAreaInsets();
+  return (
+    <View style={[styles.chatHeader, { paddingTop: insets.top + 8, borderBottomColor: CHAT.line }]}>
+      <TouchableOpacity onPress={() => router.back()} hitSlop={12} accessibilityRole="button" accessibilityLabel="Back">
+        <Feather name="arrow-left" size={24} color={CHAT.ink} />
+      </TouchableOpacity>
+      <View style={[styles.chatHeaderMark, { backgroundColor: CHAT.ours }]}>
+        <AssistMark size={18} color={CHAT.ink} strokeWidth={2} />
+      </View>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={[styles.chatHeaderTitle, { color: CHAT.ink }]} numberOfLines={1}>{title}</Text>
+        <View style={styles.chatHeaderSubRow}>
+          <Feather name="clock" size={12} color={CHAT.muted} />
+          <Text style={[styles.chatHeaderSub, { color: CHAT.muted }]} numberOfLines={1}>{subtitle}</Text>
+        </View>
+      </View>
+      {right}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  chatHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingBottom: 12, backgroundColor: '#FFFFFF', borderBottomWidth: StyleSheet.hairlineWidth },
+  chatHeaderMark: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  chatHeaderTitle: { fontFamily: 'PlusJakartaSans_800ExtraBold', fontSize: 18 },
+  chatHeaderSubRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 1 },
+  chatHeaderSub: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
   flex: { flex: 1 },
   loadingWrap: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   messagesList: { paddingHorizontal: 16, paddingTop: 12 },
@@ -528,19 +580,20 @@ const styles = StyleSheet.create({
     paddingTop: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
+  intro: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14, textAlign: 'center', marginBottom: 16, marginTop: 4 },
   input: {
     flex: 1,
-    height: 44,
-    borderRadius: 12,
+    height: 50,
+    borderRadius: 25,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 14,
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 14,
   },
   sendButton: {
-    width: 42,
-    height: 42,
-    borderRadius: 12,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
   },

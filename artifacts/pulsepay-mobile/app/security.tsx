@@ -11,6 +11,7 @@ import { router } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { useBalanceVisibility } from '@/hooks/useBalanceVisibility';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
@@ -44,6 +45,7 @@ function SecurityCenterScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const { user, biometricEnabled, enableBiometric, disableBiometric } = useAuth();
+  const balance = useBalanceVisibility();
   const qc = useQueryClient();
 
   const [showPassword, setShowPassword] = useState(false);
@@ -230,105 +232,38 @@ function SecurityCenterScreen() {
         </View>
         ) : null}
 
-        {/* Sign in */}
-        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Sign in</Text>
-        <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        {/*
+          One flat list, as on Kuda's Security screen: no cards and no section headings.
+          Named "Transaction PIN", and it says what it does NOT cover: the card PIN, set per card,
+          is for ATM, POS and online card payments. Separate from your card PIN.
+        */}
+        <View style={styles.list}>
           <Row
             first
-            icon="lock"
-            title="Change password"
-            subtitle="The password you sign in with"
-            onPress={() => setShowPassword((v) => !v)}
-            trailing={showPassword ? 'x' : 'chevron-right'}
-            colors={colors}
-          />
-          {showPassword && <ChangePasswordForm colors={colors} onDone={() => setShowPassword(false)} />}
-          <Row
             icon="unlock"
-            title="Biometric login"
+            title="Biometrics"
             subtitle="Face ID or fingerprint to unlock the app"
             toggle={biometricEnabled}
             trailing={biometricBusy ? 'loading' : undefined}
             onPress={() => toggleBiometric(!biometricEnabled)}
             colors={colors}
-            last
           />
-        </View>
-
-        {/* Transaction PIN */}
-        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Transaction PIN</Text>
-        <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-          {/*
-            Named "Transaction PIN", and it says what it does NOT cover.
-
-            PulsePay has two four-digit PINs. This one authorises money leaving the
-            wallet. A separate CARD PIN, set per card under Cards → Card Settings,
-            authorises payments made with the card at an ATM, a POS terminal or
-            online. Calling this one "Transfer PIN" with no mention of the other
-            left a customer with two identical-looking secrets and nothing telling
-            them which was which — and typing the wrong one into a card-PIN prompt
-            means handing the secret that moves your money to every terminal you
-            ever tap.
-          */}
           <Row
-            first
             icon="key"
-            title={hasPin ? 'Change Transaction PIN' : 'Set Transaction PIN'}
-            subtitle={
-              hasPin
-                ? 'Confirmed with codes sent to your email and phone. Not your card PIN.'
-                : 'Required to authorise every payment. Separate from your card PIN.'
-            }
-            badge={hasPin ? { label: 'Set', tone: colors.success } : { label: 'Not set', tone: colors.warning }}
-            /*
-             * `mode=change` when a PIN already exists.
-             *
-             * `pin-setup` supports a `'current'` step that asks for the existing PIN
-             * first, but NO call site ever passed the parameter — so `isChange` was
-             * always false. A customer changing their PIN therefore chose a new one,
-             * confirmed it, watched the request fail with OLD_PIN_REQUIRED, and was
-             * only then bounced to the step asking for their current PIN. The
-             * recovery branch works, but it costs a wasted round trip and shows an
-             * error for something the customer did nothing wrong in.
-             *
-             * Now that `hasPin` reads the server's flag rather than a hash the server
-             * strips, this condition is finally able to be true.
-             */
-            onPress={() =>
-              router.push(hasPin ? '/(auth)/pin-setup?mode=change' : '/(auth)/pin-setup')
-            }
+            title="Transaction PIN"
+            subtitle={hasPin ? 'Change or reset the PIN that approves payments. Not your card PIN.' : 'Set the PIN that approves every payment'}
+            badge={hasPin ? undefined : { label: 'Not set', tone: colors.warning }}
+            onPress={() => router.push(hasPin ? '/transaction-pin' : '/(auth)/pin-setup')}
             colors={colors}
           />
-          {hasPin ? (
-            <Row
-              icon="refresh-cw"
-              title="Reset Transaction PIN"
-              subtitle="Forgot it? Reset it with a code sent to your email"
-              onPress={() => router.push('/(auth)/pin-setup?mode=reset')}
-              colors={colors}
-            />
-          ) : null}
           <Row
-            icon="credit-card"
-            title="Card PIN"
-            /*
-              Was "Set per card, for ATM, POS and online card payments", which is only true of a
-              naira card. There is no issuer PIN for a dollar card at all — the row on the card
-              itself is now hidden for those — so this account-level pointer must not promise one
-              either. It is card-agnostic and cannot know which cards the customer holds, so it says
-              where to look rather than what a PIN will do.
-            */
-            subtitle="Set per card, where your card supports one"
-            onPress={() => router.push('/(tabs)/cards')}
+            icon="eye-off"
+            title="Private Mode"
+            subtitle="Hide your balance until you tap to show it"
+            toggle={balance.masked}
+            onPress={balance.toggle}
             colors={colors}
           />
-          {/*
-            A separate row from "Biometric login" above, on purpose. That one
-            unlocks the app over a session that already exists. This one is a
-            shortcut to the TRANSACTION PIN — it can approve transfers, card
-            funding, card reveal and card termination. Conflating them in copy
-            would understate what this one actually authorises.
-          */}
           <Row
             icon="smartphone"
             title={`${txnBioLabel.charAt(0).toUpperCase()}${txnBioLabel.slice(1)} for payments`}
@@ -343,27 +278,10 @@ function SecurityCenterScreen() {
             trailing={txnBioBusy ? 'loading' : undefined}
             onPress={() => toggleTxnBiometric(!txnBioEnrolledHere)}
             colors={colors}
-            last
           />
-
           {/*
-            Why it is off, when the device could do it.
-
-            Changing the transaction PIN, resetting it, changing the password or changing the
-            phone number all apply a transfer hold, and a transfer hold deliberately revokes
-            every shortcut to the PIN — this one, biometric login, and any passkey. That is
-            correct: a PIN change has to mean "nothing spends from this wallet until somebody
-            proves they know the NEW PIN", or a reset would change the PIN out from under the
-            real customer while leaving a way to spend that never needed it.
-
-            What was wrong is that it happened in silence. A security setting that switches
-            itself off with no explanation reads as the app losing your data — the reported
-            symptom was "I set my fingerprint and I don't know why it disappeared" — and the
-            natural response is to distrust the toggle rather than re-enable it.
-
-            Shown only when the hardware IS available and the credential is not enrolled, so a
-            customer who simply never turned it on is not told about a revocation that never
-            happened.
+            Why it is off, when the device could do it: a PIN, password or phone change revokes every
+            shortcut to the PIN on purpose, so the new PIN has to be proven once.
           */}
           {txnBioAvailable && !txnBioEnrolledHere && (
             <View
@@ -383,6 +301,23 @@ function SecurityCenterScreen() {
               </View>
             </View>
           )}
+          <Row
+            icon="lock"
+            title="Password"
+            subtitle="Change the password you sign in with"
+            onPress={() => setShowPassword((v) => !v)}
+            trailing={showPassword ? 'x' : 'chevron-right'}
+            colors={colors}
+          />
+          {showPassword && <ChangePasswordForm colors={colors} onDone={() => setShowPassword(false)} />}
+          <Row
+            icon="credit-card"
+            title="Card PIN"
+            subtitle="Set per card, where your card supports one"
+            onPress={() => router.push('/(tabs)/cards')}
+            colors={colors}
+            last
+          />
         </View>
 
         {/*
@@ -544,7 +479,6 @@ function Row({
          */
         first && { borderTopLeftRadius: CARD_RADIUS, borderTopRightRadius: CARD_RADIUS },
         last && { borderBottomLeftRadius: CARD_RADIUS, borderBottomRightRadius: CARD_RADIUS },
-        !last && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
       ]}
       onPress={onPress}
       accessibilityRole={toggle === undefined ? 'button' : 'switch'}
@@ -754,6 +688,7 @@ const styles = StyleSheet.create({
     marginTop: 3,
   },
   card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: CARD_RADIUS, overflow: 'hidden' },
+  list: { marginHorizontal: -16 },
   /*
    * 16pt on all four sides, uniformly, and the same on `sessionRow` below.
    *

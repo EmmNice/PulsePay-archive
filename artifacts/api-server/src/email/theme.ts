@@ -13,6 +13,10 @@ export const EMAIL_BRAND = {
   ink: "#101828",
   canvas: "#F2F4F7",
   surface: "#FDF3F1",
+  /** The frame around every email, like Kuda's coloured border. */
+  frame: "#D0472F",
+  /** The masthead wordmark tint on the frame. */
+  wordmark: "#FCD9D1",
   line: "#E4E7EC",
   coralOnDark: "#F0A090",
 } as const;
@@ -24,10 +28,10 @@ export const EMAIL_BRAND = {
  * that blocks images still lays out the same and reads "PulsePay".
  */
 export const BRAND_HEADER = {
-  src: "https://pulsepay.com.ng/brand/email-header.png",
+  src: "https://pulsepay.com.ng/brand/email-wordmark.png",
   alt: "PulsePay",
-  width: 600,
-  height: 150,
+  width: 520,
+  height: 130,
 } as const;
 
 export const TEXT = {
@@ -39,7 +43,7 @@ export const TEXT = {
 } as const;
 
 export const SURFACE = {
-  page: EMAIL_BRAND.canvas,
+  page: EMAIL_BRAND.frame,
   card: "#ffffff",
   panel: "#F9FAFB",
   brandTint: EMAIL_BRAND.surface,

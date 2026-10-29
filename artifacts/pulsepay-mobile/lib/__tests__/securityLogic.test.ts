@@ -203,8 +203,10 @@ describe('the Security screen layout', () => {
     expect(src).toContain('borderRadius: CARD_RADIUS, overflow: \'hidden\'');
   });
 
-  it('marks Transaction PIN as the first row, which is the one that was clipping', () => {
-    expect(src).toMatch(/<Row\s+first\s+icon="key"\s+title=\{hasPin \? 'Change Transaction PIN'/);
+  it('is one flat list like Kuda, Biometrics first and the Transaction PIN on its own page', () => {
+    expect(src).toMatch(/<Row\s+first\s+icon="unlock"\s+title="Biometrics"/);
+    expect(src).toContain("router.push(hasPin ? '/transaction-pin' : '/(auth)/pin-setup')");
+    expect(src).toContain('title="Private Mode"');
   });
 
   it('renders the biometric explanation as a titled banner with a 3pt accent', () => {

@@ -969,7 +969,7 @@ describe("the outbound message is a branded HTML email", () => {
     expect(html).toContain("max-width:600px");
     expect(html).toContain('<!--[if mso | IE]>');
     expect(html).toContain("@media only screen and (max-width:620px)");
-    expect(html).toContain("#F2F4F7"); // page canvas from email/theme.ts
+    expect(html).toContain("#D0472F"); // the coral frame from email/theme.ts
     expect(html).toContain("Here is your update.");
   });
 

@@ -70,11 +70,11 @@ function preheaderBlock(text: string): string {
  */
 function lockup(label?: string): string {
   const caption = label
-    ? `<tr><td align="center" style="padding:4px ${LAYOUT.GUTTER} 0;font-family:${FONT.sans};font-size:${TYPE.eyebrow.size};font-weight:600;letter-spacing:${TYPE.eyebrow.tracking};text-transform:uppercase;color:${TEXT.muted};">${escapeHtml(label)}</td></tr>`
+    ? `<tr><td align="center" style="padding:0 ${LAYOUT.GUTTER} ${SPACE.md};font-family:${FONT.sans};font-size:${TYPE.eyebrow.size};font-weight:600;letter-spacing:${TYPE.eyebrow.tracking};text-transform:uppercase;color:${TEXT.onBrand};">${escapeHtml(label)}</td></tr>`
     : "";
   return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-          <tr><td align="center" style="padding:0;font-size:0;line-height:0;">
-            <img src="${BRAND_HEADER.src}" width="${BRAND_HEADER.width}" height="${BRAND_HEADER.height}" alt="${BRAND_HEADER.alt}" style="display:block;width:100%;max-width:${BRAND_HEADER.width}px;height:auto;border:0;outline:none;font-family:${FONT.sans};font-size:20px;font-weight:700;line-height:1.4;color:${EMAIL_BRAND.coralInk};">
+          <tr><td align="center" style="padding:${SPACE.xl} ${SPACE.lg} ${SPACE.lg};font-size:0;line-height:0;">
+            <img src="${BRAND_HEADER.src}" width="${BRAND_HEADER.width}" height="${BRAND_HEADER.height}" alt="${BRAND_HEADER.alt}" style="display:block;width:100%;max-width:${BRAND_HEADER.width}px;height:auto;border:0;outline:none;font-family:${FONT.sans};font-size:40px;font-weight:800;line-height:1.2;color:${EMAIL_BRAND.wordmark};">
           </td></tr>${caption}
         </table>`;
 }
@@ -93,17 +93,20 @@ function copyrightYear(): string {
  */
 function footerBlock(unsubscribeMailto?: string): string {
   const p = (size: keyof typeof TYPE, colour: string, extra = "") =>
-    `margin:0 0 ${SPACE.sm};padding:0;font-family:${FONT.sans};font-size:${TYPE[size].size};line-height:${TYPE[size].lh};color:${colour};${extra}`;
+    `margin:0 0 ${SPACE.md};padding:0;font-family:${FONT.sans};font-size:${TYPE[size].size};line-height:${TYPE[size].lh};color:${colour};${extra}`;
+  const rule = `<div style="height:1px;line-height:1px;font-size:0;background:${EMAIL_BRAND.line};margin:${SPACE.lg} 0;">&nbsp;</div>`;
 
   const unsub = unsubscribeMailto
     ? `<p style="${p("legal", TEXT.muted)}"><a href="${unsubscribeMailto}" style="color:${TEXT.muted};text-decoration:underline;font-weight:600;">Unsubscribe</a> from announcements. Alerts about your account and your money continue.</p>`
     : "";
 
   return `<tr>
-          <td class="pp-gutter pp-footer" style="padding:${SPACE.lg} ${LAYOUT.GUTTER} 0;">
+          <td class="pp-gutter pp-footer" style="padding:0 ${LAYOUT.GUTTER} ${SPACE.xl};">
+            <p style="${p("body", TEXT.body)}">Thanks,<br>The PulsePay Team</p>${rule}
             <p style="${p("footnote", TEXT.body, "font-weight:600;")}">PulsePay will never request your transaction PIN, password, or OTP.</p>
-            <p style="${p("footnote", TEXT.muted)}">Need assistance? Email <a href="mailto:support@pulsepay.com.ng" style="color:${EMAIL_BRAND.coralInk};text-decoration:none;font-weight:600;">support@pulsepay.com.ng</a> or open Help &amp; support in the app.</p>
-            <p style="${p("legal", TEXT.muted, `margin-top:${SPACE.md};padding-top:${SPACE.md};border-top:1px solid ${EMAIL_BRAND.line};`)}">&copy; ${copyrightYear()} PulsePay, operated by ${OPERATING_COMPANY}.</p>${unsub}
+            <p style="${p("footnote", TEXT.muted)}">Need assistance? Email <a href="mailto:support@pulsepay.com.ng" style="color:${EMAIL_BRAND.coralInk};text-decoration:none;font-weight:600;">support@pulsepay.com.ng</a> or open Help &amp; support in the app.</p>${rule}${unsub}
+            <p style="${p("legal", TEXT.muted)}">&copy; ${copyrightYear()} PulsePay, operated by ${OPERATING_COMPANY}. All rights reserved.</p>
+            <p style="margin:${SPACE.lg} 0 0;padding:0;font-family:${FONT.sans};font-size:56px;font-weight:800;line-height:1;color:${EMAIL_BRAND.line};" aria-hidden="true">PulsePay</p>
           </td>
         </tr>`;
 }
@@ -125,18 +128,15 @@ export function shell(
 ${responsiveStyles()}
 </head>
 <body style="margin:0;padding:0;width:100%;background:${SURFACE.page};font-family:${FONT.sans};">${preheaderBlock(opts.preheader ?? "")}
-  <table role="presentation" class="pp-page" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${SURFACE.page}" style="background:${SURFACE.page};padding:${LAYOUT.PAGE_PAD} 0;">
+  <table role="presentation" class="pp-page" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${SURFACE.page}" style="background:${SURFACE.page};padding:0 0 ${LAYOUT.PAGE_PAD};">
     <tr><td align="center">
       <!--[if mso | IE]><table role="presentation" width="600" align="center" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:${LAYOUT.CONTENT_MAX};margin:0 auto;">
-        <tr><td>
-          <table role="presentation" class="pp-card" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${SURFACE.card}" style="max-width:${LAYOUT.CONTENT_MAX};margin:0 auto;background:${SURFACE.card};border-radius:${RADIUS.lg};border:1px solid ${EMAIL_BRAND.line};overflow:hidden;">
-            <tr>
-              <td class="pp-band" style="padding:0;border-radius:${RADIUS.lg} ${RADIUS.lg} 0 0;overflow:hidden;">${lockup(opts.label)}
-              </td>
-            </tr>${sections}
+        <tr><td class="pp-band">${lockup(opts.label)}</td></tr>
+        <tr><td class="pp-frame" style="padding:0 ${SPACE.md};">
+          <table role="presentation" class="pp-card" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${SURFACE.card}" style="max-width:${LAYOUT.CONTENT_MAX};margin:0 auto;background:${SURFACE.card};border-radius:${RADIUS.sm};overflow:hidden;">${sections}${footerBlock(opts.unsubscribeMailto)}
           </table>
-        </td></tr>${footerBlock(opts.unsubscribeMailto)}
+        </td></tr>
       </table>
       <!--[if mso | IE]></td></tr></table><![endif]-->
     </td></tr>

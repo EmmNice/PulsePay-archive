@@ -56,7 +56,7 @@ describe("the logo header", () => {
   it("shows the real PulsePay mark, from our own domain, and nothing else remote", () => {
     for (const [name, html] of assortedEmails()) {
       const srcs = [...html.matchAll(/<img[^>]*src="([^"]+)"/g)].map((m) => m[1]);
-      expect(srcs, `${name} images`).toEqual(["https://pulsepay.com.ng/brand/email-header.png"]);
+      expect(srcs, `${name} images`).toEqual(["https://pulsepay.com.ng/brand/email-wordmark.png"]);
       expect(html, `${name} embeds a data URI`).not.toMatch(/src="data:/);
     }
   });
@@ -297,15 +297,14 @@ describe("the footer says what a phishing copy will not", () => {
       expect(legal, "legal must come last").toBeGreaterThan(support);
     });
 
-    it("sits outside the card on the page colour, so it reads as a footer and not as content", () => {
+    it("closes the card like Kuda: sign-off, hairlines, then the legal line", () => {
       const html = email.welcomeEmailHtml("Godson");
       const card = html.indexOf('class="pp-card"');
-      const cardEnd = html.indexOf("</table>", html.lastIndexOf("</tr>", html.indexOf("pp-footer")));
       expect(card).toBeGreaterThan(-1);
       expect(html.indexOf("pp-footer")).toBeGreaterThan(card);
-      expect(cardEnd).toBeGreaterThan(-1);
-      // The legal line is separated from the support line by a hairline.
-      expect(html).toMatch(new RegExp(`border-top:1px solid ${email.EMAIL_BRAND.line};">&copy;`));
+      expect(html).toContain("The PulsePay Team");
+      expect(html.indexOf("The PulsePay Team")).toBeLessThan(html.indexOf("&copy;"));
+      expect(html).toContain(`background:${email.EMAIL_BRAND.line};margin:`);
     });
 
     it("sets the footer at a contrast that can actually be read", () => {

@@ -94,6 +94,8 @@ function RootLayoutNav() {
       <Stack.Screen name="scheduled-transfers" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="schedule-transfer" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="security" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="transaction-pin" options={{ headerShown: false }} />
+      <Stack.Screen name="pin-change" options={{ headerShown: false }} />
       {}
       <Stack.Screen name="diagnostics" options={{ headerShown: false, presentation: 'modal' }} />
       {}

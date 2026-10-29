@@ -137,7 +137,7 @@ export function PinKeypad({
                   ]}
                 >
                   {key === 'del' ? (
-                    <Feather name="delete" size={22} color={colors.mutedForeground} />
+                    <Text style={[styles.deleteText, { color: colors.destructive }]}>Delete</Text>
                   ) : (
                     <Text style={[styles.keyText, { color: colors.foreground }]}>{key}</Text>
                   )}
@@ -189,4 +189,5 @@ const styles = StyleSheet.create({
   },
   keySpacer: { width: 76, height: 76 },
   keyText: { fontFamily: 'PlusJakartaSans_800ExtraBold', fontSize: 32 },
+  deleteText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 16 },
 });

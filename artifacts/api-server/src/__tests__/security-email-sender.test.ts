@@ -77,7 +77,7 @@ describe("the masthead shows the real mark, and still reads if images are blocke
     expect(lockup).toContain('src="${BRAND_HEADER.src}"');
     expect(lockup).toContain('alt="${BRAND_HEADER.alt}"');
     expect(lockup).toContain('width="${BRAND_HEADER.width}" height="${BRAND_HEADER.height}"');
-    expect(code("email/theme.ts")).toContain('src: "https://pulsepay.com.ng/brand/email-header.png"');
+    expect(code("email/theme.ts")).toContain('src: "https://pulsepay.com.ng/brand/email-wordmark.png"');
     expect(code("email.ts")).not.toContain("const BRAND_MARK_URL =");
   });
 
