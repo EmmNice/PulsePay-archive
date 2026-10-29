@@ -12,7 +12,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useBalanceVisibility } from '@/hooks/useBalanceVisibility';
-import { hasAppPasscode } from '@/lib/appPasscode';
+import { hasAppPasscode, removeAppPasscode } from '@/lib/appPasscode';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
@@ -170,6 +170,39 @@ function SecurityCenterScreen() {
   });
 
   const toggleBiometric = async (value: boolean) => {
+    // Biometrics and the app passcode are alternatives: turning biometrics on switches the passcode off.
+    if (value && passcodeOn) {
+      appAlert(
+        'Switch to biometrics?',
+        'Turning on biometrics switches off your app passcode. You can still use your password if biometrics fail.',
+        [
+          { text: 'Keep passcode', style: 'cancel' },
+          {
+            text: 'Use biometrics',
+            onPress: () => {
+              void (async () => {
+                setBiometricBusy(true);
+                try {
+                  const availability = await enableBiometric();
+                  if (!availability.available) {
+                    appAlert(
+                      'Biometrics unavailable',
+                      'Set up Face ID or a fingerprint in your device settings first, then try again.',
+                    );
+                    return;
+                  }
+                  await removeAppPasscode();
+                  setPasscodeOn(false);
+                } finally {
+                  setBiometricBusy(false);
+                }
+              })();
+            },
+          },
+        ],
+      );
+      return;
+    }
     setBiometricBusy(true);
     try {
       if (value) {

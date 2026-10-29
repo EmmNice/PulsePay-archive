@@ -53,3 +53,40 @@ describe('signing in is the unlock', () => {
     expect(gate).toMatch(/if \(sawSignedOut\.current\) \{[\s\S]*?void clearBackgroundedAt\(\);[\s\S]*?return;/);
   });
 });
+
+describe('passcode, biometrics and password are separate ways in', () => {
+  const read = (...p: string[]) => fs.readFileSync(path.join(__dirname, '..', '..', ...p), 'utf8');
+
+  it('waits until it knows whether a passcode is set before choosing what to show', () => {
+    expect(gate).toContain('useState<boolean | null>(null)');
+    expect(gate).toContain('if (hasPin === null) return;');
+    // Every new lock re-reads it, so a passcode set since the last lock is honoured.
+    expect(gate).toMatch(/if \(!wasLocked\) \{[\s\S]*?setHasPasscode\(null\);/);
+  });
+
+  it('with a passcode, offers only the keypad: no biometric prompt, no password', () => {
+    expect(gate).toMatch(/if \(hasPin\) \{\s*\/\/ Passcode only[^\n]*\n\s*setShowPasswordEntry\(false\);/);
+    expect(gate).toContain('{showPasswordEntry && !passcodeOnly && (');
+    expect(gate).toMatch(/\{!passcodeOnly && hasPin !== null && biometricEnabled && biometricAvailable/);
+    expect(gate).toMatch(/\{!passcodeOnly && hasPin !== null && !showPasswordEntry && !busy && \(/);
+  });
+
+  it('five wrong passcodes sign out instead of opening a password field', () => {
+    const disabled = gate.slice(gate.indexOf('if (result.disabled) {'), gate.indexOf("setError(`Incorrect passcode."));
+    expect(disabled).toContain('await logout();');
+    expect(disabled).toContain("router.replace('/(auth)/login');");
+    expect(disabled).not.toContain('setShowPasswordEntry(true)');
+  });
+
+  it('biometrics still fall back to the password', () => {
+    const bio = gate.slice(gate.indexOf('const tryBiometric'), gate.indexOf('const submitPin'));
+    expect(bio).toContain('setShowPasswordEntry(true);');
+  });
+
+  it('setting a passcode switches biometric unlock off, and turning biometrics on removes the passcode', () => {
+    const passcodeScreen = read('app', 'app-passcode.tsx');
+    expect(passcodeScreen).toMatch(/await setAppPasscode\(userId, code\);\s*\/\/[^\n]*\n\s*if \(biometricEnabled\) await disableBiometric\(\);/);
+    const security = read('app', 'security.tsx');
+    expect(security).toMatch(/if \(value && passcodeOn\) \{[\s\S]*?await removeAppPasscode\(\);/);
+  });
+});

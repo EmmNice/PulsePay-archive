@@ -25,7 +25,7 @@ type Step = 'loading' | 'current' | 'new' | 'confirm';
 export default function AppPasscodeScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
-  const { user } = useAuth();
+  const { user, biometricEnabled, disableBiometric } = useAuth();
   const userId = user?.id != null ? String(user.id) : '';
   const [exists, setExists] = useState(false);
   const [step, setStep] = useState<Step>('loading');
@@ -70,11 +70,13 @@ export default function AppPasscodeScreen() {
       return;
     }
     await setAppPasscode(userId, code);
+    // The passcode becomes the only way to open the app, so biometric unlock is switched off.
+    if (biometricEnabled) await disableBiometric();
     router.back();
   };
 
   const remove = () =>
-    appAlert('Turn off the app passcode?', 'You will open the app with your fingerprint, Face ID or password.', [
+    appAlert('Turn off the app passcode?', 'You will open the app with your password, or turn on biometrics in Security.', [
       { text: 'Keep it', style: 'cancel' },
       { text: 'Turn off', style: 'destructive', onPress: () => { void removeAppPasscode().then(() => router.back()); } },
     ]);
@@ -89,6 +91,7 @@ export default function AppPasscodeScreen() {
         <Text style={[styles.title, { color: colors.foreground }]}>{title}</Text>
         <Text style={[styles.sub, { color: colors.mutedForeground }]}>
           You use it to open PulsePay on this phone. It is different from your transaction PIN.
+          Turning it on switches off biometric unlock.
         </Text>
         {step !== 'loading' ? (
           <PinKeypad

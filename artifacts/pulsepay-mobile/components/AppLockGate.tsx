@@ -20,6 +20,7 @@ import { Button } from '@/components/Button';
 import { Avatar } from '@/components/Avatar';
 import { PinKeypad } from '@/components/PinKeypad';
 import { APP_PASSCODE_LENGTH, checkAppPasscode, hasAppPasscode, resetPasscodeFailures } from '@/lib/appPasscode';
+import { appAlert } from '@/lib/appDialog';
 import { initials } from '@/lib/profileLogic';
 import {
   checkBiometricAvailability,
@@ -45,14 +46,25 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
   const insets = useSafeAreaInsets();
   const { user, isLoading, biometricEnabled, biometricUnlock, unlockWithPassword, logout, resetFinThread } =
     useAuth();
-  // The lock opens with the customer's own 6-digit app passcode, never the transaction PIN.
-  const [hasPin, setHasPasscode] = useState(false);
+  /*
+   * Whether this phone has an app passcode. `null` means not read yet: the lock waits for the
+   * answer, because deciding with a stale `false` is what showed the password to passcode users.
+   * Passcode on: the keypad is the only way in. Off: biometrics (if on), then the password.
+   */
+  const [hasPin, setHasPasscode] = useState<boolean | null>(null);
   const [pin, setPin] = useState('');
 
   const [locked, setLocked] = useState(false);
   useEffect(() => {
-    void hasAppPasscode(user?.id != null ? String(user.id) : null).then(setHasPasscode);
+    let cancelled = false;
+    void hasAppPasscode(user?.id != null ? String(user.id) : null).then((has) => {
+      if (!cancelled) setHasPasscode(has);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [user?.id, locked]);
+  const passcodeOnly = hasPin === true;
   const [checking, setChecking] = useState(false);
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -84,6 +96,8 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
         setBiometricAttempted(false);
         setShowPasswordEntry(false);
         setError(null);
+        // Re-read on every lock: the passcode may have been set or removed since the last one.
+        setHasPasscode(null);
       }
       return true;
     });
@@ -130,6 +144,8 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
       lastActivity.current = Date.now();
       departed.current = false;
       void clearBackgroundedAt();
+      // Signing in with the password proves who this is, so a passcode locked by misses works again.
+      void resetPasscodeFailures();
       return;
     }
     void evaluateLock();
@@ -245,8 +261,8 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
         await finishUnlock();
         return;
       }
-      setShowPasswordEntry(!hasPin);
-      const fallback = hasPin ? 'Enter your passcode.' : 'Enter your password.';
+      setShowPasswordEntry(true);
+      const fallback = 'Enter your password.';
       if (outcome.reason === 'unavailable') {
         setError(`Biometrics are not available on this device. ${fallback}`);
       } else if (outcome.reason === 'lockout') {
@@ -259,7 +275,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
     }
   }, [biometricUnlock, finishUnlock, hasPin]);
 
-  // Checked on this phone against the stored hash; five misses switch to the password.
+  // Checked on this phone against the stored hash. There is no other way in; five misses sign out.
   const submitPin = useCallback(async (entered: string) => {
     if (!user?.id) return;
     setBusy(true);
@@ -272,21 +288,30 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
       }
       setPin('');
       if (result.disabled) {
-        setHasPasscode(false);
-        setShowPasswordEntry(true);
-        setError('Too many wrong passcodes. Enter your password.');
+        await clearBackgroundedAt();
+        setLocked(false);
+        await logout();
+        router.replace('/(auth)/login');
+        appAlert('Signed out', 'Too many wrong passcodes. Sign in with your password to continue.');
         return;
       }
       setError(`Incorrect passcode. ${result.attemptsLeft} attempt${result.attemptsLeft === 1 ? '' : 's'} left.`);
     } finally {
       setBusy(false);
     }
-  }, [user?.id, finishUnlock]);
+  }, [user?.id, finishUnlock, logout]);
 
   useEffect(() => {
     if (!locked || biometricAttempted || busy) return;
+    if (hasPin === null) return; // still reading whether a passcode is set
+    if (hasPin) {
+      // Passcode only: no biometric prompt and no password.
+      setShowPasswordEntry(false);
+      setBiometricAttempted(true);
+      return;
+    }
     if (!biometricEnabled || Platform.OS === 'web') {
-      setShowPasswordEntry(!hasPin);
+      setShowPasswordEntry(true);
       setBiometricAttempted(true);
       return;
     }
@@ -363,7 +388,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
               </TouchableOpacity>
             ) : null}
 
-            {hasPin && !showPasswordEntry ? (
+            {passcodeOnly ? (
               <View style={styles.passcode} testID="lock-passcode">
                 <View style={styles.passcodeLabel}>
                   <Feather name="lock" size={14} color={colors.primary} />
@@ -383,13 +408,13 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
               </View>
             ) : null}
 
-            {busy && !showPasswordEntry && !hasPin ? (
+            {(hasPin === null || (busy && !showPasswordEntry)) && !passcodeOnly ? (
               <ActivityIndicator style={{ marginTop: 24 }} color={colors.primary} />
             ) : null}
 
             {error ? <Text style={[styles.error, { color: colors.destructive }]}>{error}</Text> : null}
 
-            {showPasswordEntry && (
+            {showPasswordEntry && !passcodeOnly && (
               <View style={styles.form}>
                 <Text style={[styles.inputLabel, { color: colors.foreground }]}>Password</Text>
                 <View style={styles.inputWrap}>
@@ -451,7 +476,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
             )}
 
             {}
-            {biometricEnabled && biometricAvailable && Platform.OS !== 'web' && (
+            {!passcodeOnly && hasPin !== null && biometricEnabled && biometricAvailable && Platform.OS !== 'web' && (
               <TouchableOpacity
                 style={styles.bioRetry}
                 onPress={() => void tryBiometric()}
@@ -463,7 +488,8 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
               </TouchableOpacity>
             )}
 
-            {!showPasswordEntry && !busy && (
+            {/* Biometrics fall back to the password. A passcode has no fallback. */}
+            {!passcodeOnly && hasPin !== null && !showPasswordEntry && !busy && (
               <TouchableOpacity onPress={() => setShowPasswordEntry(true)} accessibilityRole="button">
                 <Text style={[styles.bioRetryText, { color: colors.mutedForeground }]}>Use password instead</Text>
               </TouchableOpacity>
