@@ -156,6 +156,13 @@ export interface CardPaymentVerifyDTO {
   reference: string;
   status: "success" | "failed" | "pending";
   amount: number;
+  /**
+   * The most that may be credited: never more than the provider settled to us. Equal to
+   * `amount` when the customer paid the processing fee on top.
+   */
+  creditableAmount?: number;
+  /** The provider's processing fee on this charge, when it reports one. */
+  providerFee?: number;
   currency: string;
   email: string;
   metadata?: Record<string, unknown>;

@@ -10404,7 +10404,8 @@ export async function registerRoutes(
       const userId = (verified.metadata?.userId ?? (verified.metadata as any)?.userId) as string | undefined;
       if (!userId) return appReturn ? backToApp("error") : res.redirect("/add-funds?error=invalid_reference");
 
-      const amountNgn = verified.amount;
+      // Never more than Flutterwave settled to us (see creditableCardAmount).
+      const amountNgn = verified.creditableAmount ?? verified.amount;
       const noteTag = creditNoteTag({ kind: "card_credit", provider: "flutterwave", reference: ref });
 
       const wallet = await getOrCreateWallet(userId);
@@ -18790,6 +18791,26 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
+  /**
+   * What a card top-up will cost before the customer pays: Flutterwave's own quote. The customer
+   * pays the processing fee on top (set on the Flutterwave account), so the wallet receives the
+   * full amount and the card is charged amount + fee.
+   */
+  app.get("/api/wallet/fund-card/fee", isAuthenticated, async (req: any, res) => {
+    const amount = Number(req.query.amount);
+    if (!Number.isFinite(amount) || amount < 100 || amount > 1_000_000) {
+      res.status(400).json({ message: "Enter an amount between ₦100 and ₦1,000,000." });
+      return;
+    }
+    try {
+      const q = await flutterwave.getCardCollectionFee(amount);
+      res.json({ amount, fee: q.fee, total: q.chargeAmount });
+    } catch (e: any) {
+      console.warn(`[fund-card/fee] quote unavailable: ${e?.message}`);
+      res.status(503).json({ code: "FEE_QUOTE_UNAVAILABLE", message: "Card fee is unavailable right now." });
+    }
+  });
+
   app.post("/api/wallet/fund-card/initialize", isAuthenticated, checkSuspension, financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("wallet.fundCard"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -18909,7 +18930,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           }).catch(() => {});
           { res.status(403).json({ message: "Reference does not belong to this account." }); return; }
         }
-        creditAmount = verified.amount;
+        creditAmount = verified.creditableAmount ?? verified.amount;
         savedCard = verified.savedCard;
       }
 
@@ -19055,7 +19076,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           }); return; }
         }
 
-        const creditAmount = Number(charge.amount);
+        const creditAmount = flutterwave.creditableCardAmount(charge).credit;
         if (!Number.isFinite(creditAmount) || creditAmount <= 0) {
           console.error("[fund-card/charge-saved] provider returned an unusable amount for", reference);
           { res.status(503).json({ code: "CARD_FUNDING_UNAVAILABLE", message: "We couldn't complete that payment just now. Please try again." }); return; }

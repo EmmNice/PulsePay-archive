@@ -85,6 +85,8 @@ export class FlutterwaveAdapter implements IPaymentProvider {
         status:
           s.status === "SUCCESSFUL" ? "success" : s.status === "PENDING" ? "pending" : "failed",
         amount: Number(s.amount),
+        creditableAmount: flw.creditableCardAmount(s).credit,
+        providerFee: flw.creditableCardAmount(s).fee,
         currency: s.currency,
         email: s.customerEmail ?? "",
         metadata: s.meta,

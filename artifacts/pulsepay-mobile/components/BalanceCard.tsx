@@ -236,7 +236,6 @@ export const BalanceCard = React.memo(function BalanceCard({
           <Text style={[styles.balanceCaption, { color: colors.mutedForeground }]}>
             {refreshing ? 'Updating…' : `Last updated ${describeUpdatedAt(updatedAt)}`}
           </Text>
-          <Feather name="refresh-cw" size={12} color={colors.mutedForeground} />
         </TouchableOpacity>
       ) : null}
 

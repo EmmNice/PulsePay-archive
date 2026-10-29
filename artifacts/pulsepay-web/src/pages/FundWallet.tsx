@@ -45,6 +45,19 @@ export default function FundWallet() {
   const [cardError, setCardError] = useState("");
   const [pendingRef, setPendingRef] = useState<{ reference: string; amount: number; testMode: boolean } | null>(null);
 
+  // The card fee comes from the payment provider; the customer pays it on top and the wallet
+  // receives the amount entered.
+  const cardAmountValue = parseFloat(cardAmount);
+  const feeEnabled = showCardModal && cardStep === "enter" && Number.isFinite(cardAmountValue) && cardAmountValue >= 100 && cardAmountValue <= 1_000_000;
+  const { data: cardFeeData, isError: cardFeeError } = useQuery<{ amount: number; fee: number; total: number }>({
+    queryKey: [`/api/wallet/fund-card/fee?amount=${cardAmountValue}`],
+    enabled: feeEnabled,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+  const cardFee = feeEnabled && cardFeeData && cardFeeData.amount === cardAmountValue ? cardFeeData : null;
+  const naira = (n: number) => `₦${n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
   const { data: virtualAccount, isLoading, error } = useQuery<VirtualAccount>({
     queryKey: ["/api/virtual-account"],
     retry: false,
@@ -346,10 +359,22 @@ export default function FundWallet() {
                 ))}
               </div>
 
-              <div className="rounded-xl bg-warning-surface border border-warning/30 px-4 py-3 text-xs text-warning space-y-1">
-                <p className="font-semibold">How it works</p>
-                <p>Enter an amount, then securely pay with your debit or ATM card. Your wallet is credited instantly after payment.</p>
-              </div>
+              {cardFee ? (
+                <div className="rounded-xl border border-border/60 p-3 text-sm space-y-1.5" data-testid="card-fee-breakdown">
+                  <div className="flex justify-between"><span className="text-muted-foreground">Card processing fee</span><span className="font-medium">{naira(cardFee.fee)}</span></div>
+                  <div className="flex justify-between"><span className="text-muted-foreground">Your card is charged</span><span className="font-medium">{naira(cardFee.total)}</span></div>
+                  <div className="flex justify-between"><span className="text-muted-foreground">Your wallet receives</span><span className="font-semibold">{naira(cardFee.amount)}</span></div>
+                </div>
+              ) : (
+                <div className="rounded-xl bg-warning-surface border border-warning/30 px-4 py-3 text-xs text-warning space-y-1">
+                  <p className="font-semibold">How it works</p>
+                  <p>
+                    {cardFeeError
+                      ? "Pay securely with your debit or ATM card. A card processing fee is added at payment; bank transfer is free."
+                      : "Enter an amount, then pay securely with your debit or ATM card. A small processing fee is added on top, and your wallet receives the full amount."}
+                  </p>
+                </div>
+              )}
 
               <Button
                 className="w-full rounded-xl"
@@ -359,7 +384,7 @@ export default function FundWallet() {
               >
                 {initMutation.isPending
                   ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Setting up payment...</>
-                  : <><ArrowRight className="w-4 h-4 mr-2" /> Proceed to Payment</>}
+                  : <><ArrowRight className="w-4 h-4 mr-2" /> {cardFee ? `Pay ${naira(cardFee.total)}` : "Proceed to Payment"}</>}
               </Button>
             </div>
           )}

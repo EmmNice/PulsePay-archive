@@ -79,6 +79,16 @@ export const CORE_ACCOUNTS: Array<{
     note: "Airtime, data, cable and electricity purchases. Drawn down as customers buy.",
   },
   {
+    code: "cash:flutterwave:settlement",
+    name: "Card collections due from Flutterwave",
+    type: "ASSET",
+    currency: "NGN",
+    allowNegative: true,
+    note:
+      "Wallet top-ups paid by card through Flutterwave, before Flutterwave pays them out to us. " +
+      "The customer pays the processing fee on top, so each top-up is due in full.",
+  },
+  {
     code: "asset:card_at_issuer",
     name: "Card balances held at the issuer",
     type: "ASSET",
@@ -191,6 +201,12 @@ export const CORE_ACCOUNTS: Array<{
 export const POSTING_RULES: Array<{
   txnType: string;
   walletSide: "DEBIT" | "CREDIT";
+  /**
+   * Counter account when the wallet was CREDITED under this type, if different. `card_funding`
+   * names two movements: wallet money loaded onto a virtual card (debit, against the card) and a
+   * wallet top-up paid by card (credit, against what Flutterwave owes us).
+   */
+  creditCounterCode?: string;
   counterCode: string;
   note: string;
 }> = [
@@ -219,7 +235,7 @@ export const POSTING_RULES: Array<{
   { txnType: "subscription", walletSide: "DEBIT", counterCode: "asset:vas_prepaid", note: "Recurring subscription charge." },
   { txnType: "bank_transfer", walletSide: "DEBIT", counterCode: "asset:payouts_in_flight", note: "External payout." },
   { txnType: "transfer_out", walletSide: "DEBIT", counterCode: "liability:internal_clearing", note: "Sending leg of an internal transfer." },
-  { txnType: "card_funding", walletSide: "DEBIT", counterCode: "asset:card_at_issuer", note: "Wallet money loaded onto a card." },
+  { txnType: "card_funding", walletSide: "DEBIT", counterCode: "asset:card_at_issuer", creditCounterCode: "cash:flutterwave:settlement", note: "Wallet money loaded onto a card; a credit is a wallet top-up paid by card." },
   { txnType: "card_issuance_fee", walletSide: "DEBIT", counterCode: "income:fees", note: "Card issuance fee." },
   { txnType: "card_maintenance_fee", walletSide: "DEBIT", counterCode: "income:fees", note: "Monthly card maintenance fee." },
   { txnType: "card_failed_txn_fee", walletSide: "DEBIT", counterCode: "income:fees", note: "Declined-transaction fee." },
@@ -297,6 +313,9 @@ export function doubleEntryLedgerCommands(): string[] {
       counter_code text NOT NULL,
       note         text
     )`,
+
+    // Counter account for a CREDIT under a type whose DEBIT means something else (card_funding).
+    `ALTER TABLE ledger_posting_rules ADD COLUMN IF NOT EXISTS credit_counter_code text`,
 
     `
     CREATE TABLE IF NOT EXISTS ledger_skipped_transactions (
@@ -638,7 +657,10 @@ export function doubleEntryLedgerCommands(): string[] {
         v_counter_code := 'suspense:unmapped';
         v_counter_type := 'EQUITY';
       ELSE
-        v_counter_code := v_rule.counter_code;
+        v_counter_code := CASE
+          WHEN v_side = 'CREDIT' AND v_rule.credit_counter_code IS NOT NULL THEN v_rule.credit_counter_code
+          ELSE v_rule.counter_code
+        END;
         SELECT type INTO v_counter_type FROM ledger_accounts WHERE code = v_counter_code;
         IF v_counter_type IS NULL THEN
           v_counter_code := 'suspense:unmapped';
@@ -718,11 +740,12 @@ export function ledgerSeedCommands(): string[] {
   const rules = POSTING_RULES.map((r) => {
     const esc = (s: string) => s.replace(/'/g, "''");
     return `
-      INSERT INTO ledger_posting_rules (txn_type, wallet_side, counter_code, note)
-      VALUES ('${esc(r.txnType)}', '${r.walletSide}', '${esc(r.counterCode)}', '${esc(r.note)}')
+      INSERT INTO ledger_posting_rules (txn_type, wallet_side, counter_code, credit_counter_code, note)
+      VALUES ('${esc(r.txnType)}', '${r.walletSide}', '${esc(r.counterCode)}',
+              ${r.creditCounterCode ? `'${esc(r.creditCounterCode)}'` : "NULL"}, '${esc(r.note)}')
       ON CONFLICT (txn_type) DO UPDATE
         SET wallet_side = EXCLUDED.wallet_side, counter_code = EXCLUDED.counter_code,
-            note = EXCLUDED.note`;
+            credit_counter_code = EXCLUDED.credit_counter_code, note = EXCLUDED.note`;
   });
 
   const seedBalances = `

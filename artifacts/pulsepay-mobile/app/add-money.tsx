@@ -15,7 +15,7 @@ import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useAccountNumber } from '@/hooks/useAccountNumber';
-import { api } from '@/lib/api';
+import { api, formatNaira } from '@/lib/api';
 import { toUserMessage } from '@/lib/errors';
 import { Button } from '@/components/Button';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
@@ -68,6 +68,18 @@ function AddMoneyScreen() {
   const [cardError, setCardError] = useState('');
 
   const account = useAccountNumber();
+
+  // The card fee is quoted by the payment provider and paid by the customer on top, so the wallet
+  // receives the amount typed. Shown before paying; the button says the total.
+  const cardAmountValue = parseAmountInput(cardAmount);
+  const feeQ = useQuery({
+    queryKey: ['wallet', 'card-fee', cardAmountValue],
+    queryFn: () => api.get<{ amount: number; fee: number; total: number }>(`/api/wallet/fund-card/fee?amount=${cardAmountValue}`),
+    enabled: tab === 'card' && cardAmountValue !== null && cardAmountValue >= MIN_DEPOSIT,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+  const cardFee = feeQ.data && feeQ.data.amount === cardAmountValue ? feeQ.data : null;
 
   const handleCopy = async () => {
     const acct = account.accountNumber;
@@ -412,6 +424,27 @@ function AddMoneyScreen() {
                 </Text>
               ) : null}
 
+              {cardFee ? (
+                <View style={[styles.feeBox, { backgroundColor: colors.card, borderColor: colors.border }]} testID="add-money-card-fee">
+                  <View style={styles.feeRow}>
+                    <Text style={[styles.feeLabel, { color: colors.mutedForeground }]}>Card processing fee</Text>
+                    <Text style={[styles.feeValue, { color: colors.foreground }]}>{formatNaira(cardFee.fee)}</Text>
+                  </View>
+                  <View style={styles.feeRow}>
+                    <Text style={[styles.feeLabel, { color: colors.mutedForeground }]}>Your card is charged</Text>
+                    <Text style={[styles.feeValue, { color: colors.foreground }]}>{formatNaira(cardFee.total)}</Text>
+                  </View>
+                  <View style={styles.feeRow}>
+                    <Text style={[styles.feeLabel, { color: colors.mutedForeground }]}>Your wallet receives</Text>
+                    <Text style={[styles.feeValueStrong, { color: colors.foreground }]}>{formatNaira(cardFee.amount)}</Text>
+                  </View>
+                </View>
+              ) : feeQ.isError ? (
+                <Text style={[styles.amountCanonical, { color: colors.mutedForeground }]}>
+                  A card processing fee is added at payment. Bank transfer is free.
+                </Text>
+              ) : null}
+
               <View style={styles.pillRow}>
                 {DEPOSIT_PRESETS.map((preset) => {
                   const active = parseAmountInput(cardAmount) === preset;
@@ -448,7 +481,9 @@ function AddMoneyScreen() {
             {cardError ? <Text style={[styles.errorText, { color: colors.destructive }]}>{cardError}</Text> : null}
             <Button
               title={
-                canonicalAmountLabel(cardAmount)
+                cardFee
+                  ? `Pay ${formatNaira(cardFee.total)}${selectedCardId !== null ? ' now' : ''}`
+                  : canonicalAmountLabel(cardAmount)
                   ? `Pay ${canonicalAmountLabel(cardAmount)}${selectedCardId !== null ? ' now' : ''}`
                   : selectedCardId !== null
                     ? 'Pay with saved card'
@@ -525,6 +560,11 @@ const styles = StyleSheet.create({
   amountInput: { flex: 1, fontFamily: 'PlusJakartaSans_700Bold', fontSize: 32, letterSpacing: 0, padding: 0 },
   amountRule: { height: StyleSheet.hairlineWidth, marginTop: -2 },
   amountCanonical: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
+  feeBox: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10, gap: 6 },
+  feeRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  feeLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
+  feeValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
+  feeValueStrong: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 13.5 },
   pillRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   pill: {
     flexDirection: 'row',

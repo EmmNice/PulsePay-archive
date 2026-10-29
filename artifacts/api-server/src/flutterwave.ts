@@ -165,6 +165,10 @@ export interface CardChargeStatus {
   status: "SUCCESSFUL" | "PENDING" | "FAILED";
   rawStatus: string;
   amount: string;
+  /** What the card was actually charged: amount + fee when the customer bears the fee. */
+  chargedAmount?: string;
+  /** Flutterwave's processing fee on this charge. */
+  appFee?: string;
   amountSettled?: string;
   currency: string;
   chargeCode?: string;
@@ -194,6 +198,8 @@ function mapVerifyPayload(d: any, raw: unknown): CardChargeStatus {
     status: normalizeChargeStatus(d?.status),
     rawStatus: String(d?.status ?? ""),
     amount: String(d?.amount ?? "0"),
+    chargedAmount: d?.charged_amount !== undefined && d?.charged_amount !== null ? String(d.charged_amount) : undefined,
+    appFee: d?.app_fee !== undefined && d?.app_fee !== null ? String(d.app_fee) : undefined,
     amountSettled: d?.amount_settled !== undefined ? String(d.amount_settled) : undefined,
     currency: String(d?.currency ?? "NGN"),
     chargeCode: d?.processor_response ? undefined : (d?.charge_code ? String(d.charge_code) : undefined),
@@ -245,6 +251,51 @@ export async function chargeSavedCard(input: {
     throw new FlutterwaveError("Flutterwave returned no data for the tokenized charge", 502, env);
   }
   return mapVerifyPayload(d, env);
+}
+
+/**
+ * What Flutterwave will charge for a card collection of `amountNgn`, before it happens.
+ * `chargeAmount` is what the customer's card pays when the customer bears the fee.
+ */
+export async function getCardCollectionFee(amountNgn: number): Promise<{ fee: number; chargeAmount: number }> {
+  const env = await flwRequest<any>(
+    "GET",
+    `/v3/transactions/fee?amount=${encodeURIComponent(String(amountNgn))}&currency=NGN&payment_type=card`,
+  );
+  const fee = Number(env?.data?.fee);
+  const chargeAmount = Number(env?.data?.charge_amount);
+  if (!Number.isFinite(fee) || fee < 0 || !Number.isFinite(chargeAmount) || chargeAmount < amountNgn) {
+    throw new FlutterwaveError("Flutterwave returned no usable fee quote", 502, env);
+  }
+  return { fee, chargeAmount };
+}
+
+/**
+ * The most PulsePay may credit for a successful card collection: never more than Flutterwave
+ * settles to us.
+ *
+ * With "customer pays the fee" set on the Flutterwave account, the card is charged amount + fee
+ * and the full amount is settled, so the full amount is credited. If the merchant bore the fee
+ * instead (the setting was switched off), the settled figure is less than the amount, and that
+ * settled figure is what is credited, so a top-up can never cost PulsePay its processing fee.
+ */
+export function creditableCardAmount(s: {
+  amount: string | number;
+  chargedAmount?: string | number;
+  appFee?: string | number;
+  amountSettled?: string | number;
+}): { credit: number; merchantBoreFee: boolean; fee: number } {
+  const kobo = (v: string | number | undefined) => (v === undefined || v === "" ? null : moneyToKobo(v));
+  const amount = kobo(s.amount) ?? 0;
+  const charged = kobo(s.chargedAmount) ?? amount;
+  const fee = Math.max(0, kobo(s.appFee) ?? 0);
+  const settled = kobo(s.amountSettled);
+  const customerPaidFee = fee === 0 || charged >= amount + fee;
+  let credit = amount;
+  if (!customerPaidFee) credit = Math.min(amount, settled ?? amount - fee);
+  if (settled !== null && settled > 0) credit = Math.min(credit, settled);
+  credit = Math.max(0, credit);
+  return { credit: credit / 100, merchantBoreFee: credit < amount, fee: fee / 100 };
 }
 
 export async function verifyTransactionById(providerTxId: string | number): Promise<CardChargeStatus> {
