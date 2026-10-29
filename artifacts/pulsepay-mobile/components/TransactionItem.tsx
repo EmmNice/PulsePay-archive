@@ -61,13 +61,14 @@ function TransactionItemComponent({ tx, myWalletId, onPress, inset = false, last
         ? { activeOpacity: 0.7, accessibilityRole: 'button' as const }
         : {})}
     >
-      <View style={[styles.iconWrap, { backgroundColor: colors.secondary }]}>
+      {/* Rows without a logo take the theme colour, so they match the PulsePay mark in every theme. */}
+      <View style={[styles.iconWrap, { backgroundColor: mark ? colors.secondary : `${colors.primaryFill}26` }]}>
         {mark ? (
           <CounterpartyLogo spec={mark} size={42} />
         ) : initials ? (
-          <Text style={[styles.initials, { color: colors.foreground }]}>{initials}</Text>
+          <Text style={[styles.initials, { color: colors.primaryFill }]}>{initials}</Text>
         ) : (
-          <Feather name={iconName} size={18} color={colors.foreground} />
+          <Feather name={iconName} size={18} color={colors.primaryFill} />
         )}
         <View style={[styles.badge, { backgroundColor: badgeColor, borderColor: colors.background }]}>
           <Feather name={isCredit ? 'arrow-down-left' : 'arrow-up-right'} size={9} color={colors.background} />

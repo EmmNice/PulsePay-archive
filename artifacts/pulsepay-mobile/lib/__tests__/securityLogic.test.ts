@@ -209,10 +209,8 @@ describe('the Security screen layout', () => {
     expect(src).toContain('title="Private Mode"');
   });
 
-  it('renders the biometric explanation as a titled banner with a 3pt accent', () => {
-    expect(src).toContain('Security Tip');
-    expect(src).toContain('borderLeftWidth: 3');
-    expect(src).toContain('borderLeftColor: colors.primary');
+  it('shows no Security Tip banner (removed on request)', () => {
+    expect(src).not.toContain('Security Tip');
     expect(src).not.toContain('inlineNoteText');
   });
 

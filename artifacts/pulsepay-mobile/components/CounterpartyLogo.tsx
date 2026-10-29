@@ -50,7 +50,7 @@ export function BankLogo({
 
   return (
     <View
-      style={[styles.tile, { width: size, height: size, borderRadius: radius, backgroundColor: show ? '#FFFFFF' : colors.secondary }]}
+      style={[styles.tile, { width: size, height: size, borderRadius: radius, backgroundColor: show ? '#FFFFFF' : colors.primaryFill }]}
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
     >
@@ -64,8 +64,8 @@ export function BankLogo({
           onError={() => setFailed(true)}
         />
       ) : (
-        // No logo for this bank: a plain bank building, as other banking apps show.
-        <MaterialCommunityIcons name="bank" size={Math.round(size * 0.5)} color={colors.mutedForeground} />
+        // No logo for this bank: a bank building in the theme colour, like the PulsePay mark.
+        <MaterialCommunityIcons name="bank" size={Math.round(size * 0.5)} color={colors.primaryForeground} />
       )}
     </View>
   );
@@ -93,7 +93,7 @@ export function CounterpartyLogo({ spec, size = 40 }: { spec: CounterpartyMarkSp
             width: size,
             height: size,
             borderRadius: size / 2,
-            backgroundColor: spec.network ? '#FFFFFF' : colors.secondary,
+            backgroundColor: spec.network ? '#FFFFFF' : colors.primaryFill,
             borderWidth: spec.network ? StyleSheet.hairlineWidth : 0,
             borderColor: colors.border,
           },
@@ -108,7 +108,7 @@ export function CounterpartyLogo({ spec, size = 40 }: { spec: CounterpartyMarkSp
         ) : spec.network === 'VERVE' ? (
           <VerveMark height={Math.round(size * 0.26)} />
         ) : (
-          <Feather name="credit-card" size={Math.round(size * 0.45)} color={colors.mutedForeground} />
+          <Feather name="credit-card" size={Math.round(size * 0.45)} color={colors.primaryForeground} />
         )}
       </View>
     );

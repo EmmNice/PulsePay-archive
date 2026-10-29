@@ -183,9 +183,19 @@ function HomeScreen() {
         <TouchableOpacity
           onPress={() => router.push('/account')}
           accessibilityRole="button"
-          accessibilityLabel="My account"
+          accessibilityLabel={(user?.kycTier ?? 0) >= 1 ? 'My account, verified' : 'My account'}
         >
           <Avatar url={user?.profileImageUrl} size={44} fallback={initials(user ?? {})} radius={22} />
+          {/* A verified tick once identity (BVN, Tier 1+) is confirmed, as banking apps show. */}
+          {(user?.kycTier ?? 0) >= 1 ? (
+            <View
+              style={[styles.verifiedTick, { backgroundColor: colors.primaryFill, borderColor: colors.background }]}
+              testID="home-verified-tick"
+              accessibilityLabel="Verified"
+            >
+              <Feather name="check" size={9} color="#FFFFFF" />
+            </View>
+          ) : null}
         </TouchableOpacity>
         <View style={[styles.search, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Feather name="search" size={17} color={colors.mutedForeground} />
@@ -453,6 +463,17 @@ function HomeScreen() {
 }
 
 const styles = StyleSheet.create({
+  verifiedTick: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 17,
+    height: 17,
+    borderRadius: 9,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   flex: { flex: 1 },
   content: { paddingHorizontal: 16, gap: 24 },
   primarySections: { gap: 20 },

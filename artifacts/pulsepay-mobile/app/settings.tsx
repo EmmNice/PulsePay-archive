@@ -441,31 +441,6 @@ function SettingsScreen() {
           </View>
         </View>
 
-        {}
-        <View style={styles.section}>
-          <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>APP &amp; CONNECTION</Text>
-          <TouchableOpacity
-            style={[
-              styles.card,
-              styles.navRow,
-              { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius },
-            ]}
-            onPress={() => router.push('/diagnostics')}
-            accessibilityRole="button"
-            accessibilityLabel="App and connection diagnostics"
-            testID="settings-diagnostics"
-          >
-            <Feather name="activity" size={18} color={colors.mutedForeground} />
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.navRowTitle, { color: colors.foreground }]}>Diagnostics</Text>
-              <Text style={[styles.navRowSub, { color: colors.mutedForeground }]}>
-                App version, update status and what the app can reach
-              </Text>
-            </View>
-            <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
-          </TouchableOpacity>
-        </View>
-
         <TouchableOpacity
           style={[styles.logoutBtn, { backgroundColor: `${colors.destructive}12`, borderRadius: colors.radius }]}
           onPress={handleLogout}

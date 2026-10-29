@@ -91,7 +91,7 @@ export const BalanceCard = React.memo(function BalanceCard({
           </Text>
           {/* Icon only: a copy glyph that turns into a tick for a moment once copied. */}
           <View style={[styles.copyPill, { backgroundColor: colors.accent }]}>
-            <Feather name={copied ? 'check' : 'copy'} size={14} color={colors.accentForeground} />
+            <Feather name={copied ? 'check' : 'copy'} size={11} color={colors.accentForeground} />
           </View>
         </TouchableOpacity>
       ) : (
@@ -237,8 +237,8 @@ const styles = StyleSheet.create({
   copyPill: {
     alignItems: 'center',
     justifyContent: 'center',
-    width: 28,
-    height: 28,
-    borderRadius: 7,
+    width: 20,
+    height: 20,
+    borderRadius: 5,
   },
 });

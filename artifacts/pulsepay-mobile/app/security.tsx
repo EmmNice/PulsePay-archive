@@ -294,28 +294,6 @@ function SecurityCenterScreen() {
             colors={colors}
             last
           />
-          {/*
-            Why it is off, when the device could do it: a PIN, password or phone change revokes every
-            shortcut to the PIN on purpose, so the new PIN has to be proven once.
-          */}
-          {txnBioAvailable && !txnBioEnrolledHere && (
-            <View
-              style={[
-                styles.tip,
-                { backgroundColor: `${colors.primary}0E`, borderLeftColor: colors.primary },
-              ]}
-            >
-              <Feather name="info" size={13} color={colors.primary} style={{ marginTop: 1 }} />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.tipTitle, { color: colors.foreground }]}>Security Tip</Text>
-                <Text style={[styles.tipText, { color: colors.mutedForeground }]}>
-                  Had this on before? Changing your PIN, password or phone number switches it off
-                  on purpose, so a new PIN always has to be proven once. Turning it back on takes
-                  a single PIN entry.
-                </Text>
-              </View>
-            </View>
-          )}
 
         </View>
 
@@ -560,44 +538,6 @@ const styles = StyleSheet.create({
   postureText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19, marginTop: 3 },
   sectionTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15, marginTop: 8 },
   sectionHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: -6 },
-  /*
-   * The Security Tip banner.
-   *
-   * This was a row of grey 11.5pt text under a hairline, which is the same treatment as
-   * a disabled caption — so the one piece of copy on the screen that EXPLAINS a setting
-   * switching itself off looked like fine print and got skipped. The reported symptom
-   * ("I set my fingerprint and I don't know why it disappeared") is what happens when
-   * an explanation is present but unreadable.
-   *
-   * A tinted panel with a 3pt left accent reads as "this is telling you something"
-   * rather than "this is a legal footnote". Kept inside the card, below the rows it is
-   * about, so it stays attached to the setting rather than floating off as a general
-   * notice.
-   */
-  tip: {
-    flexDirection: 'row',
-    gap: 10,
-    marginHorizontal: 12,
-    marginBottom: 12,
-    padding: 12,
-    borderRadius: 10,
-    /*
-     * The accent is a left BORDER rather than a 3pt View.
-     *
-     * A sibling stripe has to be told the panel's height, and inside a flex row with
-     * wrapping text that height is not known until layout — so it either stretches
-     * (correct, and needs alignItems juggling) or comes out short and leaves a notch.
-     * A border is laid out by the same pass that sizes the panel.
-     */
-    borderLeftWidth: 3,
-  },
-  tipTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12 },
-  tipText: {
-    fontFamily: 'PlusJakartaSans_400Regular',
-    fontSize: 11.5,
-    lineHeight: 16.5,
-    marginTop: 3,
-  },
   card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: CARD_RADIUS, overflow: 'hidden' },
   list: { marginHorizontal: -16 },
   /*
