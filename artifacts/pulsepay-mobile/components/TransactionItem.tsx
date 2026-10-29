@@ -11,6 +11,8 @@ import {
   txTitle,
 } from '@/lib/transactionsLogic';
 import { recipientInitials } from '@/lib/transferLogic';
+import { markForTransaction } from '@/lib/counterpartyMark';
+import { CounterpartyLogo } from '@/components/CounterpartyLogo';
 import type { Transaction } from '@/lib/types';
 
 interface TransactionItemProps {
@@ -41,6 +43,8 @@ function TransactionItemComponent({ tx, myWalletId, onPress, inset = false, last
   const amount = parseAmount(tx.amount);
   // A transfer to or from a person shows their initials, the way banking apps show a contact.
   const initials = meta.category === 'transfer' && tx.counterpartyName ? recipientInitials(tx.counterpartyName) : '';
+  // The bank's, biller's or PulsePay's logo, the same one the transaction screen and receipt show.
+  const mark = markForTransaction(tx);
 
   const Container: React.ComponentType<any> = onPress ? TouchableOpacity : View;
 
@@ -58,7 +62,9 @@ function TransactionItemComponent({ tx, myWalletId, onPress, inset = false, last
         : {})}
     >
       <View style={[styles.iconWrap, { backgroundColor: colors.secondary }]}>
-        {initials ? (
+        {mark ? (
+          <CounterpartyLogo spec={mark} size={42} />
+        ) : initials ? (
           <Text style={[styles.initials, { color: colors.foreground }]}>{initials}</Text>
         ) : (
           <Feather name={iconName} size={18} color={colors.foreground} />
@@ -98,6 +104,7 @@ export const TransactionItem = React.memo(
     prev.tx.amount === next.tx.amount &&
     prev.tx.note === next.tx.note &&
     prev.tx.counterpartyName === next.tx.counterpartyName &&
+    prev.tx.counterpartyBankLogoUrl === next.tx.counterpartyBankLogoUrl &&
     prev.myWalletId === next.myWalletId &&
     prev.inset === next.inset &&
     prev.last === next.last,

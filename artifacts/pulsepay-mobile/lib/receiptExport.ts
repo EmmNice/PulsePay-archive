@@ -4,6 +4,7 @@ import * as Sharing from "expo-sharing";
 import { captureRef } from "react-native-view-shot";
 
 import { buildReceiptHtml, receiptFileName, type ReceiptData } from "./receipt";
+import { withLockSuppressed } from '@/lib/lockSuppression';
 
 export type ReceiptExportResult =
   | { ok: true; uri: string; fileName: string }
@@ -43,11 +44,11 @@ async function share(uri: string, mimeType: string, dialogTitle: string): Promis
   }
 
   try {
-    await Sharing.shareAsync(uri, {
+    await withLockSuppressed(() => Sharing.shareAsync(uri, {
       mimeType,
       dialogTitle,
       UTI: mimeType === "application/pdf" ? "com.adobe.pdf" : "public.png",
-    });
+    }));
     return { ok: true, uri, fileName };
   } catch (e: any) {
     return {

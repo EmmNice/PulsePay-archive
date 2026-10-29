@@ -122,6 +122,9 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
       appState.current = next;
       if (!signedIn) return;
 
+      // The camera or photo picker is open on purpose: that is not the customer leaving.
+      if (isLockSuppressed() && next !== 'active') return;
+
       if (next === 'background') {
         clearFuse();
         departed.current = true;

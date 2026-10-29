@@ -3,6 +3,7 @@ import * as Sharing from 'expo-sharing';
 
 import { apiDownload, ApiError } from './api';
 import { bytesToBase64, looksLikePdf } from './base64';
+import { withLockSuppressed } from '@/lib/lockSuppression';
 
 export type SavedFileResult =
   | { ok: true; uri: string; fileName: string }
@@ -40,11 +41,11 @@ export async function downloadAndShare(input: {
     if (!(await Sharing.isAvailableAsync())) {
       return { ok: false, reason: 'UNAVAILABLE', message: 'Sharing is not available on this device.' };
     }
-    await Sharing.shareAsync(uri, {
+    await withLockSuppressed(() => Sharing.shareAsync(uri, {
       mimeType: file.contentType,
       dialogTitle: input.dialogTitle,
       ...(isPdf ? { UTI: 'com.adobe.pdf' } : {}),
-    });
+    }));
     return { ok: true, uri, fileName };
   } catch (e: unknown) {
     return {

@@ -9,6 +9,7 @@ import { ScreenHeader } from '@/components/ScreenHeader';
 import { DOCUMENT_KINDS } from '@/lib/business';
 import { KYC_DOC_MAX_BYTES, isAcceptedDocumentName } from '@/lib/kyc';
 import { appAlert } from '@/lib/appDialog';
+import { withLockSuppressed } from '@/lib/lockSuppression';
 
 interface UploadedDoc {
   kind: string;
@@ -33,11 +34,11 @@ export default function BusinessDocumentsScreen() {
   const upload = useMutation({
     mutationFn: async ({ kind }: { kind: string }) => {
       const ImagePicker = await import('expo-image-picker');
-      const picked = await ImagePicker.launchImageLibraryAsync({
+      const picked = await withLockSuppressed(() => ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
         quality: 0.8,
         allowsMultipleSelection: false,
-      });
+      }));
       if (picked.canceled || !picked.assets?.[0]) return null;
 
       const asset = picked.assets[0];

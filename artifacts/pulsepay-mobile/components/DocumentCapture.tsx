@@ -15,6 +15,7 @@ import {
   type CapturedImage,
 } from '@/lib/kycTier2';
 import { appAlert } from '@/lib/appDialog';
+import { withLockSuppressed } from '@/lib/lockSuppression';
 
 async function compressToProviderLimit(
   uri: string,
@@ -112,10 +113,10 @@ export function DocumentCapture({
     }
     setBusy(true);
     try {
-      const result = await ImagePicker.launchCameraAsync({
+      const result = await withLockSuppressed(() => ImagePicker.launchCameraAsync({
         quality: 1,
         ...(selfie ? { cameraType: ImagePicker.CameraType.front } : {}),
-      });
+      }));
       if (result.canceled || !result.assets?.length) return;
       await accept(result.assets[0]);
     } finally {
@@ -134,11 +135,11 @@ export function DocumentCapture({
     }
     setBusy(true);
     try {
-      const result = await ImagePicker.launchImageLibraryAsync({
+      const result = await withLockSuppressed(() => ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
         quality: 1,
         allowsMultipleSelection: false,
-      });
+      }));
       if (result.canceled || !result.assets?.length) return;
       await accept(result.assets[0]);
     } finally {

@@ -31,6 +31,7 @@ import {
   memberSinceLabel,
 } from '@/lib/profileLogic';
 import { appAlert } from '@/lib/appDialog';
+import { withLockSuppressed } from '@/lib/lockSuppression';
 
 function Avatar({
   url,
@@ -130,12 +131,12 @@ function ProfileScreen() {
       );
       return;
     }
-    const result = await ImagePicker.launchImageLibraryAsync({
+    const result = await withLockSuppressed(() => ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
       quality: 0.7,
       allowsEditing: true,
       aspect: [1, 1],
-    });
+    }));
     if (result.canceled || !result.assets?.length) return;
     const asset = result.assets[0];
     uploadPhoto.mutate({

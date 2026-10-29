@@ -984,7 +984,7 @@ function CreateCardScreen() {
                     : `Restoring your ${activeIssuance.currency} card request…`}
               </Text>
               <Text style={[styles.explainText, { color: colors.mutedForeground }]}>
-                Request {activeIssuance.issuanceId.slice(0, 8)} · Leaving this screen does not cancel it.
+                Leaving this screen does not cancel it.
               </Text>
             </View>
           </View>

@@ -22,6 +22,7 @@ import { api, ApiError, formatNaira } from '@/lib/api';
 import { Button } from '@/components/Button';
 import { FormInput } from '@/components/FormInput';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
+import { withLockSuppressed } from '@/lib/lockSuppression';
 
 interface Option {
   id: string;
@@ -133,8 +134,8 @@ function LimitUpgradeScreen() {
       }
       const result =
         from === 'camera'
-          ? await ImagePicker.launchCameraAsync({ quality: 0.8 })
-          : await ImagePicker.launchImageLibraryAsync({ quality: 0.8 });
+          ? await withLockSuppressed(() => ImagePicker.launchCameraAsync({ quality: 0.8 }))
+          : await withLockSuppressed(() => ImagePicker.launchImageLibraryAsync({ quality: 0.8 }));
       if (result.canceled || !result.assets?.length) return;
       const asset = result.assets[0]!;
       setDoc({

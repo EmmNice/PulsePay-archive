@@ -5,6 +5,7 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { Button } from '@/components/Button';
 import { appAlert } from '@/lib/appDialog';
+import { withLockSuppressed } from '@/lib/lockSuppression';
 
 export function SelfieCapture({
   value,
@@ -35,12 +36,12 @@ export function SelfieCapture({
         return;
       }
 
-      const result = await ImagePicker.launchCameraAsync({
+      const result = await withLockSuppressed(() => ImagePicker.launchCameraAsync({
         cameraType: ImagePicker.CameraType.front,
         quality: 0.6,
         base64: true,
         allowsEditing: false,
-      });
+      }));
 
       if (result.canceled || !result.assets?.length) return;
 

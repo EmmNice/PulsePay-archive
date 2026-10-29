@@ -44,6 +44,7 @@ import {
 import { queryClient } from '@/lib/queryClient';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import { appAlert } from '@/lib/appDialog';
+import { withLockSuppressed } from '@/lib/lockSuppression';
 
 function NameChangeScreen() {
   const colors = useColors();
@@ -256,12 +257,12 @@ function NameChangeScreen() {
     }
     const result =
       source === 'camera'
-        ? await ImagePicker.launchCameraAsync({ quality: 0.8 })
-        : await ImagePicker.launchImageLibraryAsync({
+        ? await withLockSuppressed(() => ImagePicker.launchCameraAsync({ quality: 0.8 }))
+        : await withLockSuppressed(() => ImagePicker.launchImageLibraryAsync({
             mediaTypes: ['images'],
             quality: 0.8,
             allowsMultipleSelection: false,
-          });
+          }));
     if (result.canceled || !result.assets?.length) return;
 
     const picked = proofFromAsset(result.assets[0]!);
