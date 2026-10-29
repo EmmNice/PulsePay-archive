@@ -45,8 +45,17 @@ import { markFinNeedsFreshThread } from '@/lib/finThreadReset';
 export function AppLockGate({ children }: { children: React.ReactNode }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { user, isLoading, biometricEnabled, biometricUnlock, unlockWithPassword, logout, resetFinThread, disableBiometric } =
-    useAuth();
+  const {
+    user,
+    isLoading,
+    sessionCheckFailed,
+    biometricEnabled,
+    biometricUnlock,
+    unlockWithPassword,
+    logout,
+    resetFinThread,
+    disableBiometric,
+  } = useAuth();
   /*
    * Whether this phone has an app passcode. `null` means not read yet: the lock waits for the
    * answer, because deciding with a stale `false` is what showed the password to passcode users.
@@ -140,7 +149,10 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (isLoading) return;
     if (!signedIn) {
-      sawSignedOut.current = true;
+      // A session check that could not reach the server is NOT a sign-out: the session is still
+      // stored, and when the connection comes back the customer is restored without typing a
+      // password. Counting it as one skipped the passcode after every slow launch.
+      if (!sessionCheckFailed) sawSignedOut.current = true;
       setLocked(false);
       return;
     }
@@ -154,7 +166,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
       return;
     }
     void evaluateLock();
-  }, [isLoading, signedIn, evaluateLock]);
+  }, [isLoading, signedIn, sessionCheckFailed, evaluateLock]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (next) => {
