@@ -212,24 +212,6 @@ function SettingsScreen() {
     }
   };
 
-  const handleLogout = () => {
-    appAlert(
-      'Sign out?',
-      'You will need your password, or quick sign-in, to get back in.',
-      [
-        {
-          text: 'Sign out',
-          style: 'destructive',
-          onPress: async () => {
-            await logout();
-            router.replace('/(auth)/login');
-          },
-        },
-        { text: 'Cancel', style: 'cancel' },
-      ],
-      { icon: 'log-out' },
-    );
-  };
 
   const handleSetPin = () => {
     router.push('/(auth)/pin-setup');
@@ -441,14 +423,7 @@ function SettingsScreen() {
           </View>
         </View>
 
-        <TouchableOpacity
-          style={[styles.logoutBtn, { backgroundColor: `${colors.destructive}12`, borderRadius: colors.radius }]}
-          onPress={handleLogout}
-        >
-          <Feather name="log-out" size={18} color={colors.destructive} />
-          <Text style={[styles.logoutText, { color: colors.destructive }]}>Sign out</Text>
-        </TouchableOpacity>
-
+        {/* Sign out lives on More only; this screen is preferences. */}
         <TouchableOpacity
           style={styles.closeAccount}
           onPress={() => router.push('/close-account')}
@@ -604,8 +579,6 @@ const styles = StyleSheet.create({
   rowHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: 2 },
   closeAccount: { alignItems: 'center', paddingVertical: 14 },
   closeAccountText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13.5, textDecorationLine: 'underline' },
-  logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, padding: 14 },
-  logoutText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   navRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14, paddingHorizontal: 14 },
   navRowTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
   navRowSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: 2 },
