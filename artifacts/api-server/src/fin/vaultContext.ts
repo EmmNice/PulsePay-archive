@@ -25,7 +25,7 @@
 //
 // `describeCadence` turns (frequency, executionDay, executionHour, executionMinute) into
 // "every Monday at 09:00" using the same ISO day numbering the DB check constraint enforces
-// (1 = Monday … 7 = Sunday, and 1–28 for monthly). Handing the model four numeric columns and
+// (1 = Monday … 7 = Sunday, and 1–31 for monthly). Handing the model four numeric columns and
 // asking it to phrase them is how "every Monday" becomes "every month on the 1st".
 //
 // ## What is deliberately NOT here
@@ -131,7 +131,7 @@ export function describeCadence(params: {
 
   if (frequency === "monthly") {
     const day = Number(params.executionDay);
-    if (!Number.isInteger(day) || day < 1 || day > 28) return "";
+    if (!Number.isInteger(day) || day < 1 || day > 31) return "";
     return `on the ${ordinal(day)} of every month${at}`;
   }
 

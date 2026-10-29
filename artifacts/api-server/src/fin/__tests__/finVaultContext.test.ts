@@ -93,7 +93,7 @@ describe("the cadence is described from the schedule columns", () => {
   it("returns nothing rather than guessing when the columns do not establish a cadence", () => {
     expect(describeCadence({ frequency: "weekly", executionDay: null, executionHour: 9 })).toBe("");
     expect(describeCadence({ frequency: "weekly", executionDay: 9, executionHour: 9 })).toBe("");
-    expect(describeCadence({ frequency: "monthly", executionDay: 31, executionHour: 9 })).toBe("");
+    expect(describeCadence({ frequency: "monthly", executionDay: 32, executionHour: 9 })).toBe("");
     expect(describeCadence({ frequency: "quarterly", executionHour: 9 })).toBe("");
     expect(describeCadence({ frequency: null })).toBe("");
   });

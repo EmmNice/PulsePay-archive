@@ -101,8 +101,8 @@ describe("Fin knows the Vault terms", () => {
   });
 
   it("describes the Auto Fund cadences the product actually supports", () => {
-    expect(prompt).toMatch(/monthly on a chosen day from 1 to 28/i);
-    expect(prompt).toMatch(/29, 30 and 31 do not exist in every month/i);
+    expect(prompt).toMatch(/monthly on any chosen day from 1 to 31/i);
+    expect(prompt).toMatch(/goes on the last day of the month/i);
   });
 
   it("refuses to dress a Vault up as an investment", () => {

@@ -146,7 +146,7 @@ export function VaultAutoFundForm({
       </View>
       {draft.frequency === 'monthly' ? (
         <Text style={[styles.hint, { color: colors.mutedForeground, marginTop: -10 }]}>
-          Up to the {ordinal(maxMonthlyDay)}, so the date exists in every month.
+          In months without that day, it goes on the last day of the month.
         </Text>
       ) : null}
 

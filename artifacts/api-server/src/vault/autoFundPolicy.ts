@@ -24,7 +24,8 @@ export type SkipReason =
   | "schedule_inactive"
   | "past_end_date";
 
-export const MAX_MONTHLY_DAY = 28;
+/** Any day of the month. In a shorter month the payment goes on its last day (the 31st → 30 April, 28 February). */
+export const MAX_MONTHLY_DAY = 31;
 
 /**
  * Auto Fund is offered on LOCKED vaults only.
@@ -159,8 +160,7 @@ function addUtcMonths(d: Date, months: number): Date {
 }
 
 /**
- * Day 1 to 31. Vault auto-fund only ever stores 1 to 28 (validated against MAX_MONTHLY_DAY);
- * scheduled transfers may store 29 to 31, which `monthlyDayIn` moves to a short month's last day.
+ * Day 1 to 31. A day the month does not have is moved to its last day by `monthlyDayIn`.
  */
 function clampMonthlyDay(day: number): number {
   if (!Number.isInteger(day) || day < 1) return 1;
@@ -254,7 +254,7 @@ export function validateCadence(input: CadenceInput): CadenceValidation {
   if (frequency === "monthly" && (day < 1 || day > MAX_MONTHLY_DAY)) {
     return {
       ok: false,
-      message: `Day of the month must be 1 to ${MAX_MONTHLY_DAY}, so the date exists in every month.`,
+      message: `Day of the month must be 1 to ${MAX_MONTHLY_DAY}.`,
     };
   }
 

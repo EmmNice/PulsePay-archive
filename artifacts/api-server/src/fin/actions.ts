@@ -230,7 +230,7 @@ export function parseSavingCadence(text: string): ParsedCadence | null {
   const monthDay = /\b(?:on\s+the\s+)?(\d{1,2})(?:st|nd|rd|th)\s+of\s+(?:every|each)\s+month\b/.exec(s);
   if (monthDay) {
     const day = Number(monthDay[1]);
-    if (day >= 1 && day <= 28) {
+    if (day >= 1 && day <= 31) {
       return { frequency: "monthly", executionDay: day, phrase: `on the ${day}th of every month` };
     }
   }

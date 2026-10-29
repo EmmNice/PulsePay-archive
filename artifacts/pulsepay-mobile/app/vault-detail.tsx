@@ -167,7 +167,7 @@ function VaultDetailScreen() {
     queryFn: () => api.get<{ maxMonthlyDay: number }>('/api/vault/auto-fund/limits'),
     staleTime: Infinity,
   });
-  const maxMonthlyDay = limitsQ.data?.maxMonthlyDay ?? 28;
+  const maxMonthlyDay = limitsQ.data?.maxMonthlyDay ?? 31;
 
   const invalidateAll = () => {
     void queryClient.invalidateQueries({ queryKey: ['vault', params.id] });

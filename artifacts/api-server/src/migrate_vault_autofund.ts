@@ -115,10 +115,11 @@ export async function runVaultAutoFundMigration(): Promise<void> {
     ],
     [
       "vault_auto_fund_schedules",
-      "vault_autofund_day_in_range",
+      // Any day of the month; a short month runs on its last day (see monthlyDayIn).
+      "vault_autofund_day_in_range_31",
       `(frequency = 'daily' AND execution_day IS NULL)
        OR (frequency = 'weekly' AND execution_day BETWEEN 1 AND 7)
-       OR (frequency = 'monthly' AND execution_day BETWEEN 1 AND 28)`,
+       OR (frequency = 'monthly' AND execution_day BETWEEN 1 AND 31)`,
     ],
     [
       "vault_auto_fund_schedules",
@@ -136,6 +137,9 @@ export async function runVaultAutoFundMigration(): Promise<void> {
       "status <> 'funded' OR transaction_id IS NOT NULL",
     ],
   ];
+
+  // The 1-to-28 version is replaced by the 1-to-31 one above.
+  await pool.query(`ALTER TABLE vault_auto_fund_schedules DROP CONSTRAINT IF EXISTS vault_autofund_day_in_range`);
 
   for (const [table, name, expression] of checks) {
     await pool.query(`
