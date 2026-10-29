@@ -19,9 +19,26 @@ interface StaffMe {
 }
 
 /** Resize to a 256px square JPEG in the browser, so the upload is small. */
+/**
+ * Read the file as a data: URL. The console's Content-Security-Policy allows data: images but not
+ * blob:, so an object URL is refused and every photo looked unreadable.
+ */
+function readAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("Could not read that file."));
+    reader.readAsDataURL(file);
+  });
+}
+
 async function toSquareJpeg(file: File, size = 256): Promise<string> {
-  const url = URL.createObjectURL(file);
-  try {
+  if (file.type && !file.type.startsWith("image/")) throw new Error("Choose a photo (JPG or PNG).");
+  if (/heic|heif/i.test(file.type) || /\.(heic|heif)$/i.test(file.name)) {
+    throw new Error("iPhone HEIC photos can't be read by the browser. Choose a JPG or PNG instead.");
+  }
+  const url = await readAsDataUrl(file);
+  {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const i = new Image();
       i.onload = () => resolve(i);
@@ -46,8 +63,6 @@ async function toSquareJpeg(file: File, size = 256): Promise<string> {
       size,
     );
     return canvas.toDataURL("image/jpeg", 0.85);
-  } finally {
-    URL.revokeObjectURL(url);
   }
 }
 

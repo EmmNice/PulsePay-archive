@@ -255,6 +255,10 @@ async function refundNetworks(rows: readonly CounterpartySource[]): Promise<Map<
   return out;
 }
 
+function withRefundNetwork(note: string, network: string): string {
+  return note.replace(/^(Refund: [^#(]+?)\s*(#|$)/, `$1 (${network}) $2`).trim();
+}
+
 export async function withCounterparties<T extends CounterpartySource>(
   rows: readonly T[],
   myWalletId: number,
@@ -288,10 +292,10 @@ export async function withCounterparties<T extends CounterpartySource>(
 
     const network = refundNetwork.get(row.id);
     // "Refund: airtime #43 …" → "Refund: airtime (Glo) #43 …", for display only; the row is unchanged.
-    const sourceNote = network && row.note ? row.note.replace(/^(Refund: [^#(]+?)\s*(#|$)/, `$1 (${network}) $2`).trim() : row.note;
-    const cleanNote = sanitizeCustomerNote(sourceNote);
+    const sanitized = sanitizeCustomerNote(row.note);
+    const cleanNote = network && sanitized ? withRefundNetwork(sanitized, network) : sanitized;
     const noteOverride =
-      sourceNote && cleanNote !== row.note ? { note: cleanNote } : {};
+      row.note && cleanNote !== row.note ? { note: cleanNote } : {};
 
     const displayTitle = sanitizeProductTitle(cleanNote);
     const titleOverride = displayTitle && displayTitle !== cleanNote ? { displayTitle } : {};
