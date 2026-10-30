@@ -48,6 +48,8 @@ import { onFinThreadReset } from '@/lib/finThreadReset';
 import type { Wallet } from '@/lib/types';
 import { FinMark } from '@/components/brand/FinMark';
 import { PinSheet } from '@/components/PinSheet';
+import { FinLive } from '@/components/FinLive';
+import { listen, requestMicPermission, speak, stopSpeaking, voiceAvailable } from '@/lib/finVoice';
 
 const AT_BOTTOM_THRESHOLD_PX = 96;
 
@@ -155,9 +157,9 @@ export default function MoneyAIScreen() {
     setAtBottom(distance < AT_BOTTOM_THRESHOLD_PX);
   };
 
-  const sendMessage = async (text: string) => {
+  const sendMessage = async (text: string, opts: { voice?: boolean } = {}): Promise<string> => {
     const body = text.trim();
-    if (!body || sending) return;
+    if (!body || sending) return '';
     setInput('');
     const optimistic: FinMessageModel = { role: 'user', text: body, ts: Date.now(), sending: true };
     setMessages((prev) => [...prev, optimistic]);
@@ -168,7 +170,7 @@ export default function MoneyAIScreen() {
         degraded?: boolean;
         actions?: FinAction[];
         destinations?: FinDestination[];
-      }>('/api/ai/money-chat', { message: body }, { timeoutMs: FIN_REQUEST_TIMEOUT_MS });
+      }>('/api/ai/money-chat', { message: body, ...(opts.voice ? { voice: true } : {}) }, { timeoutMs: FIN_REQUEST_TIMEOUT_MS });
       setMessages((prev) => [
         ...prev.map((m) => (m === optimistic ? { ...m, sending: false } : m)),
         {
@@ -186,15 +188,61 @@ export default function MoneyAIScreen() {
       ]);
       qc.invalidateQueries({ queryKey: CONVERSATION_KEY });
       qc.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
+      return data.reply ?? 'I could not answer that just now. Please try again.';
     } catch (err) {
+      const failure = finFailureReply(err);
       setMessages((prev) => [
         ...prev.map((m) => (m === optimistic ? { ...m, sending: false } : m)),
-        { role: 'assistant', text: finFailureReply(err), ts: Date.now() },
+        { role: 'assistant', text: failure, ts: Date.now() },
       ]);
+      return failure;
     } finally {
       setSending(false);
     }
   };
+
+  // ── Voice ────────────────────────────────────────────────────────────────────────────────
+  // Tap the mic to say one question; Fin answers aloud and in the chat. "Live" is a hands-free
+  // conversation. Both need a build with the speech modules; without them neither button shows.
+  const canVoice = voiceAvailable();
+  const [listening, setListening] = useState(false);
+  const [liveOpen, setLiveOpen] = useState(false);
+  const stopMic = useRef<() => void>(() => {});
+
+  const onMic = async () => {
+    if (listening) {
+      stopMic.current();
+      return;
+    }
+    stopSpeaking();
+    if (!(await requestMicPermission())) {
+      setMessages((prev) => [
+        ...prev,
+        { role: 'assistant', text: 'I need microphone access to hear you. You can turn it on in your phone settings.', ts: Date.now() },
+      ]);
+      return;
+    }
+    setListening(true);
+    stopMic.current = listen({
+      onPartial: (t) => setInput(t),
+      onError: (message) => {
+        setListening(false);
+        setInput('');
+        setMessages((prev) => [...prev, { role: 'assistant', text: message, ts: Date.now() }]);
+      },
+      onFinal: async (t) => {
+        setListening(false);
+        if (!t) {
+          setInput('');
+          return;
+        }
+        const answer = await sendMessage(t, { voice: true });
+        void speak(answer);
+      },
+    });
+  };
+
+  useEffect(() => () => stopSpeaking(), []);
 
   const confirmAction = async (messageIndex: number, actionIndex: number) => {
     const action = messages[messageIndex]?.actions?.[actionIndex];
@@ -502,21 +550,61 @@ export default function MoneyAIScreen() {
           <TextInput
             value={input}
             onChangeText={setInput}
-            placeholder="Ask about your finances…"
+            placeholder={listening ? 'Listening…' : 'Ask about your finances…'}
             placeholderTextColor={colors.mutedForeground}
             style={[styles.composerInput, { backgroundColor: colors.card, borderColor: colors.border, color: colors.foreground }]}
             multiline
           />
-          <TouchableOpacity
-            onPress={() => sendMessage(input)}
-            disabled={!input.trim() || sending}
-            style={[styles.sendBtn, { backgroundColor: colors.primaryFill, opacity: !input.trim() || sending ? 0.4 : 1 }]}
-            accessibilityLabel="Send"
-          >
-            <Feather name="send" size={18} color={colors.primaryForeground} />
-          </TouchableOpacity>
+          {canVoice && !input.trim() && !listening ? (
+            <>
+              <TouchableOpacity
+                onPress={() => void onMic()}
+                disabled={sending}
+                style={[styles.sendBtn, { backgroundColor: colors.card, borderColor: colors.border, borderWidth: 1, opacity: sending ? 0.4 : 1 }]}
+                accessibilityLabel="Speak to Fin"
+                testID="fin-mic"
+              >
+                <Feather name="mic" size={19} color={colors.foreground} />
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setLiveOpen(true)}
+                disabled={sending}
+                style={[styles.sendBtn, { backgroundColor: colors.primaryFill, opacity: sending ? 0.4 : 1 }]}
+                accessibilityLabel="Start a live voice conversation with Fin"
+                testID="fin-live"
+              >
+                <Feather name="radio" size={19} color={colors.primaryForeground} />
+              </TouchableOpacity>
+            </>
+          ) : listening ? (
+            <TouchableOpacity
+              onPress={() => void onMic()}
+              style={[styles.sendBtn, { backgroundColor: colors.destructive }]}
+              accessibilityLabel="Stop listening"
+              testID="fin-mic-stop"
+            >
+              <Feather name="square" size={16} color="#FFFFFF" />
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity
+              onPress={() => sendMessage(input)}
+              disabled={!input.trim() || sending}
+              style={[styles.sendBtn, { backgroundColor: colors.primaryFill, opacity: !input.trim() || sending ? 0.4 : 1 }]}
+              accessibilityLabel="Send"
+            >
+              <Feather name="send" size={18} color={colors.primaryForeground} />
+            </TouchableOpacity>
+          )}
         </View>
       </KeyboardAvoidingView>
+
+      {canVoice ? (
+        <FinLive
+          visible={liveOpen}
+          onClose={() => setLiveOpen(false)}
+          ask={(text) => sendMessage(text, { voice: true })}
+        />
+      ) : null}
 
       <HistorySheet
         visible={historyOpen}

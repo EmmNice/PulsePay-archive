@@ -116,6 +116,21 @@ async function generateWithChain(params: {
   throw lastError ?? classifyAIError(chain[0] ?? "bedrock", new Error("No AI provider available"));
 }
 
+/**
+ * Appended to Fin's system prompt when the customer is speaking to Fin. The reply is read aloud
+ * by the phone, so it must sound like a person talking, not a formatted message.
+ */
+const FIN_VOICE_RULES = `
+
+## VOICE CONVERSATION
+The customer is talking to you by voice and your reply will be read aloud.
+- Answer in one to three short sentences, the way a calm financial adviser speaks. Lead with the answer.
+- No lists, headings, bullet points, emojis, tables or markdown.
+- Say amounts the way people say them: "twelve thousand five hundred naira", not "₦12,500.00".
+- Do not read out account numbers, references or long codes. Say they are on screen instead.
+- If something needs the customer to confirm or type, say so briefly; it will appear on screen.
+- End with a short follow-up question only when it genuinely helps.`;
+
 export const AIService = {
   async askGeneralAssistant(params: {
     message: string;
@@ -173,13 +188,15 @@ export const AIService = {
     history?: AIMessage[];
     /** Absolute route deadline; the provider chain also enforces its own smaller budget. */
     deadlineAt?: number;
+    /** The customer is talking to Fin by voice: the reply will be read aloud. */
+    voice?: boolean;
   }): Promise<AssistantReply> {
     const { text: safeMessage, redactions } = prepareForModel(params.message);
     if (redactions.length) {
       console.warn(`[AI] redacted from Fin input: ${redactions.join(", ")}`);
     }
 
-    const systemPrompt = buildFinSystemPrompt(params.context);
+    const systemPrompt = buildFinSystemPrompt(params.context) + (params.voice ? FIN_VOICE_RULES : "");
     const { text: safeSystemPrompt, redactions: promptRedactions } = prepareForModel(systemPrompt);
     if (promptRedactions.length) {
       console.warn(`[AI] redacted from Fin context: ${promptRedactions.join(", ")}`);

@@ -23,7 +23,7 @@
     "android": {
       "package": "ng.com.pulsepay.app",
       "googleServicesFile": "./google-services.json",
-      "versionCode": 22,
+      "versionCode": 23,
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "monochromeImage": "./assets/images/adaptive-icon-monochrome.png",
@@ -69,6 +69,16 @@
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "PulsePay uses the microphone so you can talk to Fin, your financial assistant.",
+          "speechRecognitionPermission": "PulsePay turns what you say to Fin into text so Fin can answer you.",
+          "androidSpeechServicePackages": [
+            "com.google.android.googlequicksearchbox"
+          ]
+        }
+      ],
       [
         "expo-router",
         {

@@ -1,0 +1,220 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Animated, Easing, Modal, Pressable, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Feather } from '@expo/vector-icons';
+
+import { useColors } from '@/hooks/useColors';
+import { FinMark } from '@/components/brand/FinMark';
+import { listen, requestMicPermission, speak, stopListening, stopSpeaking } from '@/lib/finVoice';
+
+type Phase = 'listening' | 'thinking' | 'speaking' | 'paused' | 'error';
+
+const PHASE_LABEL: Record<Phase, string> = {
+  listening: 'Listening…',
+  thinking: 'Thinking…',
+  speaking: 'Tap to interrupt',
+  paused: 'Tap to talk',
+  error: 'Tap to try again',
+};
+
+/**
+ * Live voice conversation with Fin, PulsePay's financial assistant.
+ *
+ * A loop: listen to one sentence, send it to Fin, read the answer aloud, listen again. Tapping
+ * the mark while Fin is speaking cuts it off and listens straight away, as in other voice
+ * assistants. Everything said is also added to the Fin chat, so the conversation is on screen
+ * afterwards. Fin never asks for a PIN, password or code by voice; anything that moves money
+ * still appears in the chat to confirm.
+ */
+export function FinLive({
+  visible,
+  onClose,
+  ask,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  /** Sends what the customer said to Fin and resolves with Fin's spoken reply. */
+  ask: (text: string) => Promise<string>;
+}) {
+  const colors = useColors();
+  const insets = useSafeAreaInsets();
+  const [phase, setPhase] = useState<Phase>('paused');
+  const [heard, setHeard] = useState('');
+  const [reply, setReply] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const open = useRef(false);
+  const stopRef = useRef<() => void>(() => {});
+  const pulse = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    const active = phase === 'listening' || phase === 'speaking';
+    if (!active) {
+      pulse.stopAnimation();
+      pulse.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 1, duration: 700, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 0, duration: 700, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [phase, pulse]);
+
+  const startListening = useCallback(() => {
+    if (!open.current) return;
+    stopSpeaking();
+    setError(null);
+    setHeard('');
+    setPhase('listening');
+    stopRef.current = listen({
+      onPartial: (t) => setHeard(t),
+      onError: (message) => {
+        if (!open.current) return;
+        setError(message);
+        setPhase('error');
+      },
+      onFinal: async (text) => {
+        if (!open.current) return;
+        if (!text) {
+          setPhase('paused');
+          return;
+        }
+        setHeard(text);
+        setPhase('thinking');
+        const answer = await ask(text).catch(() => 'Sorry, I could not answer that just now. Please try again.');
+        if (!open.current) return;
+        setReply(answer);
+        setPhase('speaking');
+        await speak(answer);
+        // Keep the conversation going hands-free, unless the customer closed it or interrupted.
+        if (open.current) startListening();
+      },
+    });
+  }, [ask]);
+
+  useEffect(() => {
+    if (!visible) return;
+    open.current = true;
+    setReply('');
+    setHeard('');
+    void requestMicPermission().then((ok) => {
+      if (!open.current) return;
+      if (!ok) {
+        setError('PulsePay needs microphone access to hear you. Turn it on in your phone settings.');
+        setPhase('error');
+        return;
+      }
+      startListening();
+    });
+    return () => {
+      open.current = false;
+      stopListening();
+      stopSpeaking();
+    };
+  }, [visible, startListening]);
+
+  const onOrbPress = () => {
+    if (phase === 'listening') {
+      stopRef.current();
+      return;
+    }
+    if (phase === 'thinking') return;
+    startListening();
+  };
+
+  const close = () => {
+    open.current = false;
+    stopListening();
+    stopSpeaking();
+    setPhase('paused');
+    onClose();
+  };
+
+  const scale = pulse.interpolate({ inputRange: [0, 1], outputRange: [1, phase === 'speaking' ? 1.12 : 1.06] });
+  const halo = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.18, 0.35] });
+
+  return (
+    <Modal visible={visible} animationType="fade" onRequestClose={close} statusBarTranslucent>
+      <View style={[styles.screen, { backgroundColor: colors.background, paddingTop: insets.top + 12, paddingBottom: insets.bottom + 24 }]}>
+        <View style={styles.top}>
+          <Text style={[styles.title, { color: colors.foreground }]}>Fin Live</Text>
+          <Text style={[styles.sub, { color: colors.mutedForeground }]}>Your financial assistant</Text>
+        </View>
+
+        <View style={styles.middle}>
+          <Pressable
+            onPress={onOrbPress}
+            accessibilityRole="button"
+            accessibilityLabel={PHASE_LABEL[phase]}
+            testID="fin-live-orb"
+          >
+            <Animated.View style={[styles.halo, { backgroundColor: colors.primaryFill, opacity: halo, transform: [{ scale }] }]} />
+            <Animated.View style={[styles.orb, { backgroundColor: colors.primaryFill, transform: [{ scale }] }]}>
+              {phase === 'listening' ? (
+                <Feather name="mic" size={44} color={colors.primaryForeground} />
+              ) : (
+                <View style={{ opacity: phase === 'thinking' ? 0.6 : 1 }}>
+                  <FinMark size={56} variant="line" color={colors.primaryForeground} />
+                </View>
+              )}
+            </Animated.View>
+          </Pressable>
+          <Text style={[styles.phase, { color: colors.foreground }]} testID="fin-live-phase">
+            {PHASE_LABEL[phase]}
+          </Text>
+          <View style={styles.captions}>
+            {heard ? (
+              <Text style={[styles.heard, { color: colors.mutedForeground }]} numberOfLines={3}>
+                “{heard}”
+              </Text>
+            ) : null}
+            {error ? (
+              <Text style={[styles.reply, { color: colors.destructive }]}>{error}</Text>
+            ) : reply && phase !== 'listening' ? (
+              <Text style={[styles.reply, { color: colors.foreground }]} numberOfLines={6}>
+                {reply}
+              </Text>
+            ) : null}
+          </View>
+        </View>
+
+        <View style={styles.bottom}>
+          <Text style={[styles.note, { color: colors.mutedForeground }]}>
+            Never say your PIN, password or codes. Anything that moves money appears in the chat to confirm.
+          </Text>
+          <TouchableOpacity
+            onPress={close}
+            style={[styles.end, { backgroundColor: colors.destructive }]}
+            accessibilityRole="button"
+            accessibilityLabel="End voice conversation"
+            testID="fin-live-end"
+          >
+            <Feather name="x" size={26} color="#FFFFFF" />
+          </TouchableOpacity>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+const ORB = 132;
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, paddingHorizontal: 28, justifyContent: 'space-between' },
+  top: { alignItems: 'center', gap: 4 },
+  title: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 18 },
+  sub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
+  middle: { alignItems: 'center', gap: 22 },
+  halo: { position: 'absolute', width: ORB + 56, height: ORB + 56, borderRadius: (ORB + 56) / 2, left: -28, top: -28 },
+  orb: { width: ORB, height: ORB, borderRadius: ORB / 2, alignItems: 'center', justifyContent: 'center' },
+  phase: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 16, marginTop: 18 },
+  captions: { minHeight: 140, alignItems: 'center', gap: 12 },
+  heard: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', lineHeight: 20 },
+  reply: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 16, textAlign: 'center', lineHeight: 23 },
+  bottom: { alignItems: 'center', gap: 18 },
+  note: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, textAlign: 'center', lineHeight: 17 },
+  end: { width: 64, height: 64, borderRadius: 32, alignItems: 'center', justifyContent: 'center' },
+});

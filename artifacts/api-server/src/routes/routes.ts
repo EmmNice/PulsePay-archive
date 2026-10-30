@@ -15523,6 +15523,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         context,
         history: priorTurns,
         deadlineAt: finDeadlineAt,
+        voice: req.body?.voice === true,
       });
 
       if (res.headersSent) return;
