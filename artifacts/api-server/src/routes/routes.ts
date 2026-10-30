@@ -435,6 +435,7 @@ import { registerEmailAdminRoutes } from "../email/adminRoutes";
 import { registerBillCatalogueAdminRoutes } from "../billCatalogue/adminRoutes";
 import { registerVoucherRoutes } from "../vouchers/routes";
 import { registerMoneyManagerRoutes } from "../moneyManager/routes";
+import { looksLikePidgin, PIDGIN_TURN_INSTRUCTION } from "../fin/language";
 import { buildOverview as buildMoneyManagerOverview } from "../moneyManager/overview";
 import { toFinContext as toMoneyManagerFinContext, type MoneyManagerContext } from "../moneyManager/finContext";
 import { registerVoucherWebhookRoute } from "../vouchers/webhookRoute";
@@ -15545,6 +15546,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // "Remind me to pay rent" is tracking a bill, not moving money, when that is what was offered.
       const offeredBillTracking = offeredActions.some((a) => a.kind === "track_bill");
       if (looksLikeMoneyMovement(message) && !offeredBillTracking) turnInstructions.push(MONEY_MOVEMENT_REFUSAL);
+      if (looksLikePidgin(message)) turnInstructions.push(PIDGIN_TURN_INSTRUCTION);
       if (turnInstructions.length) context.turnInstructions = turnInstructions;
 
       /*

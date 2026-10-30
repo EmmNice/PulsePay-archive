@@ -154,7 +154,19 @@ describe("what Fin is told", () => {
 describe("Fin answers in the customer's language", () => {
   it("replies in Pidgin to Pidgin, typed or spoken", async () => {
     const { buildFinVoiceStandard } = await import("../../ai/prompts/finVoice.js");
-    expect(buildFinVoiceStandard()).toContain("If the customer writes in Nigerian Pidgin, answer in simple, respectful Nigerian Pidgin");
+    expect(buildFinVoiceStandard()).toContain("your whole reply is in simple, respectful Nigerian Pidgin");
+  });
+
+  it("recognises Pidgin, and does not mistake English for it", async () => {
+    const { looksLikePidgin } = await import("../../fin/language.js");
+    for (const m of ["Abeg, how much I fit spend till my next salary?", "wetin I spend for data", "I don pay my DStv?", "how far, my money dey ok?"]) {
+      expect(looksLikePidgin(m), m).toBe(true);
+    }
+    for (const m of ["How much can I spend until payday?", "What did I spend on data in October?", "Is my Dangote shares payment done?"]) {
+      expect(looksLikePidgin(m), m).toBe(false);
+    }
+    const routes = read("routes", "routes.ts");
+    expect(routes).toContain("if (looksLikePidgin(message)) turnInstructions.push(PIDGIN_TURN_INSTRUCTION);");
   });
 });
 
