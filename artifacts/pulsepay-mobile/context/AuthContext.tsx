@@ -1,7 +1,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { router } from 'expo-router';
-import { onSessionExpired, resetSessionExpiryLatch } from '@/lib/sessionExpiry';
+import { notifySessionExpired, onSessionExpired, resetSessionExpiryLatch } from '@/lib/sessionExpiry';
+import {
+  BACKGROUND_SESSION_RETRY_MS,
+  readRememberedUser,
+  REMEMBERED_LAUNCH_WAIT_MS,
+  rememberUser,
+  settlesWithin,
+} from '@/lib/rememberedUser';
 import {
   consumeFinAwaySince,
   markFinAwaySince,
@@ -228,17 +235,79 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await resetFinThread();
   }, [resetFinThread]);
 
+  /*
+   * Open the app from the profile remembered on this phone, for a launch on a network too slow to
+   * answer the session check in time. The check itself carries on in the background.
+   */
+  const openFromRememberedUser = async (remembered: User, startedEpoch: number): Promise<boolean> => {
+    if (!commitAuthPrincipal(startedEpoch, String(remembered.id))) return false;
+    setUser(remembered);
+    setSessionCheckFailed(false);
+    const age = await hydrateQueryCache(remembered.id, startedEpoch);
+    setHydratedCacheAgeMs(age);
+    void prefetchDashboard(queryClient);
+    return true;
+  };
+
+  /*
+   * The session check after opening from the remembered profile. A fresh answer replaces the
+   * remembered profile; a rejected session signs the customer out (the API client announces the
+   * expiry); a network failure is retried with growing waits, because the customer is already in.
+   */
+  const confirmSessionInBackground = async (
+    first: Promise<User>,
+    startedEpoch: number,
+    rememberedId: string,
+  ): Promise<void> => {
+    let pending: Promise<User> | null = first;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const fresh = await (pending ?? api.get<User>('/api/auth/me'));
+        if (!authCommitIsCurrent(startedEpoch)) return;
+        if (String(fresh.id) !== rememberedId) {
+          beginAuthTransition(String(fresh.id));
+          await clearQueryCacheForAuthChange();
+        } else if (!commitAuthPrincipal(startedEpoch, String(fresh.id))) {
+          return;
+        }
+        setUser(fresh);
+        void resetFinThreadAfterAbsence();
+        void enrolBearerTokens().catch(() => {});
+        return;
+      } catch (failure) {
+        if (shouldClearStoredSession(failure)) {
+          notifySessionExpired();
+          return;
+        }
+        const wait = BACKGROUND_SESSION_RETRY_MS[attempt];
+        if (wait === undefined || !authCommitIsCurrent(startedEpoch)) return;
+        pending = null;
+        await new Promise((r) => setTimeout(r, wait));
+        if (!authCommitIsCurrent(startedEpoch)) return;
+      }
+    }
+  };
+
   const initAuth = async () => {
     const startedEpoch = authEpoch();
     const bioPref = await preferenceStore
       .get(PREFERENCE_KEYS.biometricPreferred)
       .catch(() => null);
     setBiometricEnabled(bioPref === 'true');
+    const remembered = await readRememberedUser();
 
     try {
-      const me = await api.get<User>('/api/auth/me', {
+      const sessionCheck = api.get<User>('/api/auth/me', {
         timeoutMs: LAUNCH_SESSION_CHECK_TIMEOUT_MS,
       });
+      // On a slow network, open from the remembered profile instead of making the customer wait.
+      if (remembered && !(await settlesWithin(sessionCheck, REMEMBERED_LAUNCH_WAIT_MS))) {
+        if (await openFromRememberedUser(remembered, startedEpoch)) {
+          void confirmSessionInBackground(sessionCheck, startedEpoch, String(remembered.id));
+          return;
+        }
+      }
+      const me = await sessionCheck;
       if (!commitAuthPrincipal(startedEpoch, String(me.id))) return;
       setUser(me);
       setSessionCheckFailed(false);
@@ -255,6 +324,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await clearSession();
         setSessionCheckFailed(false);
         await markFinNeedsFreshThread();
+      } else if (remembered && (await openFromRememberedUser(remembered, startedEpoch))) {
+        // The network failed outright, but this phone is still signed in: open, and keep checking.
+        void confirmSessionInBackground(api.get<User>('/api/auth/me'), startedEpoch, String(remembered.id));
       } else {
         setSessionCheckFailed(true);
       }
@@ -262,6 +334,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setIsLoading(false);
     }
   };
+
+  // Every confirmed profile is remembered for the next slow launch; signing out removes it.
+  useEffect(() => {
+    if (user?.id != null) void rememberUser(user);
+  }, [user]);
 
   const retrySessionCheck = useCallback(async () => {
     await initAuth();

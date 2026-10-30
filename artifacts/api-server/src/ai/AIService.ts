@@ -126,7 +126,7 @@ const FIN_VOICE_RULES = `
 The customer is talking to you by voice and your reply will be read aloud.
 - Answer in one to three short sentences, the way a calm financial adviser speaks. Lead with the answer.
 - No lists, headings, bullet points, emojis, tables or markdown.
-- Say amounts the way people say them: "twelve thousand five hundred naira", not "₦12,500.00".
+- Write every amount in figures with its currency sign, for example ₦12,500 or $3.00, never in words. The reply is also shown on screen, and the voice reads figures correctly.
 - Do not read out account numbers, references or long codes. Say they are on screen instead.
 - If something needs the customer to confirm or type, say so briefly; it will appear on screen.
 - End with a short follow-up question only when it genuinely helps.

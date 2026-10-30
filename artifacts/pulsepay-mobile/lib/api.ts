@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
-import { secureStore } from '@/lib/secureStorage';
+import { SECURE_KEYS, secureStore } from '@/lib/secureStorage';
 import { computeSignatureHeaders, getStoredSigningSecret } from '@/lib/requestSigning';
 import { noteServerDate, serverNow } from '@/lib/serverClock';
 import { extractSessionCookie, isKnownSessionCookie, mayPersistSessionCookie } from '@/lib/sessionCookie';
@@ -300,6 +300,8 @@ export async function clearSession(): Promise<void> {
    * discarded together rather than leaving each call site to remember both.
    */
   await clearTokenPair();
+  // The profile kept for slow-network launches goes with the session it belongs to.
+  await secureStore.remove(SECURE_KEYS.rememberedUser).catch(() => {});
 }
 
 /*

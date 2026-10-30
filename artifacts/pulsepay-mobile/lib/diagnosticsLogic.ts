@@ -13,6 +13,8 @@ export type Verdict =
   | 'offline'
   | 'ours_blocked'
   | 'ours_erroring'
+  /** PulsePay did not answer in time: the network is slow (2G/3G, weak signal), not blocked. */
+  | 'slow'
   | 'healthy'
   | 'unknown';
 
@@ -25,6 +27,9 @@ export function classify(results: readonly ProbeResult[]): Verdict {
 
   const oursReachable = ours.filter((r) => r.outcome.ok);
   const neutralReachable = neutral.filter((r) => r.outcome.ok);
+
+  // Ran out of time rather than being refused: a slow network, which the app can wait out.
+  if (oursReachable.length === 0 && ours.some((r) => isTimeout(r.outcome))) return 'slow';
 
   if (oursReachable.length === 0 && neutral.length > 0 && neutralReachable.length === 0) {
     return 'offline';
@@ -39,6 +44,10 @@ export function classify(results: readonly ProbeResult[]): Verdict {
   return 'healthy';
 }
 
+export function isTimeout(outcome: ProbeOutcome): boolean {
+  return !outcome.ok && (outcome.errorName === 'AbortError' || outcome.errorName === 'TimeoutError');
+}
+
 export function headlineFor(verdict: Verdict): string {
   switch (verdict) {
     case 'offline':
@@ -47,6 +56,8 @@ export function headlineFor(verdict: Verdict): string {
       return "We can't connect right now";
     case 'ours_erroring':
       return 'PulsePay is having trouble';
+    case 'slow':
+      return 'Your connection is slow';
     case 'healthy':
       return 'Connection to PulsePay is working';
     case 'unknown':
@@ -73,13 +84,16 @@ export function sessionRecoveryBodyFor(verdict: Verdict): string {
       return 'Your internet is working, but this network can’t reach PulsePay. Try switching between Wi-Fi and mobile data.';
     case 'ours_erroring':
       return "Something went wrong on our side, not with your connection. Please try again in a moment.";
+    case 'slow':
+      return 'Your network is slow right now, so your account is taking longer to load. We will keep trying on our own.';
     case 'healthy':
       return "We're having trouble on our side loading your account. Please try again shortly.";
   }
 }
 
-export function sessionRecoveryIconFor(verdict: Verdict | null): 'wifi-off' | 'cloud-off' | 'alert-circle' {
+export function sessionRecoveryIconFor(verdict: Verdict | null): 'wifi' | 'wifi-off' | 'cloud-off' | 'alert-circle' {
   if (verdict === 'offline') return 'wifi-off';
+  if (verdict === 'slow') return 'wifi';
   if (verdict === 'healthy') return 'alert-circle';
   return 'cloud-off';
 }
@@ -98,6 +112,8 @@ export function explanationFor(verdict: Verdict, pinningEnabled: boolean): strin
             'below being wrong. Send this screen to support.';
     case 'ours_erroring':
       return 'The connection reached PulsePay, so this is not a network problem. The status code below is what to report.';
+    case 'slow':
+      return 'PulsePay did not answer within the time limit. The network is slow (weak signal, 2G/3G) rather than blocked.';
     case 'healthy':
       return 'The transport layer is fine. If the app still shows an error, the cause is above the network — send this screen to support.';
     case 'unknown':

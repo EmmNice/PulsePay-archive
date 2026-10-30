@@ -50,7 +50,7 @@ describe("the speech route", () => {
 
   it("requires a signed-in customer and shares Fin's rate limit", () => {
     expect(at).toBeGreaterThan(-1);
-    expect(block).toContain("isAuthenticated, aiChatLimiter");
+    expect(block).toContain("isAuthenticated, finSpeechLimiter");
   });
 
   it("is never cached and fails softly so the phone can use its own voice", () => {
@@ -70,3 +70,15 @@ describe("Fin in Pidgin", () => {
     expect(svc).toMatch(/If the customer speaks Nigerian Pidgin, answer in simple, respectful Nigerian Pidgin/);
   });
 });
+
+describe("amounts in Fin's spoken replies", () => {
+  const ai = readFileSync(join(import.meta.dirname, "..", "AIService.ts"), "utf8");
+  it("are written in figures, not words, because the reply is also on screen", () => {
+    expect(ai).toContain("Write every amount in figures with its currency sign");
+    expect(ai).not.toContain("twelve thousand five hundred naira");
+  });
+  it("are still read naturally: the naira sign becomes the word", () => {
+    expect(speakableText("You have ₦12,500.00 left")).toBe("You have 12,500 naira left");
+  });
+});
+

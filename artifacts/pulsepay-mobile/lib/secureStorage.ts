@@ -6,6 +6,7 @@ export const SECURE_KEYS = {
   deviceId: "pulsepay_device_id",
   requestSigningSecret: "pulsepay_req_signing_secret",
   bearerTokens: "pulsepay_bearer_tokens",
+  rememberedUser: "pulsepay_remembered_user",
 } as const;
 
 export const PREFERENCE_KEYS = {
@@ -75,6 +76,7 @@ export async function clearCustomerSession(): Promise<void> {
   const opts = { allowInsecureWebFallback: isWeb };
   await secureStore.remove(SECURE_KEYS.session, opts).catch(() => {});
   await secureStore.remove(SECURE_KEYS.bearerTokens, opts).catch(() => {});
+  await secureStore.remove(SECURE_KEYS.rememberedUser, opts).catch(() => {});
   // The app passcode belongs to this sign-in; the next person to sign in sets their own.
   await secureStore.remove("pulsepay_app_passcode", opts).catch(() => {});
   await preferenceStore.remove(PREFERENCE_KEYS.backgroundedAt).catch(() => {});

@@ -118,3 +118,36 @@ describe("the route", () => {
     expect(block).toContain('"Cache-Control", "private, no-store"');
   });
 });
+
+describe("card statement by email", () => {
+  const routesSrc = readFileSync(join(import.meta.dirname, "..", "routes", "routes.ts"), "utf8");
+  const at = routesSrc.indexOf('app.post("/api/cards/:cardId/statement"');
+  const route = routesSrc.slice(at, routesSrc.indexOf("\n  });", at));
+
+  it("exists, signed in, rate limited", () => {
+    expect(at).toBeGreaterThan(-1);
+    expect(route).toContain("isAuthenticated, checkSuspension, cardStatementEmailLimiter");
+  });
+
+  it("sends the card PDF to the account's own email and reports where", () => {
+    expect(route).toContain("issueCardStatement({ userId, cardId: String(req.params.cardId), from, to })");
+    expect(route).toContain("to: destination");
+    expect(route).toContain('contentType: "application/pdf"');
+    expect(route).toContain("sentTo: destination");
+    expect(route).not.toMatch(/req\.body\??\.email/);
+  });
+
+  it("does not claim success when the email failed", () => {
+    expect(route.indexOf("if (!sent?.ok)")).toBeLessThan(route.indexOf("ok: true"));
+    expect(route).toContain('code: "STATEMENT_NOT_SENT"');
+  });
+
+  it("has a card-worded covering email with no figures in it", async () => {
+    const { cardStatementDeliveryEmailHtml } = await import("../email");
+    const html = cardStatementDeliveryEmailHtml({ customerName: "Ada <b>", periodLabel: "1 Oct – 28 Oct 2026", cardLabel: "USD card ending 7808" });
+    expect(html).toContain("Your card statement is attached");
+    expect(html).toContain("USD card ending 7808");
+    expect(html).not.toContain("Ada <b>");
+    for (const forbidden of ["Opening balance", "Closing balance", "Total in", "Total out"]) expect(html).not.toContain(forbidden);
+  });
+});

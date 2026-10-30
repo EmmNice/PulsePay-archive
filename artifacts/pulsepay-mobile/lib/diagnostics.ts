@@ -22,7 +22,8 @@ export const PROBE_TARGETS: readonly { label: string; url: string; isOurs: boole
   { label: 'Internet reference', url: 'https://clients3.google.com/generate_204', isOurs: false },
 ];
 
-const PROBE_TIMEOUT_MS = 10_000;
+// Long enough for a 2G/3G round trip; a probe that still runs out of time is reported as slow.
+const PROBE_TIMEOUT_MS = 15_000;
 
 async function probe(target: { label: string; url: string; isOurs: boolean }): Promise<ProbeResult> {
   const started = Date.now();
@@ -49,9 +50,8 @@ async function probe(target: { label: string; url: string; isOurs: boolean }): P
 }
 
 export async function runProbes(): Promise<ProbeResult[]> {
-  const out: ProbeResult[] = [];
-  for (const target of PROBE_TARGETS) out.push(await probe(target));
-  return out;
+  // Side by side, so a slow network waits for one time limit rather than three in a row.
+  return Promise.all(PROBE_TARGETS.map((target) => probe(target)));
 }
 
 export interface BuildInfo {

@@ -18,7 +18,6 @@ import * as Haptics from 'expo-haptics';
 import * as Clipboard from 'expo-clipboard';
 import { MenuIcon } from '@/components/MenuList';
 import { OptionSheet } from '@/components/OptionSheet';
-import { downloadAndShare } from '@/lib/fileShare';
 import { appAlert } from '@/lib/appDialog';
 import { STATEMENT_PRESETS, lagosToday, presetRange, type StatementPresetId } from '@workspace/statement-period';
 import { useColors } from '@/hooks/useColors';
@@ -42,6 +41,7 @@ import { describeControlChange } from '@/lib/cardControlsSummary';
 import { formatReadableDate, formatReadableTime } from '@/lib/displayFormatters';
 import { PinPad } from '@/components/PinPad';
 import { MerchantMark } from '@/components/MerchantMark';
+import { CardOperationIcon } from '@/components/CardOperationIcon';
 import {
   merchantLocation,
   transactionTitle,
@@ -99,19 +99,32 @@ function CardDetailScreen() {
   // Card activity is stated on the card's own statement, never on the account statement.
   const [statementOpen, setStatementOpen] = useState(false);
   const [statementBusy, setStatementBusy] = useState(false);
-  const downloadCardStatement = async (preset: StatementPresetId) => {
+  /*
+   * Emailed, like the account statement: the PDF goes to the address on the account and the app
+   * confirms it was sent. Nothing is downloaded to the phone.
+   */
+  const emailCardStatement = async (preset: StatementPresetId) => {
     setStatementOpen(false);
     const range = presetRange(preset, lagosToday());
     if (!range || !cardId) return;
     setStatementBusy(true);
     try {
-      const result = await downloadAndShare({
-        path: `/api/cards/${encodeURIComponent(String(cardId))}/statement.pdf?startDate=${range.startDate}&endDate=${range.endDate}`,
-        fallbackName: `PulsePay-Card-Statement-${range.startDate}-to-${range.endDate}.pdf`,
-        expectPdf: true,
-        dialogTitle: 'Save or share your card statement',
+      const sent = await api.post<{ sentTo?: string; period?: { label?: string } }>(
+        `/api/cards/${encodeURIComponent(String(cardId))}/statement`,
+        { startDate: range.startDate, endDate: range.endDate },
+      );
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setDialog({
+        tone: 'success',
+        title: 'Statement sent',
+        message: `Your card statement${sent?.period?.label ? ` for ${sent.period.label}` : ''} is on its way to ${sent?.sentTo ?? 'your email'}. It arrives as a PDF attachment.`,
       });
-      if (!result.ok) appAlert('Could not get your card statement', result.message);
+    } catch (err) {
+      setDialog({
+        tone: 'error',
+        title: 'Statement not sent',
+        message: err instanceof ApiError ? err.message : 'We could not send your card statement. Please try again.',
+      });
     } finally {
       setStatementBusy(false);
     }
@@ -1389,7 +1402,7 @@ function CardDetailScreen() {
                   <SettingsRow
                     icon="file-text"
                     label="Card Statement"
-                    hint={statementBusy ? 'Preparing your statement…' : 'Download this card\'s transactions as a PDF'}
+                    hint={statementBusy ? 'Sending your statement…' : 'Get this card\'s transactions by email as a PDF'}
                     onPress={() => setStatementOpen(true)}
                     disabled={statementBusy}
                   />
@@ -1397,12 +1410,12 @@ function CardDetailScreen() {
                     visible={statementOpen}
                     onDismiss={() => setStatementOpen(false)}
                     title="Card statement"
-                    subtitle="Choose the period to include"
+                    subtitle="We'll email it to you as a PDF"
                     options={STATEMENT_PRESETS.filter((p) => p.id !== 'custom').map((p) => ({
                       key: p.id,
                       icon: 'calendar',
                       label: p.label,
-                      onPress: () => void downloadCardStatement(p.id),
+                      onPress: () => void emailCardStatement(p.id),
                     }))}
                     testID="card-statement-sheet"
                   />
@@ -1748,12 +1761,6 @@ function CardDetailScreen() {
                     {(txQ.data ?? []).map((tx, i, arr) => {
                       const title = transactionTitle(tx);
                       const ownOp = ownOperationLabel(tx);
-                      const ownOperationColor =
-                        ownOp?.icon === 'arrow-down-left'
-                          ? colors.credit
-                          : ownOp?.icon === 'arrow-up-right'
-                            ? colors.destructive
-                            : colors.mutedForeground;
                       const location = merchantLocation(tx);
                       const amount = Number(tx.amount);
                       const incoming = tx.type === 'CREDIT' || tx.status === 'REVERSED';
@@ -1794,18 +1801,7 @@ function CardDetailScreen() {
                         >
                           {}
                           {ownOp ? (
-                            <View
-                              style={{
-                                width: 40,
-                                height: 40,
-                                borderRadius: 12,
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                backgroundColor: `${ownOperationColor}1A`,
-                              }}
-                            >
-                              <Feather name={ownOp.icon} size={17} color={ownOperationColor} />
-                            </View>
+                            <CardOperationIcon icon={ownOp.icon} size={40} />
                           ) : (
                             <MerchantMark merchant={tx.merchant} title={title} size={40} network={card?.cardType} />
                           )}
@@ -2094,34 +2090,7 @@ function CardTransactionDetail({
       {}
       <View style={{ alignItems: 'center', gap: 6, paddingVertical: 18 }}>
         {ownOp ? (
-          <View
-            style={{
-              width: 52,
-              height: 52,
-              borderRadius: 16,
-              alignItems: 'center',
-              justifyContent: 'center',
-              backgroundColor: `${
-                ownOp.icon === 'arrow-down-left'
-                  ? colors.credit
-                  : ownOp.icon === 'arrow-up-right'
-                    ? colors.destructive
-                    : colors.mutedForeground
-              }1A`,
-            }}
-          >
-            <Feather
-              name={ownOp.icon}
-              size={22}
-              color={
-                ownOp.icon === 'arrow-down-left'
-                  ? colors.credit
-                  : ownOp.icon === 'arrow-up-right'
-                    ? colors.destructive
-                    : colors.mutedForeground
-              }
-            />
-          </View>
+          <CardOperationIcon icon={ownOp.icon} size={52} />
         ) : (
           <MerchantMark merchant={tx.merchant} title={title} size={52} network={network} />
         )}

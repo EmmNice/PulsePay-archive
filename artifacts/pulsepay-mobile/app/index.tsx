@@ -116,6 +116,10 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
 
   const attempt = async () => {
     if (retrying || waitSeconds > 0) return;
+    await runAttempt();
+  };
+  const runAttempt = async () => {
+    if (retrying) return;
     setRetrying(true);
     try {
       await onRetry();
@@ -127,6 +131,22 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
     );
     void diagnose();
   };
+  const attemptRef = useRef(runAttempt);
+  attemptRef.current = runAttempt;
+
+  /*
+   * Keep trying without being asked. On a slow 2G/3G network the next try usually gets through,
+   * and the customer should not have to keep tapping for it. The first try comes 2 seconds after
+   * this screen appears; the waits then grow to 30 seconds. Retry still works at any time.
+   */
+  useEffect(() => {
+    setBackoff((current) => (current.failures === 0 ? afterFailedRetry(current, Date.now()) : current));
+  }, []);
+  useEffect(() => {
+    if (retrying || backoff.failures === 0) return;
+    const timer = setTimeout(() => void attemptRef.current(), Math.max(0, backoff.readyAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [backoff, retrying]);
 
   return (
     <View style={[styles.wrap, { backgroundColor: colors.background }]}>
@@ -144,7 +164,7 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
         {verdict ? sessionRecoveryBodyFor(verdict) : 'Checking your connection…'}
       </Text>
       <TouchableOpacity
-        onPress={attempt}
+        onPress={() => void attempt()}
         disabled={retrying || waitSeconds > 0}
         testID="button-retry-session"
         accessibilityRole="button"

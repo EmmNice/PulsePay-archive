@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Animated, Easing, Modal, Pressable, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Animated, Easing, Modal, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 
@@ -8,6 +8,9 @@ import { FinMark } from '@/components/brand/FinMark';
 import { listen, requestMicPermission, speak, stopListening, stopSpeaking } from '@/lib/finVoice';
 
 type Phase = 'listening' | 'thinking' | 'speaking' | 'paused' | 'error';
+
+/** Live ends by itself when the customer has not said anything for this long. */
+export const LIVE_SILENCE_LIMIT_MS = 10_000;
 
 const PHASE_LABEL: Record<Phase, string> = {
   listening: 'Listening…',
@@ -70,37 +73,101 @@ export function FinLive({
     return () => loop.stop();
   }, [phase, pulse]);
 
-  const startListening = useCallback(() => {
+  /*
+   * Each listen-think-speak round is a "turn". Tapping the mark while Fin speaks starts a new turn;
+   * the old one must then stop where it is, or it would open a second mic when its speech ended.
+   */
+  const turn = useRef(0);
+  /** When the current wait for the customer began; Live ends after LIVE_SILENCE_LIMIT_MS of nothing. */
+  const waitingSince = useRef(0);
+  const heardAnything = useRef(false);
+  const silenceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const clearSilence = () => {
+    if (silenceTimer.current) clearTimeout(silenceTimer.current);
+    silenceTimer.current = null;
+  };
+
+  const endLive = useCallback(() => {
+    clearSilence();
+    turn.current++;
+    open.current = false;
+    stopListening();
+    stopSpeaking();
+    setPhase('paused');
+    onCloseRef.current();
+  }, []);
+
+  const startListening = useCallback((fresh: boolean = true) => {
     if (!open.current) return;
+    const myTurn = fresh ? ++turn.current : turn.current;
     stopSpeaking();
     setError(null);
-    setHeard('');
+    if (fresh) {
+      setHeard('');
+      heardAnything.current = false;
+      waitingSince.current = Date.now();
+      clearSilence();
+      // Nobody spoke for the whole window: end Live rather than leave the mic open.
+      silenceTimer.current = setTimeout(() => {
+        if (open.current && turn.current === myTurn && !heardAnything.current) endLive();
+      }, LIVE_SILENCE_LIMIT_MS);
+    }
     setPhase('listening');
-    stopRef.current = listen({
-      onPartial: (t) => setHeard(t),
+    let tappedToStop = false;
+    stopRef.current = () => {
+      tappedToStop = true;
+      stop();
+    };
+    const stop = listen({
+      onPartial: (t) => {
+        if (t) {
+          heardAnything.current = true;
+          clearSilence();
+        }
+        setHeard(t);
+      },
       onError: (message) => {
-        if (!open.current) return;
+        if (!open.current || turn.current !== myTurn) return;
+        clearSilence();
         setError(message);
         setPhase('error');
       },
       onFinal: async (text) => {
-        if (!open.current) return;
+        if (!open.current || turn.current !== myTurn) return;
         if (!text) {
-          setPhase('paused');
+          if (tappedToStop) {
+            clearSilence();
+            setPhase('paused');
+            return;
+          }
+          // The phone's recogniser gives up after a few quiet seconds. Keep waiting until the
+          // 10 seconds are up, so the customer has time to answer Fin.
+          if (Date.now() - waitingSince.current < LIVE_SILENCE_LIMIT_MS) {
+            startListening(false);
+            return;
+          }
+          endLive();
           return;
         }
+        clearSilence();
         setHeard(text);
+        setReply('');
         setPhase('thinking');
         const answer = await askRef.current(text).catch(() => 'Sorry, I could not answer that just now. Please try again.');
-        if (!open.current) return;
+        if (!open.current || turn.current !== myTurn) return;
+        // The whole answer is on screen first; the phase moves to speaking when sound starts.
         setReply(answer);
-        setPhase('speaking');
-        await speak(answer);
+        await speak(answer, () => {
+          if (open.current && turn.current === myTurn) setPhase('speaking');
+        });
         // Keep the conversation going hands-free, unless the customer closed it or interrupted.
-        if (open.current) startListening();
+        if (open.current && turn.current === myTurn) startListening(true);
       },
     });
-  }, []);
+  }, [endLive]);
 
   useEffect(() => {
     if (!visible) return;
@@ -117,6 +184,8 @@ export function FinLive({
       startListening();
     });
     return () => {
+      clearSilence();
+      turn.current++;
       open.current = false;
       stopListening();
       stopSpeaking();
@@ -133,6 +202,8 @@ export function FinLive({
   };
 
   const close = () => {
+    clearSilence();
+    turn.current++;
     open.current = false;
     stopListening();
     stopSpeaking();
@@ -181,9 +252,10 @@ export function FinLive({
             {error ? (
               <Text style={[styles.reply, { color: colors.destructive }]}>{error}</Text>
             ) : reply && phase !== 'listening' ? (
-              <Text style={[styles.reply, { color: colors.foreground }]} numberOfLines={6}>
-                {reply}
-              </Text>
+              // The full answer, scrollable, rather than six lines cut off with "…".
+              <ScrollView style={styles.replyScroll} contentContainerStyle={styles.replyContent} testID="fin-live-reply">
+                <Text style={[styles.reply, { color: colors.foreground }]}>{reply}</Text>
+              </ScrollView>
             ) : null}
           </View>
         </View>
@@ -220,6 +292,8 @@ const styles = StyleSheet.create({
   phase: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 16, marginTop: 18 },
   captions: { minHeight: 140, alignItems: 'center', gap: 12 },
   heard: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', lineHeight: 20 },
+  replyScroll: { maxHeight: 220, alignSelf: 'stretch' },
+  replyContent: { alignItems: 'center', paddingBottom: 4 },
   reply: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 16, textAlign: 'center', lineHeight: 23 },
   bottom: { alignItems: 'center', gap: 18 },
   note: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, textAlign: 'center', lineHeight: 17 },

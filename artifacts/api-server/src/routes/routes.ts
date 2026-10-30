@@ -418,6 +418,7 @@ import { sendEmail, brandedNoticeEmailHtml, EMAIL_BRAND, otpEmailHtml, adminOtpE
   loginAlertEmailHtml, debitAlertEmailHtml, creditAlertEmailHtml,
   accountLockedEmailHtml, passwordChangedEmailHtml, largeTxAlertEmailHtml,
   statementDeliveryEmailHtml,
+  cardStatementDeliveryEmailHtml,
   vaultWithdrawalScheduledEmailHtml,
   vaultWithdrawalSettledEmailHtml,
   vaultWithdrawalCancelledEmailHtml,
@@ -14408,6 +14409,21 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   /**
+   * Fin's voice. The app asks for a reply in parts (a short first sentence, then the rest) so Fin
+   * starts talking sooner, so one answer is two to four requests. Kept apart from the chat limit
+   * so speaking an answer never uses up the customer's questions.
+   */
+  const finSpeechLimiter = rateLimit({
+    store: sharedRateLimitStore("fin-speech"),
+    windowMs: 60 * 1000,
+    max: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: finLimitKey,
+    message: { code: "SPEECH_RATE_LIMITED", message: "Too many requests. Please wait a moment." },
+  });
+
+  /**
    * Fin's planning CRUD — budgets, goals and memory. 30 a minute.
    *
    * Higher than the chat limit because these are cheap writes a customer may legitimately make in
@@ -14915,7 +14931,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * Fin's answer read aloud in a human-sounding voice (Amazon Polly, generative engine). Only the
    * text Fin just said is sent; nothing is stored. Shares the Fin chat's rate limit.
    */
-  app.post("/api/ai/fin/speech", isAuthenticated, aiChatLimiter, async (req: any, res) => {
+  app.post("/api/ai/fin/speech", isAuthenticated, finSpeechLimiter, async (req: any, res) => {
     const text = String(req.body?.text ?? "").trim();
     const voice = isFinVoice(req.body?.voice) ? req.body.voice : "female";
     if (!text) {
@@ -17848,6 +17864,81 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       console.error("[GET /api/cards/:cardId/statement.pdf] Error:", e?.message);
       if (!res.headersSent) res.status(500).json({ message: "Could not generate your card statement. Please try again." });
       else res.end();
+    }
+  });
+
+  /**
+   * One card's statement, emailed as a PDF to the address on the account, exactly as the account
+   * statement is (POST /api/transactions/statement). The app shows a "sent" confirmation from this.
+   */
+  // Each request sends an email with a PDF: a few per quarter hour is plenty for a customer.
+  const cardStatementEmailLimiter = rateLimit({
+    store: sharedRateLimitStore("card-statement-email"),
+    windowMs: 15 * 60 * 1000,
+    max: 6,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: finLimitKey,
+    message: { code: "STATEMENT_RATE_LIMITED", message: "You have requested several statements. Please wait a few minutes and try again." },
+  });
+  app.post("/api/cards/:cardId/statement", isAuthenticated, checkSuspension, cardStatementEmailLimiter, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { startDate, endDate } = req.body ?? {};
+      const period = resolveStatementPeriod({ startDate, endDate });
+      if (!period.ok) {
+        res.status(400).json({ code: period.code, message: period.message });
+        return;
+      }
+      const user = await storage.getUserById(userId!);
+      const destination = user?.email;
+      if (!destination) {
+        res.status(400).json({ message: "No verified email address on your account." });
+        return;
+      }
+      if (!emailAttachmentsSupported()) {
+        console.error("[POST /api/cards/:cardId/statement] active email provider cannot carry attachments");
+        res.status(503).json({
+          code: "STATEMENT_EMAIL_UNAVAILABLE",
+          message: "Emailed statements are temporarily unavailable. Please try again later.",
+        });
+        return;
+      }
+      const { from, to } = period;
+      const periodLabel = statementPeriodLabel(from, to);
+      const data = await issueCardStatement({ userId, cardId: String(req.params.cardId), from, to });
+      const last4 = (data.card?.maskedNumber ?? "").replace(/\D/g, "").slice(-4) || "card";
+      const filename = statementFilename(from, to).replace(/^PulsePay[-_ ]?/i, `PulsePay-Card-${last4}-`);
+      const pdf = await renderStatementPdfToBuffer(data);
+      const cardLabel = `${data.card?.currency ?? "USD"} card ending ${last4}`;
+      const sent = await sendEmail({
+        to: destination,
+        subject: `PulsePay Card Statement — ${periodLabel}`,
+        html: cardStatementDeliveryEmailHtml({ customerName: data.customer.name, periodLabel, cardLabel }),
+        attachments: [{ filename, content: pdf, contentType: "application/pdf" }],
+      });
+      if (!sent?.ok) {
+        console.error(`[POST /api/cards/:cardId/statement] delivery failed: ${sent?.error ?? "unknown"}`);
+        res.status(502).json({
+          code: "STATEMENT_NOT_SENT",
+          message: "Your card statement was generated but could not be emailed. Please try again shortly.",
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        count: data.totals.count,
+        sentTo: destination,
+        filename,
+        period: { startDate: lagosYmd(from), endDate: lagosYmd(data.period.to), label: periodLabel },
+      });
+    } catch (e: any) {
+      if (e instanceof CardNotFoundError) {
+        res.status(404).json({ message: "Card not found" });
+        return;
+      }
+      console.error("[POST /api/cards/:cardId/statement] Error:", e?.message);
+      res.status(500).json({ message: "Could not send your card statement. Please try again." });
     }
   });
 

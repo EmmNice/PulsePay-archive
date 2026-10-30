@@ -1536,6 +1536,33 @@ export function statementDeliveryEmailHtml(opts: {
   );
 }
 
+/** Covering email for a card statement. Same frame as the account statement; card wording. */
+export function cardStatementDeliveryEmailHtml(opts: {
+  customerName: string;
+  periodLabel: string;
+  cardLabel: string;
+}): string {
+  return emailWrapper(
+    `
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
+    ${statusPill("Card statement", "debit")}
+    <h1 class="pp-h1" style="margin:16px 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">Your card statement is attached</h1>
+    <p style="margin:0 0 20px;color:#344054;font-size:14px;line-height:1.6">Hi ${escapeHtml(opts.customerName)}, the statement for your card
+      <strong>${escapeHtml(opts.cardLabel)}</strong> for <strong>${escapeHtml(opts.periodLabel)}</strong> is attached as a PDF.
+    </p>
+    <p style="margin:0 0 20px;color:#344054;font-size:14px;line-height:1.6">It lists every card transaction for the period, in the card's
+      currency, and a verification code anyone you give it to can check against our records.
+    </p>
+    <p style="margin:0 0 16px;color:#667085;font-size:12px;line-height:1.6">You requested this statement in the PulsePay app, and we sent it only to the
+      email address registered on your account. If anything on it looks wrong,
+      contact us through Support in the app.
+    </p>
+    <p style="margin:0;color:#667085;font-size:11px;line-height:1.6">PulsePay NG &middot; RC: 9753253</p>
+  </td></tr>`,
+    `Your PulsePay card statement for ${opts.periodLabel} is attached`,
+  );
+}
+
 /** Staff console sign-in code. Staff mail uses the same frame as customer mail. */
 export function adminOtpEmailHtml(code: string): string {
   return shell(

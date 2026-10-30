@@ -63,6 +63,68 @@ describe('what Fin says aloud', () => {
   });
 });
 
+describe('Fin starts talking sooner', () => {
+  it('voices a short first sentence, then the rest', () => {
+    const parts = voice.speechParts(
+      'You spent ₦12,500.00 on data this month, which is 2.5% more than you spent in September. Most of it went on MTN bundles that you bought on Saturday evenings after work. If you like, I can set a monthly data budget for you and remind you when you are close to it. Want me to do that?',
+    );
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts[0]!.length).toBeLessThanOrEqual(voice.FIRST_PART_CHARS);
+    expect(parts[0]).toBe('You spent 12,500 naira on data this month, which is 2.5% more than you spent in September.');
+    for (const p of parts.slice(1)) expect(p.length).toBeLessThanOrEqual(voice.NEXT_PART_CHARS);
+    // Nothing is lost or reordered.
+    expect(parts.join(' ')).toBe(voice.speakable(
+      'You spent ₦12,500.00 on data this month, which is 2.5% more than you spent in September. Most of it went on MTN bundles that you bought on Saturday evenings after work. If you like, I can set a monthly data budget for you and remind you when you are close to it. Want me to do that?',
+    ));
+  });
+
+  it('keeps decimals and amounts whole', () => {
+    expect(voice.speechParts('Rate is 1.5 today')).toEqual(['Rate is 1.5 today']);
+  });
+
+  it('caps how much is spoken', () => {
+    const long = 'This is a sentence that goes on. '.repeat(200);
+    expect(voice.speechParts(long).join(' ').length).toBeLessThanOrEqual(voice.MAX_SPOKEN_TOTAL_CHARS);
+  });
+
+  it('says nothing for an empty reply', () => {
+    expect(voice.speechParts('   ')).toEqual([]);
+  });
+
+  it('downloads the next part while the current one plays', () => {
+    const src = read('lib', 'finVoice.ts');
+    const loop = src.slice(src.indexOf('async function speakWithFinVoice'), src.indexOf('export async function speak('));
+    expect(loop.indexOf('next = i + 1 < parts.length ? fetchSpokenPart(parts[i + 1]!, voice) : null;')).toBeLessThan(
+      loop.indexOf('await playFile(a, uri);'),
+    );
+  });
+});
+
+describe('the mic', () => {
+  const src = read('lib', 'finVoice.ts');
+
+  it('switches the audio session to recording before it listens', () => {
+    const ready = src.slice(src.indexOf('async function readyMicrophone'), src.indexOf('export function listen('));
+    expect(ready).toContain('allowsRecording: true');
+    expect(ready).toContain('MIC_HANDOFF_MS');
+    expect(voice.MIC_HANDOFF_MS).toBeGreaterThanOrEqual(150);
+  });
+
+  it('starts the recogniser only after the hand-off', () => {
+    const fn = src.slice(src.indexOf('export function listen('), src.indexOf('export const FALLBACK_VOICE_LANGUAGE'));
+    expect(fn).toMatch(/readyMicrophone\(\)\.then\(\(\) => \{\s*if \(finished\) return;\s*started = true;/);
+  });
+
+  it('plays with recording off, so the voice comes from the speaker', () => {
+    expect(src).toContain('setAudioModeAsync({ playsInSilentMode: true, allowsRecording: false })');
+  });
+
+  it('moves to general English when the phone has no Nigerian English', () => {
+    expect(voice.FALLBACK_VOICE_LANGUAGE).toBe('en-US');
+    expect(src).toContain("e.error === 'language-not-supported' && lang !== FALLBACK_VOICE_LANGUAGE");
+  });
+});
+
 describe("Fin's voice choice", () => {
   it('offers a female and a male voice, female by default', async () => {
     expect(voice.FIN_VOICE_OPTIONS.map((o) => o.value)).toEqual(['female', 'male']);
@@ -88,7 +150,9 @@ describe('the speech libraries never load on a build that lacks them', () => {
   it("uses Fin's server voice first and the phone's voice only as a fallback", () => {
     const src = read('lib', 'finVoice.ts');
     expect(src).toContain("'/api/ai/fin/speech'");
-    expect(src).toMatch(/if \(await speakWithFinVoice\(text, generation\)\) return;/);
+    expect(src).toContain('const spoken = await speakWithFinVoice(parts, generation, onStart);');
+    // Whatever the server voice could not say is read by the phone's voice.
+    expect(src).toContain("l.tts.speak(parts.slice(spoken).join(' '),");
   });
 
   it('gives people time to finish a sentence before it stops listening', () => {
@@ -148,6 +212,26 @@ describe('the Fin screen', () => {
     expect(live).toContain('askRef.current = ask;');
     expect(live).toContain('await askRef.current(text)');
     expect(live).not.toMatch(/\}, \[ask\]\);/);
+  });
+
+  it('waits up to 10 seconds for the customer, then ends Live', () => {
+    expect(live).toContain('export const LIVE_SILENCE_LIMIT_MS = 10_000;');
+    // An early "nothing heard" from the phone's recogniser listens again until the time is up.
+    expect(live).toMatch(/if \(Date\.now\(\) - waitingSince\.current < LIVE_SILENCE_LIMIT_MS\) \{\s*startListening\(false\);/);
+    expect(live).toMatch(/setTimeout\(\(\) => \{\s*if \(open\.current && turn\.current === myTurn && !heardAnything\.current\) endLive\(\);\s*\}, LIVE_SILENCE_LIMIT_MS\)/);
+  });
+
+  it('a tap while Fin speaks does not open a second mic', () => {
+    expect(live).toContain('if (open.current && turn.current === myTurn) startListening(true);');
+    expect(live).toContain('const myTurn = fresh ? ++turn.current : turn.current;');
+  });
+
+  it('shows the whole answer before Fin starts speaking', () => {
+    expect(live).not.toContain('numberOfLines={6}');
+    expect(live).toContain('testID="fin-live-reply"');
+    const at = live.indexOf('setReply(answer);');
+    expect(at).toBeGreaterThan(-1);
+    expect(at).toBeLessThan(live.indexOf('await speak(answer, () => {'));
   });
 
   it('stops listening and speaking when Live closes', () => {

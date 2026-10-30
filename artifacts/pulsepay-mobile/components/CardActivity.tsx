@@ -4,6 +4,7 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { MerchantMark } from '@/components/MerchantMark';
 import { CounterpartyLogo } from '@/components/CounterpartyLogo';
+import { CardOperationIcon } from '@/components/CardOperationIcon';
 import type { CardNetwork } from '@/lib/counterpartyMark';
 
 function cardScheme(network?: string | null): CardNetwork | null {
@@ -71,9 +72,7 @@ export function CardTransactionRow({
         cardScheme(network) ? (
           <CounterpartyLogo spec={{ kind: 'card', network: cardScheme(network) }} size={40} />
         ) : (
-          <View style={[styles.icon, { backgroundColor: colors.secondary }]}>
-            <Feather name={own.icon} size={18} color={colors.foreground} />
-          </View>
+          <CardOperationIcon icon={own.icon} size={40} />
         )
       ) : (
         <MerchantMark merchant={tx.merchant} title={title} size={40} network={network} />
