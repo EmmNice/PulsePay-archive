@@ -9,7 +9,6 @@ import { ScreenHeader } from '@/components/ScreenHeader';
 import { AssistMark } from '@/components/brand/AssistMark';
 import { api } from '@/lib/api';
 import type { LiveChatSession } from '@/lib/liveChat';
-import type { SupportTicket } from '@/lib/supportLogic';
 
 interface Item {
   key: string;
@@ -29,7 +28,7 @@ function ago(iso: string): string {
   return `${Math.round(s / (7 * 86_400))}w ago`;
 }
 
-/** Messages, as on Kuda: every chat and report, newest first, and a button to start a new chat. */
+/** Messages, as on Kuda: every chat, newest first, and a button to start a new chat. Cases have their own list. */
 export default function SupportMessagesScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
@@ -39,12 +38,6 @@ export default function SupportMessagesScreen() {
     queryFn: () => api.get<{ sessions: LiveChatSession[] }>('/api/support/chat/sessions'),
     retry: 1,
   });
-  const ticketsQ = useQuery({
-    queryKey: ['support', 'tickets'],
-    queryFn: () => api.get<{ tickets: SupportTicket[] }>('/api/support/tickets'),
-    retry: 1,
-  });
-
   const items: Item[] = [
     ...(chatsQ.data?.sessions ?? []).map((s) => ({
       key: `chat-${s.id}`,
@@ -55,18 +48,9 @@ export default function SupportMessagesScreen() {
       unread: s.status === 'HUMAN_ACTIVE' || s.status === 'ESCALATION_PENDING',
       open: () => router.push({ pathname: '/support/chat', params: { session: String(s.id) } }),
     })),
-    ...(ticketsQ.data?.tickets ?? []).map((t) => ({
-      key: `ticket-${t.reference}`,
-      initial: 'R',
-      title: t.subject || t.issueLabel,
-      by: `Report ${t.reference} · ${t.statusLabel}`,
-      at: t.updatedAt,
-      unread: false,
-      open: () => router.push({ pathname: '/support/[reference]', params: { reference: t.reference } }),
-    })),
   ].sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
 
-  const loading = (chatsQ.isLoading || ticketsQ.isLoading) && items.length === 0;
+  const loading = chatsQ.isLoading && items.length === 0;
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>

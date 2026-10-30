@@ -23,7 +23,7 @@ const HELP_LINKS: Array<{ key: string; title: string; route: string }> = [
 ];
 
 /**
- * Support, laid out like Kuda's: a greeting band, Messages and FAQs, a way to message us, and
+ * Support, laid out like Kuda's: a greeting band, Messages, Cases and FAQs, a way to message us, and
  * help links with a search. A problem with a payment is reported from the payment itself, so the
  * report carries the transaction.
  */
@@ -64,6 +64,17 @@ export default function SupportHubScreen() {
           <View style={card}>
             <TouchableOpacity style={styles.row} onPress={() => router.push('/support/messages')} accessibilityRole="button" testID="help-messages">
               <Text style={[styles.rowTitle, { color: colors.foreground }]}>Messages</Text>
+              <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
+            </TouchableOpacity>
+            <View style={[styles.rule, { backgroundColor: colors.border }]} />
+            <TouchableOpacity
+              style={styles.row}
+              onPress={() => router.push('/support/tickets')}
+              accessibilityRole="button"
+              accessibilityLabel={open > 0 ? `Cases, ${open} open` : 'Cases'}
+              testID="help-cases"
+            >
+              <Text style={[styles.rowTitle, { color: colors.foreground }]}>Cases</Text>
               {open > 0 ? (
                 <View style={[styles.badge, { backgroundColor: colors.destructive }]}>
                   <Text style={[styles.badgeText, { color: colors.destructiveForeground }]}>{open}</Text>

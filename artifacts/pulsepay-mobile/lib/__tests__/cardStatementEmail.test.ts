@@ -42,6 +42,10 @@ describe('card movement icons', () => {
     expect(card).toContain('<CardOperationIcon icon={ownOp.icon} size={40} />');
     expect(card).toContain('<CardOperationIcon icon={ownOp.icon} size={52} />');
     expect(card).not.toContain('<Feather name={ownOp.icon}');
-    expect(read('components', 'CardActivity.tsx')).not.toContain('<Feather name={own.icon}');
+    const activity = read('components', 'CardActivity.tsx');
+    expect(activity).not.toContain('<Feather name={own.icon}');
+    // The card screen's recent list and the full list use the same icon for the same row.
+    expect(activity).toContain('<CardOperationIcon icon={own.icon} size={40} />');
+    expect(activity).not.toContain("kind: 'card', network");
   });
 });

@@ -4,7 +4,17 @@ import { and, eq, notInArray, sql } from "drizzle-orm";
 import { AIService } from "../ai/index.js";
 import { attributeLedgerRow } from "../admin/attributeLedger.js";
 import { db, executeRows } from "../db.js";
-import { bankTransfers, supportTicketAttachments, supportTicketUploads, supportTickets, transactions, users } from "@workspace/db";
+import {
+  bankTransfers,
+  staffAccounts,
+  supportTicketAttachments,
+  supportTicketUploads,
+  supportTickets,
+  transactions,
+  users,
+} from "@workspace/db";
+import { getStaffAccountById } from "../staff/staffAccounts.js";
+import { normaliseRoles } from "../staff/staffPermissions.js";
 import { kycUpload } from "../kyc.js";
 import { StorageService } from "../documentStorage/StorageService.js";
 import { contentTypeForFormat, sniffDocumentFormat, validateDocumentBytes } from "../documentBytes.js";
@@ -70,6 +80,23 @@ interface Deps {
   auditLog: (req: any, action: string, targetType: string, targetId: string, details: unknown) => Promise<void> | void;
 }
 
+// Photos are chosen on the report form and uploaded straight after the case is created. After that
+// the customer can only add files when an agent opens uploads on the case.
+const UPLOAD_WINDOW_MS = 30 * 60 * 1000;
+
+/** Whether the customer may add a file to their case right now. */
+export function customerCanUpload(ticket: { createdAt: Date | string; customerUploadsOpen?: boolean | null; status: string }) {
+  if (ticket.status === "CLOSED") return false;
+  if (ticket.customerUploadsOpen) return true;
+  const createdAt = new Date(ticket.createdAt).getTime();
+  return Number.isFinite(createdAt) && Date.now() - createdAt <= UPLOAD_WINDOW_MS;
+}
+
+/** Console roles that can take and work support cases. */
+export function rolesHandleCases(roles: readonly string[]): boolean {
+  return roles.includes("support") || roles.includes("super_admin");
+}
+
 /** The customer's own view of a ticket. Internal fields never cross this line. */
 async function toCustomerTicket(ticket: any) {
   let livePublicReference: string | null = null;
@@ -114,6 +141,8 @@ async function toCustomerTicket(ticket: any) {
       (ticket.status === "RESOLVED" || ticket.status === "REJECTED") &&
       ticket.reopenCount < MAX_REOPENS,
     reopensRemaining: Math.max(0, MAX_REOPENS - ticket.reopenCount),
+    // True on a new report, and later only while an agent has opened uploads to ask for a file.
+    canAddAttachments: customerCanUpload(ticket),
     /*
      * ── THE TWO FLAGS THE SCREEN COULD NOT DERIVE ───────────────────────────
      *
@@ -279,6 +308,86 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       return null;
     }
     return ticket;
+  }
+
+  /*
+   * ── WHO IS WORKING A CASE ─────────────────────────────────────────────────
+   *
+   * Console agents sign in with staff accounts, so the actor comes from `req.staff`. Looking the id
+   * up in `users` (as the old assign route did) finds nothing and was the cause of "That user is
+   * not a support agent". The `users` fallback stays for older harnesses that have no staff session.
+   *
+   * A case is worked by one agent at a time. Anyone in the console can see the queue, but reading the
+   * case and acting on it needs the case to be held: taken when nobody has it, or taken over with an
+   * explicit click when somebody does.
+   */
+  interface CaseAgent {
+    id: string;
+    name: string;
+    canHandleCases: boolean;
+  }
+
+  async function caseAgent(req: any): Promise<CaseAgent> {
+    const id = getUserId(req);
+    if (req.staff) {
+      return {
+        id,
+        name: req.staff.fullName?.trim() || "PulsePay Support",
+        canHandleCases: rolesHandleCases(req.staff.roles ?? []),
+      };
+    }
+    const [u] = id ? await db.select().from(users).where(eq(users.id, id)) : [];
+    const flags = req.staffFlags;
+    return {
+      id,
+      name: [u?.firstName, u?.lastName].filter(Boolean).join(" ").trim() || "PulsePay Support",
+      canHandleCases: flags
+        ? !!(flags.isSupportAdmin || flags.isSuperAdmin)
+        : !!(u && (u.isAdmin || u.isSupportAdmin || u.isSuperAdmin)),
+    };
+  }
+
+  const agentActor = (agent: CaseAgent): Actor => ({ type: "agent", id: agent.id, name: agent.name });
+
+  function notHeldResponse(res: any, ticket: { assignedToAdminId: string | null; assignedToName?: string | null }) {
+    res.status(403).json({
+      code: "CASE_NOT_TAKEN",
+      message: ticket.assignedToAdminId
+        ? `${ticket.assignedToName || "Another agent"} is handling this case. Take it over to work on it.`
+        : "Take this case before working on it.",
+      heldBy: ticket.assignedToAdminId ? ticket.assignedToName || "Another agent" : null,
+    });
+  }
+
+  /** The case named in the URL, only if the signed-in agent holds it. */
+  async function loadHeldCase(req: any, res: any) {
+    const reference = normaliseTicketReference(req.params.reference);
+    const ticket = reference ? await TicketService.getByReference(reference) : null;
+    if (!ticket) {
+      res.status(404).json({ message: "Ticket not found" });
+      return null;
+    }
+    const agent = await caseAgent(req);
+    if (!agent.id || ticket.assignedToAdminId !== agent.id) {
+      notHeldResponse(res, ticket);
+      return null;
+    }
+    return { ticket, agent };
+  }
+
+  /** For routes addressed by a file id: the file's case must be held by this agent. */
+  async function agentHoldsTicket(req: any, res: any, ticketId: number | null): Promise<boolean> {
+    const ticket = ticketId ? await TicketService.getById(ticketId) : null;
+    if (!ticket) {
+      res.status(404).json({ message: "Attachment not found" });
+      return false;
+    }
+    const agent = await caseAgent(req);
+    if (!agent.id || ticket.assignedToAdminId !== agent.id) {
+      notHeldResponse(res, ticket);
+      return false;
+    }
+    return true;
   }
 
   // ── Taxonomy ────────────────────────────────────────────────────────────
@@ -581,7 +690,8 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         .map((e) => ({
           type: e.type,
           status: e.toStatus ? customerFacing(e.toStatus as TicketStatus).label : null,
-          detail: e.detail,
+          // Staff write the detail for each other, so it never reaches the customer.
+          detail: null,
           createdAt: e.createdAt,
         })),
     });
@@ -629,6 +739,13 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     async (req: any, res) => {
       const ticket = await loadOwnTicket(req, res);
       if (!ticket) return;
+      if (!customerCanUpload(ticket)) {
+        res.status(409).json({
+          code: "ATTACHMENTS_CLOSED",
+          message: "This case isn't taking files right now. If we need any, we'll email you and open uploads here.",
+        });
+        return;
+      }
       const userId = getUserId(req);
       const file = req.file as { buffer: Buffer; originalname: string; size: number } | undefined;
       if (!file?.buffer?.length) {
@@ -668,6 +785,13 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
             sizeBytes: supportTicketUploads.sizeBytes,
             createdAt: supportTicketUploads.createdAt,
           });
+        // A file sent after the report was made is an answer to a request, so the agent is told.
+        const answersRequest = !!ticket.customerUploadsOpen;
+        if (answersRequest) {
+          const [user] = await db.select().from(users).where(eq(users.id, userId));
+          const actor = actorFromUser(user);
+          await TicketService.recordCustomerUpload(ticket.id, actor, safeName);
+        }
         res.status(201).json({ attachment: row });
       } catch (e: any) {
         console.error("[Support] attachment upload failed:", e?.code ?? "", e?.message);
@@ -721,31 +845,14 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
   });
 
   // ── Customer: reply ─────────────────────────────────────────────────────
-  app.post("/api/support/tickets/:reference/messages", isAuthenticated, checkSuspension, async (req: any, res) => {
-    const ticket = await loadOwnTicket(req, res);
-    if (!ticket) return;
-    const body = String(req.body?.body ?? "").trim();
-    if (!body) {
-      res.status(400).json({ message: "Write a message first" });
-      return;
-    }
-    if (ticket.status === "CLOSED") {
-      res.status(409).json({
-        code: "TICKET_CLOSED",
-        message: "This case is closed. Please open a new ticket and we'll pick it up there.",
-      });
-      return;
-    }
-    const [user] = await db.select().from(users).where(eq(users.id, ticket.userId!));
-    await TicketService.addMessage({
-      ticketId: ticket.id,
-      authorType: "customer",
-      authorId: ticket.userId,
-      authorName: actorFromUser(user).name,
-      body,
+  // The case screen is for tracking only. When support needs something they email the customer,
+  // and the customer's reply to that email lands on the case through inboundEmail.ts. Older app
+  // builds still have a reply box, so they get a clear answer instead of a silent failure.
+  app.post("/api/support/tickets/:reference/messages", isAuthenticated, async (_req: any, res) => {
+    res.status(410).json({
+      code: "CASE_REPLIES_BY_EMAIL",
+      message: "Replies to a case are by email. Reply to the last email we sent you about this case.",
     });
-    const fresh = await TicketService.getById(ticket.id);
-    res.json(await toCustomerTicket(fresh));
   });
 
   // ── Customer: ask PulseAssist about this case ──────────────────────────
@@ -915,6 +1022,33 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       res.status(404).json({ message: "Ticket not found" });
       return;
     }
+    /*
+     * Only the agent holding the case reads it. Everyone else gets the outline the queue already
+     * shows, and the console offers Take or Take over. No customer details, thread or files.
+     */
+    const agent = await caseAgent(req);
+    if (!agent.id || ticket.assignedToAdminId !== agent.id) {
+      res.json({
+        locked: true,
+        canHandleCases: agent.canHandleCases,
+        ticket: {
+          id: ticket.id,
+          reference: ticket.reference,
+          subject: ticket.subject,
+          category: ticket.category,
+          issueType: ticket.issueType,
+          status: ticket.status,
+          priority: ticket.priority,
+          source: ticket.source,
+          createdAt: ticket.createdAt,
+          updatedAt: ticket.updatedAt,
+          assignedToAdminId: ticket.assignedToAdminId,
+          assignedToName: ticket.assignedToAdminId ? ticket.assignedToName || "Another agent" : null,
+          assignedAt: ticket.assignedAt,
+        },
+      });
+      return;
+    }
     const [messages, events] = await Promise.all([
       // Staff see internal notes; the customer endpoint filters them out.
       TicketService.messages(ticket.id, { includeInternal: true }),
@@ -1001,6 +1135,8 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     }
 
     res.json({
+      locked: false,
+      canHandleCases: agent.canHandleCases,
       ticket: {
         ...ticket,
         // What the customer actually sees — ticket-aware so a closed-declined case
@@ -1098,6 +1234,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       res.status(404).json({ message: "Attachment not found" });
       return;
     }
+    if (!(await agentHoldsTicket(req, res, row.ticketId))) return;
     await sendUpload(res, row);
   });
 
@@ -1127,6 +1264,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         res.status(404).json({ message: "Attachment not found" });
         return;
       }
+      if (!(await agentHoldsTicket(req, res, row.ticketId))) return;
       if (!row.providerEmailId || !row.providerAttachmentId) {
         res.status(409).json({ message: "This attachment has no provider reference to fetch." });
         return;
@@ -1170,50 +1308,70 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
 
   /** Agent reply, or an internal note that the customer never sees. */
   app.post("/api/admin/support/tickets/:reference/messages", isAdminMiddleware, async (req: any, res) => {
-    const reference = normaliseTicketReference(req.params.reference);
-    const ticket = reference ? await TicketService.getByReference(reference) : null;
-    if (!ticket) {
-      res.status(404).json({ message: "Ticket not found" });
-      return;
-    }
+    const held = await loadHeldCase(req, res);
+    if (!held) return;
+    const { ticket, agent } = held;
     const body = String(req.body?.body ?? "").trim();
     if (!body) {
       res.status(400).json({ message: "Write a message first" });
       return;
     }
     const isInternalNote = req.body?.internal === true;
-    const adminId = getUserId(req);
-    const [admin] = await db.select().from(users).where(eq(users.id, adminId));
-    const adminName = [admin?.firstName, admin?.lastName].filter(Boolean).join(" ").trim() || "PulsePay Support";
+
+    /*
+     * A reply that asks the customer for something should stop the case sitting in the review queue
+     * as though we were still working it. The agent opts in, because only they know whether they
+     * asked a question. It sends one email with their words and the case number.
+     */
+    if (!isInternalNote && req.body?.requestInformation === true) {
+      const updated = await TicketService.requestInformation(
+        ticket.id,
+        agentActor(agent),
+        body,
+        req.body?.allowUploads === true,
+      );
+      if (!updated) {
+        res.status(409).json({ message: "A finished case can't ask the customer for more." });
+        return;
+      }
+      await auditLog(req, "SUPPORT_REQUEST_INFORMATION", "support_ticket", ticket.reference, {
+        reference: ticket.reference,
+        allowUploads: req.body?.allowUploads === true,
+      });
+      res.json({ ok: true, ticket: updated });
+      return;
+    }
 
     await TicketService.addMessage({
       ticketId: ticket.id,
       authorType: "agent",
-      authorId: adminId,
+      authorId: agent.id,
       // Customers see the team, not an individual's name — support staff should
       // not be personally identifiable to the public.
-      authorName: isInternalNote ? adminName : "PulsePay Support",
+      authorName: isInternalNote ? agent.name : "PulsePay Support",
       body,
       isInternalNote,
     });
-
-    /*
-     * A reply that asks the customer for something should stop the case sitting
-     * in the review queue as though we were still working it. The agent opts in,
-     * because only they know whether they asked a question.
-     */
-    if (!isInternalNote && req.body?.requestInformation === true) {
-      await TicketService.transition(ticket.id, "ACTION_REQUIRED", {
-        type: "agent",
-        id: adminId,
-        name: adminName,
-      }, { detail: "Information requested from customer" });
-    }
 
     await auditLog(req, isInternalNote ? "SUPPORT_INTERNAL_NOTE" : "SUPPORT_REPLY", "support_ticket", ticket.reference, {
       reference: ticket.reference,
     });
     res.json({ ok: true, ticket: await TicketService.getById(ticket.id) });
+  });
+
+  /** Let the customer add files to their case, or stop them. */
+  app.post("/api/admin/support/tickets/:reference/customer-uploads", isAdminMiddleware, async (req: any, res) => {
+    const held = await loadHeldCase(req, res);
+    if (!held) return;
+    const { ticket, agent } = held;
+    const open = req.body?.open === true;
+    if (open && ticket.status === "CLOSED") {
+      res.status(409).json({ message: "This case is closed." });
+      return;
+    }
+    const updated = await TicketService.setCustomerUploads(ticket.id, open, agentActor(agent));
+    await auditLog(req, open ? "SUPPORT_UPLOADS_OPENED" : "SUPPORT_UPLOADS_CLOSED", "support_ticket", ticket.reference, {});
+    res.json({ ok: true, ticket: updated });
   });
 
   /**
@@ -1324,9 +1482,9 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
    */
   app.patch("/api/admin/support/tickets/:reference/priority", isAdminMiddleware, async (req: any, res) => {
     try {
-      const reference = normaliseTicketReference(req.params.reference);
-      const ticket = reference ? await TicketService.getByReference(reference) : null;
-      if (!ticket) { res.status(404).json({ message: "Ticket not found" }); return; }
+      const held = await loadHeldCase(req, res);
+      if (!held) return;
+      const { ticket, agent } = held;
 
       const priority = String(req.body?.priority ?? "").toLowerCase();
       if (!isTicketPriority(priority)) {
@@ -1339,13 +1497,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         return;
       }
 
-      const adminId = getUserId(req);
-      const [admin] = await db.select().from(users).where(eq(users.id, adminId));
-      const adminName = [admin?.firstName, admin?.lastName].filter(Boolean).join(" ").trim() || "PulsePay Support";
-
-      const updated = await TicketService.setPriority(ticket.id, priority, {
-        type: "agent", id: adminId, name: adminName,
-      }, reason);
+      const updated = await TicketService.setPriority(ticket.id, priority, agentActor(agent), reason);
 
       await auditLog(req, "SUPPORT_PRIORITY", "support_ticket", ticket.reference, { priority, reason });
       res.json({ ok: true, ticket: updated });
@@ -1386,9 +1538,9 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         return;
       }
 
-      const adminId = getUserId(req);
-      const [admin] = await db.select().from(users).where(eq(users.id, adminId));
-      const adminName = [admin?.firstName, admin?.lastName].filter(Boolean).join(" ").trim() || "PulsePay Support";
+      const agent = await caseAgent(req);
+      const adminId = agent.id;
+      const adminName = agent.name;
 
       const ticket = await TicketService.create(
         {
@@ -1408,10 +1560,9 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       if (isTicketPriority(wanted) && wanted !== ticket.priority) {
         await TicketService.setPriority(ticket.id, wanted, actor, "Set when the case was opened");
       }
-      // The person who opened it owns it until they hand it on. Staff-only accounts have no users
-      // row (the column references users.id), so for them the case simply waits in the Open queue.
-      // The case already exists and the customer has been told, so this must never fail the request.
-      if (admin) {
+      // The person who opened it holds it until they pass it on. The case already exists and the
+      // customer has been told, so this must never fail the request.
+      if (adminId) {
         await TicketService.assign(ticket.id, adminId, actor, adminName).catch((err: any) =>
           console.warn(`[Support] could not assign ${ticket.reference} to its creator:`, err?.message),
         );
@@ -1430,12 +1581,9 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
   });
 
   app.patch("/api/admin/support/tickets/:reference/status", isAdminMiddleware, async (req: any, res) => {
-    const reference = normaliseTicketReference(req.params.reference);
-    const ticket = reference ? await TicketService.getByReference(reference) : null;
-    if (!ticket) {
-      res.status(404).json({ message: "Ticket not found" });
-      return;
-    }
+    const held = await loadHeldCase(req, res);
+    if (!held) return;
+    const { ticket, agent } = held;
     const to = String(req.body?.status ?? "").toUpperCase();
     if (!isTicketStatus(to)) {
       res.status(400).json({ message: `Unknown status. Valid: ${TICKET_STATUSES.join(", ")}` });
@@ -1508,14 +1656,12 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       refundAmount = parsed;
     }
 
-    const adminId = getUserId(req);
-    const [admin] = await db.select().from(users).where(eq(users.id, adminId));
-    const adminName = [admin?.firstName, admin?.lastName].filter(Boolean).join(" ").trim() || "PulsePay Support";
+    const adminId = agent.id;
 
     const updated = await TicketService.transition(
       ticket.id,
       to,
-      { type: "agent", id: adminId, name: adminName },
+      agentActor(agent),
       {
         resolution: resolution || undefined,
         resolutionCode: outcome?.code,
@@ -1551,6 +1697,11 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     res.json({ ok: true, ticket: updated });
   });
 
+  /*
+   * Take a case. A case nobody holds is taken with one click. A case another agent holds needs
+   * `takeOver: true`, which the console sends only from its "Take over" button, so nobody ends up
+   * working someone else's case by accident.
+   */
   app.post("/api/admin/support/tickets/:reference/assign", isAdminMiddleware, async (req: any, res) => {
     const reference = normaliseTicketReference(req.params.reference);
     const ticket = reference ? await TicketService.getByReference(reference) : null;
@@ -1558,28 +1709,84 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       res.status(404).json({ message: "Ticket not found" });
       return;
     }
-    // Default to self-assignment: "take this case" is the action agents perform
-    // dozens of times a day.
-    const targetId = String(req.body?.adminId ?? getUserId(req));
-    const [target] = await db.select().from(users).where(eq(users.id, targetId));
-    if (!target || !(target.isAdmin || target.isSupportAdmin || target.isSuperAdmin)) {
-      res.status(400).json({ message: "That user is not a support agent" });
+    const agent = await caseAgent(req);
+    if (!agent.id || !agent.canHandleCases) {
+      res.status(403).json({
+        code: "NOT_SUPPORT_STAFF",
+        message: "Only support staff can take cases. Ask a super admin to add the Support role to your account.",
+      });
       return;
     }
-    const actorId = getUserId(req);
-    const [actor] = await db.select().from(users).where(eq(users.id, actorId));
-    const updated = await TicketService.assign(
-      ticket.id,
-      targetId,
-      {
-        type: "agent",
-        id: actorId,
-        name: [actor?.firstName, actor?.lastName].filter(Boolean).join(" ").trim() || "PulsePay Support",
-      },
-      [target.firstName, target.lastName].filter(Boolean).join(" ").trim() || target.email || targetId,
-    );
-    await auditLog(req, "SUPPORT_ASSIGN", "support_ticket", ticket.reference, { assignedTo: targetId });
+    if (ticket.assignedToAdminId === agent.id) {
+      res.json({ ok: true, ticket });
+      return;
+    }
+    const heldBySomeoneElse = !!ticket.assignedToAdminId;
+    if (heldBySomeoneElse && req.body?.takeOver !== true) {
+      res.status(409).json({
+        code: "CASE_HELD",
+        message: `${ticket.assignedToName || "Another agent"} is handling this case. Use Take over if you need it.`,
+        heldBy: ticket.assignedToName || "Another agent",
+      });
+      return;
+    }
+    const updated = await TicketService.assign(ticket.id, agent.id, agentActor(agent), agent.name, {
+      previousName: heldBySomeoneElse ? ticket.assignedToName || "another agent" : null,
+    });
+    await auditLog(req, heldBySomeoneElse ? "SUPPORT_TAKE_OVER" : "SUPPORT_ASSIGN", "support_ticket", ticket.reference, {
+      assignedTo: agent.id,
+      previous: ticket.assignedToAdminId ?? null,
+    });
     res.json({ ok: true, ticket: updated });
+  });
+
+  /** Pass a held case to another support agent, with an optional handover note. */
+  app.post("/api/admin/support/tickets/:reference/transfer", isAdminMiddleware, async (req: any, res) => {
+    const held = await loadHeldCase(req, res);
+    if (!held) return;
+    const { ticket, agent } = held;
+    const targetId = String(req.body?.adminId ?? "").trim();
+    if (!targetId || targetId === agent.id) {
+      res.status(400).json({ message: "Choose another agent to pass this case to." });
+      return;
+    }
+    const target = await getStaffAccountById(targetId).catch(() => null);
+    if (!target || target.status !== "ACTIVE" || !rolesHandleCases(normaliseRoles(target.roles))) {
+      res.status(400).json({ code: "NOT_SUPPORT_STAFF", message: "That person can't take support cases." });
+      return;
+    }
+    const note = String(req.body?.note ?? "").trim().slice(0, 1000) || null;
+    const targetName = target.fullName?.trim() || target.email;
+    const updated = await TicketService.transfer(ticket.id, target.id, targetName, agentActor(agent), note);
+    await auditLog(req, "SUPPORT_TRANSFER", "support_ticket", ticket.reference, {
+      from: agent.id,
+      to: target.id,
+    });
+    res.json({ ok: true, ticket: updated });
+  });
+
+  /** Support staff a case can be passed to. */
+  app.get("/api/admin/support/agents", isAdminMiddleware, async (req: any, res) => {
+    try {
+      const me = getUserId(req);
+      const rows = await db
+        .select({
+          id: staffAccounts.id,
+          staffId: staffAccounts.staffId,
+          fullName: staffAccounts.fullName,
+          email: staffAccounts.email,
+          roles: staffAccounts.roles,
+        })
+        .from(staffAccounts)
+        .where(eq(staffAccounts.status, "ACTIVE"));
+      const agents = rows
+        .filter((r) => rolesHandleCases(normaliseRoles(r.roles)))
+        .map((r) => ({ id: r.id, staffId: r.staffId, name: r.fullName?.trim() || r.email, isYou: r.id === me }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      res.json({ agents });
+    } catch (e: any) {
+      internalError(res, e);
+    }
   });
 
   /**
@@ -1595,12 +1802,9 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
    * money — which is what keeps a complaint incapable of paying anybody.
    */
   app.post("/api/admin/support/tickets/:reference/attach-transaction", isAdminMiddleware, async (req: any, res) => {
-    const reference = normaliseTicketReference(req.params.reference);
-    const ticket = reference ? await TicketService.getByReference(reference) : null;
-    if (!ticket) {
-      res.status(404).json({ message: "Ticket not found" });
-      return;
-    }
+    const held = await loadHeldCase(req, res);
+    if (!held) return;
+    const { ticket, agent } = held;
     /*
      * No customer, no ownership check possible. Refused rather than attached on trust: the whole
      * defence is that the transaction belongs to the person complaining, and with no account on the
@@ -1671,16 +1875,11 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
      * and "attached by an id" is not something a person can act on. Same resolution the priority and
      * assignment routes use.
      */
-    const adminId = getUserId(req);
-    const [admin] = await db.select().from(users).where(eq(users.id, adminId));
-    const adminName =
-      [admin?.firstName, admin?.lastName].filter(Boolean).join(" ").trim() || "PulsePay Support";
-
     const updated = await TicketService.attachTransactionToTicket({
       ticketId: ticket.id,
       userId: ticket.userId,
       transactionId,
-      actor: { type: "agent", id: adminId, name: adminName },
+      actor: agentActor(agent),
     });
     if (!updated) {
       /*
@@ -1697,12 +1896,9 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
 
   /** Associate a public complaint with a customer account. */
   app.post("/api/admin/support/tickets/:reference/link-customer", isAdminMiddleware, async (req: any, res) => {
-    const reference = normaliseTicketReference(req.params.reference);
-    const ticket = reference ? await TicketService.getByReference(reference) : null;
-    if (!ticket) {
-      res.status(404).json({ message: "Ticket not found" });
-      return;
-    }
+    const held = await loadHeldCase(req, res);
+    if (!held) return;
+    const { ticket } = held;
     if (ticket.userId) {
       res.status(409).json({ message: "This ticket is already linked to a customer" });
       return;

@@ -3,14 +3,8 @@ import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { MerchantMark } from '@/components/MerchantMark';
-import { CounterpartyLogo } from '@/components/CounterpartyLogo';
 import { CardOperationIcon } from '@/components/CardOperationIcon';
-import type { CardNetwork } from '@/lib/counterpartyMark';
 
-function cardScheme(network?: string | null): CardNetwork | null {
-  const n = String(network ?? '').trim().toUpperCase();
-  return n === 'VISA' || n === 'MASTERCARD' || n === 'VERVE' ? n : null;
-}
 import { formatCardAmount } from '@/lib/cardFx';
 import {
   merchantFromSummary,
@@ -68,12 +62,8 @@ export function CardTransactionRow({
       style={[styles.row, !last && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border }]}
     >
       {own ? (
-        // Funding, withdrawals and fees on the card itself carry the card's scheme logo.
-        cardScheme(network) ? (
-          <CounterpartyLogo spec={{ kind: 'card', network: cardScheme(network) }} size={40} />
-        ) : (
-          <CardOperationIcon icon={own.icon} size={40} />
-        )
+        // Top-ups, withdrawals and fees use the same icons as the full transaction list.
+        <CardOperationIcon icon={own.icon} size={40} />
       ) : (
         <MerchantMark merchant={tx.merchant} title={title} size={40} network={network} />
       )}

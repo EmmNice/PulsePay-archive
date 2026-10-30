@@ -13,16 +13,24 @@ describe('the support hub is laid out like Kuda', () => {
     expect(HUB).toContain('How can we help?');
     expect(HUB).toContain("user?.firstName || 'there'");
   });
-  it('offers Messages, FAQs, a message to us and help links with a search', () => {
-    for (const id of ['help-messages', 'help-faqs', 'help-chat', 'help-search']) expect(HUB).toContain(`testID="${id}"`);
+  it('offers Messages, Cases, FAQs, a message to us and help links with a search', () => {
+    for (const id of ['help-messages', 'help-cases', 'help-faqs', 'help-chat', 'help-search']) expect(HUB).toContain(`testID="${id}"`);
     expect(HUB).toContain("router.push('/support/messages')");
+    expect(HUB).toContain("router.push('/support/tickets')");
     expect(HUB).toContain("router.push('/support/faqs')");
     expect(HUB).toContain("router.push('/support/chat')");
   });
   it('reports a payment from the payment itself', () => {
     expect(HUB).toContain("title: 'Report a transaction', route: '/transactions'");
   });
-  it('shows the open-report count on Messages from the shared tickets cache', () => {
+  it('puts Cases between Messages and FAQs', () => {
+    const messages = HUB.indexOf('testID="help-messages"');
+    const cases = HUB.indexOf('testID="help-cases"');
+    const faqs = HUB.indexOf('testID="help-faqs"');
+    expect(messages).toBeLessThan(cases);
+    expect(cases).toBeLessThan(faqs);
+  });
+  it('shows the open-case count on Cases from the shared tickets cache', () => {
     expect(HUB).toContain("queryKey: ['support', 'tickets']");
     expect(HUB).toContain('partitionTickets(');
   });
@@ -34,12 +42,12 @@ describe('the support hub is laid out like Kuda', () => {
   });
 });
 
-describe('Messages lists chats and reports, newest first', () => {
-  it('reads both, and opens each in its own screen', () => {
+describe('Messages lists chats only, newest first', () => {
+  it('reads chats and opens each one, leaving cases to their own list', () => {
     expect(MESSAGES).toContain("'/api/support/chat/sessions'");
-    expect(MESSAGES).toContain("'/api/support/tickets'");
+    expect(MESSAGES).not.toContain("'/api/support/tickets'");
     expect(MESSAGES).toContain("pathname: '/support/chat', params: { session: String(s.id) }");
-    expect(MESSAGES).toContain("pathname: '/support/[reference]'");
+    expect(MESSAGES).not.toContain("pathname: '/support/[reference]'");
   });
   it('has a button to start a new chat', () => {
     expect(MESSAGES).toContain('testID="messages-new-chat"');

@@ -17,6 +17,7 @@ import { recordCustomerReportAlert } from "../fraud/engine.js";
 import {
   canTransition,
   customerFacingForTicket,
+  isSettled,
   isTicketStatus,
   MAX_REOPENS,
   OPEN_STATUSES,
@@ -424,6 +425,8 @@ export const TicketService = {
       resolutionCode?: string;
       refundIssued?: boolean;
       refundAmount?: number | null;
+      /** False when the caller sends its own, more specific notice to the customer. */
+      notify?: boolean;
     } = {},
   ) {
     const ticket = await this.getById(ticketId);
@@ -446,6 +449,8 @@ export const TicketService = {
       }
     }
     if (to === "CLOSED") patch.closedAt = now;
+    // A finished case takes no more files from the customer.
+    if (to === "RESOLVED" || to === "REJECTED" || to === "CLOSED") patch.customerUploadsOpen = false;
     if (to === "ESCALATED") {
       patch.escalatedAt = now;
       const raised = ticket.priority === "urgent" ? "urgent" : "high";
@@ -484,7 +489,7 @@ export const TicketService = {
       detail: opts.detail ?? null,
     });
 
-    if (updated) {
+    if (updated && opts.notify !== false) {
       if (to === "RESOLVED") {
         void notifyResolved(updated as any, opts.resolution ?? "Your case has been resolved.", {
           issued: !!opts.refundIssued,
@@ -516,6 +521,8 @@ export const TicketService = {
     body: string;
     isInternalNote?: boolean;
     channel?: EmailChannelMeta;
+    /** False when the caller sends its own, more specific notice to the customer. */
+    notify?: boolean;
   }) {
     const email = params.channel;
     const [message] = await db
@@ -553,7 +560,7 @@ export const TicketService = {
 
     await db.update(supportTickets).set(patch).where(eq(supportTickets.id, params.ticketId));
 
-    if (existing && params.authorType === "agent") {
+    if (existing && params.authorType === "agent" && params.notify !== false) {
       void notifyAgentReply(existing as any, params.body).catch(() => {});
     }
 
@@ -613,24 +620,117 @@ export const TicketService = {
     return updated;
   },
 
-  async assign(ticketId: number, adminId: string, actor: Actor, adminName: string) {
+  /**
+   * Give the case to an agent. `previousName` is set when someone else held it, so the timeline
+   * says who it was taken from.
+   */
+  async assign(
+    ticketId: number,
+    adminId: string,
+    actor: Actor,
+    adminName: string,
+    opts: { previousName?: string | null } = {},
+  ) {
     const ticket = await this.getById(ticketId);
     if (!ticket) return null;
     const [updated] = await db
       .update(supportTickets)
-      .set({ assignedToAdminId: adminId, updatedAt: new Date() })
+      .set({ assignedToAdminId: adminId, assignedToName: adminName, assignedAt: new Date(), updatedAt: new Date() })
       .where(eq(supportTickets.id, ticketId))
       .returning();
     await recordEvent({
       ticketId,
       type: "assigned",
       actor,
-      detail: `Assigned to ${adminName}`,
+      detail: opts.previousName ? `Taken over from ${opts.previousName} by ${adminName}` : `Assigned to ${adminName}`,
     });
     if (updated.status === "SUBMITTED" || updated.status === "RECEIVED") {
       return this.transition(ticketId, "UNDER_REVIEW", actor);
     }
     return updated;
+  },
+
+  /** Hand a held case to another agent, with an optional note for them. */
+  async transfer(ticketId: number, toAdminId: string, toName: string, actor: Actor, note: string | null) {
+    const [updated] = await db
+      .update(supportTickets)
+      .set({ assignedToAdminId: toAdminId, assignedToName: toName, assignedAt: new Date(), updatedAt: new Date() })
+      .where(eq(supportTickets.id, ticketId))
+      .returning();
+    if (!updated) return null;
+    await recordEvent({
+      ticketId,
+      type: "transferred",
+      actor,
+      detail: `Passed from ${actor.name} to ${toName}${note ? `: ${note}` : ""}`,
+    });
+    if (note) {
+      await this.addMessage({
+        ticketId,
+        authorType: "agent",
+        authorId: actor.id ?? null,
+        authorName: actor.name,
+        body: `Handover to ${toName}: ${note}`,
+        isInternalNote: true,
+      });
+    }
+    return updated;
+  },
+
+  /** Open or close the upload button on the customer's case screen. */
+  async setCustomerUploads(ticketId: number, open: boolean, actor: Actor) {
+    const [updated] = await db
+      .update(supportTickets)
+      .set({ customerUploadsOpen: open, updatedAt: new Date() })
+      .where(eq(supportTickets.id, ticketId))
+      .returning();
+    if (!updated) return null;
+    await recordEvent({
+      ticketId,
+      type: open ? "customer_uploads_opened" : "customer_uploads_closed",
+      actor,
+      detail: open ? "Customer can add files to this case" : "Customer file uploads closed",
+    });
+    return updated;
+  },
+
+  /** A file the customer sent because we asked. The case goes back to the agent's review. */
+  async recordCustomerUpload(ticketId: number, actor: Actor, filename: string) {
+    await recordEvent({ ticketId, type: "customer_upload", actor, detail: `Customer added ${filename}` });
+    await db
+      .update(supportTickets)
+      .set({ lastCustomerReplyAt: new Date(), updatedAt: new Date() })
+      .where(eq(supportTickets.id, ticketId));
+    const ticket = await this.getById(ticketId);
+    if (ticket?.status === "ACTION_REQUIRED") {
+      await this.transition(ticketId, "UNDER_REVIEW", { type: "system", name: "PulsePay" }, { detail: "Customer sent a file" });
+    }
+  },
+
+  /**
+   * Ask the customer for something. One email carries the agent's own words and the case number,
+   * and says whether they can add files in the app. The case moves to "Waiting for you".
+   */
+  async requestInformation(ticketId: number, actor: Actor, ask: string, allowUploads: boolean) {
+    const ticket = await this.getById(ticketId);
+    if (!ticket) return null;
+    if (isSettled(ticket.status as TicketStatus)) return null;
+    await this.addMessage({
+      ticketId,
+      authorType: "agent",
+      authorId: actor.id ?? null,
+      authorName: "PulsePay Support",
+      body: ask,
+      notify: false,
+    });
+    if (ticket.customerUploadsOpen !== allowUploads) await this.setCustomerUploads(ticketId, allowUploads, actor);
+    const moved =
+      ticket.status === "ACTION_REQUIRED"
+        ? await this.getById(ticketId)
+        : await this.transition(ticketId, "ACTION_REQUIRED", actor, { detail: "Information requested from customer", notify: false });
+    if (!moved) return null;
+    void notifyInformationRequested(moved as any, ask, { uploadsOpen: allowUploads }).catch(() => {});
+    return moved;
   },
 
   async confirmResolution(ticketId: number, actor: Actor) {
@@ -718,19 +818,20 @@ export const TicketService = {
       .orderBy(desc(supportTickets.updatedAt))
       .limit(params.limit ?? 100);
 
-    return rows.map((r) => ({
-      ...r.ticket,
-      customerFacingStatus: customerFacingForTicket(r.ticket),
-      customer: r.ticket.userId
+    // The queue is for choosing a case. What the customer wrote is read after taking it.
+    return rows.map(({ ticket: { description: _description, ...ticket }, ...r }) => ({
+      ...ticket,
+      customerFacingStatus: customerFacingForTicket(ticket as any),
+      customer: ticket.userId
         ? {
             name: [r.customerFirstName, r.customerLastName].filter(Boolean).join(" ").trim() || null,
             email: r.customerEmail,
             phone: r.customerPhone,
           }
         : {
-            name: r.ticket.contactName,
-            email: r.ticket.contactEmail,
-            phone: r.ticket.contactPhone,
+            name: ticket.contactName,
+            email: ticket.contactEmail,
+            phone: ticket.contactPhone,
           },
     }));
   },

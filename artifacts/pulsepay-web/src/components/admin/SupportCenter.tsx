@@ -14,6 +14,7 @@ import {
   Send,
   StickyNote,
   UserPlus,
+  Users,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -109,6 +110,7 @@ interface QueueTicket {
   issueType: string;
   aiAssisted: boolean;
   assignedToAdminId: string | null;
+  assignedToName?: string | null;
   transactionReference: string | null;
   createdAt: string;
   updatedAt: string;
@@ -274,7 +276,13 @@ export function SupportCenter({
                         · <PulseAssistMark size={12} /> AI assisted
                       </span>
                     )}
-                    {t.assignedToAdminId === adminUserId && <Badge variant="muted">Mine</Badge>}
+                    {t.assignedToAdminId === adminUserId ? (
+                      <Badge variant="muted">Mine</Badge>
+                    ) : t.assignedToAdminId ? (
+                      <span className="text-micro text-muted-foreground">· {t.assignedToName || "Another agent"}</span>
+                    ) : (
+                      <Badge variant="info">Unassigned</Badge>
+                    )}
                   </div>
                 </div>
               </button>
@@ -316,6 +324,11 @@ function TicketWorkspace({
   const [declineCode, setDeclineCode] = useState("");
 
   const [linkUserId, setLinkUserId] = useState("");
+  const [askForInfo, setAskForInfo] = useState(false);
+  const [allowUploads, setAllowUploads] = useState(true);
+  const [transferTo, setTransferTo] = useState("");
+  const [transferNote, setTransferNote] = useState("");
+  const [confirmTakeOver, setConfirmTakeOver] = useState(false);
   const [pickingTx, setPickingTx] = useState(false);
   const [txReferenceInput, setTxReferenceInput] = useState("");
 
@@ -373,17 +386,55 @@ function TicketWorkspace({
       apiRequest("POST", `/api/admin/support/tickets/${reference}/messages`, {
         body: reply.trim(),
         internal,
-        requestInformation: false,
+        requestInformation: !internal && askForInfo,
+        allowUploads: !internal && askForInfo && allowUploads,
       }),
     onSuccess: (_d, internal) => {
+      const asked = !internal && askForInfo;
       setReply("");
+      setAskForInfo(false);
       refresh();
       toast({
-        title: internal ? "Note added" : "Reply sent",
+        title: internal ? "Note added" : asked ? "Request sent" : "Reply sent",
         description: internal
           ? "Visible to staff only."
-          : "The customer has been notified in-app and by email.",
+          : asked
+            ? `The customer has been emailed with the case number${allowUploads ? " and can now add files in the app" : ""}.`
+            : "The customer has been notified in-app and by email.",
       });
+    },
+    onError: fail,
+  });
+
+  const setUploads = useMutation({
+    mutationFn: async (open: boolean) =>
+      apiRequest("POST", `/api/admin/support/tickets/${reference}/customer-uploads`, { open }),
+    onSuccess: (_d, open) => {
+      refresh();
+      toast({ title: open ? "Customer can add files" : "Customer uploads closed" });
+    },
+    onError: fail,
+  });
+
+  const { data: agentData } = useQuery<{ agents: { id: string; name: string; staffId: string; isYou: boolean }[] }>({
+    queryKey: ["/api/admin/support/agents"],
+    queryFn: async () => (await apiRequest("GET", "/api/admin/support/agents")).json(),
+    staleTime: 60_000,
+  });
+  const otherAgents = (agentData?.agents ?? []).filter((a) => !a.isYou);
+
+  const transfer = useMutation({
+    mutationFn: async () =>
+      apiRequest("POST", `/api/admin/support/tickets/${reference}/transfer`, {
+        adminId: transferTo,
+        note: transferNote.trim() || undefined,
+      }),
+    onSuccess: () => {
+      const name = otherAgents.find((a) => a.id === transferTo)?.name ?? "the other agent";
+      setTransferTo("");
+      setTransferNote("");
+      toast({ title: "Case passed on", description: `${name} now holds this case.` });
+      onBack();
     },
     onError: fail,
   });
@@ -414,18 +465,94 @@ function TicketWorkspace({
   });
 
   const assign = useMutation({
-    mutationFn: async () => apiRequest("POST", `/api/admin/support/tickets/${reference}/assign`, {}),
-    onSuccess: () => {
+    mutationFn: async (takeOver: boolean) =>
+      apiRequest("POST", `/api/admin/support/tickets/${reference}/assign`, takeOver ? { takeOver: true } : {}),
+    onSuccess: (_d, takeOver) => {
+      setConfirmTakeOver(false);
       refresh();
-      toast({ title: "Assigned to you" });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/support/tickets"] });
+      toast({ title: takeOver ? "You took over this case" : "This case is yours" });
     },
-    onError: fail,
+    onError: (e) => {
+      setConfirmTakeOver(false);
+      refresh();
+      fail(e);
+    },
   });
 
   if (isLoading || !data) {
     return (
       <div className="flex justify-center py-16">
         <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+
+  /*
+   * A case is worked by the agent holding it. Until then the console shows the outline and the
+   * Take / Take over choice, and the server sends nothing more.
+   */
+  if (data.locked) {
+    const t = data.ticket;
+    const heldBy: string | null = t.assignedToAdminId ? t.assignedToName || "Another agent" : null;
+    return (
+      <div className="space-y-4">
+        <button
+          onClick={onBack}
+          className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
+          data-testid="btn-back-to-queue"
+        >
+          <ArrowLeft className="h-4 w-4" /> Back to queue
+        </button>
+        <div className="mx-auto max-w-xl rounded-xl border border-border/60 bg-card p-5" data-testid="support-case-locked">
+          <p className="font-mono text-xs text-muted-foreground">{t.reference}</p>
+          <h3 className="mt-0.5 text-base font-bold text-foreground">{t.subject}</h3>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {t.category} / {t.issueType} · {SOURCE_LABEL[t.source] ?? t.source} · opened{" "}
+            {formatDate(t.createdAt, "d MMM yyyy, h:mm a")}
+          </p>
+          <div className="mt-3 flex flex-wrap items-center gap-1.5">
+            <Badge variant={STATUS_TONE[t.status] ?? "info"}>{humanise(t.status)}</Badge>
+            {PRIORITY_TONE[t.priority] && <Badge variant={PRIORITY_TONE[t.priority]}>{humanise(t.priority)}</Badge>}
+          </div>
+
+          <div className="mt-4 flex items-start gap-2 rounded-lg bg-muted/50 p-3 text-sm text-foreground">
+            <Lock className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+            <p>
+              {heldBy
+                ? `${heldBy} is handling this case${t.assignedAt ? ` (since ${formatDate(t.assignedAt, "d MMM, h:mm a")})` : ""}. Take it over to read and work on it.`
+                : "Nobody has taken this case yet. Take it to read the details and reply."}
+            </p>
+          </div>
+
+          {!data.canHandleCases ? (
+            <p className="mt-3 text-sm text-warning">
+              Your account doesn't have the Support role, so you can't take cases. Ask a super admin to add it.
+            </p>
+          ) : !heldBy ? (
+            <Button className="mt-4 w-full" onClick={() => assign.mutate(false)} disabled={assign.isPending} data-testid="btn-assign-self">
+              {assign.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <><UserPlus className="mr-1.5 h-4 w-4" /> Take this case</>}
+            </Button>
+          ) : !confirmTakeOver ? (
+            <Button variant="outline" className="mt-4 w-full" onClick={() => setConfirmTakeOver(true)} data-testid="btn-take-over">
+              <UserPlus className="mr-1.5 h-4 w-4" /> Take over
+            </Button>
+          ) : (
+            <div className="mt-4 space-y-2 rounded-lg border border-warning/40 bg-warning-surface/40 p-3">
+              <p className="text-sm text-foreground">
+                {heldBy} will lose this case and it will move to you. The timeline records the take-over.
+              </p>
+              <div className="flex gap-2">
+                <Button size="sm" onClick={() => assign.mutate(true)} disabled={assign.isPending} data-testid="btn-confirm-take-over">
+                  {assign.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Yes, take over"}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setConfirmTakeOver(false)}>
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     );
   }
@@ -746,9 +873,38 @@ function TicketWorkspace({
                 value={reply}
                 onChange={(e) => setReply(e.target.value)}
                 rows={3}
-                placeholder="Type your message…"
+                placeholder={askForInfo ? "What do you need from the customer? They'll get this by email." : "Type your message…"}
                 data-testid="input-admin-reply"
               />
+              {!["RESOLVED", "REJECTED", "CLOSED"].includes(ticket.status) && (
+                <div className="space-y-1.5 rounded-lg bg-muted/40 p-2.5 text-xs">
+                  <label className="flex items-center gap-2 text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={askForInfo}
+                      onChange={(e) => setAskForInfo(e.target.checked)}
+                      data-testid="check-request-information"
+                    />
+                    Ask the customer for information
+                  </label>
+                  {askForInfo && (
+                    <label className="ml-5 flex items-center gap-2 text-foreground">
+                      <input
+                        type="checkbox"
+                        checked={allowUploads}
+                        onChange={(e) => setAllowUploads(e.target.checked)}
+                        data-testid="check-allow-uploads"
+                      />
+                      Let them add photos or files to the case in the app
+                    </label>
+                  )}
+                  {askForInfo && (
+                    <p className="ml-5 text-micro text-muted-foreground">
+                      The case moves to Awaiting Customer. They get one email with the case number and your message.
+                    </p>
+                  )}
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   size="sm"
@@ -761,7 +917,7 @@ function TicketWorkspace({
                   ) : (
                     <>
                       <Send className="mr-1.5 h-3.5 w-3.5" />
-                      Send to customer
+                      {askForInfo ? "Send request" : "Send to customer"}
                     </>
                   )}
                 </Button>
@@ -769,7 +925,7 @@ function TicketWorkspace({
                   size="sm"
                   variant="outline"
                   onClick={() => send.mutate(true)}
-                  disabled={!reply.trim() || send.isPending}
+                  disabled={!reply.trim() || send.isPending || askForInfo}
                   data-testid="btn-admin-add-note"
                 >
                   <StickyNote className="mr-1.5 h-3.5 w-3.5" />
@@ -790,11 +946,11 @@ function TicketWorkspace({
             Files the customer attached in the app. Downloaded, never rendered here: they are
             customer-supplied content. Served only to staff by the admin route.
           */}
-          {Array.isArray((data as any).customerAttachments) && (data as any).customerAttachments.length > 0 && (
-            <div className="rounded-xl border border-border/60 bg-card p-4" data-testid="admin-ticket-customer-attachments">
-              <p className="text-sm font-semibold text-foreground">Attached by the customer</p>
+          <div className="rounded-xl border border-border/60 bg-card p-4" data-testid="admin-ticket-customer-attachments">
+            <p className="text-sm font-semibold text-foreground">Files from the customer</p>
+            {Array.isArray(data.customerAttachments) && data.customerAttachments.length > 0 ? (
               <ul className="mt-2 space-y-1.5 text-xs">
-                {(data as any).customerAttachments.map((f: any) => (
+                {data.customerAttachments.map((f: any) => (
                   <li key={f.id} className="flex items-center justify-between gap-2">
                     <a
                       className="truncate text-primary underline-offset-2 hover:underline"
@@ -809,8 +965,27 @@ function TicketWorkspace({
                   </li>
                 ))}
               </ul>
-            </div>
-          )}
+            ) : (
+              <p className="mt-1.5 text-xs text-muted-foreground">No files yet.</p>
+            )}
+            {ticket.status !== "CLOSED" && (
+              <div className="mt-3 flex items-center justify-between gap-2 border-t border-border/60 pt-3 text-xs">
+                <span className="text-muted-foreground">
+                  Customer uploads: <span className="font-semibold text-foreground">{ticket.customerUploadsOpen ? "Open" : "Closed"}</span>
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  onClick={() => setUploads.mutate(!ticket.customerUploadsOpen)}
+                  disabled={setUploads.isPending}
+                  data-testid="btn-toggle-customer-uploads"
+                >
+                  {ticket.customerUploadsOpen ? "Close uploads" : "Open uploads"}
+                </Button>
+              </div>
+            )}
+          </div>
           <div className="rounded-xl border border-border/60 bg-card p-4">
             <p className="text-sm font-semibold text-foreground">Customer</p>
             <dl className="mt-2 space-y-1.5 text-xs">
@@ -861,18 +1036,48 @@ function TicketWorkspace({
           <div className="rounded-xl border border-border/60 bg-card p-4">
             <p className="text-sm font-semibold text-foreground">Actions</p>
             <div className="mt-3 space-y-2">
-              {ticket.assignedToAdminId !== adminUserId && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="w-full"
-                  onClick={() => assign.mutate()}
-                  disabled={assign.isPending}
-                  data-testid="btn-assign-self"
+              <div className="space-y-1.5 rounded-lg border border-border/60 p-2.5" data-testid="support-transfer">
+                <p className="flex items-center gap-1.5 text-micro font-semibold text-foreground">
+                  <Users className="h-3.5 w-3.5" /> You hold this case
+                </p>
+                <select
+                  value={transferTo}
+                  onChange={(e) => setTransferTo(e.target.value)}
+                  className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
+                  data-testid="select-transfer-agent"
                 >
-                  <UserPlus className="mr-1.5 h-3.5 w-3.5" /> Take this case
-                </Button>
-              )}
+                  <option value="">Pass to another agent…</option>
+                  {otherAgents.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({a.staffId})
+                    </option>
+                  ))}
+                </select>
+                {transferTo && (
+                  <>
+                    <Textarea
+                      value={transferNote}
+                      onChange={(e) => setTransferNote(e.target.value)}
+                      rows={2}
+                      placeholder="Handover note for them (optional, staff only)"
+                      data-testid="input-transfer-note"
+                    />
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="w-full"
+                      onClick={() => transfer.mutate()}
+                      disabled={transfer.isPending}
+                      data-testid="btn-transfer-case"
+                    >
+                      {transfer.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Pass the case"}
+                    </Button>
+                  </>
+                )}
+                {agentData && otherAgents.length === 0 && (
+                  <p className="text-micro text-muted-foreground">No other support agents are active.</p>
+                )}
+              </div>
 
               {allowed.includes("RESOLVED") && (
                 <div className="space-y-1.5 rounded-lg border border-success/40 bg-success-surface/40 p-2.5">

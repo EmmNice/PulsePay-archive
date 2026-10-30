@@ -79,11 +79,13 @@ describe('report attachments', () => {
     expect(create).toContain('uploadFailed');
   });
 
-  it('the case screen lists, opens and adds files', () => {
+  it('the case screen lists and opens files, and adds them only when the server allows', () => {
     const detail = code(read('app', 'support', '[reference].tsx'));
     expect(detail).toContain('ticket.attachments');
     expect(detail).toContain('downloadAndShare({');
     expect(detail).toContain('attachmentPath(reference!)');
+    expect(detail).toContain('!!ticket.canAddAttachments');
+    expect(detail).toContain('canAdd={canAddFiles && !addAttachment.isPending}');
   });
 });
 

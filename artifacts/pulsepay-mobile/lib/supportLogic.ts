@@ -55,6 +55,8 @@ export interface SupportTicket {
   isClosed?: boolean;
   reopenLimitReached?: boolean;
   satisfactionAnswered?: boolean;
+  /** True on a new report, and later while support has asked the customer for a file. */
+  canAddAttachments?: boolean;
   transaction: AttachedTransaction | null;
 }
 
@@ -161,6 +163,72 @@ export function messageAuthorLabel(author: TicketMessage['author'], authorName: 
   if (author === 'ai') return 'PulsePay Support';
   if (author === 'customer') return 'You';
   return authorName;
+}
+
+export interface CaseUpdate {
+  key: string;
+  kind: 'status' | 'support';
+  title: string;
+  body: string | null;
+  at: string;
+}
+
+const STATUS_NOTES: Record<string, string> = {
+  Submitted: 'We received your report.',
+  'Under Review': 'Our team is looking into it.',
+  'Waiting for You': 'We emailed you for more information.',
+  'Being Checked': "We're checking the transaction.",
+  Escalated: 'Passed on for further review.',
+  Resolved: 'Your case was resolved.',
+  Declined: 'We reviewed your case and made a decision.',
+  Closed: 'This case is closed.',
+};
+
+/**
+ * The read-only history a customer sees on a case, newest first.
+ *
+ * Built from status changes and from what support wrote to the customer. The free-text `detail`
+ * on timeline rows is never shown: staff write it for each other. The customer's own messages are
+ * left out too, since the report itself is shown separately and later replies arrive by email.
+ */
+export function buildCaseUpdates(
+  ticket: Pick<SupportTicketDetail, 'timeline' | 'messages'>,
+): CaseUpdate[] {
+  const statusRows: CaseUpdate[] = [];
+  const sorted = [...(ticket.timeline ?? [])].sort(
+    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+  );
+  for (const [i, e] of sorted.entries()) {
+    if (!e.status) continue;
+    const title = e.type === 'closed' ? 'Closed' : e.status;
+    if (statusRows.length > 0 && statusRows[statusRows.length - 1].title === title) continue;
+    statusRows.push({
+      key: `status-${i}-${e.createdAt}`,
+      kind: 'status',
+      title,
+      body: STATUS_NOTES[title] ?? null,
+      at: e.createdAt,
+    });
+  }
+
+  const supportRows: CaseUpdate[] = (ticket.messages ?? [])
+    .filter((m) => m.author === 'agent' || m.author === 'ai')
+    .map((m) => ({
+      key: `message-${m.id}`,
+      kind: 'support' as const,
+      title: 'Update from PulsePay Support',
+      body: m.body,
+      at: m.createdAt,
+    }));
+
+  return [...statusRows, ...supportRows].sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
+}
+
+/** The reopen reason staff see when the customer reopens a case with one tap. */
+export function reopenReasonFor(declined: boolean): string {
+  return declined
+    ? 'Customer disagrees with the decision on this case.'
+    : 'Customer said the issue is still not resolved.';
 }
 
 export interface TicketDraft {

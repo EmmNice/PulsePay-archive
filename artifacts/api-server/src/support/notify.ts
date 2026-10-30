@@ -174,17 +174,31 @@ export async function notifyAgentReply(ticket: NotifiableTicket, preview: string
   );
 }
 
-export async function notifyInformationRequested(ticket: NotifiableTicket, ask: string): Promise<void> {
+export async function notifyInformationRequested(
+  ticket: NotifiableTicket,
+  ask: string,
+  opts: { uploadsOpen?: boolean } = {},
+): Promise<void> {
   const title = "We need a bit more information";
-  await inApp(ticket, title, `${ticket.reference}: we've asked you a question and can't continue until you reply.`);
+  const how = opts.uploadsOpen
+    ? "Reply to this email, or open the case in the PulsePay app to add photos or files."
+    : "Reply to this email with the details and we'll carry on.";
+  await inApp(
+    ticket,
+    title,
+    opts.uploadsOpen
+      ? `${ticket.reference}: we need more information. Open the case to add files, or reply to our email.`
+      : `${ticket.reference}: we've emailed you a question and can't continue until you reply to it.`,
+  );
   await email(
     ticket,
     `PulsePay — action needed on your case (${ticket.reference})`,
     shell(
       title,
       paragraph(`Hi ${(await recipient(ticket)).name},`) +
-        paragraph(`We cannot move your case forward until we hear back from you:`) +
-        quoted(ask, "caution"),
+        paragraph(`We need something from you to move case ${ticket.reference} forward:`) +
+        quoted(ask, "caution") +
+        paragraph(how),
       ticket.reference,
     ),
   );

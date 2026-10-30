@@ -1,12 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import {
-  ActivityIndicator,
-  StyleSheet,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
@@ -16,14 +9,14 @@ import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { Button } from '@/components/Button';
-import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { api, ApiError, formatDate, formatNaira } from '@/lib/api';
 import {
+  buildCaseUpdates,
   computeProgress,
-  messageAuthorLabel,
+  reopenReasonFor,
   ticketStatusTone,
+  type CaseUpdate,
   type SupportTicketDetail,
-  type TicketMessage,
   type TicketTone,
 } from '@/lib/supportLogic';
 import { AttachmentList } from '@/components/AttachmentList';
@@ -37,12 +30,18 @@ function toneColor(tone: TicketTone, colors: ReturnType<typeof useColors>): stri
   return colors.primary;
 }
 
-function formatMessageTime(iso: string): string {
+function formatUpdateTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   return `${formatDate(iso)}, ${d.toLocaleTimeString('en-NG', { hour: 'numeric', minute: '2-digit' })}`;
 }
 
+/*
+ * The case screen is for tracking. The customer can see where their case is, what support has
+ * told them, and the outcome. They cannot write on the case here: when support needs more, they
+ * email, and the customer's reply to that email is added to the case. Files are the exception:
+ * the upload button shows on a new report, and again when support opens uploads to ask for one.
+ */
 export default function TicketDetailScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
@@ -50,17 +49,9 @@ export default function TicketDetailScreen() {
   const { reference, uploadFailed } = useLocalSearchParams<{ reference: string; uploadFailed?: string }>();
   const pickAttachment = useAttachmentPicker();
   const [openingId, setOpeningId] = useState<string | null>(null);
-  const [attachNotice, setAttachNotice] = useState<string | null>(
-    uploadFailed && Number(uploadFailed) > 0
-      ? `${uploadFailed} ${Number(uploadFailed) === 1 ? 'photo' : 'photos'} could not be attached. Your report was sent — attach ${Number(uploadFailed) === 1 ? 'it' : 'them'} again below.`
-      : null,
-  );
-
-  const [reopenReason, setReopenReason] = useState('');
-  const [showReopen, setShowReopen] = useState(false);
-  const [reply, setReply] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
-  const [saidUnresolved, setSaidUnresolved] = useState(false);
+  const failedUploads = Number(uploadFailed ?? 0);
+  const [uploadFailedShown, setUploadFailedShown] = useState(failedUploads > 0);
 
   const queryKey = ['support', 'ticket', reference] as const;
   const { data: ticket, isLoading, isError } = useQuery({
@@ -77,31 +68,39 @@ export default function TicketDetailScreen() {
     }, [reference]),
   );
 
-  const refresh = () => qc.invalidateQueries({ queryKey });
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey });
+    void qc.invalidateQueries({ queryKey: ['support', 'tickets'] });
+  };
   const onError = (e: unknown) =>
     setActionError(e instanceof ApiError ? e.message : 'Something went wrong. Please try again.');
 
-  const answerSatisfaction = useMutation({
-    mutationFn: (resolved: boolean) =>
-      api.post(`/api/support/tickets/${reference}/confirm`, { resolved }),
-    onSuccess: (_data, resolved) => {
+  const reopen = useMutation({
+    mutationFn: (declined: boolean) =>
+      api.post(`/api/support/tickets/${reference}/reopen`, { reason: reopenReasonFor(declined) }),
+    onSuccess: () => {
       setActionError(null);
-      if (!resolved) setSaidUnresolved(true);
       refresh();
-      qc.invalidateQueries({ queryKey: ['support', 'tickets'] });
     },
     onError,
   });
 
-  const sendMessage = useMutation({
-    mutationFn: () => api.post(`/api/support/tickets/${reference}/messages`, { body: reply.trim() }),
+  // A "No" is recorded as the answer, then the case goes back to the team. One tap, two calls.
+  const answerSatisfaction = useMutation({
+    mutationFn: async (resolved: boolean) => {
+      await api.post(`/api/support/tickets/${reference}/confirm`, { resolved });
+      if (!resolved && ticket?.canReopen) {
+        await api.post(`/api/support/tickets/${reference}/reopen`, { reason: reopenReasonFor(false) });
+      }
+    },
     onSuccess: () => {
-      setReply('');
       setActionError(null);
       refresh();
-      qc.invalidateQueries({ queryKey: ['support', 'tickets'] });
     },
-    onError,
+    onError: (e) => {
+      onError(e);
+      refresh();
+    },
   });
 
   const addAttachment = useMutation({
@@ -114,11 +113,14 @@ export default function TicketDetailScreen() {
     },
     onSuccess: (done) => {
       if (!done) return;
-      setAttachNotice(null);
+      setUploadFailedShown(false);
       setActionError(null);
       refresh();
     },
-    onError: (e) => setActionError(e instanceof Error ? e.message : 'Could not attach that file.'),
+    onError: (e) => {
+      setActionError(e instanceof Error ? e.message : 'Could not attach that file.');
+      refresh();
+    },
   });
 
   const openAttachment = async (id: string) => {
@@ -136,17 +138,6 @@ export default function TicketDetailScreen() {
       setOpeningId(null);
     }
   };
-
-  const reopen = useMutation({
-    mutationFn: () => api.post(`/api/support/tickets/${reference}/reopen`, { reason: reopenReason.trim() }),
-    onSuccess: () => {
-      setReopenReason('');
-      setShowReopen(false);
-      setActionError(null);
-      refresh();
-    },
-    onError,
-  });
 
   if (isLoading) {
     return (
@@ -183,7 +174,20 @@ export default function TicketDetailScreen() {
   const isClosed = ticket.isClosed ?? false;
   const reopenLimitReached = ticket.reopenLimitReached ?? false;
   const isTerminal = isClosed || reopenLimitReached;
-  const askSatisfaction = isFinished && !isTerminal && !(ticket.satisfactionAnswered ?? false);
+  // Only a resolved case can be confirmed, so only a resolved case asks the question.
+  // A declined case offers "I disagree" instead.
+  const askSatisfaction = canConfirm && !isTerminal && !(ticket.satisfactionAnswered ?? false);
+  const updates = buildCaseUpdates(ticket);
+  const attachments = ticket.attachments ?? [];
+  const canAddFiles = !!ticket.canAddAttachments && attachments.length < MAX_ATTACHMENTS_PER_REPORT;
+  // Support asked for something and opened uploads, so the file button is the action on this case.
+  const filesRequested = !!ticket.canAddAttachments && ticket.status === 'waiting_for_you';
+  const uploadNotice = uploadFailedShown
+    ? `${failedUploads} ${failedUploads === 1 ? 'photo' : 'photos'} could not be attached. Your report was still sent.${
+        canAddFiles ? ` Try again below.` : ` If we need ${failedUploads === 1 ? 'it' : 'them'}, we'll email you.`
+      }`
+    : null;
+  const busy = reopen.isPending || answerSatisfaction.isPending;
 
   const copy = async (value: string) => {
     await Clipboard.setStringAsync(value);
@@ -192,23 +196,32 @@ export default function TicketDetailScreen() {
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
-      <ScreenHeader title={`Case ${ticket.reference}`} />
-      <KeyboardAwareScrollViewCompat
+      <ScreenHeader title="Support case" />
+      <ScrollView
         contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 32 }]}
-        keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        {}
         <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <View style={styles.headerTop}>
             <View style={{ flex: 1 }}>
-              <Text style={[styles.ref, { color: colors.mutedForeground }]}>{ticket.reference}</Text>
+              <TouchableOpacity
+                onPress={() => void copy(ticket.reference)}
+                style={styles.refRow}
+                accessibilityRole="button"
+                accessibilityLabel={`Copy case reference ${ticket.reference}`}
+                testID="btn-copy-case-reference"
+              >
+                <Text style={[styles.ref, { color: colors.mutedForeground }]}>{ticket.reference}</Text>
+                <Feather name="copy" size={12} color={colors.mutedForeground} />
+              </TouchableOpacity>
               <Text style={[styles.subject, { color: colors.foreground }]}>{ticket.subject}</Text>
               <Text style={[styles.meta, { color: colors.mutedForeground }]}>
-                {ticket.categoryLabel} · {ticket.issueLabel} · opened {formatDate(ticket.createdAt)}
+                {ticket.categoryLabel} · {ticket.issueLabel}
+              </Text>
+              <Text style={[styles.meta, { color: colors.mutedForeground }]}>
+                Opened {formatDate(ticket.createdAt)}
               </Text>
             </View>
-            {}
             <View
               style={[
                 styles.badge,
@@ -222,7 +235,6 @@ export default function TicketDetailScreen() {
             </View>
           </View>
 
-          {}
           {!isFinished && (
           <View style={styles.progress}>
             {progress.steps.map((s, i) => {
@@ -256,64 +268,12 @@ export default function TicketDetailScreen() {
               );
             })}
           </View>
-
           )}
 
-          {}
           {!isFinished && (
             <Text style={[styles.statusHelp, { color: colors.mutedForeground }]}>{ticket.statusHelp}</Text>
           )}
         </View>
-
-        {}
-        {ticket.transaction && (
-          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <Text style={[styles.cardHeading, { color: colors.foreground }]}>Transaction on this case</Text>
-            <View style={styles.txDl}>
-              {}
-              {ticket.transaction.reference && (
-                <TxRow
-                  label="Reference"
-                  value={ticket.transaction.reference}
-                  colors={colors}
-                  mono
-                  onCopy={() => void copy(ticket.transaction!.reference!)}
-                />
-              )}
-              {ticket.transaction.amount != null && (
-                <TxRow label="Amount" value={formatNaira(Number(ticket.transaction.amount))} colors={colors} strong />
-              )}
-              {ticket.transaction.type && <TxRow label="Type" value={ticket.transaction.type} colors={colors} />}
-              {ticket.transaction.status && <TxRow label="Status" value={ticket.transaction.status} colors={colors} />}
-              {ticket.transaction.counterparty && (
-                <TxRow label="Other party" value={ticket.transaction.counterparty} colors={colors} />
-              )}
-            </View>
-          </View>
-        )}
-
-        {}
-        {(ticket.attachments !== undefined || attachNotice) && (
-          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <Text style={[styles.cardHeading, { color: colors.foreground }]}>Photos on this case</Text>
-            {attachNotice ? (
-              <Text style={[styles.error, { color: colors.warning }]}>{attachNotice}</Text>
-            ) : null}
-            <AttachmentList
-              items={(ticket.attachments ?? []).map((a) => ({
-                key: String(a.id),
-                name: a.filename,
-                sizeBytes: a.sizeBytes,
-                isPdf: a.contentType === 'application/pdf',
-              }))}
-              onOpen={(key) => void openAttachment(key)}
-              busyKey={openingId}
-              canAdd={!ticket.isClosed && (ticket.attachments?.length ?? 0) < MAX_ATTACHMENTS_PER_REPORT && !addAttachment.isPending}
-              onAdd={() => addAttachment.mutate()}
-              addLabel={addAttachment.isPending ? 'Attaching…' : 'Attach a photo'}
-            />
-          </View>
-        )}
 
         {ticket.resolution && (
           <View
@@ -336,7 +296,6 @@ export default function TicketDetailScreen() {
             </View>
             <Text style={[styles.resolutionText, { color: colors.foreground }]}>{ticket.resolution}</Text>
 
-            {}
             {isTerminal ? (
               <View style={styles.terminalBlock}>
                 <Text style={[styles.terminalText, { color: colors.mutedForeground }]}>
@@ -362,7 +321,7 @@ export default function TicketDetailScreen() {
                     size="sm"
                     onPress={() => answerSatisfaction.mutate(true)}
                     loading={answerSatisfaction.isPending && answerSatisfaction.variables === true}
-                    disabled={answerSatisfaction.isPending}
+                    disabled={busy}
                     style={{ flex: 1 }}
                     testID="btn-csat-yes"
                   />
@@ -372,121 +331,119 @@ export default function TicketDetailScreen() {
                     variant="outline"
                     onPress={() => answerSatisfaction.mutate(false)}
                     loading={answerSatisfaction.isPending && answerSatisfaction.variables === false}
-                    disabled={answerSatisfaction.isPending}
+                    disabled={busy}
                     style={{ flex: 1 }}
                     testID="btn-csat-no"
                   />
                 </View>
+                {ticket.canReopen && (
+                  <Text style={[styles.footNote, { color: colors.mutedForeground }]}>
+                    If you tap No, we'll reopen the case and take another look.
+                  </Text>
+                )}
               </View>
             ) : (
               ticket.canReopen && (
-                <View style={styles.resolutionActions}>
+                <View style={styles.csat}>
                   <Button
                     title={isDeclined ? 'I disagree' : 'Still not resolved'}
                     size="sm"
                     variant="outline"
-                    onPress={() => setShowReopen((v) => !v)}
-                    style={{ flex: 1 }}
+                    onPress={() => reopen.mutate(isDeclined)}
+                    loading={reopen.isPending}
+                    disabled={busy}
+                    testID="btn-case-reopen"
                   />
+                  <Text style={[styles.footNote, { color: colors.mutedForeground }]}>
+                    This reopens the case for another look. {ticket.reopensRemaining}{' '}
+                    {ticket.reopensRemaining === 1 ? 'reopen' : 'reopens'} left.
+                  </Text>
                 </View>
               )
             )}
           </View>
         )}
 
-        {}
-        {(showReopen || (saidUnresolved && ticket.canReopen)) && (
-          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <Text style={[styles.cardHeading, { color: colors.foreground }]}>What is still wrong?</Text>
-            <TextInput
-              value={reopenReason}
-              onChangeText={setReopenReason}
-              placeholder="Tell us what hasn't been fixed."
-              placeholderTextColor={colors.mutedForeground}
-              multiline
-              textAlignVertical="top"
-              style={[styles.textarea, { backgroundColor: colors.background, borderColor: colors.border, color: colors.foreground }]}
-            />
-            <View style={styles.resolutionActions}>
-              <Button
-                title="Reopen case"
-                size="sm"
-                onPress={() => reopen.mutate()}
-                loading={reopen.isPending}
-                disabled={!reopenReason.trim() || reopen.isPending}
-                style={{ flex: 1 }}
-              />
-              <Button title="Cancel" size="sm" variant="ghost" onPress={() => setShowReopen(false)} style={{ flex: 1 }} />
-            </View>
-            <Text style={[styles.footNote, { color: colors.mutedForeground }]}>
-              {ticket.reopensRemaining} reopen{ticket.reopensRemaining === 1 ? '' : 's'} remaining on this case.
-            </Text>
-          </View>
-        )}
+        {actionError && <Text style={[styles.error, { color: colors.destructive }]}>{actionError}</Text>}
 
-        {}
-        {}
-        <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, padding: 0 }]}>
-          <View style={[styles.convHeader, { borderBottomColor: colors.border }]}>
-            <Text style={[styles.cardHeading, { color: colors.foreground }]}>Case history</Text>
-          </View>
-          <View style={styles.thread}>
-            {ticket.messages.map((m) => (
-              <MessageBubble key={m.id} message={m} colors={colors} />
+        <View
+          style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
+          testID="case-updates"
+        >
+          <Text style={[styles.cardHeading, { color: colors.foreground }]}>Case updates</Text>
+          <View style={styles.timeline}>
+            {updates.map((u, i) => (
+              <UpdateRow
+                key={u.key}
+                update={u}
+                latest={i === 0}
+                last={i === updates.length - 1}
+                tone={tone}
+                colors={colors}
+              />
             ))}
           </View>
+          <Text style={[styles.footNote, { color: colors.mutedForeground }]}>
+            {isTerminal
+              ? 'This case is closed. Its history stays here for your records.'
+              : "If we need anything from you, we'll email you. Your reply to that email is added to this case."}
+          </Text>
+        </View>
 
-          {}
-          {isTerminal ? (
-            <View style={[styles.closedNote, { borderTopColor: colors.border, backgroundColor: colors.muted }]}>
-              <Text style={[styles.closedText, { color: colors.mutedForeground }]}>
-                This case is closed, so this history stays here for your records. To raise something
-                new, start a new case from Support.
-              </Text>
-            </View>
-          ) : (
-            <View style={[styles.replyRow, { borderTopColor: colors.border }]}>
-              <TextInput
-                value={reply}
-                onChangeText={setReply}
-                placeholder="Reply to support…"
-                placeholderTextColor={colors.mutedForeground}
-                multiline
-                editable={!sendMessage.isPending}
-                style={[
-                  styles.replyInput,
-                  { borderColor: colors.border, color: colors.foreground, backgroundColor: colors.background },
-                ]}
-                testID="input-case-reply"
+        <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          <Text style={[styles.cardHeading, { color: colors.foreground }]}>Your report</Text>
+          {ticket.description ? (
+            <Text style={[styles.reportText, { color: colors.foreground }]}>{ticket.description}</Text>
+          ) : null}
+          {uploadNotice ? <Text style={[styles.notice, { color: colors.warning }]}>{uploadNotice}</Text> : null}
+          {filesRequested && (
+            <Text style={[styles.notice, { color: colors.foreground }]} testID="files-requested">
+              We've asked for more information on this case. You can add photos here.
+            </Text>
+          )}
+          {(attachments.length > 0 || canAddFiles) && (
+            <View style={styles.attachments}>
+              <AttachmentList
+                items={attachments.map((a) => ({
+                  key: String(a.id),
+                  name: a.filename,
+                  sizeBytes: a.sizeBytes,
+                  isPdf: a.contentType === 'application/pdf',
+                }))}
+                onOpen={(key) => void openAttachment(key)}
+                busyKey={openingId}
+                canAdd={canAddFiles && !addAttachment.isPending}
+                onAdd={() => addAttachment.mutate()}
+                addLabel={addAttachment.isPending ? 'Attaching…' : 'Add a photo'}
               />
-              <TouchableOpacity
-                onPress={() => sendMessage.mutate()}
-                disabled={!reply.trim() || sendMessage.isPending}
-                style={[
-                  styles.sendBtn,
-                  {
-                    backgroundColor: reply.trim() && !sendMessage.isPending ? colors.primary : colors.muted,
-                  },
-                ]}
-                testID="btn-case-reply"
-              >
-                {sendMessage.isPending ? (
-                  <ActivityIndicator size="small" color={colors.primaryForeground} />
-                ) : (
-                  <Feather
-                    name="send"
-                    size={17}
-                    color={reply.trim() ? colors.primaryForeground : colors.mutedForeground}
-                  />
-                )}
-              </TouchableOpacity>
             </View>
           )}
         </View>
 
-        {}
-
-        {actionError && <Text style={[styles.error, { color: colors.destructive }]}>{actionError}</Text>}
+        {ticket.transaction && (
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={[styles.cardHeading, { color: colors.foreground }]}>Transaction on this case</Text>
+            <View style={styles.txDl}>
+              {ticket.transaction.reference && (
+                <TxRow
+                  label="Reference"
+                  value={ticket.transaction.reference}
+                  colors={colors}
+                  mono
+                  onCopy={() => void copy(ticket.transaction!.reference!)}
+                />
+              )}
+              {ticket.transaction.amount != null && (
+                <TxRow label="Amount" value={formatNaira(Number(ticket.transaction.amount))} colors={colors} strong />
+              )}
+              {ticket.transaction.type && <TxRow label="Type" value={ticket.transaction.type} colors={colors} />}
+              {ticket.transaction.status && <TxRow label="Status" value={ticket.transaction.status} colors={colors} />}
+              {ticket.transaction.counterparty && (
+                <TxRow label="Other party" value={ticket.transaction.counterparty} colors={colors} />
+              )}
+            </View>
+          </View>
+        )}
 
         <View style={styles.securityNote}>
           <Feather name="shield" size={12} color={colors.mutedForeground} />
@@ -494,48 +451,65 @@ export default function TicketDetailScreen() {
             PulsePay staff will never ask for your PIN, password or one-time codes.
           </Text>
         </View>
-      </KeyboardAwareScrollViewCompat>
+      </ScrollView>
     </View>
   );
 }
 
-function MessageBubble({ message: m, colors }: { message: TicketMessage; colors: ReturnType<typeof useColors> }) {
-  if (m.author === 'system') {
-    return (
-      <View style={styles.systemRow}>
-        <Text style={[styles.systemText, { color: colors.mutedForeground, borderColor: colors.border, backgroundColor: colors.muted }]}>
-          {m.body}
-        </Text>
-      </View>
-    );
-  }
-  const mine = m.author === 'customer';
+function UpdateRow({
+  update: u,
+  latest,
+  last,
+  tone,
+  colors,
+}: {
+  update: CaseUpdate;
+  latest: boolean;
+  last: boolean;
+  tone: string;
+  colors: ReturnType<typeof useColors>;
+}) {
+  const dotColor = latest ? tone : colors.border;
+  const fromSupport = u.kind === 'support';
   return (
-    <View style={[styles.msgRow, mine && styles.msgRowMine]}>
-      {!mine && (
-        <View style={[styles.msgAvatar, { backgroundColor: colors.primaryFill }]}>
-          <Feather name={m.author === 'ai' ? 'message-circle' : 'headphones'} size={13} color={colors.primaryForeground} />
+    <View style={styles.updateRow}>
+      <View style={styles.rail}>
+        <View style={[styles.railDot, { backgroundColor: latest ? dotColor : colors.card, borderColor: dotColor }]}>
+          {fromSupport && (
+            <Feather
+              name="message-square"
+              size={9}
+              color={latest ? colors.primaryForeground : colors.mutedForeground}
+            />
+          )}
         </View>
-      )}
-      <View
-        style={[
-          styles.bubble,
-          mine
-            ? { backgroundColor: colors.primaryFill, borderTopRightRadius: 4 }
-            : { backgroundColor: colors.muted, borderTopLeftRadius: 4 },
-        ]}
-      >
-        <Text style={[styles.bubbleText, { color: mine ? colors.primaryForeground : colors.foreground }]}>
-          {m.body}
-        </Text>
+        {!last && <View style={[styles.railLine, { backgroundColor: colors.border }]} />}
+      </View>
+      <View style={[styles.updateBody, !last && styles.updateGap]}>
         <Text
           style={[
-            styles.bubbleMeta,
-            { color: mine ? `${colors.primaryForeground}B0` : colors.mutedForeground },
+            styles.updateTitle,
+            {
+              color: colors.foreground,
+              fontFamily: latest ? 'PlusJakartaSans_600SemiBold' : 'PlusJakartaSans_500Medium',
+            },
           ]}
         >
-          {messageAuthorLabel(m.author, m.authorName)} · {formatMessageTime(m.createdAt)}
+          {u.title}
         </Text>
+        {u.body ? (
+          <Text
+            style={[
+              styles.updateText,
+              fromSupport
+                ? [styles.updateQuote, { color: colors.foreground, backgroundColor: colors.muted }]
+                : { color: colors.mutedForeground },
+            ]}
+          >
+            {u.body}
+          </Text>
+        ) : null}
+        <Text style={[styles.updateTime, { color: colors.mutedForeground }]}>{formatUpdateTime(u.at)}</Text>
       </View>
     </View>
   );
@@ -592,8 +566,9 @@ const styles = StyleSheet.create({
   emptyText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', lineHeight: 20 },
   card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 16 },
   headerTop: { flexDirection: 'row', gap: 10 },
-  ref: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12 },
-  subject: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 17, marginTop: 2 },
+  refRow: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start' },
+  ref: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12, letterSpacing: 0.3 },
+  subject: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 17, marginTop: 4 },
   meta: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: 4 },
   badge: {
     alignSelf: 'flex-start',
@@ -626,57 +601,33 @@ const styles = StyleSheet.create({
   txValueWrap: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1, marginLeft: 12 },
   resolutionTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   resolutionText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, lineHeight: 20, marginTop: 8 },
-  resolutionActions: { flexDirection: 'row', gap: 10, marginTop: 14 },
   terminalBlock: { marginTop: 14, gap: 10 },
   terminalText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19 },
   csat: { marginTop: 14, gap: 10 },
   csatQuestion: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13.5 },
   csatRow: { flexDirection: 'row', gap: 10 },
-  footNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 17, marginTop: 10 },
-  convHeader: { paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
-  thread: { padding: 16, gap: 12 },
-  systemRow: { alignItems: 'center' },
-  systemText: {
-    fontFamily: 'PlusJakartaSans_400Regular',
-    fontSize: 11.5,
-    textAlign: 'center',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 20,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    overflow: 'hidden',
+  footNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17, marginTop: 12 },
+  timeline: { marginTop: 16 },
+  updateRow: { flexDirection: 'row', gap: 12 },
+  rail: { width: 18, alignItems: 'center' },
+  railDot: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  msgRow: { flexDirection: 'row', gap: 8, alignItems: 'flex-end', maxWidth: '100%' },
-  msgRowMine: { flexDirection: 'row-reverse' },
-  msgAvatar: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-  bubble: { maxWidth: '78%', borderRadius: 16, paddingHorizontal: 14, paddingVertical: 10 },
-  bubbleText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, lineHeight: 20 },
-  bubbleMeta: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 10.5, marginTop: 4 },
-  closedNote: { borderTopWidth: StyleSheet.hairlineWidth, padding: 16 },
-  closedText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19 },
-  replyRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 10, borderTopWidth: StyleSheet.hairlineWidth, padding: 12 },
-  replyInput: {
-    flex: 1,
-    borderWidth: 1.5,
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    maxHeight: 100,
-    fontFamily: 'PlusJakartaSans_400Regular',
-    fontSize: 14.5,
-  },
-  sendBtn: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  assistTop: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
-  assistIcon: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  assistSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: 3, lineHeight: 18 },
-  textarea: {
-    borderWidth: 1.5,
-    borderRadius: 12,
-    padding: 12,
-    minHeight: 90,
-    fontFamily: 'PlusJakartaSans_400Regular',
-    fontSize: 14.5,
-  },
+  railLine: { width: 2, flex: 1, marginTop: 2 },
+  updateBody: { flex: 1 },
+  updateGap: { paddingBottom: 18 },
+  updateTitle: { fontSize: 14 },
+  updateText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19, marginTop: 3 },
+  updateQuote: { borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, marginTop: 6, overflow: 'hidden' },
+  updateTime: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, marginTop: 4 },
+  reportText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, lineHeight: 20, marginTop: 8 },
+  notice: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, lineHeight: 18, marginTop: 10 },
+  attachments: { marginTop: 12 },
   error: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
   securityNote: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 4 },
   securityText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, textAlign: 'center' },

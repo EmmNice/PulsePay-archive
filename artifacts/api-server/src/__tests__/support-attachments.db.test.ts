@@ -75,8 +75,13 @@ beforeAll(async () => {
     if (typeof who === "string") req.session.userId = who;
     next();
   });
-  const staffOnly = (req: any, res: any, next: any) =>
-    req.headers["x-test-staff"] === "yes" ? next() : res.status(403).json({ message: "staff only" });
+  // Stand-in for the staff console session: a support agent with a staff-account id.
+  const staffOnly = (req: any, res: any, next: any) => {
+    if (req.headers["x-test-staff"] !== "yes") return res.status(403).json({ message: "staff only" });
+    req.localUser = { id: "staff-sade" };
+    req.staff = { id: "staff-sade", fullName: "Sade Support", roles: ["support"] };
+    next();
+  };
   registerSupportRoutes(app, {
     isAuthenticated,
     isAdminMiddleware: staffOnly,
@@ -179,6 +184,14 @@ describe("report attachments", () => {
   });
 
   it("staff can open it; a customer cannot use the staff route", async () => {
+    const before = await fetch(`${base}/api/admin/support/customer-attachments/${adaFileId}`, { headers: { "x-test-staff": "yes" } });
+    expect(before.status, "files on a case nobody has taken stay closed").toBe(403);
+    const take = await fetch(`${base}/api/admin/support/tickets/${adaRef}/assign`, {
+      method: "POST",
+      headers: { "x-test-staff": "yes", "Content-Type": "application/json" },
+      body: "{}",
+    });
+    expect(take.status).toBe(200);
     const staff = await fetch(`${base}/api/admin/support/customer-attachments/${adaFileId}`, { headers: { "x-test-staff": "yes" } });
     expect(staff.status).toBe(200);
     expect(staff.headers.get("content-disposition")).toMatch(/^attachment;/);

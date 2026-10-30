@@ -104,7 +104,7 @@ export function customerCaseAgeMessage(ticket: Parameters<typeof evaluateSla>[0]
   if (ticket.status === "CLOSED") return "This case is closed.";
   if (ticket.status === "REJECTED")
     return "We reviewed your report and could not approve the requested resolution.";
-  if (ticket.status === "ACTION_REQUIRED") return "We're waiting for your reply before we can continue.";
+  if (ticket.status === "ACTION_REQUIRED") return "We're waiting for your reply to our email before we can continue.";
   if (ticket.status === "AWAITING_PROVIDER")
     return "We're checking this transaction. You'll see every update here.";
 

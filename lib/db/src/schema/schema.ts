@@ -2790,7 +2790,15 @@ export const supportTickets = pgTable(
      */
     status: text("status").notNull().default("SUBMITTED"),
     priority: text("priority").notNull().default("normal"), // low | normal | high | urgent
-    assignedToAdminId: varchar("assigned_to_admin_id").references(() => users.id),
+    /**
+     * The staff account holding the case (staff_accounts.id). Older rows may hold a users.id from
+     * before the staff console. No foreign key, because the two id spaces differ.
+     */
+    assignedToAdminId: varchar("assigned_to_admin_id"),
+    assignedToName: text("assigned_to_name"),
+    assignedAt: timestamp("assigned_at"),
+    /** Set by the agent when they need a file. While true the customer can upload to the case. */
+    customerUploadsOpen: boolean("customer_uploads_open").notNull().default(false),
 
     // ── Contact details for a public complaint ─────────────────────────────
     contactName: text("contact_name"),

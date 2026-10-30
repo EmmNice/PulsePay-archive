@@ -1,0 +1,330 @@
+/*
+ * Working a support case: one agent holds it at a time, a case held by someone else is taken over
+ * only on purpose, it can be passed to another support agent, and the customer can add files only
+ * when the report is new or an agent has asked for them.
+ *
+ * Real support routes over HTTP on in-process Postgres built from the full schema. Staff sessions
+ * are stood in by headers that set the same `req.staff` the staff console gate sets.
+ */
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createRequire } from "node:module";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Server } from "node:http";
+import express from "express";
+import session from "express-session";
+import { PGlite } from "@electric-sql/pglite";
+import { drizzle } from "drizzle-orm/pglite";
+import { eq } from "drizzle-orm";
+
+process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
+process.env.SESSION_SECRET = "a".repeat(48);
+const STORE_DIR = mkdtempSync(join(tmpdir(), "pp-case-"));
+process.env.DOCUMENT_STORAGE = "local-disk";
+process.env.DOCUMENT_STORAGE_LOCAL_ROOT = STORE_DIR;
+
+const schema = await import("@workspace/db");
+const client = new PGlite();
+const testDb = drizzle(client, { schema });
+const pool = {
+  query: async (text: string, params?: unknown[]) => client.query(text, params as never[]),
+  connect: async () => ({ query: (t: string, p?: unknown[]) => client.query(t, p as never[]), release: () => {} }),
+};
+const sentEmails: Array<{ to: string; subject: string; html: string }> = [];
+vi.mock("../db", () => ({ get db() { return testDb; }, pool, executeRows: async () => [] }));
+vi.mock("../db.js", () => ({ get db() { return testDb; }, pool, executeRows: async () => [] }));
+vi.mock("../email", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  sendEmail: async (m: any) => {
+    sentEmails.push({ to: m.to, subject: m.subject, html: m.html });
+    return { ok: true };
+  },
+}));
+vi.mock("../email.js", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  sendEmail: async (m: any) => {
+    sentEmails.push({ to: m.to, subject: m.subject, html: m.html });
+    return { ok: true };
+  },
+}));
+
+const { users, staffAccounts, supportTickets } = schema;
+let server: Server;
+let base: string;
+
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+const STAFF = {
+  sade: { id: "staff-sade", fullName: "Sade Support", roles: ["support"] },
+  tunde: { id: "staff-tunde", fullName: "Tunde Support", roles: ["support"] },
+  fola: { id: "staff-fola", fullName: "Fola Finance", roles: ["finance"] },
+} as const;
+type StaffKey = keyof typeof STAFF;
+
+beforeAll(async () => {
+  const requireFromDb = createRequire(join(import.meta.dirname, "..", "..", "..", "..", "lib", "db", "package.json"));
+  const kit = requireFromDb("drizzle-kit/api") as {
+    generateDrizzleJson: (s: unknown) => unknown;
+    generateMigration: (a: unknown, b: unknown) => Promise<string[]>;
+  };
+  for (const st of await kit.generateMigration(kit.generateDrizzleJson({}), kit.generateDrizzleJson(schema))) {
+    await client.exec(st);
+  }
+  await testDb.insert(users).values({
+    id: "ada",
+    email: "ada@example.com",
+    firstName: "Ada",
+    lastName: "Tester",
+    isVerified: true,
+    onboardingStep: "COMPLETE",
+  } as never);
+  let n = 1;
+  for (const s of Object.values(STAFF)) {
+    await testDb.insert(staffAccounts).values({
+      id: s.id,
+      staffId: `PP000${n++}`,
+      email: `${s.id}@pulsepay.test`,
+      fullName: s.fullName,
+      status: "ACTIVE",
+      roles: [...s.roles],
+    } as never);
+  }
+
+  const { isAuthenticated, getUserId } = await import("../routes/routes.js");
+  const { registerSupportRoutes } = await import("../support/routes.js");
+
+  const app = express();
+  app.use(express.json());
+  app.use(session({ secret: process.env.SESSION_SECRET!, resave: false, saveUninitialized: false }));
+  app.use((req: any, _res, next) => {
+    const who = req.headers["x-test-user"];
+    if (typeof who === "string") req.session.userId = who;
+    next();
+  });
+  const staffOnly = (req: any, res: any, next: any) => {
+    const key = req.headers["x-test-staff"] as StaffKey | undefined;
+    const s = key ? STAFF[key] : undefined;
+    if (!s) return res.status(403).json({ message: "staff only" });
+    req.localUser = { id: s.id };
+    req.staff = { ...s, roles: [...s.roles] };
+    next();
+  };
+  registerSupportRoutes(app, {
+    isAuthenticated,
+    isAdminMiddleware: staffOnly,
+    isSupportAdmin: staffOnly,
+    checkSuspension: (_req: any, _res: any, next: any) => next(),
+    getUserId,
+    auditLog: async () => {},
+  } as never);
+
+  await new Promise<void>((resolve) => {
+    server = app.listen(0, "127.0.0.1", () => resolve());
+  });
+  const address = server.address();
+  base = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
+}, 120_000);
+
+afterAll(async () => {
+  await new Promise<void>((resolve) => server?.close(() => resolve()));
+  rmSync(STORE_DIR, { recursive: true, force: true });
+});
+
+async function staff(who: StaffKey, method: string, path: string, body?: unknown) {
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers: { "x-test-staff": who, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, body: (await res.json().catch(() => null)) as any };
+}
+
+async function customer(method: string, path: string, body?: unknown) {
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers: { "x-test-user": "ada", "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, body: (await res.json().catch(() => null)) as any };
+}
+
+async function upload(reference: string) {
+  const form = new FormData();
+  form.append("file", new Blob([new Uint8Array(PNG)]), "receipt.png");
+  const res = await fetch(`${base}/api/support/tickets/${reference}/attachments`, {
+    method: "POST",
+    headers: { "x-test-user": "ada" },
+    body: form,
+  });
+  return { status: res.status, body: (await res.json().catch(() => null)) as any };
+}
+
+/** Make the report old enough that the upload window after creation has passed. */
+async function age(reference: string) {
+  await testDb
+    .update(supportTickets)
+    .set({ createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000) } as never)
+    .where(eq(supportTickets.reference, reference));
+}
+
+let ref = "";
+
+describe("taking a case", () => {
+  it("a case nobody has taken shows only its outline", async () => {
+    const created = await customer("POST", "/api/support/tickets", {
+      category: "transfer",
+      issueType: "other",
+      description: "My transfer did not arrive at all.",
+    });
+    expect(created.status).toBeLessThan(300);
+    ref = created.body.reference;
+
+    const detail = await staff("sade", "GET", `/api/admin/support/tickets/${ref}`);
+    expect(detail.status).toBe(200);
+    expect(detail.body.locked).toBe(true);
+    expect(detail.body.ticket.reference).toBe(ref);
+    expect(detail.body.messages).toBeUndefined();
+    expect(detail.body.customer).toBeUndefined();
+    expect(detail.body.ticket.description).toBeUndefined();
+  });
+
+  it("nothing can be done on a case before taking it", async () => {
+    const reply = await staff("sade", "POST", `/api/admin/support/tickets/${ref}/messages`, { body: "Hello" });
+    expect(reply.status).toBe(403);
+    expect(reply.body.code).toBe("CASE_NOT_TAKEN");
+    const status = await staff("sade", "PATCH", `/api/admin/support/tickets/${ref}/status`, { status: "UNDER_REVIEW" });
+    expect(status.status).toBe(403);
+  });
+
+  it("a support agent takes it with their staff account, and then reads it in full", async () => {
+    const take = await staff("sade", "POST", `/api/admin/support/tickets/${ref}/assign`, {});
+    expect(take.status, JSON.stringify(take.body)).toBe(200);
+    expect(take.body.ticket.assignedToAdminId).toBe("staff-sade");
+    expect(take.body.ticket.assignedToName).toBe("Sade Support");
+
+    const detail = await staff("sade", "GET", `/api/admin/support/tickets/${ref}`);
+    expect(detail.body.locked).toBe(false);
+    expect(detail.body.messages.length).toBeGreaterThan(0);
+  });
+
+  it("staff without the Support role cannot take cases", async () => {
+    const take = await staff("fola", "POST", `/api/admin/support/tickets/${ref}/assign`, { takeOver: true });
+    expect(take.status).toBe(403);
+    expect(take.body.code).toBe("NOT_SUPPORT_STAFF");
+  });
+
+  it("another agent sees who holds it and must choose Take over", async () => {
+    const detail = await staff("tunde", "GET", `/api/admin/support/tickets/${ref}`);
+    expect(detail.body.locked).toBe(true);
+    expect(detail.body.ticket.assignedToName).toBe("Sade Support");
+
+    const plain = await staff("tunde", "POST", `/api/admin/support/tickets/${ref}/assign`, {});
+    expect(plain.status).toBe(409);
+    expect(plain.body.code).toBe("CASE_HELD");
+
+    const over = await staff("tunde", "POST", `/api/admin/support/tickets/${ref}/assign`, { takeOver: true });
+    expect(over.status).toBe(200);
+    expect(over.body.ticket.assignedToAdminId).toBe("staff-tunde");
+
+    const lost = await staff("sade", "POST", `/api/admin/support/tickets/${ref}/messages`, { body: "Still mine?" });
+    expect(lost.status).toBe(403);
+  });
+});
+
+describe("passing a case on", () => {
+  it("lists only active support staff as people to pass to", async () => {
+    const res = await staff("tunde", "GET", "/api/admin/support/agents");
+    expect(res.status).toBe(200);
+    const ids = res.body.agents.map((a: any) => a.id);
+    expect(ids).toEqual(expect.arrayContaining(["staff-sade", "staff-tunde"]));
+    expect(ids).not.toContain("staff-fola");
+  });
+
+  it("refuses someone who cannot take cases", async () => {
+    const res = await staff("tunde", "POST", `/api/admin/support/tickets/${ref}/transfer`, { adminId: "staff-fola" });
+    expect(res.status).toBe(400);
+  });
+
+  it("only the holder can pass it, and the note is kept for the next agent", async () => {
+    const notHolder = await staff("sade", "POST", `/api/admin/support/tickets/${ref}/transfer`, { adminId: "staff-sade" });
+    expect(notHolder.status).toBe(403);
+
+    const res = await staff("tunde", "POST", `/api/admin/support/tickets/${ref}/transfer`, {
+      adminId: "staff-sade",
+      note: "Card disputes are Sade's area.",
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.ticket.assignedToAdminId).toBe("staff-sade");
+
+    const detail = await staff("sade", "GET", `/api/admin/support/tickets/${ref}`);
+    expect(detail.body.locked).toBe(false);
+    const note = detail.body.messages.find((m: any) => m.isInternalNote && /Card disputes/.test(m.body));
+    expect(note).toBeTruthy();
+    expect(detail.body.timeline.some((e: any) => e.type === "transferred")).toBe(true);
+
+    const customerView = await customer("GET", `/api/support/tickets/${ref}`);
+    expect(JSON.stringify(customerView.body)).not.toMatch(/Card disputes|Sade|Tunde/);
+  });
+});
+
+describe("files from the customer", () => {
+  it("the customer cannot reply on the case; replies are by email", async () => {
+    const res = await customer("POST", `/api/support/tickets/${ref}/messages`, { body: "hello" });
+    expect(res.status).toBe(410);
+  });
+
+  it("closes uploads once the report is no longer new", async () => {
+    await age(ref);
+    const view = await customer("GET", `/api/support/tickets/${ref}`);
+    expect(view.body.canAddAttachments).toBe(false);
+    const res = await upload(ref);
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe("ATTACHMENTS_CLOSED");
+  });
+
+  it("asking for information opens uploads and sends one email with the case number and the agent's words", async () => {
+    sentEmails.length = 0;
+    const ask = await staff("sade", "POST", `/api/admin/support/tickets/${ref}/messages`, {
+      body: "Please send a screenshot of the debit alert from your other bank.",
+      requestInformation: true,
+      allowUploads: true,
+    });
+    expect(ask.status, JSON.stringify(ask.body)).toBe(200);
+    expect(ask.body.ticket.status).toBe("ACTION_REQUIRED");
+    expect(ask.body.ticket.customerUploadsOpen).toBe(true);
+
+    await new Promise((r) => setTimeout(r, 200));
+    const toAda = sentEmails.filter((e) => e.to === "ada@example.com");
+    expect(toAda).toHaveLength(1);
+    expect(toAda[0].subject).toContain(ref);
+    expect(toAda[0].html).toContain("debit alert from your other bank");
+
+    const view = await customer("GET", `/api/support/tickets/${ref}`);
+    expect(view.body.canAddAttachments).toBe(true);
+    expect(view.body.status).toBe("waiting_for_you");
+  });
+
+  it("the customer's file goes on the case and the case returns to review", async () => {
+    const res = await upload(ref);
+    expect(res.status).toBe(201);
+    const detail = await staff("sade", "GET", `/api/admin/support/tickets/${ref}`);
+    expect(detail.body.ticket.status).toBe("UNDER_REVIEW");
+    expect(detail.body.customerAttachments.length).toBe(1);
+    expect(detail.body.timeline.some((e: any) => e.type === "customer_upload")).toBe(true);
+  });
+
+  it("the agent can close uploads again", async () => {
+    const res = await staff("sade", "POST", `/api/admin/support/tickets/${ref}/customer-uploads`, { open: false });
+    expect(res.status).toBe(200);
+    expect((await upload(ref)).status).toBe(409);
+  });
+
+  it("the customer's timeline never carries staff notes", async () => {
+    const view = await customer("GET", `/api/support/tickets/${ref}`);
+    for (const e of view.body.timeline) expect(e.detail).toBeNull();
+  });
+});
