@@ -268,6 +268,37 @@ describe("AIService.analyzeFinancialData", () => {
     expect(stub.lastRequest?.systemPrompt).toContain("2,500.00");
   });
 
+  it("asks for a short spoken answer when the customer is talking by voice", async () => {
+    const stub = new StubProvider({ reply: "You spent two thousand naira on electricity." });
+    process.env.AI_PROVIDER = "bedrock";
+    AIProviderFactory.override("bedrock", stub);
+
+    await AIService.analyzeFinancialData({ message: "where did my money go?", context, voice: true });
+    const prompt = stub.lastRequest!.systemPrompt;
+    expect(prompt).toContain("## VOICE CONVERSATION");
+    expect(prompt).toMatch(/one to three short sentences/);
+    expect(prompt).toMatch(/No lists, headings, bullet points/);
+    expect(stub.lastRequest?.task).toBe("fin");
+  });
+
+  it("keeps the written style when the customer types", async () => {
+    const stub = new StubProvider({ reply: "You spent ₦2,000 on electricity." });
+    process.env.AI_PROVIDER = "bedrock";
+    AIProviderFactory.override("bedrock", stub);
+
+    await AIService.analyzeFinancialData({ message: "where did my money go?", context });
+    expect(stub.lastRequest!.systemPrompt).not.toContain("VOICE CONVERSATION");
+  });
+
+  it("never offers a human handover in voice mode either: Fin is the financial assistant, not support", async () => {
+    const stub = new StubProvider({ reply: "Here is your spending." });
+    process.env.AI_PROVIDER = "bedrock";
+    AIProviderFactory.override("bedrock", stub);
+
+    await AIService.analyzeFinancialData({ message: "talk to a person", context, voice: true });
+    expect(stub.lastRequest!.systemPrompt).not.toMatch(/\[HANDOVER\]|hand (?:you )?over to|pass(?:ing)? (?:it|this|you) to (?:the|our) support team/i);
+  });
+
   it("keeps affordability advice professional even when the model is terse", async () => {
     const stub = new StubProvider({ reply: "The balance does not cover it." });
     process.env.AI_PROVIDER = "bedrock";

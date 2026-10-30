@@ -191,6 +191,30 @@ describe("the movement columns", () => {
     expect(credit.credit).toBe(10000);
   });
 
+  it("lists a failed purchase but does not count money that never moved", async () => {
+    await client.exec(`
+      INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, available_balance_before,
+        available_balance_after, type, direction, status, created_at)
+      VALUES (${WALLET}, NULL, 300.00, 2000.00, 1700.00, 'airtime', 'DEBIT', 'completed', '2026-07-03T10:00:00Z'),
+             (${WALLET}, NULL, 500.00, 1700.00, 1700.00, 'data',    'DEBIT', 'failed',    '2026-07-04T10:00:00Z'),
+             (${WALLET}, NULL, 200.00, NULL,    NULL,    'airtime', 'DEBIT', 'reversed',  '2026-07-05T10:00:00Z');
+    `);
+    const s = await assembleStatement({ userId: USER, from: FROM, to: TO });
+    expect(s.rows).toHaveLength(3);
+    expect(s.totals.debits).toBe(300);
+    expect(s.rows.map((r) => r.status)).toEqual(["Successful", "Failed", "Reversed"]);
+  });
+
+  it("counts a pending purchase, because the wallet was debited", async () => {
+    await client.exec(`
+      INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, available_balance_before,
+        available_balance_after, type, direction, status, created_at)
+      VALUES (${WALLET}, NULL, 100.00, 1000.00, 900.00, 'airtime', 'DEBIT', 'processing', '2026-07-06T10:00:00Z');
+    `);
+    const s = await assembleStatement({ userId: USER, from: FROM, to: TO });
+    expect(s.totals.debits).toBe(100);
+  });
+
   it("attaches a fee only where one is genuinely recorded", async () => {
     await seedPeriod();
     const s = await assembleStatement({ userId: USER, from: FROM, to: TO });

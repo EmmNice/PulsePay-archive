@@ -13,7 +13,7 @@ import {
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Feather } from '@expo/vector-icons';
+import { Feather, FontAwesome5 } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as Clipboard from 'expo-clipboard';
 import { MenuIcon } from '@/components/MenuList';
@@ -842,7 +842,14 @@ function CardDetailScreen() {
                 {walletProvisioningOn && (
                   <View style={[styles.revealCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 }]}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                      <MenuIcon name="smartphone" />
+                      <View
+                        style={[styles.payMark, { borderColor: colors.border }]}
+                        accessibilityLabel={payName}
+                        testID="wallet-pay-mark"
+                      >
+                        {/* The brand's own mark, black on white, as wallet buttons are drawn. */}
+                        <FontAwesome5 brand name={Platform.OS === 'ios' ? 'apple-pay' : 'google-pay'} size={30} color="#000000" />
+                      </View>
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text style={{ color: colors.foreground, fontSize: 15, fontWeight: '600' }}>Add to {payName}</Text>
                         <Text style={{ color: colors.mutedForeground, fontSize: 13, marginTop: 2 }}>
@@ -2319,6 +2326,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0,
     marginTop: 4,
   },
+  payMark: { width: 52, height: 36, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
   rowIcon: { width: 36, height: 36, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
   rowLabelLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   rowLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
