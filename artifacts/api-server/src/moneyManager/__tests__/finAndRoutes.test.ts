@@ -146,7 +146,10 @@ describe("what Fin is told", () => {
     expect(text).toContain("Last salary, ACTUAL: ₦302,500.00 received 2026-10-25");
     expect(text).toContain("Savings ₦60,500.00 moved into a Vault, Rent ₦50,000.00 kept aside in the wallet");
     expect(text).toContain("Left to spend from it: ₦192,000.00");
-    expect(text).toContain("- Data: ₦8,000.00 | ₦8,000.00 | ₦23,000.00 | total ₦39,000.00");
+    expect(text).toContain(
+      "- Data: August 2026 ₦8,000.00, September 2026 ₦8,000.00, October 2026 (this month so far) ₦23,000.00; total for the three months ₦39,000.00",
+    );
+    expect(text).toContain("never present the total as one month");
     expect(text).toContain("Never add the months up yourself");
   });
 });

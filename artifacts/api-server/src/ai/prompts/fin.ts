@@ -1186,13 +1186,19 @@ function formatMoneyManager(ctx: FinancialContext): string {
   }
 
   if (m.categoryHistory.rows.length) {
-    const head = m.categoryHistory.months.join(" | ");
+    const months = m.categoryHistory.months;
+    const current = months.at(-1);
     lines.push(
-      `Spending by category, ${m.categoryHistory.months[0]} to ${m.categoryHistory.months.at(-1)} (the last month is still running). Columns: ${head} | three-month total:\n` +
+      `Spending by category, month by month (${current} is THIS month and still running):\n` +
         m.categoryHistory.rows
-          .map((r) => `- ${r.label}: ${r.byMonth.map(money).join(" | ")} | total ${money(r.total)}`)
+          .map(
+            (r) =>
+              `- ${r.label}: ` +
+              r.byMonth.map((v, i) => `${months[i]}${i === months.length - 1 ? " (this month so far)" : ""} ${money(v)}`).join(", ") +
+              `; total for the three months ${money(r.total)}`,
+          )
           .join("\n") +
-        `\nFor any question about spending in a category over these months, read the total here. Never add the months up yourself.`,
+        `\nAnswer "this month" from the (this month so far) figure and "the last three months" from the total. Never add the months up yourself, and never present the total as one month.`,
     );
   }
 
