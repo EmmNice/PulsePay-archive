@@ -74,6 +74,11 @@ export const FIN_DESTINATIONS = Object.freeze([
    * was taken off its surface; this is what stops that removal being a dead end.
    */
   "subscriptions",
+  /**
+   * Money Manager's salary screen, where the split is planned and automatic splitting is turned on
+   * with the PIN. Fin explains the plan; switching it on happens there.
+   */
+  "money_manager_salary",
 ] as const);
 
 export type FinDestination = (typeof FIN_DESTINATIONS)[number];
@@ -256,8 +261,21 @@ const CARD_MERCHANTS =
  * customer has more than one Vault and has not said which, the list is offered rather than a guess —
  * landing somebody in the wrong Vault's schedule is worse than one extra tap.
  */
+/** Planning what happens to a salary: splitting it, allocating it, saving part of it on payday. */
+const SALARY_PLAN_INTENT =
+  /\b(?:salary|pay\s*day|payday|paycheck|pay\s+cheque)\b.*\b(?:split|allocat\w*|plan|share|divide|budget|save|saving|automatic(?:ally)?|set\s+aside|put\s+aside)\b|\b(?:split|allocat\w*|plan|divide|share)\b.*\b(?:salary|pay\s*day|payday)\b/i;
+
+export function salaryPlanDestination(): OfferedDestination {
+  return {
+    destination: "money_manager_salary",
+    label: "Plan my salary",
+    summary: "Open Money Manager to set how your salary is split, and whether it happens automatically on payday.",
+  };
+}
+
 export function proposeDestinations(input: DestinationInput): OfferedDestination[] {
   const message = String(input.message ?? "");
+  if (SALARY_PLAN_INTENT.test(message)) return [salaryPlanDestination()];
   if (!message.trim()) return [];
 
   const wantsAutomatic = AUTOMATIC_SAVING_INTENT.test(message) && SAVING_CONTEXT.test(message);

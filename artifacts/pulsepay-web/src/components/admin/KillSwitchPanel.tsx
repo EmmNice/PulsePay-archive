@@ -56,6 +56,8 @@ export const CONTROL_GROUPS: ControlGroup[] = [
         effect: "On: eligible USD cards show step-by-step guidance for adding the card to a phone wallet (manual entry — there is no one-tap button), and the verification code is sent by SMS and email. Off: the guidance is hidden. Verve cards never show it." },
       { key: "vault_enabled", label: "Pulse Vault", type: "boolean", fallback: true, destructive: true,
         effect: "Off: no new vaults. Existing vaults still mature and can still be withdrawn — never trap a customer's savings." },
+      { key: "money_manager_enabled", label: "Money Manager", type: "boolean", fallback: true, destructive: true,
+        effect: "Off: Money Manager screens and Fin's Money Manager figures are unavailable, and automatic salary splits stop. Vaults, budgets and money already moved are untouched." },
       { key: "vouchers_enabled", label: "PulseGifts gift cards", type: "boolean", fallback: false, destructive: true,
         effect: "OFF until the gift-card provider is live: keys set, our egress IP on their allowed-IP list, and the voucher table migrated — check Readiness first. Off: no new gift-card purchases are accepted, before any debit. Gift cards already bought stay visible and their codes stay revealable — never strand something a customer has paid for." },
     ],

@@ -39,6 +39,7 @@ import type { VaultsContext } from "../../fin/vaultContext.js";
 import type { SubscriptionsContext } from "../../fin/subscriptionContext.js";
 import type { BalanceReconciliation, DailyBalanceChange } from "../../fin/balanceChange.js";
 import type { MonthlyHistory } from "../../fin/monthlyHistory.js";
+import type { MoneyManagerContext } from "../../moneyManager/finContext.js";
 
 export interface PeriodTotals {
   label: string;
@@ -223,6 +224,8 @@ export interface FinancialContext {
    * than two data points.
    */
   monthlyHistory?: MonthlyHistory;
+  /** Safe-to-spend, salary plan, tracked bills and insights from Money Manager. */
+  moneyManager?: MoneyManagerContext;
 
   turnInstructions?: string[];
 
@@ -1114,6 +1117,74 @@ function formatBalanceChange(ctx: FinancialContext): string {
 }
 
 /**
+ * Money Manager: safe-to-spend, the salary plan, tracked bills and insights, all calculated by
+ * moneyManager/ from the customer's records.
+ */
+function formatMoneyManager(ctx: FinancialContext): string {
+  const m = ctx.moneyManager;
+  if (!m) return "";
+  const money = (n: number) => formatMoney(n, ctx.currency);
+  const s = m.safeToSpend;
+  const lines: string[] = [];
+
+  lines.push(
+    `Safe to spend: ${money(s.amount)} until ${s.windowEnds}` +
+      `${s.endsAtPayday ? " (the day before next payday)" : " (the next 30 days; there is no salary plan)"},` +
+      ` about ${money(s.perDay)} a day for ${s.daysLeft} day${s.daysLeft === 1 ? "" : "s"}.` +
+      ` Already promised in that time: bills ${money(s.reserved.bills)}, recurring payments ${money(s.reserved.subscriptions)},` +
+      ` automatic savings ${money(s.reserved.savings)}, kept aside from salary ${money(s.reserved.setAside)}.` +
+      (s.shortfall > 0 ? ` The balance is ${money(s.shortfall)} SHORT of what is promised.` : ""),
+  );
+
+  const sal = m.salary;
+  if (sal.hasPlan) {
+    const splits = sal.splits.length
+      ? sal.splits.map((x) => `${x.label} ${money(x.amount)} (${x.destination === "vault" ? "into a Vault" : "kept aside in the wallet"})`).join(", ")
+      : "no splits set";
+    lines.push(
+      `Salary plan: about ${money(sal.expectedAmount ?? 0)} on day ${sal.expectedDay} of the month` +
+        `${sal.employerName ? ` from ${sal.employerName}` : ""}. Next payday ${sal.nextPayday}.` +
+        ` Split: ${splits}; ${money(sal.leftToSpend ?? 0)} left to spend.` +
+        ` Automatic splitting is ${sal.automatic ? "ON" : "OFF (the customer confirms each salary)"}.` +
+        (sal.lastSalary ? ` Last salary ${money(sal.lastSalary.amount)} on ${sal.lastSalary.receivedAt}, ${sal.lastSalary.status.replace("_", " ")}.` : ""),
+    );
+  } else {
+    lines.push(
+      `Salary plan: none set up.` +
+        (sal.suggestion
+          ? ` The records show regular payments from ${sal.suggestion.payerName} of about ${money(sal.suggestion.typicalAmount)} around day ${sal.suggestion.typicalDay}, which looks like a salary.`
+          : ""),
+    );
+  }
+
+  lines.push(
+    m.bills.length
+      ? `Tracked bills:\n` +
+          m.bills.map((b) => `- ${b.name}: ${money(b.amount)} ${b.frequency}, next due ${b.dueDate} (${b.state.replace("_", " ")})`).join("\n")
+      : `Tracked bills: none.`,
+  );
+
+  if (m.customBudgets.length) {
+    lines.push(
+      `Their own categories this month:\n` +
+        m.customBudgets
+          .map((c) => `- ${c.name}: spent ${money(c.spent)}${c.limit ? ` of a ${money(c.limit)} budget` : ""}`)
+          .join("\n"),
+    );
+  }
+
+  if (m.insights.length) {
+    lines.push(`Observations, already calculated:\n` + m.insights.map((i) => `- ${i.title}: ${i.body}`).join("\n"));
+  }
+
+  return (
+    `## MONEY MANAGER — already calculated, read these figures directly\n${lines.join("\n")}\n` +
+    `When they ask how much they can spend, what is left till payday, or whether they can afford something this month, answer from Safe to spend and name what is already promised.\n` +
+    `Setting up or changing the salary split, and turning automatic splitting on, are done on the Money Manager salary screen with their PIN. Never say you have changed it.`
+  );
+}
+
+/**
  * Month by month, so Fin can answer over a horizon longer than four weeks.
  *
  * Averages and extremes are computed from COMPLETE months only — including the month still running
@@ -1176,6 +1247,7 @@ function formatMonthlyHistory(ctx: FinancialContext): string {
 function planningSection(ctx: FinancialContext): string {
   const body = [
     formatMonthlyHistory(ctx),
+    formatMoneyManager(ctx),
     formatPlanning(ctx),
     formatBalanceChange(ctx),
     formatFees(ctx),

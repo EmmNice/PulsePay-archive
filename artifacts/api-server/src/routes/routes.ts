@@ -434,6 +434,9 @@ import { registerInboundEmailRoutes } from "../email/inboundRoute";
 import { registerEmailAdminRoutes } from "../email/adminRoutes";
 import { registerBillCatalogueAdminRoutes } from "../billCatalogue/adminRoutes";
 import { registerVoucherRoutes } from "../vouchers/routes";
+import { registerMoneyManagerRoutes } from "../moneyManager/routes";
+import { buildOverview as buildMoneyManagerOverview } from "../moneyManager/overview";
+import { toFinContext as toMoneyManagerFinContext, type MoneyManagerContext } from "../moneyManager/finContext";
 import { registerVoucherWebhookRoute } from "../vouchers/webhookRoute";
 import { startVoucherReconciliation } from "../vouchers/reconcile";
 import { startVoucherFloatMonitor } from "../vouchers/float";
@@ -2517,6 +2520,15 @@ export async function registerRoutes(
   });
 
   registerVoucherWebhookRoute(app);
+
+  registerMoneyManagerRoutes(app, {
+    isAuthenticated,
+    checkSuspension,
+    requireNoLockout,
+    requireService,
+    getUserId,
+    adminOnly: [isAdminMiddleware, isFinanceAdminMiddleware],
+  });
 
   attachLiveChatSockets(httpServer);
 
@@ -15387,6 +15399,18 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       );
       const affordabilityAmount = affordabilityAmountForTurn(String(message), priorTurns);
 
+      // Money Manager figures (safe-to-spend, salary plan, bills). Additive: Fin answers without them
+      // if the read fails or the service is switched off.
+      let moneyManager: MoneyManagerContext | undefined;
+      try {
+        if (await getControlBool("money_manager_enabled")) {
+          const overview = await buildMoneyManagerOverview(userId, now);
+          if (overview) moneyManager = toMoneyManagerFinContext(overview);
+        }
+      } catch (e: any) {
+        console.error(`[Fin] Money Manager data unavailable (${e?.message}) — answering without it.`);
+      }
+
       const context = buildFinancialContext({
         balance: walletBalance.balance,
         currency: walletBalance.currency,
@@ -15409,6 +15433,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         dailyChanges,
         completedActions,
         monthlyHistory,
+        moneyManager,
       });
 
       /* Earlier customer turns also ground action proposals, such as preserving a Vault name. */
@@ -15419,6 +15444,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const proposedActions = proposeActions({
         message,
         priorMessages: priorCustomerMessages,
+        existingBillNames: (moneyManager?.bills ?? []).map((b) => b.name),
         existingBudgetCategories: (budgetsWithProgress ?? []).map((b) => b.category),
         suggestions: budgetSuggestions,
         hasStatedIncome: memory ? statedMonthlyIncome(memory) !== null : false,
@@ -15516,7 +15542,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (offeredActions.length) turnInstructions.push(buildActionInstruction(offeredActions));
       const destinationInstruction = buildDestinationInstruction(offeredDestinations);
       if (destinationInstruction) turnInstructions.push(destinationInstruction);
-      if (looksLikeMoneyMovement(message)) turnInstructions.push(MONEY_MOVEMENT_REFUSAL);
+      // "Remind me to pay rent" is tracking a bill, not moving money, when that is what was offered.
+      const offeredBillTracking = offeredActions.some((a) => a.kind === "track_bill");
+      if (looksLikeMoneyMovement(message) && !offeredBillTracking) turnInstructions.push(MONEY_MOVEMENT_REFUSAL);
       if (turnInstructions.length) context.turnInstructions = turnInstructions;
 
       /*

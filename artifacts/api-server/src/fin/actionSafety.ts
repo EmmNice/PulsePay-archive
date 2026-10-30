@@ -118,6 +118,8 @@ export const SAFE_FIN_ACTIONS = Object.freeze([
   "remember_income",
   "create_vault",
   "delete_goal",
+  /** Money Manager: start tracking a bill with reminders. Writes mm_bills only; paying stays with the customer. */
+  "track_bill",
 ] as const);
 
 export type SafeFinAction = (typeof SAFE_FIN_ACTIONS)[number];

@@ -36,6 +36,7 @@ const Terms = lazyRoute("Terms", () => import("@/pages/Terms"));
 const Transfer = lazyRoute("Transfer", () => import("@/pages/Transfer"));
 const VirtualCards = lazyRoute("VirtualCards", () => import("@/pages/VirtualCards"));
 const Vault = lazyRoute("Vault", () => import("@/pages/Vault"));
+const MoneyManager = lazyRoute("MoneyManager", () => import("@/pages/MoneyManager"));
 const GiftCards = lazyRoute("GiftCards", () => import("@/pages/GiftCards"));
 const GiftCardBuy = lazyRoute("GiftCardBuy", () => import("@/pages/GiftCardBuy"));
 const GiftCardDetail = lazyRoute("GiftCardDetail", () => import("@/pages/GiftCardDetail"));
@@ -678,6 +679,7 @@ function Router() {
       <Route path="/transfer"><ProtectedRoute component={Transfer} /></Route>
       <Route path="/cards"><ProtectedRoute component={VirtualCards} /></Route>
       <Route path="/vault"><ProtectedRoute component={Vault} /></Route>
+      <Route path="/money-manager"><ProtectedRoute component={MoneyManager} /></Route>
       {}
       <Route path="/gift-cards/buy/:code"><ProtectedRoute component={GiftCardBuy} /></Route>
       <Route path="/gift-cards/:id"><ProtectedRoute component={GiftCardDetail} /></Route>

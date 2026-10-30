@@ -136,6 +136,7 @@ describe("Fin is told exactly what it can do", () => {
       remember_income: "remember",
       create_vault: "vault",
       delete_goal: "remove a savings goal",
+      track_bill: "track a recurring bill",
     };
     for (const kind of SAFE_FIN_ACTIONS) {
       expect(text, `${kind} must be described in FIN_CAPABILITIES`).toContain(words[kind]!);

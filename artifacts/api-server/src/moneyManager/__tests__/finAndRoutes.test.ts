@@ -1,0 +1,202 @@
+import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
+
+const { parseBillRequest, proposeActions, nextDueOnDay } = await import("../../fin/actions.js");
+const { proposeDestinations } = await import("../../fin/destinations.js");
+const { SAFE_FIN_ACTIONS } = await import("../../fin/actionSafety.js");
+const { buildFinSystemPrompt } = await import("../../ai/prompts/fin.js");
+const { salaryMessage, billReminderText, isDaytimeInLagos, isSummaryTime } = await import("../sweep.js");
+
+const SRC = join(import.meta.dirname, "..", "..");
+const read = (...p: string[]) => readFileSync(join(SRC, ...p), "utf8");
+const lagos = (iso: string) => new Date(Date.parse(`${iso}+01:00`));
+const now = lagos("2026-11-10T12:00:00");
+
+describe("Fin tracking a bill", () => {
+  it("reads the bill, amount, how often and the day", () => {
+    expect(parseBillRequest("Remind me to pay my rent of ₦150k on the 25th every month", now)).toEqual({
+      name: "Rent",
+      category: "rent",
+      amount: 150_000,
+      frequency: "monthly",
+      nextDueDate: "2026-11-25",
+    });
+    expect(parseBillRequest("track my DStv 15,700 monthly on the 3rd", now)).toMatchObject({
+      name: "DStv",
+      category: "cable",
+      amount: 15_700,
+      nextDueDate: "2026-12-03",
+    });
+    expect(parseBillRequest("I pay school fees 450k every 3 months on the 5th", now)).toMatchObject({
+      name: "School fees",
+      frequency: "quarterly",
+    });
+  });
+
+  it("does not guess what was not said", () => {
+    expect(parseBillRequest("remind me to pay rent 150k", now)).toBeNull(); // no day, no frequency
+    expect(parseBillRequest("remind me to pay rent on the 25th monthly", now)).toBeNull(); // no amount
+    expect(parseBillRequest("how much did I spend on data?", now)).toBeNull();
+  });
+
+  it("works out the next due date on that day, today included", () => {
+    expect(nextDueOnDay(10, now)).toBe("2026-11-10");
+    expect(nextDueOnDay(31, now)).toBe("2026-11-30");
+    expect(nextDueOnDay(5, lagos("2026-12-20T09:00:00"))).toBe("2027-01-05");
+  });
+
+  it("offers a confirm button that needs no PIN, and not for a bill already tracked", () => {
+    const msg = "remind me to pay my rent of 150k on the 25th every month";
+    const offered = proposeActions({ message: msg, now, makeId: () => "fa_1" });
+    expect(offered).toHaveLength(1);
+    expect(offered[0]).toMatchObject({ kind: "track_bill", requiresPin: false, endpoint: "/api/fin/actions/fa_1/confirm" });
+    expect(offered[0]!.summary).toContain("Nothing is paid automatically");
+    expect(proposeActions({ message: msg, now, existingBillNames: ["rent"] })).toEqual([]);
+  });
+
+  it("is on the allowlist and writes only the bills table", () => {
+    expect(SAFE_FIN_ACTIONS).toContain("track_bill");
+    const executor = read("fin", "actionExecutor.ts");
+    const body = executor.slice(executor.indexOf("async function execTrackBill"), executor.indexOf("export async function executeFinAction"));
+    expect(body).toContain("createBill(");
+    expect(body).not.toMatch(/wallets|transactions|vault_deposit|transfer/);
+  });
+});
+
+describe("Fin and the salary plan", () => {
+  it("hands planning a salary split to the salary screen, where the PIN is asked", () => {
+    expect(proposeDestinations({ message: "help me split my salary when it comes" })).toEqual([
+      expect.objectContaining({ destination: "money_manager_salary" }),
+    ]);
+    expect(proposeDestinations({ message: "Abeg plan my salary make I fit save" })[0]?.destination).toBe("money_manager_salary");
+    expect(proposeDestinations({ message: "what is my balance" })).toEqual([]);
+  });
+});
+
+describe("what Fin is told", () => {
+  const ctx: any = {
+    currency: "NGN",
+    balance: 200_000,
+    periodLabel: "November to date",
+    transactionCount: 0,
+    totalIncome: 0,
+    totalExpenses: 0,
+    spendingByCategory: [],
+    spendingByMerchant: [],
+    recentTransactions: [],
+    asOf: { iso: now.toISOString(), date: "2026-11-10", human: "10 November 2026" },
+    periods: [],
+    moneyManager: {
+      safeToSpend: {
+        amount: 140_000,
+        perDay: 9_333.33,
+        daysLeft: 15,
+        windowEnds: "2026-11-25",
+        endsAtPayday: true,
+        reserved: { bills: 15_000, subscriptions: 5_000, savings: 10_000, setAside: 30_000, total: 60_000 },
+        shortfall: 0,
+      },
+      salary: {
+        hasPlan: true,
+        employerName: "Acme",
+        expectedAmount: 300_000,
+        expectedDay: 25,
+        automatic: true,
+        nextPayday: "2026-11-25",
+        splits: [{ label: "Savings", destination: "vault", amount: 60_000 }],
+        leftToSpend: 240_000,
+        lastSalary: { amount: 300_000, receivedAt: "2026-10-25", status: "allocated" },
+        suggestion: null,
+      },
+      bills: [{ name: "DStv", amount: 15_000, dueDate: "2026-11-12", state: "due_soon", frequency: "monthly" }],
+      customBudgets: [{ name: "Food", limit: 50_000, spent: 42_000 }],
+      insights: [{ title: "Fees this month", body: "You have paid ₦600 in fees." }],
+    },
+  };
+
+  it("gets the calculated figures in figures, never in words", () => {
+    const text = buildFinSystemPrompt(ctx);
+    expect(text).toContain("## MONEY MANAGER");
+    expect(text).toContain("Safe to spend: ₦140,000.00 until 2026-11-25");
+    expect(text).toContain("DStv: ₦15,000.00 monthly, next due 2026-11-12");
+    expect(text).toContain("Food: spent ₦42,000.00 of a ₦50,000.00 budget");
+    expect(text).toContain("Automatic splitting is ON");
+    expect(text).toContain("Never say you have changed it");
+    expect(text).not.toMatch(/thousand naira/);
+  });
+});
+
+describe("Money Manager notifications", () => {
+  it("say plainly what happened to a salary", () => {
+    const done = salaryMessage({
+      eventId: 1,
+      userId: "u",
+      amount: 300_000,
+      status: "allocated",
+      splits: [
+        { label: "Savings", destination: "vault", amount: 60_000, status: "moved" },
+        { label: "Rent", destination: "set_aside", amount: 100_000, status: "set_aside" },
+      ],
+    });
+    expect(done.body).toBe("₦300,000 came in. ₦60,000 moved to your Vaults, ₦100,000 kept aside.");
+    const partial = salaryMessage({
+      eventId: 1,
+      userId: "u",
+      amount: 300_000,
+      status: "partial",
+      splits: [{ label: "Savings", destination: "vault", amount: 60_000, status: "insufficient" }],
+    });
+    expect(partial.title).toMatch(/not finished/);
+    expect(partial.body).toContain("Savings could not be done");
+  });
+
+  it("remind about bills by the day, and only in the daytime", () => {
+    expect(billReminderText({ name: "Rent", amount: 150_000, nextDueDate: "2026-11-12" }, "2026-11-10")).toBe(
+      "Rent (₦150,000) is due in 2 days.",
+    );
+    expect(billReminderText({ name: "Rent", amount: 150_000, nextDueDate: "2026-11-10" }, "2026-11-10")).toContain("due today");
+    expect(isDaytimeInLagos(lagos("2026-11-10T06:30:00"))).toBe(false);
+    expect(isDaytimeInLagos(lagos("2026-11-10T09:00:00"))).toBe(true);
+    expect(isSummaryTime(lagos("2026-11-09T09:00:00"))).toBe(true); // a Monday
+    expect(isSummaryTime(lagos("2026-11-10T09:00:00"))).toBe(false);
+  });
+});
+
+describe("Money Manager routes", () => {
+  const routes = read("moneyManager", "routes.ts");
+
+  it("are all behind sign-in and the service switch", () => {
+    const customer = [...routes.matchAll(/app\.(get|post|put|delete)\(\s*"(\/api\/money-manager[^"]*)"/g)];
+    expect(customer.length).toBeGreaterThanOrEqual(15);
+    for (const m of customer) {
+      const at = routes.indexOf(m[0]);
+      const line = routes.slice(at, routes.indexOf("async (req", at));
+      expect(line, m[2]).toMatch(/\.\.\.base|isAuthenticated[\s\S]*service/);
+    }
+  });
+
+  it("ask for the PIN before money can move", () => {
+    const allocate = routes.slice(routes.indexOf('"/api/money-manager/salary/events/:id/allocate"'));
+    expect(allocate.slice(0, 400)).toContain("...moneyMovement");
+    expect(allocate.slice(0, 400)).toContain('idempotent("money-manager.salary.allocate"');
+    expect(routes).toMatch(/const moneyMovement = \[[\s\S]*requirePinForDebit\(getUserId, "transfer"\)/);
+    const save = routes.slice(routes.indexOf('app.put("/api/money-manager/salary"'));
+    expect(save.slice(0, 200)).toContain("pinWhenAutomatic");
+    expect(routes).toMatch(/if \(req\.body\?\.autoAllocate !== true\) return next\(\);/);
+  });
+
+  it("give staff counts only, never a customer's records", () => {
+    const admin = routes.slice(routes.indexOf('"/api/admin/money-manager/summary"'));
+    expect(admin).toContain("...deps.adminOnly");
+    expect(admin).not.toMatch(/SELECT[^;]*\buser_id\b(?!\))/);
+    expect(admin).not.toMatch(/employer_name|payer_name|\bname\b,/);
+  });
+
+  it("are registered with the staff checks", () => {
+    const main = read("routes", "routes.ts");
+    expect(main).toMatch(/registerMoneyManagerRoutes\(app, \{[\s\S]*adminOnly: \[isAdminMiddleware, isFinanceAdminMiddleware\]/);
+  });
+});

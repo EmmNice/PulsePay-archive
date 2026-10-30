@@ -58,6 +58,7 @@ export const SERVICE_ROWS: ServiceRow[] = [
   { icon: 'tv', label: 'Cable TV', section: 'Bills', route: '/cable', keywords: ['dstv', 'gotv', 'startimes', 'television', 'decoder'] },
   { icon: 'globe', label: 'Broadband', section: 'Bills', route: '/broadband', keywords: ['internet', 'wifi', 'router', 'home internet'] },
   { icon: 'percent', label: 'Cashback', section: 'Money', route: '/cashback', keywords: ['reward', 'cash back', 'bonus', 'earn', 'points'] },
+  { icon: 'pie-chart', label: 'Money Manager', section: 'Money', route: '/money-manager', keywords: ['budget', 'salary', 'bill reminders', 'analytics', 'safe to spend', 'spending', 'insights'] },
   { icon: 'target', label: 'Pulse Vault', section: 'Money', route: '/vault', keywords: ['save', 'savings', 'goal'] },
   { icon: 'refresh-cw', label: 'Subscriptions', section: 'Money', route: '/subscriptions', keywords: ['recurring', 'auto renew', 'renewal'] },
   { icon: 'calendar', label: 'Schedule', section: 'Money', route: '/scheduled-transfers', keywords: ['scheduled transfer', 'standing order', 'repeat payment', 'pay later', 'future'] },

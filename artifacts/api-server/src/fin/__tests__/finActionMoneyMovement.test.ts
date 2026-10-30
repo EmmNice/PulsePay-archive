@@ -90,6 +90,8 @@ describe("the allowlist is the control", () => {
       // The only destructive action, and the smallest write here: one planning row. It exists
       // because Fin created goals that no screen in the app can list or delete.
       "delete_goal",
+      // Money Manager: records a bill to be reminded about. Paying it stays on the PIN-gated screens.
+      "track_bill",
     ]);
   });
 
@@ -215,6 +217,8 @@ describe("no module in Fin's action path references a money-movement primitive",
       // recurring bills left Fin's surface, and both `vault_auto_fund_*` tables, because setting up
       // automatic saving needs the transaction PIN and moved to the Vault screen.
       "vault_savings",
+      // A tracked bill in Money Manager: a reminder, never a payment.
+      "mm_bills",
     ]);
     // The tables money moves through are absent, and that is the point.
     for (const table of [

@@ -11,6 +11,7 @@ import {
   type LucideIcon,
   MapPin,
   Pencil,
+  PieChart,
   PiggyBank,
   Receipt,
   Ticket,
@@ -72,6 +73,12 @@ export const SERVICE_GROUPS: NavGroup[] = [
     id: "saving-scheduled",
     title: "Saving and scheduled",
     items: [
+      {
+        href: "/money-manager",
+        label: "Money Manager",
+        description: "Safe to spend, salary plan, budgets, bills and insights",
+        icon: PieChart,
+      },
       {
         href: "/vault",
         label: "Pulse Vault",
@@ -203,6 +210,7 @@ export const ACCOUNT_GROUPS: NavGroup[] = [
 
 const PAGE_TITLES: Record<string, string> = {
   "/money": "Money",
+  "/money-manager": "Money Manager",
   "/payments": "Pay",
   "/services": "Services",
   "/account": "My account",

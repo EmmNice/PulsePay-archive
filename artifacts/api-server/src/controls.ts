@@ -13,6 +13,8 @@ export interface BankControlDefaults {
   ngn_card_money_movement_enabled: boolean;
   vouchers_enabled: boolean;
   vault_enabled: boolean;
+  /** Money Manager: salary splits, budgets, bills, analytics. Off also stops automatic salary splits. */
+  money_manager_enabled: boolean;
   wallet_funding_enabled: boolean;
   wallet_provisioning_enabled: boolean;
   maintenance_mode: boolean;
@@ -70,6 +72,7 @@ const DEFAULTS: BankControlDefaults = {
   ngn_card_money_movement_enabled: false,
   vouchers_enabled: false,
   vault_enabled: true,
+  money_manager_enabled: true,
   wallet_funding_enabled: true,
   wallet_provisioning_enabled: true,
   maintenance_mode: false,

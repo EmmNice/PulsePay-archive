@@ -75,6 +75,7 @@ import { categorySpikes } from "../fin/alertRules.js";
 import { assessAffordability, buildCashFlow, MIN_RUN_RATE_DAYS } from "../fin/cashflow.js";
 import { buildHealthIndicator, weakestDimension } from "../fin/health.js";
 import type { BudgetProgress } from "../fin/budgets.js";
+import type { MoneyManagerContext } from "../moneyManager/finContext.js";
 import type { GoalProgress } from "../fin/goals.js";
 import { statedMonthlyIncome, type MemoryEntry } from "../fin/memoryKinds.js";
 
@@ -161,6 +162,7 @@ export function buildFinancialContext(params: {
   completedActions?: Array<{ kind: string; message: string; at: string }>;
   priorConversations?: Array<{ title: string; when: string; lastAsked: string; lastAnswered: string }>;
   monthlyHistory?: MonthlyHistory;
+  moneyManager?: MoneyManagerContext;
 }): FinancialContext {
   const currency = params.currency ?? "NGN";
   const balance = Number(params.balance) || 0;
@@ -327,6 +329,7 @@ export function buildFinancialContext(params: {
       ? { priorConversations: params.priorConversations }
       : {}),
     ...(params.monthlyHistory ? { monthlyHistory: params.monthlyHistory } : {}),
+    ...(params.moneyManager ? { moneyManager: params.moneyManager } : {}),
   };
 }
 

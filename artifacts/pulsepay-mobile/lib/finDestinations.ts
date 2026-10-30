@@ -23,7 +23,8 @@ export type FinDestinationId =
   | 'vault_list'
   | 'vault_create'
   | 'vault_auto_fund'
-  | 'subscriptions';
+  | 'subscriptions'
+  | 'money_manager_salary';
 
 /**
  * What the server sends alongside a Fin reply, or on an action confirmation.
@@ -45,6 +46,7 @@ const SIMPLE_ROUTES: Readonly<Record<string, Href>> = {
   vault_list: '/vault',
   vault_create: '/vault-create',
   subscriptions: '/subscriptions',
+  money_manager_salary: '/money-manager/salary',
 };
 
 /**

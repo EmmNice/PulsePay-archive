@@ -45,6 +45,8 @@ import { readLockDays } from "../vault/policy.js";
 import { setBudget } from "./budgets.js";
 import { createGoal, deleteGoal, listGoals, updateGoal } from "./goals.js";
 import { setMemory } from "./memory.js";
+import { billCategoryLabel, validateBill, type BillFrequency } from "../moneyManager/bills.js";
+import { createBill, listBills } from "../moneyManager/store.js";
 import { assertSafeFinAction, type SafeFinAction } from "./actionSafety.js";
 
 /**
@@ -308,6 +310,7 @@ const EXECUTORS: Record<
   remember_income: execRememberIncome,
   delete_goal: execDeleteGoal,
   create_vault: execCreateVault,
+  track_bill: execTrackBill,
 };
 
 /**
@@ -327,6 +330,35 @@ export const PIN_REQUIRED_ACTIONS: ReadonlySet<SafeFinAction> = new Set<SafeFinA
 
 export function requiresPin(kind: SafeFinAction): boolean {
   return PIN_REQUIRED_ACTIONS.has(kind);
+}
+
+/**
+ * Start tracking a bill in Money Manager. A tracked bill sends reminders and counts towards
+ * safe-to-spend; it never pays anything by itself.
+ */
+async function execTrackBill(ctx: ExecuteContext, payload: Record<string, unknown>): Promise<ActionOutcome> {
+  const problem = validateBill(payload);
+  if (problem) return fail(problem);
+  const name = String(payload.name).trim();
+  const existing = await listBills(ctx.userId);
+  if (existing.some((b) => b.isActive && b.name.toLowerCase() === name.toLowerCase())) {
+    return fail(`You are already tracking a bill called ${name}.`, 409);
+  }
+  const bill = await createBill(ctx.userId, {
+    name,
+    category: String(payload.category),
+    amount: Math.round(Number(payload.amount) * 100) / 100,
+    frequency: payload.frequency as BillFrequency,
+    nextDueDate: String(payload.nextDueDate),
+    remindDays: 2,
+  });
+  return {
+    ok: true,
+    message:
+      `Now tracking ${bill.name} (${billCategoryLabel(bill.category)}), ${money(bill.amount)} ` +
+      `${bill.frequency}, next due ${bill.nextDueDate}. You will get a reminder two days before.`,
+    record: { billId: bill.id },
+  };
 }
 
 /**
@@ -351,7 +383,12 @@ export async function executeFinAction(params: {
     // never a success, because reporting a success that did not happen is the one unacceptable
     // outcome here.
     const name = String(e?.name ?? "");
-    if (name === "BudgetInputError" || name === "GoalInputError" || name === "MemoryInputError") {
+    if (
+      name === "BudgetInputError" ||
+      name === "GoalInputError" ||
+      name === "MemoryInputError" ||
+      name === "MoneyManagerInputError"
+    ) {
       return fail(String(e?.message ?? "That input was not valid."));
     }
     console.error(`[Fin] action ${kind} failed:`, e?.message ?? e);
@@ -375,4 +412,5 @@ export const FIN_WRITABLE_TABLES = Object.freeze([
   "fin_goals",
   "fin_memory",
   "vault_savings",
+  "mm_bills",
 ] as const);

@@ -26,6 +26,7 @@ import { sweepHighValue } from "./risk/highValue";
 import { scheduleJob } from "./cron-utils";
 import { reconcilePendingUpgrades } from "./kycUpgradeReconciler";
 import { runFinWatch } from "./fin/watch";
+import { runMoneyManagerSweep } from "./moneyManager/sweep";
 import { runPreDebitSweep } from "./subscriptions/preDebit";
 import { runDueAutoFunding } from "./vault/autoFund";
 import { notifyAutoFundOutcomes } from "./vault/autoFundNotify";
@@ -2279,6 +2280,29 @@ app.use("/api/", generalApiLimiter);
         `${Object.keys(outcome.suppressed).length ? `, suppressed ${JSON.stringify(outcome.suppressed)}` : ""}`,
     );
     return { records: outcome.sent, note: `considered=${outcome.considered}` };
+    },
+  );
+
+  /**
+   * Money Manager: recognise salaries, split them where the customer authorised it, mark tracked
+   * bills paid, and send bill reminders, budget alerts and the Monday summary. Every step is
+   * idempotent (see moneyManager/sweep.ts), so overlapping or repeated runs are harmless.
+   */
+  scheduleJob(
+    {
+      name: "money-manager",
+      intervalMs: 10 * 60_000,
+      bootDelayMs: 90_000,
+      jitterMs: 60_000,
+      timeoutMs: 8 * 60_000,
+    },
+    async () => {
+      const o = await runMoneyManagerSweep();
+      console.log(
+        `[MoneyManager] ${o.enabled ? "" : "disabled; "}salaries detected ${o.salariesDetected}, processed ${o.salariesProcessed}, ` +
+          `bills paid ${o.billsPaid}, reminders ${o.reminders}, budget alerts ${o.budgetAlerts}, summaries ${o.summaries}`,
+      );
+      return { records: o.salariesProcessed + o.reminders + o.budgetAlerts + o.summaries };
     },
   );
 

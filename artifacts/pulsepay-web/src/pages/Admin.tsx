@@ -23,6 +23,7 @@ import { RiskPanel } from "@/components/admin/RiskPanel";
 import { BrandsPanel } from "@/components/admin/BrandsPanel";
 import { BillerPricingPanel } from "@/components/admin/BillerPricingPanel";
 import KillSwitchPanel from "@/components/admin/KillSwitchPanel";
+import MoneyManagerPanel from "@/components/admin/MoneyManagerPanel";
 import PulsePayPricingPanel from "@/components/admin/PulsePayPricingPanel";
 import { EmailBroadcastPanel } from "@/components/admin/EmailBroadcastPanel";
 import { EmailCompose } from "@/components/admin/email/EmailCompose";
@@ -142,7 +143,7 @@ import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 import { copyText } from "@/lib/clipboard";
 import { CBN_REACTIVATION_DAILY_LIMIT_LABEL, CBN_REACTIVATION_HOURS } from "@workspace/nigeria";
-type AdminTab = "overview" | "profile" | "users" | "customer-360" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards-support" | "cards-ops" | "cards-settings" | "banners" | "notifications" | "email-broadcast" | "email-compose" | "email-campaigns" | "email-audiences" | "email-subscribers" | "email-inbound" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation" | "bill-catalogue";
+type AdminTab = "overview" | "profile" | "users" | "customer-360" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards-support" | "cards-ops" | "cards-settings" | "banners" | "notifications" | "email-broadcast" | "email-compose" | "email-campaigns" | "email-audiences" | "email-subscribers" | "email-inbound" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation" | "bill-catalogue" | "money-manager";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -3352,6 +3353,7 @@ export default function Admin() {
       : []),
     { key: "audit", label: "Audit Log", icon: ClipboardList },
     { key: "revenue", label: "Revenue", icon: BarChart3 },
+    ...(isSuperAdmin || isFinanceAdmin ? [{ key: "money-manager" as const, label: "Money Manager", icon: BarChart3 }] : []),
     { key: "biller-pricing", label: "Biller Pricing", icon: Percent },
     ...(isSuperAdmin
       ? [{
@@ -4151,7 +4153,7 @@ export default function Admin() {
     { label: "Cards", items: tabs.filter(t => ["cards-support", "cards-ops", "cards-settings"].includes(t.key)) },
     { label: "Refunds & Approvals", items: tabs.filter(t => ["approvals"].includes(t.key)) },
     { label: "Providers & Reconciliation", items: tabs.filter(t => ["bill-reconciliation", "psb-integration", "biller-pricing"].includes(t.key)) },
-    { label: "Finance", items: tabs.filter(t => ["revenue", "pricing", "referrals"].includes(t.key)) },
+    { label: "Finance", items: tabs.filter(t => ["revenue", "money-manager", "pricing", "referrals"].includes(t.key)) },
     { label: "Email", items: tabs.filter(t => ["email-compose", "email-campaigns", "email-audiences", "email-subscribers", "email-inbound", "email-broadcast"].includes(t.key)) },
     { label: "Audit", items: tabs.filter(t => ["audit", "audit-log"].includes(t.key)) },
     { label: "Staff & System", items: tabs.filter(t => ["admin-members", "controls", "banners", "brands", "notifications", "bill-catalogue"].includes(t.key)) },
@@ -4938,6 +4940,7 @@ export default function Admin() {
         {tab === "biller-pricing" && <BillerPricingPanel />}
         {}
         {tab === "controls" && <KillSwitchPanel />}
+        {tab === "money-manager" && <MoneyManagerPanel />}
         {tab === "email-broadcast" && <EmailBroadcastPanel />}
         {}
         {}

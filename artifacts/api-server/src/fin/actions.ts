@@ -353,6 +353,8 @@ export interface ProposalInput {
    * customer cannot see the reason for.
    */
   priorMessages?: readonly string[];
+  /** Names of bills already tracked in Money Manager, so the same bill is not offered twice. */
+  existingBillNames?: readonly string[];
   /** Mints the id for each action. Injected so tests can make ids deterministic. */
   makeId?: () => string;
 }
@@ -671,7 +673,117 @@ export function proposeActions(input: ProposalInput): ProposedAction[] {
     );
   }
 
+  /*
+   * "Remind me to pay my rent of ₦150k on the 25th every month."
+   *
+   * Tracking a bill writes a reminder and nothing else, so it needs no PIN. Paying it stays on the
+   * bill and transfer screens, each with its own PIN check.
+   */
+  const bill = parseBillRequest(message, now);
+  if (bill) {
+    const known = (input.existingBillNames ?? []).some((n) => n.toLowerCase() === bill.name.toLowerCase());
+    if (!known) {
+      out.push(
+        action({
+          kind: "track_bill",
+          label: "Track this bill",
+          summary:
+            `Track ${bill.name}, ${money(bill.amount)} ${bill.frequency}, next due ${bill.nextDueDate}. ` +
+            `You get a reminder two days before. Nothing is paid automatically.`,
+          requiresPin: false,
+          payload: { ...bill },
+        }),
+      );
+    }
+  }
+
   return out.slice(0, 3);
+}
+
+/* ── Bills ──────────────────────────────────────────────────────────────────────────────────── */
+
+const KNOWN_BILLS: ReadonlyArray<readonly [RegExp, string, string]> = [
+  [/\brent\b/i, "Rent", "rent"],
+  [/\bschool\s*fees?\b/i, "School fees", "school"],
+  [/\bdstv\b/i, "DStv", "cable"],
+  [/\bgotv\b/i, "GOtv", "cable"],
+  [/\bstartimes\b/i, "StarTimes", "cable"],
+  [/\b(electricity|nepa|light\s+bill|prepaid\s+meter)\b/i, "Electricity", "electricity"],
+  [/\b(internet|wifi|wi-fi|broadband)\b/i, "Internet", "data"],
+  [/\binsurance\b/i, "Insurance", "insurance"],
+  [/\bloan\b/i, "Loan repayment", "loan"],
+  [/\b(ajo|esusu|contribution|dues)\b/i, "Contribution", "transfers"],
+];
+
+const BILL_INTENT = /\b(remind\s+me|track|bill|due|pay\s+(?:my|the|for)|i\s+pay)\b/i;
+
+export interface ParsedBill {
+  name: string;
+  category: string;
+  amount: number;
+  frequency: "monthly" | "quarterly" | "yearly";
+  nextDueDate: string;
+}
+
+/**
+ * Read a recurring bill out of a message: what it is, how much, how often and on which day.
+ * All four must be stated; nothing is guessed. Returns null otherwise.
+ */
+export function parseBillRequest(text: string, now: Date = new Date()): ParsedBill | null {
+  const s = String(text ?? "");
+  if (!BILL_INTENT.test(s)) return null;
+
+  const frequency = /\b(quarterly|every\s+(?:3|three)\s+months)\b/i.test(s)
+    ? "quarterly"
+    : /\b(yearly|annually|every\s+year|a\s+year|per\s+year)\b/i.test(s)
+      ? "yearly"
+      : /\b(monthly|every\s+month|each\s+month|a\s+month|per\s+month)\b/i.test(s)
+        ? "monthly"
+        : null;
+  if (!frequency) return null;
+
+  const dayMatch = /\b(?:on\s+(?:the\s+)?)?(\d{1,2})(?:st|nd|rd|th)\b/i.exec(s) ?? /\bon\s+the\s+(\d{1,2})\b/i.exec(s);
+  const endOfMonth = /\bend\s+of\s+(?:the|every|each)\s+month\b/i.test(s);
+  const day = endOfMonth ? 31 : dayMatch ? Number(dayMatch[1]) : null;
+  if (!day || day < 1 || day > 31) return null;
+
+  // Remove the day so "25th" is never read as the amount.
+  const amount = parseAmount(s.replace(/\b\d{1,2}(?:st|nd|rd|th)\b/gi, " "));
+  if (amount === null) return null;
+
+  let name: string | null = null;
+  let category = "other";
+  for (const [pattern, label, key] of KNOWN_BILLS) {
+    if (pattern.test(s)) {
+      name = label;
+      category = key;
+      break;
+    }
+  }
+  if (!name) {
+    const m = /\bpay\s+(?:my\s+|the\s+|for\s+)?([a-z][a-z' ]{2,30}?)\s+(?:of|for|bill|fee|fees|on|every|monthly|₦|ngn|\d)/i.exec(s);
+    if (!m) return null;
+    const words = m[1]!.trim();
+    name = words.charAt(0).toUpperCase() + words.slice(1);
+  }
+
+  return { name, category, amount, frequency, nextDueDate: nextDueOnDay(day, now) };
+}
+
+/** The next date falling on `day` of the month, today included, in Lagos time. */
+export function nextDueOnDay(day: number, now: Date): string {
+  const lagos = new Date(now.getTime() + 60 * 60_000);
+  let y = lagos.getUTCFullYear();
+  let m = lagos.getUTCMonth();
+  const clamp = (yy: number, mm: number) => Math.min(day, new Date(Date.UTC(yy, mm + 1, 0)).getUTCDate());
+  if (clamp(y, m) < lagos.getUTCDate()) {
+    m += 1;
+    if (m > 11) {
+      m = 0;
+      y += 1;
+    }
+  }
+  return new Date(Date.UTC(y, m, clamp(y, m))).toISOString().slice(0, 10);
 }
 
 export function buildActionInstruction(actions: readonly ProposedAction[]): string {

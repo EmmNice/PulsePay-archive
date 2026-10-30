@@ -64,6 +64,11 @@ export const NOTIFICATION_ROUTES: Readonly<Record<string, string>> = {
   '/vault': '/vault',
   '/referrals': '/referrals',
   '/scheduled-transfers': '/scheduled-transfers',
+  '/money-manager': '/money-manager',
+  '/money-manager/bills': '/money-manager/bills',
+  '/money-manager/budgets': '/money-manager/budgets',
+  '/money-manager/analytics': '/money-manager/analytics',
+  '/money-manager/salary': '/money-manager/salary',
   '/settings': '/settings',
   '/kyc': '/kyc',
 };
