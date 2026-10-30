@@ -214,11 +214,16 @@ describe('the Fin screen', () => {
     expect(live).not.toMatch(/\}, \[ask\]\);/);
   });
 
-  it('waits up to 10 seconds for the customer, then ends Live', () => {
+  it('ends Live after 10 seconds of silence, never because someone talked for long', () => {
     expect(live).toContain('export const LIVE_SILENCE_LIMIT_MS = 10_000;');
-    // An early "nothing heard" from the phone's recogniser listens again until the time is up.
+    // Every word heard restarts the silence clock.
+    expect(live).toMatch(/if \(t\) \{\s*heardAnything\.current = true;\s*armSilence\(\);/);
+    const arm = live.slice(live.indexOf('const armSilence = () => {'), live.indexOf('if (fresh) {', live.indexOf('const armSilence')));
+    expect(arm).toContain('clearSilence();');
+    expect(arm).toContain('waitingSince.current = Date.now();');
+    expect(arm).toContain('LIVE_SILENCE_LIMIT_MS');
+    // An early "nothing heard" from the phone's recogniser listens again until the silence is up.
     expect(live).toMatch(/if \(Date\.now\(\) - waitingSince\.current < LIVE_SILENCE_LIMIT_MS\) \{\s*startListening\(false\);/);
-    expect(live).toMatch(/setTimeout\(\(\) => \{\s*if \(open\.current && turn\.current === myTurn && !heardAnything\.current\) endLive\(\);\s*\}, LIVE_SILENCE_LIMIT_MS\)/);
   });
 
   it('a tap while Fin speaks does not open a second mic', () => {

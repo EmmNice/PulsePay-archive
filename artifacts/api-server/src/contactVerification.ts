@@ -24,8 +24,16 @@ export const CODE_TTL_MS = 10 * 60 * 1000;
 
 export const MAX_ATTEMPTS = 5;
 
+/**
+ * Phone verification is required only when a code can actually reach the customer: an SMS
+ * provider is configured, or the sandbox code is active outside production.
+ *
+ * With neither (no Termii yet, and production refuses the sandbox code) every sign-up stopped at
+ * the phone step with a code that was never sent. The step is skipped until SMS is set up, and
+ * comes back by itself the moment it is, with no code change.
+ */
 export function phoneVerificationEnforced(): boolean {
-  return true;
+  return smsDeliverable() || sandboxPhoneCode() !== null;
 }
 
 export function sandboxPhoneCode(): string | null {
@@ -263,4 +271,17 @@ export async function advanceIfContactsVerified(userId: string): Promise<string>
 
   await db.update(users).set({ onboardingStep: "PROFILE", updatedAt: new Date() }).where(eq(users.id, userId));
   return "PROFILE";
+}
+
+/**
+ * Move a customer on from the phone step when phone verification is not being enforced: they
+ * verified their email and were left waiting for an SMS that could not be sent. Returns the user
+ * with the step they are now on. Does nothing while verification is enforced.
+ */
+export async function releaseSkippedPhoneStep<T extends { id: string; onboardingStep?: string | null; isVerified?: boolean | null }>(
+  user: T,
+): Promise<T> {
+  if (phoneVerificationEnforced() || user.onboardingStep !== "VERIFY" || !user.isVerified) return user;
+  const next = await advanceIfContactsVerified(user.id);
+  return { ...user, onboardingStep: next };
 }

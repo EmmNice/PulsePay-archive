@@ -9,7 +9,12 @@ import { listen, requestMicPermission, speak, stopListening, stopSpeaking } from
 
 type Phase = 'listening' | 'thinking' | 'speaking' | 'paused' | 'error';
 
-/** Live ends by itself when the customer has not said anything for this long. */
+/**
+ * Live ends by itself after this long with SILENCE: nothing heard from the customer. It is not a
+ * limit on how long anyone may talk; every word heard restarts it. Voice assistants use the same
+ * pattern: a no-input timeout of several seconds, and a short pause (here 1.6 s, set in
+ * finVoice) to tell that a sentence has ended.
+ */
 export const LIVE_SILENCE_LIMIT_MS = 10_000;
 
 const PHASE_LABEL: Record<Phase, string> = {
@@ -78,7 +83,7 @@ export function FinLive({
    * the old one must then stop where it is, or it would open a second mic when its speech ended.
    */
   const turn = useRef(0);
-  /** When the current wait for the customer began; Live ends after LIVE_SILENCE_LIMIT_MS of nothing. */
+  /** When the customer was last heard (or the wait began); Live ends after LIVE_SILENCE_LIMIT_MS of silence. */
   const waitingSince = useRef(0);
   const heardAnything = useRef(false);
   const silenceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -105,15 +110,18 @@ export function FinLive({
     const myTurn = fresh ? ++turn.current : turn.current;
     stopSpeaking();
     setError(null);
+    // Ten seconds of silence ends Live. Re-armed by every word heard, so talking never runs it out.
+    const armSilence = () => {
+      clearSilence();
+      waitingSince.current = Date.now();
+      silenceTimer.current = setTimeout(() => {
+        if (open.current && turn.current === myTurn) endLive();
+      }, LIVE_SILENCE_LIMIT_MS);
+    };
     if (fresh) {
       setHeard('');
       heardAnything.current = false;
-      waitingSince.current = Date.now();
-      clearSilence();
-      // Nobody spoke for the whole window: end Live rather than leave the mic open.
-      silenceTimer.current = setTimeout(() => {
-        if (open.current && turn.current === myTurn && !heardAnything.current) endLive();
-      }, LIVE_SILENCE_LIMIT_MS);
+      armSilence();
     }
     setPhase('listening');
     let tappedToStop = false;
@@ -125,7 +133,7 @@ export function FinLive({
       onPartial: (t) => {
         if (t) {
           heardAnything.current = true;
-          clearSilence();
+          armSilence();
         }
         setHeard(t);
       },
@@ -143,8 +151,8 @@ export function FinLive({
             setPhase('paused');
             return;
           }
-          // The phone's recogniser gives up after a few quiet seconds. Keep waiting until the
-          // 10 seconds are up, so the customer has time to answer Fin.
+          // The phone's recogniser gives up after a few quiet seconds. Keep listening until there
+          // have been 10 seconds of silence, so the customer has time to answer Fin.
           if (Date.now() - waitingSince.current < LIVE_SILENCE_LIMIT_MS) {
             startListening(false);
             return;

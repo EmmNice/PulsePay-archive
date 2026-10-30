@@ -90,6 +90,7 @@ import {
   hasLiveCode,
   maskPhone,
   advanceIfContactsVerified,
+  releaseSkippedPhoneStep,
   phoneVerificationEnforced,
   sandboxPhoneCode,
 } from "./contactVerification";
@@ -1705,6 +1706,7 @@ export function registerLocalAuthRoutes(app: Express) {
           sendSms(user.phone, smsLoginAlert(time)).catch(() => {});
         }
       }
+      user = await releaseSkippedPhoneStep(user as any);
       const safeUser = toSafeUser(user as any);
 
       /*
@@ -1956,7 +1958,7 @@ export function registerLocalAuthRoutes(app: Express) {
        * the safe direction.
        */
       res.json({
-        ...toSafeUser(user as any),
+        ...toSafeUser((await releaseSkippedPhoneStep(user as any)) as any),
         biometricToken: outcome.rotated.token,
         biometricTokenExpiresAt: outcome.rotated.expiresAt.toISOString(),
         ...(signingSecret ? { requestSigningSecret: signingSecret } : {}),
@@ -3447,8 +3449,9 @@ export function registerLocalAuthRoutes(app: Express) {
       if (!req.session?.userId) {
         { res.status(401).json({ message: "Not authenticated" }); return; }
       }
-      const [user] = await db.select().from(users).where(eq(users.id, req.session.userId));
+      let [user] = await db.select().from(users).where(eq(users.id, req.session.userId));
       if (!user) { res.status(401).json({ message: "User not found" }); return; }
+      user = await releaseSkippedPhoneStep(user as any);
       const safeUser = toSafeUser(user as any);
       /*
        * `effectiveLimits` belongs on THIS endpoint too.
