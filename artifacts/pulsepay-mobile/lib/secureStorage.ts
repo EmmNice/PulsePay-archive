@@ -17,6 +17,7 @@ export const PREFERENCE_KEYS = {
   backgroundedAt: "pulsepay_lock_hidden_at",
   hideBalance: "@pulsepay_hide_balance",
   activeCardIssuance: "@pulsepay_active_card_issuance_v1",
+  finVoice: "@pulsepay_fin_voice",
 } as const;
 
 export class InsecureStorageError extends Error {

@@ -311,6 +311,7 @@ import {
 } from "../billerDiscounts.js";
 import * as cashbackEngine from "../cashback/engine";
 import { CardNotFoundError, issueCardStatement } from "../cardStatements";
+import { isFinVoice, synthesizeFinSpeech } from "../ai/finSpeech";
 import { getBillerCatalogue, resolveCataloguePrice } from "../billerCatalogue.js";
 import * as cardMerchantService from "../cards/merchantService";
 import { descriptorFor, parseMerchantDescriptor } from "../cards/merchantDescriptor";
@@ -14909,6 +14910,29 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
     },
   );
+
+  /**
+   * Fin's answer read aloud in a human-sounding voice (Amazon Polly, generative engine). Only the
+   * text Fin just said is sent; nothing is stored. Shares the Fin chat's rate limit.
+   */
+  app.post("/api/ai/fin/speech", isAuthenticated, aiChatLimiter, async (req: any, res) => {
+    const text = String(req.body?.text ?? "").trim();
+    const voice = isFinVoice(req.body?.voice) ? req.body.voice : "female";
+    if (!text) {
+      res.status(400).json({ message: "Nothing to say." });
+      return;
+    }
+    try {
+      const audio = await synthesizeFinSpeech(text, voice);
+      res.setHeader("Content-Type", "audio/mpeg");
+      res.setHeader("Cache-Control", "private, no-store");
+      res.setHeader("Content-Length", String(audio.length));
+      res.end(audio);
+    } catch (e: any) {
+      console.warn(`[Fin] speech unavailable: ${e?.name ?? ""} ${e?.message ?? ""}`);
+      res.status(503).json({ code: "SPEECH_UNAVAILABLE", message: "Voice is unavailable right now." });
+    }
+  });
 
   app.post("/api/ai/money-chat", isAuthenticated, aiChatLimiter, async (req: any, res) => {
     // This watchdog covers account reads and conversation writes as well as the model. Database

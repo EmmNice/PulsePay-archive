@@ -129,7 +129,8 @@ The customer is talking to you by voice and your reply will be read aloud.
 - Say amounts the way people say them: "twelve thousand five hundred naira", not "₦12,500.00".
 - Do not read out account numbers, references or long codes. Say they are on screen instead.
 - If something needs the customer to confirm or type, say so briefly; it will appear on screen.
-- End with a short follow-up question only when it genuinely helps.`;
+- End with a short follow-up question only when it genuinely helps.
+- If the customer speaks Nigerian Pidgin, answer in simple, respectful Nigerian Pidgin. Otherwise answer in English.`;
 
 export const AIService = {
   async askGeneralAssistant(params: {

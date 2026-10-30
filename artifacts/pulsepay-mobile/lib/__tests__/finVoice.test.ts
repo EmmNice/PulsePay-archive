@@ -7,6 +7,16 @@ const read = (...p: string[]) => readFileSync(join(ROOT, ...p), 'utf8');
 
 // A build without the speech modules: the probe finds nothing.
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => null }));
+vi.mock('expo-file-system/legacy', () => ({ cacheDirectory: '/tmp/', writeAsStringAsync: vi.fn(), deleteAsync: vi.fn() }));
+vi.mock('@/lib/api', () => ({ apiFetch: vi.fn() }));
+const store = new Map<string, string>();
+vi.mock('@/lib/secureStorage', () => ({
+  PREFERENCE_KEYS: { finVoice: '@pulsepay_fin_voice' },
+  preferenceStore: {
+    get: async (k: string) => store.get(k) ?? null,
+    set: async (k: string, v: string) => void store.set(k, v),
+  },
+}));
 
 const voice = await import('../finVoice');
 
@@ -53,7 +63,39 @@ describe('what Fin says aloud', () => {
   });
 });
 
+describe("Fin's voice choice", () => {
+  it('offers a female and a male voice, female by default', async () => {
+    expect(voice.FIN_VOICE_OPTIONS.map((o) => o.value)).toEqual(['female', 'male']);
+    store.clear();
+    await expect(voice.readFinVoice()).resolves.toBe('female');
+  });
+
+  it('remembers the choice', async () => {
+    await voice.writeFinVoice('male');
+    await expect(voice.readFinVoice()).resolves.toBe('male');
+    await voice.writeFinVoice('female');
+    await expect(voice.readFinVoice()).resolves.toBe('female');
+  });
+});
+
 describe('the speech libraries never load on a build that lacks them', () => {
+  it('guards the audio player the same way', () => {
+    const src = read('lib', 'finVoice.ts');
+    expect(src).toContain("requireOptionalNativeModule('ExpoAudio')");
+    expect(src).not.toMatch(/^import .* from 'expo-audio'/m);
+  });
+
+  it("uses Fin's server voice first and the phone's voice only as a fallback", () => {
+    const src = read('lib', 'finVoice.ts');
+    expect(src).toContain("'/api/ai/fin/speech'");
+    expect(src).toMatch(/if \(await speakWithFinVoice\(text, generation\)\) return;/);
+  });
+
+  it('gives people time to finish a sentence before it stops listening', () => {
+    const src = read('lib', 'finVoice.ts');
+    expect(src).toContain('EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 1600');
+  });
+
   const src = read('lib', 'finVoice.ts');
 
   it('probes the native modules before requiring the libraries', () => {
@@ -102,12 +144,18 @@ describe('the Fin screen', () => {
     expect(live).toMatch(/Never say your PIN, password or codes/);
   });
 
+  it('does not restart the listening loop every time the chat updates', () => {
+    expect(live).toContain('askRef.current = ask;');
+    expect(live).toContain('await askRef.current(text)');
+    expect(live).not.toMatch(/\}, \[ask\]\);/);
+  });
+
   it('stops listening and speaking when Live closes', () => {
     expect(live).toMatch(/open\.current = false;\s*stopListening\(\);\s*stopSpeaking\(\);/);
   });
 });
 
-describe('build 23 carries the speech modules', () => {
+describe('the build carries the speech modules', () => {
   it('declares the microphone wording for the permission prompt', () => {
     const app = JSON.parse(read('app.json')).expo;
     const plugin = app.plugins.find((p: unknown) => Array.isArray(p) && p[0] === 'expo-speech-recognition');

@@ -318,6 +318,14 @@ export class EnvironmentStack extends Stack {
       }),
     );
 
+    // Fin's spoken voice. SynthesizeSpeech has no resource-level permissions, so "*" is the scope.
+    taskRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ["polly:SynthesizeSpeech"],
+        resources: ["*"],
+      }),
+    );
+
     taskRole.addToPolicy(
       new iam.PolicyStatement({
         actions: ["ses:SendEmail", "ses:SendRawEmail"],

@@ -34,6 +34,16 @@ import { enablePush, getPushState } from '@/lib/notifications';
 import { describePushState, type PushState } from '@/lib/notificationsLogic';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import { appAlert } from '@/lib/appDialog';
+import { OptionSheet } from '@/components/OptionSheet';
+import {
+  FIN_VOICE_OPTIONS,
+  readFinVoice,
+  speak,
+  stopSpeaking,
+  voiceAvailable,
+  writeFinVoice,
+  type FinVoiceChoice,
+} from '@/lib/finVoice';
 
 const APPEARANCE_OPTIONS: { value: ThemePreference; label: string; icon: keyof typeof Feather.glyphMap }[] = [
   { value: 'light', label: 'Light', icon: 'sun' },
@@ -61,6 +71,21 @@ function SettingsScreen() {
   const [pushToggling, setPushToggling] = useState(false);
   const [lockMode, setLockMode] = useState<LockMode>(DEFAULT_LOCK_MODE);
   const [lockSheetOpen, setLockSheetOpen] = useState(false);
+  // Fin's spoken voice. Only on a build that can speak.
+  const canVoice = voiceAvailable();
+  const [finVoice, setFinVoice] = useState<FinVoiceChoice>('female');
+  const [voiceSheetOpen, setVoiceSheetOpen] = useState(false);
+  useEffect(() => {
+    void readFinVoice().then(setFinVoice);
+    return () => stopSpeaking();
+  }, []);
+  const chooseFinVoice = async (v: FinVoiceChoice) => {
+    setVoiceSheetOpen(false);
+    setFinVoice(v);
+    await writeFinVoice(v);
+    stopSpeaking();
+    void speak("Hi, I'm Fin. This is how I'll sound when we talk about your money.");
+  };
   const [quickEnrolled, setQuickEnrolled] = useState<boolean | null>(null);
   const [quickToggling, setQuickToggling] = useState(false);
   const [quickHardware, setQuickHardware] = useState(false);
@@ -357,6 +382,47 @@ function SettingsScreen() {
             {}
           </View>
         </View>
+
+        {canVoice && (
+          <View style={styles.section}>
+            <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>FIN</Text>
+            <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
+              <TouchableOpacity
+                style={styles.row}
+                onPress={() => setVoiceSheetOpen(true)}
+                accessibilityRole="button"
+                accessibilityLabel={`Fin's voice, currently ${finVoice}`}
+                testID="settings-fin-voice"
+              >
+                <MenuIcon name="mic" />
+                <View style={styles.rowText}>
+                  <Text style={[styles.rowLabel, { color: colors.foreground }]}>Fin's voice</Text>
+                  <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
+                    The voice Fin uses when you talk to it
+                  </Text>
+                </View>
+                <Text style={[styles.rowValue, { color: colors.primary }]} numberOfLines={1}>
+                  {FIN_VOICE_OPTIONS.find((o) => o.value === finVoice)?.label}
+                </Text>
+                <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
+              </TouchableOpacity>
+            </View>
+            <OptionSheet
+              visible={voiceSheetOpen}
+              onDismiss={() => setVoiceSheetOpen(false)}
+              title="Fin's voice"
+              subtitle="Fin plays a short sample after you choose"
+              options={FIN_VOICE_OPTIONS.map((o) => ({
+                key: o.value,
+                icon: o.value === finVoice ? 'check-circle' : 'mic',
+                label: o.label,
+                description: o.hint,
+                onPress: () => void chooseFinVoice(o.value),
+              }))}
+              testID="settings-fin-voice-sheet"
+            />
+          </View>
+        )}
 
         {}
         {Platform.OS !== 'web' && (

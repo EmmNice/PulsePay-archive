@@ -45,6 +45,13 @@ export function FinLive({
   const open = useRef(false);
   const stopRef = useRef<() => void>(() => {});
   const pulse = useRef(new Animated.Value(0)).current;
+  /*
+   * The parent passes a new `ask` on every render (each message re-renders the Fin screen). Held
+   * in a ref so the listening loop is not torn down and restarted each time, which is what made
+   * Live start and stop on its own.
+   */
+  const askRef = useRef(ask);
+  askRef.current = ask;
 
   useEffect(() => {
     const active = phase === 'listening' || phase === 'speaking';
@@ -84,7 +91,7 @@ export function FinLive({
         }
         setHeard(text);
         setPhase('thinking');
-        const answer = await ask(text).catch(() => 'Sorry, I could not answer that just now. Please try again.');
+        const answer = await askRef.current(text).catch(() => 'Sorry, I could not answer that just now. Please try again.');
         if (!open.current) return;
         setReply(answer);
         setPhase('speaking');
@@ -93,7 +100,7 @@ export function FinLive({
         if (open.current) startListening();
       },
     });
-  }, [ask]);
+  }, []);
 
   useEffect(() => {
     if (!visible) return;

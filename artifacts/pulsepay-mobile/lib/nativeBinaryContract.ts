@@ -1,4 +1,4 @@
-export const SHIPPED_VERSION_CODE = 23;
+export const SHIPPED_VERSION_CODE = 24;
 
 export const SHIPPED_IOS_BUILD_NUMBER: string | null = null;
 
@@ -6,6 +6,7 @@ export const MODULES_IN_BINARY: readonly string[] = [
   "@react-native-async-storage/async-storage",
   "expo",
   "expo-application",
+  "expo-audio",
   "expo-blur",
   "expo-build-properties",
   "expo-camera",
