@@ -23,12 +23,20 @@ export interface MoneyManagerContext {
     nextPayday: string | null;
     splits: Array<{ label: string; destination: string; amount: number }>;
     leftToSpend: number | null;
-    lastSalary: { amount: number; receivedAt: string; status: string } | null;
+    /** The most recent salary and what was actually done with it (not the plan's estimate). */
+    lastSalary: {
+      amount: number;
+      receivedAt: string;
+      status: string;
+      splits: Array<{ label: string; destination: string; amount: number; status: string }>;
+      leftToSpend: number;
+    } | null;
     suggestion: { payerName: string; typicalAmount: number; typicalDay: number } | null;
   };
   bills: Array<{ name: string; amount: number; dueDate: string; state: string; frequency: string }>;
   customBudgets: Array<{ name: string; limit: number | null; spent: number }>;
   insights: Array<{ title: string; body: string }>;
+  categoryHistory: { months: string[]; rows: Array<{ label: string; byMonth: number[]; total: number }> };
 }
 
 export function toFinContext(o: Overview): MoneyManagerContext {
@@ -53,7 +61,22 @@ export function toFinContext(o: Overview): MoneyManagerContext {
       nextPayday: o.salary.nextPayday,
       splits: (o.salary.preview?.splits ?? []).map((s) => ({ label: s.label, destination: s.destination, amount: s.amount })),
       leftToSpend: o.salary.preview?.remaining ?? null,
-      lastSalary: last ? { amount: last.amount, receivedAt: last.receivedAt.slice(0, 10), status: last.status } : null,
+      lastSalary: last
+        ? {
+            amount: last.amount,
+            receivedAt: last.receivedAt.slice(0, 10),
+            status: last.status,
+            splits: last.allocations,
+            leftToSpend:
+              Math.round(
+                (last.amount -
+                  last.allocations
+                    .filter((a) => a.status === "moved" || a.status === "set_aside")
+                    .reduce((sum, a) => sum + a.amount, 0)) *
+                  100,
+              ) / 100,
+          }
+        : null,
       suggestion: o.salary.candidates[0]
         ? {
             payerName: o.salary.candidates[0].payerName,
@@ -68,5 +91,9 @@ export function toFinContext(o: Overview): MoneyManagerContext {
       .map((b) => ({ name: b.name, amount: b.amount, dueDate: b.nextDueDate, state: b.state, frequency: b.frequency })),
     customBudgets: o.customCategories.map((c) => ({ name: c.name, limit: c.monthlyLimit, spent: c.spent })),
     insights: o.insights.slice(0, 6).map((i) => ({ title: i.title, body: i.body })),
+    categoryHistory: {
+      months: o.month.categoryHistory.months,
+      rows: o.month.categoryHistory.rows.map((r) => ({ label: r.label, byMonth: r.byMonth, total: r.total })),
+    },
   };
 }

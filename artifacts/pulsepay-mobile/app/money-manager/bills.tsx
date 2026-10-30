@@ -6,6 +6,7 @@ import { Feather } from '@expo/vector-icons';
 import { formatYmd, lagosToday } from '@workspace/statement-period';
 
 import { useColors } from '@/hooks/useColors';
+import { useManualRefresh } from '@/lib/useManualRefresh';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { Button } from '@/components/Button';
@@ -57,6 +58,8 @@ export default function BillsScreen() {
   const { bottomPad } = useScreenLayout();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: MM_KEYS.overview, queryFn: () => api.get<Overview>('/api/money-manager/overview') });
+  // The spinner shows only when the customer pulls to refresh, never for the background refetch.
+  const manual = useManualRefresh(() => q.refetch());
   const [form, setForm] = useState<BillForm | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const today = formatYmd(lagosToday());
@@ -103,7 +106,7 @@ export default function BillsScreen() {
       <ScreenHeader title="Bills" subtitle="Never miss a due date" />
       <ScrollView
         contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 32 }]}
-        refreshControl={<RefreshControl refreshing={q.isRefetching} onRefresh={() => void q.refetch()} tintColor={colors.primary} />}
+        refreshControl={<RefreshControl refreshing={manual.refreshing} onRefresh={manual.onRefresh} tintColor={colors.primary} />}
       >
         {q.isLoading ? (
           <Skeleton height={220} />

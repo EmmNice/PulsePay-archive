@@ -240,3 +240,13 @@ export function nextPayday(expectedDay: number, now: Date): Date {
   }
   return new Date(Date.UTC(year, month, Math.min(expectedDay, 28)) - 60 * 60_000);
 }
+
+/**
+ * The next payday the customer is waiting for. Once this cycle's salary has arrived, that is next
+ * month's, not today's: looking from 20 days after the last salary skips the payday just paid.
+ */
+export function upcomingPayday(expectedDay: number, now: Date, lastSalaryAt: Date | null): Date {
+  const from = lastSalaryAt ? new Date(Math.max(now.getTime(), lastSalaryAt.getTime() + 20 * 86_400_000)) : now;
+  return nextPayday(expectedDay, from);
+}
+

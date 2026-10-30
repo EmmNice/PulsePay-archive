@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 
 import { useColors } from '@/hooks/useColors';
+import { useManualRefresh } from '@/lib/useManualRefresh';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { Button } from '@/components/Button';
@@ -34,6 +35,8 @@ export default function BudgetsScreen() {
   const { bottomPad } = useScreenLayout();
   const qc = useQueryClient();
   const overview = useQuery({ queryKey: MM_KEYS.overview, queryFn: () => api.get<Overview>('/api/money-manager/overview') });
+  // The spinner shows only when the customer pulls to refresh, never for the background refetch.
+  const manual = useManualRefresh(() => overview.refetch());
   const fin = useQuery({ queryKey: ['fin', 'budgets'], queryFn: () => api.get<FinBudgets>('/api/fin/budgets') });
 
   const [budgetOpen, setBudgetOpen] = useState<null | { category: string; limit: string }>(null);
@@ -86,7 +89,7 @@ export default function BudgetsScreen() {
       <ScreenHeader title="My budget" subtitle="Monthly limits, tracked as you spend" />
       <ScrollView
         contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 32 }]}
-        refreshControl={<RefreshControl refreshing={overview.isRefetching} onRefresh={() => void overview.refetch()} tintColor={colors.primary} />}
+        refreshControl={<RefreshControl refreshing={manual.refreshing} onRefresh={manual.onRefresh} tintColor={colors.primary} />}
       >
         {overview.isLoading ? (
           <Skeleton height={200} />

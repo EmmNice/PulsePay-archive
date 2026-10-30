@@ -1146,8 +1146,20 @@ function formatMoneyManager(ctx: FinancialContext): string {
         `${sal.employerName ? ` from ${sal.employerName}` : ""}. Next payday ${sal.nextPayday}.` +
         ` Split: ${splits}; ${money(sal.leftToSpend ?? 0)} left to spend.` +
         ` Automatic splitting is ${sal.automatic ? "ON" : "OFF (the customer confirms each salary)"}.` +
-        (sal.lastSalary ? ` Last salary ${money(sal.lastSalary.amount)} on ${sal.lastSalary.receivedAt}, ${sal.lastSalary.status.replace("_", " ")}.` : ""),
+        ` These split figures are the PLAN, worked out on the usual amount.`,
     );
+    if (sal.lastSalary) {
+      const done = sal.lastSalary.splits.length
+        ? sal.lastSalary.splits
+            .map((x) => `${x.label} ${money(x.amount)} ${x.status === "moved" ? "moved into a Vault" : x.status === "set_aside" ? "kept aside in the wallet" : `NOT done (${x.status.replace("_", " ")})`}`)
+            .join(", ")
+        : "nothing split yet";
+      lines.push(
+        `Last salary, ACTUAL: ${money(sal.lastSalary.amount)} received ${sal.lastSalary.receivedAt}. What happened to it: ${done}.` +
+          ` Left to spend from it: ${money(sal.lastSalary.leftToSpend)}.` +
+          ` When asked how a salary was split, quote these ACTUAL figures, not the plan.`,
+      );
+    }
   } else {
     lines.push(
       `Salary plan: none set up.` +
@@ -1170,6 +1182,17 @@ function formatMoneyManager(ctx: FinancialContext): string {
         m.customBudgets
           .map((c) => `- ${c.name}: spent ${money(c.spent)}${c.limit ? ` of a ${money(c.limit)} budget` : ""}`)
           .join("\n"),
+    );
+  }
+
+  if (m.categoryHistory.rows.length) {
+    const head = m.categoryHistory.months.join(" | ");
+    lines.push(
+      `Spending by category, ${m.categoryHistory.months[0]} to ${m.categoryHistory.months.at(-1)} (the last month is still running). Columns: ${head} | three-month total:\n` +
+        m.categoryHistory.rows
+          .map((r) => `- ${r.label}: ${r.byMonth.map(money).join(" | ")} | total ${money(r.total)}`)
+          .join("\n") +
+        `\nFor any question about spending in a category over these months, read the total here. Never add the months up yourself.`,
     );
   }
 

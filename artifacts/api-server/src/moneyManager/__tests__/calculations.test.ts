@@ -5,6 +5,7 @@ import {
   detectSalaryCandidates,
   isSalaryCredit,
   nextPayday,
+  upcomingPayday,
   payerMatches,
   pickSalaryCredit,
   planSplits,
@@ -144,6 +145,14 @@ describe("recognising a salary", () => {
     const found = detectSalaryCandidates(rows);
     expect(found).toHaveLength(1);
     expect(found[0]).toMatchObject({ typicalAmount: 300_000, typicalDay: 25, monthsSeen: 3 });
+  });
+
+  it("moves on to next month's payday once this month's salary has arrived", () => {
+    const today = lagos("2026-10-30T14:00:00");
+    expect(upcomingPayday(30, today, null).toISOString()).toBe(lagos("2026-10-30T00:00:00").toISOString());
+    expect(upcomingPayday(30, today, lagos("2026-10-30T09:00:00")).toISOString()).toBe(lagos("2026-11-30T00:00:00").toISOString());
+    // An early salary (paid on the 27th for the 30th) still counts as this cycle's.
+    expect(upcomingPayday(30, lagos("2026-10-28T10:00:00"), lagos("2026-10-27T09:00:00")).toISOString()).toBe(lagos("2026-11-30T00:00:00").toISOString());
   });
 
   it("knows the next payday, including today and short months", () => {

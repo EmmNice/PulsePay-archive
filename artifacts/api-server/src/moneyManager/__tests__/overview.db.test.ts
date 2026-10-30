@@ -145,6 +145,13 @@ describe("the Money Manager overview, read from a real database", () => {
     expect(o.salary.candidates).toEqual([]);
   });
 
+  it("totals each category over three months for Fin to quote", async () => {
+    const o = (await buildOverview(ADA, NOW))!;
+    expect(o.month.categoryHistory.months).toEqual(["September 2026", "October 2026", "November 2026"]);
+    const transfers = o.month.categoryHistory.rows.find((r) => r.key === "transfers");
+    expect(transfers).toMatchObject({ byMonth: [0, 0, 40_000], total: 40_000 });
+  });
+
   it("returns nothing for someone without a wallet", async () => {
     expect(await buildOverview("u-nobody", NOW)).toBeNull();
   });

@@ -108,12 +108,25 @@ describe("what Fin is told", () => {
         nextPayday: "2026-11-25",
         splits: [{ label: "Savings", destination: "vault", amount: 60_000 }],
         leftToSpend: 240_000,
-        lastSalary: { amount: 300_000, receivedAt: "2026-10-25", status: "allocated" },
+        lastSalary: {
+          amount: 302_500,
+          receivedAt: "2026-10-25",
+          status: "allocated",
+          splits: [
+            { label: "Savings", destination: "vault", amount: 60_500, status: "moved" },
+            { label: "Rent", destination: "set_aside", amount: 50_000, status: "set_aside" },
+          ],
+          leftToSpend: 192_000,
+        },
         suggestion: null,
       },
       bills: [{ name: "DStv", amount: 15_000, dueDate: "2026-11-12", state: "due_soon", frequency: "monthly" }],
       customBudgets: [{ name: "Food", limit: 50_000, spent: 42_000 }],
       insights: [{ title: "Fees this month", body: "You have paid ₦600 in fees." }],
+      categoryHistory: {
+        months: ["August 2026", "September 2026", "October 2026"],
+        rows: [{ label: "Data", byMonth: [8_000, 8_000, 23_000], total: 39_000 }],
+      },
     },
   };
 
@@ -126,6 +139,15 @@ describe("what Fin is told", () => {
     expect(text).toContain("Automatic splitting is ON");
     expect(text).toContain("Never say you have changed it");
     expect(text).not.toMatch(/thousand naira/);
+  });
+
+  it("gets what actually happened to the last salary, and category totals it must not re-add", () => {
+    const text = buildFinSystemPrompt(ctx);
+    expect(text).toContain("Last salary, ACTUAL: ₦302,500.00 received 2026-10-25");
+    expect(text).toContain("Savings ₦60,500.00 moved into a Vault, Rent ₦50,000.00 kept aside in the wallet");
+    expect(text).toContain("Left to spend from it: ₦192,000.00");
+    expect(text).toContain("- Data: ₦8,000.00 | ₦8,000.00 | ₦23,000.00 | total ₦39,000.00");
+    expect(text).toContain("Never add the months up yourself");
   });
 });
 

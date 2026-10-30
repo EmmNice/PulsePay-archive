@@ -12,7 +12,7 @@ import { inRange, matchesCustomCategory, type CustomCategory, type LedgerRow } f
 import { billCategoryLabel, billState, dueDatesUntil, type Bill } from "./bills.js";
 import { buildInsights, type BudgetStatus, type Insight } from "./insights.js";
 import { autoFundRuns, computeSafeToSpend, type Obligation, type SafeToSpend } from "./safeToSpend.js";
-import { detectSalaryCandidates, nextPayday, planSplits, type SalaryCandidate, type SplitPlan } from "./salary.js";
+import { detectSalaryCandidates, planSplits, upcomingPayday, type SalaryCandidate, type SplitPlan } from "./salary.js";
 import { INCOME_TYPES, setAsideThisCycle } from "./salaryRun.js";
 import {
   getSalaryPlan,
@@ -37,6 +37,11 @@ export interface Overview {
     lastMonthLabel: string;
     lastMonthOut: number;
     topCategories: Array<{ key: string; label: string; total: number }>;
+    /** This month and the two before it, each category's total, plus the three-month sum. */
+    categoryHistory: {
+      months: string[];
+      rows: Array<{ key: string; label: string; byMonth: number[]; total: number }>;
+    };
   };
   salary: {
     plan: StoredSalaryPlan | null;
@@ -102,7 +107,8 @@ export async function buildOverview(userId: string, now: Date = new Date()): Pro
     locked: Boolean(v.isLocked),
   }));
 
-  const payday = plan ? lagosYmd(nextPayday(plan.expectedDay, now)) : null;
+  const lastSalaryAt = events[0] ? new Date(events[0].receivedAt) : null;
+  const payday = plan ? lagosYmd(upcomingPayday(plan.expectedDay, now, lastSalaryAt)) : null;
   const obligations = await collectObligations({ userId, walletId: wallet.id, bills, today, until: payday, now });
   const safeToSpend = computeSafeToSpend({
     balance: wallet.balance,
@@ -124,6 +130,20 @@ export async function buildOverview(userId: string, now: Date = new Date()): Pro
 
   const thisMonth = netMoneyFlow(thisMonthRows);
   const previous = netMoneyFlow(inRange(rows, lastMonth.from, lastMonth.until));
+  const historyMonths = [shiftMonth(current, -2), shiftMonth(current, -1), current].map((k) => lagosMonthWindow(k.year, k.month));
+  const perMonth = historyMonths.map((w) => new Map(netMoneyFlow(inRange(rows, w.from, w.until)).categories.map((c) => [c.key, c])));
+  const categoryKeys = new Map<string, string>();
+  for (const m of perMonth) for (const [k, c] of m) categoryKeys.set(k, c.label);
+  const categoryHistory = {
+    months: historyMonths.map((w) => w.label),
+    rows: [...categoryKeys]
+      .map(([key, label]) => {
+        const byMonth = perMonth.map((m) => m.get(key)?.total ?? 0);
+        return { key, label, byMonth, total: Math.round(byMonth.reduce((a, b) => a + b, 0) * 100) / 100 };
+      })
+      .sort((a, b) => b.total - a.total),
+  };
+
   const incomeRows = rows.filter((r) => (INCOME_TYPES as readonly string[]).includes(String(r.type)));
   const hasAutomaticSaving = Boolean(plan?.autoAllocate) || obligations.some((o) => o.kind === "savings");
 
@@ -138,6 +158,7 @@ export async function buildOverview(userId: string, now: Date = new Date()): Pro
       lastMonthLabel: lastMonth.label,
       lastMonthOut: previous.moneyOut,
       topCategories: thisMonth.categories.slice(0, 4).map((c) => ({ key: c.key, label: c.label, total: c.total })),
+      categoryHistory,
     },
     salary: {
       plan,

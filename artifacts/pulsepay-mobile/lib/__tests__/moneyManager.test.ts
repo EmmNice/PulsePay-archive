@@ -139,6 +139,16 @@ describe('the screens', () => {
     expect(analytics).toContain('/api/money-manager/transactions?from=');
   });
 
+  it('show the refresh spinner only when the customer pulls, not on background refetches', () => {
+    for (const screen of ['index', 'budgets', 'bills', 'analytics', 'goals']) {
+      const src = read('app', 'money-manager', `${screen}.tsx`);
+      expect(src, screen).toContain('useManualRefresh(');
+      expect(src, screen).toContain('refreshing={manual.refreshing}');
+      expect(src, screen).not.toContain('refreshing={q.isRefetching}');
+      expect(src, screen).not.toContain('isRefetching');
+    }
+  });
+
   it('let a chart be tapped through to its transactions', () => {
     expect(analytics).toContain('<FlowBarChart points={a.series} selected={bucket} onSelect={setBucket} />');
     expect(analytics).toContain('<CategoryDonut categories={a.categories} selected={category} onSelect={setCategory} />');

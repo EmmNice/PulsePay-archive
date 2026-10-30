@@ -4,6 +4,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 
 import { useColors } from '@/hooks/useColors';
+import { useManualRefresh } from '@/lib/useManualRefresh';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { ErrorState, Skeleton } from '@/components/StateViews';
@@ -42,6 +43,8 @@ export default function AnalyticsScreen() {
     queryKey: MM_KEYS.analytics(dates.from, dates.to),
     queryFn: () => api.get<Analytics>(`/api/money-manager/analytics?from=${dates.from}&to=${dates.to}`),
   });
+  // The spinner shows only when the customer pulls to refresh, never for the background refetch.
+  const manual = useManualRefresh(() => q.refetch());
   const overview = useQuery({ queryKey: MM_KEYS.overview, queryFn: () => api.get<Overview>('/api/money-manager/overview') });
   const drillOn = bucket !== null || category !== null;
   const drill = useQuery({
@@ -68,7 +71,7 @@ export default function AnalyticsScreen() {
       <ScreenHeader title="Spending analytics" />
       <ScrollView
         contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 32 }]}
-        refreshControl={<RefreshControl refreshing={q.isRefetching} onRefresh={() => void q.refetch()} tintColor={colors.primary} />}
+        refreshControl={<RefreshControl refreshing={manual.refreshing} onRefresh={manual.onRefresh} tintColor={colors.primary} />}
       >
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
           {RANGES.map((r) => {

@@ -6,6 +6,7 @@ import { Feather } from '@expo/vector-icons';
 import { formatYmd, lagosToday } from '@workspace/statement-period';
 
 import { useColors } from '@/hooks/useColors';
+import { useManualRefresh } from '@/lib/useManualRefresh';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { Button } from '@/components/Button';
@@ -38,6 +39,8 @@ export default function MoneyManagerScreen() {
     queryKey: MM_KEYS.overview,
     queryFn: () => api.get<Overview>('/api/money-manager/overview'),
   });
+  // The spinner shows only when the customer pulls to refresh, never for the background refetch.
+  const manual = useManualRefresh(() => q.refetch());
   const today = formatYmd(lagosToday());
   const o = q.data;
 
@@ -46,7 +49,7 @@ export default function MoneyManagerScreen() {
       <ScreenHeader title="Money Manager" subtitle="Plan, track and grow your money" />
       <ScrollView
         contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 32 }]}
-        refreshControl={<RefreshControl refreshing={q.isRefetching} onRefresh={() => void q.refetch()} tintColor={colors.primary} />}
+        refreshControl={<RefreshControl refreshing={manual.refreshing} onRefresh={manual.onRefresh} tintColor={colors.primary} />}
       >
         {q.isLoading ? (
           <View style={{ gap: 14 }} testID="mm-loading">
