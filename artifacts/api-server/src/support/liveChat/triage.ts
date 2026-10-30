@@ -1,4 +1,3 @@
-import { redactForModel } from "../../ai/redact.js";
 import { findCategory, findIssue, SUPPORT_CATEGORIES } from "../taxonomy.js";
 import type { EscalationPriority } from "./store.js";
 
@@ -78,8 +77,35 @@ const TROUBLESHOOTING = /\b(?:i\s+)?(?:already\s+)?(?:tried|checked|restarted|up
 const ISSUE_LANGUAGE = /\b(?:failed|failing|pending|missing|wrong|declined|blocked|locked|charged|debited|refund|reversal|problem|issue|error|cannot|can't|cant|didn't|did not|not received|not working|stolen|fraud|hack|compromis|unauthori[sz]ed)\b/i;
 const EXPECTATION = /\b(?:i (?:want|would like)\s+(?!(?:a\s+)?(?:human|agent|person|help|support)\b)|i need (?:the|my|this)\s+(?!help\b)|please (?!help\b)|(?:can|could) you (?!help\b))[^.!?\n]{2,160}/i;
 
+/** A Luhn-valid 13–19 digit run: a payment card number. */
+function looksLikeCardNumber(digits: string): boolean {
+  if (digits.length < 13 || digits.length > 19) return false;
+  let sum = 0;
+  for (let i = 0; i < digits.length; i++) {
+    let d = Number(digits[digits.length - 1 - i]);
+    if (i % 2 === 1) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    sum += d;
+  }
+  return sum % 10 === 0;
+}
+
+/*
+ * What a support chat keeps of what the customer typed.
+ *
+ * Everything the customer supplies to get help stays readable to the agent: account numbers, phone
+ * numbers, amounts, transaction references, names. Only secrets go: PINs, OTPs, passwords, tokens,
+ * CVVs, and full card numbers (which we may not store, and never need to see; the last four stay).
+ */
 export function redactSupportText(value: string, max = 5000): string {
-  let text = redactForModel(String(value ?? "")).text;
+  let text = String(value ?? "")
+    .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "[redacted]")
+    .replace(/\d(?:[\d\s-]{11,})\d/g, (match) => {
+      const digits = match.replace(/\D/g, "");
+      return looksLikeCardNumber(digits) ? `[card ending ${digits.slice(-4)}]` : match;
+    });
   text = text.replace(
     /\b(pin|otp|one[- ]time (?:password|code)|password|passcode|access token|auth token|token|cvv|cvc)\b\s*(?:(is|was|of|:|=)\s*)?([A-Za-z0-9._~+/=-]{3,})/gi,
     (match, label: string, separator: string | undefined, candidate: string) => {

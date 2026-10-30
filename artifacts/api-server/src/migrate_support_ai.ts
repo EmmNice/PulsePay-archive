@@ -108,6 +108,8 @@ export function supportAiCommands(): string[] {
     // CHECK that constrains status before transforming rows, without assuming its generated name.
     `ALTER TABLE support_chat_sessions ALTER COLUMN status DROP DEFAULT`,
     `ALTER TABLE support_chat_sessions ADD COLUMN IF NOT EXISTS agent_photo_url text`,
+    // The department a chat is with (support/departments.ts). NULL is Customer Support.
+    `ALTER TABLE support_chat_sessions ADD COLUMN IF NOT EXISTS department text`,
     `DO $$
        DECLARE constraint_name text;
        BEGIN

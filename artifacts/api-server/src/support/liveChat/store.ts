@@ -36,6 +36,8 @@ export interface ChatSession {
   waitingSince: string | null;
   claimedAt: string | null;
   closedAt: string | null;
+  /** The department the chat is with (support/departments.ts). NULL is Customer Support. */
+  department: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -91,6 +93,7 @@ function mapSession(r: any): ChatSession {
     waitingSince: r.waiting_since ?? null,
     claimedAt: r.claimed_at ?? null,
     closedAt: r.closed_at ?? null,
+    department: r.department ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -905,9 +908,25 @@ export async function touchAgentPresence(staffId: string, staffName: string): Pr
   );
 }
 
+export type QueueScope = { all: true } | { all: false; departments: string[]; includeDefault: boolean };
+
+/** SQL and params for "chats in the queues this agent works". */
+function scopeSql(scope: QueueScope | undefined, column: string, firstParam: number): { sql: string; params: unknown[] } {
+  if (!scope || scope.all) return { sql: "TRUE", params: [] };
+  const parts: string[] = [];
+  const params: unknown[] = [];
+  if (scope.departments.length) {
+    params.push(scope.departments);
+    parts.push(`${column} = ANY($${firstParam}::text[])`);
+  }
+  if (scope.includeDefault) parts.push(`${column} IS NULL`);
+  return { sql: parts.length ? `(${parts.join(" OR ")})` : "FALSE", params };
+}
+
 export interface QueueSession {
   id: number;
   status: SessionStatus;
+  department: string | null;
   category: string;
   priority: EscalationPriority;
   summary: string | null;
@@ -920,9 +939,10 @@ export interface QueueSession {
   unreadFromCustomer: number;
 }
 
-export async function agentQueue(limit = 100): Promise<QueueSession[]> {
+export async function agentQueue(limit = 100, scope?: QueueScope): Promise<QueueSession[]> {
+  const where = scopeSql(scope, "s.department", 2);
   const { rows } = await pool.query(
-    `SELECT s.id, s.status, s.waiting_since, s.claimed_at,
+    `SELECT s.id, s.status, s.waiting_since, s.claimed_at, s.department,
             s.agent_staff_id, s.agent_name, s.updated_at,
             e.category, e.priority, e.summary, e.escalated_at,
             (SELECT count(*) FROM support_chat_messages m
@@ -930,16 +950,17 @@ export async function agentQueue(limit = 100): Promise<QueueSession[]> {
                 AND (s.claimed_at IS NULL OR m.created_at > s.claimed_at))::int AS unread_from_customer
        FROM support_chat_sessions s
        JOIN support_chat_escalations e ON e.session_id = s.id
-      WHERE s.status IN ('ESCALATION_PENDING', 'HUMAN_ACTIVE')
+      WHERE s.status IN ('ESCALATION_PENDING', 'HUMAN_ACTIVE') AND ${where.sql}
       ORDER BY CASE s.status WHEN 'ESCALATION_PENDING' THEN 0 ELSE 1 END,
                CASE e.priority WHEN 'URGENT' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'NORMAL' THEN 2 ELSE 3 END,
                e.escalated_at ASC
       LIMIT $1`,
-    [limit],
+    [limit, ...where.params],
   );
   return rows.map((r) => ({
     id: r.id,
     status: r.status,
+    department: r.department ?? null,
     category: r.category,
     priority: r.priority,
     summary: r.summary ?? null,
@@ -953,9 +974,86 @@ export async function agentQueue(limit = 100): Promise<QueueSession[]> {
   }));
 }
 
-export async function queueCounts(): Promise<Record<string, number>> {
+export async function queueCounts(scope?: QueueScope): Promise<Record<string, number>> {
+  const where = scopeSql(scope, "department", 1);
   const { rows } = await pool.query<{ status: string; n: string }>(
-    `SELECT status, count(*)::text AS n FROM support_chat_sessions GROUP BY status`,
+    `SELECT status, count(*)::text AS n FROM support_chat_sessions WHERE ${where.sql} GROUP BY status`,
+    where.params,
   );
   return Object.fromEntries(rows.map((r) => [r.status, Number(r.n)]));
+}
+
+/**
+ * Pass a live chat on. With `to`, that person joins straight away; without, the chat waits in the
+ * department's queue. Only the agent in the chat can pass it, unless `override` (a super admin).
+ */
+export async function transferSession(
+  sessionId: number,
+  fromStaffId: string,
+  move: { department: string | null; departmentLabel: string; to: { id: string; name: string } | null; override?: boolean },
+): Promise<ChatSession> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const current = await client.query(`SELECT * FROM support_chat_sessions WHERE id = $1 FOR UPDATE`, [sessionId]);
+    const row = current.rows[0];
+    if (!row) throw new ChatStateError("CHAT_NOT_FOUND", "Unknown conversation.");
+    if (row.status === "RESOLVED") throw new ChatStateError("CHAT_RESOLVED", "This conversation is resolved.");
+    const held = row.status === "HUMAN_ACTIVE";
+    if (!move.override && !(held && row.agent_staff_id === fromStaffId)) {
+      throw new ChatStateError("NOT_CHAT_OWNER", "Only the person in this chat can pass it on.");
+    }
+    const changed = move.to
+      ? await client.query(
+          `UPDATE support_chat_sessions
+              SET status = 'HUMAN_ACTIVE', department = $2, agent_staff_id = $3, agent_name = $4,
+                  agent_photo_url = NULL, claimed_at = now(), updated_at = now()
+            WHERE id = $1 RETURNING *`,
+          [sessionId, move.department, move.to.id, move.to.name],
+        )
+      : await client.query(
+          `UPDATE support_chat_sessions
+              SET status = 'ESCALATION_PENDING', department = $2, agent_staff_id = NULL, agent_name = NULL,
+                  agent_photo_url = NULL, claimed_at = NULL, waiting_since = now(), updated_at = now()
+            WHERE id = $1 RETURNING *`,
+          [sessionId, move.department],
+        );
+    await client.query(
+      `UPDATE support_chat_escalations
+          SET assigned_staff_id = $2::text, assigned_staff_name = $3::text,
+              assigned_at = CASE WHEN $4::boolean THEN now() ELSE NULL END, updated_at = now()
+        WHERE session_id = $1`,
+      [sessionId, move.to?.id ?? null, move.to?.name ?? null, !!move.to],
+    );
+    await insertMessage(client, {
+      sessionId,
+      author: "system",
+      text: move.to
+        ? `${move.to.name} has joined the chat`
+        : `We've passed your chat to our ${move.departmentLabel} team. Someone will join you shortly.`,
+    });
+    await notify(client, sessionId, { status: true, queue: true });
+    await client.query("COMMIT");
+    const session = mapSession(changed.rows[0]);
+    // The new agent's photo, best-effort and after the move is committed, as on takeover.
+    if (move.to) {
+      try {
+        const photo = await pool.query(
+          `UPDATE support_chat_sessions
+              SET agent_photo_url = (SELECT photo_url FROM staff_accounts WHERE id = $2)
+            WHERE id = $1 RETURNING agent_photo_url`,
+          [sessionId, move.to.id],
+        );
+        session.agentPhotoUrl = photo.rows[0]?.agent_photo_url ?? null;
+      } catch {
+        session.agentPhotoUrl = null;
+      }
+    }
+    return session;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
 }

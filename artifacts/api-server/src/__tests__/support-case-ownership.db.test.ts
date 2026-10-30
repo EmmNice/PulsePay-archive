@@ -59,9 +59,12 @@ const PNG = Buffer.from(
 );
 
 const STAFF = {
-  sade: { id: "staff-sade", fullName: "Sade Support", roles: ["support"] },
-  tunde: { id: "staff-tunde", fullName: "Tunde Support", roles: ["support"] },
-  fola: { id: "staff-fola", fullName: "Fola Finance", roles: ["finance"] },
+  sade: { id: "staff-sade", fullName: "Sade Support", roles: ["support"], department: "CUSTOMER_SUPPORT" },
+  tunde: { id: "staff-tunde", fullName: "Tunde Support", roles: ["support"], department: "CUSTOMER_SUPPORT" },
+  fola: { id: "staff-fola", fullName: "Fola Finance", roles: ["finance"], department: "UNASSIGNED" },
+  chidi: { id: "staff-chidi", fullName: "Chidi Compliance", roles: ["compliance"], department: "COMPLIANCE" },
+  ngozi: { id: "staff-ngozi", fullName: "Ngozi Engineer", roles: ["technical"], department: "ENGINEERING" },
+  ola: { id: "staff-ola", fullName: "Ola Super", roles: ["super_admin"], department: "EXECUTIVE" },
 } as const;
 type StaffKey = keyof typeof STAFF;
 
@@ -91,6 +94,7 @@ beforeAll(async () => {
       fullName: s.fullName,
       status: "ACTIVE",
       roles: [...s.roles],
+      department: s.department,
     } as never);
   }
 
@@ -211,49 +215,61 @@ describe("taking a case", () => {
     expect(detail.body.messages.length).toBeGreaterThan(0);
   });
 
-  it("staff without the Support role cannot take cases", async () => {
-    const take = await staff("fola", "POST", `/api/admin/support/tickets/${ref}/assign`, { takeOver: true });
+  it("staff with no support role and no desk department cannot take cases", async () => {
+    const take = await staff("fola", "POST", `/api/admin/support/tickets/${ref}/assign`, {});
     expect(take.status).toBe(403);
     expect(take.body.code).toBe("NOT_SUPPORT_STAFF");
   });
 
-  it("another agent sees who holds it and must choose Take over", async () => {
+  it("while someone is working a case, another agent cannot take it, even with takeOver", async () => {
     const detail = await staff("tunde", "GET", `/api/admin/support/tickets/${ref}`);
     expect(detail.body.locked).toBe(true);
     expect(detail.body.ticket.assignedToName).toBe("Sade Support");
+    expect(detail.body.canTakeOver).toBe(false);
 
-    const plain = await staff("tunde", "POST", `/api/admin/support/tickets/${ref}/assign`, {});
+    for (const body of [{}, { takeOver: true }]) {
+      const res = await staff("tunde", "POST", `/api/admin/support/tickets/${ref}/assign`, body);
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe("CASE_HELD");
+    }
+  });
+
+  it("a super admin can reassign a held case, and it is recorded", async () => {
+    const detail = await staff("ola", "GET", `/api/admin/support/tickets/${ref}`);
+    expect(detail.body.canTakeOver).toBe(true);
+    const plain = await staff("ola", "POST", `/api/admin/support/tickets/${ref}/assign`, {});
     expect(plain.status).toBe(409);
-    expect(plain.body.code).toBe("CASE_HELD");
-
-    const over = await staff("tunde", "POST", `/api/admin/support/tickets/${ref}/assign`, { takeOver: true });
+    const over = await staff("ola", "POST", `/api/admin/support/tickets/${ref}/assign`, { takeOver: true });
     expect(over.status).toBe(200);
-    expect(over.body.ticket.assignedToAdminId).toBe("staff-tunde");
-
-    const lost = await staff("sade", "POST", `/api/admin/support/tickets/${ref}/messages`, { body: "Still mine?" });
-    expect(lost.status).toBe(403);
+    expect(over.body.ticket.assignedToAdminId).toBe("staff-ola");
+    expect((await staff("sade", "POST", `/api/admin/support/tickets/${ref}/messages`, { body: "x" })).status).toBe(403);
   });
 });
 
-describe("passing a case on", () => {
-  it("lists only active support staff as people to pass to", async () => {
-    const res = await staff("tunde", "GET", "/api/admin/support/agents");
+describe("passing a case to a person", () => {
+  it("lists people with the queues they work, and the departments", async () => {
+    const res = await staff("ola", "GET", "/api/admin/support/agents");
     expect(res.status).toBe(200);
-    const ids = res.body.agents.map((a: any) => a.id);
-    expect(ids).toEqual(expect.arrayContaining(["staff-sade", "staff-tunde"]));
-    expect(ids).not.toContain("staff-fola");
+    const byId = Object.fromEntries(res.body.agents.map((a: any) => [a.id, a.departments]));
+    expect(byId["staff-sade"]).toEqual(["CUSTOMER_SUPPORT"]);
+    expect(byId["staff-chidi"]).toEqual(["COMPLIANCE"]);
+    expect(byId["staff-fola"]).toBeUndefined();
+    expect(res.body.departments.map((d: any) => d.key)).toEqual(
+      expect.arrayContaining(["CUSTOMER_SUPPORT", "COMPLIANCE", "ENGINEERING"]),
+    );
   });
 
-  it("refuses someone who cannot take cases", async () => {
-    const res = await staff("tunde", "POST", `/api/admin/support/tickets/${ref}/transfer`, { adminId: "staff-fola" });
+  it("refuses a person who does not work the case's department", async () => {
+    const res = await staff("ola", "POST", `/api/admin/support/tickets/${ref}/transfer`, { adminId: "staff-chidi" });
     expect(res.status).toBe(400);
+    expect(res.body.code).toBe("NOT_IN_DEPARTMENT");
   });
 
-  it("only the holder can pass it, and the note is kept for the next agent", async () => {
-    const notHolder = await staff("sade", "POST", `/api/admin/support/tickets/${ref}/transfer`, { adminId: "staff-sade" });
+  it("the holder passes it to a person, with a note for them", async () => {
+    const notHolder = await staff("tunde", "POST", `/api/admin/support/tickets/${ref}/transfer`, { adminId: "staff-sade" });
     expect(notHolder.status).toBe(403);
 
-    const res = await staff("tunde", "POST", `/api/admin/support/tickets/${ref}/transfer`, {
+    const res = await staff("ola", "POST", `/api/admin/support/tickets/${ref}/transfer`, {
       adminId: "staff-sade",
       note: "Card disputes are Sade's area.",
     });
@@ -267,7 +283,114 @@ describe("passing a case on", () => {
     expect(detail.body.timeline.some((e: any) => e.type === "transferred")).toBe(true);
 
     const customerView = await customer("GET", `/api/support/tickets/${ref}`);
-    expect(JSON.stringify(customerView.body)).not.toMatch(/Card disputes|Sade|Tunde/);
+    expect(JSON.stringify(customerView.body)).not.toMatch(/Card disputes|Sade|Tunde|Ola/);
+  });
+});
+
+describe("departments", () => {
+  let deptRef = "";
+
+  it("a case passed to Compliance leaves the support queue and is closed to support agents", async () => {
+    const created = await customer("POST", "/api/support/tickets", {
+      category: "transfer",
+      issueType: "other",
+      description: "Please check why my account was restricted.",
+    });
+    deptRef = created.body.reference;
+    expect((await staff("sade", "POST", `/api/admin/support/tickets/${deptRef}/assign`, {})).status).toBe(200);
+
+    const moved = await staff("sade", "POST", `/api/admin/support/tickets/${deptRef}/transfer`, {
+      department: "COMPLIANCE",
+      note: "Looks like a KYC hold.",
+    });
+    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+    expect(moved.body.ticket.department).toBe("COMPLIANCE");
+    expect(moved.body.ticket.assignedToAdminId).toBeNull();
+
+    for (const who of ["sade", "tunde", "ngozi"] as const) {
+      const detail = await staff(who, "GET", `/api/admin/support/tickets/${deptRef}`);
+      expect(detail.status, who).toBe(403);
+      expect(detail.body.code).toBe("CASE_OTHER_DEPARTMENT");
+      expect(detail.body.message).toContain("Compliance");
+      const take = await staff(who, "POST", `/api/admin/support/tickets/${deptRef}/assign`, {});
+      expect(take.status, who).toBe(403);
+      const queue = await staff(who, "GET", "/api/admin/support/tickets?filter=all");
+      expect(queue.body.tickets.map((t: any) => t.reference)).not.toContain(deptRef);
+    }
+  });
+
+  it("Compliance sees it in their Unassigned queue and takes it", async () => {
+    const queue = await staff("chidi", "GET", "/api/admin/support/tickets?filter=unassigned");
+    expect(queue.body.tickets.map((t: any) => t.reference)).toEqual([deptRef]);
+    expect(queue.body.counts.unassigned).toBe(1);
+    // Customer Support cases are not in Compliance's view.
+    const all = await staff("chidi", "GET", "/api/admin/support/tickets?filter=all");
+    expect(all.body.tickets.map((t: any) => t.reference)).toEqual([deptRef]);
+
+    const take = await staff("chidi", "POST", `/api/admin/support/tickets/${deptRef}/assign`, {});
+    expect(take.status).toBe(200);
+    const detail = await staff("chidi", "GET", `/api/admin/support/tickets/${deptRef}`);
+    expect(detail.body.locked).toBe(false);
+    expect(detail.body.ticket.departmentLabel).toBe("Compliance");
+    expect(detail.body.messages.some((m: any) => /KYC hold/.test(m.body))).toBe(true);
+  });
+
+  it("can go to a named person in another department, who must work that department", async () => {
+    const wrong = await staff("chidi", "POST", `/api/admin/support/tickets/${deptRef}/transfer`, {
+      department: "ENGINEERING",
+      adminId: "staff-sade",
+    });
+    expect(wrong.status).toBe(400);
+
+    const res = await staff("chidi", "POST", `/api/admin/support/tickets/${deptRef}/transfer`, {
+      department: "ENGINEERING",
+      adminId: "staff-ngozi",
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.ticket.department).toBe("ENGINEERING");
+    expect(res.body.ticket.assignedToAdminId).toBe("staff-ngozi");
+    expect((await staff("chidi", "GET", `/api/admin/support/tickets/${deptRef}`)).status).toBe(403);
+    expect((await staff("ngozi", "GET", `/api/admin/support/tickets/${deptRef}`)).body.locked).toBe(false);
+  });
+
+  it("a super admin sees every department's cases and can filter by department", async () => {
+    const all = await staff("ola", "GET", "/api/admin/support/tickets?filter=all");
+    expect(all.body.tickets.map((t: any) => t.reference)).toEqual(expect.arrayContaining([ref, deptRef]));
+    const eng = await staff("ola", "GET", "/api/admin/support/tickets?filter=all&department=ENGINEERING");
+    expect(eng.body.tickets.map((t: any) => t.reference)).toEqual([deptRef]);
+  });
+
+  it("the case number opens the case for the department that has it, and nobody else", async () => {
+    const bare = deptRef.replace(/^PP-/, "");
+    const byNumber = await staff("ngozi", "GET", `/api/admin/support/tickets/${bare}`);
+    expect(byNumber.status).toBe(200);
+    expect(byNumber.body.ticket.reference).toBe(deptRef);
+    expect((await staff("sade", "GET", `/api/admin/support/tickets/${bare}`)).status).toBe(403);
+    expect((await staff("ngozi", "GET", "/api/admin/support/tickets/PP-000001")).status).toBe(404);
+  });
+});
+
+describe("closing uploads on a new report", () => {
+  it("holds even inside the window after the report is made", async () => {
+    const created = await customer("POST", "/api/support/tickets", {
+      category: "transfer",
+      issueType: "other",
+      description: "New report to test closing uploads.",
+    });
+    const r = created.body.reference;
+    expect((await customer("GET", `/api/support/tickets/${r}`)).body.canAddAttachments).toBe(true);
+    expect((await staff("tunde", "POST", `/api/admin/support/tickets/${r}/assign`, {})).status).toBe(200);
+    const close = await staff("tunde", "POST", `/api/admin/support/tickets/${r}/customer-uploads`, { open: false });
+    expect(close.status).toBe(200);
+
+    expect((await customer("GET", `/api/support/tickets/${r}`)).body.canAddAttachments).toBe(false);
+    const res = await upload(r);
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe("ATTACHMENTS_CLOSED");
+
+    // Opening again works.
+    await staff("tunde", "POST", `/api/admin/support/tickets/${r}/customer-uploads`, { open: true });
+    expect((await upload(r)).status).toBe(201);
   });
 });
 

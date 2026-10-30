@@ -9,7 +9,10 @@ import { pool } from "./db.js";
  * across two identity tables.
  *
  * customer_uploads_open is set by an agent who needs a file from the customer. While it is true the
- * customer sees an upload button on their case.
+ * customer sees an upload button on their case. customer_uploads_locked records that an agent closed
+ * them, which overrides the short window after a new report.
+ *
+ * department routes a case or live chat to a team (see support/departments.ts).
  */
 export function supportOwnershipCommands(): string[] {
   return [
@@ -31,6 +34,16 @@ export function supportOwnershipCommands(): string[] {
     `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS assigned_to_name text;`,
     `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS assigned_at timestamp;`,
     `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS customer_uploads_open boolean NOT NULL DEFAULT false;`,
+    // Set when an agent closes uploads, so a closed case stays closed even while the report is new.
+    `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS customer_uploads_locked boolean NOT NULL DEFAULT false;`,
+    // The department a case or chat is with. NULL is Customer Support.
+    `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS department text;`,
+    `CREATE INDEX IF NOT EXISTS idx_support_tickets_department ON support_tickets (department);`,
+    `DO $$ BEGIN
+       IF to_regclass('support_chat_sessions') IS NOT NULL THEN
+         ALTER TABLE support_chat_sessions ADD COLUMN IF NOT EXISTS department text;
+       END IF;
+     END $$;`,
   ];
 }
 

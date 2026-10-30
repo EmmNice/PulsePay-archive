@@ -2799,6 +2799,10 @@ export const supportTickets = pgTable(
     assignedAt: timestamp("assigned_at"),
     /** Set by the agent when they need a file. While true the customer can upload to the case. */
     customerUploadsOpen: boolean("customer_uploads_open").notNull().default(false),
+    /** Set when an agent closes uploads. Overrides the short upload window after a new report. */
+    customerUploadsLocked: boolean("customer_uploads_locked").notNull().default(false),
+    /** The department the case is with (support/departments.ts). NULL is Customer Support. */
+    department: text("department"),
 
     // ── Contact details for a public complaint ─────────────────────────────
     contactName: text("contact_name"),

@@ -126,3 +126,27 @@ describe("notifications lead somewhere", () => {
     expect(page).toContain('label: ref ? "View case" : "Open support"');
   });
 });
+
+describe("departments and case numbers in the console", () => {
+  const center = read("components/admin/SupportCenter.tsx");
+
+  it("opens any case by its number", () => {
+    expect(center).toContain('data-testid="input-open-case-number"');
+    expect(center).toContain("setActiveReference(`PP-${digits}`)");
+  });
+
+  it("passes a case to a department, a person, or a person in a department", () => {
+    expect(center).toContain('data-testid="select-transfer-department"');
+    expect(center).toContain("...(transferDept ? { department: transferDept } : {})");
+    expect(center).toContain("a.departments?.includes(landingDept)");
+  });
+
+  it("only offers reassigning a held case to super admins, from the server's answer", () => {
+    expect(center).toContain("!data.canTakeOver ? null");
+    expect(center).not.toContain("Take it over to read and work on it");
+  });
+
+  it("explains a case from another department instead of spinning", () => {
+    expect(center).toContain('data-testid="support-case-unavailable"');
+  });
+});

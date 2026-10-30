@@ -14,6 +14,16 @@ import {
   users,
 } from "@workspace/db";
 import { getStaffAccountById } from "../staff/staffAccounts.js";
+import {
+  DEFAULT_DESK_DEPARTMENT,
+  departmentLabel,
+  DESK_DEPARTMENTS,
+  deskScope,
+  isDeskDepartment,
+  isSuperAdminAgent,
+  servesDepartment,
+  type DeskAgent,
+} from "./departments.js";
 import { normaliseRoles } from "../staff/staffPermissions.js";
 import { kycUpload } from "../kyc.js";
 import { StorageService } from "../documentStorage/StorageService.js";
@@ -85,10 +95,17 @@ interface Deps {
 const UPLOAD_WINDOW_MS = 30 * 60 * 1000;
 
 /** Whether the customer may add a file to their case right now. */
-export function customerCanUpload(ticket: { createdAt: Date | string; customerUploadsOpen?: boolean | null; status: string }) {
+export function customerCanUpload(ticket: {
+  createdAt: Date | string;
+  customerUploadsOpen?: boolean | null;
+  customerUploadsLocked?: boolean | null;
+  status: string;
+}) {
   // A finished case takes no more files. Reopening it puts it back under review.
   if (ticket.status === "RESOLVED" || ticket.status === "REJECTED" || ticket.status === "CLOSED") return false;
   if (ticket.customerUploadsOpen) return true;
+  // An agent closed uploads. That holds even inside the window after a new report.
+  if (ticket.customerUploadsLocked) return false;
   const createdAt = new Date(ticket.createdAt).getTime();
   return Number.isFinite(createdAt) && Date.now() - createdAt <= UPLOAD_WINDOW_MS;
 }
@@ -288,7 +305,10 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
    * is a conversation. Conflating the first and the third is what produced a live chat that told the
    * customer to reply to an email.
    */
-  registerLiveChatRoutes(app, { isAuthenticated, isSupportAdmin, getUserId, auditLog });
+  // Any signed-in staff member reaches the live desk; which chats they see and can open is decided
+  // per chat by department (support/departments.ts). A chat passed to Compliance has to be
+  // reachable by Compliance staff who do not hold the Support role.
+  registerLiveChatRoutes(app, { isAuthenticated, isSupportAdmin: isAdminMiddleware, getUserId, auditLog });
 
   /** Resolve a ticket the caller owns, or answer for us. */
   async function loadOwnTicket(req: any, res: any) {
@@ -322,45 +342,65 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
    * case and acting on it needs the case to be held: taken when nobody has it, or taken over with an
    * explicit click when somebody does.
    */
-  interface CaseAgent {
-    id: string;
-    name: string;
+  interface CaseAgent extends DeskAgent {
+    /** Works at least one support queue: Customer Support, or a department cases can be sent to. */
     canHandleCases: boolean;
+    isSuperAdmin: boolean;
   }
 
   async function caseAgent(req: any): Promise<CaseAgent> {
     const id = getUserId(req);
     if (req.staff) {
-      return {
+      const roles: string[] = req.staff.roles ?? [];
+      const agent: DeskAgent = {
         id,
         name: req.staff.fullName?.trim() || "PulsePay Support",
-        canHandleCases: rolesHandleCases(req.staff.roles ?? []),
+        roles,
+        department: req.staff.department ?? null,
+      };
+      return {
+        ...agent,
+        isSuperAdmin: isSuperAdminAgent(agent),
+        canHandleCases: isSuperAdminAgent(agent) || rolesHandleCases(roles) || isDeskDepartment(agent.department),
       };
     }
+    // Older harnesses with no staff session: the legacy customer-table flags.
     const [u] = id ? await db.select().from(users).where(eq(users.id, id)) : [];
     const flags = req.staffFlags;
+    const superAdmin = !!(flags ? flags.isSuperAdmin : u?.isSuperAdmin);
+    const support = !!(flags ? flags.isSupportAdmin : u && (u.isAdmin || u.isSupportAdmin));
+    const roles = [...(superAdmin ? ["super_admin"] : []), ...(support ? ["support"] : [])];
     return {
       id,
       name: [u?.firstName, u?.lastName].filter(Boolean).join(" ").trim() || "PulsePay Support",
-      canHandleCases: flags
-        ? !!(flags.isSupportAdmin || flags.isSuperAdmin)
-        : !!(u && (u.isAdmin || u.isSupportAdmin || u.isSuperAdmin)),
+      roles,
+      department: null,
+      isSuperAdmin: superAdmin,
+      canHandleCases: superAdmin || support,
     };
   }
 
   const agentActor = (agent: CaseAgent): Actor => ({ type: "agent", id: agent.id, name: agent.name });
 
+  function otherDepartmentResponse(res: any, ticket: { reference: string; department?: string | null }) {
+    res.status(403).json({
+      code: "CASE_OTHER_DEPARTMENT",
+      message: `Case ${ticket.reference} is with ${departmentLabel(ticket.department)}. Only that department can open it.`,
+      department: ticket.department ?? DEFAULT_DESK_DEPARTMENT,
+    });
+  }
+
   function notHeldResponse(res: any, ticket: { assignedToAdminId: string | null; assignedToName?: string | null }) {
     res.status(403).json({
       code: "CASE_NOT_TAKEN",
       message: ticket.assignedToAdminId
-        ? `${ticket.assignedToName || "Another agent"} is handling this case. Take it over to work on it.`
+        ? `${ticket.assignedToName || "Another agent"} is handling this case. Ask them to pass it to you.`
         : "Take this case before working on it.",
       heldBy: ticket.assignedToAdminId ? ticket.assignedToName || "Another agent" : null,
     });
   }
 
-  /** The case named in the URL, only if the signed-in agent holds it. */
+  /** The case named in the URL, only if the signed-in agent holds it and works its department. */
   async function loadHeldCase(req: any, res: any) {
     const reference = normaliseTicketReference(req.params.reference);
     const ticket = reference ? await TicketService.getByReference(reference) : null;
@@ -369,6 +409,10 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       return null;
     }
     const agent = await caseAgent(req);
+    if (!servesDepartment(agent, ticket.department)) {
+      otherDepartmentResponse(res, ticket);
+      return null;
+    }
     if (!agent.id || ticket.assignedToAdminId !== agent.id) {
       notHeldResponse(res, ticket);
       return null;
@@ -384,6 +428,10 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       return false;
     }
     const agent = await caseAgent(req);
+    if (!servesDepartment(agent, ticket.department)) {
+      otherDepartmentResponse(res, ticket);
+      return false;
+    }
     if (!agent.id || ticket.assignedToAdminId !== agent.id) {
       notHeldResponse(res, ticket);
       return false;
@@ -1001,14 +1049,24 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       }
       // filter "all" applies no status filter.
 
+      // Each agent sees the queues of the departments they work; super admins see every queue.
+      const agent = await caseAgent(req);
+      const scope = deskScope(agent);
+      const wanted = String(req.query.department ?? "").trim().toUpperCase();
       const tickets = await TicketService.adminList({
         status: statuses,
-        assignedTo: filter === "mine" ? getUserId(req) : undefined,
+        assignedTo: filter === "mine" ? agent.id : undefined,
         unassigned: filter === "unassigned",
         search: String(req.query.search ?? ""),
         limit: Math.min(Number(req.query.limit) || 100, 200),
+        scope,
+        department: isDeskDepartment(wanted) ? wanted : undefined,
       });
-      res.json({ tickets, counts: await TicketService.adminCounts(getUserId(req)) });
+      res.json({
+        tickets,
+        counts: await TicketService.adminCounts(agent.id, scope),
+        agent: { department: agent.department, isSuperAdmin: agent.isSuperAdmin },
+      });
     } catch (e: any) {
       console.error("[Support] admin list failed:", e?.message);
       res.status(500).json({ message: "Could not load the support queue" });
@@ -1031,10 +1089,16 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
      * shows, and the console offers Take or Take over. No customer details, thread or files.
      */
     const agent = await caseAgent(req);
+    if (!servesDepartment(agent, ticket.department)) {
+      otherDepartmentResponse(res, ticket);
+      return;
+    }
     if (!agent.id || ticket.assignedToAdminId !== agent.id) {
       res.json({
         locked: true,
         canHandleCases: agent.canHandleCases,
+        // Only a super admin can move a case away from the agent working it.
+        canTakeOver: agent.isSuperAdmin && !!ticket.assignedToAdminId,
         ticket: {
           id: ticket.id,
           reference: ticket.reference,
@@ -1049,6 +1113,8 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
           assignedToAdminId: ticket.assignedToAdminId,
           assignedToName: ticket.assignedToAdminId ? ticket.assignedToName || "Another agent" : null,
           assignedAt: ticket.assignedAt,
+          department: ticket.department ?? DEFAULT_DESK_DEPARTMENT,
+          departmentLabel: departmentLabel(ticket.department),
         },
       });
       return;
@@ -1143,6 +1209,8 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       canHandleCases: agent.canHandleCases,
       ticket: {
         ...ticket,
+        department: ticket.department ?? DEFAULT_DESK_DEPARTMENT,
+        departmentLabel: departmentLabel(ticket.department),
         // What the customer actually sees — ticket-aware so a closed-declined case
         // and an open fraud report read correctly in the "Customer sees:" line.
         customerFacingStatus: customerFacingForTicket(ticket),
@@ -1564,6 +1632,15 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       if (isTicketPriority(wanted) && wanted !== ticket.priority) {
         await TicketService.setPriority(ticket.id, wanted, actor, "Set when the case was opened");
       }
+      // A case opened by someone outside Customer Support starts in their own department, so they
+      // can open the case they just created.
+      if (!servesDepartment(agent, null) && isDeskDepartment(agent.department)) {
+        await db
+          .update(supportTickets)
+          .set({ department: agent.department })
+          .where(eq(supportTickets.id, ticket.id))
+          .catch((err: any) => console.warn(`[Support] could not set department on ${ticket.reference}:`, err?.message));
+      }
       // The person who opened it holds it until they pass it on. The case already exists and the
       // customer has been told, so this must never fail the request.
       if (adminId) {
@@ -1704,9 +1781,9 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
   });
 
   /*
-   * Take a case. A case nobody holds is taken with one click. A case another agent holds needs
-   * `takeOver: true`, which the console sends only from its "Take over" button, so nobody ends up
-   * working someone else's case by accident.
+   * Take a case nobody holds. While an agent is working a case nobody else can take it; they pass it
+   * on themselves. A super admin can reassign a held case (someone off sick, a case stuck with
+   * someone who has left), which needs `takeOver: true` and is written to the timeline and audit log.
    */
   app.post("/api/admin/support/tickets/:reference/assign", isAdminMiddleware, async (req: any, res) => {
     const reference = normaliseTicketReference(req.params.reference);
@@ -1719,8 +1796,12 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     if (!agent.id || !agent.canHandleCases) {
       res.status(403).json({
         code: "NOT_SUPPORT_STAFF",
-        message: "Only support staff can take cases. Ask a super admin to add the Support role to your account.",
+        message: "Your account isn't set up to work support cases. Ask a super admin to add the Support role or a department.",
       });
+      return;
+    }
+    if (!servesDepartment(agent, ticket.department)) {
+      otherDepartmentResponse(res, ticket);
       return;
     }
     if (ticket.assignedToAdminId === agent.id) {
@@ -1728,10 +1809,10 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       return;
     }
     const heldBySomeoneElse = !!ticket.assignedToAdminId;
-    if (heldBySomeoneElse && req.body?.takeOver !== true) {
+    if (heldBySomeoneElse && !(agent.isSuperAdmin && req.body?.takeOver === true)) {
       res.status(409).json({
         code: "CASE_HELD",
-        message: `${ticket.assignedToName || "Another agent"} is handling this case. Use Take over if you need it.`,
+        message: `${ticket.assignedToName || "Another agent"} is handling this case. Ask them to pass it to you.`,
         heldBy: ticket.assignedToName || "Another agent",
       });
       return;
@@ -1746,32 +1827,83 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     res.json({ ok: true, ticket: updated });
   });
 
-  /** Pass a held case to another support agent, with an optional handover note. */
+  /*
+   * Pass a case on: to a person, to a department's queue, or to a named person in a department.
+   *
+   *   { department }            back to that department's Unassigned queue, for whoever is free
+   *   { adminId }               to that person, in the case's current department
+   *   { department, adminId }   to that person in that department
+   *
+   * Only the agent holding the case can pass it (or a super admin). The person must work the
+   * department the case ends up in, so a case can never sit with someone who cannot open it.
+   */
   app.post("/api/admin/support/tickets/:reference/transfer", isAdminMiddleware, async (req: any, res) => {
-    const held = await loadHeldCase(req, res);
-    if (!held) return;
-    const { ticket, agent } = held;
+    const reference = normaliseTicketReference(req.params.reference);
+    const ticket = reference ? await TicketService.getByReference(reference) : null;
+    if (!ticket) {
+      res.status(404).json({ message: "Ticket not found" });
+      return;
+    }
+    const agent = await caseAgent(req);
+    if (!servesDepartment(agent, ticket.department)) {
+      otherDepartmentResponse(res, ticket);
+      return;
+    }
+    if (ticket.assignedToAdminId !== agent.id && !agent.isSuperAdmin) {
+      notHeldResponse(res, ticket);
+      return;
+    }
+
+    const rawDept = String(req.body?.department ?? "").trim().toUpperCase();
+    if (rawDept && !isDeskDepartment(rawDept)) {
+      res.status(400).json({ message: "Choose a department from the list." });
+      return;
+    }
     const targetId = String(req.body?.adminId ?? "").trim();
-    if (!targetId || targetId === agent.id) {
-      res.status(400).json({ message: "Choose another agent to pass this case to." });
+    if (!rawDept && !targetId) {
+      res.status(400).json({ message: "Choose a department or a person to pass this case to." });
       return;
     }
-    const target = await getStaffAccountById(targetId).catch(() => null);
-    if (!target || target.status !== "ACTIVE" || !rolesHandleCases(normaliseRoles(target.roles))) {
-      res.status(400).json({ code: "NOT_SUPPORT_STAFF", message: "That person can't take support cases." });
+    if (targetId && targetId === agent.id && !rawDept) {
+      res.status(400).json({ message: "You already hold this case." });
       return;
     }
+    const nextDepartment = rawDept ? (rawDept === DEFAULT_DESK_DEPARTMENT ? null : rawDept) : ticket.department ?? null;
+
+    let target: { id: string; name: string } | null = null;
+    if (targetId) {
+      const account = await getStaffAccountById(targetId).catch(() => null);
+      const roles = account ? normaliseRoles(account.roles) : [];
+      const asAgent: DeskAgent | null = account
+        ? { id: account.id, name: account.fullName, roles, department: account.department }
+        : null;
+      if (!account || account.status !== "ACTIVE" || !asAgent || !servesDepartment(asAgent, nextDepartment)) {
+        res.status(400).json({
+          code: "NOT_IN_DEPARTMENT",
+          message: `That person doesn't work ${departmentLabel(nextDepartment)} cases.`,
+        });
+        return;
+      }
+      target = { id: account.id, name: account.fullName?.trim() || account.email };
+    }
+
     const note = String(req.body?.note ?? "").trim().slice(0, 1000) || null;
-    const targetName = target.fullName?.trim() || target.email;
-    const updated = await TicketService.transfer(ticket.id, target.id, targetName, agentActor(agent), note);
+    const updated = await TicketService.transfer(ticket.id, agentActor(agent), {
+      department: nextDepartment,
+      departmentLabel: departmentLabel(nextDepartment),
+      departmentChanged: (nextDepartment ?? null) !== (ticket.department ?? null),
+      to: target,
+      note,
+    });
     await auditLog(req, "SUPPORT_TRANSFER", "support_ticket", ticket.reference, {
       from: agent.id,
-      to: target.id,
+      to: target?.id ?? null,
+      department: nextDepartment ?? DEFAULT_DESK_DEPARTMENT,
     });
     res.json({ ok: true, ticket: updated });
   });
 
-  /** Support staff a case can be passed to. */
+  /** The departments and people a case or chat can be passed to. */
   app.get("/api/admin/support/agents", isAdminMiddleware, async (req: any, res) => {
     try {
       const me = getUserId(req);
@@ -1782,14 +1914,29 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
           fullName: staffAccounts.fullName,
           email: staffAccounts.email,
           roles: staffAccounts.roles,
+          department: staffAccounts.department,
         })
         .from(staffAccounts)
         .where(eq(staffAccounts.status, "ACTIVE"));
       const agents = rows
-        .filter((r) => rolesHandleCases(normaliseRoles(r.roles)))
-        .map((r) => ({ id: r.id, staffId: r.staffId, name: r.fullName?.trim() || r.email, isYou: r.id === me }))
+        .map((r) => {
+          const agent: DeskAgent = { id: r.id, name: r.fullName, roles: normaliseRoles(r.roles), department: r.department };
+          return {
+            id: r.id,
+            staffId: r.staffId,
+            name: r.fullName?.trim() || r.email,
+            department: r.department,
+            // Which queues this person can take a case into.
+            departments: DESK_DEPARTMENTS.filter((d) => servesDepartment(agent, d)),
+            isYou: r.id === me,
+          };
+        })
+        .filter((a) => a.departments.length > 0)
         .sort((a, b) => a.name.localeCompare(b.name));
-      res.json({ agents });
+      res.json({
+        agents,
+        departments: DESK_DEPARTMENTS.map((d) => ({ key: d, label: departmentLabel(d) })),
+      });
     } catch (e: any) {
       internalError(res, e);
     }

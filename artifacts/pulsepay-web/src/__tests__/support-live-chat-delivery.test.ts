@@ -79,7 +79,7 @@ describe("takeover and owner-only controls follow the backend", () => {
     expect(code).not.toContain("/claim");
     expect(SRC).toContain("Take Over Chat");
     const mutation = code.slice(code.indexOf("const takeover = useMutation"), code.indexOf("const send = useMutation"));
-    expect(mutation).toMatch(/onSuccess:[\s\S]*Chat taken over/);
+    expect(mutation).toMatch(/onSuccess:[\s\S]*You're in the chat/);
     expect(mutation).toMatch(/onError:[\s\S]*setActionError/);
     expect(mutation).toContain("TAKEOVER_CONFLICT");
   });
@@ -107,33 +107,41 @@ describe("takeover and owner-only controls follow the backend", () => {
   });
 });
 
-describe("operators see the persisted dossier before acceptance", () => {
-  it("renders masked identity and all handover context", () => {
+describe("operators see the customer's details, the AI summary and the chat", () => {
+  it("shows what the customer gave in full, without masking", () => {
     expect(SRC).toContain('data-testid="live-chat-dossier"');
-    for (const label of [
-      "Masked customer ID",
-      "Masked account email",
-      "Reference disposition",
-      "Reference details",
-      "Deterministic summary",
-      "Issue description",
-      "Troubleshooting already attempted",
-      "Missing fields / information",
-      "Escalation reason",
-      "Recent transcript",
-    ]) {
-      expect(SRC).toContain(label);
-    }
-    expect(code).toContain("••••${id.slice(-4)}");
+    expect(SRC).toContain('data-testid="live-chat-customer-details"');
+    expect(SRC).toContain('label="Email" value={customer?.email}');
+    expect(SRC).toContain('label="Phone" value={customer?.phone}');
+    expect(SRC).not.toMatch(/maskedAccount|maskedEmail|Masked customer ID/);
   });
 
-  it("uses only backend agent names and never accepts a local identity", () => {
-    expect(code).toContain("session?.agentName");
-    expect(code).toContain("message.authorName");
-    expect(code).not.toContain("agentRealName");
-    expect(code).not.toMatch(/setAgentName|agentNameInput/);
+  it("leads with the assistant's summary of the problem", () => {
+    expect(SRC).toContain('data-testid="live-chat-ai-summary"');
+    expect(SRC).toContain("escalation.summary || escalation.issueDescription");
+  });
+
+  it("drops the internal write-up the agent does not need", () => {
+    for (const gone of [
+      "Persisted escalation dossier",
+      "Deterministic summary",
+      "Reference disposition",
+      "Recent transcript",
+      "REST recovery",
+      "The backend confirmed",
+    ]) {
+      expect(SRC).not.toContain(gone);
+    }
+  });
+
+  it("lets the agent in the chat pass it to a person or a department", () => {
+    expect(code).toContain("/transfer`");
+    expect(SRC).toContain('data-testid="select-live-chat-department"');
+    expect(SRC).toContain('data-testid="select-live-chat-person"');
+    expect(code).toMatch(/\{canControl && \(\s*<Button[\s\S]*btn-live-chat-pass/);
   });
 });
+
 
 describe("detail responses cannot cross conversation boundaries", () => {
   it("guards every detail response by session and request generation", () => {

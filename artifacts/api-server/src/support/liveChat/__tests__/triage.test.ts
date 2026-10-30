@@ -132,3 +132,14 @@ describe("support data minimisation", () => {
     })).toThrowError(TriageValidationError);
   });
 });
+
+describe("what the agent can read", () => {
+  it("keeps account numbers, phone numbers and references the customer gives", () => {
+    const raw = "I sent 5000 to account 0123456789 (GTBank), my phone is 08031234567, ref PP-XFER-123456789012";
+    expect(redactSupportText(raw)).toBe(raw);
+  });
+
+  it("still hides a full card number, keeping the last four", () => {
+    expect(redactSupportText("card 4111 1111 1111 1111 was charged")).toBe("card [card ending 1111] was charged");
+  });
+});

@@ -40,6 +40,15 @@ vi.mock("../../../db.js", () => ({ pool, db: fakeDb }));
 vi.mock("../../../db", () => ({ pool, db: fakeDb }));
 vi.mock("../../../notifications/notifyUser.js", () => ({ notifyUser }));
 vi.mock("../assistant.js", () => ({ assistantReply }));
+const STAFF_ACCOUNTS: Record<string, { id: string; fullName: string; email: string; status: string; roles: string[]; department: string }> = {
+  "staff-ada": { id: "staff-ada", fullName: "Ada Obi", email: "ada@pulsepay.test", status: "ACTIVE", roles: ["support"], department: "CUSTOMER_SUPPORT" },
+  "staff-bola": { id: "staff-bola", fullName: "Bola Ade", email: "bola@pulsepay.test", status: "ACTIVE", roles: ["support"], department: "CUSTOMER_SUPPORT" },
+  "staff-chidi": { id: "staff-chidi", fullName: "Chidi Compliance", email: "chidi@pulsepay.test", status: "ACTIVE", roles: ["compliance"], department: "COMPLIANCE" },
+  "staff-ngozi": { id: "staff-ngozi", fullName: "Ngozi Engineer", email: "ngozi@pulsepay.test", status: "ACTIVE", roles: ["technical"], department: "ENGINEERING" },
+};
+vi.mock("../../../staff/staffAccounts.js", () => ({
+  getStaffAccountById: async (id: string) => STAFF_ACCOUNTS[id] ?? null,
+}));
 
 const { supportAiCommands } = await import("../../../migrate_support_ai.js");
 const store = await import("../store.js");
@@ -85,7 +94,14 @@ beforeAll(async () => {
     const id = req.headers["x-staff-id"];
     const name = req.headers["x-staff-name"];
     if (!id || !name) return res.status(403).json({ message: "support role required" });
-    req.staff = { id, fullName: name, roles: ["support"], status: "ACTIVE" };
+    const account = STAFF_ACCOUNTS[String(id)];
+    req.staff = {
+      id,
+      fullName: name,
+      roles: account?.roles ?? ["support"],
+      department: account?.department ?? "CUSTOMER_SUPPORT",
+      status: "ACTIVE",
+    };
     next();
   };
   registerLiveChatRoutes(app, {
@@ -326,5 +342,63 @@ describe("professional support HTTP authorization and takeover", () => {
     expect(await store.escalationForSession(id)).toMatchObject({
       issueDescription: expect.stringContaining("pending for over two hours"),
     });
+  });
+});
+
+describe("passing a live chat to a person or a department", () => {
+  const ada = { id: "staff-ada", name: "Ada Obi" };
+  const bola = { id: "staff-bola", name: "Bola Ade" };
+  const chidi = { id: "staff-chidi", name: "Chidi Compliance" };
+  const ngozi = { id: "staff-ngozi", name: "Ngozi Engineer" };
+  let chat = 0;
+  const post = (who: { id: string; name: string }, path: string, body: unknown = {}) =>
+    fetch(`${base}/api/admin/support/live/${chat}${path}`, { method: "POST", headers: headers(who), body: JSON.stringify(body) });
+  const get = (who: { id: string; name: string }, path = "") =>
+    fetch(`${base}/api/admin/support/live${path}`, { headers: headers(who) });
+
+  it("the agent in the chat sends it to Compliance, and it leaves the support queue", async () => {
+    const session = await store.openSessionFor("customer-dept");
+    chat = session.id;
+    await store.updateTriage(chat, {
+      version: 1, humanRequested: true, category: "transfer", issueType: "delayed",
+      referenceDisposition: "provided", referenceDetails: { reference: "PP-DEPT-1" }, description: "Account restricted after a transfer",
+      expectedResolution: "Unrestrict", troubleshooting: ["Signed out and in again"], verifiedKnowledge: [], noVerifiedKnowledge: false,
+      missingFields: [], urgent: false, priority: "NORMAL", handoverReason: "Needs a person",
+    });
+    await store.createEscalation(chat);
+
+    expect((await post(bola, "/transfer", { department: "COMPLIANCE" })).status).toBe(403);
+    expect((await post(ada, "/takeover")).status).toBe(200);
+    const moved = await post(ada, "/transfer", { department: "COMPLIANCE" });
+    expect(moved.status).toBe(200);
+    expect(((await moved.json()) as any).session).toMatchObject({ state: "ESCALATION_PENDING", department: "COMPLIANCE" });
+
+    for (const who of [ada, bola, ngozi]) {
+      expect((await get(who, `/${chat}`)).status).toBe(403);
+      const queue = (await (await get(who)).json()) as any;
+      expect(queue.sessions.map((q: any) => q.id)).not.toContain(chat);
+    }
+  });
+
+  it("Compliance sees it, takes it, and can pass it to a named engineer", async () => {
+    const queue = (await (await get(chidi)).json()) as any;
+    expect(queue.sessions.map((q: any) => q.id)).toEqual([chat]);
+    expect((await post(chidi, "/takeover")).status).toBe(200);
+
+    const wrong = await post(chidi, "/transfer", { department: "ENGINEERING", adminId: "staff-bola" });
+    expect(wrong.status).toBe(400);
+    const ok = await post(chidi, "/transfer", { department: "ENGINEERING", adminId: "staff-ngozi" });
+    expect(ok.status).toBe(200);
+    expect(((await ok.json()) as any).session).toMatchObject({ state: "HUMAN_ACTIVE", agentStaffId: "staff-ngozi" });
+    expect((await get(chidi, `/${chat}`)).status).toBe(403);
+    expect((await get(ngozi, `/${chat}`)).status).toBe(200);
+  });
+
+  it("nobody else can take a chat while someone is in it", async () => {
+    const res = await post(ngozi, "/takeover");
+    expect(res.status).toBe(200); // the person already in it
+    const msgs = await store.messagesSince(chat, 0);
+    expect(msgs.some((m) => m.author === "system" && /Compliance team/.test(m.text))).toBe(true);
+    expect(msgs.some((m) => m.author === "system" && /Ngozi Engineer has joined/.test(m.text))).toBe(true);
   });
 });

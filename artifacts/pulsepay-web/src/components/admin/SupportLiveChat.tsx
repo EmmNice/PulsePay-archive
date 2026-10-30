@@ -57,6 +57,8 @@ interface LiveSession {
   preview: string | null;
   agentName: string | null;
   agentStaffId: string | null;
+  department?: string | null;
+  departmentLabel?: string | null;
   unreadFromCustomer?: number;
   waitingSince: string | null;
   claimedAt: string | null;
@@ -82,6 +84,7 @@ interface CustomerSummary {
   id: string;
   name: string | null;
   email: string | null;
+  phone?: string | null;
   kycTier: string | number | null;
 }
 
@@ -112,15 +115,10 @@ function socketUrl(ticket: string, sinceSeq?: number): string {
   return url.toString();
 }
 
-function maskedAccount(id: string | null | undefined): string {
-  if (!id) return "Unavailable";
-  return `••••${id.slice(-4)}`;
-}
-
-function maskedEmail(email: string | null | undefined): string {
-  if (!email || !email.includes("@")) return "Unavailable";
-  const [local, domain] = email.split("@");
-  return `${local.slice(0, 1) || "•"}•••@${domain}`;
+/** "transactionReference" → "Transaction reference". */
+function readableKey(key: string): string {
+  const words = key.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 export function SupportLiveChat({ adminUserId }: { adminUserId: string }) {
@@ -543,10 +541,7 @@ function Conversation({
       setSession(data.session);
       setEscalation(data.escalation);
       onChanged();
-      toast({
-        title: "Chat taken over",
-        description: "The backend confirmed the assignment and notified the customer.",
-      });
+      toast({ title: "You're in the chat", description: "The customer has been told you've joined." });
     },
     onError: (error: any) => {
       if (activeSessionId.current !== sessionId) return;
@@ -605,13 +600,54 @@ function Conversation({
       setSession(data.session);
       setEscalation(data.escalation);
       onChanged();
-      toast({ title: "Chat resolved", description: "The backend confirmed the resolution." });
+      toast({ title: "Chat resolved" });
     },
     onError: (error: any) => {
       if (activeSessionId.current !== sessionId) return;
       const message = errorText(error, "Could not resolve this chat.");
       setActionError(message);
       toast({ title: "Could not resolve", description: message, variant: "destructive" });
+    },
+  });
+
+  const [passing, setPassing] = useState(false);
+  const [passDept, setPassDept] = useState("");
+  const [passTo, setPassTo] = useState("");
+  const { data: people } = useQuery<{
+    agents: { id: string; name: string; staffId: string; departments: string[]; isYou: boolean }[];
+    departments: { key: string; label: string }[];
+  }>({
+    queryKey: ["/api/admin/support/agents"],
+    queryFn: async () => (await apiRequest("GET", "/api/admin/support/agents")).json(),
+    staleTime: 60_000,
+    enabled: passing,
+  });
+  const chatDept = passDept || session?.department || "CUSTOMER_SUPPORT";
+  const passPeople = (people?.agents ?? []).filter((a) => !a.isYou && a.departments.includes(chatDept));
+
+  const transfer = useMutation({
+    mutationFn: async () =>
+      (
+        await apiRequest("POST", `/api/admin/support/live/${sessionId}/transfer`, {
+          ...(passDept ? { department: passDept } : {}),
+          ...(passTo ? { adminId: passTo } : {}),
+        })
+      ).json(),
+    onMutate: () => setActionError(null),
+    onSuccess: (data: any) => {
+      if (activeSessionId.current !== sessionId) return;
+      ++detailVersion.current;
+      setSession(data.session);
+      setEscalation(data.escalation);
+      setPassing(false);
+      setPassDept("");
+      setPassTo("");
+      onChanged();
+      toast({ title: "Chat passed on" });
+    },
+    onError: (error: any) => {
+      if (activeSessionId.current !== sessionId) return;
+      setActionError(errorText(error, "Could not pass this chat on."));
     },
   });
 
@@ -664,6 +700,7 @@ function Conversation({
           <p className="text-caption text-muted-foreground">
             {session ? STATUS_LABEL[session.status] : "…"}
             {session?.agentName ? ` · ${session.agentName}` : ""}
+            {session?.departmentLabel ? ` · ${session.departmentLabel}` : ""}
           </p>
         </div>
         <div className="ml-auto flex items-center gap-2">
@@ -672,7 +709,7 @@ function Conversation({
             data-testid="live-chat-connection"
           >
             <Circle className={`h-2 w-2 ${live ? "fill-current" : ""}`} />
-            {live ? "Live" : "REST recovery"}
+            {live ? "Live" : "Reconnecting"}
           </span>
           {session?.status === "ESCALATION_PENDING" && (
             <Button
@@ -687,6 +724,16 @@ function Conversation({
                 <Hand className="mr-1.5 h-3.5 w-3.5" />
               )}
               Take Over Chat
+            </Button>
+          )}
+          {canControl && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setPassing((v) => !v)}
+              data-testid="btn-live-chat-pass"
+            >
+              Pass on
             </Button>
           )}
           {!resolved && (
@@ -713,13 +760,56 @@ function Conversation({
         </div>
       )}
 
-      {escalation && (
-        <Dossier
-          escalation={escalation}
-          customer={customer}
-          messages={messages}
-        />
+      {passing && canControl && (
+        <div className="mx-4 mt-3 space-y-2 rounded-lg border border-border/60 p-3" data-testid="live-chat-pass">
+          <div className="grid gap-2 sm:grid-cols-2">
+            <select
+              value={passDept}
+              onChange={(e) => {
+                setPassDept(e.target.value);
+                setPassTo("");
+              }}
+              className="rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+              data-testid="select-live-chat-department"
+            >
+              <option value="">Same department</option>
+              {(people?.departments ?? []).map((d) => (
+                <option key={d.key} value={d.key}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+            <select
+              value={passTo}
+              onChange={(e) => setPassTo(e.target.value)}
+              className="rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+              data-testid="select-live-chat-person"
+            >
+              <option value="">{passDept ? "Anyone in that department" : "Choose a person…"}</option>
+              {passPeople.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name} ({a.staffId})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              onClick={() => transfer.mutate()}
+              disabled={(!passDept && !passTo) || transfer.isPending}
+              data-testid="btn-live-chat-pass-confirm"
+            >
+              {transfer.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Pass chat"}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setPassing(false)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
       )}
+
+      {escalation && <Dossier escalation={escalation} customer={customer} />}
 
       <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4" style={{ maxHeight: 460 }}>
         {messages.map((message) => (
@@ -730,7 +820,7 @@ function Conversation({
 
       {resolved ? (
         <div className="border-t border-border/60 bg-muted/40 px-4 py-3 text-xs text-muted-foreground">
-          This chat is resolved. The persisted transcript remains available for review.
+          This chat is resolved.
         </div>
       ) : (
         <div className="space-y-2 border-t border-border/60 p-3">
@@ -751,10 +841,10 @@ function Conversation({
             rows={2}
             placeholder={
               canControl
-                ? "Type your reply. The customer sees it immediately."
+                ? "Type your reply"
                 : session?.status === "ESCALATION_PENDING"
-                  ? "Take over this chat before replying."
-                  : `Read-only — ${session?.agentName || "another agent"} owns this chat.`
+                  ? "Take over this chat to reply"
+                  : `${session?.agentName || "Another agent"} is handling this chat`
             }
             disabled={!canControl || send.isPending}
             data-testid="input-live-chat-reply"
@@ -774,13 +864,11 @@ function Conversation({
                 </>
               )}
             </Button>
-            <span className="text-caption text-muted-foreground">
-              {canControl
-                ? `Assigned to you as ${session?.agentName || "authenticated support staff"}.`
-                : session?.status === "ESCALATION_PENDING"
-                  ? "Replies and resolution unlock only after the backend confirms takeover."
-                  : `Only ${session?.agentName || "the assigned agent"} can reply or resolve.`}
-            </span>
+            {!canControl && session?.status === "HUMAN_ACTIVE" && (
+              <span className="text-caption text-muted-foreground">
+                {`Only ${session?.agentName || "the assigned agent"} can reply or resolve.`}
+              </span>
+            )}
           </div>
         </div>
       )}
@@ -788,81 +876,62 @@ function Conversation({
   );
 }
 
+/*
+ * What the agent needs before replying: who the customer is, what they gave us, and the
+ * assistant's summary of the problem. Everything in full; the chat below is the full transcript.
+ */
 function Dossier({
   escalation,
   customer,
-  messages,
 }: {
   escalation: EscalationDossier;
   customer: CustomerSummary | null;
-  messages: LiveMessage[];
 }) {
-  const transcript = messages.slice(-8);
-  const referenceDetails = escalation.referenceDetails
-    ? JSON.stringify(escalation.referenceDetails, null, 2)
-    : null;
+  const details = Object.entries(escalation.referenceDetails ?? {}).filter(
+    ([, v]) => v !== null && v !== undefined && String(v).trim() !== "",
+  );
 
   return (
     <section className="m-4 mb-0 space-y-3 rounded-xl border border-border/60 bg-muted/20 p-4" data-testid="live-chat-dossier">
       <div className="flex flex-wrap items-center gap-2">
-        <p className="text-sm font-semibold">Persisted escalation dossier</p>
-        <Badge variant={escalation.priority === "URGENT" ? "warning" : "outline"}>
+        <Badge variant={escalation.priority === "URGENT" || escalation.priority === "HIGH" ? "warning" : "outline"}>
           {escalation.priority}
         </Badge>
         <Badge variant="muted">{escalation.category}</Badge>
+        <span className="text-caption text-muted-foreground">
+          Waiting since {formatDate(escalation.escalatedAt, "d MMM, h:mm a")}
+        </span>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        <DossierField label="Masked customer ID" value={maskedAccount(customer?.id)} mono />
-        <DossierField label="Masked account email" value={maskedEmail(customer?.email)} />
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <DossierField label="Customer" value={customer?.name} />
+        <DossierField label="Email" value={customer?.email} />
+        <DossierField label="Phone" value={customer?.phone} />
         <DossierField label="KYC tier" value={customer?.kycTier == null ? null : String(customer.kycTier)} />
-        <DossierField label="Reference disposition" value={escalation.referenceDisposition.replaceAll("_", " ")} />
-        <DossierField label="Escalated" value={formatDate(escalation.escalatedAt, "d MMM yyyy, h:mm a")} />
-        <DossierField label="Updated" value={formatDate(escalation.updatedAt, "d MMM yyyy, h:mm a")} />
       </div>
 
-      <DossierField label="Deterministic summary" value={escalation.summary} />
-      <DossierField label="Issue description" value={escalation.issueDescription} />
-      <DossierField label="Reference details" value={referenceDetails} mono />
-      <DossierField label="Troubleshooting already attempted" value={escalation.troubleshootingContext} />
-      <DossierField label="Missing fields / information" value={escalation.missingInformation} />
-      <DossierField label="Escalation reason" value={escalation.reason} />
-
-      {(escalation.assignedAt || escalation.resolvedAt) && (
-        <div className="grid gap-3 sm:grid-cols-2">
-          <DossierField
-            label="Assignment"
-            value={
-              escalation.assignedAt
-                ? `${escalation.assignedStaffName || "Assigned staff"} · ${formatDate(escalation.assignedAt, "d MMM yyyy, h:mm a")}`
-                : null
-            }
-          />
-          <DossierField
-            label="Resolution"
-            value={
-              escalation.resolvedAt
-                ? `${escalation.resolvedByStaffName || "Support staff"} · ${formatDate(escalation.resolvedAt, "d MMM yyyy, h:mm a")}${
-                    escalation.resolutionCode ? ` · ${escalation.resolutionCode}` : ""
-                  }${escalation.resolutionNotes ? ` — ${escalation.resolutionNotes}` : ""}`
-                : null
-            }
-          />
+      {details.length > 0 && (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" data-testid="live-chat-customer-details">
+          {details.map(([key, value]) => (
+            <DossierField
+              key={key}
+              label={readableKey(key)}
+              value={typeof value === "object" ? JSON.stringify(value) : String(value)}
+              mono
+            />
+          ))}
         </div>
       )}
 
-      <div>
-        <p className="text-overline font-semibold text-muted-foreground">Recent transcript</p>
-        {transcript.length === 0 ? (
-          <p className="mt-1 text-xs text-muted-foreground">No persisted messages yet.</p>
-        ) : (
-          <div className="mt-1 max-h-44 space-y-1 overflow-y-auto rounded-lg border border-border/60 bg-card p-3">
-            {transcript.map((message) => (
-              <p key={message.seq} className="text-xs leading-relaxed">
-                <span className="font-semibold capitalize">{message.author}:</span> {message.text}
-              </p>
-            ))}
-          </div>
+      <div className="rounded-lg border border-border/60 bg-card p-3" data-testid="live-chat-ai-summary">
+        <p className="text-overline font-semibold text-muted-foreground">AI summary</p>
+        <p className="mt-1 whitespace-pre-wrap text-sm">
+          {escalation.summary || escalation.issueDescription || "No summary yet."}
+        </p>
+        {escalation.summary && escalation.issueDescription && escalation.issueDescription !== escalation.summary && (
+          <p className="mt-2 whitespace-pre-wrap text-xs text-muted-foreground">
+            In their words: {escalation.issueDescription}
+          </p>
         )}
       </div>
     </section>
@@ -874,7 +943,7 @@ function DossierField({ label, value, mono = false }: { label: string; value: st
     <div>
       <p className="text-overline font-semibold text-muted-foreground">{label}</p>
       <p className={`mt-0.5 whitespace-pre-wrap text-xs ${mono ? "font-mono" : ""}`}>
-        {value || <span className="text-muted-foreground">Not provided</span>}
+        {value || <span className="text-muted-foreground">—</span>}
       </p>
     </div>
   );

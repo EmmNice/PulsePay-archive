@@ -25,6 +25,7 @@ import {
 } from "./status.js";
 import { defaultSubject, initialPriority, isSensitiveIssue } from "./taxonomy.js";
 import { deadlinesFor, evaluateSla, isTicketPriority } from "./sla.js";
+import { DEFAULT_DESK_DEPARTMENT } from "./departments.js";
 import {
   alertPublicEnquiryReceived,
   notifyAgentReply,
@@ -36,6 +37,18 @@ import {
 } from "./notify.js";
 
 export type ActorType = "customer" | "agent" | "ai" | "system";
+
+type DeskScope = { all: true } | { all: false; departments: string[]; includeDefault: boolean };
+
+/** The SQL for "cases in the queues this agent works". Undefined means no limit. */
+function scopeCondition(scope?: DeskScope) {
+  if (!scope || scope.all) return undefined;
+  const parts: any[] = [];
+  if (scope.departments.length) parts.push(inArray(supportTickets.department, scope.departments));
+  if (scope.includeDefault) parts.push(isNull(supportTickets.department));
+  // An agent with no queue sees nothing, rather than everything.
+  return parts.length ? or(...parts) : sql`false`;
+}
 
 export interface Actor {
   type: ActorType;
@@ -650,27 +663,49 @@ export const TicketService = {
     return updated;
   },
 
-  /** Hand a held case to another agent, with an optional note for them. */
-  async transfer(ticketId: number, toAdminId: string, toName: string, actor: Actor, note: string | null) {
+  /**
+   * Pass a case on. With `to` it goes straight to that person; without, it returns to the
+   * department's Unassigned queue. The handover note is staff-only.
+   */
+  async transfer(
+    ticketId: number,
+    actor: Actor,
+    move: {
+      department: string | null;
+      departmentLabel: string;
+      departmentChanged: boolean;
+      to: { id: string; name: string } | null;
+      note: string | null;
+    },
+  ) {
     const [updated] = await db
       .update(supportTickets)
-      .set({ assignedToAdminId: toAdminId, assignedToName: toName, assignedAt: new Date(), updatedAt: new Date() })
+      .set({
+        department: move.department,
+        assignedToAdminId: move.to?.id ?? null,
+        assignedToName: move.to?.name ?? null,
+        assignedAt: move.to ? new Date() : null,
+        updatedAt: new Date(),
+      })
       .where(eq(supportTickets.id, ticketId))
       .returning();
     if (!updated) return null;
+    const where = move.to
+      ? `${move.to.name}${move.departmentChanged ? ` in ${move.departmentLabel}` : ""}`
+      : `the ${move.departmentLabel} queue`;
     await recordEvent({
       ticketId,
-      type: "transferred",
+      type: move.departmentChanged ? "transferred_department" : "transferred",
       actor,
-      detail: `Passed from ${actor.name} to ${toName}${note ? `: ${note}` : ""}`,
+      detail: `Passed from ${actor.name} to ${where}${move.note ? `: ${move.note}` : ""}`,
     });
-    if (note) {
+    if (move.note) {
       await this.addMessage({
         ticketId,
         authorType: "agent",
         authorId: actor.id ?? null,
         authorName: actor.name,
-        body: `Handover to ${toName}: ${note}`,
+        body: `Handover to ${where}: ${move.note}`,
         isInternalNote: true,
       });
     }
@@ -681,7 +716,8 @@ export const TicketService = {
   async setCustomerUploads(ticketId: number, open: boolean, actor: Actor) {
     const [updated] = await db
       .update(supportTickets)
-      .set({ customerUploadsOpen: open, updatedAt: new Date() })
+      // Closing locks uploads, so a new report's upload window does not reopen them.
+      .set({ customerUploadsOpen: open, customerUploadsLocked: !open, updatedAt: new Date() })
       .where(eq(supportTickets.id, ticketId))
       .returning();
     if (!updated) return null;
@@ -786,8 +822,19 @@ export const TicketService = {
     unassigned?: boolean;
     search?: string;
     limit?: number;
+    scope?: DeskScope;
+    department?: string;
   }) {
     const conditions: any[] = [];
+    const scoped = scopeCondition(params.scope);
+    if (scoped) conditions.push(scoped);
+    if (params.department) {
+      conditions.push(
+        params.department === DEFAULT_DESK_DEPARTMENT
+          ? or(isNull(supportTickets.department), eq(supportTickets.department, DEFAULT_DESK_DEPARTMENT))
+          : eq(supportTickets.department, params.department),
+      );
+    }
     if (params.status?.length) conditions.push(inArray(supportTickets.status, params.status));
     if (params.assignedTo) conditions.push(eq(supportTickets.assignedToAdminId, params.assignedTo));
     if (params.unassigned) conditions.push(isNull(supportTickets.assignedToAdminId));
@@ -838,10 +885,12 @@ export const TicketService = {
     }));
   },
 
-  async adminCounts(agentId?: string) {
+  async adminCounts(agentId?: string, scope?: DeskScope) {
+    const scoped = scopeCondition(scope);
     const rows = await db
       .select({ status: supportTickets.status, count: sql<number>`count(*)::int` })
       .from(supportTickets)
+      .where(scoped)
       .groupBy(supportTickets.status);
     const byStatus = Object.fromEntries(rows.map((r) => [r.status, r.count]));
     const open = OPEN_STATUSES.reduce((sum, s) => sum + (byStatus[s] ?? 0), 0);
@@ -854,7 +903,7 @@ export const TicketService = {
           : sql<number>`0`,
       })
       .from(supportTickets)
-      .where(inArray(supportTickets.status, [...OPEN_STATUSES]));
+      .where(scoped ? and(scoped, inArray(supportTickets.status, [...OPEN_STATUSES])) : inArray(supportTickets.status, [...OPEN_STATUSES]));
     return { byStatus, open, unassigned: held?.unassigned ?? 0, mine: held?.mine ?? 0 };
   },
 

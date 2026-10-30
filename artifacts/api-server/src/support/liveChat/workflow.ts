@@ -1,5 +1,6 @@
 import { assistantReply, type AssistantTurn } from "./assistant.js";
 import * as store from "./store.js";
+import { redactForModel } from "../../ai/redact.js";
 import {
   applyKnowledge,
   collectFromCustomer,
@@ -143,7 +144,8 @@ export async function processSupportTurn(params: {
   }
 
   const bareHumanRequest = isBareHumanRequest(params.message);
-  const modelSafeMessage = redactSupportText(params.message);
+  // The agent sees the customer's numbers; the language model does not need long ones.
+  const modelSafeMessage = redactForModel(redactSupportText(params.message)).text;
   const outcome = bareHumanRequest
     ? null
     : await assistantReply({ user: params.user, message: modelSafeMessage, history: params.history });

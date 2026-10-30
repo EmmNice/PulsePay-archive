@@ -82,6 +82,17 @@ const SOURCE_LABEL: Record<string, string> = {
 
 const PRIORITY_TONE: Record<string, "warning" | "destructive"> = { high: "warning", urgent: "destructive" };
 
+/** Same list and labels as the server (api-server/src/support/departments.ts). */
+const DEPARTMENT_OPTIONS = [
+  { key: "CUSTOMER_SUPPORT", label: "Customer Support" },
+  { key: "ENGINEERING", label: "Technical (Engineering)" },
+  { key: "COMPLIANCE", label: "Compliance" },
+  { key: "FINANCE", label: "Finance" },
+  { key: "RISK", label: "Risk" },
+  { key: "OPERATIONS", label: "Operations" },
+  { key: "EXECUTIVE", label: "Executive" },
+];
+
 /** "5m", "3h", "2d": how long a case has waited, at a glance. */
 function age(iso: string): string {
   const ms = Date.now() - new Date(iso).getTime();
@@ -114,6 +125,7 @@ interface QueueTicket {
   aiAssisted: boolean;
   assignedToAdminId: string | null;
   assignedToName?: string | null;
+  department?: string | null;
   transactionReference: string | null;
   createdAt: string;
   updatedAt: string;
@@ -132,15 +144,22 @@ export function SupportCenter({
   const [filter, setFilter] = useState<QueueFilter>("unassigned");
   const [search, setSearch] = useState("");
   const [activeReference, setActiveReference] = useState<string | null>(null);
+  const [caseNumber, setCaseNumber] = useState("");
+  const [deptFilter, setDeptFilter] = useState("");
   const [creating, setCreating] = useState(false);
 
-  const queueKey = ["/api/admin/support/tickets", filter, search];
-  const { data: queue, isLoading } = useQuery<{ tickets: QueueTicket[]; counts: QueueCounts }>({
+  const queueKey = ["/api/admin/support/tickets", filter, search, deptFilter];
+  const { data: queue, isLoading } = useQuery<{
+    tickets: QueueTicket[];
+    counts: QueueCounts;
+    agent?: { department: string | null; isSuperAdmin: boolean };
+  }>({
     queryKey: queueKey,
     queryFn: async () => {
       const params = new URLSearchParams();
       if (filter !== "all") params.set("filter", filter);
       if (search.trim()) params.set("search", search.trim());
+      if (deptFilter) params.set("department", deptFilter);
       const res = await apiRequest("GET", `/api/admin/support/tickets?${params}`);
       return await res.json();
     },
@@ -163,6 +182,13 @@ export function SupportCenter({
 
   const tickets = queue?.tickets ?? [];
   const counts: QueueCounts = queue?.counts ?? {};
+  // Opens any case by its number. The server decides whether this agent may see it.
+  const openByNumber = () => {
+    const digits = caseNumber.replace(/\D/g, "");
+    if (digits.length !== 6) return;
+    setCaseNumber("");
+    setActiveReference(`PP-${digits}`);
+  };
 
   return (
     <div className="space-y-4">
@@ -177,6 +203,41 @@ export function SupportCenter({
             data-testid="input-support-search"
           />
         </div>
+        <form
+          className="flex items-center gap-1.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            openByNumber();
+          }}
+        >
+          <Input
+            value={caseNumber}
+            onChange={(e) => setCaseNumber(e.target.value)}
+            placeholder="Case number, e.g. PP-519207"
+            className="h-10 w-56 font-mono"
+            aria-label="Open a case by its number"
+            data-testid="input-open-case-number"
+          />
+          <Button type="submit" variant="outline" className="h-10" disabled={caseNumber.replace(/\D/g, "").length !== 6} data-testid="btn-open-case-number">
+            Open
+          </Button>
+        </form>
+        {queue?.agent?.isSuperAdmin && (
+          <select
+            value={deptFilter}
+            onChange={(e) => setDeptFilter(e.target.value)}
+            className="h-10 rounded-md border border-border bg-background px-2 text-sm"
+            aria-label="Department"
+            data-testid="select-queue-department"
+          >
+            <option value="">All departments</option>
+            {DEPARTMENT_OPTIONS.map((d) => (
+              <option key={d.key} value={d.key}>
+                {d.label}
+              </option>
+            ))}
+          </select>
+        )}
         <Button onClick={() => setCreating(true)} className="h-10 gap-1.5" data-testid="button-new-support-case">
           <Plus className="h-4 w-4" /> New case
         </Button>
@@ -263,6 +324,9 @@ export function SupportCenter({
                     <Badge variant={STATUS_TONE[t.status] ?? "info"}>{humanise(t.status)}</Badge>
                     {PRIORITY_TONE[t.priority] && <Badge variant={PRIORITY_TONE[t.priority]}>{humanise(t.priority)}</Badge>}
                     <span className="font-mono text-micro text-muted-foreground">{t.reference}</span>
+                    {t.department && t.department !== "CUSTOMER_SUPPORT" && (
+                      <Badge variant="outline">{DEPARTMENT_OPTIONS.find((d) => d.key === t.department)?.label ?? t.department}</Badge>
+                    )}
                     <span className="text-micro text-muted-foreground">· {SOURCE_LABEL[t.source] ?? t.source}</span>
                     {t.aiAssisted && (
                       <span className="inline-flex items-center gap-1 text-micro text-muted-foreground">
@@ -320,6 +384,7 @@ function TicketWorkspace({
   const [askForInfo, setAskForInfo] = useState(false);
   const [allowUploads, setAllowUploads] = useState(true);
   const [transferTo, setTransferTo] = useState("");
+  const [transferDept, setTransferDept] = useState("");
   const [transferNote, setTransferNote] = useState("");
   const [confirmTakeOver, setConfirmTakeOver] = useState(false);
   const [pickingTx, setPickingTx] = useState(false);
@@ -336,13 +401,14 @@ function TicketWorkspace({
   const selectedResolveOutcome = outcomes.find((o) => o.code === resolutionCode);
 
   const key = ["/api/admin/support/tickets", reference];
-  const { data, isLoading } = useQuery<any>({
+  const { data, isLoading, error: loadError } = useQuery<any>({
     queryKey: key,
     queryFn: async () => {
       const res = await apiRequest("GET", `/api/admin/support/tickets/${reference}`);
       return await res.json();
     },
     refetchInterval: 15_000,
+    retry: false,
   });
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: key });
@@ -409,24 +475,36 @@ function TicketWorkspace({
     onError: fail,
   });
 
-  const { data: agentData } = useQuery<{ agents: { id: string; name: string; staffId: string; isYou: boolean }[] }>({
+  const { data: agentData } = useQuery<{
+    agents: { id: string; name: string; staffId: string; isYou: boolean; departments: string[] }[];
+    departments: { key: string; label: string }[];
+  }>({
     queryKey: ["/api/admin/support/agents"],
     queryFn: async () => (await apiRequest("GET", "/api/admin/support/agents")).json(),
     staleTime: 60_000,
   });
-  const otherAgents = (agentData?.agents ?? []).filter((a) => !a.isYou);
+  // People who work the department the case would land in.
+  const landingDept = transferDept || data?.ticket?.department || "CUSTOMER_SUPPORT";
+  const otherAgents = (agentData?.agents ?? []).filter((a) => !a.isYou && a.departments?.includes(landingDept));
+  const departments = agentData?.departments ?? [];
 
   const transfer = useMutation({
     mutationFn: async () =>
       apiRequest("POST", `/api/admin/support/tickets/${reference}/transfer`, {
-        adminId: transferTo,
+        ...(transferDept ? { department: transferDept } : {}),
+        ...(transferTo ? { adminId: transferTo } : {}),
         note: transferNote.trim() || undefined,
       }),
     onSuccess: () => {
-      const name = otherAgents.find((a) => a.id === transferTo)?.name ?? "the other agent";
+      const name = otherAgents.find((a) => a.id === transferTo)?.name;
+      const dept = departments.find((d) => d.key === transferDept)?.label;
       setTransferTo("");
+      setTransferDept("");
       setTransferNote("");
-      toast({ title: "Case passed on", description: `${name} now holds this case.` });
+      toast({
+        title: "Case passed on",
+        description: name ? `${name} now holds this case.` : `It is waiting in the ${dept ?? "department"} queue.`,
+      });
       onBack();
     },
     onError: fail,
@@ -473,6 +551,24 @@ function TicketWorkspace({
     },
   });
 
+  if (loadError && !data) {
+    return (
+      <div className="space-y-4">
+        <button
+          onClick={onBack}
+          className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
+          data-testid="btn-back-to-queue"
+        >
+          <ArrowLeft className="h-4 w-4" /> Back to queue
+        </button>
+        <div className="mx-auto max-w-xl rounded-xl border border-border/60 bg-card p-5 text-sm" data-testid="support-case-unavailable">
+          <p className="font-semibold text-foreground">You can't open case {reference}</p>
+          <p className="mt-1 text-muted-foreground">{(loadError as Error)?.message || "It may not exist."}</p>
+        </div>
+      </div>
+    );
+  }
+
   if (isLoading || !data) {
     return (
       <div className="flex justify-center py-16">
@@ -513,31 +609,32 @@ function TicketWorkspace({
             <Lock className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
             <p>
               {heldBy
-                ? `${heldBy} is handling this case${t.assignedAt ? ` (since ${formatDate(t.assignedAt, "d MMM, h:mm a")})` : ""}. Take it over to read and work on it.`
-                : "Nobody has taken this case yet. Take it to read the details and reply."}
+                ? `${heldBy} is handling this case${t.assignedAt ? ` (since ${formatDate(t.assignedAt, "d MMM, h:mm a")})` : ""}. Ask them to pass it to you if you need it.`
+                : `This case is waiting in the ${t.departmentLabel ?? "support"} queue. Take it to read the details and reply.`}
             </p>
           </div>
 
           {!data.canHandleCases ? (
             <p className="mt-3 text-sm text-warning">
-              Your account doesn't have the Support role, so you can't take cases. Ask a super admin to add it.
+              Your account isn't set up to work support cases. Ask a super admin to add the Support role or a department.
             </p>
           ) : !heldBy ? (
             <Button className="mt-4 w-full" onClick={() => assign.mutate(false)} disabled={assign.isPending} data-testid="btn-assign-self">
               {assign.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <><UserPlus className="mr-1.5 h-4 w-4" /> Take this case</>}
             </Button>
-          ) : !confirmTakeOver ? (
+          ) : !data.canTakeOver ? null : !confirmTakeOver ? (
+            // Super admins only: reassigning a case from someone who is away.
             <Button variant="outline" className="mt-4 w-full" onClick={() => setConfirmTakeOver(true)} data-testid="btn-take-over">
-              <UserPlus className="mr-1.5 h-4 w-4" /> Take over
+              <UserPlus className="mr-1.5 h-4 w-4" /> Reassign to me
             </Button>
           ) : (
             <div className="mt-4 space-y-2 rounded-lg border border-warning/40 bg-warning-surface/40 p-3">
               <p className="text-sm text-foreground">
-                {heldBy} will lose this case and it will move to you. The timeline records the take-over.
+                {heldBy} will lose this case and it will move to you. This is recorded on the case and in the audit log.
               </p>
               <div className="flex gap-2">
                 <Button size="sm" onClick={() => assign.mutate(true)} disabled={assign.isPending} data-testid="btn-confirm-take-over">
-                  {assign.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Yes, take over"}
+                  {assign.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Yes, reassign"}
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => setConfirmTakeOver(false)}>
                   Cancel
@@ -1031,22 +1128,40 @@ function TicketWorkspace({
             <div className="mt-3 space-y-2">
               <div className="space-y-1.5 rounded-lg border border-border/60 p-2.5" data-testid="support-transfer">
                 <p className="flex items-center gap-1.5 text-micro font-semibold text-foreground">
-                  <Users className="h-3.5 w-3.5" /> You hold this case
+                  <Users className="h-3.5 w-3.5" /> You hold this case · {ticket.departmentLabel}
                 </p>
+                <select
+                  value={transferDept}
+                  onChange={(e) => {
+                    setTransferDept(e.target.value);
+                    setTransferTo("");
+                  }}
+                  className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
+                  data-testid="select-transfer-department"
+                >
+                  <option value="">Keep in {ticket.departmentLabel}</option>
+                  {departments
+                    .filter((d) => d.key !== ticket.department)
+                    .map((d) => (
+                      <option key={d.key} value={d.key}>
+                        Send to {d.label}
+                      </option>
+                    ))}
+                </select>
                 <select
                   value={transferTo}
                   onChange={(e) => setTransferTo(e.target.value)}
                   className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
                   data-testid="select-transfer-agent"
                 >
-                  <option value="">Pass to another agent…</option>
+                  <option value="">{transferDept ? "Anyone in that department" : "Pass to a person…"}</option>
                   {otherAgents.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.name} ({a.staffId})
                     </option>
                   ))}
                 </select>
-                {transferTo && (
+                {(transferTo || transferDept) && (
                   <>
                     <Textarea
                       value={transferNote}
@@ -1068,7 +1183,14 @@ function TicketWorkspace({
                   </>
                 )}
                 {agentData && otherAgents.length === 0 && (
-                  <p className="text-micro text-muted-foreground">No other support agents are active.</p>
+                  <p className="text-micro text-muted-foreground">
+                    Nobody else works {transferDept ? "that department" : "this department"} right now.
+                  </p>
+                )}
+                {transferDept && (
+                  <p className="text-micro text-muted-foreground">
+                    Once it moves, only that department can open the case.
+                  </p>
                 )}
               </div>
 
