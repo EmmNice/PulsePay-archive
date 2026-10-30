@@ -16,6 +16,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as Clipboard from 'expo-clipboard';
+import { MenuIcon } from '@/components/MenuList';
 import { useColors } from '@/hooks/useColors';
 import { api, ApiError, newIdempotencyKey } from '@/lib/api';
 import { describePinWeakness } from '@/lib/pinPolicy';
@@ -841,9 +842,7 @@ function CardDetailScreen() {
                 {walletProvisioningOn && (
                   <View style={[styles.revealCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 }]}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                      <View style={{ width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: `${colors.primary}1F` }}>
-                        <Feather name="smartphone" size={17} color={colors.primary} />
-                      </View>
+                      <MenuIcon name="smartphone" />
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text style={{ color: colors.foreground, fontSize: 15, fontWeight: '600' }}>Add to {payName}</Text>
                         <Text style={{ color: colors.mutedForeground, fontSize: 13, marginTop: 2 }}>
@@ -1613,9 +1612,7 @@ function CardDetailScreen() {
                           },
                         ]}
                       >
-                        <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
-                          <Feather name="repeat" size={17} color={colors.primary} />
-                        </View>
+                        <MenuIcon name="repeat" />
                         <View style={{ flex: 1 }}>
                           <Text style={[styles.rowLabel, { color: colors.foreground }]}>
                             {token.merchantName}
@@ -1890,9 +1887,7 @@ function ToggleRow({
         disabled && { opacity: 0.6 },
       ]}
     >
-      <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
-        <Feather name={icon} size={17} color={colors.primary} />
-      </View>
+      <MenuIcon name={icon} />
       {}
       <View style={{ flex: 1, minWidth: 0, marginRight: 10 }}>
         <View style={styles.rowLabelLine}>
@@ -1967,9 +1962,7 @@ function SettingsRow({
       activeOpacity={0.7}
       accessibilityRole="button"
     >
-      <View style={[styles.rowIcon, { backgroundColor: `${tint}18` }]}>
-        <Feather name={icon} size={17} color={tint} />
-      </View>
+      <MenuIcon name={icon} tone={destructive ? 'destructive' : 'default'} />
       <View style={{ flex: 1 }}>
         <View style={styles.rowLabelLine}>
           <Text style={[styles.rowLabel, { color: destructive ? colors.destructive : colors.foreground }]}>

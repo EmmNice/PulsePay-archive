@@ -186,8 +186,9 @@ describe('the Security screen layout', () => {
     }
   });
 
-  it('tints the icon tiles with the brand colour rather than a neutral', () => {
-    expect(src).toContain('backgroundColor: `${colors.primary}18`');
+  it('draws its row icons with the shared filled tile used on More and Services', () => {
+    expect(src).toContain('<MenuIcon');
+    expect(src).not.toContain('backgroundColor: `${colors.primary}18`');
     expect(src).not.toContain('backgroundColor: colors.muted');
   });
 

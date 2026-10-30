@@ -35,7 +35,9 @@ function TransactionItemComponent({ tx, myWalletId, onPress, inset = false, last
   const iconName = (meta.icon as keyof typeof Feather.glyphMap) ?? 'activity';
   // A small arrow on the icon says which way the money went; the icon itself stays neutral.
   const badgeColor = isCredit ? colors.credit : colors.destructive;
-  const amountColor = isCredit ? colors.credit : colors.foreground;
+  // Money in is green, money out is the text colour, and anything still pending is yellow.
+  const pending = status.tone === 'pending';
+  const amountColor = pending ? colors.warning : isCredit ? colors.credit : colors.foreground;
   const failed = status.tone === 'destructive';
 
   const title = txTitle(tx, myWalletId);

@@ -492,7 +492,7 @@ export default function Dashboard() {
                         </p>
                       </div>
                       <div className="text-right shrink-0">
-                        <p className={`font-bold text-sm tabular-nums ${incoming ? "text-money-in" : "text-foreground"}`}>
+                        <p className={`font-bold text-sm tabular-nums ${["pending","processing"].includes(String(t.status ?? "").toLowerCase()) ? "text-pending" : incoming ? "text-money-in" : "text-foreground"}`}>
                           {incoming ? "+" : "-"}₦{Number(t.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 })}
                         </p>
                         <p className={`text-xs font-medium mt-0.5 ${incoming ? "text-money-in/70" : "text-muted-foreground"}`}>

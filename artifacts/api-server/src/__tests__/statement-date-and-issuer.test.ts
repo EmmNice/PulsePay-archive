@@ -30,13 +30,13 @@ describe("the date cell is two lines, and both of them fit", () => {
 
   it("splits the timestamp into a date and a time rather than one wrappable string", () => {
     expect(rowDateParts(new Date("2026-08-15T16:57:00Z"))).toEqual({
-      date: "15 Aug 26",
+      date: "15 Aug 2026",
       time: "17:57",
     });
   });
 
   it("still composes the single-line form from the same parts", () => {
-    expect(rowDateTime(new Date("2026-08-15T16:57:00Z"))).toBe("15 Aug 26, 17:57");
+    expect(rowDateTime(new Date("2026-08-15T16:57:00Z"))).toBe("15 Aug 2026, 17:57");
   });
 
   it("renders a missing date as a dash with no orphan time", () => {
@@ -46,7 +46,7 @@ describe("the date cell is two lines, and both of them fit", () => {
 
   it("fits the widest date of any month on one line", () => {
     for (const month of MONTHS) {
-      const widest = `30 ${month} 26`;
+      const widest = `30 ${month} 2026`;
       expect(
         width(widest, BODY_PT),
         `"${widest}" needs ${width(widest, BODY_PT).toFixed(2)}pt but the date column ` +
@@ -60,7 +60,7 @@ describe("the date cell is two lines, and both of them fit", () => {
   });
 
   it("keeps a real margin, not a rounding error", () => {
-    const widest = Math.max(...MONTHS.map((m) => width(`30 ${m} 26`, BODY_PT)));
+    const widest = Math.max(...MONTHS.map((m) => width(`30 ${m} 2026`, BODY_PT)));
     expect(box - widest).toBeGreaterThan(3);
   });
 

@@ -316,7 +316,7 @@ export default function Transactions() {
                   </div>
                   {}
                   <div className="text-right shrink-0">
-                    <p className={"font-bold text-sm " + (incoming ? "text-money-in" : "text-foreground")}>
+                    <p className={"font-bold text-sm " + (["pending","processing"].includes(String(t.status ?? "").toLowerCase()) ? "text-pending" : incoming ? "text-money-in" : "text-foreground")}>
                       {incoming ? "+" : "-"}{fmt(amt)}
                     </p>
                     <span className={"text-micro font-semibold px-1.5 py-0.5 rounded-full " + (t.status === "completed" || t.status === "successful" ? "bg-success-surface text-success" : t.status === "pending" ? "bg-pending-surface text-pending" : "bg-destructive-surface text-destructive")}>

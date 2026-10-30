@@ -13,6 +13,7 @@ import {
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
+import { MenuIcon } from '@/components/MenuList';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { useAccountNumber } from '@/hooks/useAccountNumber';
@@ -294,9 +295,7 @@ function SettingsScreen() {
                 accessibilityRole="button"
                 testID="settings-open-security"
               >
-                <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
-                  <Feather name="lock" size={18} color={colors.primary} />
-                </View>
+                <MenuIcon name="lock" />
                 <View style={styles.rowText}>
                   <Text style={[styles.rowLabel, { color: colors.foreground }]}>Biometric unlock</Text>
                   {}
@@ -311,9 +310,7 @@ function SettingsScreen() {
             {}
             {Platform.OS !== 'web' && quickHardware && (
               <View style={[styles.row, { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth }]}>
-                <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
-                  <Feather name="user-check" size={18} color={colors.primary} />
-                </View>
+                <MenuIcon name="user-check" />
                 <View style={styles.rowText}>
                   <Text style={[styles.rowLabel, { color: colors.foreground }]}>Quick sign-in</Text>
                   <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
@@ -339,9 +336,7 @@ function SettingsScreen() {
                 accessibilityLabel={`Auto-lock app, currently ${LOCK_MODE_LABELS[lockMode]}`}
                 testID="settings-open-lock-sheet"
               >
-                <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
-                  <Feather name="clock" size={18} color={colors.primary} />
-                </View>
+                <MenuIcon name="clock" />
                 <View style={styles.rowText}>
                   <Text style={[styles.rowLabel, { color: colors.foreground }]}>Auto-Lock App</Text>
                   <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
@@ -369,9 +364,7 @@ function SettingsScreen() {
             <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>NOTIFICATIONS</Text>
             <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
               <View style={styles.row}>
-                <View style={[styles.rowIcon, { backgroundColor: `${colors.success}18` }]}>
-                  <Feather name="bell" size={18} color={colors.success} />
-                </View>
+                <MenuIcon name="bell" />
                 <View style={styles.rowText}>
                   <Text style={[styles.rowLabel, { color: colors.foreground }]}>
                     Transaction alerts

@@ -15,6 +15,7 @@ import {
 import { router } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
+import { MenuIcon } from '@/components/MenuList';
 import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
@@ -277,9 +278,7 @@ function NotificationsScreen() {
                 onPress={() => openNotification(item)}
                 accessibilityRole="button"
               >
-                <View style={[styles.rowIcon, { backgroundColor: `${tone}18` }]}>
-                  <Feather name={icon} size={18} color={tone} />
-                </View>
+                <MenuIcon name={icon} />
                 <View style={styles.rowBody}>
                   <View style={styles.rowTop}>
                     <Text

@@ -10,6 +10,7 @@ import {
 import { router, useFocusEffect } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
+import { MenuIcon } from '@/components/MenuList';
 import { useColors } from '@/hooks/useColors';
 import { useBalanceVisibility } from '@/hooks/useBalanceVisibility';
 import { hasAppPasscode, removeAppPasscode } from '@/lib/appPasscode';
@@ -381,13 +382,7 @@ function SecurityCenterScreen() {
                   ]}
                 >
                   {/* Branded tile, matching the rows above and the Settings screen. */}
-                  <View style={[styles.sessionIcon, { backgroundColor: `${colors.primary}18` }]}>
-                    <Feather
-                      name={deviceIconName(s.deviceInfo) as keyof typeof Feather.glyphMap}
-                      size={16}
-                      color={colors.primary}
-                    />
-                  </View>
+                  <MenuIcon name={deviceIconName(s.deviceInfo) as keyof typeof Feather.glyphMap} />
                   <View style={{ flex: 1 }}>
                     <View style={styles.sessionTop}>
                       {/*
@@ -504,9 +499,7 @@ function Row({
         two security-adjacent screens should not look like they came from different
         apps.
       */}
-      <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
-        <Feather name={icon} size={16} color={colors.primary} />
-      </View>
+      <MenuIcon name={icon} />
       <View style={{ flex: 1 }}>
         <Text style={[styles.rowTitle, { color: colors.foreground }]}>{title}</Text>
         <Text style={[styles.rowSub, { color: colors.mutedForeground }]}>{subtitle}</Text>

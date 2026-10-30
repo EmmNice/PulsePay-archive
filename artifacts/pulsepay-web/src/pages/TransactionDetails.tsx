@@ -176,7 +176,7 @@ export default function TransactionDetails() {
           {}
           <div className="p-5 text-center border-b border-border/40">
             <p className="text-xs text-muted-foreground mb-1">{incoming ? "Amount Received" : "Amount Sent"}</p>
-            <p className={cn("text-2xl font-bold", incoming ? "text-money-in" : "text-foreground")}>
+            <p className={cn("text-2xl font-bold", ["pending","processing"].includes(String(tx.status ?? "").toLowerCase()) ? "text-pending" : incoming ? "text-money-in" : "text-foreground")}>
               {incoming ? "+" : "-"}{fmt(tx.amount)}
             </p>
           </div>

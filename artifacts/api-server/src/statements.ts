@@ -28,8 +28,7 @@ import {
   registerStatementFonts,
   shortDate,
   shortReference,
-  verificationUrl,
-} from "./statement-format";
+  verificationUrl, CREDIT_INK, PENDING_INK, FAILED_INK, VOID_INK } from "./statement-format";
 
 export interface StatementRow {
   date: Date | null;
@@ -395,10 +394,23 @@ export async function assembleStatement(params: {
       fee = feeByTransferId.get(xfer[1])!;
     }
     if (fee == null && FEE_TRANSACTION_TYPES.has(r.type)) fee = amount;
-    if (fee != null) fees += fee;
-
-    if (isCredit) credits += amount;
-    else debits += amount;
+    /*
+     * Totals count only money that actually moved. A failed or reversed purchase that never
+     * left the wallet would otherwise inflate "Total money out" while the balances say nothing
+     * happened. Balance snapshots are the evidence when present; otherwise the status is.
+     */
+    const before = r.availableBalanceBefore != null ? Number(r.availableBalanceBefore) : null;
+    const after = r.availableBalanceAfter != null ? Number(r.availableBalanceAfter) : null;
+    const presented = presentStatus(r.status);
+    const moved =
+      before != null && after != null
+        ? Math.abs(after - before) > 0.000001
+        : presented !== "Failed" && presented !== "Reversed";
+    if (moved) {
+      if (fee != null) fees += fee;
+      if (isCredit) credits += amount;
+      else debits += amount;
+    }
 
     const bankTransferPublicReference =
       r.type === "bank_transfer"
@@ -454,8 +466,8 @@ export const PAGE_MARGIN = { top: 44, bottom: 58, left: 34, right: 34 };
 export const CONTENT_WIDTH = 595.28 - PAGE_MARGIN.left - PAGE_MARGIN.right;
 
 export const COLS = [
-  { key: "date", label: "Date", w: 66, align: "left" as const },
-  { key: "desc", label: "Description", w: 184, align: "left" as const },
+  { key: "date", label: "Date", w: 78, align: "left" as const },
+  { key: "desc", label: "Description", w: 172, align: "left" as const },
   { key: "debit", label: "Debit", w: 75, align: "right" as const },
   { key: "credit", label: "Credit", w: 75, align: "right" as const },
   { key: "fee", label: "Fees", w: 52, align: "right" as const },
@@ -466,6 +478,8 @@ const BODY_PT = 10;
 const SUB_PT = 7.5;
 
 const DESC_MAX_LINES = 2;
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStream): void {
   const doc = new PDFDocument({
@@ -549,6 +563,7 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     ["Phone", data.customer.phone ?? "Not on file"],
   ];
   const accountLines: Array<[string, string]> = [
+    ["Account name", data.account.accountName ?? data.customer.name],
     ["Account number", data.account.accountNumber ?? "Not provisioned"],
     ["Account provider", ISSUER.fullName],
     ["Account type", data.account.accountType],
@@ -579,6 +594,13 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     ["TOTAL MONEY OUT", amount(data.totals.debits), false],
     ["CLOSING BALANCE", amount(data.closingBalance), true],
   ];
+  const settled = data.rows.filter((r) => r.status !== "Failed" && r.status !== "Reversed");
+  const cardCaption = [
+    `as at ${shortDate(data.period.from)}`,
+    plural(settled.filter((r) => r.credit != null).length, "credit"),
+    plural(settled.filter((r) => r.debit != null).length, "debit"),
+    `as at ${shortDate(data.period.to)}`,
+  ];
   const cardW = (width - cardGap * (cards.length - 1)) / cards.length;
   cards.forEach(([label, value, emphasis], i) => {
     const x = left + i * (cardW + cardGap);
@@ -593,8 +615,10 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     let size = 13;
     doc.font(fonts.bold);
     while (size > 8.5 && doc.fontSize(size).widthOfString(value) > box) size -= 0.5;
-    doc.fillColor(INK).font(fonts.bold).fontSize(size)
-      .text(value, x + 10, y + cardH - 12 - size, { width: box, lineBreak: false });
+    doc.fillColor(i === 1 ? CREDIT_INK : INK).font(fonts.bold).fontSize(size)
+      .text(value, x + 10, y + 24, { width: box, lineBreak: false });
+    doc.fillColor(MUTED).font(fonts.body).fontSize(6.5)
+      .text(cardCaption[i]!, x + 10, y + cardH - 13, { width: box, lineBreak: false });
   });
   y += cardH + 12;
 
@@ -602,10 +626,14 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     data.totals.fees > 0
       ? ` Fees charged in period: ${amount(data.totals.fees)} — shown in the Fees column and already included in that row's Debit, not charged on top of it.`
       : ` No fees were charged in this period.`;
+  const voidCount = data.rows.length - settled.length;
+  const voidNote = voidCount
+    ? ` ${voidCount} failed or reversed ${voidCount === 1 ? "transaction is" : "transactions are"} listed for reference and not counted in the totals.`
+    : "";
 
   doc.font(fonts.body).fontSize(8).fillColor(MUTED).text(
     `${data.totals.count} ${data.totals.count === 1 ? "transaction" : "transactions"} in this period.` +
-      `${feeNote} All amounts in ${data.account.currency}.`,
+      `${feeNote}${voidNote} All amounts in ${data.account.currency}.`,
     left, y, { width },
   );
   y = doc.y + 6;
@@ -695,19 +723,25 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
       .text(provenance, descX + 5, y + rowH - 13, { width: descW, lineBreak: false });
     x += COLS[1]!.w;
 
-    doc.font(fonts.bold).fontSize(BODY_PT).fillColor(INK);
+    const isVoid = r.status === "Failed" || r.status === "Reversed";
+    doc.font(fonts.bold).fontSize(BODY_PT).fillColor(isVoid ? VOID_INK : INK);
     put(cell(r.debit), COLS[2]!);
+    doc.fillColor(isVoid ? VOID_INK : CREDIT_INK);
     put(cell(r.credit), COLS[3]!);
-    doc.font(fonts.body).fontSize(BODY_PT).fillColor(INK);
+    doc.font(fonts.body).fontSize(BODY_PT).fillColor(isVoid ? VOID_INK : INK);
     put(cell(r.fee), COLS[4]!);
     doc.font(fonts.bold).fontSize(BODY_PT).fillColor(INK);
     put(r.balance != null ? cell(r.balance) : "—", COLS[5]!);
 
+    // The status sits on the description's second line, beside the channel and reference, so it
+    // belongs to the row rather than to whichever amount column happens to be next to it.
     if (r.status !== "Successful") {
-      doc.font(fonts.bold).fillColor(WARN).fontSize(6.5)
-        .text(r.status.toUpperCase(), left + COLS[0]!.w + COLS[1]!.w + 5, y + rowH - 12, {
-          width: COLS[2]!.w - 10,
-          align: "right",
+      const statusInk = r.status === "Pending" ? PENDING_INK : isVoid ? FAILED_INK : WARN;
+      doc.font(fonts.body).fontSize(SUB_PT);
+      const provW = Math.min(descW - 50, doc.widthOfString(provenance));
+      doc.font(fonts.bold).fillColor(statusInk).fontSize(6.5)
+        .text(`  ·  ${r.status.toUpperCase()}`, descX + 5 + provW, y + rowH - 12.5, {
+          width: descW - provW,
           lineBreak: false,
         });
     }

@@ -48,6 +48,14 @@ export const RULE = "#E5E7EB";
 export const ZEBRA = "#F9FAFB";
 export const CARD_LINE = "#E7CAC5";
 export const WARN = "#92400E";
+/** Money in, as banks print it: green. */
+export const CREDIT_INK = "#15803D";
+/** A row that is still being processed. */
+export const PENDING_INK = "#B45309";
+/** A row that failed or was reversed: its figures moved no money. */
+export const FAILED_INK = "#B91C1C";
+/** Figures on a row that moved no money, so they read as void. */
+export const VOID_INK = "#9CA3AF";
 
 export const FONT_BODY = "StatementBody";
 export const FONT_BOLD = "StatementBold";
@@ -140,7 +148,7 @@ export function rowDateParts(d: Date | null | undefined): { date: string; time: 
       timeZone: LAGOS,
       day: "2-digit",
       month: "short",
-      year: "2-digit",
+      year: "numeric",
     }),
     time: dt.toLocaleTimeString("en-GB", {
       timeZone: LAGOS,

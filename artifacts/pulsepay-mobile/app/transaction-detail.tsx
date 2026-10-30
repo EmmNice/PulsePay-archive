@@ -186,7 +186,7 @@ function TransactionDetailScreen() {
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.hero}>
-          <Text style={[styles.amount, { color: incoming ? colors.credit : colors.foreground }]}>
+          <Text style={[styles.amount, { color: statusPresentation(tx.status).tone === 'pending' ? colors.warning : incoming ? colors.credit : colors.foreground }]}>
             {incoming ? '+' : '-'}
             {formatNaira(amount)}
           </Text>

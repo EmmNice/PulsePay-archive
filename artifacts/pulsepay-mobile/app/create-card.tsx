@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
+import { MenuIcon } from '@/components/MenuList';
 import { useColors } from '@/hooks/useColors';
 import { api, ApiError, newIdempotencyKey } from '@/lib/api';
 import { Button } from '@/components/Button';
@@ -819,9 +820,7 @@ function CreateCardScreen() {
               { backgroundColor: `${colors.primary}0D`, borderColor: `${colors.primary}26`, borderRadius: 16 },
             ]}
           >
-            <View style={[styles.featureIcon, { backgroundColor: `${colors.primary}1A` }]}>
-              <Feather name="globe" size={20} color={colors.primary} />
-            </View>
+            <MenuIcon name="globe" />
             <View style={styles.featureBody}>
               <Text style={[styles.featureTitle, { color: colors.foreground }]}>
                 Unlock Global Payments
@@ -839,9 +838,7 @@ function CreateCardScreen() {
               { backgroundColor: `${colors.primary}0D`, borderColor: `${colors.primary}26`, borderRadius: 16 },
             ]}
           >
-            <View style={[styles.featureIcon, { backgroundColor: `${colors.primary}1A` }]}>
-              <Feather name="shopping-bag" size={20} color={colors.primary} />
-            </View>
+            <MenuIcon name="shopping-bag" />
             <View style={styles.featureBody}>
               <Text style={[styles.featureTitle, { color: colors.foreground }]}>
                 Shop Anywhere in Nigeria
