@@ -184,6 +184,8 @@ export const AIService = {
   },
 
   async analyzeFinancialData(params: {
+    /** The language this reply must be in, decided from the customer's latest message. */
+    replyLanguage?: "pidgin" | "english" | null;
     message: string;
     context: FinancialContext;
     history?: AIMessage[];
@@ -211,7 +213,16 @@ export const AIService = {
           ? guardAssistantIdentity(prepareForModel(m.text).text).text
           : prepareForModel(m.text).text,
       })),
-      { role: "user" as const, text: safeMessage },
+      // The language note rides on this turn only. It is never stored in the conversation.
+      {
+        role: "user" as const,
+        text:
+          params.replyLanguage === "pidgin"
+            ? `${safeMessage}\n\n(Reply in Nigerian Pidgin.)`
+            : params.replyLanguage === "english"
+              ? `${safeMessage}\n\n(Reply in English.)`
+              : safeMessage,
+      },
     ];
 
     try {

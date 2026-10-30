@@ -25,3 +25,9 @@ export function languageInstruction(message: string, earlierCustomerMessages: re
   if (earlierCustomerMessages.some(looksLikePidgin)) return ENGLISH_TURN_INSTRUCTION;
   return null;
 }
+
+export function replyLanguageFor(message: string, earlierCustomerMessages: readonly string[]): "pidgin" | "english" | null {
+  if (looksLikePidgin(message)) return "pidgin";
+  if (earlierCustomerMessages.some(looksLikePidgin)) return "english";
+  return null;
+}

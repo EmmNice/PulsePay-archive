@@ -172,6 +172,13 @@ describe("Fin answers in the customer's language", () => {
     expect(languageInstruction("What bills do I have?", ["How much can I spend?"])).toBeNull();
     const routes = read("routes", "routes.ts");
     expect(routes).toContain("if (language) turnInstructions.push(language);");
+    const { replyLanguageFor } = await import("../../fin/language.js");
+    expect(replyLanguageFor("abeg wetin I spend", [])).toBe("pidgin");
+    expect(replyLanguageFor("What bills do I have?", ["wetin I spend"])).toBe("english");
+    expect(replyLanguageFor("What bills do I have?", [])).toBeNull();
+    const ai = read("ai", "AIService.ts");
+    expect(ai).toContain('`${safeMessage}\\n\\n(Reply in Nigerian Pidgin.)`');
+    expect(ai).toContain('`${safeMessage}\\n\\n(Reply in English.)`');
   });
 });
 

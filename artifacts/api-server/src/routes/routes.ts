@@ -435,7 +435,7 @@ import { registerEmailAdminRoutes } from "../email/adminRoutes";
 import { registerBillCatalogueAdminRoutes } from "../billCatalogue/adminRoutes";
 import { registerVoucherRoutes } from "../vouchers/routes";
 import { registerMoneyManagerRoutes } from "../moneyManager/routes";
-import { languageInstruction } from "../fin/language";
+import { languageInstruction, replyLanguageFor } from "../fin/language";
 import { buildOverview as buildMoneyManagerOverview } from "../moneyManager/overview";
 import { toFinContext as toMoneyManagerFinContext, type MoneyManagerContext } from "../moneyManager/finContext";
 import { registerVoucherWebhookRoute } from "../vouchers/webhookRoute";
@@ -15597,6 +15597,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         message: String(message),
         context,
         history: priorTurns,
+        replyLanguage: replyLanguageFor(
+          message,
+          priorTurns.filter((t) => t.role === "user").map((t) => t.text),
+        ),
         deadlineAt: finDeadlineAt,
         voice: req.body?.voice === true,
       });
