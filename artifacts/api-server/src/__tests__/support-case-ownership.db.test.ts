@@ -364,9 +364,16 @@ describe("resolving a case tells the customer", () => {
     expect(rows.rows[0].body).toContain(resolution);
     expect(rows.rows[0].action_target).toBe(`/support/${ref}`);
     expect((await client.query(`SELECT 1 FROM push_outbox WHERE user_id = 'ada' AND title = 'Your case has been resolved'`)).rows).toHaveLength(1);
-    expect(sentEmails.some((e) => e.to === "ada@example.com" && e.subject.includes(ref))).toBe(true);
+    // One notice and one email, not a "we replied" on top of "resolved".
+    expect(sentEmails.filter((e) => e.to === "ada@example.com")).toHaveLength(1);
+    expect(sentEmails[0].subject).toContain(ref);
+    const replied = await client.query(
+      `SELECT 1 FROM notifications WHERE user_id = 'ada' AND title = 'Our support team has replied'`,
+    );
+    expect(replied.rows).toHaveLength(0);
 
     const view = await customer("GET", `/api/support/tickets/${ref}`);
     expect(view.body.resolution).toBe(resolution);
+    expect(view.body.canAddAttachments).toBe(false);
   });
 });

@@ -86,7 +86,8 @@ const UPLOAD_WINDOW_MS = 30 * 60 * 1000;
 
 /** Whether the customer may add a file to their case right now. */
 export function customerCanUpload(ticket: { createdAt: Date | string; customerUploadsOpen?: boolean | null; status: string }) {
-  if (ticket.status === "CLOSED") return false;
+  // A finished case takes no more files. Reopening it puts it back under review.
+  if (ticket.status === "RESOLVED" || ticket.status === "REJECTED" || ticket.status === "CLOSED") return false;
   if (ticket.customerUploadsOpen) return true;
   const createdAt = new Date(ticket.createdAt).getTime();
   return Number.isFinite(createdAt) && Date.now() - createdAt <= UPLOAD_WINDOW_MS;
@@ -1683,13 +1684,15 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
 
     if (to === "RESOLVED" || to === "REJECTED") {
       // The customer-facing explanation is posted to the thread so it sits in the
-      // conversation the customer reads, not only in the status metadata.
+      // conversation the customer reads, not only in the status metadata. The resolved or
+      // declined notice already carries it, so this adds no second notice.
       await TicketService.addMessage({
         ticketId: ticket.id,
         authorType: "agent",
         authorId: adminId,
         authorName: "PulsePay Support",
         body: resolution,
+        notify: false,
       });
     }
 
