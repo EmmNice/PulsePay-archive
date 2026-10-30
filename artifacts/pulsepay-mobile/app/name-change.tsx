@@ -44,6 +44,9 @@ import {
 import { queryClient } from '@/lib/queryClient';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import { appAlert } from '@/lib/appDialog';
+import { DatePickerField } from '@/components/DatePickerField';
+import { OptionSheet } from '@/components/OptionSheet';
+import { dateOfBirthBounds } from '@/lib/onboardingLogic';
 import { withLockSuppressed } from '@/lib/lockSuppression';
 
 function NameChangeScreen() {
@@ -71,6 +74,8 @@ function NameChangeScreen() {
     size?: number;
   } | null>(null);
   const [requestDocType, setRequestDocType] = useState<string>('NIN_SLIP');
+  const [docTypeOpen, setDocTypeOpen] = useState(false);
+  const dobBounds = dateOfBirthBounds();
 
   const changeRequestsQuery = useQuery<{
     requests: ChangeRequestSummary[];
@@ -420,20 +425,18 @@ function NameChangeScreen() {
                 >
                   Ensure spelling matches your BVN/NIN records exactly to avoid rejection.
                 </Text>
-                <LabeledInput
-                  label="Date of birth (YYYY-MM-DD)"
+                <DatePickerField
+                  label="Date of birth"
+                  placeholder="Select your date of birth"
                   value={requestDraft.dateOfBirth}
-                  onChangeText={(v) => setRequestDraft({ ...requestDraft, dateOfBirth: v })}
-                  colors={colors}
+                  min={dobBounds.min}
+                  max={dobBounds.max}
+                  onChange={(iso) => setRequestDraft({ ...requestDraft, dateOfBirth: iso })}
+                  testID="input-request-dob"
                 />
 
                 {}
-                <View
-                  style={[
-                    styles.proofBox,
-                    { backgroundColor: colors.muted, borderColor: colors.border },
-                  ]}
-                >
+                <View style={[styles.proofBox, { borderTopColor: colors.border }]}>
                   <View style={styles.requestHeaderRow}>
                     <Feather name="shield" size={15} color={colors.primary} />
                     <Text style={[styles.proofTitle, { color: colors.foreground }]}>
@@ -447,35 +450,33 @@ function NameChangeScreen() {
                   <Text style={[styles.proofLabel, { color: colors.mutedForeground }]}>
                     Document type
                   </Text>
-                  {}
-                  <View style={styles.docTypeRow}>
-                    {DOCUMENT_TYPE_OPTIONS.map((option) => {
-                      const active = option.value === requestDocType;
-                      return (
-                        <TouchableOpacity
-                          key={option.value}
-                          onPress={() => setRequestDocType(option.value)}
-                          style={[
-                            styles.docTypeChip,
-                            {
-                              backgroundColor: active ? colors.primary : 'transparent',
-                              borderColor: active ? colors.primary : colors.border,
-                            },
-                          ]}
-                          testID={`chip-document-type-${option.value}`}
-                        >
-                          <Text
-                            style={[
-                              styles.docTypeChipText,
-                              { color: active ? colors.primaryForeground : colors.mutedForeground },
-                            ]}
-                          >
-                            {option.label}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
+                  <TouchableOpacity
+                    onPress={() => setDocTypeOpen(true)}
+                    style={[styles.select, { backgroundColor: colors.background, borderColor: colors.border }]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Choose the document type"
+                    testID="select-document-type"
+                  >
+                    <Text style={[styles.selectText, { color: colors.foreground }]}>
+                      {DOCUMENT_TYPE_OPTIONS.find((o) => o.value === requestDocType)?.label ?? 'Choose a document'}
+                    </Text>
+                    <Feather name="chevron-down" size={18} color={colors.mutedForeground} />
+                  </TouchableOpacity>
+                  <OptionSheet
+                    visible={docTypeOpen}
+                    onDismiss={() => setDocTypeOpen(false)}
+                    title="Document type"
+                    subtitle="Choose the document that shows your correct name"
+                    options={DOCUMENT_TYPE_OPTIONS.map((option) => ({
+                      key: option.value,
+                      icon: option.value === requestDocType ? 'check-circle' : 'file-text',
+                      label: option.label,
+                      onPress: () => {
+                        setRequestDocType(option.value);
+                        setDocTypeOpen(false);
+                      },
+                    }))}
+                  />
 
                   {}
                   <View style={styles.proofActions}>
@@ -483,10 +484,10 @@ function NameChangeScreen() {
                       <TouchableOpacity
                         key={source.id}
                         onPress={() => attachDocument(source.id, 'proof')}
-                        style={[styles.proofButton, { borderColor: colors.border }]}
+                        style={[styles.proofButton, { backgroundColor: colors.secondary }]}
                         testID={`button-attach-proof-${source.id}`}
                       >
-                        <Feather name={source.icon} size={15} color={colors.primary} />
+                        <Feather name={source.icon} size={16} color={colors.foreground} />
                         <Text style={[styles.proofButtonText, { color: colors.foreground }]}>
                           {source.label}
                         </Text>
@@ -495,8 +496,8 @@ function NameChangeScreen() {
                   </View>
 
                   {requestDoc ? (
-                    <View style={styles.requestHeaderRow}>
-                      <Feather name="check-circle" size={15} color={colors.success} />
+                    <View style={[styles.fileRow, { backgroundColor: colors.background, borderColor: colors.border }]}>
+                      <Feather name="file" size={16} color={colors.foreground} />
                       <Text
                         style={[styles.proofAttached, { color: colors.foreground }]}
                         numberOfLines={1}
@@ -530,12 +531,7 @@ function NameChangeScreen() {
                   colors={colors}
                 />
                 {}
-                <View
-                  style={[
-                    styles.proofBox,
-                    { backgroundColor: colors.muted, borderColor: colors.border },
-                  ]}
-                >
+                <View style={[styles.proofBox, { borderTopColor: colors.border }]}>
                   <View style={styles.requestHeaderRow}>
                     <Feather name="edit-3" size={15} color={colors.primary} />
                     <Text style={[styles.proofTitle, { color: colors.foreground }]}>
@@ -759,7 +755,7 @@ const styles = StyleSheet.create({
   requestHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 },
   requestTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
   requestSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 18, marginBottom: 6 },
-  requestHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 17 },
+  requestHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18 },
   requestDiff: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 19 },
   requestLink: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12 },
   footNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, textAlign: 'center' },
@@ -767,15 +763,15 @@ const styles = StyleSheet.create({
   nameEditTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
   nameEditSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: 1 },
   nameForm: { gap: 12, marginTop: 14 },
-  proofBox: { borderWidth: 1, borderRadius: 12, padding: 12, gap: 8 },
-  proofTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5, flex: 1 },
-  proofLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 10, textTransform: 'uppercase', letterSpacing: 0.5 },
-  docTypeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  docTypeChip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6 },
-  docTypeChipText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11.5 },
+  proofBox: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 16, marginTop: 4, gap: 10 },
+  select: { borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 14, height: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  selectText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15 },
+  fileRow: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, height: 46 },
+  proofTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15, flex: 1 },
+  proofLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
   proofActions: { flexDirection: 'row', gap: 8 },
-  proofButton: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, borderWidth: 1, borderStyle: 'dashed', borderRadius: 12, height: 44 },
-  proofButtonText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
+  proofButton: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, borderRadius: 12, height: 46 },
+  proofButtonText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13.5 },
   proofAttached: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12, flex: 1 },
   letterPointRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginTop: 6 },
   letterPointText: {
