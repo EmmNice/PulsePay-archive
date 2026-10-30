@@ -165,8 +165,13 @@ describe("Fin answers in the customer's language", () => {
     for (const m of ["How much can I spend until payday?", "What did I spend on data in October?", "Is my Dangote shares payment done?"]) {
       expect(looksLikePidgin(m), m).toBe(false);
     }
+    const { languageInstruction, PIDGIN_TURN_INSTRUCTION, ENGLISH_TURN_INSTRUCTION } = await import("../../fin/language.js");
+    expect(languageInstruction("wetin I spend?", [])).toBe(PIDGIN_TURN_INSTRUCTION);
+    // Back to English after a Pidgin exchange.
+    expect(languageInstruction("What bills do I have?", ["abeg how much I fit spend"])).toBe(ENGLISH_TURN_INSTRUCTION);
+    expect(languageInstruction("What bills do I have?", ["How much can I spend?"])).toBeNull();
     const routes = read("routes", "routes.ts");
-    expect(routes).toContain("if (looksLikePidgin(message)) turnInstructions.push(PIDGIN_TURN_INSTRUCTION);");
+    expect(routes).toContain("if (language) turnInstructions.push(language);");
   });
 });
 

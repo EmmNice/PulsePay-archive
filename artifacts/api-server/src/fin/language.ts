@@ -15,3 +15,13 @@ export function looksLikePidgin(message: string): boolean {
 
 export const PIDGIN_TURN_INSTRUCTION = `## REPLY IN NIGERIAN PIDGIN
 The customer wrote this message in Nigerian Pidgin. Write your whole reply in simple, respectful Nigerian Pidgin. Keep every figure exactly as given, written as figures with ₦.`;
+
+export const ENGLISH_TURN_INSTRUCTION = `## REPLY IN ENGLISH
+The customer's latest message is in English, even though earlier messages were in Pidgin. Write this reply in English.`;
+
+/** The language instruction for this turn, if one is needed. */
+export function languageInstruction(message: string, earlierCustomerMessages: readonly string[]): string | null {
+  if (looksLikePidgin(message)) return PIDGIN_TURN_INSTRUCTION;
+  if (earlierCustomerMessages.some(looksLikePidgin)) return ENGLISH_TURN_INSTRUCTION;
+  return null;
+}
