@@ -115,14 +115,15 @@ export function resetFontCacheForTests(): void {
 
 export const NAIRA = "\u20A6";
 
-export function money(n: number | null | undefined, opts: { naira?: boolean } = {}): string {
+export function money(n: number | null | undefined, opts: { naira?: boolean; currency?: string } = {}): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return "—";
   const digits = Math.abs(n).toLocaleString("en-NG", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
   const sign = n < 0 ? "-" : "";
-  const prefix = opts.naira === false ? "NGN " : NAIRA;
+  // A dollar card is stated in dollars; everything else in naira.
+  const prefix = opts.currency === "USD" ? "$" : opts.naira === false ? "NGN " : NAIRA;
   return `${sign}${prefix}${digits}`;
 }
 

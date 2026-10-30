@@ -219,8 +219,12 @@ export default function Dashboard() {
   const prevBalance = prevBalanceRef.current;
   useEffect(() => { prevBalanceRef.current = balance; }, [balance]);
 
+  // Virtual-card movements are listed on the card. A wallet top-up paid with a debit card is also
+  // typed card_funding but credits the wallet (no fromWalletId), so it stays in the wallet's list.
   const CARD_TX_TYPES = ["card_funding", "card_withdrawal", "card_maintenance_fee"];
-  const recentTxs = (transactions as any[])?.filter((t: any) => !CARD_TX_TYPES.includes(t.type)).slice(0, 6) ?? [];
+  const isVirtualCardRow = (t: any) =>
+    CARD_TX_TYPES.includes(t.type) && !(t.type === "card_funding" && t.fromWalletId == null);
+  const recentTxs = (transactions as any[])?.filter((t: any) => !isVirtualCardRow(t)).slice(0, 6) ?? [];
 
   const balanceStr = showBalance
     ? `₦${balance.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`

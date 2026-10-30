@@ -310,6 +310,7 @@ import {
   discountRuleProblems,
 } from "../billerDiscounts.js";
 import * as cashbackEngine from "../cashback/engine";
+import { CardNotFoundError, issueCardStatement } from "../cardStatements";
 import { getBillerCatalogue, resolveCataloguePrice } from "../billerCatalogue.js";
 import * as cardMerchantService from "../cards/merchantService";
 import { descriptorFor, parseMerchantDescriptor } from "../cards/merchantDescriptor";
@@ -17784,6 +17785,46 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       await storage.deletePushDevice(userId, token);
       res.json({ ok: true });
     } catch (e: any) { internalError(res, e); }
+  });
+
+  /**
+   * One card's statement as a PDF, from the card's own transactions. Card activity is stated
+   * here, in the card's currency, and not on the account statement.
+   */
+  app.get("/api/cards/:cardId/statement.pdf", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const now = new Date();
+      const lastMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+      const fallback = lagosMonthRange(lastMonth.getUTCFullYear(), lastMonth.getUTCMonth() + 1);
+      const hasRange = Boolean(req.query.startDate || req.query.endDate);
+      const period = hasRange
+        ? resolveStatementPeriod({ startDate: req.query.startDate, endDate: req.query.endDate }, now)
+        : ({ ok: true, ...fallback } as const);
+      if (!period.ok) {
+        res.status(400).json({ code: period.code, message: period.message });
+        return;
+      }
+      const { from, to } = period;
+      const data = await issueCardStatement({ userId, cardId: String(req.params.cardId), from, to });
+      const last4 = (data.card?.maskedNumber ?? "").replace(/\D/g, "").slice(-4) || "card";
+      const filename = statementFilename(from, to).replace(/^PulsePay[-_ ]?/i, `PulsePay-Card-${last4}-`);
+
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      res.setHeader("Cache-Control", "private, no-store");
+      const pdf = await renderStatementPdfToBuffer(data);
+      res.setHeader("Content-Length", String(pdf.length));
+      res.end(pdf);
+    } catch (e: any) {
+      if (e instanceof CardNotFoundError) {
+        res.status(404).json({ message: "Card not found" });
+        return;
+      }
+      console.error("[GET /api/cards/:cardId/statement.pdf] Error:", e?.message);
+      if (!res.headersSent) res.status(500).json({ message: "Could not generate your card statement. Please try again." });
+      else res.end();
+    }
   });
 
   app.get("/api/cards/:cardId/transactions", isAuthenticated, async (req: any, res) => {

@@ -17,6 +17,10 @@ import { Feather, FontAwesome5 } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as Clipboard from 'expo-clipboard';
 import { MenuIcon } from '@/components/MenuList';
+import { OptionSheet } from '@/components/OptionSheet';
+import { downloadAndShare } from '@/lib/fileShare';
+import { appAlert } from '@/lib/appDialog';
+import { STATEMENT_PRESETS, lagosToday, presetRange, type StatementPresetId } from '@workspace/statement-period';
 import { useColors } from '@/hooks/useColors';
 import { api, ApiError, newIdempotencyKey } from '@/lib/api';
 import { describePinWeakness } from '@/lib/pinPolicy';
@@ -92,6 +96,26 @@ function CardDetailScreen() {
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
   const { cardId, intent } = useLocalSearchParams<{ cardId: string; intent?: string }>();
+  // Card activity is stated on the card's own statement, never on the account statement.
+  const [statementOpen, setStatementOpen] = useState(false);
+  const [statementBusy, setStatementBusy] = useState(false);
+  const downloadCardStatement = async (preset: StatementPresetId) => {
+    setStatementOpen(false);
+    const range = presetRange(preset, lagosToday());
+    if (!range || !cardId) return;
+    setStatementBusy(true);
+    try {
+      const result = await downloadAndShare({
+        path: `/api/cards/${encodeURIComponent(String(cardId))}/statement.pdf?startDate=${range.startDate}&endDate=${range.endDate}`,
+        fallbackName: `PulsePay-Card-Statement-${range.startDate}-to-${range.endDate}.pdf`,
+        expectPdf: true,
+        dialogTitle: 'Save or share your card statement',
+      });
+      if (!result.ok) appAlert('Could not get your card statement', result.message);
+    } finally {
+      setStatementBusy(false);
+    }
+  };
 
   const [mode, setMode] = useState<Mode>('detail');
   const [fundOutcome, setFundOutcome] = useState<CardFundOutcome | null>(null);
@@ -1362,6 +1386,26 @@ function CardDetailScreen() {
                       onPress={() => { setActionError(''); setMode('merchants'); }}
                     />
                   )}
+                  <SettingsRow
+                    icon="file-text"
+                    label="Card Statement"
+                    hint={statementBusy ? 'Preparing your statement…' : 'Download this card\'s transactions as a PDF'}
+                    onPress={() => setStatementOpen(true)}
+                    disabled={statementBusy}
+                  />
+                  <OptionSheet
+                    visible={statementOpen}
+                    onDismiss={() => setStatementOpen(false)}
+                    title="Card statement"
+                    subtitle="Choose the period to include"
+                    options={STATEMENT_PRESETS.filter((p) => p.id !== 'custom').map((p) => ({
+                      key: p.id,
+                      icon: 'calendar',
+                      label: p.label,
+                      onPress: () => void downloadCardStatement(p.id),
+                    }))}
+                    testID="card-statement-sheet"
+                  />
                   <SettingsRow
                     icon="help-circle"
                     label="Card Support"

@@ -66,6 +66,18 @@ export interface StatementData {
   totals: { debits: number; credits: number; fees: number; count: number };
   rows: StatementRow[];
   truncated: boolean;
+  /**
+   * Set for a card statement: the rows are one virtual card's own activity, stated in the card's
+   * currency. Card balances are held by the issuer and are not snapshotted per transaction, so a
+   * card statement shows each row's status where a wallet statement shows the running balance.
+   */
+  card?: {
+    maskedNumber: string;
+    network: string | null;
+    nameOnCard: string | null;
+    currency: string;
+    balanceNow: number | null;
+  };
 }
 
 const MAX_ROWS = 2_000;
@@ -500,7 +512,7 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
 
   const fonts = registerStatementFonts(doc as any);
   const naira = fonts.naira;
-  const amount = (n: number | null | undefined) => money(n, { naira });
+  const amount = (n: number | null | undefined) => money(n, { naira, currency: data.card?.currency });
   const cell = (n: number | null | undefined) => columnAmount(n);
 
   const left = doc.page.margins.left;
@@ -529,8 +541,13 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
 
   const titleX = markX + markSize + 12;
   doc.fillColor(ON_BRAND).font(fonts.bold).fontSize(19).text(ISSUER.name, titleX, markY + 1);
-  doc.font(fonts.bold).fontSize(11).fillColor(ON_BRAND)
-    .text("STATEMENT OF ACCOUNT", titleX, markY + 24, { characterSpacing: 1.4 });
+  if (data.card) {
+    doc.font(fonts.bold).fontSize(11).fillColor(ON_BRAND)
+      .text("CARD STATEMENT", titleX, markY + 24, { characterSpacing: 1.4 });
+  } else {
+    doc.font(fonts.bold).fontSize(11).fillColor(ON_BRAND)
+      .text("STATEMENT OF ACCOUNT", titleX, markY + 24, { characterSpacing: 1.4 });
+  }
 
   const corpW = 230;
   doc.font(fonts.body).fontSize(8).fillColor(ON_BRAND).text(
@@ -550,7 +567,7 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
 
   const colW = width / 2 - 12;
   doc.font(fonts.bold).fontSize(7.5).fillColor(MUTED).text("ACCOUNT HOLDER", left, y, { characterSpacing: 0.8 });
-  doc.font(fonts.bold).fontSize(7.5).fillColor(MUTED).text("ACCOUNT DETAILS", left + colW + 24, y, { characterSpacing: 0.8 });
+  doc.font(fonts.bold).fontSize(7.5).fillColor(MUTED).text(data.card ? "CARD DETAILS" : "ACCOUNT DETAILS", left + colW + 24, y, { characterSpacing: 0.8 });
   y += 12;
   doc.moveTo(left, y).lineTo(left + colW, y).lineWidth(0.8).strokeColor(BRAND_ACCENT).stroke();
   doc.moveTo(left + colW + 24, y).lineTo(right, y).lineWidth(0.8).strokeColor(BRAND_ACCENT).stroke();
@@ -562,7 +579,14 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     ["Email", data.customer.email ?? "Not on file"],
     ["Phone", data.customer.phone ?? "Not on file"],
   ];
-  const accountLines: Array<[string, string]> = [
+  const accountLines: Array<[string, string]> = data.card ? [
+    ["Card number", data.card.maskedNumber],
+    ["Name on card", data.card.nameOnCard ?? data.customer.name],
+    ["Card network", data.card.network ?? "—"],
+    ["Card currency", data.card.currency === "USD" ? "USD ($)" : `NGN (${naira ? "\u20A6" : "NGN"})`],
+    ["Issued by", ISSUER.fullName],
+    ["Statement period", `${shortDate(data.period.from)} — ${shortDate(data.period.to)}`],
+  ] : [
     ["Account name", data.account.accountName ?? data.customer.name],
     ["Account number", data.account.accountNumber ?? "Not provisioned"],
     ["Account provider", ISSUER.fullName],
@@ -588,14 +612,25 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
 
   const cardH = 58;
   const cardGap = 9;
-  const cards: Array<[string, string, boolean]> = [
+  const cardFigures: Array<[string, string, boolean]> | null = data.card ? [
+    ["TOTAL MONEY IN", amount(data.totals.credits), false],
+    ["TOTAL MONEY OUT", amount(data.totals.debits), false],
+    ["CARD FEES", amount(data.totals.fees), false],
+    ["CARD BALANCE NOW", amount(data.card.balanceNow), true],
+  ] : null;
+  const cards: Array<[string, string, boolean]> = cardFigures ?? [
     ["OPENING BALANCE", amount(data.openingBalance), false],
     ["TOTAL MONEY IN", amount(data.totals.credits), false],
     ["TOTAL MONEY OUT", amount(data.totals.debits), false],
     ["CLOSING BALANCE", amount(data.closingBalance), true],
   ];
   const settled = data.rows.filter((r) => r.status !== "Failed" && r.status !== "Reversed");
-  const cardCaption = [
+  const cardCaption = data.card ? [
+    plural(settled.filter((r) => r.credit != null).length, "credit"),
+    plural(settled.filter((r) => r.debit != null).length, "debit"),
+    "in this period",
+    `as at ${shortDate(data.period.generatedAt)}`,
+  ] : [
     `as at ${shortDate(data.period.from)}`,
     plural(settled.filter((r) => r.credit != null).length, "credit"),
     plural(settled.filter((r) => r.debit != null).length, "debit"),
@@ -615,7 +650,7 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     let size = 13;
     doc.font(fonts.bold);
     while (size > 8.5 && doc.fontSize(size).widthOfString(value) > box) size -= 0.5;
-    doc.fillColor(i === 1 ? CREDIT_INK : INK).font(fonts.bold).fontSize(size)
+    doc.fillColor(i === (data.card ? 0 : 1) ? CREDIT_INK : INK).font(fonts.bold).fontSize(size)
       .text(value, x + 10, y + 24, { width: box, lineBreak: false });
     doc.fillColor(MUTED).font(fonts.body).fontSize(6.5)
       .text(cardCaption[i]!, x + 10, y + cardH - 13, { width: box, lineBreak: false });
@@ -662,7 +697,8 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     let x = left;
     doc.fillColor(MUTED).font(fonts.bold).fontSize(7.5);
     for (const c of COLS) {
-      doc.text(c.label.toUpperCase(), x + 5, atY + 6.5, {
+      const label = data.card && c.key === "balance" ? "Status" : c.label;
+      doc.text(label.toUpperCase(), x + 5, atY + 6.5, {
         width: c.w - 10,
         align: c.align,
         characterSpacing: 0.5,
@@ -730,20 +766,29 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     put(cell(r.credit), COLS[3]!);
     doc.font(fonts.body).fontSize(BODY_PT).fillColor(isVoid ? VOID_INK : INK);
     put(cell(r.fee), COLS[4]!);
-    doc.font(fonts.bold).fontSize(BODY_PT).fillColor(INK);
-    put(r.balance != null ? cell(r.balance) : "—", COLS[5]!);
+    if (data.card) {
+      // A card has no per-row balance; its last column states the outcome instead.
+      const statusInk = r.status === "Successful" ? CREDIT_INK : r.status === "Pending" ? PENDING_INK : isVoid ? FAILED_INK : WARN;
+      doc.font(fonts.bold).fontSize(8.5).fillColor(statusInk);
+      put(r.status, COLS[5]!);
+    } else {
+      doc.font(fonts.bold).fontSize(BODY_PT).fillColor(INK);
+      put(r.balance != null ? cell(r.balance) : "—", COLS[5]!);
+    }
 
     // The status sits on the description's second line, beside the channel and reference, so it
     // belongs to the row rather than to whichever amount column happens to be next to it.
     if (r.status !== "Successful") {
-      const statusInk = r.status === "Pending" ? PENDING_INK : isVoid ? FAILED_INK : WARN;
-      doc.font(fonts.body).fontSize(SUB_PT);
-      const provW = Math.min(descW - 50, doc.widthOfString(provenance));
-      doc.font(fonts.bold).fillColor(statusInk).fontSize(6.5)
-        .text(`  ·  ${r.status.toUpperCase()}`, descX + 5 + provW, y + rowH - 12.5, {
-          width: descW - provW,
-          lineBreak: false,
-        });
+      if (!data.card) {
+        const statusInk = r.status === "Pending" ? PENDING_INK : isVoid ? FAILED_INK : WARN;
+        doc.font(fonts.body).fontSize(SUB_PT);
+        const provW = Math.min(descW - 50, doc.widthOfString(provenance));
+        doc.font(fonts.bold).fillColor(statusInk).fontSize(6.5)
+          .text(`  ·  ${r.status.toUpperCase()}`, descX + 5 + provW, y + rowH - 12.5, {
+            width: descW - provW,
+            lineBreak: false,
+          });
+      }
     }
 
     y += rowH;
@@ -864,10 +909,16 @@ export async function issueStatement(params: {
   from: Date;
   to: Date;
 }): Promise<StatementData> {
-  const data = await assembleStatement(params);
+  return certifyStatement(params.userId, await assembleStatement(params));
+}
 
+/**
+ * Record a statement's figures for verification and attach the QR code that points at them.
+ * Shared by the account statement and the card statement, so both verify the same way.
+ */
+export async function certifyStatement(userId: string, data: StatementData): Promise<StatementData> {
   const reference = await recordStatementIssue({
-    userId: params.userId,
+    userId,
     periodFrom: data.period.from,
     periodTo: data.period.to,
     openingBalance: data.openingBalance,
@@ -876,8 +927,8 @@ export async function issueStatement(params: {
     totalDebits: data.totals.debits,
     transactionCount: data.totals.count,
     accountName: data.customer.name,
-    accountNumber: data.account.accountNumber,
-    currency: data.account.currency,
+    accountNumber: data.card?.maskedNumber ?? data.account.accountNumber,
+    currency: data.card?.currency ?? data.account.currency,
   });
 
   let qrPng: Buffer | null = null;
