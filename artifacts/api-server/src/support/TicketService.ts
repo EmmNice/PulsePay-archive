@@ -1,4 +1,4 @@
-import { and, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 
 import { db } from "../db.js";
 import { parseCustomerTransactionReference } from "./customerReference.js";
@@ -783,12 +783,14 @@ export const TicketService = {
   async adminList(params: {
     status?: TicketStatus[];
     assignedTo?: string;
+    unassigned?: boolean;
     search?: string;
     limit?: number;
   }) {
     const conditions: any[] = [];
     if (params.status?.length) conditions.push(inArray(supportTickets.status, params.status));
     if (params.assignedTo) conditions.push(eq(supportTickets.assignedToAdminId, params.assignedTo));
+    if (params.unassigned) conditions.push(isNull(supportTickets.assignedToAdminId));
 
     if (params.search?.trim()) {
       const term = `%${params.search.trim()}%`;
@@ -836,14 +838,24 @@ export const TicketService = {
     }));
   },
 
-  async adminCounts() {
+  async adminCounts(agentId?: string) {
     const rows = await db
       .select({ status: supportTickets.status, count: sql<number>`count(*)::int` })
       .from(supportTickets)
       .groupBy(supportTickets.status);
     const byStatus = Object.fromEntries(rows.map((r) => [r.status, r.count]));
     const open = OPEN_STATUSES.reduce((sum, s) => sum + (byStatus[s] ?? 0), 0);
-    return { byStatus, open };
+    // The two views an agent starts their day with: what nobody has picked up, and what is theirs.
+    const [held] = await db
+      .select({
+        unassigned: sql<number>`count(*) filter (where ${supportTickets.assignedToAdminId} is null)::int`,
+        mine: agentId
+          ? sql<number>`count(*) filter (where ${supportTickets.assignedToAdminId} = ${agentId})::int`
+          : sql<number>`0`,
+      })
+      .from(supportTickets)
+      .where(inArray(supportTickets.status, [...OPEN_STATUSES]));
+    return { byStatus, open, unassigned: held?.unassigned ?? 0, mine: held?.mine ?? 0 };
   },
 
   isSensitive(ticket: { category: string; issueType: string }) {

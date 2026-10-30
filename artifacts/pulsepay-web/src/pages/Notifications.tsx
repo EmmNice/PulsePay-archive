@@ -28,6 +28,9 @@ type Notification = {
   type: string | null;
   isRead: boolean | null;
   createdAt: string | null;
+  actionType?: string | null;
+  actionTarget?: string | null;
+  actionLabel?: string | null;
 };
 
 type Category = "financial" | "security" | "account" | "product";
@@ -80,6 +83,29 @@ function toneOf(type: string | null) {
   if (TONE[key]) return TONE[key]!;
   if (key === "security" || key === "pin" || key === "login") return TONE.alert!;
   return TONE.info!;
+}
+
+const CASE_REFERENCE = /\bPP-\d{6}\b/;
+
+/**
+ * Where a notification leads, and the label for it. The sender's call to action wins; a support
+ * notice opens its case; otherwise the type decides.
+ */
+function actionFor(n: Notification): { label: string; path?: string; url?: string } | null {
+  const target = n.actionTarget?.trim();
+  const label = n.actionLabel?.trim();
+  if (n.actionType === "EXTERNAL_URL" && target?.startsWith("https://") && label) return { label, url: target };
+  if (n.actionType === "INTERNAL_ROUTE" && target && label) {
+    const caseRef = target.match(/^\/support\/(PP-\d{6})$/)?.[1];
+    if (caseRef) return { label, path: `/support/tickets/${caseRef}` };
+    if (target.startsWith("/") && !target.startsWith("//")) return { label, path: target };
+  }
+  if (String(n.type ?? "").toLowerCase() === "support") {
+    const ref = `${n.title} ${n.body ?? ""}`.match(CASE_REFERENCE)?.[0];
+    return { label: ref ? "View case" : "Open support", path: ref ? `/support/tickets/${ref}` : "/support" };
+  }
+  const dest = destinationFor(n.type);
+  return dest ? { label: "Open", path: dest } : null;
 }
 
 function destinationFor(type: string | null): string | null {
@@ -159,8 +185,9 @@ export default function Notifications() {
 
   function open(n: Notification) {
     if (!n.isRead) markRead.mutate(n.id);
-    const dest = destinationFor(n.type);
-    if (dest) navigate(dest);
+    const action = actionFor(n);
+    if (action?.url) window.open(action.url, "_blank", "noopener,noreferrer");
+    else if (action?.path) navigate(action.path);
   }
 
   return (
@@ -241,7 +268,8 @@ export default function Notifications() {
                   {group.rows.map((n) => {
                     const tone = toneOf(n.type);
                     const Icon = tone.icon;
-                    const clickable = destinationFor(n.type) !== null || !n.isRead;
+                    const action = actionFor(n);
+                    const clickable = action !== null || !n.isRead;
                     return (
                       <li
                         key={n.id}
@@ -274,12 +302,17 @@ export default function Notifications() {
                             )}
                           </span>
                           {n.body && (
-                            <span className="mt-0.5 block text-label text-muted-foreground">
+                            <span className="mt-0.5 block whitespace-pre-wrap text-label text-muted-foreground">
                               {n.body}
                             </span>
                           )}
-                          <span className="mt-1.5 block text-caption text-muted-foreground">
+                          <span className="mt-1.5 flex items-center gap-2 text-caption text-muted-foreground">
                             {formatRelative(n.createdAt)}
+                            {action && (
+                              <span className="font-semibold text-primary" data-testid={`notif-action-${n.id}`}>
+                                · {action.label}
+                              </span>
+                            )}
                           </span>
                         </button>
                         <button

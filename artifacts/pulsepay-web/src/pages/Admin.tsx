@@ -5,9 +5,8 @@ import React, { useState, useEffect, useRef, Component } from "react";
 import type { ReactNode } from "react";
 import { Link } from "wouter";
 import { formatDate } from "@/lib/formatDate";
-import { SupportCenter } from "@/components/admin/SupportCenter";
+import { SupportDesk } from "@/components/admin/SupportDesk";
 import { CustomerProfile } from "@/components/admin/CustomerProfile";
-import { SupportAiCentre } from "@/components/admin/SupportAiCentre";
 import { SecurityEventLog, type SecurityEventSummary } from "@/components/admin/SecurityEventLog";
 import { ProfileChangeQueue } from "@/components/admin/ProfileChangeQueue";
 import { BillReconciliationQueue } from "@/components/admin/BillReconciliationQueue";
@@ -43,7 +42,6 @@ import {
   Ban,
   BarChart3,
   Bell,
-  Bot,
   CalendarDays,
   CheckCircle2,
   CheckSquare,
@@ -3300,16 +3298,6 @@ export default function Admin() {
   });
   const supportOpenCount = supportQueueSummary?.counts?.open;
 
-  const { data: handoffSummary } = useQuery<{ counts?: Record<string, number> }>({
-    queryKey: ["/api/admin/support/handoffs", "counts"],
-    queryFn: async () => {
-      const res = await apiRequest("GET", "/api/admin/support/handoffs?status=WAITING");
-      return res.json();
-    },
-    refetchInterval: 30000,
-  });
-  const handoffWaitingCount = handoffSummary?.counts?.WAITING || undefined;
-
   const tabs: { key: AdminTab; label: string; icon: any; count?: number }[] = [
     { key: "overview", label: "Overview", icon: LayoutDashboard },
     { key: "users", label: "Users", icon: Users, count: stats?.totalUsers },
@@ -3325,8 +3313,7 @@ export default function Admin() {
       ? [{ key: "profile-changes" as const, label: "Personal Detail Requests", icon: UserCog, count: profileChangeCount || undefined }]
       : []),
     { key: "limit-upgrades", label: "Limit Upgrade Requests", icon: TrendingUp, count: pendingLimitUpgrades.length || undefined },
-    { key: "support", label: "Support Center", icon: HeadphonesIcon, count: supportOpenCount },
-    { key: "support-ai", label: "AI Support Centre", icon: Bot, count: handoffWaitingCount },
+    { key: "support", label: "Support", icon: HeadphonesIcon, count: supportOpenCount },
     ...(isSuperAdmin ? [{ key: "controls" as const, label: "Kill Switches", icon: SlidersHorizontal }] : []),
     ...(isSuperAdmin || isCardAdmin
       ? [
@@ -4148,7 +4135,7 @@ export default function Admin() {
     { label: "Dashboard", items: tabs.filter(t => t.key === "overview") },
     { label: "Customers", items: tabs.filter(t => ["customer-360", "customer-controls", "users", "kyc", "profile-changes", "limit-upgrades"].includes(t.key)) },
     { label: "Transactions", items: tabs.filter(t => ["transactions"].includes(t.key)) },
-    { label: "Cases & Disputes", items: tabs.filter(t => ["support", "support-ai"].includes(t.key)) },
+    { label: "Support", items: tabs.filter(t => t.key === "support") },
     { label: "Fraud & Security", items: tabs.filter(t => ["fraud", "risk", "security", "compliance", "tx-monitor", "doc-vault", "str-report"].includes(t.key)) },
     { label: "Cards", items: tabs.filter(t => ["cards-support", "cards-ops", "cards-settings"].includes(t.key)) },
     { label: "Refunds & Approvals", items: tabs.filter(t => ["approvals"].includes(t.key)) },
@@ -4790,8 +4777,15 @@ export default function Admin() {
         {tab === "customer-360" && (
           <CustomerProfile onOpenCase={() => navigateToTab("support")} onOpenTrace={navigateToTrace} />
         )}
-        {tab === "support" && <SupportCenter adminUserId={adminUserId} onOpenTrace={navigateToTrace} />}
-        {tab === "support-ai" && <SupportAiCentre adminUserId={adminUserId} />}
+        {/* "support-ai" was the old second support tab. Links to it now open the desk on live chat. */}
+        {(tab === "support" || tab === "support-ai") && (
+          <SupportDesk
+            key={tab}
+            adminUserId={adminUserId}
+            onOpenTrace={navigateToTrace}
+            initialTab={tab === "support-ai" ? "live" : "cases"}
+          />
+        )}
         {tab === "admin-members" && (
           isSuperAdmin ? (
             <div className="space-y-4">

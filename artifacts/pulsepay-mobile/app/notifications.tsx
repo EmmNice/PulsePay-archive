@@ -25,11 +25,9 @@ import { DASHBOARD_QUERIES } from '@/lib/dashboardQueries';
 import { formatRelativeTime } from '@/lib/time';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
+  actionForNotification,
   categoryForNotification,
-  hasCallToAction,
   NOTIFICATION_CATEGORY_LABELS,
-  notificationRouteForType,
-  resolveCallToAction,
   summaryForNotification,
   unreadCount,
   type InboxNotification,
@@ -154,19 +152,15 @@ function NotificationsScreen() {
 
   const [detail, setDetail] = useState<InboxNotification | null>(null);
 
+  // Every notification opens in full first, as banking apps do. The button under it, if any,
+  // goes on to the screen it is about.
   const openNotification = (n: InboxNotification) => {
     if (!n.isRead) markRead.mutate(n.id);
-
-    const isRich = !!n.imageUrl || hasCallToAction(n) || !!n.broadcastId;
-    if (isRich) {
-      setDetail(n);
-      return;
-    }
-    router.push(notificationRouteForType(n.type) as never);
+    setDetail(n);
   };
 
   const followAction = (n: InboxNotification) => {
-    const action = resolveCallToAction(n);
+    const action = actionForNotification(n);
     setDetail(null);
     if (!action) return;
     if (action.kind === 'internal') {
@@ -175,6 +169,8 @@ function NotificationsScreen() {
     }
     void Linking.openURL(action.url).catch(() => {});
   };
+
+  const detailAction = detail ? actionForNotification(detail) : null;
 
   const filters: Filter[] = ['all', 'financial', 'security', 'account', 'product'];
 
@@ -355,17 +351,22 @@ function NotificationsScreen() {
                 ) : null}
 
                 {}
-                <Text style={[styles.sheetBody, { color: colors.mutedForeground }]}>
+                <Text
+                  style={[styles.sheetBody, { color: colors.foreground }]}
+                  selectable
+                  testID="notification-detail-body"
+                >
                   {detail.body}
                 </Text>
 
-                {hasCallToAction(detail) && resolveCallToAction(detail) ? (
+                {detailAction ? (
                   <TouchableOpacity
                     style={[styles.cta, { backgroundColor: colors.primary }]}
                     onPress={() => followAction(detail)}
                     accessibilityRole="button"
+                    testID="notification-detail-action"
                   >
-                    <Text style={styles.ctaText}>{detail.actionLabel}</Text>
+                    <Text style={styles.ctaText}>{detailAction.label}</Text>
                   </TouchableOpacity>
                 ) : null}
 

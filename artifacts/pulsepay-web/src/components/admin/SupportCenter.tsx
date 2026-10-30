@@ -2,10 +2,8 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { formatDate } from "@/lib/formatDate";
 import {
-  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
-  Clock,
   Inbox,
   Loader2,
   Lock,
@@ -29,26 +27,37 @@ import { NewSupportCaseDialog } from "./NewSupportCaseDialog";
 
 
 type QueueFilter =
+  | "unassigned"
+  | "mine"
   | "open"
-  | "under_review"
   | "waiting_customer"
   | "awaiting_provider"
   | "escalated"
   | "resolved"
   | "rejected"
-  | "mine"
   | "all";
 
-const FILTERS: { key: QueueFilter; label: string }[] = [
-  { key: "open", label: "Open" },
-  { key: "under_review", label: "Under Review" },
-  { key: "waiting_customer", label: "Awaiting Customer" },
-  { key: "awaiting_provider", label: "Awaiting Provider" },
-  { key: "escalated", label: "Escalated" },
-  { key: "resolved", label: "Resolved" },
-  { key: "rejected", label: "Rejected" },
-  { key: "mine", label: "Assigned to me" },
-  { key: "all", label: "All" },
+interface QueueCounts {
+  open?: number;
+  unassigned?: number;
+  mine?: number;
+  byStatus?: Record<string, number>;
+}
+
+/*
+ * One list of views, like a helpdesk sidebar: the two work views first (nobody has it / I have
+ * it), then the queue by state. Each shows its count, so there is no second set of summary cards.
+ */
+const VIEWS: { key: QueueFilter; label: string; count: (c: QueueCounts) => number | undefined }[] = [
+  { key: "unassigned", label: "Unassigned", count: (c) => c.unassigned },
+  { key: "mine", label: "My cases", count: (c) => c.mine },
+  { key: "open", label: "All open", count: (c) => c.open },
+  { key: "waiting_customer", label: "Awaiting customer", count: (c) => c.byStatus?.ACTION_REQUIRED ?? 0 },
+  { key: "awaiting_provider", label: "Awaiting provider", count: (c) => c.byStatus?.AWAITING_PROVIDER ?? 0 },
+  { key: "escalated", label: "Escalated", count: (c) => c.byStatus?.ESCALATED ?? 0 },
+  { key: "resolved", label: "Resolved", count: (c) => (c.byStatus?.RESOLVED ?? 0) + (c.byStatus?.CLOSED ?? 0) },
+  { key: "rejected", label: "Declined", count: (c) => c.byStatus?.REJECTED ?? 0 },
+  { key: "all", label: "All cases", count: () => undefined },
 ];
 
 const STATUS_TONE: Record<string, "info" | "warning" | "success" | "muted" | "destructive"> = {
@@ -84,12 +93,6 @@ function age(iso: string): string {
   return `${Math.floor(h / 24)}d`;
 }
 
-const SUMMARY: { key: QueueFilter; label: string; icon: typeof Inbox; statuses: string[] }[] = [
-  { key: "open", label: "Open", icon: Inbox, statuses: ["SUBMITTED", "RECEIVED", "UNDER_REVIEW", "ACTION_REQUIRED", "AWAITING_PROVIDER", "ESCALATED"] },
-  { key: "waiting_customer", label: "Awaiting customer", icon: Clock, statuses: ["ACTION_REQUIRED"] },
-  { key: "escalated", label: "Escalated", icon: AlertTriangle, statuses: ["ESCALATED"] },
-  { key: "resolved", label: "Resolved", icon: CheckCircle2, statuses: ["RESOLVED", "CLOSED"] },
-];
 
 interface ResolutionOutcome {
   code: string;
@@ -126,13 +129,13 @@ export function SupportCenter({
 }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [filter, setFilter] = useState<QueueFilter>("open");
+  const [filter, setFilter] = useState<QueueFilter>("unassigned");
   const [search, setSearch] = useState("");
   const [activeReference, setActiveReference] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
   const queueKey = ["/api/admin/support/tickets", filter, search];
-  const { data: queue, isLoading } = useQuery<{ tickets: QueueTicket[]; counts: any }>({
+  const { data: queue, isLoading } = useQuery<{ tickets: QueueTicket[]; counts: QueueCounts }>({
     queryKey: queueKey,
     queryFn: async () => {
       const params = new URLSearchParams();
@@ -159,47 +162,12 @@ export function SupportCenter({
   }
 
   const tickets = queue?.tickets ?? [];
-  const byStatus: Record<string, number> = queue?.counts?.byStatus ?? {};
-  const countFor = (statuses: string[]) => statuses.reduce((n, st) => n + (byStatus[st] ?? 0), 0);
+  const counts: QueueCounts = queue?.counts ?? {};
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-bold text-foreground">Support cases</h2>
-          <p className="mt-0.5 text-sm text-muted-foreground">
-            Every case from the app, transactions, email and the website, in one queue.
-          </p>
-        </div>
-        <Button onClick={() => setCreating(true)} className="gap-1.5" data-testid="button-new-support-case">
-          <Plus className="h-4 w-4" /> New case
-        </Button>
-      </div>
-
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {SUMMARY.map(({ key, label, icon: Icon, statuses }) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setFilter(key)}
-            className={`rounded-xl border bg-card p-4 text-left transition-colors ${
-              filter === key ? "border-primary ring-1 ring-primary" : "border-border/60 hover:border-primary/40"
-            }`}
-            data-testid={`support-summary-${key}`}
-          >
-            <div className="flex items-center justify-between text-muted-foreground">
-              <span className="text-xs font-medium">{label}</span>
-              <Icon className="h-4 w-4" />
-            </div>
-            <p className="mt-2 text-2xl font-bold tabular-nums text-foreground">
-              {queue ? (key === "open" ? queue.counts?.open ?? countFor(statuses) : countFor(statuses)) : "—"}
-            </p>
-          </button>
-        ))}
-      </div>
-
-      <div className="space-y-3">
-        <div className="relative">
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-[16rem] flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={search}
@@ -209,22 +177,41 @@ export function SupportCenter({
             data-testid="input-support-search"
           />
         </div>
-        <div className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1">
-          {FILTERS.map((f) => (
+        <Button onClick={() => setCreating(true)} className="h-10 gap-1.5" data-testid="button-new-support-case">
+          <Plus className="h-4 w-4" /> New case
+        </Button>
+      </div>
+
+      <div className="-mx-1 flex gap-1 overflow-x-auto border-b border-border/60 px-1" role="tablist" aria-label="Case views">
+        {VIEWS.map((v) => {
+          const n = queue ? v.count(counts) : undefined;
+          const active = filter === v.key;
+          return (
             <button
-              key={f.key}
-              onClick={() => setFilter(f.key)}
-              className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-sm transition-colors ${
-                filter === f.key
-                  ? "bg-primary-fill font-semibold text-primary-foreground"
-                  : "bg-muted text-muted-foreground hover:text-foreground"
+              key={v.key}
+              role="tab"
+              aria-selected={active}
+              onClick={() => setFilter(v.key)}
+              className={`-mb-px flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-sm transition-colors ${
+                active
+                  ? "border-primary font-semibold text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground"
               }`}
-              data-testid={`support-filter-${f.key}`}
+              data-testid={`support-filter-${v.key}`}
             >
-              {f.label}
+              {v.label}
+              {n !== undefined && (
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-micro tabular-nums ${
+                    active ? "bg-primary-fill text-primary-foreground" : "bg-muted text-muted-foreground"
+                  }`}
+                >
+                  {n}
+                </span>
+              )}
             </button>
-          ))}
-        </div>
+          );
+        })}
       </div>
 
       <div className="overflow-hidden rounded-xl border border-border/60 bg-card">
@@ -238,12 +225,18 @@ export function SupportCenter({
               <Inbox className="h-5 w-5 text-muted-foreground" />
             </div>
             <p className="text-sm font-semibold text-foreground">
-              {search.trim() ? "No cases match your search" : filter === "open" ? "No open cases" : "No cases here"}
+              {search.trim()
+                ? "No cases match your search"
+                : filter === "unassigned"
+                  ? "Every open case has someone on it"
+                  : filter === "mine"
+                    ? "You aren't holding any open cases"
+                    : "No cases here"}
             </p>
             <p className="max-w-xs text-sm text-muted-foreground">
-              {filter === "open" && !search.trim()
-                ? "New cases from customers appear here. You can also open one for a customer."
-                : "Try another filter or search."}
+              {filter === "unassigned" && !search.trim()
+                ? "New cases from customers land here until someone takes them."
+                : "Try another view or search."}
             </p>
           </div>
         ) : (

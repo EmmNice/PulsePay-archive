@@ -6,7 +6,7 @@ export interface NotifyUserInput {
   userId: string;
   title: string;
   body: string;
-  type?: "info" | "success" | "warning" | "alert";
+  type?: "info" | "success" | "warning" | "alert" | "support";
   channelId?: "transactions" | "security" | "general";
   data?: Record<string, unknown>;
   imageUrl?: string | null;

@@ -308,6 +308,18 @@ describe("files from the customer", () => {
     expect(view.body.status).toBe("waiting_for_you");
   });
 
+  it("the notice opens the case and goes to the phone too", async () => {
+    const rows = await client.query<{ title: string; body: string; action_target: string; action_label: string }>(
+      `SELECT title, body, action_target, action_label FROM notifications
+        WHERE user_id = 'ada' AND title = 'We need a bit more information'`,
+    );
+    expect(rows.rows).toHaveLength(1);
+    expect(rows.rows[0].action_target).toBe(`/support/${ref}`);
+    expect(rows.rows[0].action_label).toBe("View case");
+    const push = await client.query(`SELECT 1 FROM push_outbox WHERE user_id = 'ada' AND title = 'We need a bit more information'`);
+    expect(push.rows).toHaveLength(1);
+  });
+
   it("the customer's file goes on the case and the case returns to review", async () => {
     const res = await upload(ref);
     expect(res.status).toBe(201);
@@ -326,5 +338,35 @@ describe("files from the customer", () => {
   it("the customer's timeline never carries staff notes", async () => {
     const view = await customer("GET", `/api/support/tickets/${ref}`);
     for (const e of view.body.timeline) expect(e.detail).toBeNull();
+  });
+});
+
+describe("resolving a case tells the customer", () => {
+  it("sends the full resolution in-app, on the phone and by email, with a way back to the case", async () => {
+    sentEmails.length = 0;
+    const outcomes = await staff("sade", "GET", "/api/admin/support/resolution-outcomes");
+    const upheld = outcomes.body.outcomes.find((o: any) => o.upheld && !o.refundIssued) ?? outcomes.body.outcomes[0];
+    const resolution =
+      "Your transfer reached the other bank this morning. The delay was on the receiving bank's side, and the money is in your friend's account now.";
+    const res = await staff("sade", "PATCH", `/api/admin/support/tickets/${ref}/status`, {
+      status: "RESOLVED",
+      resolution,
+      resolutionCode: upheld.code,
+      ...(upheld.refundIssued ? { refundAmount: 100 } : {}),
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    await new Promise((r) => setTimeout(r, 200));
+
+    const rows = await client.query<{ body: string; action_target: string }>(
+      `SELECT body, action_target FROM notifications WHERE user_id = 'ada' AND title = 'Your case has been resolved'`,
+    );
+    expect(rows.rows).toHaveLength(1);
+    expect(rows.rows[0].body).toContain(resolution);
+    expect(rows.rows[0].action_target).toBe(`/support/${ref}`);
+    expect((await client.query(`SELECT 1 FROM push_outbox WHERE user_id = 'ada' AND title = 'Your case has been resolved'`)).rows).toHaveLength(1);
+    expect(sentEmails.some((e) => e.to === "ada@example.com" && e.subject.includes(ref))).toBe(true);
+
+    const view = await customer("GET", `/api/support/tickets/${ref}`);
+    expect(view.body.resolution).toBe(resolution);
   });
 });

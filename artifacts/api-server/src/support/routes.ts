@@ -994,17 +994,20 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         statuses = ["RESOLVED", "CLOSED"];
       } else if (filter === "rejected") {
         statuses = ["REJECTED"];
+      } else if (filter === "unassigned" || filter === "mine") {
+        // Work views: open cases nobody holds, or open cases the agent holds.
+        statuses = [...OPEN_STATUSES];
       }
-      // filter "all" (or "mine", which constrains by assignee instead) applies no
-      // status filter.
+      // filter "all" applies no status filter.
 
       const tickets = await TicketService.adminList({
         status: statuses,
         assignedTo: filter === "mine" ? getUserId(req) : undefined,
+        unassigned: filter === "unassigned",
         search: String(req.query.search ?? ""),
         limit: Math.min(Number(req.query.limit) || 100, 200),
       });
-      res.json({ tickets, counts: await TicketService.adminCounts() });
+      res.json({ tickets, counts: await TicketService.adminCounts(getUserId(req)) });
     } catch (e: any) {
       console.error("[Support] admin list failed:", e?.message);
       res.status(500).json({ message: "Could not load the support queue" });

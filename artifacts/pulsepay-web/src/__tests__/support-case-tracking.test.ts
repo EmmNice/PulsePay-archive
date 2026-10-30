@@ -84,3 +84,35 @@ describe("the admin console works a case only once it is held", () => {
     expect(center).toContain("/customer-uploads`");
   });
 });
+
+describe("support is one desk in the console", () => {
+  const admin = readFileSync(join(SRC, "pages/Admin.tsx"), "utf8");
+  const desk = read("components/admin/SupportDesk.tsx");
+  const center = read("components/admin/SupportCenter.tsx");
+
+  it("has a single Support entry in the navigation", () => {
+    expect(admin).toContain('{ key: "support", label: "Support", icon: HeadphonesIcon');
+    expect(admin).not.toContain('label: "AI Support Centre"');
+    expect(admin).not.toContain('label: "Support Center"');
+  });
+
+  it("puts cases, live chat, knowledge and lookup under one tab bar", () => {
+    for (const key of ["cases", "live", "knowledge", "lookup"]) {
+      expect(desk).toContain(`key: "${key}"`);
+    }
+  });
+
+  it("starts the case queue on Unassigned, with one set of views and counts", () => {
+    expect(center).toContain('useState<QueueFilter>("unassigned")');
+    expect(center).toContain('{ key: "mine", label: "My cases"');
+    expect(center).not.toContain("SUMMARY.map");
+  });
+});
+
+describe("notifications lead somewhere", () => {
+  const page = read("pages/Notifications.tsx");
+  it("opens a support notice's case", () => {
+    expect(page).toContain("`/support/tickets/${caseRef}`");
+    expect(page).toContain('label: ref ? "View case" : "Open support"');
+  });
+});

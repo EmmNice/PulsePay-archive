@@ -16,7 +16,6 @@ import {
   UserSearch,
 } from "lucide-react";
 
-import { SupportLiveChat } from "./SupportLiveChat";
 import { adminHeadersFor } from "@admin-headers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -27,8 +26,6 @@ import { useToast } from "@/hooks/use-toast";
 import { formatDate } from "@/lib/formatDate";
 import { formatNaira } from "@/lib/format";
 import { accountStanding } from "@/lib/accountTier";
-
-type Panel = "live" | "queue" | "training" | "lookup";
 
 const HANDOFF_TONE: Record<string, "info" | "warning" | "success" | "muted" | "destructive"> = {
   WAITING: "warning",
@@ -77,88 +74,6 @@ interface PreviewResult {
   wouldBeUsed: boolean;
 }
 
-export function SupportAiCentre({ adminUserId }: { adminUserId: string }) {
-  const [panel, setPanel] = useState<Panel>("live");
-
-  const { data: queue } = useQuery<{ handoffs: Handoff[]; counts: Record<string, number> }>({
-    queryKey: ["/api/admin/support/handoffs", "all"],
-    queryFn: async () => {
-      const res = await apiRequest("GET", "/api/admin/support/handoffs");
-      return await res.json();
-    },
-    refetchInterval: 20_000,
-  });
-  const waiting = queue?.counts?.WAITING ?? 0;
-
-  const { data: liveQueue } = useQuery<{ counts: Record<string, number> }>({
-    queryKey: ["/api/admin/support/live", "counts"],
-    queryFn: async () => (await apiRequest("GET", "/api/admin/support/live")).json(),
-    refetchInterval: 15_000,
-  });
-  const liveWaiting = liveQueue?.counts?.ESCALATION_PENDING ?? 0;
-
-  const PANELS: { key: Panel; label: string; icon: any; count?: number }[] = [
-    { key: "live", label: "Current live queue", icon: MessageSquare, count: liveWaiting || undefined },
-    { key: "queue", label: "Legacy handoffs", icon: Hand, count: waiting || undefined },
-    { key: "training", label: "Train the assistant", icon: BookOpen },
-    { key: "lookup", label: "Account lookup", icon: UserSearch },
-  ];
-
-  return (
-    <div className="space-y-5">
-      <div>
-        <h2 className="text-lg font-semibold">AI Support Centre</h2>
-        <p className="text-sm text-muted-foreground mt-1 max-w-2xl">
-          The assistant and the people behind it. Cases live in Support Center — this is for
-          customers waiting to speak to somebody, and for correcting what the assistant tells
-          them.
-        </p>
-      </div>
-
-      <div className="flex flex-wrap gap-2">
-        {PANELS.map((p) => {
-          const Icon = p.icon;
-          const active = panel === p.key;
-          return (
-            <button
-              key={p.key}
-              onClick={() => setPanel(p.key)}
-              data-testid={`tab-support-ai-${p.key}`}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors border ${
-                active
-                  ? "bg-primary-fill text-primary-foreground border-transparent"
-                  : "bg-card text-muted-foreground border-border/60 hover:text-foreground"
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              {p.label}
-              {p.count !== undefined && (
-                <span
-                  className={`px-1.5 py-0.5 rounded-md text-micro ${
-                    active ? "bg-black/20" : "bg-warning-surface text-warning"
-                  }`}
-                >
-                  {p.count}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
-
-      {panel === "live" && <SupportLiveChat adminUserId={adminUserId} />}
-      {panel === "queue" && <HandoffQueue adminUserId={adminUserId} />}
-      {panel === "training" && (
-        <div className="space-y-4">
-          <KbDocuments />
-          <KbTraining />
-        </div>
-      )}
-      {panel === "lookup" && <AccountLookup />}
-    </div>
-  );
-}
-
 const QUEUE_FILTERS = [
   { key: "WAITING", label: "Waiting" },
   { key: "CLAIMED", label: "Claimed" },
@@ -166,7 +81,7 @@ const QUEUE_FILTERS = [
   { key: "", label: "All" },
 ] as const;
 
-function HandoffQueue({ adminUserId }: { adminUserId: string }) {
+export function HandoffQueue({ adminUserId }: { adminUserId: string }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<string>("WAITING");
@@ -520,7 +435,7 @@ interface KbDocument {
  * Training documents: drop a PDF, Word (.docx), Markdown or text file and the assistant learns
  * from it. Each document is split into sections that are matched like hand-written answers.
  */
-function KbDocuments() {
+export function KbDocuments() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [title, setTitle] = useState("");
@@ -670,7 +585,7 @@ function KbDocuments() {
 
 const BLANK = { question: "", answer: "", keywords: "", category: "", priority: 0 };
 
-function KbTraining() {
+export function KbTraining() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<number | "new" | null>(null);
@@ -1026,7 +941,7 @@ function MatchPreview() {
   );
 }
 
-function AccountLookup() {
+export function AccountLookup() {
   const [accountNumber, setAccountNumber] = useState("");
   const [submitted, setSubmitted] = useState("");
 

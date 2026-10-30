@@ -6,10 +6,11 @@ const SRC = readFileSync(
   join(__dirname, "..", "components", "admin", "SupportLiveChat.tsx"),
   "utf8",
 );
-const CENTRE = readFileSync(
-  join(__dirname, "..", "components", "admin", "SupportAiCentre.tsx"),
+const DESK = readFileSync(
+  join(__dirname, "..", "components", "admin", "SupportDesk.tsx"),
   "utf8",
 );
+const ADMIN = readFileSync(join(__dirname, "..", "pages", "Admin.tsx"), "utf8");
 const code = SRC.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/^\s*\/\/.*$/gm, " ");
 
 describe("the detail socket is not torn down by parent renders", () => {
@@ -61,10 +62,14 @@ describe("the current queue is primary and cannot fail as false-empty", () => {
     expect(SRC).toContain('data-testid="live-chat-detail-error"');
   });
 
-  it("opens the current live queue by default and badges pending sessions", () => {
-    expect(CENTRE).toContain('useState<Panel>("live")');
-    expect(CENTRE).toContain("counts?.ESCALATION_PENDING");
-    expect(CENTRE).toContain('label: "Current live queue"');
+  it("badges waiting live chats on the desk, and calls them out from any other tab", () => {
+    expect(DESK).toContain("counts?.ESCALATION_PENDING");
+    expect(DESK).toContain('label: "Live chat"');
+    expect(DESK).toContain('data-testid="desk-live-waiting"');
+  });
+
+  it("old links to the AI support tab open the desk on live chat", () => {
+    expect(ADMIN).toContain('initialTab={tab === "support-ai" ? "live" : "cases"}');
   });
 });
 
