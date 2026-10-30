@@ -371,7 +371,7 @@ export default function Login() {
           variant: "destructive",
         });
       } else {
-        toast({ title: "Login failed", description: message, variant: "destructive" });
+        toast({ title: "Sign-in failed", description: message, variant: "destructive" });
       }
     },
   });
@@ -627,6 +627,7 @@ export default function Login() {
                     data-testid="input-otp"
                     type="text"
                     inputMode="numeric"
+                    autoComplete="one-time-code"
                     maxLength={6}
                     placeholder="Enter 6-digit code"
                     value={otpValue}
@@ -782,7 +783,7 @@ export default function Login() {
                             data-testid="input-email"
                             type="email"
                             placeholder="you@example.com"
-                            autoComplete="email"
+                            autoComplete="username"
                             autoCapitalize="none"
                             autoCorrect="off"
                             spellCheck={false}

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -6,6 +6,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  type TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -20,6 +21,7 @@ import { LaunchEmergence } from '@/components/LaunchEmergence';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { toUserMessage } from '@/lib/errors';
+import { isPlausibleEmail } from '@/lib/signupValidation';
 import { checkBiometricAvailability } from '@/lib/appLock';
 import {
   biometricLabel,
@@ -39,6 +41,8 @@ export default function LoginScreen() {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<{ email?: string; password?: string }>({});
+  const passwordRef = useRef<TextInput>(null);
 
   const [quick, setQuick] = useState<BiometricLoginAvailability | null>(null);
   const [quickBusy, setQuickBusy] = useState(false);
@@ -46,7 +50,11 @@ export default function LoginScreen() {
   useEffect(() => {
     let cancelled = false;
     void biometricLoginAvailability().then((result) => {
-      if (!cancelled) setQuick(result);
+      if (cancelled) return;
+      setQuick(result);
+      // The account this phone signed in with last, so the customer only types the password.
+      const remembered = result.available ? result.email : null;
+      if (remembered) setEmail((current) => current || remembered);
     });
     return () => {
       cancelled = true;
@@ -130,11 +138,18 @@ export default function LoginScreen() {
     }
   }, [biometricLogin]);
 
+  const checkFields = () => {
+    const next: { email?: string; password?: string } = {};
+    if (!email.trim()) next.email = 'Enter your email address.';
+    else if (!isPlausibleEmail(email)) next.email = 'Enter a valid email address, like ada@example.com.';
+    if (!password) next.password = 'Enter your password.';
+    setFieldErrors(next);
+    return !next.email && !next.password;
+  };
+
   const handleLogin = async () => {
-    if (!email.trim() || !password.trim()) {
-      setError('Please fill in all fields.');
-      return;
-    }
+    if (loading) return;
+    if (!checkFields()) return;
     setError('');
     setLoading(true);
     try {
@@ -180,7 +195,7 @@ export default function LoginScreen() {
   return (
     <KeyboardAvoidingView
       style={[styles.flex, { backgroundColor: colors.background }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <ScrollView
         contentContainerStyle={[
@@ -196,7 +211,9 @@ export default function LoginScreen() {
         </LaunchEmergence>
 
         <LaunchEmergence delayMs={60} style={styles.header}>
-          <Text style={[styles.title, { color: colors.foreground }]}>Welcome back</Text>
+          <Text style={[styles.title, { color: colors.foreground }]} accessibilityRole="header">
+            Welcome back
+          </Text>
           <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>
             Sign in to your PulsePay account
           </Text>
@@ -252,31 +269,54 @@ export default function LoginScreen() {
             label="Email address"
             placeholder="you@example.com"
             value={email}
-            onChangeText={setEmail}
+            onChangeText={(t) => {
+              setEmail(t);
+              if (fieldErrors.email) setFieldErrors((f) => ({ ...f, email: undefined }));
+            }}
+            error={fieldErrors.email}
             keyboardType="email-address"
             autoComplete="email"
+            textContentType="username"
+            autoCorrect={false}
+            returnKeyType="next"
+            onSubmitEditing={() => passwordRef.current?.focus()}
+            submitBehavior="submit"
             leftIcon={<Feather name="mail" size={16} color={colors.mutedForeground} />}
+            testID="input-login-email"
           />
           <FormInput
+            ref={passwordRef}
             label="Password"
             placeholder="••••••••"
             value={password}
-            onChangeText={setPassword}
+            onChangeText={(t) => {
+              setPassword(t);
+              if (fieldErrors.password) setFieldErrors((f) => ({ ...f, password: undefined }));
+            }}
+            error={fieldErrors.password}
             secureTextEntry
             autoComplete="current-password"
+            textContentType="password"
+            returnKeyType="go"
+            onSubmitEditing={() => void handleLogin()}
             leftIcon={<Feather name="lock" size={16} color={colors.mutedForeground} />}
+            testID="input-login-password"
           />
 
           <TouchableOpacity
             onPress={() => router.push('/(auth)/forgot-password')}
             style={styles.forgotRow}
             hitSlop={8}
+            accessibilityRole="link"
           >
             <Text style={[styles.link, { color: colors.primary }]}>Forgot password?</Text>
           </TouchableOpacity>
 
           {error ? (
-            <View style={[styles.errorBox, { backgroundColor: `${colors.destructive}15`, borderRadius: colors.radius }]}>
+            <View
+              style={[styles.errorBox, { backgroundColor: `${colors.destructive}15`, borderRadius: colors.radius }]}
+              accessibilityLiveRegion="polite"
+            >
               <Feather name="alert-circle" size={14} color={colors.destructive} />
               <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text>
             </View>
@@ -295,11 +335,12 @@ export default function LoginScreen() {
           ) : null}
 
           <Button
-            title="Sign In"
+            title="Sign in"
             onPress={handleLogin}
             loading={loading}
             size="lg"
             style={styles.btn}
+            testID="btn-login"
           />
         </View>
 
@@ -307,9 +348,16 @@ export default function LoginScreen() {
           <Text style={[styles.footerText, { color: colors.mutedForeground }]}>
             Don't have an account?{' '}
           </Text>
-          <TouchableOpacity onPress={() => router.push('/(auth)/signup')}>
+          <TouchableOpacity onPress={() => router.push('/(auth)/signup')} accessibilityRole="link">
             <Text style={[styles.link, { color: colors.primary }]}>Sign up</Text>
           </TouchableOpacity>
+        </View>
+
+        <View style={styles.trust}>
+          <Feather name="shield" size={12} color={colors.mutedForeground} />
+          <Text style={[styles.trustText, { color: colors.mutedForeground }]}>
+            PulsePay will never ask for your password or PIN by phone, SMS or email.
+          </Text>
         </View>
       </ScrollView>
       <TopLoadingBar visible={loading} />
@@ -375,4 +423,6 @@ const styles = StyleSheet.create({
     fontFamily: 'PlusJakartaSans_600SemiBold',
     fontSize: 14,
   },
+  trust: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  trustText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, textAlign: 'center', flexShrink: 1 },
 });

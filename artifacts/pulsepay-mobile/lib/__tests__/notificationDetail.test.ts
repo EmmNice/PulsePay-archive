@@ -40,7 +40,7 @@ describe('the button under a notification', () => {
   });
 
   it('opens the cases list when a support notice names no case', () => {
-    expect(actionForNotification({ ...base, body: 'We replied.' })?.route).toBe('/support/tickets');
+    expect(actionForNotification({ ...base, body: 'We replied.' })).toMatchObject({ route: '/support/tickets' });
   });
 
   it('offers nothing for a plain announcement', () => {

@@ -18,21 +18,47 @@ import { motion, AnimatePresence } from "framer-motion";
 import { useToast } from "@/hooks/use-toast";
 import { reportError } from "@/lib/errors";
 import { announceAuthTransition } from "@/lib/authEpoch";
+import {
+  fieldForServerError,
+  isPlausibleEmail,
+  NAME_PATTERN,
+  normaliseSignupPhone,
+  passwordChecks,
+} from "@/features/onboarding/signupRules";
+
+const personName = (label: string) =>
+  z
+    .string()
+    .trim()
+    .min(1, `Enter your ${label}.`)
+    .min(2, `Your ${label} looks too short.`)
+    .max(50, `Your ${label} is too long.`)
+    .regex(NAME_PATTERN, `Use letters only in your ${label}.`);
 
 const signupSchema = z.object({
-  lastName: z.string().min(1, "Surname is required").max(50),
-  firstName: z.string().min(1, "First name is required").max(50),
-  middleName: z.string().max(50).optional().or(z.literal("")),
-  email: z.string().email("Enter a valid email address"),
-  phone: z.string().min(10, "Enter a valid phone number").max(15, "Phone number too long"),
-  password: z.string().min(8, "Password must be at least 8 characters"),
-  confirmPassword: z.string(),
+  lastName: personName("surname"),
+  firstName: personName("first name"),
+  middleName: z
+    .string()
+    .trim()
+    .max(50, "Your middle name is too long.")
+    .refine((v) => !v || NAME_PATTERN.test(v), "Use letters only in your middle name.")
+    .optional()
+    .or(z.literal("")),
+  email: z.string().trim().refine(isPlausibleEmail, "Enter a valid email address, like ada@example.com."),
+  phone: z.string().refine((v) => normaliseSignupPhone(v) !== null, "Enter a Nigerian mobile number, like 0801 234 5678."),
+  password: z
+    .string()
+    .min(8, "Use at least 8 characters.")
+    .regex(/[a-zA-Z]/, "Include at least one letter.")
+    .regex(/[0-9]/, "Include at least one number."),
+  confirmPassword: z.string().min(1, "Enter your password again."),
   referralCode: z.string().max(20, "Referral code is too long").optional().or(z.literal("")),
   termsAccepted: z.boolean().refine((v) => v === true, {
     message: "You must accept the Terms of Service and Privacy Policy to continue.",
   }),
 }).refine((d) => d.password === d.confirmPassword, {
-  message: "Passwords do not match",
+  message: "Those passwords don't match.",
   path: ["confirmPassword"],
 });
 
@@ -428,9 +454,12 @@ export default function Signup() {
   const [emailState, setEmailState] = useState<ChannelState>({ masked: "", undeliverable: false, sandboxCode: null });
   const [phoneRequired, setPhoneRequired] = useState(false);
   const [phoneState, setPhoneState] = useState<ChannelState>({ masked: "", undeliverable: false, sandboxCode: null });
+  const [emailTaken, setEmailTaken] = useState(false);
 
   const form = useForm<SignupForm>({
     resolver: zodResolver(signupSchema),
+    // Check a field when the customer leaves it, then keep its message current as they type.
+    mode: "onTouched",
     defaultValues: { lastName: "", firstName: "", middleName: "", email: "", phone: "", password: "", confirmPassword: "", referralCode: "", termsAccepted: false },
   });
 
@@ -445,12 +474,14 @@ export default function Signup() {
     mutationFn: async (data: SignupForm) => {
       const { confirmPassword: _, referralCode, ...rest } = data;
       const trimmedReferral = (referralCode ?? "").trim().toUpperCase();
-      const body = { ...rest, ...(trimmedReferral ? { referralCode: trimmedReferral } : {}) };
+      const body = {
+        ...rest,
+        email: rest.email.trim().toLowerCase(),
+        phone: normaliseSignupPhone(rest.phone) ?? rest.phone,
+        ...(trimmedReferral ? { referralCode: trimmedReferral } : {}),
+      };
+      // apiRequest throws an ApiError for any non-2xx answer.
       const res = await apiRequest("POST", "/api/auth/signup", body);
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.message || "Could not create your account.");
-      }
       return res.json();
     },
     onSuccess: (data) => {
@@ -469,7 +500,14 @@ export default function Signup() {
       setStep("verify");
     },
     onError: (err: any) => {
-      form.setError("root", { message: err.message || "Could not create your account. Please try again." });
+      const placed =
+        err instanceof ApiError ? fieldForServerError(err.code, err.status, err.message) : null;
+      if (placed) {
+        form.setError(placed.field, { message: placed.message }, { shouldFocus: true });
+        setEmailTaken(!!placed.emailTaken);
+        return;
+      }
+      form.setError("root", { message: err?.message || "Could not create your account. Please try again." });
     },
   });
 
@@ -556,7 +594,7 @@ export default function Signup() {
                         <FormItem>
                           <FormLabel className="text-sm font-medium">Surname</FormLabel>
                           <FormControl>
-                            <Input data-testid="input-last-name" placeholder="" autoCapitalize="words" className="h-11 rounded-lg" {...field} />
+                            <Input data-testid="input-last-name" placeholder="" autoCapitalize="words" autoComplete="family-name" className="h-11 rounded-lg" {...field} />
                           </FormControl>
                           <FormMessage />
                         </FormItem>
@@ -569,7 +607,7 @@ export default function Signup() {
                         <FormItem>
                           <FormLabel className="text-sm font-medium">First name</FormLabel>
                           <FormControl>
-                            <Input data-testid="input-first-name" placeholder="" autoCapitalize="words" className="h-11 rounded-lg" {...field} />
+                            <Input data-testid="input-first-name" placeholder="" autoCapitalize="words" autoComplete="given-name" className="h-11 rounded-lg" {...field} />
                           </FormControl>
                           <FormMessage />
                         </FormItem>
@@ -587,7 +625,7 @@ export default function Signup() {
                           <span className="text-muted-foreground font-normal text-xs">(optional)</span>
                         </FormLabel>
                         <FormControl>
-                          <Input data-testid="input-middle-name" placeholder="" autoCapitalize="words" className="h-11 rounded-lg" {...field} />
+                          <Input data-testid="input-middle-name" placeholder="" autoCapitalize="words" autoComplete="additional-name" className="h-11 rounded-lg" {...field} />
                         </FormControl>
                         <FormMessage />
                       </FormItem>
@@ -612,9 +650,18 @@ export default function Signup() {
                             inputMode="email"
                             className="h-11 rounded-lg"
                             {...field}
+                            onChange={(e) => {
+                              setEmailTaken(false);
+                              field.onChange(e);
+                            }}
                           />
                         </FormControl>
                         <FormMessage />
+                        {emailTaken && (
+                          <Link href="/login" className="text-sm font-semibold text-primary hover:underline" data-testid="link-signin-email-taken">
+                            Sign in with this email
+                          </Link>
+                        )}
                       </FormItem>
                     )}
                   />
@@ -629,8 +676,9 @@ export default function Signup() {
                           <Input
                             data-testid="input-phone"
                             type="tel"
-                            placeholder=""
-                            autoComplete="tel"
+                            inputMode="tel"
+                            placeholder="0801 234 5678"
+                            autoComplete="tel-national"
                             className="h-11 rounded-lg"
                             {...field}
                           />
@@ -651,8 +699,9 @@ export default function Signup() {
                             <Input
                               data-testid="input-password"
                               type={showPassword ? "text" : "password"}
-                              placeholder="Min. 8 characters"
+                              placeholder="At least 8 characters"
                               autoComplete="new-password"
+                              aria-describedby="password-checklist"
                               className="h-11 rounded-lg"
                               {...field}
                             />
@@ -667,6 +716,18 @@ export default function Signup() {
                             </button>
                           </div>
                         </FormControl>
+                        <ul id="password-checklist" className="space-y-1 pt-1" data-testid="password-checklist">
+                          {passwordChecks(field.value ?? "").map((c) => (
+                            <li
+                              key={c.key}
+                              className={`flex items-center gap-1.5 text-xs ${c.met ? "text-success" : "text-muted-foreground"}`}
+                            >
+                              <CheckCircle2 className={`h-3.5 w-3.5 ${c.met ? "" : "opacity-40"}`} aria-hidden="true" />
+                              {c.label}
+                              <span className="sr-only">{c.met ? "(done)" : "(not yet)"}</span>
+                            </li>
+                          ))}
+                        </ul>
                         <FormMessage />
                       </FormItem>
                     )}

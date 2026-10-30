@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { forwardRef, useState } from 'react';
 import {
   StyleSheet,
   Text,
@@ -18,16 +18,11 @@ interface FormInputProps extends TextInputProps {
   rightIcon?: React.ReactNode;
 }
 
-export function FormInput({
-  label,
-  error,
-  help,
-  leftIcon,
-  rightIcon,
-  secureTextEntry,
-  style,
-  ...props
-}: FormInputProps) {
+/** Forwards its ref to the TextInput, so a form can move focus to the next field. */
+export const FormInput = forwardRef<TextInput, FormInputProps>(function FormInput(
+  { label, error, help, leftIcon, rightIcon, secureTextEntry, style, ...props },
+  ref,
+) {
   const colors = useColors();
   const [secure, setSecure] = useState(secureTextEntry ?? false);
   const [focused, setFocused] = useState(false);
@@ -57,6 +52,9 @@ export function FormInput({
       >
         {leftIcon && <View style={styles.leftIcon}>{leftIcon}</View>}
         <TextInput
+          ref={ref}
+          accessibilityLabel={label}
+          accessibilityHint={error || help}
           style={[
             styles.input,
             { color: colors.foreground, flex: 1 },
@@ -73,6 +71,9 @@ export function FormInput({
           <TouchableOpacity
             onPress={() => setSecure((s) => !s)}
             style={styles.rightIcon}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel={secure ? 'Show password' : 'Hide password'}
           >
             <Feather
               name={secure ? 'eye' : 'eye-off'}
@@ -86,7 +87,7 @@ export function FormInput({
         )}
       </View>
       {error ? (
-        <Text style={[styles.error, { color: colors.destructive }]}>
+        <Text style={[styles.error, { color: colors.destructive }]} accessibilityLiveRegion="polite">
           {error}
         </Text>
       ) : help ? (
@@ -94,7 +95,7 @@ export function FormInput({
       ) : null}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   wrapper: {
