@@ -1,21 +1,23 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { BookOpen, Hand, Inbox, MessageSquare, UserSearch } from "lucide-react";
+import { Hand, Inbox, MessageSquare, UserSearch } from "lucide-react";
 
 import { apiRequest } from "@/lib/queryClient";
 import { SupportCenter } from "./SupportCenter";
 import { SupportLiveChat } from "./SupportLiveChat";
-import { AccountLookup, HandoffQueue, KbDocuments, KbTraining } from "./SupportAiCentre";
+import { AccountLookup, HandoffQueue } from "./SupportAiCentre";
 
-export type DeskTab = "cases" | "live" | "knowledge" | "lookup" | "handoffs";
+export type DeskTab = "cases" | "live" | "lookup" | "handoffs";
 
 /*
  * The support desk: one place for everything an agent does, laid out like a helpdesk.
  *
  *   Cases            the ticket queue: take a case, work it, resolve it
  *   Live chat        customers waiting to talk to a person now
- *   Knowledge base   what the assistant knows, and testing its answers
  *   Customer lookup  find an account before or during a conversation
+ *
+ * What the assistant knows is a separate section of the console (KnowledgeBase.tsx): it is
+ * content work, not queue work.
  *
  * Older assistant handoffs only show while some are still waiting, so a retired queue does not
  * sit beside the live one looking like a second place to work.
@@ -54,7 +56,6 @@ export function SupportDesk({
   const TABS: { key: DeskTab; label: string; icon: typeof Inbox; count?: number; urgent?: boolean }[] = [
     { key: "cases", label: "Cases", icon: Inbox, count: unassigned || undefined },
     { key: "live", label: "Live chat", icon: MessageSquare, count: liveWaiting || undefined, urgent: liveWaiting > 0 },
-    { key: "knowledge", label: "Knowledge base", icon: BookOpen },
     { key: "lookup", label: "Customer lookup", icon: UserSearch },
     ...(handoffsWaiting > 0 || tab === "handoffs"
       ? [{ key: "handoffs" as const, label: "Older handoffs", icon: Hand, count: handoffsWaiting || undefined }]
@@ -67,7 +68,7 @@ export function SupportDesk({
         <div>
           <h2 className="text-xl font-bold text-foreground">Support</h2>
           <p className="mt-0.5 text-sm text-muted-foreground">
-            Cases from the app, email and the website, live chat, and the assistant's knowledge.
+            Cases from the app, email and the website, and live chat.
           </p>
         </div>
         {liveWaiting > 0 && tab !== "live" && (
@@ -115,12 +116,6 @@ export function SupportDesk({
 
       {tab === "cases" && <SupportCenter adminUserId={adminUserId} onOpenTrace={onOpenTrace} />}
       {tab === "live" && <SupportLiveChat adminUserId={adminUserId} />}
-      {tab === "knowledge" && (
-        <div className="space-y-4">
-          <KbDocuments />
-          <KbTraining />
-        </div>
-      )}
       {tab === "lookup" && <AccountLookup />}
       {tab === "handoffs" && <HandoffQueue adminUserId={adminUserId} />}
     </div>

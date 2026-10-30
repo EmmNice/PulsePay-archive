@@ -96,10 +96,20 @@ describe("support is one desk in the console", () => {
     expect(admin).not.toContain('label: "Support Center"');
   });
 
-  it("puts cases, live chat, knowledge and lookup under one tab bar", () => {
-    for (const key of ["cases", "live", "knowledge", "lookup"]) {
+  it("puts cases, live chat and customer lookup under one tab bar", () => {
+    for (const key of ["cases", "live", "lookup"]) {
       expect(desk).toContain(`key: "${key}"`);
     }
+  });
+
+  it("keeps the knowledge base out of the desk, as its own section", () => {
+    expect(desk).not.toContain("KbDocuments");
+    expect(desk).not.toContain('key: "knowledge"');
+    expect(admin).toContain('{ key: "knowledge-base", label: "Knowledge Base", icon: BookOpen }');
+    expect(admin).toContain('{tab === "knowledge-base" && <KnowledgeBase />}');
+    const kb = read("components/admin/KnowledgeBase.tsx");
+    expect(kb).toContain("<KbDocuments />");
+    expect(kb).toContain("<KbTraining />");
   });
 
   it("starts the case queue on Unassigned, with one set of views and counts", () => {

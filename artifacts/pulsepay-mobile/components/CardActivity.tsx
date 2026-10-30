@@ -62,8 +62,8 @@ export function CardTransactionRow({
       style={[styles.row, !last && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border }]}
     >
       {own ? (
-        // Top-ups, withdrawals and fees use the same icons as the full transaction list.
-        <CardOperationIcon icon={own.icon} size={40} />
+        // Top-ups, withdrawals and fees carry the card's logo; purchases carry the merchant's.
+        <CardOperationIcon icon={own.icon} size={40} network={network} />
       ) : (
         <MerchantMark merchant={tx.merchant} title={title} size={40} network={network} />
       )}

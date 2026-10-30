@@ -1801,7 +1801,7 @@ function CardDetailScreen() {
                         >
                           {}
                           {ownOp ? (
-                            <CardOperationIcon icon={ownOp.icon} size={40} />
+                            <CardOperationIcon icon={ownOp.icon} size={40} network={card?.cardType} />
                           ) : (
                             <MerchantMark merchant={tx.merchant} title={title} size={40} network={card?.cardType} />
                           )}
@@ -2090,7 +2090,7 @@ function CardTransactionDetail({
       {}
       <View style={{ alignItems: 'center', gap: 6, paddingVertical: 18 }}>
         {ownOp ? (
-          <CardOperationIcon icon={ownOp.icon} size={52} />
+          <CardOperationIcon icon={ownOp.icon} size={52} network={network} />
         ) : (
           <MerchantMark merchant={tx.merchant} title={title} size={52} network={network} />
         )}

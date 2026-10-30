@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { Link } from "wouter";
 import { formatDate } from "@/lib/formatDate";
 import { SupportDesk } from "@/components/admin/SupportDesk";
+import { KnowledgeBase } from "@/components/admin/KnowledgeBase";
 import { CustomerProfile } from "@/components/admin/CustomerProfile";
 import { SecurityEventLog, type SecurityEventSummary } from "@/components/admin/SecurityEventLog";
 import { ProfileChangeQueue } from "@/components/admin/ProfileChangeQueue";
@@ -42,6 +43,7 @@ import {
   Ban,
   BarChart3,
   Bell,
+  BookOpen,
   CalendarDays,
   CheckCircle2,
   CheckSquare,
@@ -141,7 +143,7 @@ import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 import { copyText } from "@/lib/clipboard";
 import { CBN_REACTIVATION_DAILY_LIMIT_LABEL, CBN_REACTIVATION_HOURS } from "@workspace/nigeria";
-type AdminTab = "overview" | "profile" | "users" | "customer-360" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards-support" | "cards-ops" | "cards-settings" | "banners" | "notifications" | "email-broadcast" | "email-compose" | "email-campaigns" | "email-audiences" | "email-subscribers" | "email-inbound" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation" | "bill-catalogue" | "money-manager";
+type AdminTab = "overview" | "profile" | "users" | "customer-360" | "customer-controls" | "transactions" | "support" | "support-ai" | "knowledge-base" | "admin-members" | "controls" | "cards-support" | "cards-ops" | "cards-settings" | "banners" | "notifications" | "email-broadcast" | "email-compose" | "email-campaigns" | "email-audiences" | "email-subscribers" | "email-inbound" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation" | "bill-catalogue" | "money-manager";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -3314,6 +3316,7 @@ export default function Admin() {
       : []),
     { key: "limit-upgrades", label: "Limit Upgrade Requests", icon: TrendingUp, count: pendingLimitUpgrades.length || undefined },
     { key: "support", label: "Support", icon: HeadphonesIcon, count: supportOpenCount },
+    { key: "knowledge-base", label: "Knowledge Base", icon: BookOpen },
     ...(isSuperAdmin ? [{ key: "controls" as const, label: "Kill Switches", icon: SlidersHorizontal }] : []),
     ...(isSuperAdmin || isCardAdmin
       ? [
@@ -4136,6 +4139,7 @@ export default function Admin() {
     { label: "Customers", items: tabs.filter(t => ["customer-360", "customer-controls", "users", "kyc", "profile-changes", "limit-upgrades"].includes(t.key)) },
     { label: "Transactions", items: tabs.filter(t => ["transactions"].includes(t.key)) },
     { label: "Support", items: tabs.filter(t => t.key === "support") },
+    { label: "Knowledge", items: tabs.filter(t => t.key === "knowledge-base") },
     { label: "Fraud & Security", items: tabs.filter(t => ["fraud", "risk", "security", "compliance", "tx-monitor", "doc-vault", "str-report"].includes(t.key)) },
     { label: "Cards", items: tabs.filter(t => ["cards-support", "cards-ops", "cards-settings"].includes(t.key)) },
     { label: "Refunds & Approvals", items: tabs.filter(t => ["approvals"].includes(t.key)) },
@@ -4786,6 +4790,7 @@ export default function Admin() {
             initialTab={tab === "support-ai" ? "live" : "cases"}
           />
         )}
+        {tab === "knowledge-base" && <KnowledgeBase />}
         {tab === "admin-members" && (
           isSuperAdmin ? (
             <div className="space-y-4">

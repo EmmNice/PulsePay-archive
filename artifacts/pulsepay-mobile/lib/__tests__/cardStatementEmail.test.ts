@@ -37,15 +37,19 @@ describe('card movement icons', () => {
     }
   });
 
-  it('replaces the thin outline arrows on the card transaction list and detail', () => {
+  it('every card list uses one mark for the card itself, with the card network, and the merchant mark for purchases', () => {
     const card = read('app', 'card-detail.tsx');
-    expect(card).toContain('<CardOperationIcon icon={ownOp.icon} size={40} />');
-    expect(card).toContain('<CardOperationIcon icon={ownOp.icon} size={52} />');
-    expect(card).not.toContain('<Feather name={ownOp.icon}');
     const activity = read('components', 'CardActivity.tsx');
+    const icon = read('components', 'CardOperationIcon.tsx');
+    expect(card).not.toContain('<Feather name={ownOp.icon}');
     expect(activity).not.toContain('<Feather name={own.icon}');
-    // The card screen's recent list and the full list use the same icon for the same row.
-    expect(activity).toContain('<CardOperationIcon icon={own.icon} size={40} />');
-    expect(activity).not.toContain("kind: 'card', network");
+    // Top-ups and fees carry the card's own logo when the scheme is known.
+    expect(icon).toContain("if (scheme) return <CounterpartyLogo spec={{ kind: 'card', network: scheme }} size={size} />;");
+    expect(card).toContain('<CardOperationIcon icon={ownOp.icon} size={40} network={card?.cardType} />');
+    expect(card).toContain('<CardOperationIcon icon={ownOp.icon} size={52} network={network} />');
+    expect(activity).toContain('<CardOperationIcon icon={own.icon} size={40} network={network} />');
+    // Purchases carry the merchant's mark in both lists.
+    expect(card).toContain('<MerchantMark merchant={tx.merchant} title={title} size={40} network={card?.cardType} />');
+    expect(activity).toContain('<MerchantMark merchant={tx.merchant} title={title} size={40} network={network} />');
   });
 });
