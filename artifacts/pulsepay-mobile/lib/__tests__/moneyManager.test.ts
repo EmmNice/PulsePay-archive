@@ -149,6 +149,13 @@ describe('the screens', () => {
     }
   });
 
+  it('the Money tab loads quietly: no spinner on refetch or month change', () => {
+    const money = read('app', '(tabs)', 'money.tsx');
+    expect(money).not.toContain('ActivityIndicator');
+    expect(money).toContain('opacity: switchingMonth ? 0.45 : 1');
+    expect(money).toContain('refreshing={manual.refreshing}');
+  });
+
   it('let a chart be tapped through to its transactions', () => {
     expect(analytics).toContain('<FlowBarChart points={a.series} selected={bucket} onSelect={setBucket} />');
     expect(analytics).toContain('<CategoryDonut categories={a.categories} selected={category} onSelect={setCategory} />');

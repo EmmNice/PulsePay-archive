@@ -4,7 +4,7 @@ import { lagosParts, lagosYmd } from "@workspace/statement-period";
 import { db } from "../db.js";
 import { getControlBool } from "../controls.js";
 import { categorise, netMoneyFlow } from "../fin/categorise.js";
-import { notifyUser } from "../notifications/notifyUser.js";
+import { notifyUser, type NotifyUserInput } from "../notifications/notifyUser.js";
 import { inRange, matchesCustomCategory } from "./analytics.js";
 import { advanceDueDate, findMatchingPayment, reminderDue, type Bill } from "./bills.js";
 import { ensureMoneyManagerSchema } from "./schema.js";
@@ -29,6 +29,20 @@ export interface SweepOutcome {
 }
 
 const ROUTE = "/money-manager";
+
+/**
+ * Send a notification once per dedupe key. notifyUser deduplicates the push but writes the
+ * in-app record every time, so the key is claimed here first. Returns true when it was sent now.
+ */
+export async function notifyOnce(input: NotifyUserInput): Promise<boolean> {
+  const claimed = await db.execute(sql`
+    INSERT INTO mm_notices (dedupe_key, user_id) VALUES (${input.dedupeKey}, ${input.userId})
+    ON CONFLICT (dedupe_key) DO NOTHING RETURNING dedupe_key
+  `);
+  if (!(claimed.rows as any[]).length) return false;
+  await notifyUser(input);
+  return true;
+}
 const naira = (n: number) => `₦${n.toLocaleString("en-NG", { maximumFractionDigits: 2 })}`;
 
 /** Reminders and summaries are not sent at night, Lagos time. */
@@ -114,7 +128,7 @@ export function salaryMessage(r: AllocationResult): { title: string; body: strin
 
 async function notifySalary(r: AllocationResult): Promise<void> {
   const { title, body } = salaryMessage(r);
-  await notifyUser({
+  await notifyOnce({
     userId: r.userId,
     title,
     body,
@@ -179,7 +193,7 @@ export function billReminderText(bill: Pick<Bill, "name" | "amount" | "nextDueDa
 
 /** True when the reminder is new; a reminder already sent for this due date is not sent again. */
 async function sendBillReminder(userId: string, bill: Bill, today: string): Promise<boolean> {
-  const result = await notifyUser({
+  return notifyOnce({
     userId,
     title: "Bill reminder",
     body: billReminderText(bill, today),
@@ -189,7 +203,6 @@ async function sendBillReminder(userId: string, bill: Bill, today: string): Prom
     data: { url: `${ROUTE}/bills` },
     dedupeKey: `mm-bill:${bill.id}:${bill.nextDueDate}`,
   });
-  return !result.duplicate;
 }
 
 async function customBudgetAlerts(userId: string, now: Date): Promise<number> {
@@ -204,7 +217,7 @@ async function customBudgetAlerts(userId: string, now: Date): Promise<number> {
     const spent = rows.filter((tx) => matchesCustomCategory(tx, cat)).reduce((s, tx) => s + Math.abs(Number(tx.amount) || 0), 0);
     const state = spent > cat.monthlyLimit ? "over" : spent >= cat.monthlyLimit * 0.8 ? "approaching" : null;
     if (!state) continue;
-    const result = await notifyUser({
+    const sentNow = await notifyOnce({
       userId,
       title: state === "over" ? `Over your ${cat.name} budget` : `Close to your ${cat.name} budget`,
       body:
@@ -217,7 +230,7 @@ async function customBudgetAlerts(userId: string, now: Date): Promise<number> {
       data: { url: `${ROUTE}/budgets` },
       dedupeKey: `mm-budget:${userId}:${cat.id}:${year}-${month}:${state}`,
     });
-    if (!result.duplicate) sent += 1;
+    if (sentNow) sent += 1;
   }
   return sent;
 }
@@ -237,7 +250,7 @@ async function weeklySummary(userId: string, now: Date): Promise<number> {
   const week = netMoneyFlow(inRange(rows, weekStart, todayStart));
   if (week.counted === 0) return 0;
   const top = week.categories[0];
-  const result = await notifyUser({
+  const sentNow = await notifyOnce({
     userId,
     title: "Your week in money",
     body:
@@ -249,5 +262,5 @@ async function weeklySummary(userId: string, now: Date): Promise<number> {
     data: { url: `${ROUTE}/analytics` },
     dedupeKey: `mm-weekly:${userId}:${lagosYmd(weekStart)}`,
   });
-  return result.duplicate ? 0 : 1;
+  return sentNow ? 1 : 0;
 }

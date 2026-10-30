@@ -151,6 +151,13 @@ describe("what Fin is told", () => {
   });
 });
 
+describe("Fin answers in the customer's language", () => {
+  it("replies in Pidgin to Pidgin, typed or spoken", async () => {
+    const { buildFinVoiceStandard } = await import("../../ai/prompts/finVoice.js");
+    expect(buildFinVoiceStandard()).toContain("If the customer writes in Nigerian Pidgin, answer in simple, respectful Nigerian Pidgin");
+  });
+});
+
 describe("Money Manager notifications", () => {
   it("say plainly what happened to a salary", () => {
     const done = salaryMessage({

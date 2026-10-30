@@ -14,6 +14,7 @@ import { db } from "../db.js";
  *   mm_salary_events     each credit recognised as salary, one row per transaction
  *   mm_salary_allocations each split actually carried out, one row per event and rule
  *   mm_bills             bills the customer tracks, with due dates and reminders
+ *   mm_notices           every notification sent, so a repeated sweep never sends one twice
  */
 let ready: Promise<void> | null = null;
 
@@ -119,4 +120,12 @@ async function createTables(): Promise<void> {
     )
   `);
   await db.execute(sql`CREATE INDEX IF NOT EXISTS mm_bills_user ON mm_bills (user_id, next_due_date)`);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS mm_notices (
+      dedupe_key  TEXT PRIMARY KEY,
+      user_id     VARCHAR NOT NULL,
+      sent_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `);
 }
