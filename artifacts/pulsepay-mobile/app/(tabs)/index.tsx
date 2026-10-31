@@ -28,6 +28,7 @@ import {
 import { BalanceCard } from '@/components/BalanceCard';
 import { DashboardSkeleton } from '@/components/DashboardSkeleton';
 import { PromoBanner } from '@/components/PromoBanner';
+import { LatestCarousel } from '@/components/LatestCarousel';
 import { DASHBOARD_QUERIES } from '@/lib/dashboardQueries';
 import {
   describeCacheAge,
@@ -418,6 +419,7 @@ function HomeScreen() {
 
             {}
             <PromoBanner />
+            <LatestCarousel />
           </View>
 
           {}

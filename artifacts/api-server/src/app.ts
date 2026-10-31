@@ -111,6 +111,8 @@ import { runFundingCardsMigration } from "./migrate_funding_cards";
 import { runRecurringChargesMigration } from "./migrate_recurring_charges";
 import { runSubscriptionDeliveryMigration } from "./migrate_subscription_delivery";
 import { runBannerPlacementMigration } from "./migrate_banner_placement";
+import { runAdminConsoleV2Migration } from "./migrate_admin_console_v2";
+import { installStaffStepUp } from "./staff/stepUpWiring";
 import { runBannerDestinationMigration } from "./migrate_banner_destination";
 import { runSupportCsatMigration } from "./migrate_support_csat";
 import { runSupportOwnershipMigration } from "./migrate_support_ownership";
@@ -456,10 +458,12 @@ app.use((req, res, next) => {
     // retained for the deprecated 410 endpoints so an old client gets a clean 410, not a CORS error.
     // Idempotency-Key is required by the audited balance-adjustment workflow. It is a request
     // correlation key, not a credential, but omitting it here makes browsers reject the preflight
-    // before the server can enforce exactly-once execution.
+    // before the server can enforce exactly-once execution. X-Staff-Step-Up carries the one-time
+    // grant a staff member earns by confirming their Staff ID and passkey (or emailed code) before
+    // a sensitive console action — see staff/stepUp.ts.
     res.setHeader(
       "Access-Control-Allow-Headers",
-      "Content-Type,Authorization,Idempotency-Key,X-Requested-With,X-User-ID,X-Admin-Token,X-Staff-Token,X-Staff-Challenge",
+      "Content-Type,Authorization,Idempotency-Key,X-Requested-With,X-User-ID,X-Admin-Token,X-Staff-Token,X-Staff-Challenge,X-Staff-Step-Up",
     );
     res.setHeader("Vary", "Origin");
   }
@@ -566,7 +570,7 @@ declare module "http" {
 export const DEFAULT_JSON_LIMIT = "512kb";
 export const LARGE_JSON_LIMIT = "6mb";
 /** Routes that legitimately carry a large JSON body. Keep this list as short as possible. */
-export const LARGE_JSON_ROUTES: readonly string[] = ["/api/kyc/tier1", "/api/cards/usd-documents"];
+export const LARGE_JSON_ROUTES: readonly string[] = ["/api/kyc/tier1", "/api/cards/usd-documents", "/api/admin/content/images"];
 
 const captureRawBody = (req: any, _res: any, buf: Buffer) => {
   req.rawBody = buf;
@@ -1806,6 +1810,16 @@ app.use("/api/", generalApiLimiter);
   }
 
   try {
+    // Staff name and ID on audit lines, manual risk ratings, admin locks, "The Latest" content.
+    await runAdminConsoleV2Migration();
+  } catch (e) {
+    logger.warn(
+      { err: e },
+      "Admin console migration failed — audit lines will lack staff names until it succeeds",
+    );
+  }
+
+  try {
     /*
      * `cta_type` / `cta_destination`, so a banner can open an app screen rather than only a web page.
      *
@@ -1934,6 +1948,12 @@ app.use("/api/", generalApiLimiter);
       "Fin planning migration failed — budgets/goals/memory will fall back to lazy creation on first use, continuing to serve",
     );
   }
+
+  /*
+   * Step-up confirmation (Staff ID + passkey or emailed code) in front of every sensitive staff
+   * console mutation. Must be mounted BEFORE the routes it guards. See staff/stepUp.ts.
+   */
+  installStaffStepUp(app);
 
   await registerRoutes(httpServer, app);
 

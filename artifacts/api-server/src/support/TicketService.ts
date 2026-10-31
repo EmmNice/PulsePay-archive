@@ -2,6 +2,7 @@ import { and, desc, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 
 import { db } from "../db.js";
 import { parseCustomerTransactionReference } from "./customerReference.js";
+import { uuidPrefixFromDisplayReference } from "../transactions/displayReference.js";
 import {
   bankTransfers,
   supportTicketEvents,
@@ -168,6 +169,22 @@ async function findTransactionByReferenceImpl(
     `);
     const hit = (owned.rows as Array<{ id: number }>) ?? [];
     return hit.length === 1 ? hit[0]!.id : null;
+  }
+
+  // The short reference shown on case screens and receipts (transactions/displayReference.ts):
+  // a prefix of the row's own wallet UUID. Owner-scoped like every other match here.
+  const uuidPrefix = uuidPrefixFromDisplayReference(ref);
+  if (uuidPrefix !== null) {
+    const derived = await db.execute(sql`
+      WITH owned AS (SELECT id FROM wallets WHERE user_id = ${userId})
+      SELECT t.id
+        FROM transactions t
+       WHERE (t.from_wallet_id IN (SELECT id FROM owned) OR t.to_wallet_id IN (SELECT id FROM owned))
+         AND left(replace(t.wallet_transaction_reference::text, '-', ''), 15) = ${uuidPrefix}
+       LIMIT 2
+    `);
+    const hit = (derived.rows as Array<{ id: number }>) ?? [];
+    if (hit.length === 1) return hit[0]!.id;
   }
 
   const rows = await db.execute(sql`

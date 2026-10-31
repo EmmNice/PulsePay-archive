@@ -317,6 +317,8 @@ import {
 import * as cashbackEngine from "../cashback/engine";
 import { CardNotFoundError, issueCardStatement } from "../cardStatements";
 import { isFinSpeechQuality, isFinVoice, synthesizeFinSpeechStream } from "../ai/finSpeech";
+import { adminCardView } from "../cards/adminCardView";
+import { staffActorOf, staffDirectoryFor, staffLabel } from "../staff/staffActor";
 import { cleanRequestId, runFor, sendFinRunAsJson, streamFinRun, type FinChatResponder } from "../fin/chatRuns";
 import { getBillerCatalogue, resolveCataloguePrice } from "../billerCatalogue.js";
 import * as cardMerchantService from "../cards/merchantService";
@@ -412,7 +414,7 @@ import { toKobo, tryToKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKo
 import { formatMoney, currencySymbolFor } from "../moneyFormat";
 import { issueAdminToken, verifyAdminToken, verifyAdminChallengeToken } from "../admin-token";
 import { rateLimitCounterSnapshot } from "../rateLimitStore.js";
-import { adminWebauthnCredentials, adminWebauthnChallenges, adminPendingActions, bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts, profileChangeRequests, limitUpgradeRequests, QR_TYPE_FIXED, QR_TYPE_DYNAMIC, billerBrands } from "@workspace/db";
+import { adminWebauthnCredentials, adminWebauthnChallenges, adminPendingActions, bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts, profileChangeRequests, limitUpgradeRequests, QR_TYPE_FIXED, QR_TYPE_DYNAMIC, billerBrands, cardFailures, cardWithdrawals, cardLifecycleEvents, cardLedgerReversals, cardIssuanceAttempts } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
 import * as cardIssuer from "../cards/issuer";
 import * as cardKycSync from "../cards/kycSync";
@@ -1068,6 +1070,10 @@ export async function registerRoutes(
   app.use(
     "/api/admin",
     adminAuditTrail(async (req: any) => {
+      // The staff member the console authenticated (staff/staffActor.ts). The old lookup searched the
+      // customer table by a staff account id and wrote every line as "unknown".
+      const actor = staffActorOf(req);
+      if (actor) return { id: actor.id, email: actor.email, role: actor.role, staffId: actor.staffId, name: actor.name };
       const userId = getUserId(req);
       if (!userId) return null;
       const user = await storage.getUserById(userId).catch(() => null);
@@ -1077,6 +1083,7 @@ export async function registerRoutes(
         email: user?.email ?? "unknown",
         role: adminRoleOf(user),
         staffId: profile?.staffId ?? null,
+        name: profile?.fullName ?? null,
       };
     }),
   );
@@ -1278,13 +1285,16 @@ export async function registerRoutes(
 
   const auditLog = async (req: any, action: string, targetType?: string, targetId?: string, details?: any) => {
     try {
-      const adminId = req.staff?.id ?? getUserId(req);
+      const actor = staffActorOf(req);
+      const adminId = actor?.id ?? getUserId(req);
       const adminEmail =
-        req.staff?.email ??
+        actor?.email ??
         (await db.select({ email: users.email }).from(users).where(eq(users.id, adminId)))[0]?.email ??
         undefined;
       await storage.createAuditTrail({
         adminId,
+        adminStaffId: actor?.staffId ?? null,
+        adminName: actor?.name ?? null,
         adminEmail,
         action,
         targetType,
@@ -2214,12 +2224,15 @@ export async function registerRoutes(
     details?: Record<string, unknown>;
   }) {
     try {
-      const userId = getUserId(req);
-      const user = userId ? await storage.getUserById(userId) : null;
-      const role = adminRoleOf(user);
+      const actor = staffActorOf(req);
+      const userId = actor?.id ?? getUserId(req);
+      const user = actor ? null : userId ? await storage.getUserById(userId) : null;
+      const role = actor?.role ?? adminRoleOf(user);
       await db.insert(adminAuditLogs).values({
         adminId: userId || "unknown",
-        adminEmail: user?.email || "unknown",
+        adminStaffId: actor?.staffId ?? null,
+        adminName: actor?.name ?? null,
+        adminEmail: actor?.email || user?.email || "unknown",
         adminRole: role,
         action: opts.action,
         category: opts.category,
@@ -2279,6 +2292,14 @@ export async function registerRoutes(
   const isComplianceAdminMiddleware = requireAdminRole("Compliance Admin", (u) => !!(u?.isSuperAdmin || u?.isComplianceAdmin));
   const isSupportAdminMiddleware = requireAdminRole("Support Admin", (u) => !!(u?.isSuperAdmin || u?.isSupportAdmin));
   const isCardAdminMiddleware = requireAdminRole("Card Admin", (u) => !!(u?.isSuperAdmin || u?.isCardAdmin));
+  /** Home-screen content and promo banners: what every customer sees first. Super admin or operations. */
+  const isContentAdminMiddleware = async (req: any, res: any, next: any) => {
+    const identity = await authenticateStaffAdmin(req, res);
+    if (!identity) return;
+    const roles: string[] = Array.isArray(identity.roles) ? identity.roles : [];
+    if (roles.includes("super_admin") || roles.includes("operations")) return next();
+    return res.status(403).json({ code: "STAFF_FORBIDDEN", message: "Only operations or a super administrator can publish home-screen content." });
+  };
 
   const REMOVED_ADMIN_ROUTES: Array<{ path: string; use: string }> = [
     { path: "/api/admin/otp/send", use: "/api/staff/auth/otp/send" },
@@ -2379,7 +2400,7 @@ export async function registerRoutes(
    * `overdueMs` is the number worth reading: zero means on schedule, and a large value means the job is
    * not running whatever the logs suggest.
    */
-  app.get(["/api/diag/jobs", "/api/admin/diag/jobs"], isAdminMiddleware, async (_req, res) => {
+  const jobsHealthHandler = async (_req: any, res: any) => {
     try {
       const { jobHealth } = await import("../cron-utils");
       const jobs = await jobHealth();
@@ -2392,7 +2413,10 @@ export async function registerRoutes(
     } catch (e: any) {
       internalError(res, e, "Could not read the job schedule");
     }
-  });
+  };
+  app.get("/api/diag/jobs", isAdminMiddleware, jobsHealthHandler);
+  // Read by the Automation panel on the console's Security tab.
+  app.get("/api/admin/diag/jobs", isAdminMiddleware, jobsHealthHandler);
 
   app.get(["/api/diag/egress-ip", "/api/admin/diag/egress-ip"], isAdminMiddleware, async (_req, res) => {
     const fetchIp = async (
@@ -3508,34 +3532,21 @@ export async function registerRoutes(
       try {
         const adminId = getUserId(req);
         const { userId } = req.params;
-        const password = String(req.body?.password ?? "");
         const reason = String(req.body?.reason ?? "").trim();
 
-        if (!password) {
-          res.status(400).json({
-            code: "PASSWORD_REQUIRED",
-            message: "Enter your own password to reveal a customer's contact details.",
-          });
+        /*
+         * The staff member has already confirmed their Staff ID and passkey / emailed code at the
+         * step-up gate (staff/stepUp.ts), which runs before this handler. This check is the second
+         * lock on the same door: if the gate were ever unmounted, this route refuses rather than
+         * reveals. (The old password check compared against the CUSTOMER table using the staff
+         * account's id, so it could never succeed for a real staff member.)
+         */
+        if (req.stepUp?.action !== "pii.reveal") {
+          res.status(428).json({ code: "STEP_UP_REQUIRED", action: "pii.reveal", message: "Confirm your Staff ID to continue." });
           return;
         }
-
-        const [admin] = await db
-          .select({ passwordHash: users.passwordHash })
-          .from(users)
-          .where(eq(users.id, adminId));
-        const valid = admin?.passwordHash
-          ? await bcrypt.compare(password, admin.passwordHash)
-          : false;
-
-        if (!valid) {
-          logSecurityEvent("admin_suspicious", {
-            userId: adminId,
-            ipAddress: getClientIp(req),
-            endpoint: req.path,
-            severity: "high",
-            details: `Failed password step-up while trying to reveal contact details for ${userId}`,
-          }).catch(() => {});
-          res.status(401).json({ code: "PASSWORD_INVALID", message: "That password is not correct." });
+        if (reason.length < 5) {
+          res.status(400).json({ code: "REASON_REQUIRED", message: "Say why you need the full contact details." });
           return;
         }
 
@@ -3558,8 +3569,9 @@ export async function registerRoutes(
           ipAddress: getClientIp(req),
           endpoint: req.path,
           severity: "medium",
-          details: `Revealed contact details for ${userId}${reason ? ` — stated reason: ${reason}` : " — no reason given"}`,
+          details: `${staffLabel(staffActorOf(req))} revealed contact details for ${userId} — stated reason: ${reason}`,
         }).catch(() => {});
+        await auditLog(req, "REVEAL_CONTACT", "user", userId, { reason });
 
         res.json({
           userId,
@@ -9490,7 +9502,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/cards/create", isAuthenticated, checkSuspension, financialLimiter, requirePinForDebit(getUserId, "card_create"), idempotent("card.create", fingerprintOf({ body: ["currency", "network", "expectedNgn"] })), requireNoPnd, requireFundingAccount(getUserId), async (req: any, res) => {
+  app.post("/api/cards/create", isAuthenticated, checkSuspension, financialLimiter, requirePinForDebit(getUserId, "card_create"), idempotent("card.create", fingerprintOf({ body: ["currency", "network", "expectedNgn"] })), requireNoPnd, enforceComplianceLimits, requireFundingAccount(getUserId), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -10935,13 +10947,10 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     return "••••••******••••";
   }
 
+  // See cards/adminCardView.ts: the old version stripped names that are not columns, so the
+  // encrypted PAN and the PIN hash went out on every admin card search.
   function sanitizeCard(card: any): any {
-    if (!card) return card;
-    const { cvv, pin, fullPan, trackData, track1, track2, ...safe } = card;
-    return {
-      ...safe,
-      maskedNumber: maskPAN(card.maskedNumber || card.cardNumber || card.pan),
-    };
+    return adminCardView(card);
   }
 
   async function logCardAdminView(req: any, targetUserId: string, detail?: string) {
@@ -11020,6 +11029,79 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       }
 
       res.json({ transactions: txs, cards: safeCards, disputes });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  /*
+   * Everything that happened on one card, for support: every charge, credit, fee and reversal with
+   * the merchant and provider identifiers; every DECLINE with the issuer's reason (these never
+   * reach card_transactions, which is why support could not see them); withdrawals back to the
+   * wallet; freezes/unfreezes with who did them; the issuance attempt; disputes and reversals.
+   * The card itself goes through adminCardView, so the PAN, CVV and PIN hash never leave.
+   */
+  app.get("/api/admin/card-support/cards/:cardId/activity", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const cardId = String(req.params.cardId ?? "").trim();
+      if (!cardId || cardId.length > 200) { res.status(400).json({ message: "Invalid card id." }); return; }
+      const [card] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardId));
+      if (!card) { res.status(404).json({ message: "Card not found." }); return; }
+      await logCardAdminView(req, card.userId, `card support full activity for ${cardId}`);
+
+      const safely = async <T,>(label: string, p: Promise<T[]>): Promise<T[] | { error: string }> => {
+        try { return await p; } catch (err: any) {
+          console.error(`[CardSupport] ${label} for ${cardId}: ${err?.message ?? err}`);
+          return { error: `${label} could not be loaded` };
+        }
+      };
+
+      const [transactions, declines, withdrawals, lifecycle, disputes, reversals, issuance, owner] = await Promise.all([
+        safely("transactions", db.select().from(cardTransactions).where(eq(cardTransactions.cardId, cardId)).orderBy(desc(cardTransactions.createdAt)).limit(500)),
+        safely("declines", db.select().from(cardFailures).where(eq(cardFailures.cardId, cardId)).orderBy(desc(cardFailures.createdAt)).limit(300)),
+        safely("withdrawals", db.select().from(cardWithdrawals).where(eq(cardWithdrawals.cardId, cardId)).orderBy(desc(cardWithdrawals.createdAt)).limit(200)),
+        safely("lifecycle", db.select().from(cardLifecycleEvents).where(eq(cardLifecycleEvents.cardId, cardId)).orderBy(desc(cardLifecycleEvents.createdAt)).limit(200)),
+        safely("disputes", db.select().from(cardChargebacks).where(eq(cardChargebacks.cardId, cardId)).orderBy(desc(cardChargebacks.createdAt)).limit(100)),
+        safely("reversals", db.select().from(cardLedgerReversals).where(eq(cardLedgerReversals.cardId, cardId)).orderBy(desc(cardLedgerReversals.proposedAt)).limit(100)),
+        safely("issuance", db.select().from(cardIssuanceAttempts).where(or(eq(cardIssuanceAttempts.providerCardId, cardId), eq(cardIssuanceAttempts.placeholderCardId, cardId))).limit(5)),
+        safely("owner", db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName }).from(users).where(eq(users.id, card.userId))),
+      ]);
+
+      // Actor ids on lifecycle rows are staff account ids for ADMIN actions: show the name and Staff ID.
+      let lifecycleOut: any = lifecycle;
+      if (Array.isArray(lifecycle)) {
+        const staffIds = lifecycle.filter((l) => l.actorType === "ADMIN").map((l) => l.actorId);
+        const directory = await staffDirectoryFor(staffIds).catch(() => new Map());
+        lifecycleOut = lifecycle.map((l) => ({
+          ...l,
+          actorLabel: l.actorType === "ADMIN"
+            ? (() => {
+                const d = directory.get(l.actorId);
+                return d ? `${d.name} (${d.staffId})` : `staff ${String(l.actorId).slice(0, 8)}`;
+              })()
+            : l.actorType,
+        }));
+      }
+
+      const sum = (rows: any, pred: (r: any) => boolean) =>
+        Array.isArray(rows) ? rows.filter(pred).reduce((a: number, r: any) => a + Number(r.amount ?? 0), 0) : null;
+
+      res.json({
+        card: adminCardView(card),
+        owner: Array.isArray(owner) ? owner[0] ?? null : null,
+        summary: {
+          spent: sum(transactions, (t) => t.type === "DEBIT" && t.status === "SUCCESS"),
+          credited: sum(transactions, (t) => t.type === "CREDIT" && t.status === "SUCCESS"),
+          fees: sum(transactions, (t) => t.type === "FEE" && t.status === "SUCCESS"),
+          declines: Array.isArray(declines) ? declines.length : null,
+          withdrawals: Array.isArray(withdrawals) ? withdrawals.length : null,
+        },
+        transactions,
+        declines,
+        withdrawals,
+        lifecycle: lifecycleOut,
+        disputes,
+        reversals,
+        issuance: Array.isArray(issuance) ? issuance.map(({ claimToken, idempotencyKey, requestFingerprint, ...rest }: any) => rest) : issuance,
+      });
     } catch (e: any) { internalError(res, e); }
   });
 
@@ -11944,7 +12026,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     res.json({ ctaTypes: BANNER_CTA_TYPES, destinations: BANNER_DESTINATIONS });
   });
 
-  app.post("/api/admin/banners", isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/banners", isAdminMiddleware, isContentAdminMiddleware, async (req: any, res) => {
     try {
       const { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl, placement, ctaType, ctaDestination } = req.body;
       if (!imageUrl && !title) { res.status(400).json({ message: "Either an image or a title is required." }); return; }
@@ -12294,7 +12376,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.patch("/api/admin/banners/:id", isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/banners/:id", isAdminMiddleware, isContentAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       const { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl, isActive, placement, ctaType, ctaDestination } = req.body;
@@ -12325,7 +12407,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.delete("/api/admin/banners/:id", isAdminMiddleware, async (req: any, res) => {
+  app.delete("/api/admin/banners/:id", isAdminMiddleware, isContentAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       await storage.deleteBanner(id);
@@ -12336,7 +12418,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.patch("/api/admin/banners/:id/activate", isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/banners/:id/activate", isAdminMiddleware, isContentAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       await storage.setActiveBanner(id);
@@ -12347,7 +12429,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.patch("/api/admin/banners/deactivate/all", isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/banners/deactivate/all", isAdminMiddleware, isContentAdminMiddleware, async (req: any, res) => {
     try {
       await storage.setActiveBanner(0);
       await auditLog(req, "BANNER_DEACTIVATE_ALL", "banner");
@@ -12356,6 +12438,23 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       internalError(res, e);
     }
   });
+
+  /* ── Home-screen content: "The Latest" carousel (content/homeContent.ts) ── */
+  {
+    const { createHomeContentRepo, registerHomeContentRoutes } = await import("../content/homeContent.js");
+    const { StorageService } = await import("../documentStorage/StorageService.js");
+    registerHomeContentRoutes(app, {
+      repo: createHomeContentRepo({ query: (text, params) => pool.query(text, params as any[]) as any }),
+      images: {
+        put: (key, body, contentType) => StorageService.putMarketingImage(key, body, contentType),
+        get: (key) => StorageService.getDocument(key),
+      },
+      destinations: () => BANNER_DESTINATIONS.map((d) => d.id),
+      requireContentAdmin: [isContentAdminMiddleware],
+      actor: (req) => staffActorOf(req)?.staffId ?? getUserId(req) ?? "unknown",
+      audit: (req, action, targetId, details) => auditLog(req, action, "home_content", targetId, details),
+    });
+  }
 
   app.get("/api/admin/integrations/status", isAdminMiddleware, async (_req, res) => {
     const ipWhitelistEnabled = process.env.WEBHOOK_IP_ALLOWLIST_ENABLED === "true";
@@ -12418,6 +12517,8 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           details: adminAuditTrails.details,
           ipAddress: adminAuditTrails.ipAddress,
           createdAt: adminAuditTrails.createdAt,
+          adminStaffId: adminAuditTrails.adminStaffId,
+          adminName: adminAuditTrails.adminName,
           actorFirstName: users.firstName,
           actorLastName: users.lastName,
           actorEmail: users.email,
@@ -12428,6 +12529,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         .limit(limit);
 
       const trailStaffIds = await staffIdsForUsers(trails.map((t) => t.adminId)).catch(() => new Map());
+      const trailStaff = await staffDirectoryFor(trails.map((t) => t.adminId)).catch(() => new Map());
 
       const INTERNAL_DETAIL_FIELDS = ["reviewedBy", "adminId", "userId", "targetId", "updatedBy"];
       const shaped = trails.map(t => {
@@ -12449,9 +12551,9 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           details: cleanDetails,
           ipAddress: t.ipAddress,
           createdAt: t.createdAt,
-          actorName: fullName || null,
-          actorEmail: fullName ? (t.actorEmail || t.adminEmail || null) : null,
-          actorStaffId: trailStaffIds.get(t.adminId) ?? null,
+          actorName: t.adminName || trailStaff.get(t.adminId)?.name || fullName || null,
+          actorEmail: t.adminEmail || t.actorEmail || null,
+          actorStaffId: t.adminStaffId || trailStaff.get(t.adminId)?.staffId || trailStaffIds.get(t.adminId) || null,
         };
       });
 
@@ -16569,7 +16671,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const { userId } = req.params;
       const cards = await db.select().from(virtualCards).where(eq(virtualCards.userId, userId)).orderBy(desc(virtualCards.createdAt));
-      res.json(cards);
+      res.json(cards.map(sanitizeCard));
     } catch (e: any) { internalError(res, e); }
   });
 
@@ -16711,7 +16813,9 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         .limit(limit)
         .offset(offset);
 
+      const directory = await staffDirectoryFor(rows.map((r) => r.adminId)).catch(() => new Map());
       const logs = rows.map((row) => {
+        const known = directory.get(row.adminId);
         let metadata: unknown = {};
         if (row.details) {
           try {
@@ -16722,9 +16826,11 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         }
         return {
           log_id: row.logId,
-          admin_id: row.adminStaffId,
+          admin_id: row.adminStaffId ?? known?.staffId ?? null,
+          admin_staff_id: row.adminStaffId ?? known?.staffId ?? null,
+          admin_name: row.adminName ?? known?.name ?? null,
           admin_user_id: row.adminId,
-          admin_email: row.adminEmail,
+          admin_email: row.adminEmail === "unknown" ? null : row.adminEmail,
           admin_role: row.adminRole,
           action: row.action,
           category: row.category,
@@ -19832,6 +19938,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           u.bvn_verified, u.nin_verified,
           u.bvn_encrypted,
           u.kyc_tier, u.risk_rating, u.failed_verification_count,
+          u.pnd_restricted_at, u.pnd_reason,
           u.created_at
         FROM users u
         WHERE u.is_admin = FALSE AND u.is_super_admin = FALSE
@@ -19880,6 +19987,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         kycTier: u.kyc_tier,
         riskRating: u.risk_rating ?? "LOW",
         failedVerificationCount: u.failed_verification_count ?? 0,
+        pndRestrictedAt: u.pnd_restricted_at ?? null,
+        pndReason: u.pnd_reason ?? null,
         createdAt: u.created_at,
       }));
 
@@ -19913,24 +20022,80 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       }
 
       const adminId = getUserId(req) ?? "unknown";
-      await db.update(users).set({ riskRating, updatedAt: new Date() }).where(eq(users.id, id));
+      const actor = staffActorOf(req);
+      const [before] = await db
+        .select({ id: users.id, riskRating: users.riskRating, isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin })
+        .from(users)
+        .where(eq(users.id, id));
+      if (!before) { res.status(404).json({ message: "Customer not found." }); return; }
+      if (before.isSuperAdmin || isBootstrapSuperAdmin(id)) {
+        res.status(403).json({ code: "SUPER_ADMIN_TARGET_PROTECTED", message: "This account cannot be changed from compliance." });
+        return;
+      }
+
+      // Marked manual, so the automatic KYC recalculation no longer overwrites it.
+      const { setManualRiskRating } = await import("../compliance.js");
+      await setManualRiskRating({ userId: id, rating: riskRating, setBy: actor?.staffId ?? adminId });
+
+      /*
+       * BLOCKED stops every money-out route through enforceComplianceLimits — but a card is
+       * authorised by the issuer against its own balance and never touches those routes. Without
+       * freezing the cards, a blocked customer could keep spending. Lifting the block does NOT
+       * unfreeze them: a card admin does that deliberately from Cards.
+       */
+      let cardsFrozen = 0;
+      let cardsAwaitingIssuer = 0;
+      if (riskRating === "BLOCKED" && before.riskRating !== "BLOCKED") {
+        try {
+          const frozen = await cardLifecycle.freezeAllCardsForUser({
+            userId: id,
+            actorType: "ADMIN",
+            actorId: adminId,
+            reason: "ADMIN_RISK",
+            note: `Compliance block: ${String(reason).trim()}`,
+            ipAddress: getClientIp(req),
+          });
+          cardsFrozen = frozen.length;
+          cardsAwaitingIssuer = frozen.filter((f) => !f.ok).length;
+        } catch (err: any) {
+          console.error(`[Compliance] blocked ${id} but card freeze failed: ${err?.message ?? err}`);
+          cardsAwaitingIssuer = -1;
+        }
+      }
 
       await db.insert(complianceAuditLogs).values({
-        actorId: adminId,
+        actorId: actor?.staffId ?? adminId,
         actionType: "MANUAL_OVERRIDE",
         provider: "SYSTEM",
-        payload: JSON.stringify({ targetUserId: id, newRating: riskRating, reason }),
+        payload: JSON.stringify({
+          targetUserId: id,
+          previousRating: before.riskRating,
+          newRating: riskRating,
+          reason,
+          staffId: actor?.staffId ?? null,
+          staffName: actor?.name ?? null,
+          cardsFrozen,
+        }),
         severity: riskRating === "BLOCKED" ? "CRITICAL" : "WARNING",
       });
+      await auditLog(req, "COMPLIANCE_RISK_OVERRIDE", "user", id, { from: before.riskRating, to: riskRating, reason, cardsFrozen });
 
       logSecurityEvent("compliance_override", {
         userId: adminId,
         ipAddress: getClientIp(req),
         endpoint: req.path,
-        details: `Admin set risk_rating=${riskRating} for user ${id}: ${reason}`,
+        details: `${staffLabel(actor)} set risk_rating ${before.riskRating ?? "LOW"} → ${riskRating} for user ${id}: ${reason}`,
       });
 
-      res.json({ ok: true, riskRating });
+      const effect =
+        riskRating === "BLOCKED"
+          ? `Money-out is now refused on every payment route${cardsFrozen ? ` and ${cardsFrozen} card(s) were frozen` : ""}.` +
+            (cardsAwaitingIssuer > 0 ? ` ${cardsAwaitingIssuer} card(s) are not yet confirmed frozen at the issuer; retry is automatic.` : "") +
+            (cardsAwaitingIssuer === -1 ? " Card freeze FAILED — freeze the cards from Cards now." : "")
+          : before.riskRating === "BLOCKED"
+            ? "The block is lifted. Cards frozen by the block stay frozen until a card admin unfreezes them."
+            : "Recorded. The automatic KYC recalculation will no longer change this rating.";
+      res.json({ ok: true, riskRating, previousRating: before.riskRating, cardsFrozen, effect });
     } catch (e: any) {
       internalError(res, e);
     }
@@ -20170,6 +20335,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     email: String(req.staff?.email ?? "unknown"),
     role: String(req.staff?.role ?? adminRoleOf(req.staffFlags) ?? "CARD"),
     staffId: req.staff?.staffId ? String(req.staff.staffId) : null,
+    name: req.staff?.fullName ? String(req.staff.fullName) : null,
     ipAddress: getClientIp(req),
     userAgent: req.headers["user-agent"] ? String(req.headers["user-agent"]) : null,
   });
@@ -21707,12 +21873,56 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         note: typeof note === "string" && note.trim() ? note.trim() : null,
       });
 
+      /*
+       * What each action really does to the customer. RESTRICT used to set the rating to HIGH,
+       * which no money route reads — it changed a badge and nothing else. It now applies Post No
+       * Debit: money-out refused everywhere, cards frozen, lifted only under dual control.
+       */
+      const actor = staffActorOf(req);
+      const setBy = actor?.staffId ?? adminId;
+      const { setManualRiskRating } = await import("../compliance.js");
+      let effect = "Review recorded. No change to the customer's account.";
       if (actionTaken === "BLOCK_USER") {
-        await db.update(users).set({ riskRating: "BLOCKED", updatedAt: new Date() }).where(eq(users.id, alert.userId));
+        await setManualRiskRating({ userId: alert.userId, rating: "BLOCKED", setBy });
+        const frozen = await cardLifecycle
+          .freezeAllCardsForUser({
+            userId: alert.userId,
+            actorType: "ADMIN",
+            actorId: adminId,
+            reason: "ADMIN_RISK",
+            note: `Fraud alert #${alertId}: ${outcome}`,
+            ipAddress: getClientIp(req),
+          })
+          .catch((err: any) => {
+            console.error(`[Fraud] blocked ${alert.userId} but card freeze failed: ${err?.message ?? err}`);
+            return null;
+          });
+        effect = frozen === null
+          ? "Customer BLOCKED (money-out refused). Card freeze FAILED — freeze the cards from Cards now."
+          : `Customer BLOCKED (money-out refused); ${frozen.length} card(s) frozen.`;
       } else if (actionTaken === "UNBLOCK_USER") {
-        await db.update(users).set({ riskRating: "LOW", failedVerificationCount: 0, updatedAt: new Date() }).where(eq(users.id, alert.userId));
+        await setManualRiskRating({ userId: alert.userId, rating: "LOW", setBy });
+        await db.update(users).set({ failedVerificationCount: 0 }).where(eq(users.id, alert.userId));
+        effect = "Block lifted. Cards frozen by the block stay frozen until a card admin unfreezes them.";
       } else if (actionTaken === "RESTRICT") {
-        await db.update(users).set({ riskRating: "HIGH", updatedAt: new Date() }).where(eq(users.id, alert.userId));
+        await setManualRiskRating({ userId: alert.userId, rating: "HIGH", setBy });
+        const [account] = await db
+          .select({ accountNumber: virtualAccounts.accountNumber })
+          .from(virtualAccounts)
+          .where(and(eq(virtualAccounts.userId, alert.userId), eq(virtualAccounts.isActive, true)))
+          .limit(1);
+        const { setPnd } = await import("../pnd.js");
+        const pnd = await setPnd({
+          userId: alert.userId,
+          restricted: true,
+          reason: `Fraud alert #${alertId} (${outcome})${typeof note === "string" && note.trim() ? `: ${note.trim()}` : ""}`,
+          actorId: setBy,
+          provider: "psb",
+          accountNumber: account?.accountNumber ?? null,
+        });
+        effect = pnd.alreadyInState
+          ? "Account was already under Post No Debit."
+          : `Post No Debit applied: money-out refused, ${pnd.cardsAffected} card(s) frozen. Lifting it needs a second approver.`;
       }
 
       await logComplianceAudit({
@@ -21724,7 +21934,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       });
       await auditLog(req, "FRAUD_ALERT_REVIEWED", "user", alert.userId, { alertId, outcome, actionTaken });
 
-      res.json({ ok: true, alertId, outcome, actionTaken });
+      res.json({ ok: true, alertId, outcome, actionTaken, effect });
     } catch (e: any) {
       internalError(res, e, "Could not record review");
     }

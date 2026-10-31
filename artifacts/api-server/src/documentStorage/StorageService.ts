@@ -91,6 +91,12 @@ export const StorageService = {
     return key;
   },
 
+  /** Home-screen content images. `key` is chosen by the caller under `marketing/`. */
+  async putMarketingImage(key: string, body: Buffer, contentType: string): Promise<void> {
+    if (!/^marketing\/[0-9a-f-]{36}\.(png|jpg|webp)$/.test(key)) throw new StorageError("Invalid marketing image key", "UPLOAD_FAILED");
+    await active().put({ key, body, contentType });
+  },
+
   async getDocument(storedValue: string): Promise<StoredObject | null> {
     const key = resolveStoredKey(storedValue);
     const primary = active();

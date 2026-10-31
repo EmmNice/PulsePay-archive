@@ -1,6 +1,7 @@
 import { QueryClient, QueryFunction } from "@tanstack/react-query";
 import { adminHeadersFor } from "@admin-headers";
 import { API_BASE } from "./apiBase";
+import { hasStepUpHandler, readStepUpChallenge, requestStepUp, STEP_UP_HEADER } from "./stepUp";
 
 export { API_BASE };
 
@@ -79,16 +80,30 @@ export async function apiRequest(
   data?: unknown | undefined,
   options?: { idempotencyKey?: string },
 ): Promise<Response> {
-  const res = await fetch(`${API_BASE}${url}`, {
-    method,
-    headers: {
-      ...(data ? { "Content-Type": "application/json" } : {}),
-      ...adminHeadersFor(url),
-      ...(options?.idempotencyKey ? { "Idempotency-Key": options.idempotencyKey } : {}),
-    },
-    body: data ? JSON.stringify(data) : undefined,
-    credentials: "include",
-  });
+  const send = (extra: Record<string, string> = {}) =>
+    fetch(`${API_BASE}${url}`, {
+      method,
+      headers: {
+        ...(data ? { "Content-Type": "application/json" } : {}),
+        ...adminHeadersFor(url),
+        ...(options?.idempotencyKey ? { "Idempotency-Key": options.idempotencyKey } : {}),
+        ...extra,
+      },
+      body: data ? JSON.stringify(data) : undefined,
+      credentials: "include",
+    });
+
+  let res = await send();
+
+  // A sensitive staff console action: confirm Staff ID + passkey/code, then retry ONCE with the grant.
+  const challenge = await readStepUpChallenge(res);
+  if (challenge && hasStepUpHandler()) {
+    const token = await requestStepUp(challenge);
+    if (!token) {
+      throw new ApiError("Not confirmed, so nothing was changed.", "STEP_UP_CANCELLED", 428);
+    }
+    res = await send({ [STEP_UP_HEADER]: token });
+  }
 
   await throwIfResNotOk(res);
   return res;

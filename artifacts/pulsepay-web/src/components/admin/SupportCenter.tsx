@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { displayReferenceFromUuid } from "@/lib/displayReference";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { formatDate } from "@/lib/formatDate";
 import {
@@ -775,7 +776,8 @@ function TicketWorkspace({
             <div className="rounded-xl border border-border/60 bg-card p-4">
               <p className="text-sm font-semibold text-foreground">Related transaction</p>
               <dl className="mt-2 space-y-1.5 text-xs">
-                <Row label="Reference" value={ticket.transactionReference} mono />
+                <Row label="Customer reference" value={displayReferenceFromUuid(ticket.transactionReference) ?? ticket.transactionReference} mono />
+                <Row label="Internal reference" value={ticket.transactionReference} mono />
                 <Row label="Type" value={ticket.transactionType ? humanise(ticket.transactionType) : null} />
                 <Row
                   label="Amount"

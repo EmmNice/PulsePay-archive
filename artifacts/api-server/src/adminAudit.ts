@@ -262,6 +262,7 @@ async function reportAuditFailure(input: {
 export interface AdminAuditRow {
   adminId: string;
   adminStaffId: string | null;
+  adminName: string | null;
   adminEmail: string;
   adminRole: string;
   action: string;
@@ -276,7 +277,7 @@ export interface AdminAuditRow {
 export function buildAuditRow(
   req: Request & { params?: Record<string, unknown>; body?: unknown },
   statusCode: number,
-  actor: { id: string; email: string; role: string; staffId?: string | null },
+  actor: { id: string; email: string; role: string; staffId?: string | null; name?: string | null },
 ): AdminAuditRow {
   const relative = adminRelativePath(req.originalUrl ?? req.url ?? "");
   const { targetId, targetType } = targetFromParams(req.params as Record<string, unknown>);
@@ -285,6 +286,7 @@ export function buildAuditRow(
   return {
     adminId: actor.id,
     adminStaffId: actor.staffId ?? null,
+    adminName: actor.name ?? null,
     adminEmail: actor.email,
     adminRole: actor.role,
     action: deriveAuditAction(method, relative, req.params as Record<string, unknown>),
@@ -308,6 +310,7 @@ export function adminAuditTrail(resolveActor: (req: Request) => Promise<{
   email: string;
   role: string;
   staffId?: string | null;
+  name?: string | null;
 } | null>) {
   return function adminAuditTrailMiddleware(req: Request, res: Response, next: NextFunction): void {
     const relative = adminRelativePath(req.originalUrl ?? req.url ?? "");

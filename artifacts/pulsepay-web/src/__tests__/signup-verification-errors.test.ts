@@ -22,7 +22,8 @@ describe("apiRequest really does throw, which is the premise for all of this", (
   it("calls throwIfResNotOk before returning the response", () => {
     const at = queryClient.indexOf("export async function apiRequest");
     expect(at).toBeGreaterThan(-1);
-    const body = queryClient.slice(at, at + 900);
+    // Wide enough to include the step-up retry, which sits between the first fetch and the throw.
+    const body = queryClient.slice(at, at + 1600);
     expect(body).toContain("await throwIfResNotOk(res)");
   });
 

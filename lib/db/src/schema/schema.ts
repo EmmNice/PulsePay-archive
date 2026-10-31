@@ -2026,6 +2026,8 @@ export const cardSettings = pgTable("card_settings", {
 export const adminAuditTrails = pgTable("admin_audit_trails", {
   id: serial("id").primaryKey(),
   adminId: text("admin_id").notNull(),
+  adminStaffId: text("admin_staff_id"),
+  adminName: text("admin_name"),
   adminEmail: text("admin_email"),
   action: text("action").notNull(),
   targetType: text("target_type"),
@@ -3930,6 +3932,8 @@ export const adminAuditLogs = pgTable("admin_audit_logs", {
    * would be fabricating evidence about who acted.
    */
   adminStaffId: text("admin_staff_id"),
+  /** "Emmy Nice": the acting staff member's name, denormalised at write time like the staff ID. */
+  adminName: text("admin_name"),
   adminEmail: text("admin_email").notNull(), // denormalised for fast display
   adminRole: text("admin_role").notNull(),   // SUPER_ADMIN | SUPPORT | FINANCE | CARD | COMPLIANCE
   action: text("action").notNull(),          // e.g. "SUSPEND_USER", "UPDATE_FEE", "SEND_NOTIFICATION"

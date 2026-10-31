@@ -58,13 +58,16 @@ function KycStatusBadge({ status }: { status: string | null }) {
   );
 }
 
-export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
+export function ComplianceTab({ canAct }: { canAct: boolean }) {
   const { toast } = useToast();
   const [page, setPage] = useState(1);
   const [overrideUserId, setOverrideUserId] = useState<string | null>(null);
   const [overrideRating, setOverrideRating] = useState("MEDIUM");
   const [overrideReason, setOverrideReason] = useState("");
   const [overrideSaving, setOverrideSaving] = useState(false);
+  const [lockTarget, setLockTarget] = useState<{ id: string; name: string; locked: boolean } | null>(null);
+  const [lockReason, setLockReason] = useState("");
+  const [lockSaving, setLockSaving] = useState(false);
 
   const { data, isLoading, refetch } = useQuery<any>({
     queryKey: ["/api/admin/compliance/users", page],
@@ -87,8 +90,8 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
         riskRating: overrideRating,
         reason: overrideReason,
       });
-      if (!r.ok) { const e = await r.json(); throw new Error(e.message); }
-      toast({ title: "Risk rating updated", description: `Set to ${overrideRating}` });
+      const body = await r.json();
+      toast({ title: `Risk rating set to ${overrideRating}`, description: body.effect ?? "Recorded." });
       setOverrideUserId(null);
       setOverrideReason("");
       refetch();
@@ -97,6 +100,61 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
       toast({ title: "Error", description: e.message, variant: "destructive" });
     } finally {
       setOverrideSaving(false);
+    }
+  };
+
+  /*
+   * Lock = Post No Debit. Money-out is refused on every payment route, the customer's cards are
+   * frozen, money can still come in. Lifting it needs a second approver (dual control), so the
+   * unlock may come back as "sent for approval" rather than done.
+   */
+  const handleLock = async () => {
+    if (!lockTarget) return;
+    if (lockReason.trim().length < 8) {
+      toast({ title: "Reason required", description: "At least 8 characters.", variant: "destructive" });
+      return;
+    }
+    setLockSaving(true);
+    const send = (extra: Record<string, unknown> = {}) =>
+      apiRequest("PATCH", `/api/admin/users/${lockTarget.id}/pnd`, {
+        restricted: !lockTarget.locked,
+        reason: lockReason.trim(),
+        ...extra,
+      });
+    try {
+      let r: Response;
+      try {
+        r = await send();
+      } catch (e: any) {
+        // Lifting PND needs a second approver. With nobody else eligible, the server asks the
+        // officer to accept acting alone; that choice is recorded against them.
+        if (e?.code !== "DUAL_CONTROL_SOLE_ADMINISTRATOR") throw e;
+        const ok = window.confirm(
+          "Unlocking normally needs a second approver, and there is no other eligible approver right now.\n\n" +
+            "Unlock on your own authority? This is recorded against your name and Staff ID.",
+        );
+        if (!ok) throw new Error("Not unlocked.");
+        r = await send({ emergencyOverride: true, dualControlReason: lockReason.trim() });
+      }
+      const body = await r.json().catch(() => ({}));
+      if (r.status === 202 || body?.pendingActionId || body?.status === "PENDING_APPROVAL") {
+        toast({ title: "Sent for approval", description: "Unlocking needs a second approver. It is now in Pending approvals." });
+      } else {
+        toast({
+          title: lockTarget.locked ? "Account unlocked" : "Account locked",
+          description: lockTarget.locked
+            ? "Post No Debit lifted. Frozen cards are unfrozen."
+            : `Money-out is now refused and ${body?.cardsAffected ?? 0} card(s) were frozen. Money can still come in.`,
+        });
+      }
+      setLockTarget(null);
+      setLockReason("");
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/compliance/users"] });
+      refetch();
+    } catch (e: any) {
+      toast({ title: "Not changed", description: e.message, variant: "destructive" });
+    } finally {
+      setLockSaving(false);
     }
   };
 
@@ -172,6 +230,32 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
         </div>
       )}
 
+      {lockTarget && (
+        <div className={`border rounded-2xl p-5 space-y-3 ${lockTarget.locked ? "bg-success-surface border-success" : "bg-destructive-surface border-destructive"}`}>
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4" />
+            <p className="font-semibold text-sm">{lockTarget.locked ? "Unlock" : "Lock"} {lockTarget.name}</p>
+            <button onClick={() => setLockTarget(null)} className="ml-auto text-xs text-muted-foreground hover:text-foreground">Cancel</button>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {lockTarget.locked
+              ? "Lifts Post No Debit and unfreezes the cards it froze. A second approver must confirm it."
+              : "Applies Post No Debit: transfers, bills, card funding and new cards are refused, and the customer's cards are frozen. Money can still be paid in. The customer sees a message asking them to contact support."}
+          </p>
+          <input
+            value={lockReason}
+            onChange={e => setLockReason(e.target.value)}
+            placeholder="Reason (required, at least 8 characters)"
+            className="w-full h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none"
+            data-testid="input-compliance-lock-reason"
+          />
+          <Button size="sm" variant={lockTarget.locked ? "default" : "destructive"} onClick={handleLock} disabled={lockSaving} className="gap-1.5" data-testid="button-compliance-lock-confirm">
+            {lockSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Shield className="w-3.5 h-3.5" />}
+            {lockSaving ? "Saving…" : lockTarget.locked ? "Unlock account" : "Lock account"}
+          </Button>
+        </div>
+      )}
+
       {}
       <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
@@ -233,20 +317,35 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
                     <td className="px-4 py-3">
                       <span className="text-xs font-semibold">T{u.kycTier ?? 0}</span>
                     </td>
-                    <td className="px-4 py-3"><RiskBadge rating={u.riskRating ?? "LOW"} /></td>
+                    <td className="px-4 py-3">
+                      <RiskBadge rating={u.riskRating ?? "LOW"} />
+                      {u.pndRestrictedAt && (
+                        <p className="text-micro font-semibold text-destructive mt-1" title={u.pndReason ?? ""}>Locked (PND)</p>
+                      )}
+                    </td>
                     <td className="px-4 py-3">
                       <span className={`text-xs font-bold ${(u.failedVerificationCount ?? 0) >= 2 ? "text-destructive" : "text-foreground"}`}>
                         {u.failedVerificationCount ?? 0}
                       </span>
                     </td>
                     <td className="px-4 py-3">
-                      {isSuperAdmin && (
-                        <button
-                          onClick={() => { setOverrideUserId(u.id); setOverrideRating(u.riskRating ?? "MEDIUM"); setOverrideReason(""); }}
-                          className="text-micro font-semibold text-primary hover:underline"
-                        >
-                          Override
-                        </button>
+                      {canAct && (
+                        <div className="flex gap-3">
+                          <button
+                            onClick={() => { setOverrideUserId(u.id); setOverrideRating(u.riskRating ?? "MEDIUM"); setOverrideReason(""); }}
+                            className="text-micro font-semibold text-primary hover:underline"
+                            data-testid={`button-compliance-override-${u.id}`}
+                          >
+                            Override
+                          </button>
+                          <button
+                            onClick={() => { setLockTarget({ id: u.id, name: `${u.firstName ?? ""} ${u.lastName ?? ""}`.trim() || u.email, locked: !!u.pndRestrictedAt }); setLockReason(""); }}
+                            className={`text-micro font-semibold hover:underline ${u.pndRestrictedAt ? "text-success" : "text-destructive"}`}
+                            data-testid={`button-compliance-lock-${u.id}`}
+                          >
+                            {u.pndRestrictedAt ? "Unlock" : "Lock"}
+                          </button>
+                        </div>
                       )}
                     </td>
                   </tr>

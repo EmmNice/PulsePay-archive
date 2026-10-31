@@ -9,6 +9,7 @@ import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/not-found";
 import { ADMIN_THEME_KEY } from "@/lib/storageKeys";
+import { StepUpDialog } from "@/components/admin/StepUpDialog";
 
 const Admin = lazy(() => import("@/pages/Admin"));
 const AdminLogin = lazy(() => import("@/pages/AdminLogin"));
@@ -143,6 +144,7 @@ function AdminApp() {
         <QueryClientProvider client={queryClient}>
           <TooltipProvider>
             <Toaster />
+            <StepUpDialog />
             <AdminRouter />
           </TooltipProvider>
         </QueryClientProvider>

@@ -307,6 +307,7 @@ export async function withCounterparties<T extends CounterpartySource>(
       customerReference: customerReference({
         reference: referenceForDisplay,
         transactionId: row.id,
+        walletReference: (row as any).walletTransactionReference ?? null,
         at: referenceDate(row.createdAt),
       }),
     };

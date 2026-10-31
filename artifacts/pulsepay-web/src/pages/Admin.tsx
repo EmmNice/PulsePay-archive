@@ -115,6 +115,8 @@ import {
   Zap,
 } from "lucide-react";
 import { ComplianceTab, TxMonitorTab, DocVaultTab, StrReportTab } from "@/components/admin/ComplianceTabs";
+import { AutomationStatus } from "@/components/admin/AutomationStatus";
+import { LatestContentTab } from "@/components/admin/LatestContentTab";
 import {
   AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell,
 } from "recharts";
@@ -1460,7 +1462,10 @@ function AuditLogPanel({ apiBase }: { apiBase: string }) {
             <tbody className="divide-y divide-border/40">
               {filtered.map((log: any) => {
                 const when = log.timestamp ? new Date(log.timestamp) : null;
-                const admin = log.admin_email?.split("@")[0] || log.admin_id || "—";
+                // "Emmy Nice (PP2058)": the person and their staff ID, never an email fragment.
+                const admin = log.admin_name
+                  ? `${log.admin_name}${log.admin_staff_id ? ` (${log.admin_staff_id})` : ""}`
+                  : log.admin_staff_id || log.admin_email || "Unknown staff";
                 const role = String(log.admin_role || "").replace(/_/g, " ") || "—";
                 return (
                   <tr key={log.log_id ?? `${log.timestamp}-${log.action}`} className="hover:bg-muted/30 transition-colors">
@@ -2498,7 +2503,6 @@ export default function Admin() {
     accountNumber: string | null;
   } | null>(null);
   const [showRevealDialog, setShowRevealDialog] = useState(false);
-  const [revealPassword, setRevealPassword] = useState("");
   const [revealReason, setRevealReason] = useState("");
 
   const [referralRewardDraft, setReferralRewardDraft] = useState<string | null>(null);
@@ -3096,8 +3100,7 @@ export default function Admin() {
   const revealContactMutation = useMutation({
     mutationFn: async () => {
       const r = await apiRequest("POST", `/api/admin/users/${selectedUserId}/reveal-contact`, {
-        password: revealPassword,
-        reason: revealReason,
+        reason: revealReason.trim(),
       });
       const body = await r.json();
       if (!r.ok) throw new Error(body.message || "Could not reveal contact details");
@@ -3106,7 +3109,6 @@ export default function Admin() {
     onSuccess: (data) => {
       setRevealedContact(data);
       setShowRevealDialog(false);
-      setRevealPassword("");
       setRevealReason("");
       toast({
         title: "Contact details revealed",
@@ -3325,7 +3327,7 @@ export default function Admin() {
         ]
       : []),
     ...(isSuperAdmin ? [{ key: "cards-settings" as const, label: "Card Settings", icon: SlidersHorizontal }] : []),
-    { key: "banners", label: "Banners", icon: Megaphone },
+    { key: "banners", label: "Home content", icon: Megaphone },
     { key: "brands", label: "Brand Logos", icon: ImageIcon },
     { key: "notifications", label: "Notifications", icon: Bell },
     ...(isSuperAdmin ? [{ key: "email-broadcast" as const, label: "Email Broadcast", icon: Mail }] : []),
@@ -3428,7 +3430,7 @@ export default function Admin() {
                           ) : (
                             <button
                               type="button"
-                              onClick={() => { setRevealPassword(""); setShowRevealDialog(true); }}
+                              onClick={() => { setRevealReason(""); setShowRevealDialog(true); }}
                               className="text-micro text-primary mt-1 underline"
                               data-testid="button-reveal-contact"
                             >
@@ -3438,27 +3440,20 @@ export default function Admin() {
                         </div>
 
                         {}
-                        <AlertDialog open={showRevealDialog} onOpenChange={(open) => { if (!open) { setShowRevealDialog(false); setRevealPassword(""); } }}>
+                        <AlertDialog open={showRevealDialog} onOpenChange={(open) => { if (!open) { setShowRevealDialog(false); setRevealReason(""); } }}>
                           <AlertDialogContent>
                             <AlertDialogHeader>
                               <AlertDialogTitle>Reveal full contact details?</AlertDialogTitle>
                               <AlertDialogDescription>
                                 This customer's phone number and account number are masked by default.
-                                Revealing them is recorded against your admin account, with the time and
-                                your IP address. Enter your own password to continue.
+                                Revealing them is recorded against your name and Staff ID, with the time,
+                                your IP address and the reason you give. Next you will confirm your Staff ID
+                                and your passkey (or a code sent to your staff email).
                               </AlertDialogDescription>
                             </AlertDialogHeader>
                             <div className="space-y-3">
                               <Input
-                                type="password"
-                                autoComplete="current-password"
-                                placeholder="Your admin password"
-                                value={revealPassword}
-                                onChange={(e) => setRevealPassword(e.target.value)}
-                                data-testid="input-reveal-password"
-                              />
-                              <Input
-                                placeholder="Reason (optional, e.g. case #1234)"
+                                placeholder="Reason (required, e.g. case number)"
                                 value={revealReason}
                                 onChange={(e) => setRevealReason(e.target.value)}
                                 data-testid="input-reveal-reason"
@@ -3470,7 +3465,7 @@ export default function Admin() {
                               </AlertDialogCancel>
                               <Button
                                 size="sm"
-                                disabled={!revealPassword || revealContactMutation.isPending}
+                                disabled={revealReason.trim().length < 5 || revealContactMutation.isPending}
                                 onClick={() => revealContactMutation.mutate()}
                                 data-testid="button-confirm-reveal"
                               >
@@ -4958,6 +4953,7 @@ export default function Admin() {
 
         {}
         {tab === "banners" && (
+          <div className="space-y-6">
           <BannersTab
             banners={banners}
             bannersLoading={bannersLoading}
@@ -4968,6 +4964,8 @@ export default function Admin() {
             deactivateBannersMutation={deactivateBannersMutation}
             deleteBannerMutation={deleteBannerMutation}
           />
+          <LatestContentTab />
+          </div>
         )}
 
         {}
@@ -5219,6 +5217,8 @@ export default function Admin() {
               <h2 className="text-lg font-bold text-foreground">Security Monitoring</h2>
               <p className="text-sm text-muted-foreground">Security events, verification suite, and threat intelligence.</p>
             </div>
+
+            <AutomationStatus active={tab === "security"} />
 
             {}
             {isSuperAdmin && (
@@ -5915,7 +5915,15 @@ export default function Admin() {
         {}
         {tab === "psb-integration" && (
           <TabErrorBoundary label="9PSB Integration">
-            <PsbIntegrationPanel />
+            <div className="space-y-6">
+              <PsbIntegrationPanel />
+              {/*
+                Wallet funding that reached 9PSB with no matching ledger row. It is about the wallet
+                (9PSB is the wallet bank, Swerv issues the cards), so it lives here. Under Cards it made
+                9PSB look like the card provider.
+              */}
+              <InboundFundingReconciliation active={tab === "psb-integration"} />
+            </div>
           </TabErrorBoundary>
         )}
 
@@ -6120,8 +6128,6 @@ export default function Admin() {
             {}
             <CardWithdrawalReviewQueue active={tab === "cards-ops"} />
 
-            {}
-            <InboundFundingReconciliation active={tab === "cards-ops"} />
 
             {}
             <CardReconciliationPanel active={tab === "cards-ops"} />
@@ -7216,28 +7222,28 @@ export default function Admin() {
         )}
 
         {}
-        {tab === "compliance" && isSuperAdmin && (
+        {tab === "compliance" && (isSuperAdmin || isComplianceAdmin) && (
           <TabErrorBoundary label="Compliance">
-            <ComplianceTab isSuperAdmin={isSuperAdmin} />
+            <ComplianceTab canAct={isSuperAdmin || isComplianceAdmin} />
           </TabErrorBoundary>
         )}
 
         {}
-        {tab === "tx-monitor" && isSuperAdmin && (
+        {tab === "tx-monitor" && (isSuperAdmin || isComplianceAdmin) && (
           <TabErrorBoundary label="Transaction Monitoring">
             <TxMonitorTab />
           </TabErrorBoundary>
         )}
 
         {}
-        {tab === "doc-vault" && isSuperAdmin && (
+        {tab === "doc-vault" && (isSuperAdmin || isComplianceAdmin) && (
           <TabErrorBoundary label="Document Vault">
             <DocVaultTab isSuperAdmin={isSuperAdmin} />
           </TabErrorBoundary>
         )}
 
         {}
-        {tab === "str-report" && isSuperAdmin && (
+        {tab === "str-report" && (isSuperAdmin || isComplianceAdmin) && (
           <TabErrorBoundary label="STR Reports">
             <StrReportTab />
           </TabErrorBoundary>
@@ -7316,9 +7322,10 @@ export default function Admin() {
                 {(auditTrails ?? []).map((trail: any) => {
                   let parsedDetails: Record<string, any> | null = null;
                   try { parsedDetails = trail.details ? JSON.parse(trail.details) : null; } catch {}
+                  // Staff name and staff ID. "System" only when no person was involved.
                   const actorDisplay = trail.actorName
-                    ? `${trail.actorName}${trail.actorEmail ? ` (${trail.actorEmail})` : ""}`
-                    : "System Administrator";
+                    ? `${trail.actorName}${trail.actorStaffId ? ` (${trail.actorStaffId})` : ""}`
+                    : trail.actorStaffId || trail.actorEmail || "System";
                   const STRIP_KEYS = ["userId", "adminId", "targetId", "reviewedBy", "updatedBy"];
                   return (
                     <div key={trail.id} className="bg-card border border-border/50 rounded-xl px-4 py-3 flex items-start gap-3 select-none" data-testid={`audit-row-${trail.id}`}>

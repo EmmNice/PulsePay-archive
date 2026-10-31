@@ -39,10 +39,8 @@ import { processSupportTurn } from "./liveChat/workflow.js";
 import { drainSupportNotificationIntents } from "./liveChat/notificationWorker.js";
 import * as liveChat from "./liveChat/store.js";
 import { normaliseTicketReference } from "./reference.js";
-import {
-  formatCustomerTransactionReference,
-  parseCustomerTransactionReference,
-} from "./customerReference.js";
+import { parseCustomerTransactionReference } from "./customerReference.js";
+import { displayReferenceFromUuid } from "../transactions/displayReference.js";
 import {
   allowedTransitions,
   customerFacing,
@@ -265,7 +263,7 @@ async function toCustomerTicket(ticket: any) {
             livePublicReference ??
             (isPublicReference(ticket.transactionReference)
               ? ticket.transactionReference
-              : formatCustomerTransactionReference(ticket.transactionId) ?? ticket.transactionReference),
+              : displayReferenceFromUuid(ticket.transactionReference) ?? ticket.transactionReference),
           internalReference: ticket.transactionReference,
           type: ticket.transactionType,
           amount: ticket.transactionAmount,

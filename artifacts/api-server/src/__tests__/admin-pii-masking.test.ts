@@ -147,14 +147,16 @@ describe("revealing a full value is deliberate, checked and recorded", () => {
     expect(handler).toContain("isAdminMiddleware");
   });
 
-  it("re-checks the ADMINISTRATOR's own password", () => {
-    expect(handler).toContain("bcrypt.compare");
-    expect(handler).toContain("PASSWORD_REQUIRED");
+  it("requires the Staff ID step-up, not a password, and refuses on its own if the gate is missing", () => {
+    expect(handler).toContain('req.stepUp?.action !== "pii.reveal"');
+    expect(handler).toContain("STEP_UP_REQUIRED");
+    expect(handler).not.toContain("bcrypt.compare");
+    expect(handler).not.toContain("PASSWORD_REQUIRED");
   });
 
-  it("checks the password of the admin, not of the customer being revealed", () => {
-    expect(handler).toContain("adminId");
-    expect(handler).toMatch(/passwordHash[\s\S]{0,400}adminId|adminId[\s\S]{0,400}passwordHash/);
+  it("requires a stated reason and records who revealed it", () => {
+    expect(handler).toContain("REASON_REQUIRED");
+    expect(handler).toContain('auditLog(req, "REVEAL_CONTACT"');
   });
 
   it("records a specific unmask event, not just a generic action", () => {
@@ -187,7 +189,8 @@ describe("the console shows the masked value and asks before revealing", () => {
     expect(admin).toContain("data-testid=\"button-reveal-contact\"");
   });
 
-  it("asks for the admin's password in the reveal dialog", () => {
-    expect(admin).toContain("revealPassword");
+  it("no longer asks for a password in the reveal dialog", () => {
+    expect(admin).not.toContain("revealPassword");
+    expect(admin).toContain("revealReason");
   });
 });

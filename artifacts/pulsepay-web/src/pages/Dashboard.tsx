@@ -1,4 +1,5 @@
 import { useWallet, useTransactions } from "@/hooks/use-wallet";
+import { LatestStrip } from "@/components/LatestStrip";
 import { API_BASE } from "@/lib/queryClient";
 import { Layout } from "@/components/Layout";
 import { TransactionReceipt } from "@/components/TransactionReceipt";
@@ -367,6 +368,8 @@ export default function Dashboard() {
             <BannerCarousel banners={activeBanners} />
           </motion.div>
         )}
+
+        <LatestStrip />
 
         {}
         <motion.div

@@ -86,14 +86,15 @@ describe("the status is stated once", () => {
 });
 
 describe("the transaction reference is readable and copyable", () => {
-  it("the server sends REF-PP-<id> and keeps the UUID as internalReference", () => {
-    expect(ROUTES).toMatch(/formatCustomerTransactionReference\(ticket\.transactionId\)/);
+  it("the server sends a non-guessable reference derived from the UUID (not REF-PP-<id>) and keeps the UUID as internalReference", () => {
+    expect(ROUTES).toMatch(/displayReferenceFromUuid\(ticket\.transactionReference\)/);
+    expect(ROUTES).not.toMatch(/formatCustomerTransactionReference\(ticket\.transactionId\)/);
     expect(ROUTES).toMatch(/internalReference: ticket\.transactionReference/);
   });
 
   it("falls back to the UUID rather than showing nothing", () => {
     expect(ROUTES).toMatch(
-      /formatCustomerTransactionReference\(ticket\.transactionId\) \?\? ticket\.transactionReference/,
+      /displayReferenceFromUuid\(ticket\.transactionReference\) \?\? ticket\.transactionReference/,
     );
   });
 

@@ -52,6 +52,8 @@ export interface IssuanceResolutionActor {
   email: string;
   role: string;
   staffId?: string | null;
+  /** The staff member's name, recorded on the audit line with the staff ID. */
+  name?: string | null;
   ipAddress?: string | null;
   userAgent?: string | null;
 }
@@ -458,8 +460,8 @@ async function insertAtomicResolutionAudit(
 ) {
   await tx.execute(sql`
     INSERT INTO admin_audit_logs
-      (admin_id,admin_staff_id,admin_email,admin_role,action,category,target_id,target_type,details,ip_address,user_agent,created_at)
-    VALUES (${actor.id},${actor.staffId ?? null},${actor.email},${actor.role},${`CARD_ISSUANCE_${action}`},'CARDS',
+      (admin_id,admin_staff_id,admin_name,admin_email,admin_role,action,category,target_id,target_type,details,ip_address,user_agent,created_at)
+    VALUES (${actor.id},${actor.staffId ?? null},${actor.name ?? null},${actor.email},${actor.role},${`CARD_ISSUANCE_${action}`},'CARDS',
             ${issuanceId},'card_issuance',${JSON.stringify({ reason: redactSensitiveAuditString(reason), ...details })},${actor.ipAddress ?? null},${actor.userAgent ?? null},now())
   `);
 }

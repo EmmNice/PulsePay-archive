@@ -263,7 +263,7 @@ export interface IStorage {
   setActiveBanner(id: number): Promise<void>;
 
   // Audit Trails
-  createAuditTrail(data: { adminId: string; adminEmail?: string; action: string; targetType?: string; targetId?: string; details?: string; ipAddress?: string }): Promise<AdminAuditTrail>;
+  createAuditTrail(data: { adminId: string; adminStaffId?: string | null; adminName?: string | null; adminEmail?: string; action: string; targetType?: string; targetId?: string; details?: string; ipAddress?: string }): Promise<AdminAuditTrail>;
   getAuditTrails(limit?: number): Promise<AdminAuditTrail[]>;
 
   // Notifications
@@ -3026,7 +3026,7 @@ export class DatabaseStorage implements IStorage {
     await db.update(appBanners).set({ isActive: true }).where(eq(appBanners.id, id));
   }
 
-  async createAuditTrail(data: { adminId: string; adminEmail?: string; action: string; targetType?: string; targetId?: string; details?: string; ipAddress?: string }): Promise<AdminAuditTrail> {
+  async createAuditTrail(data: { adminId: string; adminStaffId?: string | null; adminName?: string | null; adminEmail?: string; action: string; targetType?: string; targetId?: string; details?: string; ipAddress?: string }): Promise<AdminAuditTrail> {
     const [trail] = await db.insert(adminAuditTrails).values(data).returning();
     return trail;
   }

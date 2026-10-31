@@ -71,7 +71,7 @@ const ACTION_LABEL: Record<FraudAction, string> = {
   NONE: "No account action",
   BLOCK_USER: "Block the customer",
   UNBLOCK_USER: "Clear the customer",
-  RESTRICT: "Mark high risk",
+  RESTRICT: "Restrict (Post No Debit)",
   CONTACT_CUSTOMER: "Contact the customer",
 };
 
@@ -131,7 +131,7 @@ export function FraudQueue({ active }: { active: boolean }) {
       if (!res.ok) throw new Error(body.message || "Could not record the review");
       return body;
     },
-    onSuccess: (_r, input) => {
+    onSuccess: (r, input) => {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/fraud/alerts"] });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/fraud/summary"] });
       if (input.actionTaken !== "NONE") {
@@ -143,7 +143,7 @@ export function FraudQueue({ active }: { active: boolean }) {
         description:
           input.actionTaken === "NONE"
             ? OUTCOME_LABEL[input.outcome]
-            : `${OUTCOME_LABEL[input.outcome]} — ${ACTION_LABEL[input.actionTaken].toLowerCase()}.`,
+            : `${OUTCOME_LABEL[input.outcome]}. ${r?.effect ?? `${ACTION_LABEL[input.actionTaken]}.`}`,
       });
     },
     onError: (e: any) =>
