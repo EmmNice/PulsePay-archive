@@ -1,6 +1,7 @@
 import {
   BedrockRuntimeClient,
   ConverseCommand,
+  ConverseStreamCommand,
   type ContentBlock,
   type Message,
 } from "@aws-sdk/client-bedrock-runtime";
@@ -143,6 +144,78 @@ export class BedrockAdapter implements IAIProvider {
         },
         stopReason: response.stopReason?.toLowerCase(),
       };
+    } catch (err) {
+      const classified = classifyAIError("bedrock", err);
+      this.health.recordFailure(classified);
+      throw classified;
+    }
+  }
+
+  /**
+   * Streamed generation for Fin's spoken replies: the first sentence can be checked and spoken while
+   * the rest is still being written.
+   *
+   * The fallback model is used only if the primary fails BEFORE any text has been delivered. Once a
+   * delta has gone out, switching models would splice two different answers together, so the error
+   * is raised instead and the caller decides.
+   */
+  async generateTextStream(request: AITextRequest, onDelta: (text: string) => void): Promise<AITextResponse> {
+    if (!this.isConfigured()) {
+      throw new AINotConfiguredError("bedrock", "AWS Bedrock is not configured.");
+    }
+    let model = request.model?.trim() || aiConfig.modelFor(request.task, "bedrock");
+    const messages: Message[] = request.messages.map((m) => ({
+      role: m.role === "assistant" ? "assistant" : "user",
+      content: [{ text: m.text }] as ContentBlock[],
+    }));
+    if (messages.length === 0) throw new AIMalformedResponseError("bedrock", "No messages supplied to generateTextStream");
+    const input = {
+      modelId: model,
+      system: [{ text: request.systemPrompt }],
+      messages,
+      inferenceConfig: {
+        maxTokens: request.maxOutputTokens ?? aiConfig.maxOutputTokensFor(request.task),
+        ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+      },
+    };
+    const timeoutMs = request.timeoutMs ?? aiConfig.requestTimeoutMs;
+    let delivered = false;
+    let text = "";
+    let stopReason: string | undefined;
+    let usage: { inputTokens?: number; outputTokens?: number } = {};
+    const consume = async (client: BedrockRuntimeClient, modelId: string) => {
+      const response = await client.send(new ConverseStreamCommand({ ...input, modelId }), {
+        abortSignal: AbortSignal.timeout(timeoutMs),
+      });
+      for await (const event of response.stream ?? []) {
+        const delta = event.contentBlockDelta?.delta?.text;
+        if (delta) {
+          delivered = true;
+          text += delta;
+          onDelta(delta);
+        }
+        if (event.messageStop?.stopReason) stopReason = event.messageStop.stopReason;
+        if (event.metadata?.usage) {
+          usage = { inputTokens: event.metadata.usage.inputTokens, outputTokens: event.metadata.usage.outputTokens };
+        }
+      }
+    };
+    try {
+      try {
+        await consume(this.getClient(), model);
+      } catch (primaryErr) {
+        const fallbackModel = aiConfig.bedrock.fallbackModel;
+        if (delivered || !aiConfig.bedrock.roleArn || !fallbackModel || fallbackModel === model) throw primaryErr;
+        console.warn(`[AI] bedrock ${model} stream failed (${(primaryErr as Error)?.name ?? "error"}); using ${fallbackModel}`);
+        model = fallbackModel;
+        await consume(this.getLocalClient(), fallbackModel);
+      }
+      text = text.trim();
+      if (!text) {
+        throw new AIEmptyResponseError("bedrock", `Model ${model} returned no text (stopReason: ${stopReason ?? "unknown"})`);
+      }
+      this.health.recordSuccess();
+      return { text, provider: "bedrock", model, usage, stopReason: stopReason?.toLowerCase() };
     } catch (err) {
       const classified = classifyAIError("bedrock", err);
       this.health.recordFailure(classified);

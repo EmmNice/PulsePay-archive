@@ -39,6 +39,7 @@
     "@workspace/app-lock": "workspace:*",
     "@workspace/change-requests": "workspace:*",
     "@workspace/date-input": "workspace:*",
+    "@workspace/fin-voice": "workspace:*",
     "@workspace/kyc-tier2": "workspace:*",
     "@workspace/launch-sequence": "workspace:*",
     "@workspace/money-rules": "workspace:*",

@@ -72,7 +72,12 @@ import { describeStaffAuthority, normaliseRoles as normaliseStaffRoles } from ".
 import { AIService } from "../ai";
 import { aiConfig } from "../ai/config/AIConfig";
 import { buildFinancialContext, dailyClosingBalances, type TransactionLike } from "../ai/finContext";
-import { FIN_RESPONSE_WATCHDOG_MS, FIN_ROUTE_DEADLINE_MS } from "../ai/finTimeouts.js";
+import {
+  FIN_PLAIN_RESPONSE_WATCHDOG_MS,
+  FIN_PLAIN_ROUTE_DEADLINE_MS,
+  FIN_RESPONSE_WATCHDOG_MS,
+  FIN_ROUTE_DEADLINE_MS,
+} from "../ai/finTimeouts.js";
 
 const BALANCE_HISTORY_DAYS = 14;
 
@@ -311,7 +316,8 @@ import {
 } from "../billerDiscounts.js";
 import * as cashbackEngine from "../cashback/engine";
 import { CardNotFoundError, issueCardStatement } from "../cardStatements";
-import { isFinVoice, synthesizeFinSpeech } from "../ai/finSpeech";
+import { isFinSpeechQuality, isFinVoice, synthesizeFinSpeechStream } from "../ai/finSpeech";
+import { cleanRequestId, runFor, sendFinRunAsJson, streamFinRun, type FinChatResponder } from "../fin/chatRuns";
 import { getBillerCatalogue, resolveCataloguePrice } from "../billerCatalogue.js";
 import * as cardMerchantService from "../cards/merchantService";
 import { descriptorFor, parseMerchantDescriptor } from "../cards/merchantDescriptor";
@@ -14432,7 +14438,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   const finSpeechLimiter = rateLimit({
     store: sharedRateLimitStore("fin-speech"),
     windowMs: 60 * 1000,
-    max: 60,
+    // Answers are now spoken in smaller clips (one sentence first, then up to 280 characters) and a
+    // failed clip is retried, so a long Live conversation makes more requests than before.
+    max: 150,
     standardHeaders: true,
     legacyHeaders: false,
     keyGenerator: finLimitKey,
@@ -14991,19 +14999,80 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       res.status(400).json({ message: "Nothing to say." });
       return;
     }
+    /*
+     * The audio is passed through as Polly produces it rather than buffered first, so the download
+     * to the phone overlaps the synthesis (prod measured 1.5-5.7 s per request with buffering). The
+     * voice is exactly the one asked for and is echoed in `X-Fin-Voice`: there is no fallback voice,
+     * so a clip is in the customer's chosen voice or the request fails and the client retries.
+     *
+     * `quality: "low"` asks for 16 kHz instead of 24 kHz, which the client does by itself when it
+     * measures a connection too slow to keep ahead of real-time speech.
+     */
+    const quality = isFinSpeechQuality(req.body?.quality) ? req.body.quality : "standard";
+    const controller = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) controller.abort();
+    });
+    let started = false;
     try {
-      const audio = await synthesizeFinSpeech(text, voice);
+      const audio = await synthesizeFinSpeechStream(text, voice, quality, controller.signal);
       res.setHeader("Content-Type", "audio/mpeg");
-      res.setHeader("Cache-Control", "private, no-store");
-      res.setHeader("Content-Length", String(audio.length));
-      res.end(audio);
+      res.setHeader("Cache-Control", "private, no-store, no-transform");
+      res.setHeader("X-Fin-Voice", audio.voiceId);
+      res.setHeader("X-Fin-Sample-Rate", audio.sampleRate);
+      for await (const chunk of audio.stream) {
+        if (controller.signal.aborted) break;
+        started = true;
+        if (!res.write(Buffer.from(chunk))) await new Promise<void>((r) => res.once("drain", r));
+      }
+      res.end();
     } catch (e: any) {
+      if (controller.signal.aborted) return;
       console.warn(`[Fin] speech unavailable: ${e?.name ?? ""} ${e?.message ?? ""}`);
-      res.status(503).json({ code: "SPEECH_UNAVAILABLE", message: "Voice is unavailable right now." });
+      if (!started && !res.headersSent) {
+        res.status(503).json({ code: "SPEECH_UNAVAILABLE", message: "Voice is unavailable right now." });
+      } else {
+        // Part of the clip was sent. Cut the connection so the client sees a failed clip, not a short one.
+        res.destroy();
+      }
     }
   });
 
   app.post("/api/ai/money-chat", isAuthenticated, aiChatLimiter, async (req: any, res) => {
+    /*
+     * Two ways to receive the answer:
+     *   - plain JSON, as every app build before this one asks;
+     *   - `stream: true`: newline-delimited JSON events, with each checked sentence sent as soon as it
+     *     is written and a ping every few seconds, so a slow answer never looks like a dead
+     *     connection to CloudFront (60-second read timeout) or to the phone. See fin/chatRuns.ts for
+     *     how a retry with the same `requestId` resumes instead of asking twice.
+     */
+    const streaming = req.body?.stream === true;
+    const { run, existing } = runFor(getUserId(req), cleanRequestId(req.body?.requestId));
+    if (streaming) streamFinRun(res, run);
+    else sendFinRunAsJson(res, run);
+    if (existing) return;
+    try {
+      await answerMoneyChat(req, run.responder(), {
+        streaming,
+        onSentence: streaming ? (text) => run.sentence(text) : undefined,
+      });
+    } finally {
+      if (!run.final) {
+        run.finish(503, {
+          reply: "I couldn't load your account details just now. This is on our side, not your connection. Please try again shortly.",
+          degraded: true,
+          reason: "DATA_UNAVAILABLE",
+        });
+      }
+    }
+  });
+
+  async function answerMoneyChat(
+    req: any,
+    res: FinChatResponder,
+    opts: { streaming: boolean; onSentence?: (text: string) => void },
+  ): Promise<void> {
     // This watchdog covers account reads and conversation writes as well as the model. Database
     // drivers cannot cancel every in-flight query, but the customer still receives a bounded,
     // honest response instead of watching the handset time out silently.
@@ -15014,7 +15083,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         degraded: true,
         reason: "TIMEOUT",
       });
-    }, FIN_RESPONSE_WATCHDOG_MS);
+      // A plain request must be answered before CloudFront's 60-second read timeout, or the customer
+      // sees an edge error instead of this honest reply. A stream is kept alive by pings.
+    }, opts.streaming ? FIN_RESPONSE_WATCHDOG_MS : FIN_PLAIN_RESPONSE_WATCHDOG_MS);
     responseTimer.unref?.();
 
     try {
@@ -15023,7 +15094,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       // Fin has a dedicated 120-second client budget. Keep fifteen seconds for final persistence
       // and HTTP transit while allowing account context plus complete primary/fallback attempts.
-      const finDeadlineAt = Date.now() + FIN_ROUTE_DEADLINE_MS;
+      const finDeadlineAt = Date.now() + (opts.streaming ? FIN_ROUTE_DEADLINE_MS : FIN_PLAIN_ROUTE_DEADLINE_MS);
       const userId = getUserId(req);
 
       // Every financial read below goes through fin/dataAccess.ts, and this is the only place a
@@ -15671,6 +15742,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         voice: req.body?.voice === true,
         brief: finIntelligence?.brief ?? null,
         model: finModel.model,
+        ...(opts.onSentence ? { onSentence: opts.onSentence } : {}),
       });
 
       if (res.headersSent) return;
@@ -15696,7 +15768,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       console.error("[Fin] money-chat failed before analysis:", e?.message ?? e);
       if (!res.headersSent) {
         res.status(503).json({
-          reply: "Fin can't reach your account data right now. Please try again shortly.",
+          reply: "I couldn't load your account details just now. This is on our side, not your connection. Please try again shortly.",
           degraded: true,
           reason: "DATA_UNAVAILABLE",
         });
@@ -15704,7 +15776,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } finally {
       clearTimeout(responseTimer);
     }
-  });
+  }
 
 
   app.get("/api/money/summary", isAuthenticated, async (req: any, res) => {

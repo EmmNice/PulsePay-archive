@@ -209,6 +209,9 @@ importers:
       '@workspace/db':
         specifier: workspace:*
         version: link:../../lib/db
+      '@workspace/fin-voice':
+        specifier: workspace:*
+        version: link:../../lib/fin-voice
       '@workspace/kyc-tier2':
         specifier: workspace:*
         version: link:../../lib/kyc-tier2
@@ -555,6 +558,9 @@ importers:
       '@workspace/date-input':
         specifier: workspace:*
         version: link:../../lib/date-input
+      '@workspace/fin-voice':
+        specifier: workspace:*
+        version: link:../../lib/fin-voice
       '@workspace/kyc-tier2':
         specifier: workspace:*
         version: link:../../lib/kyc-tier2
@@ -766,6 +772,9 @@ importers:
       '@workspace/date-input':
         specifier: workspace:*
         version: link:../../lib/date-input
+      '@workspace/fin-voice':
+        specifier: workspace:*
+        version: link:../../lib/fin-voice
       '@workspace/kyc-tier2':
         specifier: workspace:*
         version: link:../../lib/kyc-tier2
@@ -1037,6 +1046,12 @@ importers:
       drizzle-kit:
         specifier: ^0.31.10
         version: 0.31.10
+
+  lib/fin-voice:
+    devDependencies:
+      vitest:
+        specifier: ^4.1.10
+        version: 4.1.10(@types/node@25.9.4)(jiti@2.7.0)(lightningcss@1.32.0)(terser@5.48.0)(tsx@4.22.4)(yaml@2.9.0)
 
   lib/kyc-tier2: {}
 

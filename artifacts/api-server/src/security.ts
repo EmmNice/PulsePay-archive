@@ -424,6 +424,8 @@ function buildCsp(): string {
     `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com`,
     `font-src 'self' https://fonts.gstatic.com`,
     `img-src 'self' data: https:`,
+    // Fin's voice: each clip is fetched from this origin and played from a blob: URL.
+    `media-src 'self' blob: data:`,
     `connect-src ${connectSrc}`,
     `frame-ancestors 'none'`,
     `object-src 'none'`,
@@ -447,7 +449,9 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
   // Limit Referer header leakage
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   // Restrict browser feature access
-  res.setHeader("Permissions-Policy", "geolocation=(), microphone=(), camera=(), payment=()");
+  // The microphone is allowed for this origin only, for asking Fin by voice on the web app. No other
+  // origin (an embedded frame, a third-party script's frame) can use it.
+  res.setHeader("Permissions-Policy", "geolocation=(), microphone=(self), camera=(), payment=()");
   // Content Security Policy
   res.setHeader("Content-Security-Policy", buildCsp());
   // Force HTTPS for 2 years in production

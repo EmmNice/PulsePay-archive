@@ -21,7 +21,6 @@ import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
 import { api, ApiError, formatNaira } from '@/lib/api';
-import { FIN_REQUEST_TIMEOUT_MS } from '@/lib/apiTimeouts';
 import {
   conversationGroup,
   FIN_OPENER_GROUPS,
@@ -49,26 +48,29 @@ import type { Wallet } from '@/lib/types';
 import { FinMark } from '@/components/brand/FinMark';
 import { PinSheet } from '@/components/PinSheet';
 import { FinLive } from '@/components/FinLive';
-import { listen, requestMicPermission, speak, stopSpeaking, voiceAvailable } from '@/lib/finVoice';
+import {
+  interruptible,
+  listen,
+  releaseInterruptible,
+  requestMicPermission,
+  startUtterance,
+  stopSpeaking,
+  voiceAvailable,
+} from '@/lib/finVoice';
+import { askFinFromPhone, finStatusLine } from '@/lib/finAsk';
+import { remainderToSpeak, type FinChatStatus } from '@workspace/fin-voice';
 
 const AT_BOTTOM_THRESHOLD_PX = 96;
 
 const CONVERSATION_KEY = ['ai', 'fin', 'conversation'] as const;
 const CONVERSATIONS_KEY = ['ai', 'fin', 'conversations'] as const;
 
-function finFailureReply(err: unknown): string {
-  if (err instanceof ApiError) {
-    const serverReply = err.data?.reply;
-    if (typeof serverReply === 'string' && serverReply.trim()) return serverReply;
-    if (err.status === 429) return 'I’m receiving too many questions right now. Please wait a minute and ask again.';
-    if (err.status === 401 || err.status === 403) {
-      return 'Your session needs to be refreshed before I can read your account. Please sign in again.';
-    }
-  }
-  if (err instanceof Error && (err.name === 'AbortError' || /aborted|timeout/i.test(err.message))) {
-    return 'I took too long to read your account this time. Please try again—your money and account were not changed.';
-  }
-  return 'I couldn’t reach your account data right now. Please check your connection and try again.';
+export interface FinAnswer {
+  reply: string;
+  sentences: string[];
+  ok: boolean;
+  /** The question was replaced by a newer one or Fin was stopped. */
+  cancelled: boolean;
 }
 
 function trendColor(tone: TrendTone, colors: ReturnType<typeof useColors>): string {
@@ -93,6 +95,12 @@ export default function MoneyAIScreen() {
   const [messages, setMessages] = useState<FinMessageModel[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
+  /** The question on its way, so a new spoken question or a stop can cancel it. */
+  const activeAsk = useRef<AbortController | null>(null);
+  /** Fin's reply as it streams in, shown in the "thinking" row until the full reply arrives. */
+  const [streamText, setStreamText] = useState('');
+  const [netStatus, setNetStatus] = useState<FinChatStatus | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
   /**
@@ -157,48 +165,112 @@ export default function MoneyAIScreen() {
     setAtBottom(distance < AT_BOTTOM_THRESHOLD_PX);
   };
 
-  const sendMessage = async (text: string, opts: { voice?: boolean } = {}): Promise<string> => {
+  const sendMessage = async (
+    text: string,
+    opts: {
+      voice?: boolean;
+      onSentence?: (sentence: string, index: number) => void;
+      onStatus?: (status: FinChatStatus) => void;
+    } = {},
+  ): Promise<FinAnswer> => {
     const body = text.trim();
-    if (!body || sending) return '';
+    const nothing: FinAnswer = { reply: '', sentences: [], ok: false, cancelled: true };
+    if (!body) return nothing;
+    if (sendingRef.current) {
+      // A typed question waits its turn; a spoken one replaces the question still on its way.
+      if (!opts.voice) return nothing;
+      activeAsk.current?.abort();
+    }
     setInput('');
     const optimistic: FinMessageModel = { role: 'user', text: body, ts: Date.now(), sending: true };
     setMessages((prev) => [...prev, optimistic]);
+    sendingRef.current = true;
     setSending(true);
+    setStreamText('');
+    setNetStatus(null);
+    const controller = interruptible();
+    activeAsk.current = controller;
+    const streamed: string[] = [];
     try {
-      const data = await api.post<{
-        reply?: string;
-        degraded?: boolean;
-        actions?: FinAction[];
-        destinations?: FinDestination[];
-      }>('/api/ai/money-chat', { message: body, ...(opts.voice ? { voice: true } : {}) }, { timeoutMs: FIN_REQUEST_TIMEOUT_MS });
+      const result = await askFinFromPhone(body, {
+        voice: opts.voice,
+        signal: controller.signal,
+        onSentence: (sentence, index) => {
+          if (activeAsk.current !== controller) return;
+          streamed.push(sentence);
+          setStreamText(streamed.join(' '));
+          opts.onSentence?.(sentence, index);
+        },
+        onStatus: (status) => {
+          if (activeAsk.current !== controller) return;
+          setNetStatus(status);
+          opts.onStatus?.(status);
+        },
+      });
+      setMessages((prev) => prev.map((m) => (m === optimistic ? { ...m, sending: false } : m)));
+      if (result.failure === 'aborted') return nothing;
+      const data = result.data as { actions?: unknown; destinations?: unknown };
+      const reply = result.reply || 'I could not answer that just now. Please try again.';
       setMessages((prev) => [
-        ...prev.map((m) => (m === optimistic ? { ...m, sending: false } : m)),
+        ...prev,
         {
           role: 'assistant',
-          text: data.reply ?? 'I could not answer that just now. Please try again.',
+          text: reply,
           ts: Date.now(),
-          degraded: Boolean(data.degraded),
-          actions: Array.isArray(data.actions) ? data.actions : undefined,
+          degraded: Boolean(result.degraded),
+          actions: Array.isArray(data.actions) && result.ok ? (data.actions as FinAction[]) : undefined,
           // Filtered here rather than at render: an id this build does not know how to open must not
           // become a row that does nothing when tapped.
-          destinations: Array.isArray(data.destinations)
-            ? data.destinations.filter(isRenderableFinDestination)
+          destinations: result.ok && Array.isArray(data.destinations)
+            ? (data.destinations as FinDestination[]).filter(isRenderableFinDestination)
             : undefined,
         },
       ]);
-      qc.invalidateQueries({ queryKey: CONVERSATION_KEY });
-      qc.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
-      return data.reply ?? 'I could not answer that just now. Please try again.';
-    } catch (err) {
-      const failure = finFailureReply(err);
-      setMessages((prev) => [
-        ...prev.map((m) => (m === optimistic ? { ...m, sending: false } : m)),
-        { role: 'assistant', text: failure, ts: Date.now() },
-      ]);
-      return failure;
+      if (result.ok) {
+        qc.invalidateQueries({ queryKey: CONVERSATION_KEY });
+        qc.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
+      }
+      return { reply, sentences: result.sentences, ok: result.ok, cancelled: false };
     } finally {
-      setSending(false);
+      releaseInterruptible(controller);
+      if (activeAsk.current === controller) {
+        activeAsk.current = null;
+        sendingRef.current = false;
+        setSending(false);
+        setStreamText('');
+        setNetStatus(null);
+      }
     }
+  };
+
+  /**
+   * Ask aloud: Fin starts speaking the first checked sentence while the rest is still being written,
+   * and the rest follows as it arrives. Resolves when Fin has finished speaking (or was stopped).
+   */
+  const askAloud = async (
+    text: string,
+    hooks: { onSpeaking?: () => void; onText?: (text: string) => void; onStatus?: (s: FinChatStatus) => void } = {},
+  ): Promise<FinAnswer> => {
+    const utterance = startUtterance({ onStart: hooks.onSpeaking });
+    const spoken: string[] = [];
+    const answer = await sendMessage(text, {
+      voice: true,
+      onStatus: hooks.onStatus,
+      onSentence: (sentence) => {
+        spoken.push(sentence);
+        utterance.push(sentence);
+        hooks.onText?.(spoken.join(' '));
+      },
+    });
+    if (answer.cancelled) {
+      utterance.cancel();
+      return answer;
+    }
+    hooks.onText?.(answer.reply);
+    for (const s of remainderToSpeak(spoken, answer).sentences) utterance.push(s);
+    utterance.end();
+    await utterance.done;
+    return answer;
   };
 
   // ── Voice ────────────────────────────────────────────────────────────────────────────────
@@ -236,8 +308,7 @@ export default function MoneyAIScreen() {
           setInput('');
           return;
         }
-        const answer = await sendMessage(t, { voice: true });
-        void speak(answer);
+        void askAloud(t);
       },
     });
   };
@@ -516,7 +587,7 @@ export default function MoneyAIScreen() {
                 <View style={[styles.typingBubble, { backgroundColor: colors.secondary, borderColor: colors.border }]}>
                   <ActivityIndicator size="small" color={colors.primary} />
                   <Text style={[styles.typingText, { color: colors.mutedForeground }]}>
-                    Reading your transactions…
+                    {streamText || finStatusLine(netStatus)}
                   </Text>
                 </View>
               </View>
@@ -602,7 +673,7 @@ export default function MoneyAIScreen() {
         <FinLive
           visible={liveOpen}
           onClose={() => setLiveOpen(false)}
-          ask={(text) => sendMessage(text, { voice: true })}
+          ask={(text, hooks) => askAloud(text, hooks)}
         />
       ) : null}
 

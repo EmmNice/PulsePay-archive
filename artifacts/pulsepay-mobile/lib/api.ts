@@ -579,6 +579,11 @@ interface RequestOptions extends RequestInit {
    */
   timeoutMs?: number;
   /**
+   * The fetch to send with. Fin's streamed answers use `expo/fetch`, whose response body can be read
+   * as it arrives; React Native's built-in fetch delivers the body only when it is complete.
+   */
+  fetchImpl?: (input: string, init: RequestInit) => Promise<Response>;
+  /**
    * Do not refresh the access token for this request, before or after.
    *
    * Internal. Set on the auth endpoints themselves and on a retry, which is what stops
@@ -606,6 +611,7 @@ export async function apiFetch(
     idempotencyKey,
     timeoutMs: _timeoutMs,
     skipAuthRefresh,
+    fetchImpl,
     ...init
   } = options;
   const startedEpoch = authEpoch();
@@ -796,7 +802,7 @@ export async function apiFetch(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let response: Response;
   try {
-    response = await fetch(`${API_BASE}${path}`, {
+    response = await (fetchImpl ?? fetch)(`${API_BASE}${path}`, {
       ...init,
       headers,
       // A caller's own signal wins; otherwise the timeout owns it.
@@ -920,6 +926,27 @@ async function apiRequest<T>(
   }
 
   return body as T;
+}
+
+/**
+ * `apiFetch` plus the one refresh-and-retry that `apiRequest` does, for callers that need the raw
+ * response (audio, streams). Fin's voice used `apiFetch` alone, so a clip requested just as the
+ * access token expired failed with 401 and was never retried.
+ *
+ * Only for requests that are safe to send twice; nothing that moves money goes through here.
+ */
+export async function apiFetchWithRefresh(path: string, options: RequestOptions = {}): Promise<Response> {
+  const response = await apiFetch(path, options);
+  if (response.status !== 401 || options.skipAuthRefresh) return response;
+  // The 401 body is read to learn its code (a step-up 401 must not trigger a refresh). That consumes
+  // the response, so when no refresh happens the caller gets the code-bearing status alone.
+  const body = await readBody(response).catch(() => ({} as Record<string, unknown>));
+  const code = typeof body.code === 'string' ? body.code : null;
+  const pair = await getTokenPair().catch(() => null);
+  const unauthorised = () => new Response(JSON.stringify(body), { status: 401, headers: { 'Content-Type': 'application/json' } });
+  if (!shouldAttemptRefresh(401, code, !!pair?.refreshToken)) return unauthorised();
+  if (!(await refreshBearerTokens())) return unauthorised();
+  return apiFetch(path, { ...options, skipAuthRefresh: true });
 }
 
 export interface DownloadedFile {

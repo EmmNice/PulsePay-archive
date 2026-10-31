@@ -148,3 +148,53 @@ describe("knowledge answers", () => {
     expect(out.reply).not.toContain("₦500,000");
   });
 });
+
+describe("streaming a reply sentence by sentence", () => {
+  it("releases checked sentences as the model writes them, and the final reply matches", async () => {
+    const { context, brief, message } = setup();
+    const fake = AIProviderFactory.getProvider("bedrock") as IAIProvider;
+    const deltas = ["Clear Fair", "money first. With ₦40,000 a month you would be ", "debt-free in 8 months. Would you like ", "a budget too?"];
+    fake.generateTextStream = async (req, onDelta) => {
+      calls.push({ model: req.model, messages: req.messages });
+      for (const d of deltas) onDelta(d);
+      return { text: deltas.join(""), provider: "bedrock", model: "test-model" } as any;
+    };
+    const seen: string[] = [];
+    const out = await AIService.analyzeFinancialData({ message, context, brief, voice: true, onSentence: (s) => seen.push(s) });
+    expect(seen).toEqual(["Clear Fairmoney first.", "With ₦40,000 a month you would be debt-free in 8 months."]);
+    // The trailing offer was held back and removed by the final polish, so it was never spoken.
+    expect(out.reply).toBe("Clear Fairmoney first. With ₦40,000 a month you would be debt-free in 8 months.");
+    expect(out.streamedSentences).toEqual(seen);
+  });
+
+  it("stops streaming at the first sentence with an untraceable figure", async () => {
+    const { context, brief, message } = setup();
+    const fake = AIProviderFactory.getProvider("bedrock") as IAIProvider;
+    let n = 0;
+    fake.generateTextStream = async (req, onDelta) => {
+      calls.push({ model: req.model, messages: req.messages });
+      const text = n++ === 0
+        ? "Clear Fairmoney first. You will save ₦23,000 in interest. Then pay Carbon."
+        : "Clear Fairmoney first. Then pay Carbon.";
+      onDelta(text);
+      return { text, provider: "bedrock", model: "test-model" } as any;
+    };
+    const seen: string[] = [];
+    const out = await AIService.analyzeFinancialData({ message, context, brief, voice: true, onSentence: (s) => seen.push(s) });
+    expect(seen).toEqual(["Clear Fairmoney first."]);
+    expect(out.reply).not.toContain("₦23,000");
+  });
+
+  it("never claims success in a streamed sentence", async () => {
+    const { context, brief, message } = setup();
+    const fake = AIProviderFactory.getProvider("bedrock") as IAIProvider;
+    fake.generateTextStream = async (_req, onDelta) => {
+      const text = "I've recorded both debts. Clear Fairmoney first.";
+      onDelta(text);
+      return { text, provider: "bedrock", model: "test-model" } as any;
+    };
+    const seen: string[] = [];
+    await AIService.analyzeFinancialData({ message, context, brief, voice: true, onSentence: (s) => seen.push(s) });
+    expect(seen).toEqual([]);
+  });
+});

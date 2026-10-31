@@ -5,7 +5,9 @@ import { Feather } from '@expo/vector-icons';
 
 import { useColors } from '@/hooks/useColors';
 import { FinMark } from '@/components/brand/FinMark';
-import { listen, requestMicPermission, speak, stopListening, stopSpeaking } from '@/lib/finVoice';
+import { listen, requestMicPermission, stopListening, stopSpeaking } from '@/lib/finVoice';
+import type { FinChatStatus } from '@workspace/fin-voice';
+import { finStatusLine } from '@/lib/finAsk';
 
 type Phase = 'listening' | 'thinking' | 'speaking' | 'paused' | 'error';
 
@@ -21,6 +23,7 @@ const PHASE_LABEL: Record<Phase, string> = {
   listening: 'Listening…',
   thinking: 'Thinking…',
   speaking: 'Tap to interrupt',
+  // Fin can be stopped while it is still working out the answer too.
   paused: 'Tap to talk',
   error: 'Tap to try again',
 };
@@ -41,8 +44,14 @@ export function FinLive({
 }: {
   visible: boolean;
   onClose: () => void;
-  /** Sends what the customer said to Fin and resolves with Fin's spoken reply. */
-  ask: (text: string) => Promise<string>;
+  /**
+   * Sends what the customer said to Fin, speaks the answer as it streams in, and resolves when Fin
+   * has finished speaking. `onSpeaking` fires when sound starts; `onText` carries the answer so far.
+   */
+  ask: (
+    text: string,
+    hooks: { onSpeaking: () => void; onText: (text: string) => void; onStatus: (s: FinChatStatus) => void },
+  ) => Promise<{ reply: string; cancelled: boolean }>;
 }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -50,6 +59,8 @@ export function FinLive({
   const [heard, setHeard] = useState('');
   const [reply, setReply] = useState('');
   const [error, setError] = useState<string | null>(null);
+  /** Shown while Fin is thinking on a struggling connection. */
+  const [netNote, setNetNote] = useState<string | null>(null);
   const open = useRef(false);
   const stopRef = useRef<() => void>(() => {});
   const pulse = useRef(new Animated.Value(0)).current;
@@ -164,15 +175,24 @@ export function FinLive({
         setHeard(text);
         setReply('');
         setPhase('thinking');
-        const answer = await askRef.current(text).catch(() => 'Sorry, I could not answer that just now. Please try again.');
-        if (!open.current || turn.current !== myTurn) return;
-        // The whole answer is on screen first; the phase moves to speaking when sound starts.
-        setReply(answer);
-        await speak(answer, () => {
-          if (open.current && turn.current === myTurn) setPhase('speaking');
-        });
+        const mine = () => open.current && turn.current === myTurn;
+        // Fin speaks as the answer streams in; the words appear as they are spoken.
+        const answer = await askRef.current(text, {
+          onSpeaking: () => {
+            if (mine()) setPhase('speaking');
+          },
+          onText: (t) => {
+            if (mine()) setReply(t);
+          },
+          onStatus: (s) => {
+            if (mine()) setNetNote(s === 'connecting' ? null : finStatusLine(s));
+          },
+        }).catch(() => ({ reply: 'Sorry, I could not answer that just now. Please try again.', cancelled: false }));
+        if (!mine()) return;
+        setNetNote(null);
+        if (!answer.cancelled) setReply(answer.reply);
         // Keep the conversation going hands-free, unless the customer closed it or interrupted.
-        if (open.current && turn.current === myTurn) startListening(true);
+        if (mine()) startListening(true);
       },
     });
   }, [endLive]);
@@ -205,7 +225,8 @@ export function FinLive({
       stopRef.current();
       return;
     }
-    if (phase === 'thinking') return;
+    // Tapping while Fin is still working stops that question and listens again (startListening stops
+    // Fin, which also cancels the request on its way).
     startListening();
   };
 
@@ -252,6 +273,11 @@ export function FinLive({
             {PHASE_LABEL[phase]}
           </Text>
           <View style={styles.captions}>
+            {netNote && phase === 'thinking' ? (
+              <Text style={[styles.heard, { color: colors.mutedForeground }]} testID="fin-live-network">
+                {netNote}
+              </Text>
+            ) : null}
             {heard ? (
               <Text style={[styles.heard, { color: colors.mutedForeground }]} numberOfLines={3}>
                 “{heard}”

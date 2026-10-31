@@ -8,12 +8,16 @@ const read = (...p: string[]) => readFileSync(join(ROOT, ...p), 'utf8');
 // A build without the speech modules: the probe finds nothing.
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => null }));
 vi.mock('expo-file-system/legacy', () => ({ cacheDirectory: '/tmp/', writeAsStringAsync: vi.fn(), deleteAsync: vi.fn() }));
-vi.mock('@/lib/api', () => ({ apiFetch: vi.fn() }));
+vi.mock('@/lib/api', () => ({ apiFetch: vi.fn(), apiFetchWithRefresh: vi.fn() }));
 const store = new Map<string, string>();
+let failReads = false;
 vi.mock('@/lib/secureStorage', () => ({
   PREFERENCE_KEYS: { finVoice: '@pulsepay_fin_voice' },
   preferenceStore: {
-    get: async (k: string) => store.get(k) ?? null,
+    get: async (k: string) => {
+      if (failReads) throw new Error('keystore locked');
+      return store.get(k) ?? null;
+    },
     set: async (k: string, v: string) => void store.set(k, v),
   },
 }));
@@ -91,12 +95,12 @@ describe('Fin starts talking sooner', () => {
     expect(voice.speechParts('   ')).toEqual([]);
   });
 
-  it('downloads the next part while the current one plays', () => {
+  it('speaks through the shared speech session, which fetches ahead while a clip plays', () => {
+    // Behaviour is tested in lib/fin-voice (speechSession.test.ts) and in finVoiceSpeaking.test.ts.
     const src = read('lib', 'finVoice.ts');
-    const loop = src.slice(src.indexOf('async function speakWithFinVoice'), src.indexOf('export async function speak('));
-    expect(loop.indexOf('next = i + 1 < parts.length ? fetchSpokenPart(parts[i + 1]!, voice) : null;')).toBeLessThan(
-      loop.indexOf('await playFile(a, uri);'),
-    );
+    expect(src).toContain('new SpeechSession<Clip, Player>(');
+    expect(src).toContain('PLAYER_UPDATE_INTERVAL_MS');
+    expect(voice.PLAYER_UPDATE_INTERVAL_MS).toBeLessThanOrEqual(100);
   });
 });
 
@@ -138,6 +142,13 @@ describe("Fin's voice choice", () => {
     await voice.writeFinVoice('female');
     await expect(voice.readFinVoice()).resolves.toBe('female');
   });
+
+  it('keeps the chosen voice when storage cannot be read for a moment', async () => {
+    await voice.writeFinVoice('male');
+    failReads = true;
+    await expect(voice.readFinVoice()).resolves.toBe('male');
+    failReads = false;
+  });
 });
 
 describe('the speech libraries never load on a build that lacks them', () => {
@@ -147,12 +158,13 @@ describe('the speech libraries never load on a build that lacks them', () => {
     expect(src).not.toMatch(/^import .* from 'expo-audio'/m);
   });
 
-  it("uses Fin's server voice first and the phone's voice only as a fallback", () => {
+  it("never hands part of an answer to the phone's voice", () => {
     const src = read('lib', 'finVoice.ts');
     expect(src).toContain("'/api/ai/fin/speech'");
-    expect(src).toContain('const spoken = await speakWithFinVoice(parts, generation, onStart);');
-    // Whatever the server voice could not say is read by the phone's voice.
-    expect(src).toContain("l.tts.speak(parts.slice(spoken).join(' '),");
+    // The phone's voice is only for a build with no audio player, and then for whole answers.
+    expect(src).toContain('if (!a) return phoneVoiceUtterance(l, generation, opts.onStart);');
+    const finPath = src.slice(src.indexOf('export function startUtterance('), src.indexOf('function phoneVoiceUtterance('));
+    expect(finPath).not.toContain('tts.speak(');
   });
 
   it('gives people time to finish a sentence before it stops listening', () => {
@@ -187,13 +199,15 @@ describe('the Fin screen', () => {
   });
 
   it('asks Fin for a spoken-style answer when the customer spoke', () => {
-    expect(fin).toContain('...(opts.voice ? { voice: true } : {})');
-    expect(fin).toContain("sendMessage(t, { voice: true })");
-    expect(fin).toContain('ask={(text) => sendMessage(text, { voice: true })}');
+    expect(fin).toContain('voice: opts.voice,');
+    expect(fin).toContain('void askAloud(t);');
+    expect(fin).toContain('ask={(text, hooks) => askAloud(text, hooks)}');
+    const ask = read('lib', 'finAsk.ts');
+    expect(ask).toContain('{ message, voice: opts.voice }');
   });
 
   it('uses Fin\'s own endpoint, not the support chat', () => {
-    expect(fin).toContain("'/api/ai/money-chat'");
+    expect(read('lib', 'finAsk.ts')).toContain("'/api/ai/money-chat'");
     expect(fin).not.toContain('/api/support/chat');
     expect(live).not.toMatch(/support team|human agent|speak to a person/i);
   });
@@ -210,7 +224,7 @@ describe('the Fin screen', () => {
 
   it('does not restart the listening loop every time the chat updates', () => {
     expect(live).toContain('askRef.current = ask;');
-    expect(live).toContain('await askRef.current(text)');
+    expect(live).toContain('await askRef.current(text, {');
     expect(live).not.toMatch(/\}, \[ask\]\);/);
   });
 
@@ -227,16 +241,20 @@ describe('the Fin screen', () => {
   });
 
   it('a tap while Fin speaks does not open a second mic', () => {
-    expect(live).toContain('if (open.current && turn.current === myTurn) startListening(true);');
+    expect(live).toContain('const mine = () => open.current && turn.current === myTurn;');
+    expect(live).toContain('if (mine()) startListening(true);');
     expect(live).toContain('const myTurn = fresh ? ++turn.current : turn.current;');
   });
 
-  it('shows the whole answer before Fin starts speaking', () => {
+  it('shows the words as Fin speaks them, then the whole checked answer', () => {
     expect(live).not.toContain('numberOfLines={6}');
     expect(live).toContain('testID="fin-live-reply"');
-    const at = live.indexOf('setReply(answer);');
-    expect(at).toBeGreaterThan(-1);
-    expect(at).toBeLessThan(live.indexOf('await speak(answer, () => {'));
+    expect(live).toMatch(/onText: \(t\) => \{\s*if \(mine\(\)\) setReply\(t\);/);
+    expect(live).toContain('if (!answer.cancelled) setReply(answer.reply);');
+  });
+
+  it('can be stopped while Fin is still thinking', () => {
+    expect(live).not.toContain("if (phase === 'thinking') return;");
   });
 
   it('stops listening and speaking when Live closes', () => {

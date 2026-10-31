@@ -46,16 +46,18 @@ describe("Fin's spoken voice", () => {
 describe("the speech route", () => {
   const routes = readFileSync(join(import.meta.dirname, "..", "..", "routes", "routes.ts"), "utf8");
   const at = routes.indexOf('app.post("/api/ai/fin/speech"');
-  const block = routes.slice(at, at + 1200);
+  const block = routes.slice(at, at + 2800);
 
   it("requires a signed-in customer and shares Fin's rate limit", () => {
     expect(at).toBeGreaterThan(-1);
     expect(block).toContain("isAuthenticated, finSpeechLimiter");
   });
 
-  it("is never cached and fails softly so the phone can use its own voice", () => {
-    expect(block).toContain('"Cache-Control", "private, no-store"');
+  it("is never cached, streams the audio through, and always uses the voice asked for", () => {
+    expect(block).toContain('"Cache-Control", "private, no-store, no-transform"');
     expect(block).toContain("SPEECH_UNAVAILABLE");
+    expect(block).toContain("for await (const chunk of audio.stream)");
+    expect(block).toContain('res.setHeader("X-Fin-Voice", audio.voiceId)');
   });
 
   it("is allowed to call Polly from the API task role", () => {
@@ -82,3 +84,20 @@ describe("amounts in Fin's spoken replies", () => {
   });
 });
 
+
+describe("one voice, no substitutes", () => {
+  it("maps each choice to a single Polly voice and has no fallback voice", async () => {
+    const src = readFileSync(join(import.meta.dirname, "..", "finSpeech.ts"), "utf8");
+    const { FIN_VOICES } = await import("../finSpeech.js");
+    expect(FIN_VOICES.male.id).toBe("Matthew");
+    expect(FIN_VOICES.female.id).toBe("Ruth");
+    // Every synthesis call names the voice from FIN_VOICES; nothing else picks a VoiceId.
+    expect(src.match(/VoiceId:/g)?.length).toBe(src.match(/VoiceId: FIN_VOICES\[voice\]\.id/g)?.length);
+  });
+
+  it("offers a smaller clip for slow connections in the same voice", async () => {
+    const { isFinSpeechQuality } = await import("../finSpeech.js");
+    expect(isFinSpeechQuality("low")).toBe(true);
+    expect(isFinSpeechQuality("ultra")).toBe(false);
+  });
+});
