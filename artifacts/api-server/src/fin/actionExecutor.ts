@@ -48,6 +48,7 @@ import { setMemory } from "./memory.js";
 import { billCategoryLabel, validateBill, type BillFrequency } from "../moneyManager/bills.js";
 import { createBill, listBills } from "../moneyManager/store.js";
 import { assertSafeFinAction, type SafeFinAction } from "./actionSafety.js";
+import { listDebts, upsertDebt, validateDebt } from "./debts.js";
 
 /**
  * The outcome, in the only two shapes a caller may see.
@@ -311,7 +312,38 @@ const EXECUTORS: Record<
   delete_goal: execDeleteGoal,
   create_vault: execCreateVault,
   track_bill: execTrackBill,
+  record_debt: execRecordDebt,
 };
+
+/**
+ * Remember debts the customer told Fin about.
+ *
+ * Every debt is validated before anything is written, so a bad entry fails the whole action rather
+ * than leaving half of it saved. Success is reported only for debts that are found again when the
+ * list is re-read afterwards: the write returning is not taken as proof that it landed.
+ */
+async function execRecordDebt(ctx: ExecuteContext, payload: Record<string, unknown>): Promise<ActionOutcome> {
+  const raw = Array.isArray(payload.debts) ? (payload.debts as Record<string, unknown>[]) : [];
+  if (!raw.length || raw.length > 5) return fail("There were no debts to remember.");
+  const checked = raw.map((d) =>
+    validateDebt({ name: d.name, balance: d.balance, monthlyRatePct: d.monthlyRatePct, minimumPayment: d.minimumPayment }),
+  );
+  for (const d of checked) await upsertDebt(ctx.userId, d);
+
+  const stored = await listDebts(ctx.userId);
+  const confirmed = checked.filter((d) =>
+    stored.some((s) => s.name.toLowerCase() === d.name.toLowerCase() && Math.abs(s.balance - d.balance) < 0.01),
+  );
+  if (confirmed.length !== checked.length) {
+    return fail("Those debts could not be saved. Nothing has changed, so please try again.", 500);
+  }
+  const list = confirmed.map((d) => `${d.name} (${money(d.balance)})`).join(", ");
+  return {
+    ok: true,
+    message: `Saved ${list} to your debts. It is your own record: nothing was paid and no lender was contacted.`,
+    record: { debts: confirmed.map((d) => d.name) },
+  };
+}
 
 /**
  * Which kinds may not proceed without the product's PIN/biometric gate.
@@ -387,7 +419,8 @@ export async function executeFinAction(params: {
       name === "BudgetInputError" ||
       name === "GoalInputError" ||
       name === "MemoryInputError" ||
-      name === "MoneyManagerInputError"
+      name === "MoneyManagerInputError" ||
+      name === "DebtInputError"
     ) {
       return fail(String(e?.message ?? "That input was not valid."));
     }
@@ -413,4 +446,5 @@ export const FIN_WRITABLE_TABLES = Object.freeze([
   "fin_memory",
   "vault_savings",
   "mm_bills",
+  "fin_debts",
 ] as const);

@@ -85,7 +85,7 @@ export class BedrockAdapter implements IAIProvider {
       );
     }
 
-    let model = aiConfig.modelFor(request.task, "bedrock");
+    let model = request.model?.trim() || aiConfig.modelFor(request.task, "bedrock");
     const messages: Message[] = request.messages.map((m) => ({
       role: m.role === "assistant" ? "assistant" : "user",
       content: [{ text: m.text }] as ContentBlock[],

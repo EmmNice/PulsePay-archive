@@ -6,6 +6,7 @@ import {
 import type { BudgetSuggestion } from "./budgets.js";
 
 import { SAFE_FIN_ACTIONS, type SafeFinAction } from "./actionSafety.js";
+import { parseDebtsFromMessage } from "./intelligence/planner.js";
 
 export type ActionKind = SafeFinAction;
 
@@ -355,6 +356,8 @@ export interface ProposalInput {
   priorMessages?: readonly string[];
   /** Names of bills already tracked in Money Manager, so the same bill is not offered twice. */
   existingBillNames?: readonly string[];
+  /** Debts already recorded with Fin, so the same debt at the same balance is not offered again. */
+  existingDebts?: readonly { name: string; balance: number }[];
   /** Mints the id for each action. Injected so tests can make ids deterministic. */
   makeId?: () => string;
 }
@@ -697,8 +700,50 @@ export function proposeActions(input: ProposalInput): ProposedAction[] {
     }
   }
 
+  /*
+   * "I owe Carbon ₦150,000 at 5% a month and Fairmoney ₦80,000."
+   *
+   * Offered as one button for all the debts in the message, so the payoff plan Fin just worked out
+   * can be kept and reused next time. It writes a planning record the customer reported; nothing is
+   * paid and nothing is checked with the lender, and the summary says so.
+   */
+  const debtsInMessage = DEBT_STATEMENT.test(lower)
+    ? parseDebtsFromMessage(message).filter((d) => Number(d.balance) >= 1000).slice(0, 5)
+    : [];
+  const newDebts = debtsInMessage.filter(
+    (d) =>
+      !(input.existingDebts ?? []).some(
+        (e) => e.name.toLowerCase() === String(d.name).toLowerCase() && Math.abs(e.balance - Number(d.balance)) < 0.01,
+      ),
+  );
+  if (newDebts.length) {
+    const described = newDebts.map((d) => `${d.name} ${money(Number(d.balance))}`).join(", ");
+    out.push(
+      action({
+        kind: "record_debt",
+        label: newDebts.length === 1 ? "Remember this debt" : "Remember these debts",
+        summary:
+          `Keep a note of ${described} so your payoff plan can use ${newDebts.length === 1 ? "it" : "them"} next time. ` +
+          `This is your own record: nothing is paid and the lender is not contacted.`,
+        requiresPin: false,
+        payload: {
+          debts: newDebts.map((d) => ({
+            name: d.name,
+            balance: Number(d.balance),
+            monthlyRatePct: Number(d.monthlyRatePct ?? 0),
+            minimumPayment: Number(d.minimumPayment ?? 0),
+          })),
+        },
+      }),
+    );
+  }
+
   return out.slice(0, 3);
 }
+
+/** The customer is describing money they owe, not asking about a loan in general. */
+const DEBT_STATEMENT =
+  /\b(i owe|i dey owe|i borrowed|i took (?:a )?loan|my loans?|my debts?|owing|i have (?:a )?(?:loan|debt)s?|loan app)\b/i;
 
 /* ── Bills ──────────────────────────────────────────────────────────────────────────────────── */
 

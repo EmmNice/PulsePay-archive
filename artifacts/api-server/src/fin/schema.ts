@@ -121,6 +121,27 @@ export async function ensureFinPlanningSchema(): Promise<void> {
         CREATE INDEX IF NOT EXISTS fin_pending_actions_open_idx
           ON fin_pending_actions (user_id, status, expires_at)
       `);
+
+      /*
+       * Debts the customer has told Fin about: loans from other banks, loan apps, family, cooperatives.
+       * PulsePay holds no loan records, so without this Fin cannot plan repayments. Customer-reported
+       * and labelled that way wherever it is shown.
+       */
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS fin_debts (
+          id                SERIAL PRIMARY KEY,
+          user_id           VARCHAR NOT NULL,
+          name              TEXT NOT NULL,
+          balance           NUMERIC(14,2) NOT NULL,
+          monthly_rate_pct  NUMERIC(7,3) NOT NULL DEFAULT 0,
+          minimum_payment   NUMERIC(14,2) NOT NULL DEFAULT 0,
+          created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+          updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+      `);
+      await db.execute(sql`
+        CREATE UNIQUE INDEX IF NOT EXISTS fin_debts_user_name ON fin_debts (user_id, lower(name))
+      `);
     })().catch((err) => {
       ready = null;
       throw err;

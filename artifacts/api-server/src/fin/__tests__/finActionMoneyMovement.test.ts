@@ -92,6 +92,9 @@ describe("the allowlist is the control", () => {
       "delete_goal",
       // Money Manager: records a bill to be reminded about. Paying it stays on the PIN-gated screens.
       "track_bill",
+      // Fin intelligence: a debt the customer reports owing elsewhere, kept for payoff planning.
+      // Writes fin_debts only. PulsePay does not lend, so nothing is paid and no lender is contacted.
+      "record_debt",
     ]);
   });
 
@@ -219,6 +222,8 @@ describe("no module in Fin's action path references a money-movement primitive",
       "vault_savings",
       // A tracked bill in Money Manager: a reminder, never a payment.
       "mm_bills",
+      // Self-reported debts for payoff planning. A planning record, never a balance.
+      "fin_debts",
     ]);
     // The tables money moves through are absent, and that is the point.
     for (const table of [

@@ -27,6 +27,12 @@ import { FIN_FALLBACK_RESERVE_MS, FIN_PROVIDER_BUDGET_MS } from "./finTimeouts.j
 import type { AIHealth, AIMessage, AITask, AITextResponse } from "./types/dtos.js";
 import { AIError, AITimeoutError, classifyAIError } from "./types/errors.js";
 import type { AIProviderName, IAIProvider } from "./types/IAIProvider.js";
+import { provenanceNote, renderBriefReply } from "../fin/intelligence/brief.js";
+import type { PlanningBrief } from "../fin/intelligence/planner.js";
+import { correctionNote, verifyReply, type TruthReport } from "../fin/intelligence/truth.js";
+
+/** Leave at least this long for a corrective rewrite to be worth attempting. */
+const FIN_CORRECTION_MIN_MS = 15_000;
 
 /** Used when the support assistant's whole reply was a vendor self-introduction. */
 const SUPPORT_INTRODUCTION =
@@ -38,6 +44,16 @@ export interface AssistantReply {
   reason?: string;
   provider?: string;
   model?: string;
+  /** The reply check for a Fin turn: what was found and what was done about it. */
+  verification?: FinVerification;
+}
+
+export interface FinVerification {
+  firstDraft: TruthReport;
+  corrected: boolean;
+  /** The model's reply was replaced with one built only from the calculated analysis. */
+  replacedWithAnalysis: boolean;
+  final: TruthReport;
 }
 
 function providerChain(): AIProviderName[] {
@@ -53,6 +69,8 @@ async function generateWithChain(params: {
   messages: AIMessage[];
   operation: string;
   deadlineAt?: number;
+  /** Bedrock model override for this request. Other providers use their configured model. */
+  model?: string;
 }): Promise<AITextResponse> {
   const chain = providerChain();
   let lastError: AIError | null = null;
@@ -99,6 +117,7 @@ async function generateWithChain(params: {
         systemPrompt: params.systemPrompt,
         messages: params.messages,
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        ...(params.model && name === "bedrock" ? { model: params.model } : {}),
       });
     } catch (err) {
       const classified = err instanceof AIError ? err : classifyAIError(name, err);
@@ -193,11 +212,16 @@ export const AIService = {
     deadlineAt?: number;
     /** The customer is talking to Fin by voice: the reply will be read aloud. */
     voice?: boolean;
+    /** The calculated analysis for this message (fin/intelligence). Its prompt section is in context.turnInstructions. */
+    brief?: PlanningBrief | null;
+    /** Bedrock model chosen for this turn by fin/intelligence/routing.ts. */
+    model?: string;
   }): Promise<AssistantReply> {
     const { text: safeMessage, redactions } = prepareForModel(params.message);
     if (redactions.length) {
       console.warn(`[AI] redacted from Fin input: ${redactions.join(", ")}`);
     }
+    const brief = params.brief ?? null;
 
     const systemPrompt = buildFinSystemPrompt(params.context) + (params.voice ? FIN_VOICE_RULES : "");
     const { text: safeSystemPrompt, redactions: promptRedactions } = prepareForModel(systemPrompt);
@@ -230,33 +254,110 @@ export const AIService = {
         params.deadlineAt ?? Number.POSITIVE_INFINITY,
         Date.now() + FIN_PROVIDER_BUDGET_MS,
       );
-      const response = await generateWithChain({
+      let response = await generateWithChain({
         task: "fin",
         systemPrompt: safeSystemPrompt,
         messages,
         operation: "analyzeFinancialData",
         deadlineAt: providerDeadlineAt,
+        model: params.model,
       });
 
-      const cleaned = response.text.replace(/\[ESCALATE\]\s*$/i, "").trim();
       const groundedAffordability = buildGroundedAffordabilityReply(params.context, safeMessage);
-      const { text: polishedDraft, report } = polishFinReply(groundedAffordability ?? cleaned);
-      const identity = guardAssistantIdentity(polishedDraft);
-      const polished = identity.text;
-      if (identity.replaced) {
-        console.warn(`[Fin] reply described Fin as a vendor's product (model ${response.model}) — replaced`);
-      }
-      if (report.selfCorrected || report.bulletCount > 5) {
+      const finish = (text: string) => {
+        const cleaned = text.replace(/\[ESCALATE\]\s*$/i, "").trim();
+        const { text: polishedDraft, report } = polishFinReply(groundedAffordability ?? cleaned);
+        const identity = guardAssistantIdentity(polishedDraft);
+        if (identity.replaced) {
+          console.warn(`[Fin] reply described Fin as a vendor's product (model ${response.model}) — replaced`);
+        }
+        if (report.selfCorrected || report.bulletCount > 5) {
+          console.warn(
+            `[Fin] reply broke the voice standard — selfCorrected=${report.selfCorrected} bullets=${report.bulletCount}`,
+          );
+        }
+        return identity.text;
+      };
+
+      /*
+       * The reply check. Every naira figure must trace to the records, the calculated analysis, the
+       * knowledge entries or the customer's own words, and nothing may be claimed as done that was
+       * not. One rewrite is asked for if time allows. A planning reply that still fails is replaced
+       * by one written from the analysis alone; any other reply is kept and the failure logged.
+       */
+      const grounding = [
+        safeSystemPrompt,
+        safeMessage,
+        ...messages.filter((m) => m.role === "user").map((m) => m.text),
+      ];
+      const check = (text: string) =>
+        verifyReply({
+          reply: text,
+          groundingText: grounding,
+          extraFigures: brief?.figures ?? [],
+          hasConfirmedActions: Boolean(params.context.completedActions?.length),
+        });
+
+      let reply = finish(response.text);
+      const firstDraft = check(reply);
+      let final = firstDraft;
+      let corrected = false;
+      let replacedWithAnalysis = false;
+      if (!firstDraft.ok && !groundedAffordability) {
+        const remaining = providerDeadlineAt - Date.now();
+        // A rewrite costs a second model call. It is spent where the check is reliable: a planning
+        // reply whose figures were all prepared, or any claim that something was done. An ordinary
+        // reply that adds up its own records (a total for a week, say) is kept and logged instead.
+        const worthRewriting =
+          firstDraft.falseSuccessClaims.length > 0 || Boolean(brief && (brief.calculations.length || brief.blocking));
+        if (worthRewriting && remaining > FIN_CORRECTION_MIN_MS) {
+          try {
+            response = await generateWithChain({
+              task: "fin",
+              systemPrompt: safeSystemPrompt,
+              messages: [
+                ...messages,
+                { role: "assistant", text: reply },
+                { role: "user", text: `(Note from PulsePay, not the customer: ${correctionNote(firstDraft)} Reply to the customer's previous message again.)` },
+              ],
+              operation: "analyzeFinancialData.correction",
+              deadlineAt: providerDeadlineAt,
+              model: params.model,
+            });
+            const retry = finish(response.text);
+            const retryCheck = check(retry);
+            corrected = true;
+            if (retryCheck.ok || retryCheck.unverifiedFigures.length < firstDraft.unverifiedFigures.length) {
+              reply = retry;
+              final = retryCheck;
+            }
+          } catch (err) {
+            console.warn(`[Fin] corrective rewrite failed: ${(err as Error)?.message}`);
+          }
+        }
+        if (!final.ok && brief && (brief.calculations.length || brief.blocking)) {
+          reply = renderBriefReply(brief);
+          final = check(reply);
+          replacedWithAnalysis = true;
+        }
         console.warn(
-          `[Fin] reply broke the voice standard — selfCorrected=${report.selfCorrected} bullets=${report.bulletCount}`,
+          `[Fin] reply check: unverified=${firstDraft.unverifiedFigures.length} claims=${firstDraft.falseSuccessClaims.length} ` +
+            `corrected=${corrected} replaced=${replacedWithAnalysis} finalOk=${final.ok} model=${response.model}`,
         );
       }
 
+      // A plan that needs answers first must actually ask for them.
+      if (brief?.blocking && !/\?/.test(reply)) {
+        reply = `${reply}\n\nTo work this out properly I need to know: ${brief.questions.join(" ")}`;
+      }
+      if (brief && !params.voice) reply += provenanceNote(brief);
+
       return {
-        reply: polished,
+        reply,
         degraded: false,
         provider: response.provider,
         model: response.model,
+        verification: { firstDraft, corrected, replacedWithAnalysis, final },
       };
     } catch (err) {
       const classified = err instanceof AIError ? err : classifyAIError("unknown", err);

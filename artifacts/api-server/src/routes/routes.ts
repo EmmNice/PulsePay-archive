@@ -436,6 +436,9 @@ import { registerBillCatalogueAdminRoutes } from "../billCatalogue/adminRoutes";
 import { registerVoucherRoutes } from "../vouchers/routes";
 import { registerMoneyManagerRoutes } from "../moneyManager/routes";
 import { languageInstruction, replyLanguageFor } from "../fin/language";
+import { prepareFinIntelligence } from "../fin/intelligence/index.js";
+import { chooseFinModel } from "../fin/intelligence/routing.js";
+import { DebtInputError, deleteDebt, listDebts, upsertDebt } from "../fin/debts.js";
 import { buildOverview as buildMoneyManagerOverview } from "../moneyManager/overview";
 import { toFinContext as toMoneyManagerFinContext, type MoneyManagerContext } from "../moneyManager/finContext";
 import { registerVoucherWebhookRoute } from "../vouchers/webhookRoute";
@@ -14557,13 +14560,50 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     if (
       e instanceof BudgetInputError ||
       e instanceof GoalInputError ||
-      e instanceof MemoryInputError
+      e instanceof MemoryInputError ||
+      e instanceof DebtInputError
     ) {
       res.status(400).json({ message: e.message });
       return true;
     }
     return false;
   }
+
+  /*
+   * Debts the customer tells Fin about. PulsePay does not lend, so these are customer-reported and
+   * used only for planning. Writing one moves no money.
+   */
+  app.get("/api/fin/debts", isAuthenticated, async (req: any, res) => {
+    try {
+      res.json({ debts: await listDebts(getUserId(req)) });
+    } catch (e: any) {
+      console.error("[Fin] debts read failed:", e?.message);
+      res.status(500).json({ message: "Could not load your debts." });
+    }
+  });
+
+  app.put("/api/fin/debts", isAuthenticated, finWriteLimiter, async (req: any, res) => {
+    try {
+      res.json({ debt: await upsertDebt(getUserId(req), req.body ?? {}) });
+    } catch (e: any) {
+      if (finInputError(res, e)) return;
+      console.error("[Fin] debt save failed:", e?.message);
+      res.status(500).json({ message: "Could not save that debt." });
+    }
+  });
+
+  app.delete("/api/fin/debts/:id", isAuthenticated, finWriteLimiter, async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return void res.status(404).json({ message: "Debt not found." });
+      const removed = await deleteDebt(getUserId(req), id);
+      if (!removed) return void res.status(404).json({ message: "Debt not found." });
+      res.json({ success: true });
+    } catch (e: any) {
+      console.error("[Fin] debt delete failed:", e?.message);
+      res.status(500).json({ message: "Could not remove that debt." });
+    }
+  });
 
   app.get("/api/fin/budgets", isAuthenticated, async (req: any, res) => {
     try {
@@ -15442,8 +15482,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .filter((t) => t.role === "user")
         .map((t) => t.text);
 
+      // Loaded before proposing, so a debt that is already recorded is not offered again.
+      const recordedDebts = await listDebts(userId).catch(() => []);
+
       const proposedActions = proposeActions({
         message,
+        existingDebts: recordedDebts.map((d) => ({ name: d.name, balance: d.balance })),
         priorMessages: priorCustomerMessages,
         existingBillNames: (moneyManager?.bills ?? []).map((b) => b.name),
         existingBudgetCategories: (budgetsWithProgress ?? []).map((b) => b.category),
@@ -15546,6 +15590,27 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // "Remind me to pay rent" is tracking a bill, not moving money, when that is what was offered.
       const offeredBillTracking = offeredActions.some((a) => a.kind === "track_bill");
       if (looksLikeMoneyMovement(message) && !offeredBillTracking) turnInstructions.push(MONEY_MOVEMENT_REFUSAL);
+
+      /*
+       * Financial intelligence for this message: the customer's profile, the deterministic
+       * calculations the question needs, what is still missing, and verified knowledge. Additive —
+       * if any of it fails, Fin answers exactly as before.
+       */
+      let finIntelligence: ReturnType<typeof prepareFinIntelligence> | null = null;
+      try {
+        finIntelligence = prepareFinIntelligence({
+          message: String(message),
+          context,
+          statedMonthlyIncome: memory ? statedMonthlyIncome(memory) : null,
+          debts: recordedDebts,
+          now,
+        });
+        if (finIntelligence.promptSection) turnInstructions.push(finIntelligence.promptSection);
+      } catch (e: any) {
+        console.error(`[Fin] financial analysis unavailable (${e?.message}) — answering without it.`);
+      }
+      const finModel = chooseFinModel(String(message), finIntelligence?.brief ?? null);
+
       const language = languageInstruction(
         message,
         priorTurns.filter((t) => t.role === "user").map((t) => t.text),
@@ -15572,6 +15637,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           ...(budgetsWithProgress ? ["budgets"] : []),
           ...(goalsWithProgress ? ["goals"] : []),
           ...(noteSearch ? ["narration_search"] : []),
+          ...(recordedDebts.length ? ["debts"] : []),
         ],
       }).catch(() => {});
 
@@ -15603,6 +15669,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         ),
         deadlineAt: finDeadlineAt,
         voice: req.body?.voice === true,
+        brief: finIntelligence?.brief ?? null,
+        model: finModel.model,
       });
 
       if (res.headersSent) return;

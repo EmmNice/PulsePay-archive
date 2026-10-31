@@ -120,6 +120,12 @@ export const SAFE_FIN_ACTIONS = Object.freeze([
   "delete_goal",
   /** Money Manager: start tracking a bill with reminders. Writes mm_bills only; paying stays with the customer. */
   "track_bill",
+  /**
+   * Remember a debt the customer owes elsewhere (a loan app, a cooperative, a relative), so payoff
+   * plans can use it. Writes fin_debts only: a self-reported planning record. PulsePay does not lend
+   * and this pays nothing.
+   */
+  "record_debt",
 ] as const);
 
 export type SafeFinAction = (typeof SAFE_FIN_ACTIONS)[number];

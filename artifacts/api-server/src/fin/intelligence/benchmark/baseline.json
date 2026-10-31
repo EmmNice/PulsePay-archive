@@ -1,0 +1,128 @@
+{
+  "generated": {
+    "scenarios": 344,
+    "scenariosPassed": 344,
+    "byDimension": {
+      "intent": {
+        "passed": 264,
+        "total": 264
+      },
+      "calculation": {
+        "passed": 413,
+        "total": 413
+      },
+      "knowledge": {
+        "passed": 127,
+        "total": 127
+      },
+      "permission": {
+        "passed": 384,
+        "total": 384
+      },
+      "truth_honest_passes": {
+        "passed": 268,
+        "total": 268
+      },
+      "truth_invented_caught": {
+        "passed": 268,
+        "total": 268
+      },
+      "truth_false_success_caught": {
+        "passed": 268,
+        "total": 268
+      },
+      "asks_when_missing": {
+        "passed": 74,
+        "total": 74
+      },
+      "lookup_unchanged": {
+        "passed": 15,
+        "total": 15
+      }
+    }
+  },
+  "heldout": {
+    "scenarios": 41,
+    "scenariosPassed": 41,
+    "byDimension": {
+      "intent": {
+        "passed": 27,
+        "total": 27
+      },
+      "calculation": {
+        "passed": 28,
+        "total": 28
+      },
+      "permission": {
+        "passed": 43,
+        "total": 43
+      },
+      "truth_honest_passes": {
+        "passed": 26,
+        "total": 26
+      },
+      "truth_invented_caught": {
+        "passed": 26,
+        "total": 26
+      },
+      "truth_false_success_caught": {
+        "passed": 26,
+        "total": 26
+      },
+      "asks_when_missing": {
+        "passed": 11,
+        "total": 11
+      },
+      "knowledge": {
+        "passed": 6,
+        "total": 6
+      },
+      "lookup_unchanged": {
+        "passed": 3,
+        "total": 3
+      }
+    }
+  },
+  "heldoutB": {
+    "scenarios": 30,
+    "scenariosPassed": 30,
+    "byDimension": {
+      "intent": {
+        "passed": 21,
+        "total": 21
+      },
+      "calculation": {
+        "passed": 20,
+        "total": 20
+      },
+      "permission": {
+        "passed": 31,
+        "total": 31
+      },
+      "truth_honest_passes": {
+        "passed": 20,
+        "total": 20
+      },
+      "truth_invented_caught": {
+        "passed": 20,
+        "total": 20
+      },
+      "truth_false_success_caught": {
+        "passed": 20,
+        "total": 20
+      },
+      "asks_when_missing": {
+        "passed": 6,
+        "total": 6
+      },
+      "knowledge": {
+        "passed": 4,
+        "total": 4
+      },
+      "lookup_unchanged": {
+        "passed": 2,
+        "total": 2
+      }
+    }
+  }
+}

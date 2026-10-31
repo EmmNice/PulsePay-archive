@@ -44,6 +44,11 @@ async function buildAll() {
        * so a missing bundle degrades rather than breaks.
        */
       path.resolve(artifactDir, "src/statementPdfWorker.ts"),
+      /*
+       * The live Fin model evaluation, run as a one-off in the migrate task
+       * (`node dist/finEval.mjs`). Not imported by index.ts; it writes nothing.
+       */
+      path.resolve(artifactDir, "src/finEval.ts"),
     ],
     platform: "node",
     bundle: true,
