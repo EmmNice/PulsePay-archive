@@ -295,6 +295,20 @@ describe("registration that Swerv only half accepted", () => {
     expect((await queueRow(1))?.status).toBe("synced");
   });
 
+  it("waits for an operator when Swerv says another customer already holds the BVN", async () => {
+    await seedUser({ kyc_tier: 1 });
+    await queueTier(1);
+    issuer.createKycError = "BVN has been used by another customer";
+    await drainCardKycSync();
+    const row = (await client.query<{ status: string; last_error: string }>(
+      `SELECT status, last_error FROM card_kyc_sync WHERE user_id = $1`, [USER],
+    )).rows[0];
+    expect(row?.status).toBe("skipped");
+    expect(row?.last_error).toContain("identity_collision");
+    expect((await mapping())?.provider_customer_id).toBe("cus_first");
+    expect((await mapping())?.synced_kyc_tier).toBe(0);
+  });
+
   it.each([
     ["no postcode", { postal_code: null }, "missing_address"],
     ["no readable BVN", { bvn_encrypted: null }, "identity_not_verified"],

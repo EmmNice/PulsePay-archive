@@ -760,6 +760,16 @@ async function syncOne(
       await saveProviderCustomer({ userId, provider, customerId: customer.customerId, syncedKycTier: customer.kycError ? 0 : 1, status: customer.status, tier: customer.providerTier ?? null, cardEligible: customer.cardEligible ?? null });
       await markCustomerMappingAccepted?.();
       if (customer.kycError) {
+        // Another Swerv customer already holds this BVN or phone. Retrying cannot fix that, so it
+        // waits for an operator, the same as a collision on create.
+        if (isDefinitiveIdentityCollision(customer.kycError)) {
+          return {
+            kind: "skipped",
+            detail:
+              `identity_collision: customer created but KYC was rejected (${customer.kycError}); ` +
+              "an operator must free or merge the issuer customer before retrying",
+          };
+        }
         // Retried as a KYC submission on the existing customer, never a second create.
         return { kind: "failed", detail: `customer created but KYC was rejected: ${customer.kycError}` };
       }
