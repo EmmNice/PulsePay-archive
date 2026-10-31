@@ -329,6 +329,21 @@ export function parseDebtsFromMessage(message: string): DebtInput[] {
   return debts;
 }
 
+/**
+ * Income minus spending, when that difference means something.
+ *
+ * PulsePay only sees the money that passes through it. A customer whose rent, food and transport go
+ * through another bank shows ₦11,000 of spending against ₦250,000 of income, and treating the
+ * difference as spare cash would plan ₦240,000 a month of repayments they do not have. Below a
+ * quarter of income, the visible spending is not taken as their real spending.
+ */
+function reliableSurplus(profile: FinancialProfile): number | null {
+  if (!profile.monthlyIncome || !profile.monthlySpending) return null;
+  if (profile.monthlySpending.value < profile.monthlyIncome.value * 0.25) return null;
+  const surplus = Math.round(profile.monthlyIncome.value - profile.monthlySpending.value);
+  return surplus;
+}
+
 // ── The planner ─────────────────────────────────────────────────────────────
 
 export function planForMessage(message: string, profile: FinancialProfile, opts: { now?: Date } = {}): PlanningBrief {
@@ -408,8 +423,9 @@ export function planForMessage(message: string, profile: FinancialProfile, opts:
         b.fact(held && held.value !== essentials.value ? `Savings you mentioned: ${naira(current)}` : `Saved in your Vaults: ${describe(profile.savings)}`, held ? "message" : "records", current);
         const savePerMonth = amountNear(amounts.filter((a) => a.value !== essentials.value), /(?:save|put aside|set aside|keep)/);
         let monthly = savePerMonth?.value ?? null;
-        if (monthly === null && profile.monthlyIncome && profile.monthlySpending) {
-          const surplus = profile.monthlyIncome.value - profile.monthlySpending.value;
+        const efSurplus = reliableSurplus(profile);
+        if (monthly === null && efSurplus !== null) {
+          const surplus = efSurplus;
           if (surplus > 0) {
             monthly = Math.round(surplus);
             b.assume(`Saving your average monthly surplus of ${naira(monthly)} (income minus spending).`);
@@ -448,8 +464,9 @@ export function planForMessage(message: string, profile: FinancialProfile, opts:
         }
         const budgetSaid = amountNear(amounts.filter((a) => !debts.some((d) => d.balance === a.value)), /(?:can pay|afford|put|budget|set aside|towards|per month|a month|monthly|every month)/);
         let budget = budgetSaid?.value ?? null;
-        if (budget === null && profile.monthlyIncome && profile.monthlySpending) {
-          const surplus = Math.round(profile.monthlyIncome.value - profile.monthlySpending.value);
+        const debtSurplus = reliableSurplus(profile);
+        if (budget === null && debtSurplus !== null) {
+          const surplus = debtSurplus;
           if (surplus > 0) {
             budget = surplus + debts.reduce((s, d) => s + d.minimumPayment, 0);
             b.assume(`Monthly repayment budget taken as your average surplus plus the minimums: ${naira(budget)}.`);
@@ -559,7 +576,7 @@ export function planForMessage(message: string, profile: FinancialProfile, opts:
         if (months) {
           const need = requiredMonthly(target.value, start, months);
           b.calc("Monthly saving needed", [`${naira(need)} a month for ${months} months reaches ${naira(target.value)}.`], need);
-          const surplus = profile.monthlyIncome && profile.monthlySpending ? Math.round(profile.monthlyIncome.value - profile.monthlySpending.value) : null;
+          const surplus = reliableSurplus(profile);
           if (surplus !== null) {
             b.fact(`Average monthly surplus (income minus spending): ${naira(surplus)}`, "derived", surplus);
             if (surplus < need && surplus > 0) {
@@ -606,7 +623,7 @@ export function planForMessage(message: string, profile: FinancialProfile, opts:
         }
         const available = profile.safeToSpend?.value ?? profile.balance.value - profile.monthlyCommitments.value;
         b.fact(profile.safeToSpend ? `Safe to spend: ${describe(profile.safeToSpend)}` : `Balance after known commitments: ${naira(available)}`, profile.safeToSpend ? "derived" : "records", available);
-        const surplus = profile.monthlyIncome && profile.monthlySpending ? Math.max(0, Math.round(profile.monthlyIncome.value - profile.monthlySpending.value)) : 0;
+        const surplus = Math.max(0, reliableSurplus(profile) ?? 0);
         if (surplus) b.fact(`Average monthly surplus: ${naira(surplus)}`, "derived", surplus);
         const a = purchaseAffordability(price.value, available, surplus);
         b.calc("Can you afford it", a.affordableNow

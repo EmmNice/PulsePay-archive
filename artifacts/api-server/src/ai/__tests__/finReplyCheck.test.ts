@@ -137,3 +137,14 @@ describe("asksForInformation", () => {
     expect(asksForInformation("Pay the most expensive loan first.")).toBe(false);
   });
 });
+
+describe("knowledge answers", () => {
+  it("asks for a rewrite when a knowledge answer quotes a figure the verified entry does not have", async () => {
+    const { context, brief, message } = setup("Is my money safe if the bank collapses? What does NDIC cover?");
+    expect(brief.knowledge.map((k) => k.entry.id)).toContain("ndic-deposit-insurance");
+    replies = ["NDIC protects up to ₦500,000.00 per depositor.", "NDIC insures deposits up to a limit per depositor at each bank."];
+    const out = await AIService.analyzeFinancialData({ message, context, brief });
+    expect(calls).toHaveLength(2);
+    expect(out.reply).not.toContain("₦500,000");
+  });
+});

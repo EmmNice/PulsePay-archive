@@ -342,3 +342,14 @@ describe("live-test fixes", () => {
     expect(b.questions.some((q) => /rent, food, transport/.test(q))).toBe(true);
   });
 });
+
+describe("surplus only when visible spending is believable", () => {
+  const thin = context({ monthlyHistory: { averageMonthlyIncome: 252_500, averageMonthlySpend: 11_000, completeMonthsObserved: 3 } });
+  it("asks how much can go to debts instead of assuming ₦241,500 a month", () => {
+    const b = plan("Which of my debts should I clear first?", thin, {
+      debts: [{ id: 1, name: "Carbon", balance: 150_000, monthlyRatePct: 5, minimumPayment: 0, updatedAt: "" }],
+    });
+    expect(b.blocking).toBe(true);
+    expect(b.questions.some((q) => /how much can you put towards these debts/i.test(q))).toBe(true);
+  });
+});
