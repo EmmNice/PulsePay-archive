@@ -566,3 +566,48 @@ describe("current and effective available balance", () => {
     await client.exec(`UPDATE users SET pnd_restricted_at = NULL WHERE id = '${USER}'`);
   });
 });
+
+describe("the Reference Number is the one on the customer's receipt", () => {
+  async function seedReferences() {
+    await client.exec(`
+      INSERT INTO bank_transfers (id, user_id, wallet_id, amount, recipient_account_name, recipient_bank_name, public_reference)
+        VALUES (42, '${USER}', ${WALLET}, 2000.00, 'Bola Ade', 'GTBank', 'PPMA3DWVB2FD1E');
+      INSERT INTO transactions
+        (wallet_transaction_reference, from_wallet_id, to_wallet_id, amount, available_balance_before, available_balance_after,
+         type, direction, status, note, created_at, gateway_transaction_reference)
+      VALUES
+        ('3f2b9c1a-7d4e-4f6a-9b2c-1e5d7a9c3b1f', NULL, ${WALLET}, 10000.00, 0.00, 10000.00, 'funding', 'CREDIT', 'completed', 'Inflow', '2026-07-03T10:00:00Z', NULL),
+        ('5b1d0e7c-2a3f-4c6b-8d9e-0f1a2b3c4d5e', ${WALLET}, NULL, 2050.00, 10000.00, 7950.00, 'bank_transfer', 'DEBIT', 'completed', 'Bank transfer', '2026-07-10T12:00:00Z', 'PP-XFER-42'),
+        ('9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d', ${WALLET}, NULL, 500.00, 7950.00, 7450.00, 'airtime', 'DEBIT', 'completed', 'Airtime MTN 08030000000', '2026-07-12T09:00:00Z', '9PAREXQHW1W1234567890123'),
+        ('1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f', NULL, ${WALLET}, 300.00, 7450.00, 7750.00, 'bill_refund', 'CREDIT', 'completed', 'Refund: airtime', '2026-07-13T09:00:00Z', 'REFUND-7');
+    `);
+  }
+
+  it("prints each row's reference exactly as the receipt does, in full", async () => {
+    await seedReferences();
+    const s = await assembleStatement({ userId: USER, from: FROM, to: TO });
+    const refs = s.rows.map((r) => r.reference);
+    const { displayReferenceFromUuid } = await import("../transactions/displayReference");
+    expect(refs).toEqual([
+      displayReferenceFromUuid("3f2b9c1a-7d4e-4f6a-9b2c-1e5d7a9c3b1f"), // wallet credit: the PP reference
+      "PPMA3DWVB2FD1E", // bank transfer: its public reference
+      "9PAREXQHW1W1234567890123", // airtime: the provider's own reference, all 24 characters
+      displayReferenceFromUuid("1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f"), // REFUND-7 is just a row id
+    ]);
+  });
+
+  it("agrees, row by row, with what the transaction list and receipt are served", async () => {
+    await seedReferences();
+    const s = await assembleStatement({ userId: USER, from: FROM, to: TO });
+    const { withCounterparties } = await import("../transactions/counterparty");
+    const raw = await testDb.select().from(schema.transactions).orderBy(schema.transactions.createdAt);
+    const served = await withCounterparties(raw as any, WALLET);
+    expect(s.rows.map((r) => r.reference)).toEqual(served.map((t: any) => t.customerReference));
+  });
+
+  it("is never shortened on the page", async () => {
+    const { statementReference } = await import("../statement-format");
+    expect(statementReference("9PAREXQHW1W1234567890123")).toBe("9PAREXQHW1W1234567890123");
+    expect(statementReference("PP-1761234567890-12345678-bf9ddea9")).toBe("PP-1761234567890-12345678-bf9ddea9");
+  });
+});

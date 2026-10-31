@@ -4,6 +4,7 @@ import { db } from "./db";
 import { transactions, platformRevenue, virtualAccounts, users, wallets, bankTransfers, transactionOrigins, VIRTUAL_ACCOUNT_PROVIDER_PSB } from "@workspace/db";
 import { DatabaseStorage } from "./storage";
 import { recordStatementIssue } from "./statement-verification";
+import { customerReference } from "./transactions/customerReference";
 import {
   BRAND,
   BRAND_ACCENT,
@@ -66,7 +67,15 @@ export interface StatementData {
   openingBalance: number | null;
   closingBalance: number | null;
   balancesUnavailable: boolean;
-  totals: { debits: number; credits: number; fees: number; count: number };
+  totals: {
+    debits: number;
+    credits: number;
+    fees: number;
+    count: number;
+    /** Rows counted in `credits` / `debits`: the same "money moved" rule, so count and total agree. */
+    creditCount?: number;
+    debitCount?: number;
+  };
   /**
    * The account as it stands when the statement is printed, which is what a bank prints as
    * "Current Balance". `available` is what can actually be spent: the same figure, or 0 while the
@@ -398,11 +407,29 @@ export async function assembleStatement(params: {
     }
   }
 
+  /*
+   * The reference printed on each row is the one on the customer's receipt for that transaction,
+   * produced by the same function the transaction list and receipt use (withCounterparties →
+   * customerReference): the bank transfer's public reference, the provider's own reference for a
+   * bill or card funding, or the PP reference derived from the row's wallet UUID. Never shortened.
+   */
+  const receiptReferenceById = new Map<number, string>();
+  try {
+    const { withCounterparties } = await import("./transactions/counterparty");
+    for (const e of await withCounterparties(page, wallet.id)) {
+      if (e.customerReference) receiptReferenceById.set(e.id, e.customerReference);
+    }
+  } catch (err: any) {
+    console.warn(`[statements] receipt references unavailable, falling back: ${err?.message ?? err}`);
+  }
+
   const statementRows: StatementRow[] = [];
   const generatedAt = new Date();
   let debits = 0;
   let credits = 0;
   let fees = 0;
+  let creditCount = 0;
+  let debitCount = 0;
 
   for (const r of page) {
     const isCredit =
@@ -430,8 +457,13 @@ export async function assembleStatement(params: {
         : presented !== "Failed" && presented !== "Reversed";
     if (moved) {
       if (fee != null) fees += fee;
-      if (isCredit) credits += amount;
-      else debits += amount;
+      if (isCredit) {
+        credits += amount;
+        creditCount += 1;
+      } else {
+        debits += amount;
+        debitCount += 1;
+      }
     }
 
     const bankTransferPublicReference =
@@ -446,7 +478,13 @@ export async function assembleStatement(params: {
         counterparty:
           originLabelByTx.get(r.id) ?? counterpartyFor(r, wallet.id, externalNameByRef, internalNameByWallet),
       }),
-      reference: bankTransferPublicReference ?? r.walletTransactionReference ?? null,
+      reference:
+        receiptReferenceById.get(r.id) ??
+        customerReference({
+          reference: bankTransferPublicReference,
+          transactionId: r.id,
+          walletReference: r.walletTransactionReference ?? null,
+        }),
       providerReference: r.type === "bank_transfer" ? null : r.gatewayTransactionReference ?? null,
       debit: isCredit ? null : amount,
       credit: isCredit ? amount : null,
@@ -475,7 +513,7 @@ export async function assembleStatement(params: {
     openingBalance,
     closingBalance,
     balancesUnavailable: openingBalance === null || closingBalance === null,
-    totals: { debits, credits, fees, count: statementRows.length },
+    totals: { debits, credits, fees, count: statementRows.length, creditCount, debitCount },
     balances: (() => {
       const current = wallet.balance != null && Number.isFinite(Number(wallet.balance)) ? Number(wallet.balance) : null;
       const restricted = Boolean(user.pndRestrictedAt);
@@ -591,8 +629,8 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
 
   // ── Account facts: three columns beside the verification panel ─────────────
   const settled = data.rows.filter((r) => r.status !== "Failed" && r.status !== "Reversed");
-  const creditCount = settled.filter((r) => r.credit != null).length;
-  const debitCount = settled.filter((r) => r.debit != null).length;
+  const creditCount = data.totals.creditCount ?? settled.filter((r) => r.credit != null).length;
+  const debitCount = data.totals.debitCount ?? settled.filter((r) => r.debit != null).length;
   const current = data.balances?.current ?? (data.card ? data.card.balanceNow : data.closingBalance);
   const available = data.balances ? data.balances.available : current;
 
@@ -708,6 +746,7 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
   y = header(y);
 
   const descW = COLS[2]!.w - 16;
+  const refW = COLS[1]!.w - 12;
   /** One line, never wrapped and never spilling into the next column: shrinks to fit instead. */
   const fit = (text: string, x: number, atY: number, w: number, align: "left" | "right") => {
     let size = BODY_PT;
@@ -722,9 +761,13 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
       (r.fee != null && r.debit != null && Math.abs(r.fee - r.debit) > 0.004 ? ` (incl. ${amount(r.fee)} fee)` : "") +
       (r.status !== "Successful" && !data.card ? ` — ${r.status.toUpperCase()}` : "");
     doc.font(fonts.body).fontSize(BODY_PT);
-    // Measured the way it will be drawn, so a wrapped description never runs into the next row.
+    // Measured the way they will be drawn, so a wrapped description or a long reference never runs
+    // into the next row. The reference is printed in full, exactly as on the receipt; a long one
+    // wraps inside its column rather than being cut.
     const descH = Math.min(DESC_MAX_LINES * (LINE_H + 1), doc.heightOfString(details, { width: descW, lineGap: 2 }));
-    const rowH = Math.max(2 * LINE_H + 2, descH) + 11;
+    const refText = breakableReference(statementReference(r.reference));
+    const refH = doc.heightOfString(refText, { width: refW, lineGap: 2 });
+    const rowH = Math.max(2 * LINE_H + 2, descH, refH) + 11;
     if (y + rowH > contentBottom()) {
       doc.addPage();
       y = header(doc.page.margins.top);
@@ -742,7 +785,7 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     if (cut > 0) doc.text(d.slice(cut + 1), x + 8, cy + LINE_H + 2, { width: COLS[0]!.w - 16, lineBreak: false });
     x += COLS[0]!.w;
 
-    fit(statementReference(r.reference), x + 8, cy, COLS[1]!.w - 12, "left");
+    doc.text(refText, x + 8, cy, { width: refW, lineGap: 2 });
     x += COLS[1]!.w;
 
     doc.text(details, x + 8, cy, { width: descW, height: DESC_MAX_LINES * (LINE_H + 1), ellipsis: true, lineGap: 2 });
@@ -846,6 +889,15 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
   }
 
   doc.end();
+}
+
+/**
+ * Lets pdfkit wrap a long reference with no spaces in it (e.g. "PP-1761234567890-12345678-bf9ddea9")
+ * by adding zero-width break opportunities after its separators. Nothing visible changes and a
+ * copy of the text still yields the exact reference.
+ */
+function breakableReference(ref: string): string {
+  return ref.replace(/([-_/.:])/g, "$1\u200B");
 }
 
 /** The account name as the bank holds it ("PULSEPAY/FAN BASE"), shown as the customer's name. */

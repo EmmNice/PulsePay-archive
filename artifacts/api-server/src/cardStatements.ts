@@ -102,6 +102,8 @@ export async function assembleCardStatement(params: {
   let credits = 0;
   let debits = 0;
   let fees = 0;
+  let creditCount = 0;
+  let debitCount = 0;
   const statementRows: StatementRow[] = rows.map((r) => {
     const amount = Math.abs(Number(r.amount) || 0);
     const status = presentCardStatus(r.status);
@@ -109,14 +111,20 @@ export async function assembleCardStatement(params: {
     const isFee = String(r.type).toUpperCase() === "FEE";
     // Pending holds already reserve the money; failed and reversed rows moved none.
     if (status !== "Failed" && status !== "Reversed") {
-      if (credit) credits += amount;
-      else debits += amount;
+      if (credit) {
+        credits += amount;
+        creditCount += 1;
+      } else {
+        debits += amount;
+        debitCount += 1;
+      }
       if (isFee) fees += amount;
     }
     return {
       date: r.createdAt,
       description: describeCardRow(r),
-      reference: r.providerReference ?? r.providerRef ?? r.providerTransactionId ?? null,
+      // The same order the app's card transaction screen uses for its "Reference" row (card-detail.tsx).
+      reference: r.providerReference?.trim() || r.providerTransactionId?.trim() || r.providerRef?.trim() || null,
       providerReference: null,
       debit: credit ? null : amount,
       credit: credit ? amount : null,
@@ -158,7 +166,7 @@ export async function assembleCardStatement(params: {
     openingBalance: null,
     closingBalance: card.balance != null ? Number(card.balance) : null,
     balancesUnavailable: false,
-    totals: { debits: round(debits), credits: round(credits), fees: round(fees), count: statementRows.length },
+    totals: { debits: round(debits), credits: round(credits), fees: round(fees), count: statementRows.length, creditCount, debitCount },
     rows: statementRows,
     truncated,
   };

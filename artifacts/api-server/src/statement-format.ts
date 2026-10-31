@@ -271,16 +271,13 @@ export function printedDate(d: Date): string {
 }
 
 /**
- * The reference printed in the Reference Number column. A raw wallet UUID becomes the same
- * non-guessable "PP" + 12 character reference the customer sees on receipts and case screens
- * (transactions/displayReference.ts); anything else (a bank transfer's public reference, a card
- * provider's reference) is kept, shortened if it would not fit.
+ * The reference printed in the Reference Number column: the receipt's reference, in full. A raw
+ * wallet UUID (only ever seen when the receipt lookup could not run) is shown as the same "PP"
+ * reference the receipt derives from it, so the two still agree. Nothing is ever truncated.
  */
 export function statementReference(reference: string | null | undefined): string {
   if (!reference) return "—";
   const s = String(reference).trim();
   if (!s) return "—";
-  const derived = displayReferenceFromUuid(s);
-  if (derived) return derived;
-  return s.length > 16 ? `${s.slice(0, 15)}…` : s;
+  return displayReferenceFromUuid(s) ?? s;
 }
