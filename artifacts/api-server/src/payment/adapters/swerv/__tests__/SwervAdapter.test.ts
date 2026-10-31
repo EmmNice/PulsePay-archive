@@ -668,8 +668,9 @@ describe("createCustomer", () => {
 
   it("creates the customer, then submits tier ONE KYC with the full address (Swerv rejects tier '1')", async () => {
     request
-      .mockResolvedValueOnce({ id: "cus_1", first_name: "Jane", last_name: "Doe", email: "j@d.co", status: "ACTIVE" })
-      .mockResolvedValueOnce({ message: "ok" });
+      .mockResolvedValueOnce({ id: "cus_1", first_name: "Jane", last_name: "Doe", email: "j@d.co", status: "PENDING", tier: "" })
+      .mockResolvedValueOnce({ message: "ok" })
+      .mockResolvedValueOnce({ id: "cus_1", status: "APPROVED", tier: "ONE" });
 
     const customer = await adapter.createCustomer(jane);
 
@@ -692,8 +693,11 @@ describe("createCustomer", () => {
       },
     });
 
+    // Stored as Swerv holds it after the KYC, not as the pre-KYC record.
+    expect(request.mock.calls[2][0]).toBe("GET");
     expect(customer.customerId).toBe("cus_1");
-    expect(customer.status).toBe("ACTIVE");
+    expect(customer.status).toBe("APPROVED");
+    expect(customer.providerTier).toBe("ONE");
     expect(customer.kycError).toBeUndefined();
   });
 

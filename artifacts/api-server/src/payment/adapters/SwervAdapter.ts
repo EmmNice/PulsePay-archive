@@ -546,14 +546,18 @@ export class SwervAdapter implements IPaymentProvider {
         console.error(`[Swerv] customer ${customerId} created but tier ONE KYC submission failed: ${kycError}`);
       }
 
+      // The record from POST /customers predates the KYC, so it always reads PENDING with no
+      // tier. Read it back so what we store matches what Swerv now holds.
+      const after = kycError ? null : await this.getCustomer(customerId).catch(() => null);
       return {
         customerId,
         firstName: created.first_name ?? params.firstName,
         lastName: created.last_name ?? params.lastName,
         email: created.email ?? params.email,
-        status: kycError ? "PENDING" : this.toCustomerStatus(created),
+        status: kycError ? "PENDING" : after?.status ?? this.toCustomerStatus(created),
+        // Eligibility is decided per card currency later; a fresh customer is never reported refused.
         cardEligible: undefined,
-        providerTier: created.tier,
+        providerTier: after?.providerTier ?? created.tier,
         ...(kycError ? { kycError } : {}),
       };
     } catch (err) {
