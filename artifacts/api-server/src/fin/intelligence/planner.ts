@@ -71,8 +71,13 @@ export interface PlanningBrief {
   figures: number[];
 }
 
+/** Lenders customers name instead of saying "loan": an offer from one of these is a loan offer. */
+const LENDER_NAMES =
+  "carbon|fairmoney|fair money|palmcredit|palm credit|branch|renmoney|aella|quickcheck|quick check|okash|easybuy|lcredit|kuda|specta|migo|newcredit|zedvance|creditville|page financials|fint";
+const LENDER = new RegExp(`\\b(?:${LENDER_NAMES})\\b`);
+
 const INTENT_PATTERNS: ReadonlyArray<readonly [PlanningIntent, RegExp]> = [
-  ["tax", /\b(?:paye|income tax|tax (?:on|from) my|how much tax|tax (?:will|do|would) i|take[- ]home|net pay after tax|after tax)\b/],
+  ["tax", /\b(?:paye|income tax|tax (?:on|from) my|how much tax|tax (?:will|do|would) i|take[- ]home|net pay after tax|after tax)\b|\bnet pay\b[^.?!]*\b(?:ctc|gross|per annum|a year|yearly|annual)\b|\b(?:ctc|gross pay|gross salary|gross income)\b[^.?!]*\bnet\b/],
   ["loan_cost", /\b(?:loan|borrow|lend)\b[^.?!]*\d+(?:\.\d+)?\s*%|\d+(?:\.\d+)?\s*%[^.?!]*\b(?:loan|borrow)\b|\bshould i (?:borrow|take (?:a|the|this|that) loan|collect (?:a |the )?loan)\b|\b(?:good idea|wise|worth it|make sense)\b[^.?!]*\b(?:loan|borrow)\b|\b(?:take|get|collect) a loan to\b|\b(?:is this loan|this loan (?:worth|good|ok)|how much (?:will|would) i (?:pay|repay) back|cost of (?:the|this) loan)\b/],
   ["debt_payoff", /\b(?:pay ?off|clear|repay|settle|get out of)\b[^.?!]*\b(?:debt|debts|loan|loans|owe)\b|\b(?:debt|debts|loans)\b[^.?!]*\b(?:plan|first|strategy|faster|quickly|avalanche|snowball)\b|\bwhich (?:loan|debt) (?:should i )?(?:pay|clear)\b|\bi owe\b/],
   ["emergency_fund", /\bemergency (?:fund|savings|money)\b|\brainy day\b|\bsafety net\b|\bif i lose my job\b/],
@@ -129,6 +134,49 @@ export function detectIntents(message: string): PlanningIntent[] {
     !/\b(?:save|saving|invest|fund|deposit)\b/.test(text)
   ) {
     found.push("loan_cost");
+  }
+  // An offer from a named lender with a rate: "Palmcredit approved ₦90,000 at 14%. Should I take it?"
+  if (!found.includes("loan_cost") && LENDER.test(text) && /\d\s*%/.test(text) && /\b(?:approved|offer|offering|offered|give me|wan give|should i take|take it|worth|good deal)\b/.test(text) && !/\bi owe\b|\bi dey owe\b|\bowing\b/.test(text)) {
+    found.push("loan_cost");
+  }
+  // Money already owed, with what can be paid and a question about the plan. This is a payoff, even
+  // when a rate is quoted: "I borrow 120k from Branch, 8% every month. I fit pay 30k monthly. How long?"
+  const owesAlready = /\b(?:i owe|i dey owe|owing|i borrowed|i borrow|my (?:loan|loans|debt|debts)|credit card|salary advance|overdraft|outstanding|balance (?:of|on|is))\b|\bdebts?\s*:/.test(text);
+  const canPay = /\b(?:i can pay|i fit pay|i can put|i can spare|i can afford|budget|i can do|i fit put|monthly payment of)\b[^.?!]*\d/.test(text);
+  const askingPlan = /\b(?:how long|which (?:one )?first|what order|which order|first|pay (?:them|it|these|this|that|all) off|pay off|clear|settle|plan|get out of debt|debt[- ]free)\b/.test(text);
+  if (owesAlready && (canPay || askingPlan) && !found.includes("debt_payoff")) {
+    found.push("debt_payoff");
+  }
+  if (owesAlready && canPay && found.includes("loan_cost")) found.splice(found.indexOf("loan_cost"), 1);
+  if (found.includes("debt_payoff") && found.includes("budget") && owesAlready) found.splice(found.indexOf("budget"), 1);
+  // A target amount, a horizon and a monthly question, however it is said: "Japa fund: I need ₦4.8m in
+  // 16 months. Monthly target?", "keke wey cost 2.2m before next 10 months, how much I go dey put down monthly?"
+  const hasAmount = /(?:₦|\bn(?=\d)|\d\s*(?:k|m|million)\b|\d{1,3}(?:,\d{3})+|\d{4,})/.test(text);
+  const hasHorizon = /\b(?:in|within|before|by|for|next)\s+(?:next\s+)?(?:\d+|one|two|three|six|twelve|a)\s*(?:months?|years?|mths?)\b|\b\d+\s*months?\s*(?:time|from now)\b/.test(text);
+  const monthlyQuestion = /\b(?:monthly|every month|each month|per month|a month)\b[^.?!]*\?|\bhow much\b[^.?!]*\b(?:monthly|every month|each month|per month|a month)\b|\bmonthly (?:target|saving|savings|amount)\b/.test(text);
+  if (!found.includes("savings_target") && !found.includes("loan_cost") && !found.includes("debt_payoff") && hasAmount && hasHorizon && monthlyQuestion) {
+    found.push("savings_target");
+  }
+  // "At ₦25k a month, when will I hit ₦300k?"
+  if (!found.includes("savings_target") && /\b(?:when will i|how soon will i|when do i)\s+(?:hit|reach|get to|have)\b/.test(text) && hasAmount) {
+    found.push("savings_target");
+  }
+  // A starting sum or a regular contribution, a duration, and "what will it be": a projection.
+  if (
+    !found.includes("savings_projection") &&
+    /\b(?:add|put|save|keep|invest|contribute)\b[^.?!]*\b(?:every month|each month|monthly|a month|per month)\b/.test(text) &&
+    /\b(?:for|over)\s+(?:\d+|a|one|two|three|five|ten)\s*(?:months?|years?)\b/.test(text) &&
+    /\b(?:total|balance be|how much will|what will|end up|have at the end|after)\b/.test(text)
+  ) {
+    found.push("savings_projection");
+  }
+  // Affordability in other words: "Can I manage it right now?", "is buying a 250k TV a bad idea?"
+  if (!found.includes("affordability") && hasAmount && /\b(?:can i manage|thinking of (?:getting|buying)|is (?:buying|getting)\b[^.?!]*\b(?:a bad idea|wise|ok|okay|sensible)|should i get|worth buying|fit manage)\b/.test(text)) {
+    found.push("affordability");
+  }
+  // Will the money last, in other words: "make it to month end", "carry me reach salary".
+  if (!found.includes("cash_flow") && /\b(?:make it to|carry me (?:reach|till|to)|see me (?:through|till)|hold me (?:till|to))\b[^.?!]*\b(?:month end|end of (?:the )?month|payday|pay day|salary|next pay)\b|\bfit carry me reach\b/.test(text)) {
+    found.push("cash_flow");
   }
   // Debts mentioned anywhere with a question about clearing them: "I have 3 loans: … What's the smartest way to clear them?"
   if (
@@ -215,8 +263,8 @@ function describe(v: ProfileValue): string {
   return `${naira(v.value)} (${v.basis}; ${who})`;
 }
 
-const INCOME_WORDS = /(?:salary|earn|earns|income|take[- ]home|paid|pay is|net pay|i make|i get|collect|paying|pays me|job pays)/;
-const ESSENTIAL_WORDS = /(?:rent|bills|essentials|expenses|spend|feeding|food|transport|upkeep|costs?)/;
+const INCOME_WORDS = /(?:salary|earn|earns|income|take[- ]home|paid|pay is|net pay|i make|i get|collect|paying|pays me|job pays|allowance|stipend|wage|wages|earnings|side gig|bring in|i receive)/;
+const ESSENTIAL_WORDS = /(?:rent|bills|essentials|expenses|spend|feeding|food|transport|upkeep|costs?|needs|necessities|basics|fixed costs|outgoings)/;
 const PER_MONTH = /(?:a month|per month|monthly|every month|each month|\/month|\bpm\b)/;
 
 /** The amount in the message already read as income, so it is not read again as a cost. */
@@ -263,7 +311,7 @@ function monthlyEssentials(b: BriefBuilder, profile: FinancialProfile, amounts: 
   return { value: null, known: false };
 }
 
-const DEBT_WORDS = /\b(?:owe|owing|loan|loans|debt|debts|borrowed|borrow|lender|repay|outstanding)\b/i;
+const DEBT_WORDS = /\b(?:owe|owing|loan|loans|debt|debts|borrowed|borrow|lender|repay|outstanding|credit card|salary advance|advance|overdraft)\b/i;
 /** A clause about what the customer can pay or earns, not a debt. */
 const NOT_A_DEBT = /\b(?:if i (?:pay|put|save)|i can (?:pay|afford|put|set aside|spare|do|manage|only)|i (?:go )?fit (?:pay|put|afford|set aside|spare)|can afford|my budget|i earn|my salary|my income|i make|i get paid|per month in total|in total)\b/i;
 const NAME_STOPWORDS = new Set(["i", "me", "my", "the", "a", "an", "and", "it", "them", "loan", "debt", "about", "still", "also", "another", "one", "money", "him", "her", "no", "interest", "per", "at", "them", "us"]);
@@ -562,7 +610,14 @@ export function planForMessage(message: string, profile: FinancialProfile, opts:
       }
 
       case "savings_target": {
-        const target = amountNear(amounts, /(?:for|to buy|target|goal|need|reach|cost|costs|worth|get|raise)/) ?? amounts[0];
+        // With a monthly amount stated ("at ₦25k a month, when will I hit ₦300k?") the target is the
+        // largest of the other amounts, whatever word sits next to it.
+        const perMonthAmounts = amounts.filter((a) => PER_MONTH.test(a.after.slice(0, 20)));
+        const others = amounts.filter((a) => !perMonthAmounts.includes(a));
+        const target =
+          (perMonthAmounts.length === 1 && others.length ? [...others].sort((x, y) => y.value - x.value)[0] : null) ??
+          amountNear(amounts, /(?:for|to buy|target|goal|need|reach|cost|costs|worth|get|raise|hit)/) ??
+          amounts[0];
         if (!target) {
           b.ask("How much do you want to have saved?", true);
           break;

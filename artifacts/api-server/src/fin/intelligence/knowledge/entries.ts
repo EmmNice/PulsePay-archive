@@ -171,7 +171,7 @@ export const KNOWLEDGE: readonly KnowledgeEntry[] = [
     id: "ndic-deposit-insurance",
     title: "Deposit insurance (NDIC)",
     topics: ["banking", "risk", "savings"],
-    keywords: ["ndic", "deposit insurance", "insured", "bank fails", "bank failure", "is my money safe", "safe", "collapse", "bank collapse", "went under", "went bust", "bank closed", "get my money back", "liquidation", "liquidated"],
+    keywords: ["ndic", "deposit insurance", "insured", "bank fails", "bank failure", "is my money safe", "safe", "collapse", "bank collapse", "went under", "went bust", "bank closed", "get my money back", "liquidation", "liquidated", "bankrupt", "goes bankrupt", "go bankrupt", "collapses", "bank folds", "protected", "how much is protected", "refund me"],
     kind: "official_figure",
     jurisdiction: "NG",
     facts: [
@@ -215,7 +215,7 @@ export const KNOWLEDGE: readonly KnowledgeEntry[] = [
     id: "deon-loan-app-regulation",
     title: "Loan apps and digital lenders (FCCPC DEON Regulations 2025)",
     topics: ["debt", "consumer_protection", "credit"],
-    keywords: ["loan app", "loan apps", "digital lender", "quick loan", "online loan", "fccpc", "harass", "harassment", "debt collector", "shaming", "deon", "lender called my contacts", "my contacts", "sent my picture", "my picture", "defaulter", "threatening me"],
+    keywords: ["loan app", "loan apps", "digital lender", "quick loan", "online loan", "fccpc", "harass", "harassment", "debt collector", "shaming", "deon", "lender called my contacts", "my contacts", "sent my picture", "my picture", "defaulter", "threatening me", "lending app", "lending apps", "threatening", "threatening messages", "my photo", "posted my photo", "calling my family", "messages to my family"],
     kind: "regulation",
     jurisdiction: "NG",
     facts: [
@@ -423,7 +423,7 @@ export const KNOWLEDGE: readonly KnowledgeEntry[] = [
     id: "ponzi-warning",
     title: "Spotting investment scams",
     topics: ["investments", "risk", "consumer_protection"],
-    keywords: ["ponzi", "scam", "double my money", "guaranteed return", "guaranteed returns", "mmm", "crypto scheme", "forex trading", "investment scheme", "referral bonus", "too good to be true", "cbex", "double am", "double it", "doubles your money", "scheme"],
+    keywords: ["ponzi", "scam", "double my money", "guaranteed return", "guaranteed returns", "mmm", "crypto scheme", "forex trading", "investment scheme", "referral bonus", "too good to be true", "cbex", "double am", "double it", "doubles your money", "scheme", "investment club", "monthly returns", "weekly returns", "daily returns", "turn into", "in a week"],
     kind: "education",
     jurisdiction: "NG",
     facts: [

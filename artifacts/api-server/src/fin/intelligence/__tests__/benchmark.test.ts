@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 
 import { HELDOUT } from "../benchmark/heldout.js";
 import { HELDOUT_B } from "../benchmark/heldoutB.js";
+import { HELDOUT_C } from "../benchmark/heldoutC.js";
+import { HELDOUT_D } from "../benchmark/heldoutD.js";
 import { refPaye, refPayoff, refProjection } from "../benchmark/reference.js";
 import { runBenchmark } from "../benchmark/runner.js";
 import { SCENARIOS } from "../benchmark/scenarios.js";
@@ -38,6 +40,9 @@ describe.each([
   ["generated", SCENARIOS],
   ["heldout", HELDOUT],
   ["heldoutB", HELDOUT_B],
+  ["heldoutC", HELDOUT_C],
+  // The sealed set: its baseline is its one scored run and is never raised by tuning against it.
+  ["heldoutD", HELDOUT_D],
 ] as const)("Fin benchmark: %s", (name, scenarios) => {
   const report = runBenchmark(scenarios);
   const base = baseline[name]!;

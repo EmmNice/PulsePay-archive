@@ -179,3 +179,61 @@ describe('Fin speaking on the phone', () => {
     expect(speechRequests).toEqual([]);
   });
 });
+
+describe('listening without the start and stop beeps', () => {
+  function recogniser() {
+    const listeners = new Map<string, (e: any) => void>();
+    const mod = {
+      started: [] as Array<Record<string, unknown>>,
+      aborted: 0,
+      stopped: 0,
+      addListener: (ev: string, cb: (e: any) => void) => {
+        listeners.set(ev, cb);
+        return { remove: () => listeners.delete(ev) };
+      },
+      start: (o: Record<string, unknown>) => void mod.started.push(o),
+      stop: () => void mod.stopped++,
+      abort: () => void mod.aborted++,
+      emit: (ev: string, e: unknown) => listeners.get(ev)?.(e),
+    };
+    return mod;
+  }
+
+  it('uses continuous recognition on Android 13+, which has no beep, and ends the turn on the first final result', async () => {
+    const mod = recogniser();
+    voice.setVoiceModulesForTesting({ rec: { ExpoSpeechRecognitionModule: mod }, tts: phoneVoice, audio });
+    voice.setSilentRecognitionForTesting(true);
+    let final: string | null = null;
+    voice.listen({ onPartial: () => {}, onFinal: (t) => (final = t), onError: () => {} });
+    await new Promise((r) => setTimeout(r, voice.MIC_HANDOFF_MS + 30));
+    expect(mod.started[0]).toMatchObject({ continuous: true });
+    mod.emit('result', { results: [{ transcript: 'How much can I spend' }], isFinal: true });
+    expect(final).toBe('How much can I spend');
+    // The mic is released straight away and quietly, not left open.
+    expect(mod.aborted).toBe(1);
+    voice.setSilentRecognitionForTesting(null);
+  });
+
+  it('ends a silent turn by itself, since continuous recognition never times out', async () => {
+    vi.useFakeTimers();
+    const mod = recogniser();
+    voice.setVoiceModulesForTesting({ rec: { ExpoSpeechRecognitionModule: mod }, tts: phoneVoice, audio });
+    voice.setSilentRecognitionForTesting(true);
+    let final: string | null = null;
+    voice.listen({ onPartial: () => {}, onFinal: (t) => (final = t), onError: () => {} });
+    await vi.advanceTimersByTimeAsync(voice.MIC_HANDOFF_MS + voice.NO_SPEECH_MS + 10);
+    expect(final).toBe('');
+    vi.useRealTimers();
+    voice.setSilentRecognitionForTesting(null);
+  });
+
+  it('keeps the default mode where silent recognition is not available', async () => {
+    const mod = recogniser();
+    voice.setVoiceModulesForTesting({ rec: { ExpoSpeechRecognitionModule: mod }, tts: phoneVoice, audio });
+    voice.setSilentRecognitionForTesting(false);
+    voice.listen({ onPartial: () => {}, onFinal: () => {}, onError: () => {} });
+    await new Promise((r) => setTimeout(r, voice.MIC_HANDOFF_MS + 30));
+    expect(mod.started[0]).toMatchObject({ continuous: false });
+    voice.setSilentRecognitionForTesting(null);
+  });
+});

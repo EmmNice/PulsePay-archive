@@ -15,9 +15,12 @@
  *   - a single very long sentence is cut at a comma or semicolon, never mid-word.
  */
 
-export const FIRST_MIN_CHARS = 24;
+/** A first sentence shorter than this ("Yes.", "Sure.") waits briefly to be joined by the next. */
+export const FIRST_MIN_CHARS = 12;
 export const FIRST_MAX_CHARS = 200;
 export const NEXT_MAX_CHARS = 280;
+/** Later clips on a slow link: each must download while the previous one is still playing. */
+export const SLOW_LINK_MAX_CHARS = 150;
 
 function cutLong(sentence: string, max: number): string[] {
   if (sentence.length <= max) return [sentence];
@@ -42,9 +45,12 @@ function cutLong(sentence: string, max: number): string[] {
  * `ended` says no more sentences will arrive. Before that, a lone first fragment shorter than
  * FIRST_MIN_CHARS waits briefly for its companion (the caller decides how briefly).
  */
-export function takeClip(queue: string[], opts: { first: boolean; ended: boolean; waitedForMore?: boolean }): string | null {
+export function takeClip(
+  queue: string[],
+  opts: { first: boolean; ended: boolean; waitedForMore?: boolean; maxChars?: number },
+): string | null {
   if (!queue.length) return null;
-  const max = opts.first ? FIRST_MAX_CHARS : NEXT_MAX_CHARS;
+  const max = opts.maxChars ?? (opts.first ? FIRST_MAX_CHARS : NEXT_MAX_CHARS);
   // Long sentences are split up front so every element fits.
   for (let i = 0; i < queue.length; i++) {
     if (queue[i]!.length > max) {

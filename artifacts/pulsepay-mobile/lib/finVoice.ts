@@ -135,6 +135,33 @@ async function readyMicrophone(): Promise<void> {
 }
 
 /**
+ * Android's speech recogniser plays a beep every time it starts and stops. In Live that beep came
+ * on every turn and on every quiet restart, an on-off-on sound that made it seem nothing was
+ * happening. On Android 13 and later, continuous recognition reads the microphone through a
+ * different audio source and makes no sound, so it is used there: the first final result ends the
+ * turn, and the recogniser is then aborted (silently) instead of being left to time out.
+ * Older Android keeps the default mode, which has the beep; iPhones never beep.
+ */
+let silentOverride: boolean | null = null;
+export function setSilentRecognitionForTesting(v: boolean | null): void {
+  silentOverride = v;
+}
+
+export function silentRecognitionSupported(): boolean {
+  if (silentOverride !== null) return silentOverride;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { Platform } = require('react-native') as { Platform: { OS: string; Version: number | string } };
+    return Platform.OS === 'android' && Number(Platform.Version) >= 33;
+  } catch {
+    return false;
+  }
+}
+
+/** In continuous mode the recogniser never gives up by itself, so a turn with no speech ends here. */
+export const NO_SPEECH_MS = 8_000;
+
+/**
  * Listen for one utterance. Returns a function that stops listening early (the customer tapped
  * the mic again), which still delivers whatever was heard.
  */
@@ -145,18 +172,27 @@ export function listen(handlers: ListenHandlers, lang: string = VOICE_LANGUAGE, 
     return () => {};
   }
   const mod = l.rec.ExpoSpeechRecognitionModule;
+  const silent = silentRecognitionSupported();
   let latest = '';
   let finished = false;
   let started = false;
+  let noSpeech: ReturnType<typeof setTimeout> | null = null;
   /** Set when Nigerian English is not installed and the same turn moves to general English. */
   let fallbackStop: (() => void) | null = null;
   const done = () => {
     finished = true;
+    if (noSpeech) clearTimeout(noSpeech);
     subs.forEach((s) => s.remove());
   };
   const finish = (text: string) => {
     if (finished) return;
     done();
+    // Continuous recognition keeps the mic open after a result; end it without a sound.
+    if (silent && started) {
+      try {
+        mod.abort();
+      } catch {}
+    }
     handlers.onFinal(text.trim());
   };
   const subs = [
@@ -165,6 +201,10 @@ export function listen(handlers: ListenHandlers, lang: string = VOICE_LANGUAGE, 
     }),
     mod.addListener('result', (e: { results: { transcript: string }[]; isFinal: boolean }) => {
       latest = e.results?.[0]?.transcript ?? latest;
+      if (noSpeech && latest) {
+        clearTimeout(noSpeech);
+        noSpeech = null;
+      }
       handlers.onPartial(latest);
       if (e.isFinal) finish(latest);
     }),
@@ -196,7 +236,7 @@ export function listen(handlers: ListenHandlers, lang: string = VOICE_LANGUAGE, 
       mod.start({
         lang,
         interimResults: true,
-        continuous: false,
+        continuous: silent,
         maxAlternatives: 1,
         addsPunctuation: true,
         ...(onDevice ? { requiresOnDeviceRecognition: true } : {}),
@@ -207,6 +247,7 @@ export function listen(handlers: ListenHandlers, lang: string = VOICE_LANGUAGE, 
           EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS: 1500,
         },
       });
+      if (silent) noSpeech = setTimeout(() => finish(latest), NO_SPEECH_MS);
     } catch {
       done();
       handlers.onError(describeRecognitionError('start-failed'));

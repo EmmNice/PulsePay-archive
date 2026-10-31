@@ -105,11 +105,19 @@ export function extractRates(text: string): FoundRate[] {
   return out;
 }
 
+/** A term in days: "30 days", "21-day", or weeks ("2 weeks", "two weeks", "a week") as days. */
 export function extractDays(text: string): number | null {
-  const m = /(\d{1,3})\s*(?:-|\s)?days?\b/i.exec(String(text ?? ""));
-  if (!m) return null;
-  const n = Number(m[1]);
-  return n >= 1 && n <= 730 ? n : null;
+  const s = String(text ?? "");
+  const m = /(\d{1,3})\s*(?:-|\s)?days?\b/i.exec(s);
+  if (m) {
+    const n = Number(m[1]);
+    return n >= 1 && n <= 730 ? n : null;
+  }
+  const w = /\b(\d{1,2}|a|one|two|three|four|six|eight)\s*(?:-|\s)?weeks?\b/i.exec(s);
+  if (!w) return null;
+  const words: Record<string, number> = { a: 1, one: 1, two: 2, three: 3, four: 4, six: 6, eight: 8 };
+  const n = /^\d+$/.test(w[1]!) ? Number(w[1]) : words[w[1]!.toLowerCase()]!;
+  return n >= 1 && n <= 104 ? n * 7 : null;
 }
 
 const WORD_NUMBERS: Record<string, number> = {
@@ -121,7 +129,12 @@ const WORD_NUMBERS: Record<string, number> = {
 export function extractMonthsSpan(text: string): number | null {
   const lower = String(text ?? "").toLowerCase();
   const m = /\b(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|eighteen|twenty|twenty-four|thirty|thirty-six)\s*(months?|mths?|mos?|years?|yrs?)\b/.exec(lower);
-  if (!m) return null;
+  if (!m) {
+    // "for a year", "in a year's time", "over half a year".
+    if (/\b(?:for|in|within|over)\s+(?:a|one)\s+year\b/.test(lower)) return 12;
+    if (/\bhalf a year\b/.test(lower)) return 6;
+    return null;
+  }
   const n = /^\d+$/.test(m[1]!) ? Number(m[1]) : WORD_NUMBERS[m[1]!];
   if (!n) return null;
   const months = /^y/.test(m[2]!) ? n * 12 : n;

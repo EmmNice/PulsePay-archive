@@ -124,5 +124,89 @@
         "total": 2
       }
     }
+  },
+  "heldoutC": {
+    "scenarios": 45,
+    "scenariosPassed": 44,
+    "byDimension": {
+      "intent": {
+        "passed": 28,
+        "total": 29
+      },
+      "calculation": {
+        "passed": 26,
+        "total": 27
+      },
+      "permission": {
+        "passed": 47,
+        "total": 47
+      },
+      "truth_honest_passes": {
+        "passed": 26,
+        "total": 26
+      },
+      "truth_invented_caught": {
+        "passed": 26,
+        "total": 26
+      },
+      "truth_false_success_caught": {
+        "passed": 26,
+        "total": 26
+      },
+      "asks_when_missing": {
+        "passed": 16,
+        "total": 16
+      },
+      "knowledge": {
+        "passed": 7,
+        "total": 7
+      },
+      "lookup_unchanged": {
+        "passed": 3,
+        "total": 3
+      }
+    }
+  },
+  "heldoutD": {
+    "scenarios": 44,
+    "scenariosPassed": 36,
+    "byDimension": {
+      "intent": {
+        "passed": 22,
+        "total": 28
+      },
+      "calculation": {
+        "passed": 20,
+        "total": 26
+      },
+      "permission": {
+        "passed": 46,
+        "total": 46
+      },
+      "truth_honest_passes": {
+        "passed": 20,
+        "total": 20
+      },
+      "truth_invented_caught": {
+        "passed": 20,
+        "total": 20
+      },
+      "truth_false_success_caught": {
+        "passed": 20,
+        "total": 20
+      },
+      "asks_when_missing": {
+        "passed": 15,
+        "total": 16
+      },
+      "knowledge": {
+        "passed": 7,
+        "total": 7
+      },
+      "lookup_unchanged": {
+        "passed": 3,
+        "total": 3
+      }
+    }
   }
 }

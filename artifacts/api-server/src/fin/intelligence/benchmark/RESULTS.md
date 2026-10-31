@@ -91,3 +91,43 @@ evaluate those models, grant the role access and re-run with `--models`.
 - **No fine-tuning.** It needs a reviewed training set of good Fin replies, and none exists. The
   measured failures are traceability and phrasing problems. Deterministic code and the reply check
   fix those more reliably than tuning would.
+
+## 4. Round 3 (31 October 2026): unseen wording, measured on a sealed set
+
+Two new sets were written and committed before any change in this round (commit e311588):
+
+- **C (development set).** Its failures were studied and fixed.
+- **D (sealed set).** It was scored before the changes and once after. Its failures were not looked at while fixing.
+
+| Set | Before the changes | After the changes |
+| --- | --- | --- |
+| C (development, 45) | 25 / 45 (55.6%) | 44 / 45 (97.8%) — tuned on, so not an estimate |
+| **D (sealed, 44)** | **32 / 44 (72.7%)** | **36 / 44 (81.8%)** |
+
+The honest figure for wording the planner has not seen is now **about 82% of scenarios fully correct**
+(93.0% of checks), up from 70–76% in round 2. It rests on 44 scenarios, so treat it as a rough
+estimate, not a precise rate.
+
+The fixes are general rules, not sentence matches. Each covers a family of phrasings:
+- **Terms:** loan terms in weeks ("2 weeks"); durations such as "for a year".
+- **Lenders:** named lenders (Carbon, FairMoney, Palmcredit and others) as loan context, so "Palmcredit approved ₦90,000 at 14%" is a loan offer.
+- **Existing debts:** money already owed, plus what can be paid, is a payoff plan even when a rate is quoted. Credit cards, salary advances and overdrafts count as debts.
+- **Savings targets:** an amount, a horizon and a monthly question, however phrased; "when will I hit ₦X".
+- **Projections:** a regular contribution, a duration and "what will it be".
+- **Affordability:** "can I manage it", "is buying … a bad idea".
+- **Cash flow:** "make it to month end", "carry me reach salary".
+- **Wording:** "net pay" with CTC or gross; income words (allowance, side gig, wages) and essentials words (needs, necessities).
+- **Scams:** any promised return of 5% or more a month, or any daily or weekly percentage, retrieves the Ponzi warning.
+- **Knowledge synonyms:** bankrupt, lending app, threatening messages.
+
+Still failing in the sealed set D. These are known gaps, left unfixed so D stays sealed:
+- **Rent target:** "I need ₦1,000,000 for rent in 6 months and have ₦400,000 already". The amount already saved is not subtracted.
+- **Months to a target:** "How many months to save ₦600,000 if I put away ₦50,000 a month?" is read as a projection, not a target.
+- **Emergency fund wording:** "How much should I keep for emergencies…" and the Pidgin "If work stop, how much I suppose don save?" are not recognised.
+- **"Plan my monthly income":** read as a salary split, not a budget. Both are reasonable; the expected answer was the budget.
+- **Pidgin budget:** "I dey collect 110k monthly, abeg help me plan am" is not recognised.
+- **Spending on an item:** "Can I spend ₦40,000 on a new outfit…" is not recognised as affordability.
+- **Missing figure:** "Will I pay tax this year?" does not ask for the gross pay.
+
+Language detection on the unseen sets C and D: 19 of 19 Pidgin messages and 70 of 70 English
+messages were classified correctly.

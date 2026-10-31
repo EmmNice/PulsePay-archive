@@ -12,11 +12,13 @@ import { fileURLToPath } from "node:url";
 
 import { HELDOUT } from "../src/fin/intelligence/benchmark/heldout.js";
 import { HELDOUT_B } from "../src/fin/intelligence/benchmark/heldoutB.js";
+import { HELDOUT_C } from "../src/fin/intelligence/benchmark/heldoutC.js";
+import { HELDOUT_D } from "../src/fin/intelligence/benchmark/heldoutD.js";
 import { reportMarkdown, runBenchmark } from "../src/fin/intelligence/benchmark/runner.js";
 import { SCENARIOS } from "../src/fin/intelligence/benchmark/scenarios.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const sets = { generated: SCENARIOS, heldout: HELDOUT, heldoutB: HELDOUT_B } as const;
+const sets = { generated: SCENARIOS, heldout: HELDOUT, heldoutB: HELDOUT_B, heldoutC: HELDOUT_C, heldoutD: HELDOUT_D } as const;
 const baseline: Record<string, unknown> = {};
 for (const [name, scenarios] of Object.entries(sets)) {
   const r = runBenchmark(scenarios);

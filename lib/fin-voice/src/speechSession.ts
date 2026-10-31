@@ -26,7 +26,7 @@
  *   prepared clip.
  */
 
-import { takeClip } from "./chunks";
+import { SLOW_LINK_MAX_CHARS, takeClip } from "./chunks";
 import { backoffMs, FinRequestError, isRetryable, kindForError, type FailureKind } from "./network";
 
 export type FinVoice = "female" | "male";
@@ -125,6 +125,8 @@ export class SpeechSession<C, P> {
   private readonly live = new Set<{ clip: C; player: P | null }>();
   private fetchChain: Promise<unknown> = Promise.resolve();
   private firstWaitStarted: number | null = null;
+  /** Download time ÷ audio length, smoothed. Above 1 the connection cannot keep up with speech. */
+  private linkRatio: number | null = null;
 
   constructor(
     private readonly deps: SpeechDeps<C, P>,
@@ -208,14 +210,17 @@ export class SpeechSession<C, P> {
 
   /** Plan clips from waiting sentences, keeping `lookahead` clips beyond the one playing. */
   private plan(playing: number): void {
-    const lookahead = this.options.lookahead ?? 2;
+    // Until the first clip has arrived nothing is known about the connection, so later clips are not
+    // sized yet. Fetches run one at a time anyway, so this costs nothing.
+    const lookahead = this.linkRatio === null ? 0 : this.options.lookahead ?? 2;
     while (this.planned.length <= playing + lookahead) {
       const first = this.planned.length === 0;
       let waited = false;
       if (first && this.firstWaitStarted !== null) {
         waited = this.now() - this.firstWaitStarted >= (this.options.firstFragmentWaitMs ?? 350);
       }
-      const text = takeClip(this.queue, { first, ended: this.ended, waitedForMore: waited });
+      const slow = this.linkRatio !== null && this.linkRatio > 0.35;
+      const text = takeClip(this.queue, { first, ended: this.ended, waitedForMore: waited, ...(slow && !first ? { maxChars: SLOW_LINK_MAX_CHARS } : {}) });
       if (text === null) {
         if (first && this.queue.length && this.firstWaitStarted === null) this.firstWaitStarted = this.now();
         return;
@@ -275,14 +280,21 @@ export class SpeechSession<C, P> {
     }
   }
 
-  /** Drop to the lower sample rate when the connection cannot keep ahead of real time. */
-  private adapt(s: SynthResult<C>, text: string): void {
-    if (this.quality === "low" || s.ms <= 0 || s.bytes <= 0) return;
-    const kbps = (s.bytes * 8) / s.ms; // bits per millisecond = kbit/s
-    // Roughly 14 characters of speech a second; a short clip measures latency more than bandwidth.
-    if (text.length < 60) return;
-    const needed = (this.options.standardKbps ?? 48) * 1.3;
-    if (kbps < needed) {
+  /**
+   * Measure the connection against speech itself: how long this clip took to arrive compared with
+   * how long it plays. Polly makes audio about five times faster than real time, so on a good link
+   * the ratio is around 0.2. Above 0.35 later clips are made smaller, so each one arrives while the
+   * previous is still playing; above 0.55 they are also requested at the lower sample rate (same
+   * voice, about two-thirds the bytes).
+   */
+  private adapt(s: SynthResult<C>, _text: string): void {
+    if (s.ms <= 0 || s.bytes <= 0) return;
+    const kbps = this.quality === "low" ? 32 : this.options.standardKbps ?? 48;
+    const audioMs = (s.bytes * 8) / kbps; // bits ÷ kbit/s = ms
+    if (audioMs <= 0) return;
+    const ratio = s.ms / audioMs;
+    this.linkRatio = this.linkRatio === null ? ratio : this.linkRatio * 0.5 + ratio * 0.5;
+    if (this.quality !== "low" && this.linkRatio > 0.55) {
       this.quality = "low";
       this.result.quality = "low";
     }

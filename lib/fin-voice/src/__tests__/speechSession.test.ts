@@ -165,6 +165,25 @@ describe("SpeechSession", () => {
     expect(p.played.every((c) => c.voice === "male")).toBe(true);
   });
 
+  it("makes later clips smaller on a slow link so each arrives before the previous one ends", async () => {
+    const p = phone({ latencyMs: 650, kbps: 120 });
+    const s = new SpeechSession(p.deps, { voice: "male" });
+    [...ANSWER, ...ANSWER].forEach((x) => s.push(x));
+    s.end();
+    const r = await s.done;
+    expect(r.completed).toBe(true);
+    expect(r.clips.slice(1).every((c) => c.length <= 150)).toBe(true);
+  });
+
+  it("keeps clips large on a good link, so there are few boundaries", async () => {
+    const p = phone({ latencyMs: 60, kbps: 8000 });
+    const s = new SpeechSession(p.deps, { voice: "male" });
+    [...ANSWER, ...ANSWER].forEach((x) => s.push(x));
+    s.end();
+    const r = await s.done;
+    expect(r.clips.slice(1).some((c) => c.length > 150)).toBe(true);
+  });
+
   it("stops at once when interrupted, and releases every clip exactly once", async () => {
     const p = phone({ latencyMs: 200 });
     const s = new SpeechSession(p.deps, { voice: "female" });
