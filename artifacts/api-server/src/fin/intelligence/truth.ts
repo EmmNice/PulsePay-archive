@@ -10,6 +10,8 @@
  * does that. It only guarantees that the numbers and the claims of success are traceable.
  */
 
+import { extractAmounts } from "./extract.js";
+
 export interface TruthReport {
   ok: boolean;
   /** Naira figures in the reply that match nothing Fin was given. */
@@ -81,6 +83,8 @@ export function verifyReply(params: {
   reply: string;
   /** Every source Fin was given, as text: the system prompt (records and analysis) and the customer's message. */
   groundingText: string[];
+  /** What the customer wrote. Read with their shorthand too: "3k", "1.2m" and "250,000 naira" are amounts. */
+  customerText?: string[];
   /** Figures computed for this turn, which may not appear verbatim in the text. */
   extraFigures?: readonly number[];
   /** Whether the backend has confirmed any action in this conversation. */
@@ -94,6 +98,9 @@ export function verifyReply(params: {
       const v = Number(m[1]!.replace(/,/g, ""));
       if (Number.isFinite(v)) allowed.add(Math.round(v * 100) / 100);
     }
+  }
+  for (const text of params.customerText ?? []) {
+    for (const a of extractAmounts(text)) allowed.add(Math.round(a.value * 100) / 100);
   }
   const figures = moneyFigures(params.reply);
   const unverified = figures.filter((f) => !figureIsAllowed(f, allowed));

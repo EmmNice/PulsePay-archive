@@ -151,6 +151,11 @@ The customer is talking to you by voice and your reply will be read aloud.
 - End with a short follow-up question only when it genuinely helps.
 - If the customer speaks Nigerian Pidgin, answer in simple, respectful Nigerian Pidgin. Otherwise answer in English.`;
 
+/** Whether a reply asks the customer for something, as a question or as a request ("Tell me each debt…"). */
+export function asksForInformation(reply: string): boolean {
+  return /\?|\b(?:tell me|let me know|i need (?:to know|a few|some|the|these|those|your)|share (?:with me|your|the|each)|send me|give me (?:the|your))\b/i.test(reply);
+}
+
 /** Remove a "How I worked this out" section the model wrote itself, from its heading to the end. */
 export function stripModelProvenance(reply: string): string {
   const m = /(?:^|\n)[ \t]*(?:#+\s*)?(?:\*\*)?how i worked (?:this|it) out:?(?:\*\*)?:?[ \t]*\n/i.exec(reply);
@@ -300,6 +305,7 @@ export const AIService = {
         verifyReply({
           reply: text,
           groundingText: grounding,
+          customerText: messages.filter((m) => m.role === "user").map((m) => m.text),
           extraFigures: brief?.figures ?? [],
           hasConfirmedActions: Boolean(params.context.completedActions?.length),
         });
@@ -353,7 +359,7 @@ export const AIService = {
       }
 
       // A plan that needs answers first must actually ask for them.
-      if (brief?.blocking && !/\?/.test(reply)) {
+      if (brief?.blocking && !asksForInformation(reply)) {
         reply = `${reply}\n\nTo work this out properly I need to know: ${brief.questions.join(" ")}`;
       }
       if (brief && !params.voice) {

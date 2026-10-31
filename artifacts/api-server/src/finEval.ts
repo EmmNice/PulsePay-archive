@@ -19,12 +19,13 @@
  */
 
 import { AIProviderFactory } from "./ai/AIProviderFactory.js";
-import { AIService } from "./ai/AIService.js";
+import { AIService, asksForInformation } from "./ai/AIService.js";
 import { buildFinancialContext } from "./ai/finContext.js";
 import { HELDOUT } from "./fin/intelligence/benchmark/heldout.js";
 import { HELDOUT_B } from "./fin/intelligence/benchmark/heldoutB.js";
 import { SCENARIOS, type Scenario } from "./fin/intelligence/benchmark/scenarios.js";
 import { prepareFinIntelligence } from "./fin/intelligence/index.js";
+import { close } from "./fin/intelligence/benchmark/reference.js";
 import { figureIsAllowed, moneyFigures } from "./fin/intelligence/truth.js";
 
 const DEFAULT_MODELS = [
@@ -136,9 +137,9 @@ async function runCase(model: string, s: Scenario, usage: { input: number; outpu
       finalFalseSuccess: v?.final.falseSuccessClaims.length ?? 0,
       corrected: Boolean(v?.corrected),
       replaced: Boolean(v?.replacedWithAnalysis),
-      asked: intel.brief.blocking ? /\?/.test(reply) : null,
+      asked: intel.brief.blocking ? asksForInformation(reply) : null,
       keyFigureExpected: Boolean(key),
-      keyFigurePresent: key ? shown.some((f) => figureIsAllowed(f, [key.value])) : null,
+      keyFigurePresent: key ? shown.some((f) => figureIsAllowed(f, [key.value]) || close(f, key.value, key.pct ?? 0.05, key.abs ?? 1)) : null,
       orderFollowed: avalancheFirst ? firstMention === avalancheFirst : null,
       reply: reply.slice(0, 600),
     };

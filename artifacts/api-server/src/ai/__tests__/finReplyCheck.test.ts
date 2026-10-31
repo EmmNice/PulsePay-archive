@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AIProviderFactory } from "../AIProviderFactory.js";
-import { AIService } from "../AIService.js";
+import { AIService, asksForInformation } from "../AIService.js";
 import { buildFinancialContext } from "../finContext.js";
 import { prepareFinIntelligence } from "../../fin/intelligence/index.js";
 import type { IAIProvider } from "../types/IAIProvider.js";
@@ -126,5 +126,14 @@ describe("one provenance note", () => {
     const out = await AIService.analyzeFinancialData({ message, context, brief });
     expect(out.reply.match(/how i worked this out/gi)).toHaveLength(1);
     expect(out.reply).toContain("**How I worked this out**");
+  });
+});
+
+describe("asksForInformation", () => {
+  it("treats a request for details as asking, with or without a question mark", () => {
+    expect(asksForInformation("Tell me each debt: how much you still owe.")).toBe(true);
+    expect(asksForInformation("What is your take-home pay?")).toBe(true);
+    expect(asksForInformation("I need a few details about each debt.")).toBe(true);
+    expect(asksForInformation("Pay the most expensive loan first.")).toBe(false);
   });
 });

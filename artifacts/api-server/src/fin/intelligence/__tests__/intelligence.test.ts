@@ -131,7 +131,9 @@ describe("planForMessage", () => {
   it("works out PAYE under the NTA 2025 bands", () => {
     const b = plan("I earn 6m a year gross, how much tax will I pay?");
     const tax = b.calculations.find((c) => c.title.startsWith("Estimated PAYE"))!;
-    expect(tax.lines.at(-1)).toBe("Tax about ₦783,600 a year, ₦65,300 a month (13.1% of gross).");
+    expect(tax.lines.at(-2)).toBe("Tax about ₦783,600 a year, ₦65,300 a month (13.1% of gross).");
+    // ₦6,000,000 − ₦783,600 tax − ₦480,000 pension
+    expect(tax.lines.at(-1)).toBe("Take-home after tax and pension: about ₦4,736,400 a year, ₦394,700 a month.");
     expect(b.knowledge.map((k) => k.entry.id)).toContain("tax-nta-2025-bands");
   });
 
@@ -231,6 +233,16 @@ describe("verifyReply", () => {
     expect(successClaims("You could create a budget for food.")).toEqual([]);
     const r = verifyReply({ reply: "I have set up your savings plan.", groundingText: grounding, hasConfirmedActions: false });
     expect(r.falseSuccessClaims).toHaveLength(1);
+  });
+
+  it("reads the customer's own shorthand as grounded: 3k, 1.2m, 250,000 naira", () => {
+    const r = verifyReply({
+      reply: "Enter ₦3,000 on the Send screen. ₦1,200,000 is your target and ₦250,000 your pay.",
+      groundingText: [],
+      customerText: ["send 3k to Ada, my target is 1.2m and I earn 250,000 naira"],
+      hasConfirmedActions: false,
+    });
+    expect(r.unverifiedFigures).toEqual([]);
   });
 
   it("allows success wording once the backend confirmed an action", () => {

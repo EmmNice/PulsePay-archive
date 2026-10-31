@@ -512,7 +512,7 @@ export function planForMessage(message: string, profile: FinancialProfile, opts:
           `Interest: ${naira(cost.interest)}${fee ? `, fees ${naira(fee.value)}` : ""}.`,
           `Total to repay: ${naira(cost.totalRepayable)} after ${termDays} days.`,
           `That is about ${cost.annualisedRatePct}% a year if the same rate ran for a full year (simple, not compounded).`,
-        ], cost.interest, cost.totalRepayable, cost.costOfBorrowing, fee?.value);
+        ], cost.interest, cost.totalRepayable, cost.costOfBorrowing, fee?.value, rate.period === "month" ? (principal.value * rate.value) / 100 : null, termDays);
         b.basis(`Borrowing ${naira(principal.value)} costs ${naira(cost.costOfBorrowing)}. Compare that with waiting to save the money, or with a cheaper lender.`);
         if (profile.safeToSpend) {
           b.fact(`Money Manager safe-to-spend: ${describe(profile.safeToSpend)}`, "derived", profile.safeToSpend.value);
@@ -640,7 +640,8 @@ export function planForMessage(message: string, profile: FinancialProfile, opts:
           `Gross ${naira(annualGross)} a year; pension ${naira(t.pension)}; rent relief ${naira(t.rentRelief)}; chargeable income ${naira(t.chargeable)}.`,
           ...t.bands.filter((x) => x.tax > 0 || x.rate === 0).map((x) => `${naira(x.from)}–${naira(x.to)} at ${Math.round(x.rate * 100)}%: ${naira(x.tax)}`),
           `Tax about ${naira(t.annualTax)} a year, ${naira(t.monthlyTax)} a month (${t.effectiveRatePct}% of gross).`,
-        ], annualGross, t.pension, t.rentRelief, t.chargeable, t.annualTax, t.monthlyTax, grossSaid.value, annualRent, ...t.bands.flatMap((x) => [x.from, x.to, x.tax]));
+          `Take-home after tax and pension: about ${naira(annualGross - t.annualTax - t.pension)} a year, ${naira(Math.round((annualGross - t.annualTax - t.pension) / 12 * 100) / 100)} a month.`,
+        ], annualGross, t.pension, t.rentRelief, t.chargeable, t.annualTax, t.monthlyTax, grossSaid.value, annualRent, annualGross - t.annualTax - t.pension, (annualGross - t.annualTax - t.pension) / 12, ...t.bands.flatMap((x) => [x.from, x.to, x.tax, x.to - x.from]));
         break;
       }
     }
