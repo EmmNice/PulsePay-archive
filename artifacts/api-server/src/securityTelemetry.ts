@@ -340,6 +340,28 @@ export type SecurityEventType =
    */
   | "admin_pii_unmask"
   /**
+   * Identity Vault: a verified BVN/NIN on one PulsePay account matches another live account.
+   * Facial enrollment is blocked for the account until a person reviews it.
+   */
+  | "identity_duplicate_detected"
+  /**
+   * A facial enrollment or selfie verification was rejected by the biometric provider — spoof,
+   * replay, not live, no match — or the account hit its consecutive-failure lock.
+   */
+  | "facial_biometric_rejected"
+  /** A biometric-provider callback failed authentication (bad or stale signature). */
+  | "facial_webhook_rejected"
+  /**
+   * A facial session was presented with a provider job that does not belong to it — another
+   * subject's job, a job older than the session, or one already used. Replay attempt.
+   */
+  | "facial_job_replay_attempt"
+  /**
+   * A staff member opened a full identity record. Medium so it shows in the security log
+   * without paging anyone; the reason they gave is in identity_access_logs.
+   */
+  | "identity_record_viewed"
+  /**
    * An admin resolved an account number to a customer, at the customer-controls desk.
    *
    * Discloses nothing an admin could not already reach by listing customers, so this is
@@ -1102,6 +1124,11 @@ export type SecurityEventType =
 export type Severity = "low" | "medium" | "high" | "critical";
 
 export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
+  identity_duplicate_detected: "high",
+  facial_biometric_rejected: "medium",
+  facial_webhook_rejected: "medium",
+  facial_job_replay_attempt: "high",
+  identity_record_viewed: "medium",
   failed_login: "low",
   login_blocked: "high",
   login_unverified: "low",

@@ -482,6 +482,9 @@ import {
 } from "../idempotency";
 import rateLimit from "express-rate-limit";
 import { sharedRateLimitStore } from "../rateLimitStore";
+import { registerIdentityRoutes } from "../identity/identityRoutes";
+import { registerIdentityAdminRoutes } from "../identity/identityAdminRoutes";
+import { syncIdentityRecordSafely, psbEnvironment } from "../identity/identityVault";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { adminAuditTrail } from "../adminAudit";
 import { adminIpAllowlist } from "../adminIpAllowlist";
@@ -2339,6 +2342,18 @@ export async function registerRoutes(
       const record = await storage.getUserById(actorId);
       return { id: actorId, email: record?.email ?? null };
     },
+  });
+
+  registerIdentityAdminRoutes(app, {
+    isAdminMiddleware,
+    requirePermission: (permission) => requirePermission(permission),
+  });
+
+  registerIdentityRoutes(app, {
+    isAuthenticated,
+    checkSuspension,
+    getUserId,
+    publicOrigin: () => (process.env.APP_URL || "https://pulsepay.com.ng").trim(),
   });
 
   logEmailProviderStatus();
@@ -5521,6 +5536,12 @@ export async function registerRoutes(
           ));
       });
 
+      // Identity Vault: best-effort mirror of the result 9PSB just gave. Never fails this request.
+      syncIdentityRecordSafely(userId, {
+        bvnProviderRef: String(transactionRef),
+        event: { kind: "BVN", provider: "9psb", providerRef: String(transactionRef), outcome: "PASSED" },
+      });
+
       cardKycSync.enqueueCardKycSync({
         userId,
         tier: 1,
@@ -5705,6 +5726,9 @@ export async function registerRoutes(
             await db.update(users)
               .set({ identityStatus: "FAILED", updatedAt: new Date() })
               .where(eq(users.id, userId));
+            syncIdentityRecordSafely(userId, {
+              event: { kind: "BVN", provider: "9psb", providerRef: idRef, outcome: "FAILED", reasonCode: "NOT_VERIFIED" },
+            });
             { res.status(400).json({
               message: result.message || "BVN verification failed. Please check your details.",
             }); return; }
@@ -5774,6 +5798,9 @@ export async function registerRoutes(
           await db.update(users)
             .set({ identityStatus: "FAILED", updatedAt: new Date() })
             .where(eq(users.id, userId));
+          syncIdentityRecordSafely(userId, {
+            event: { kind: "BVN", provider: "9psb", providerRef: idRef, outcome: "FAILED", reasonCode: "VALIDATION_FAILED" },
+          });
           { res.status(mapped.status).json({ message: mapped.message, code: "IDENTITY_VALIDATION_FAILED" }); return; }
         }
       } else if (KYC_MAY_BE_SIMULATED) {
@@ -5847,6 +5874,18 @@ export async function registerRoutes(
           await recordProvisioningFailure(userId, err);
         }
 
+      });
+
+      // Identity Vault: best-effort mirror of the result. Never fails this request.
+      syncIdentityRecordSafely(userId, {
+        bvnProviderRef: completedIdentityRef ?? null,
+        event: {
+          kind: "BVN",
+          provider: simulatedGrant ? "simulated" : "9psb",
+          providerRef: completedIdentityRef ?? null,
+          outcome: "PASSED",
+          environment: simulatedGrant ? "SIMULATED" : psbEnvironment(),
+        },
       });
 
       cardKycSync.enqueueCardKycSync({
@@ -6081,6 +6120,10 @@ export async function registerRoutes(
       }
 
       console.log(`[KYC] NIN verified → Tier 2 for user ${userId}`);
+      // Identity Vault: best-effort. 9PSB's wallet upgrade returns no reference of its own.
+      syncIdentityRecordSafely(userId, {
+        event: { kind: "NIN", provider: "9psb", outcome: "PASSED", reasonCode: isNin ? null : `ID_TYPE_${idTypeCode}` },
+      });
       if (user.email) {
         sendEmail({ to: user.email, subject: "NIN Verified — Tier 2 Unlocked", html: ninVerifiedEmailHtml(user.firstName || "there") }).catch(() => {});
       }

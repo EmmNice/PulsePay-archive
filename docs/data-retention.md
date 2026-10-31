@@ -53,11 +53,29 @@ rather than something a scheduler does unattended.
 | Identity and KYC evidence | `users.bvn_encrypted`, `users.nin_encrypted`, `date_of_birth`, `identity_status`, `kyc_doc_path` and the S3 object it names | Anti-money-laundering and know-your-customer obligations | `RETENTION_KYC_MONTHS` |
 | Support cases | `support_tickets`, `support_ticket_messages`, `support_ticket_events` | Evidence of how a complaint was handled, including after closure | `RETENTION_SUPPORT_MONTHS` |
 | Security and admin audit | `security_events`, `admin_audit_trails` | Detecting and investigating unauthorised access, including retrospectively | `RETENTION_SECURITY_AUDIT_MONTHS` |
+| Biometric data | `facial_enrollments` (provider reference marked for deletion), open `facial_verification_sessions`, `users.face_template_*`; consent rows kept, withdrawn | **none** after closure — held on consent to secure a live account | Erased at `RESTRICTED` |
 | Contact details and profile | email, phone, address, profile photo, saved beneficiaries, device bindings | **none** — needed only to operate a live account | Erased at `RESTRICTED` |
 
 The live policy is served by `GET /api/admin/retention-policy`, read from the running
 process. That endpoint is the authoritative answer to "what is our retention
 policy", because the periods are configuration and a document can drift.
+
+### Biometric data is erased at restriction
+
+Facial enrollment is held on the customer's consent to secure a live account, so there is no basis to
+keep it once the account is closed. `applyRestriction` calls `eraseBiometricsForClosure`
+(`identity/identityRetention.ts`), in the same transaction, to do four things:
+- revoke the facial enrollment and mark the provider-held reference image for deletion
+  (`provider_deletion_status = PENDING`);
+- expire open capture sessions;
+- stamp the consent withdrawn. The consent row is kept as evidence;
+- clear the legacy encrypted onboarding selfie in `users.face_template_*`, which closure previously left in place.
+
+The Identity Vault's verification records (`identity_records`, `identity_verification_events`) carry
+only status, last four digits, blind index and provider references, and follow the KYC retention
+period. Capture sessions are purged after `IDENTITY_SESSION_RETENTION_DAYS` (90). The staff access log
+is append-only and purged after `IDENTITY_ACCESS_LOG_RETENTION_DAYS` (7 years). See
+`docs/identity-vault.md`.
 
 ### Where KYC document bytes live
 
