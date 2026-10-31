@@ -3426,7 +3426,7 @@ export async function registerRoutes(
         reason,
         cardsAffected: result.cardsAffected,
         enforcement: {
-          walletDebits: "refused",
+          walletDebits: restricted ? "refused" : "allowed",
           inboundCredits: restricted ? "held in escrow" : "credited normally",
           cards: restricted ? `${result.cardsAffected} frozen` : `${result.cardsAffected} unfrozen`,
           provider: "not required — 9PSB confirmed PND is enforced by PulsePay",

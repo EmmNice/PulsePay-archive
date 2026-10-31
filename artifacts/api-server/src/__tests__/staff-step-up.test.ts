@@ -58,21 +58,12 @@ import {
 const STAFF = { id: "acct-1", staffId: "PP2058", email: "emmy@pulsepay.com.ng", fullName: "Emmy Nice" };
 const OTHER = { id: "acct-2", staffId: "PP1111", email: "ola@pulsepay.com.ng", fullName: "Ola" };
 
-function harness(opts: { passkey?: boolean; delivered?: boolean; exposeDevCode?: boolean } = {}) {
+function harness() {
   const store = memoryStepUpStore();
-  const sent: string[] = [];
   const audits: any[] = [];
   let clock = new Date("2026-10-28T10:00:00Z");
   const deps: StepUpDeps = {
     store,
-    hasPasskey: async () => !!opts.passkey,
-    beginPasskey: async () => ({ challenge: "abc" }),
-    completePasskey: async (_id, response: any) => (response?.good ? { ok: true } : { ok: false, reason: "bad_signature" }),
-    sendCode: async (_s, code) => {
-      sent.push(code);
-      return opts.delivered ?? true;
-    },
-    exposeDevCode: () => !!opts.exposeDevCode,
     audit: async (e) => {
       audits.push(e);
     },
@@ -105,7 +96,6 @@ function harness(opts: { passkey?: boolean; delivered?: boolean; exposeDevCode?:
   return {
     app,
     store,
-    sent,
     audits,
     handled,
     as: (s: typeof STAFF | null) => { who = s; },
@@ -113,11 +103,8 @@ function harness(opts: { passkey?: boolean; delivered?: boolean; exposeDevCode?:
   };
 }
 
-async function confirmByEmail(h: ReturnType<typeof harness>, target = "PATCH /api/admin/pricing-tiers/7") {
-  const o = await request(h.app).post("/api/staff/step-up/options").send({ target, staffId: "pp 2058" });
-  expect(o.status).toBe(200);
-  expect(o.body.factor).toBe("email");
-  const v = await request(h.app).post("/api/staff/step-up/verify").send({ target, staffId: "PP2058", code: h.sent.at(-1) });
+async function confirm(h: ReturnType<typeof harness>, target = "PATCH /api/admin/pricing-tiers/7") {
+  const v = await request(h.app).post("/api/staff/step-up/verify").send({ target, staffId: "pp 2058" });
   expect(v.status).toBe(200);
   return String(v.body.token);
 }
@@ -201,7 +188,7 @@ describe("the gate", () => {
 
   it("allows the action once after Staff ID + emailed code, and never twice", async () => {
     const h = harness();
-    const token = await confirmByEmail(h);
+    const token = await confirm(h);
     const ok = await request(h.app).patch("/api/admin/pricing-tiers/7").set("X-Staff-Step-Up", token).send({});
     expect(ok.status).toBe(200);
     expect(h.handled).toHaveBeenCalledWith({ action: "pricing.change" });
@@ -211,7 +198,7 @@ describe("the gate", () => {
 
   it("gives the grant back when the action itself fails, so a form typo does not need a second confirmation", async () => {
     const h = harness();
-    const token = await confirmByEmail(h);
+    const token = await confirm(h);
     const bad = await request(h.app).patch("/api/admin/pricing-tiers/7").set("X-Staff-Step-Up", token).send({ fail: true });
     expect(bad.status).toBe(400);
     const ok = await request(h.app).patch("/api/admin/pricing-tiers/7").set("X-Staff-Step-Up", token).send({});
@@ -220,7 +207,7 @@ describe("the gate", () => {
 
   it("binds the grant to the exact request: another tier, another action or another staff member is refused", async () => {
     const h = harness();
-    const token = await confirmByEmail(h);
+    const token = await confirm(h);
     expect((await request(h.app).patch("/api/admin/pricing-tiers/8").set("X-Staff-Step-Up", token).send({})).status).toBe(428);
     h.as(OTHER);
     expect((await request(h.app).patch("/api/admin/pricing-tiers/7").set("X-Staff-Step-Up", token).send({})).status).toBe(428);
@@ -228,7 +215,7 @@ describe("the gate", () => {
 
   it("expires the grant after five minutes", async () => {
     const h = harness();
-    const token = await confirmByEmail(h);
+    const token = await confirm(h);
     h.advance(5 * 60 * 1000 + 1);
     expect((await request(h.app).patch("/api/admin/pricing-tiers/7").set("X-Staff-Step-Up", token).send({})).status).toBe(428);
   });
@@ -245,79 +232,40 @@ describe("the gate", () => {
 describe("confirming", () => {
   const target = "PATCH /api/admin/pricing-tiers/7";
 
-  it("rejects someone else's Staff ID before any code is sent, and records the attempt", async () => {
+  it("needs only the signed-in staff member's own Staff ID: no email, no code", async () => {
     const h = harness();
-    const r = await request(h.app).post("/api/staff/step-up/options").send({ target, staffId: "PP1111" });
-    expect(r.status).toBe(403);
-    expect(r.body.code).toBe("STEP_UP_STAFF_ID_MISMATCH");
-    expect(h.sent).toHaveLength(0);
-    expect(h.audits.at(-1)).toMatchObject({ action: "STAFF_STEP_UP_FAIL", metadata: { reason: "staff_id_mismatch" } });
-  });
-
-  it("the Staff ID alone is not enough: a code (or passkey) is required", async () => {
-    const h = harness();
-    await request(h.app).post("/api/staff/step-up/options").send({ target, staffId: "PP2058" });
     const v = await request(h.app).post("/api/staff/step-up/verify").send({ target, staffId: "PP2058" });
-    expect(v.status).toBe(400);
-    expect(v.body.code).toBe("STEP_UP_CODE_REQUIRED");
+    expect(v.status).toBe(200);
+    expect(v.body.factor).toBe("staff_id");
+    expect(typeof v.body.token).toBe("string");
   });
 
-  it("locks out the code after five wrong guesses", async () => {
+  it("rejects someone else's Staff ID, or none, and records the attempt", async () => {
     const h = harness();
-    await request(h.app).post("/api/staff/step-up/options").send({ target, staffId: "PP2058" });
-    const real = h.sent.at(-1)!;
-    const wrong = real === "111111" ? "222222" : "111111";
-    for (let i = 0; i < 5; i++) {
-      expect((await request(h.app).post("/api/staff/step-up/verify").send({ target, staffId: "PP2058", code: wrong })).status).toBe(400);
+    for (const staffId of ["PP1111", "", undefined]) {
+      const r = await request(h.app).post("/api/staff/step-up/verify").send({ target, staffId });
+      expect(r.status).toBe(403);
+      expect(r.body.code).toBe("STEP_UP_STAFF_ID_MISMATCH");
     }
-    const sixth = await request(h.app).post("/api/staff/step-up/verify").send({ target, staffId: "PP2058", code: real });
-    expect(sixth.status).toBe(429);
-  });
-
-  it("a code sent for one action cannot confirm another", async () => {
-    const h = harness();
-    await request(h.app).post("/api/staff/step-up/options").send({ target, staffId: "PP2058" });
-    const v = await request(h.app)
-      .post("/api/staff/step-up/verify")
-      .send({ target: "PATCH /api/admin/users/u1/pnd", staffId: "PP2058", code: h.sent.at(-1) });
-    expect(v.status).toBe(400);
-    expect(v.body.code).toBe("STEP_UP_NO_CODE");
-  });
-
-  it("uses the passkey, not email, when one is enrolled", async () => {
-    const h = harness({ passkey: true });
-    const o = await request(h.app).post("/api/staff/step-up/options").send({ target, staffId: "PP2058" });
-    expect(o.body.factor).toBe("passkey");
-    expect(h.sent).toHaveLength(0);
-    const bad = await request(h.app).post("/api/staff/step-up/verify").send({ target, staffId: "PP2058", passkeyResponse: { good: false } });
-    expect(bad.status).toBe(401);
-    const emailInstead = await request(h.app).post("/api/staff/step-up/verify").send({ target, staffId: "PP2058", code: "123456" });
-    expect(emailInstead.status).toBe(400);
-    const good = await request(h.app).post("/api/staff/step-up/verify").send({ target, staffId: "PP2058", passkeyResponse: { good: true } });
-    expect(good.status).toBe(200);
-    expect(good.body.factor).toBe("passkey");
+    expect(h.audits.at(-1)).toMatchObject({ action: "STAFF_STEP_UP_FAIL", metadata: { reason: "staff_id_mismatch" } });
+    expect(h.store.grants.size).toBe(0);
   });
 
   it("refuses an action that is not on the list", async () => {
     const h = harness();
-    const r = await request(h.app).post("/api/staff/step-up/options").send({ target: "POST /api/admin/support/live/1/messages", staffId: "PP2058" });
+    const r = await request(h.app).post("/api/staff/step-up/verify").send({ target: "POST /api/admin/support/live/1/messages", staffId: "PP2058" });
     expect(r.status).toBe(400);
   });
 
-  it("says so when the code could not be emailed, and only shows it outside production", async () => {
-    const prod = harness({ delivered: false, exposeDevCode: false });
-    const r = await request(prod.app).post("/api/staff/step-up/options").send({ target, staffId: "PP2058" });
-    expect(r.status).toBe(503);
-    const dev = harness({ delivered: false, exposeDevCode: true });
-    const d = await request(dev.app).post("/api/staff/step-up/options").send({ target, staffId: "PP2058" });
-    expect(d.status).toBe(200);
-    expect(d.body.devCode).toMatch(/^\d{6}$/);
+  it("records every confirmation with the action and the Staff ID", async () => {
+    const h = harness();
+    await confirm(h);
+    expect(h.audits.at(-1)).toMatchObject({ staffId: "PP2058", action: "STAFF_STEP_UP_OK", metadata: { factor: "staff_id", action: "pricing.change" } });
   });
 
-  it("records every successful confirmation with the factor used", async () => {
-    const h = harness();
-    await confirmByEmail(h);
-    expect(h.audits.at(-1)).toMatchObject({ staffId: "PP2058", action: "STAFF_STEP_UP_OK", metadata: { factor: "email", action: "pricing.change" } });
+  it("the source sends no email and asks for no code", () => {
+    const src = fs.readFileSync(path.resolve(__dirname, "../staff/stepUp.ts"), "utf8") + fs.readFileSync(path.resolve(__dirname, "../staff/stepUpWiring.ts"), "utf8");
+    expect(src).not.toMatch(/sendEmail|emailDeliverable|randomInt\(100000/);
   });
 });
 

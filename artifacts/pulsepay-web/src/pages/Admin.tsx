@@ -3447,8 +3447,7 @@ export default function Admin() {
                               <AlertDialogDescription>
                                 This customer's phone number and account number are masked by default.
                                 Revealing them is recorded against your name and Staff ID, with the time,
-                                your IP address and the reason you give. Next you will confirm your Staff ID
-                                and your passkey (or a code sent to your staff email).
+                                your IP address and the reason you give. Next you will confirm your Staff ID.
                               </AlertDialogDescription>
                             </AlertDialogHeader>
                             <div className="space-y-3">

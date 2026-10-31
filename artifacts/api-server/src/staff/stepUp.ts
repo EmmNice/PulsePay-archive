@@ -1,6 +1,5 @@
 import crypto from "crypto";
 
-import bcrypt from "bcryptjs";
 import { sql } from "drizzle-orm";
 import type { Express, NextFunction, Request, Response } from "express";
 import rateLimit from "express-rate-limit";
@@ -10,29 +9,26 @@ import rateLimit from "express-rate-limit";
  *
  * Signing in to the console is not enough to change a price, move money, lock a customer, change a
  * staff member's roles or reveal contact details. Each of those requests is refused with 428
- * STEP_UP_REQUIRED until the staff member confirms who they are, then and there:
+ * STEP_UP_REQUIRED until the staff member types their Staff ID (PPxxxx), and it must be the Staff
+ * ID of the signed-in account.
  *
- *   1. they type their Staff ID (PPxxxx). It must be the Staff ID of the signed-in account, so a
- *      session left open on someone else's desk cannot be used by a colleague who knows their own ID;
- *   2. they prove possession: their passkey if they have one enrolled, otherwise a 6-digit code
- *      emailed to their staff address.
+ * Staff ID only, by decision of the business (31 Oct 2026): no emailed code, no passkey prompt.
+ * Be clear about what that buys. The Staff ID is not a secret (it is shown in the console header
+ * and on every audit line), so this is a deliberate "confirm it's you" pause that puts the person's
+ * name and ID on the action. It does not stop someone already holding a signed-in session who can
+ * read the ID off the screen. What still protects the console is the sign-in itself (password plus
+ * a second factor), the role checks on every route, and dual control on the riskiest actions.
  *
- * The Staff ID alone is NOT a secret. It is printed on every audit line and shown in the console,
- * so on its own it would be a speed bump, not a control. Step 2 is what makes this real.
+ * A confirmation yields a one-time grant bound to the staff account AND to the exact request
+ * (method + path). It lives five minutes, is used once, and is handed back only if the action failed
+ * (4xx/5xx), so a typo in a form does not force a second confirmation. Wrong Staff IDs are recorded.
  *
- * A successful confirmation yields a one-time grant bound to the staff account AND to the exact
- * request (method + path). It lives five minutes, is used once, and is handed back only if the
- * action failed (4xx/5xx), so a typo in a form does not force a second confirmation.
- *
- * Grants and email codes are stored in Postgres, not memory: the API runs on more than one ECS task
- * and the retry can land on a different one.
+ * Grants are stored in Postgres, not memory: the API runs on more than one ECS task and the retry
+ * can land on a different one.
  */
 
 export const STEP_UP_HEADER = "x-staff-step-up";
 export const STEP_UP_GRANT_TTL_MS = 5 * 60 * 1000;
-export const STEP_UP_CODE_TTL_MS = 5 * 60 * 1000;
-export const STEP_UP_CODE_RESEND_MS = 45 * 1000;
-export const STEP_UP_MAX_CODE_ATTEMPTS = 5;
 
 export type StepUpAction =
   | "pricing.change"
@@ -232,31 +228,17 @@ function sha256(value: string): string {
 
 // ── storage ──────────────────────────────────────────────────────────────────
 
-export interface StepUpCodeRow {
-  codeHash: string;
-  target: string;
-  attempts: number;
-  expiresAt: Date;
-  createdAt: Date;
-}
-
 export interface StepUpStore {
   saveGrant(g: { tokenHash: string; staffAccountId: string; target: string; action: string; factor: string; expiresAt: Date }): Promise<void>;
   /** Atomically marks the grant used. True only for the first caller, before expiry. */
   consumeGrant(tokenHash: string, staffAccountId: string, target: string, now: Date): Promise<boolean>;
   releaseGrant(tokenHash: string): Promise<void>;
-  saveCode(staffAccountId: string, row: StepUpCodeRow): Promise<void>;
-  readCode(staffAccountId: string): Promise<StepUpCodeRow | null>;
-  bumpCodeAttempts(staffAccountId: string): Promise<number>;
-  clearCode(staffAccountId: string): Promise<void>;
 }
 
-export function memoryStepUpStore(): StepUpStore & { grants: Map<string, any>; codes: Map<string, StepUpCodeRow> } {
+export function memoryStepUpStore(): StepUpStore & { grants: Map<string, any> } {
   const grants = new Map<string, any>();
-  const codes = new Map<string, StepUpCodeRow>();
   return {
     grants,
-    codes,
     async saveGrant(g) {
       grants.set(g.tokenHash, { ...g, usedAt: null });
     },
@@ -269,21 +251,6 @@ export function memoryStepUpStore(): StepUpStore & { grants: Map<string, any>; c
     async releaseGrant(tokenHash) {
       const g = grants.get(tokenHash);
       if (g) g.usedAt = null;
-    },
-    async saveCode(id, row) {
-      codes.set(id, { ...row });
-    },
-    async readCode(id) {
-      return codes.get(id) ?? null;
-    },
-    async bumpCodeAttempts(id) {
-      const c = codes.get(id);
-      if (!c) return Number.MAX_SAFE_INTEGER;
-      c.attempts += 1;
-      return c.attempts;
-    },
-    async clearCode(id) {
-      codes.delete(id);
     },
   };
 }
@@ -334,30 +301,6 @@ export function dbStepUpStore(db: { execute: (q: any) => Promise<any> }): StepUp
     async releaseGrant(tokenHash) {
       await db.execute(sql`UPDATE staff_step_up_grants SET used_at = NULL WHERE token_hash = ${tokenHash}`);
     },
-    async saveCode(id, row) {
-      await db.execute(sql`INSERT INTO staff_step_up_codes (staff_account_id, code_hash, target, attempts, expires_at, created_at)
-        VALUES (${id}, ${row.codeHash}, ${row.target}, ${row.attempts}, ${row.expiresAt.toISOString()}, ${row.createdAt.toISOString()})
-        ON CONFLICT (staff_account_id) DO UPDATE SET code_hash = EXCLUDED.code_hash, target = EXCLUDED.target,
-          attempts = EXCLUDED.attempts, expires_at = EXCLUDED.expires_at, created_at = EXCLUDED.created_at`);
-    },
-    async readCode(id) {
-      const r = rowsOf(await db.execute(sql`SELECT code_hash, target, attempts, expires_at, created_at FROM staff_step_up_codes WHERE staff_account_id = ${id}`));
-      if (!r[0]) return null;
-      return {
-        codeHash: String(r[0].code_hash),
-        target: String(r[0].target),
-        attempts: Number(r[0].attempts),
-        expiresAt: new Date(r[0].expires_at),
-        createdAt: new Date(r[0].created_at),
-      };
-    },
-    async bumpCodeAttempts(id) {
-      const r = rowsOf(await db.execute(sql`UPDATE staff_step_up_codes SET attempts = attempts + 1 WHERE staff_account_id = ${id} RETURNING attempts`));
-      return r[0] ? Number(r[0].attempts) : Number.MAX_SAFE_INTEGER;
-    },
-    async clearCode(id) {
-      await db.execute(sql`DELETE FROM staff_step_up_codes WHERE staff_account_id = ${id}`);
-    },
   };
 }
 
@@ -372,31 +315,17 @@ export interface StepUpStaff {
 
 export interface StepUpDeps {
   store: StepUpStore;
-  hasPasskey(staffAccountId: string): Promise<boolean>;
-  beginPasskey(staffAccountId: string): Promise<unknown | null>;
-  completePasskey(staffAccountId: string, response: unknown): Promise<{ ok: boolean; reason?: string }>;
-  /** Returns false if the code could not be delivered. */
-  sendCode(staff: StepUpStaff, code: string, actionLabel: string): Promise<boolean>;
-  /** Outside production with no email transport, the code is returned to the caller for testing. */
-  exposeDevCode: () => boolean;
   audit(entry: { staffId: string; action: string; metadata: Record<string, unknown>; ip?: string | null }): Promise<void>;
   now?: () => Date;
 }
 
 export type StepUpOptionsResult =
-  | { ok: true; factor: "passkey"; action: StepUpAction; actionLabel: string; options: unknown }
-  | { ok: true; factor: "email"; action: StepUpAction; actionLabel: string; sentTo: string; devCode?: string }
+  | { ok: true; factor: "staff_id"; action: StepUpAction; actionLabel: string }
   | { ok: false; status: number; code: string; message: string };
 
 export type StepUpVerifyResult =
-  | { ok: true; token: string; expiresInMs: number; action: StepUpAction; factor: "passkey" | "email" }
+  | { ok: true; token: string; expiresInMs: number; action: StepUpAction; factor: "staff_id" }
   | { ok: false; status: number; code: string; message: string };
-
-export function maskEmail(email: string): string {
-  const [user, domain] = String(email).split("@");
-  if (!domain) return "your staff email";
-  return `${user.slice(0, 2)}${"•".repeat(Math.max(1, user.length - 2))}@${domain}`;
-}
 
 export function createStepUpService(deps: StepUpDeps) {
   const now = deps.now ?? (() => new Date());
@@ -409,109 +338,43 @@ export function createStepUpService(deps: StepUpDeps) {
     return { target: stepUpTarget(parsed.method, parsed.path), action };
   }
 
+  const unknown = { ok: false as const, status: 400, code: "STEP_UP_UNKNOWN_ACTION", message: "That action does not need confirmation." };
+  const mismatch = { ok: false as const, status: 403, code: "STEP_UP_STAFF_ID_MISMATCH", message: "That is not the Staff ID of the account signed in here." };
+
+  async function recordMismatch(staff: StepUpStaff, t: { target: string; action: StepUpAction }, ip?: string | null) {
+    await deps.audit({ staffId: staff.staffId, action: "STAFF_STEP_UP_FAIL", metadata: { target: t.target, action: t.action, reason: "staff_id_mismatch" }, ip }).catch(() => {});
+  }
+
   return {
+    /** Describes what is being confirmed. Kept for clients that show the label before asking. */
     async options(staff: StepUpStaff, rawTarget: unknown, typedStaffId: unknown, ip?: string | null): Promise<StepUpOptionsResult> {
       const t = resolveTarget(rawTarget);
-      if (!t) return { ok: false, status: 400, code: "STEP_UP_UNKNOWN_ACTION", message: "That action does not need confirmation." };
-      const actionLabel = STEP_UP_ACTION_LABELS[t.action];
-
-      // Checked here as well as at verify, so a wrong Staff ID is caught before a code is emailed.
+      if (!t) return unknown;
       if (!staffIdMatches(typedStaffId, staff.staffId)) {
-        await deps.audit({ staffId: staff.staffId, action: "STAFF_STEP_UP_FAIL", metadata: { target: t.target, action: t.action, reason: "staff_id_mismatch" }, ip }).catch(() => {});
-        return { ok: false, status: 403, code: "STEP_UP_STAFF_ID_MISMATCH", message: "That is not the Staff ID of the account signed in here." };
+        await recordMismatch(staff, t, ip);
+        return mismatch;
       }
-
-      if (await deps.hasPasskey(staff.id)) {
-        const options = await deps.beginPasskey(staff.id);
-        if (options) return { ok: true, factor: "passkey", action: t.action, actionLabel, options };
-      }
-
-      const existing = await deps.store.readCode(staff.id);
-      const at = now();
-      if (existing && existing.target === t.target && existing.expiresAt > at
-          && at.getTime() - existing.createdAt.getTime() < STEP_UP_CODE_RESEND_MS) {
-        // A code for this same action was sent seconds ago; do not spam the inbox.
-        return { ok: true, factor: "email", action: t.action, actionLabel, sentTo: maskEmail(staff.email) };
-      }
-
-      const code = crypto.randomInt(100000, 1000000).toString();
-      await deps.store.saveCode(staff.id, {
-        codeHash: await bcrypt.hash(code, 10),
-        target: t.target,
-        attempts: 0,
-        expiresAt: new Date(at.getTime() + STEP_UP_CODE_TTL_MS),
-        createdAt: at,
-      });
-      const delivered = await deps.sendCode(staff, code, actionLabel).catch(() => false);
-      if (!delivered && !deps.exposeDevCode()) {
-        await deps.store.clearCode(staff.id);
-        return { ok: false, status: 503, code: "STEP_UP_DELIVERY_FAILED", message: "We could not email your confirmation code. Try again, or enrol a passkey." };
-      }
-      return {
-        ok: true,
-        factor: "email",
-        action: t.action,
-        actionLabel,
-        sentTo: maskEmail(staff.email),
-        ...(!delivered && deps.exposeDevCode() ? { devCode: code } : {}),
-      };
+      return { ok: true, factor: "staff_id", action: t.action, actionLabel: STEP_UP_ACTION_LABELS[t.action] };
     },
 
-    async verify(
-      staff: StepUpStaff,
-      body: { target?: unknown; staffId?: unknown; passkeyResponse?: unknown; code?: unknown },
-      ip?: string | null,
-    ): Promise<StepUpVerifyResult> {
+    async verify(staff: StepUpStaff, body: { target?: unknown; staffId?: unknown }, ip?: string | null): Promise<StepUpVerifyResult> {
       const t = resolveTarget(body.target);
-      if (!t) return { ok: false, status: 400, code: "STEP_UP_UNKNOWN_ACTION", message: "That action does not need confirmation." };
-
-      const fail = async (status: number, code: string, message: string, reason: string): Promise<StepUpVerifyResult> => {
-        await deps.audit({ staffId: staff.staffId, action: "STAFF_STEP_UP_FAIL", metadata: { target: t.target, action: t.action, reason }, ip }).catch(() => {});
-        return { ok: false, status, code, message };
-      };
-
+      if (!t) return unknown;
       if (!staffIdMatches(body.staffId, staff.staffId)) {
-        return fail(403, "STEP_UP_STAFF_ID_MISMATCH", "That is not the Staff ID of the account signed in here.", "staff_id_mismatch");
+        await recordMismatch(staff, t, ip);
+        return mismatch;
       }
-
-      let factor: "passkey" | "email";
-      if (await deps.hasPasskey(staff.id)) {
-        factor = "passkey";
-        if (!body.passkeyResponse) return fail(400, "STEP_UP_PASSKEY_REQUIRED", "Confirm with your passkey.", "passkey_missing");
-        const r = await deps.completePasskey(staff.id, body.passkeyResponse);
-        if (!r.ok) return fail(401, "STEP_UP_PASSKEY_FAILED", "That passkey could not be verified.", `passkey_${r.reason ?? "failed"}`);
-      } else {
-        factor = "email";
-        const code = typeof body.code === "string" ? body.code.replace(/\s+/g, "") : "";
-        if (!/^\d{6}$/.test(code)) return fail(400, "STEP_UP_CODE_REQUIRED", "Enter the 6-digit code from your email.", "code_missing");
-        const stored = await deps.store.readCode(staff.id);
-        if (!stored || stored.target !== t.target) return fail(400, "STEP_UP_NO_CODE", "No code is waiting for this action. Request a new one.", "no_code");
-        if (stored.expiresAt <= now()) {
-          await deps.store.clearCode(staff.id);
-          return fail(400, "STEP_UP_CODE_EXPIRED", "That code has expired. Request a new one.", "code_expired");
-        }
-        const attempts = await deps.store.bumpCodeAttempts(staff.id);
-        if (attempts > STEP_UP_MAX_CODE_ATTEMPTS) {
-          await deps.store.clearCode(staff.id);
-          return fail(429, "STEP_UP_TOO_MANY_ATTEMPTS", "Too many wrong codes. Request a new one.", "too_many_attempts");
-        }
-        if (!(await bcrypt.compare(code, stored.codeHash))) {
-          return fail(400, "STEP_UP_CODE_WRONG", `Wrong code. ${Math.max(0, STEP_UP_MAX_CODE_ATTEMPTS - attempts)} attempts left.`, "code_wrong");
-        }
-        await deps.store.clearCode(staff.id);
-      }
-
       const token = crypto.randomBytes(32).toString("base64url");
       await deps.store.saveGrant({
         tokenHash: sha256(token),
         staffAccountId: staff.id,
         target: t.target,
         action: t.action,
-        factor,
+        factor: "staff_id",
         expiresAt: new Date(now().getTime() + STEP_UP_GRANT_TTL_MS),
       });
-      await deps.audit({ staffId: staff.staffId, action: "STAFF_STEP_UP_OK", metadata: { target: t.target, action: t.action, factor }, ip }).catch(() => {});
-      return { ok: true, token, expiresInMs: STEP_UP_GRANT_TTL_MS, action: t.action, factor };
+      await deps.audit({ staffId: staff.staffId, action: "STAFF_STEP_UP_OK", metadata: { target: t.target, action: t.action, factor: "staff_id" }, ip }).catch(() => {});
+      return { ok: true, token, expiresInMs: STEP_UP_GRANT_TTL_MS, action: t.action, factor: "staff_id" };
     },
 
     async consume(staffAccountId: string, method: string, path: string, token: string): Promise<{ ok: boolean; release: () => Promise<void> }> {

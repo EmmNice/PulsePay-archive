@@ -459,7 +459,7 @@ app.use((req, res, next) => {
     // Idempotency-Key is required by the audited balance-adjustment workflow. It is a request
     // correlation key, not a credential, but omitting it here makes browsers reject the preflight
     // before the server can enforce exactly-once execution. X-Staff-Step-Up carries the one-time
-    // grant a staff member earns by confirming their Staff ID and passkey (or emailed code) before
+    // grant a staff member earns by confirming their Staff ID before
     // a sensitive console action — see staff/stepUp.ts.
     res.setHeader(
       "Access-Control-Allow-Headers",
