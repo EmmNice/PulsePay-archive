@@ -205,9 +205,16 @@ describe("the table", () => {
     expect(RENDER).toContain("doc.heightOfString(details, { width: descW, lineGap: 2 })");
   });
 
-  it("shrinks a reference or a figure that would not fit, instead of wrapping or spilling", () => {
+  it("shrinks a figure that would not fit, instead of wrapping or spilling", () => {
     expect(RENDER).toMatch(/while \(size > 5\.5 && doc\.fontSize\(size\)\.widthOfString\(text\) > w\) size -= 0\.25;/);
-    expect(RENDER).toContain('fit(statementReference(r.reference), x + 8, cy, COLS[1]!.w - 12, "left")');
+    expect(RENDER).toContain("fit(text, x + 4, cy, col.w - 12, col.align)");
+  });
+
+  it("prints the reference in full, wrapping a long one inside its column and sizing the row to it", () => {
+    expect(RENDER).toContain("const refText = breakableReference(statementReference(r.reference));");
+    expect(RENDER).toContain("doc.text(refText, x + 8, cy, { width: refW, lineGap: 2 });");
+    expect(RENDER).toContain("const rowH = Math.max(2 * LINE_H + 2, descH, refH) + 11;");
+    expect(SRC).not.toMatch(/shortReference\(r\.reference\)/);
   });
 
   it("fits a seven-figure amount at full size in every money column", async () => {
@@ -220,11 +227,12 @@ describe("the table", () => {
     }
   });
 
-  it("shows the same non-guessable reference the customer sees on receipts", () => {
+  it("never shortens a reference", () => {
     const uuid = "3f2b9c1a-7d4e-4f6a-9b2c-1e5d7a9c3b1f";
     expect(format.statementReference(uuid)).toBe(displayReferenceFromUuid(uuid));
-    expect(format.statementReference(uuid)).toMatch(/^PP[0-9A-HJKMNP-TV-Z]{12}$/);
     expect(format.statementReference("PPXR4M2K9QAB7D")).toBe("PPXR4M2K9QAB7D");
+    const long = "PP-1761234567890-12345678-bf9ddea9";
+    expect(format.statementReference(long)).toBe(long);
     expect(format.statementReference(null)).toBe("—");
   });
 });
