@@ -78,7 +78,8 @@ export function buildCardTimeline(a: Activity): Entry[] {
         t.isRecurring ? "recurring" : null,
         t.reversedAt ? `given back ${when(t.reversedAt)}` : null,
       ].filter(Boolean).join(" · "),
-      amount: `${sign}${money(t.amount, t.currency)}`,
+      // Fees are stored as negative numbers; the sign is shown once, from the type.
+      amount: `${sign}${money(Math.abs(Number(t.amount)), t.currency)}`,
       tone: t.status === "FAILED" ? "bad" : t.type === "CREDIT" || t.type === "REVERSAL" ? "good" : "neutral",
       raw: t,
     });

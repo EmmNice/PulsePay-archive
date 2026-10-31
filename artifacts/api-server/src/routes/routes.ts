@@ -11082,7 +11082,8 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       }
 
       const sum = (rows: any, pred: (r: any) => boolean) =>
-        Array.isArray(rows) ? rows.filter(pred).reduce((a: number, r: any) => a + Number(r.amount ?? 0), 0) : null;
+        // Absolute values: fees are stored as negative amounts, and every bucket here is a total of its own kind.
+        Array.isArray(rows) ? rows.filter(pred).reduce((a: number, r: any) => a + Math.abs(Number(r.amount ?? 0)), 0) : null;
 
       res.json({
         card: adminCardView(card),
