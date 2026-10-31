@@ -118,3 +118,13 @@ describe("Fin reply check", () => {
     expect(calls[0]!.model).toBe("us.example.model-v1");
   });
 });
+
+describe("one provenance note", () => {
+  it("drops a note the model wrote itself and keeps PulsePay's", async () => {
+    const { context, brief, message } = setup();
+    replies = ["Clear Fairmoney first.\n\nHow I worked this out\nSome figures are what you told me."];
+    const out = await AIService.analyzeFinancialData({ message, context, brief });
+    expect(out.reply.match(/how i worked this out/gi)).toHaveLength(1);
+    expect(out.reply).toContain("**How I worked this out**");
+  });
+});

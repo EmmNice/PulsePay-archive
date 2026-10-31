@@ -354,7 +354,14 @@ export function planForMessage(message: string, profile: FinancialProfile, opts:
         const plan = budgetPlan(income, essentials.value ?? 0, debtMin);
         // With no idea what essentials cost, a "needs-first" split would show needs of ₦0, which is
         // a made-up plan. Only the fixed yardstick is shown until the customer says.
-        const shown = essentials.value === null && debtMin === 0 ? plan.alternatives.filter((a) => a.name !== "needs-first") : plan.alternatives;
+        // An estimate under a quarter of income is not a believable cost of rent, food and transport
+        // (most spending through other accounts is invisible here), so it is not planned on either.
+        const implausible = !essentials.known && essentials.value !== null && essentials.value < income * 0.25;
+        if (implausible) {
+          b.assume(`The spending PulsePay can see (${naira(essentials.value!)} a month) looks too low to be your full essentials, so no needs-first split is shown until you say what they cost.`);
+          b.ask("Roughly how much do rent, food, transport and family support cost you each month?", false);
+        }
+        const shown = (essentials.value === null || implausible) && debtMin === 0 ? plan.alternatives.filter((a) => a.name !== "needs-first") : plan.alternatives;
         for (const alt of shown) {
           b.calc(`Budget option: ${alt.name}`, [
             `Needs ${naira(alt.needs)}, wants ${naira(alt.wants)}, savings ${naira(alt.savings)} a month.`,
@@ -365,10 +372,10 @@ export function planForMessage(message: string, profile: FinancialProfile, opts:
         if (plan.overstretched) {
           b.basis(`Essentials and debt repayments (${naira((essentials.value ?? 0) + debtMin)}) are more than the income (${naira(income)}). Cutting costs or raising income comes before any savings target.`);
           b.fig((essentials.value ?? 0) + debtMin);
-        } else if (essentials.value !== null) {
+        } else if (essentials.value !== null && !implausible) {
           b.basis(`After essentials${debtMin ? " and debt repayments" : ""}, ${naira(plan.surplusAfterEssentials)} a month is left (${plan.essentialsShare}% of income goes to needs). The needs-first option fits real costs; 50/30/20 is the yardstick.`);
         }
-        b.alt("Needs-first follows what essentials actually cost; 50/30/20 is a fixed yardstick. The customer chooses.");
+        if (shown.length > 1) b.alt("Needs-first follows what essentials actually cost; 50/30/20 is a fixed yardstick. The customer chooses.");
         if (intent === "salary_allocation") {
           const commitments = profile.monthlyCommitments.value;
           const needsEmergency = essentials.value !== null && profile.savings.value < essentials.value * 3;

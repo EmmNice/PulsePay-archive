@@ -321,3 +321,12 @@ describe("record_debt proposal", () => {
     expect(out.some((a) => a.kind === "record_debt")).toBe(false);
   });
 });
+
+describe("live-test fixes", () => {
+  it("does not plan needs-first on visible spending too small to be real essentials", () => {
+    const ctx = context({ monthlyHistory: { averageMonthlyIncome: 252_500, averageMonthlySpend: 11_000, completeMonthsObserved: 3 } });
+    const b = plan("Help me budget", ctx);
+    expect(b.calculations.map((c) => c.title)).toEqual(["Budget option: 50/30/20"]);
+    expect(b.questions.some((q) => /rent, food, transport/.test(q))).toBe(true);
+  });
+});

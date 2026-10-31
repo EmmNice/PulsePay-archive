@@ -151,6 +151,12 @@ The customer is talking to you by voice and your reply will be read aloud.
 - End with a short follow-up question only when it genuinely helps.
 - If the customer speaks Nigerian Pidgin, answer in simple, respectful Nigerian Pidgin. Otherwise answer in English.`;
 
+/** Remove a "How I worked this out" section the model wrote itself, from its heading to the end. */
+export function stripModelProvenance(reply: string): string {
+  const m = /(?:^|\n)[ \t]*(?:#+\s*)?(?:\*\*)?how i worked (?:this|it) out:?(?:\*\*)?:?[ \t]*\n/i.exec(reply);
+  return m ? reply.slice(0, m.index).trimEnd() : reply;
+}
+
 export const AIService = {
   async askGeneralAssistant(params: {
     message: string;
@@ -350,7 +356,11 @@ export const AIService = {
       if (brief?.blocking && !/\?/.test(reply)) {
         reply = `${reply}\n\nTo work this out properly I need to know: ${brief.questions.join(" ")}`;
       }
-      if (brief && !params.voice) reply += provenanceNote(brief);
+      if (brief && !params.voice) {
+        const note = provenanceNote(brief);
+        // The model sometimes imitates the note and writes its own; the customer should see one.
+        if (note) reply = stripModelProvenance(reply) + note;
+      }
 
       return {
         reply,
