@@ -39,7 +39,9 @@ beforeAll(async () => {
       -- assembleStatement selects it and Drizzle names it in the SQL.
       account_type text DEFAULT 'INDIVIDUAL',
       created_at timestamp DEFAULT now(), updated_at timestamp DEFAULT now(),
-      postal_code                   varchar
+      postal_code                   varchar,
+      -- Post No Debit: the statement prints the effective available balance as 0 while it is on.
+      pnd_restricted_at             timestamp
     );
     CREATE TABLE wallets (
       id serial PRIMARY KEY, user_id text NOT NULL,
@@ -547,5 +549,20 @@ describe("balances are struck at the exact dates asked for", () => {
     expect(s.openingBalance).toBeNull();
     expect(s.closingBalance).toBeNull();
     expect(s.balancesUnavailable).toBe(true);
+  });
+});
+
+describe("current and effective available balance", () => {
+  it("prints the wallet's balance now as the current balance, and as available when nothing is held", async () => {
+    await client.exec(`UPDATE wallets SET balance = 2780.18 WHERE id = ${WALLET}; UPDATE users SET pnd_restricted_at = NULL WHERE id = '${USER}'`);
+    const data = await assembleStatement({ userId: USER, from: new Date("2026-01-01"), to: new Date("2026-12-31") });
+    expect(data.balances).toEqual({ current: 2780.18, available: 2780.18, restricted: false });
+  });
+
+  it("prints available as 0 while the account is under Post No Debit, because nothing can be spent", async () => {
+    await client.exec(`UPDATE wallets SET balance = 2780.18 WHERE id = ${WALLET}; UPDATE users SET pnd_restricted_at = now() WHERE id = '${USER}'`);
+    const data = await assembleStatement({ userId: USER, from: new Date("2026-01-01"), to: new Date("2026-12-31") });
+    expect(data.balances).toEqual({ current: 2780.18, available: 0, restricted: true });
+    await client.exec(`UPDATE users SET pnd_restricted_at = NULL WHERE id = '${USER}'`);
   });
 });

@@ -61,36 +61,37 @@ describe("the status badge marks exceptions only", () => {
 describe("the copy reads like a document, not a form", () => {
   it("pluralises the transaction count", () => {
     expect(CODE).not.toContain("transaction(s)");
-    expect(CODE).toMatch(/count === 1 \? "transaction" : "transactions"/);
+    expect(CODE).toMatch(/plural\(data\.totals\.count, "transaction"\)/);
+    expect(CODE).toContain('`${n} ${word}${n === 1 ? "" : "s"}`');
   });
 
-  it("keeps the reference on the row, now that it has no column of its own", () => {
-    expect(CODE).toMatch(/shortReference\(r\.reference\)/);
-    expect(CODE).not.toMatch(/label: "Ref\."/);
-    expect(CODE).not.toMatch(/label: "Reference"/);
+  it("gives the reference its own column, as a bank statement does", () => {
+    expect(CODE).toMatch(/label: "Reference Number"/);
+    expect(CODE).toMatch(/statementReference\(r\.reference\)/);
   });
 });
 
 describe("the page has a visible end", () => {
   it("closes the statement rather than trailing into blank space", () => {
-    expect(CODE).toContain("END OF STATEMENT");
+    expect(CODE).toContain("End of statement:");
   });
 
   it("says so explicitly when the row cap truncated it", () => {
-    expect(CODE).toContain("THIS STATEMENT IS TRUNCATED");
+    expect(CODE).toContain("this statement is truncated at");
     expect(CODE).toMatch(/data\.truncated/);
   });
 
   it("repeats the count at the end, so the table can be checked without scrolling", () => {
-    const at = CODE.indexOf("END OF STATEMENT");
+    const at = CODE.indexOf("End of statement:");
     expect(CODE.slice(at - 200, at + 300)).toMatch(/totals\.count/);
   });
 });
 
-describe("the seal does not obscure the figures", () => {
-  it("is drawn small and very faint", () => {
-    expect(CODE).toMatch(/fontSize\(22\)/);
-    expect(CODE).toMatch(/fillOpacity\(0\.035\)/);
+describe("the stamp does not obscure the figures", () => {
+  it("is faint, and sits in space the table never uses", () => {
+    expect(CODE).toMatch(/strokeOpacity\(0\.5\)/);
+    expect(CODE).toMatch(/const FOOTER_RESERVE = 92;/);
+    expect(CODE).not.toContain("OFFICIAL STATEMENT OF ACCOUNT");
   });
 });
 

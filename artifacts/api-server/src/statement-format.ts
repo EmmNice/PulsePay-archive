@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 
 import { shortDate } from "@workspace/statement-period";
 
+import { displayReferenceFromUuid } from "./transactions/displayReference";
+
 export {
   MAX_STATEMENT_DAYS,
   lagosDayEnd,
@@ -247,4 +249,38 @@ export function legalDisclaimer(generatedAt: Date): string {
     "This is a computer-generated statement and requires no physical signature. " +
     `Generated on ${longDateTime(generatedAt)}. Valid for official purposes.`
   );
+}
+
+const LAGOS_DMY = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Africa/Lagos",
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+});
+
+/** "01-Sep-2026", in Lagos time — the bank-statement date form. "—" for a missing date. */
+export function statementDate(d: Date | null | undefined): string {
+  if (!d || Number.isNaN(new Date(d).getTime())) return "—";
+  const parts = Object.fromEntries(LAGOS_DMY.formatToParts(new Date(d)).map((p) => [p.type, p.value]));
+  return `${parts.day}-${String(parts.month).slice(0, 3)}-${parts.year}`;
+}
+
+/** "02 - Oct - 2026", the printed-on form used in the summary box. */
+export function printedDate(d: Date): string {
+  return statementDate(d).replace(/-/g, " - ");
+}
+
+/**
+ * The reference printed in the Reference Number column. A raw wallet UUID becomes the same
+ * non-guessable "PP" + 12 character reference the customer sees on receipts and case screens
+ * (transactions/displayReference.ts); anything else (a bank transfer's public reference, a card
+ * provider's reference) is kept, shortened if it would not fit.
+ */
+export function statementReference(reference: string | null | undefined): string {
+  if (!reference) return "—";
+  const s = String(reference).trim();
+  if (!s) return "—";
+  const derived = displayReferenceFromUuid(s);
+  if (derived) return derived;
+  return s.length > 16 ? `${s.slice(0, 15)}…` : s;
 }

@@ -68,10 +68,11 @@ describe("the card statement document", () => {
 
   it("titles it a card statement and states the card, not the bank account", () => {
     const src = read("statements.ts");
-    expect(src).toMatch(/if \(data\.card\) \{\s*doc\.font\(fonts\.bold\)\.fontSize\(11\)\.fillColor\(ON_BRAND\)\s*\.text\("CARD STATEMENT"/);
-    expect(src).toContain('["Card number", data.card.maskedNumber]');
-    expect(src).toContain('["CARD BALANCE NOW", amount(data.card.balanceNow), true]');
-    expect(src).toContain('const label = data.card && c.key === "balance" ? "Status" : c.label;');
+    expect(src).toContain('data.card ? "Card Statement" : "Account Statement"');
+    expect(src).toContain('data.card ? "Card Number" : "Account Number"');
+    expect(src).toContain('data.card ? data.card.maskedNumber');
+    expect(src).toContain('data.card ? ["Card Balance", amount(data.card.balanceNow)]');
+    expect(src).toContain('if (data.card && c.key === "balance") return "Status";');
   });
 });
 

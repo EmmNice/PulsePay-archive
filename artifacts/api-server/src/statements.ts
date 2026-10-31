@@ -28,6 +28,9 @@ import {
   registerStatementFonts,
   shortDate,
   shortReference,
+  printedDate,
+  statementDate,
+  statementReference,
   verificationUrl, CREDIT_INK, PENDING_INK, FAILED_INK, VOID_INK } from "./statement-format";
 
 export interface StatementRow {
@@ -64,6 +67,12 @@ export interface StatementData {
   closingBalance: number | null;
   balancesUnavailable: boolean;
   totals: { debits: number; credits: number; fees: number; count: number };
+  /**
+   * The account as it stands when the statement is printed, which is what a bank prints as
+   * "Current Balance". `available` is what can actually be spent: the same figure, or 0 while the
+   * account is under Post No Debit. PulsePay holds no other liens on a wallet.
+   */
+  balances?: { current: number | null; available: number | null; restricted: boolean };
   rows: StatementRow[];
   truncated: boolean;
   /**
@@ -206,13 +215,14 @@ export async function assembleStatement(params: {
       phone: users.phone,
       address: users.address,
       accountType: users.accountType,
+      pndRestrictedAt: users.pndRestrictedAt,
     })
     .from(users)
     .where(eq(users.id, userId));
   if (!user) throw new Error("Customer not found");
 
   const [wallet] = await db
-    .select({ id: wallets.id })
+    .select({ id: wallets.id, balance: wallets.balance })
     .from(wallets)
     .where(eq(wallets.userId, userId));
   if (!wallet) throw new Error("No wallet for this customer");
@@ -466,30 +476,60 @@ export async function assembleStatement(params: {
     closingBalance,
     balancesUnavailable: openingBalance === null || closingBalance === null,
     totals: { debits, credits, fees, count: statementRows.length },
+    balances: (() => {
+      const current = wallet.balance != null && Number.isFinite(Number(wallet.balance)) ? Number(wallet.balance) : null;
+      const restricted = Boolean(user.pndRestrictedAt);
+      return { current, available: restricted ? 0 : current, restricted };
+    })(),
     rows: statementRows,
     truncated,
   };
 }
 
-const FOOTER_RESERVE = 52;
+/*
+ * ── LAYOUT ─────────────────────────────────────────────────────────────────────
+ *
+ * Modelled on a Nigerian bank statement the owner asked us to match (ALAT by Wema, Sep 2026):
+ * a white page with the logo top-left, "Account Statement", the account name in the brand colour,
+ * three columns of account facts beside a rounded panel (ours holds the verification QR), a tinted
+ * Summary box, and a table of Date | Reference Number | Transaction Details | Credit | Debit |
+ * Balance with no rules or stripes. It closes with a brand-coloured "Need help?" bar and the
+ * website, and a stamp at the foot of every page. PulsePay's own name, colours and details are
+ * used throughout; nothing of the model bank's identity is reproduced.
+ *
+ * No signature is drawn. A statement printed by a machine carries no one's signature, and an
+ * invented one would be a forgery of a person who does not exist.
+ */
 
-export const PAGE_MARGIN = { top: 44, bottom: 58, left: 34, right: 34 };
+export const PAGE_MARGIN = { top: 26, bottom: 26, left: 24, right: 24 };
 
 export const CONTENT_WIDTH = 595.28 - PAGE_MARGIN.left - PAGE_MARGIN.right;
 
+/** Space kept clear at the foot of every page for the stamp and the page line. */
+const FOOTER_RESERVE = 92;
+
 export const COLS = [
-  { key: "date", label: "Date", w: 78, align: "left" as const },
-  { key: "desc", label: "Description", w: 172, align: "left" as const },
-  { key: "debit", label: "Debit", w: 75, align: "right" as const },
-  { key: "credit", label: "Credit", w: 75, align: "right" as const },
-  { key: "fee", label: "Fees", w: 52, align: "right" as const },
-  { key: "balance", label: "Balance", w: 75, align: "right" as const },
+  { key: "date", label: "Date", w: 60, align: "left" as const },
+  { key: "ref", label: "Reference Number", w: 96, align: "left" as const },
+  { key: "desc", label: "Transaction Details", w: 185, align: "left" as const },
+  { key: "credit", label: "Credit", w: 68, align: "right" as const },
+  { key: "debit", label: "Debit", w: 68, align: "right" as const },
+  { key: "balance", label: "Balance", w: 70, align: "right" as const },
 ];
 
-const BODY_PT = 10;
-const SUB_PT = 7.5;
+const BODY_PT = 8;
+const LINE_H = 11;
+const LABEL_PT = 8.5;
+const HEAD_PT = 13;
+/** The tint behind the table header and the Summary box. */
+const PANEL_TINT = "#FCEEEB";
+const DESC_MAX_LINES = 3;
 
-const DESC_MAX_LINES = 2;
+const BRAND_MARK_PATHS = [
+  "M32 5.5 L48.5 22 A11 11 0 0 1 52 29.9 V37 A11 11 0 0 1 48.5 45 L37.5 56 V39.4 L43.6 33.3 A2.6 2.6 0 0 0 43.6 29.6 L32 18 Z",
+  "M32 5.5 L15.5 22 A11 11 0 0 0 12 29.9 V40.6 L32 20.6 Z",
+  "M12 47.2 L32 27.2 V43.8 L12 63.8 Z",
+];
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -499,9 +539,9 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     bufferPages: true,
     margins: { ...PAGE_MARGIN },
     info: {
-      Title: `PulsePay Statement of Account — ${shortDate(data.period.from)} to ${shortDate(data.period.to)}`,
+      Title: `PulsePay Account Statement — ${shortDate(data.period.from)} to ${shortDate(data.period.to)}`,
       Author: ISSUER.fullName,
-      Subject: "Statement of Account",
+      Subject: data.card ? "Card Statement" : "Account Statement",
       Creator: ISSUER.name,
       ...(data.verificationReference
         ? { Keywords: `verification:${data.verificationReference}` }
@@ -512,396 +552,307 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
 
   const fonts = registerStatementFonts(doc as any);
   const naira = fonts.naira;
+  const sym = data.card?.currency === "USD" ? "$" : naira ? "\u20A6" : "NGN";
   const amount = (n: number | null | undefined) => money(n, { naira, currency: data.card?.currency });
-  const cell = (n: number | null | undefined) => columnAmount(n);
+  const cell = (n: number | null | undefined) => (n == null ? "" : columnAmount(n));
+  const plainAmount = (n: number | null | undefined) => (n == null ? "—" : columnAmount(n));
 
   const left = doc.page.margins.left;
   const right = doc.page.width - doc.page.margins.right;
   const width = right - left;
-  const contentBottom = () => doc.page.height - doc.page.margins.bottom - FOOTER_RESERVE;
+  const contentBottom = () => doc.page.height - FOOTER_RESERVE;
 
-  const bandH = 108;
-  doc.rect(0, 0, doc.page.width, bandH).fill(BRAND);
-  doc.rect(0, bandH - 3, doc.page.width, 3).fill(BRAND_ACCENT);
+  const mark = (x: number, y: number, size: number, fill: string, opacity = 1) => {
+    doc.save();
+    doc.translate(x, y);
+    doc.scale(size / 64);
+    doc.fillOpacity(opacity);
+    for (const d of BRAND_MARK_PATHS) doc.path(d).fill(fill);
+    doc.restore();
+    doc.fillOpacity(1);
+  };
 
-  const markX = left;
-  const markY = 24;
-  const markSize = 34;
-  doc.save();
-  doc.translate(markX, markY);
-  doc.scale(markSize / 64);
-  for (const d of [
-    "M32 5.5 L48.5 22 A11 11 0 0 1 52 29.9 V37 A11 11 0 0 1 48.5 45 L37.5 56 V39.4 L43.6 33.3 A2.6 2.6 0 0 0 43.6 29.6 L32 18 Z",
-    "M32 5.5 L15.5 22 A11 11 0 0 0 12 29.9 V40.6 L32 20.6 Z",
-    "M12 47.2 L32 27.2 V43.8 L12 63.8 Z",
-  ]) {
-    doc.path(d).fill(ON_BRAND);
-  }
-  doc.restore();
+  // ── Logo, both corners ─────────────────────────────────────────────────────
+  mark(left, 18, 34, BRAND);
+  doc.font(fonts.bold).fontSize(15).fillColor(BRAND).text(ISSUER.name, left + 40, 22, { lineBreak: false });
+  doc.font(fonts.body).fontSize(6).fillColor(MUTED).text("by ENICE Group", left + 41, 40, { lineBreak: false });
+  mark(right - 30, 18, 32, BRAND_ACCENT);
 
-  const titleX = markX + markSize + 12;
-  doc.fillColor(ON_BRAND).font(fonts.bold).fontSize(19).text(ISSUER.name, titleX, markY + 1);
-  if (data.card) {
-    doc.font(fonts.bold).fontSize(11).fillColor(ON_BRAND)
-      .text("CARD STATEMENT", titleX, markY + 24, { characterSpacing: 1.4 });
-  } else {
-    doc.font(fonts.bold).fontSize(11).fillColor(ON_BRAND)
-      .text("STATEMENT OF ACCOUNT", titleX, markY + 24, { characterSpacing: 1.4 });
-  }
+  // ── Title and account name ─────────────────────────────────────────────────
+  let y = 74;
+  doc.font(fonts.bold).fontSize(17).fillColor(INK)
+    .text(data.card ? "Card Statement" : "Account Statement", left, y, { lineBreak: false });
+  y += 34;
+  doc.font(fonts.bold).fontSize(HEAD_PT).fillColor(BRAND).text("Account Name", left, y, { lineBreak: false });
+  y += 19;
+  doc.font(fonts.body).fontSize(11).fillColor(INK)
+    .text(data.account.accountName && !data.card ? titleCaseAccountName(data.account.accountName, data.customer.name) : data.customer.name, left, y, { width: width - 130 });
+  y = doc.y + 14;
 
-  const corpW = 230;
-  doc.font(fonts.body).fontSize(8).fillColor(ON_BRAND).text(
-    [
-      ISSUER.fullName,
-      ISSUER.rcNumber,
-      ISSUER.headOffice,
-      `${ISSUER.supportEmail}  ·  ${ISSUER.website.replace(/^https?:\/\//, "")}`,
-    ].join("\n"),
-    right - corpW,
-    markY - 2,
-    { width: corpW, align: "right", lineGap: 1.8 },
-  );
-
-  doc.fillColor(INK);
-  let y = bandH + 20;
-
-  const colW = width / 2 - 12;
-  doc.font(fonts.bold).fontSize(7.5).fillColor(MUTED).text("ACCOUNT HOLDER", left, y, { characterSpacing: 0.8 });
-  doc.font(fonts.bold).fontSize(7.5).fillColor(MUTED).text(data.card ? "CARD DETAILS" : "ACCOUNT DETAILS", left + colW + 24, y, { characterSpacing: 0.8 });
-  y += 12;
-  doc.moveTo(left, y).lineTo(left + colW, y).lineWidth(0.8).strokeColor(BRAND_ACCENT).stroke();
-  doc.moveTo(left + colW + 24, y).lineTo(right, y).lineWidth(0.8).strokeColor(BRAND_ACCENT).stroke();
-  y += 8;
-
-  const holderLines: Array<[string, string]> = [
-    ["Name", data.customer.name],
-    ["Address", data.customer.address ?? "Not on file"],
-    ["Email", data.customer.email ?? "Not on file"],
-    ["Phone", data.customer.phone ?? "Not on file"],
-  ];
-  const accountLines: Array<[string, string]> = data.card ? [
-    ["Card number", data.card.maskedNumber],
-    ["Name on card", data.card.nameOnCard ?? data.customer.name],
-    ["Card network", data.card.network ?? "—"],
-    ["Card currency", data.card.currency === "USD" ? "USD ($)" : `NGN (${naira ? "\u20A6" : "NGN"})`],
-    ["Issued by", ISSUER.fullName],
-    ["Statement period", `${shortDate(data.period.from)} — ${shortDate(data.period.to)}`],
-  ] : [
-    ["Account name", data.account.accountName ?? data.customer.name],
-    ["Account number", data.account.accountNumber ?? "Not provisioned"],
-    ["Account provider", ISSUER.fullName],
-    ["Account type", data.account.accountType],
-    ["Currency", `${data.account.currency} (${naira ? "\u20A6" : "NGN"})`],
-    ["Statement period", `${shortDate(data.period.from)} — ${shortDate(data.period.to)}`],
-  ];
-
-  const labelW = 74;
-  function pairs(rows: Array<[string, string]>, x: number, startY: number): number {
-    let ly = startY;
-    for (const [label, value] of rows) {
-      doc.font(fonts.body).fontSize(8).fillColor(MUTED).text(`${label}`, x, ly, { width: labelW });
-      doc.font(fonts.body).fontSize(8.5).fillColor(INK)
-        .text(value, x + labelW, ly, { width: colW - labelW, lineGap: 1 });
-      ly = Math.max(ly + 12, doc.y + 2);
-    }
-    return ly;
-  }
-  const holderBottom = pairs(holderLines, left, y);
-  const accountBottom = pairs(accountLines, left + colW + 24, y);
-  y = Math.max(holderBottom, accountBottom) + 12;
-
-  const cardH = 58;
-  const cardGap = 9;
-  const cardFigures: Array<[string, string, boolean]> | null = data.card ? [
-    ["TOTAL MONEY IN", amount(data.totals.credits), false],
-    ["TOTAL MONEY OUT", amount(data.totals.debits), false],
-    ["CARD FEES", amount(data.totals.fees), false],
-    ["CARD BALANCE NOW", amount(data.card.balanceNow), true],
-  ] : null;
-  const cards: Array<[string, string, boolean]> = cardFigures ?? [
-    ["OPENING BALANCE", amount(data.openingBalance), false],
-    ["TOTAL MONEY IN", amount(data.totals.credits), false],
-    ["TOTAL MONEY OUT", amount(data.totals.debits), false],
-    ["CLOSING BALANCE", amount(data.closingBalance), true],
-  ];
+  // ── Account facts: three columns beside the verification panel ─────────────
   const settled = data.rows.filter((r) => r.status !== "Failed" && r.status !== "Reversed");
-  const cardCaption = data.card ? [
-    plural(settled.filter((r) => r.credit != null).length, "credit"),
-    plural(settled.filter((r) => r.debit != null).length, "debit"),
-    "in this period",
-    `as at ${shortDate(data.period.generatedAt)}`,
-  ] : [
-    `as at ${shortDate(data.period.from)}`,
-    plural(settled.filter((r) => r.credit != null).length, "credit"),
-    plural(settled.filter((r) => r.debit != null).length, "debit"),
-    `as at ${shortDate(data.period.to)}`,
+  const creditCount = settled.filter((r) => r.credit != null).length;
+  const debitCount = settled.filter((r) => r.debit != null).length;
+  const current = data.balances?.current ?? (data.card ? data.card.balanceNow : data.closingBalance);
+  const available = data.balances ? data.balances.available : current;
+
+  const panel = 108;
+  const panelX = right - panel;
+  const colX = [left, left + 192, left + 318];
+  const colW = [176, 118, panelX - (left + 318) - 10];
+  const columns: Array<Array<[string, string]>> = [
+    [
+      ["Address", data.customer.address?.trim() ? data.customer.address.trim().toUpperCase() : "Not on file"],
+      [data.card ? "Card Number" : "Account Number", data.card ? data.card.maskedNumber : data.account.accountNumber ?? "Not provisioned"],
+      ["Account Type", data.card ? `Virtual card (${data.card.currency})` : data.account.accountType],
+    ],
+    [
+      ["Current Balance", plainAmount(current)],
+      ["Total Credit", plainAmount(data.totals.credits)],
+      ["Credit Count", String(creditCount)],
+    ],
+    [
+      ["Effective Available Balance", plainAmount(available) + (data.balances?.restricted ? "  (on hold)" : "")],
+      ["Total Debit", plainAmount(data.totals.debits)],
+      ["Debit Count", String(debitCount)],
+    ],
   ];
-  const cardW = (width - cardGap * (cards.length - 1)) / cards.length;
-  cards.forEach(([label, value, emphasis], i) => {
-    const x = left + i * (cardW + cardGap);
-    doc.roundedRect(x, y, cardW, cardH, 7);
-    if (emphasis) doc.fillAndStroke(BRAND_TINT, BRAND_ACCENT);
-    else doc.lineWidth(0.9).fillAndStroke(ON_BRAND, CARD_LINE);
-    doc.lineWidth(emphasis ? 1.2 : 0.9);
-
-    doc.fillColor(MUTED).font(fonts.bold).fontSize(6.5)
-      .text(label, x + 10, y + 11, { width: cardW - 20, characterSpacing: 0.7, lineBreak: false });
-    const box = cardW - 20;
-    let size = 13;
-    doc.font(fonts.bold);
-    while (size > 8.5 && doc.fontSize(size).widthOfString(value) > box) size -= 0.5;
-    doc.fillColor(i === (data.card ? 0 : 1) ? CREDIT_INK : INK).font(fonts.bold).fontSize(size)
-      .text(value, x + 10, y + 24, { width: box, lineBreak: false });
-    doc.fillColor(MUTED).font(fonts.body).fontSize(6.5)
-      .text(cardCaption[i]!, x + 10, y + cardH - 13, { width: box, lineBreak: false });
+  const factsTop = y;
+  let factsBottom = y;
+  columns.forEach((rows, i) => {
+    let cy = factsTop;
+    for (const [label, value] of rows) {
+      doc.font(fonts.bold).fontSize(LABEL_PT).fillColor(BRAND).text(label, colX[i]!, cy, { width: colW[i]! });
+      cy = doc.y + 3;
+      doc.font(fonts.body).fontSize(BODY_PT).fillColor(INK).text(value, colX[i]!, cy, { width: colW[i]!, lineGap: 3 });
+      cy = doc.y + 11;
+    }
+    factsBottom = Math.max(factsBottom, cy);
   });
-  y += cardH + 12;
 
-  const feeNote =
-    data.totals.fees > 0
-      ? ` Fees charged in period: ${amount(data.totals.fees)} — shown in the Fees column and already included in that row's Debit, not charged on top of it.`
-      : ` No fees were charged in this period.`;
-  const voidCount = data.rows.length - settled.length;
-  const voidNote = voidCount
-    ? ` ${voidCount} failed or reversed ${voidCount === 1 ? "transaction is" : "transactions are"} listed for reference and not counted in the totals.`
-    : "";
+  doc.roundedRect(panelX, factsTop, panel, panel, 12).lineWidth(1).strokeColor(BRAND).stroke();
+  const qr = 70;
+  if (data.verificationReference && data.qrPng) {
+    doc.image(data.qrPng, panelX + (panel - qr) / 2, factsTop + 10, { width: qr, height: qr });
+    doc.font(fonts.bold).fontSize(7).fillColor(BRAND)
+      .text("Scan to verify", panelX, factsTop + 86, { width: panel, align: "center", lineBreak: false });
+  } else {
+    mark(panelX + (panel - 46) / 2, factsTop + 18, 46, BRAND_ACCENT, 0.5);
+    doc.font(fonts.body).fontSize(6.5).fillColor(MUTED)
+      .text("Verification unavailable", panelX, factsTop + 82, { width: panel, align: "center", lineBreak: false });
+  }
+  y = Math.max(factsBottom, factsTop + panel) + 14;
 
-  doc.font(fonts.body).fontSize(8).fillColor(MUTED).text(
-    `${data.totals.count} ${data.totals.count === 1 ? "transaction" : "transactions"} in this period.` +
-      `${feeNote}${voidNote} All amounts in ${data.account.currency}.`,
-    left, y, { width },
-  );
-  y = doc.y + 6;
+  // ── Summary box ────────────────────────────────────────────────────────────
+  doc.font(fonts.bold).fontSize(HEAD_PT).fillColor(BRAND).text("Summary", left, y, { lineBreak: false });
+  y += 24;
+  const summary: Array<[string, string]> = [
+    data.card ? ["Card Balance", amount(data.card.balanceNow)] : ["Opening Balance", amount(data.openingBalance)],
+    data.card ? ["Card Fees", amount(data.totals.fees)] : ["Closing Balance", amount(data.closingBalance)],
+    ["Date Printed", printedDate(data.period.generatedAt)],
+    ["Start Date", statementDate(data.period.from)],
+    ["End Date", statementDate(data.period.to)],
+  ];
+  const boxH = 50;
+  doc.roundedRect(left, y, width, boxH, 10).lineWidth(0.9).fillAndStroke(PANEL_TINT, BRAND);
+  const cellXs = [0.045, 0.27, 0.49, 0.69, 0.865].map((f) => left + width * f);
+  summary.forEach(([label, value], i) => {
+    const w = (i < 4 ? cellXs[i + 1]! - cellXs[i]! : right - cellXs[i]!) - 8;
+    doc.font(fonts.bold).fontSize(LABEL_PT).fillColor(BRAND).text(label, cellXs[i]!, y + 13, { width: w, lineBreak: false });
+    let size = BODY_PT + 0.5;
+    while (size > 7 && doc.font(fonts.body).fontSize(size).widthOfString(value) > w) size -= 0.5;
+    doc.font(fonts.body).fontSize(size).fillColor(INK).text(value, cellXs[i]!, y + 28, { width: w, lineBreak: false });
+  });
+  y += boxH + 14;
 
+  const notes: string[] = [];
   if (data.balancesUnavailable) {
-    doc.font(fonts.body).fontSize(8).fillColor(WARN).text(
-      "Opening and/or closing balance is not available for this period because balance " +
-        "snapshots were not recorded for some transactions in it. The transactions listed " +
-        "are complete; the running balance is shown only where it was recorded.",
-      left, y, { width },
+    notes.push(
+      "Opening and/or closing balance is not available for this period because balance snapshots " +
+        "were not recorded for some transactions in it. The transactions listed are complete.",
     );
-    y = doc.y + 6;
   }
   if (data.truncated) {
-    doc.font(fonts.body).fontSize(8).fillColor(WARN).text(
-      `This statement shows the first ${MAX_ROWS} transactions in the period. ` +
-        "Narrow the date range for a complete statement.",
-      left, y, { width },
-    );
-    y = doc.y + 6;
+    notes.push(`This statement shows the first ${MAX_ROWS} transactions in the period. Narrow the date range for a complete statement.`);
   }
+  const voidCount = data.rows.length - settled.length;
+  if (voidCount) {
+    notes.push(`${plural(voidCount, "failed or reversed transaction")} ${voidCount === 1 ? "is" : "are"} listed for reference and not counted in the totals.`);
+  }
+  for (const n of notes) {
+    doc.font(fonts.body).fontSize(7.5).fillColor(WARN).text(n, left, y, { width });
+    y = doc.y + 4;
+  }
+  if (notes.length) y += 4;
 
+  // ── Transactions ───────────────────────────────────────────────────────────
+  const headerLabel = (c: typeof COLS[number]) => {
+    if (data.card && c.key === "balance") return "Status";
+    if (c.key === "credit" || c.key === "debit" || c.key === "balance") return `${c.label}(${sym})`;
+    return c.label;
+  };
   function header(atY: number): number {
-    doc.rect(left, atY, width, 19).fill("#F3F4F6");
-    doc.moveTo(left, atY + 19).lineTo(right, atY + 19).lineWidth(0.8).strokeColor(BRAND_ACCENT).stroke();
+    const h = 30;
+    doc.rect(left, atY, width, h).fill(PANEL_TINT);
     let x = left;
-    doc.fillColor(MUTED).font(fonts.bold).fontSize(7.5);
     for (const c of COLS) {
-      const label = data.card && c.key === "balance" ? "Status" : c.label;
-      doc.text(label.toUpperCase(), x + 5, atY + 6.5, {
-        width: c.w - 10,
-        align: c.align,
-        characterSpacing: 0.5,
-        lineBreak: false,
-      });
+      const label = headerLabel(c);
+      doc.font(fonts.bold).fontSize(7.5).fillColor(INK);
+      const lines = Math.ceil(doc.widthOfString(label) / (c.w - 16));
+      doc.text(label, x + 8, atY + (lines > 1 ? 6 : 11), { width: c.w - 16, align: c.align, lineGap: 1 });
       x += c.w;
     }
-    return atY + 19;
+    return atY + h + 4;
   }
 
   y = header(y);
 
-  let zebra = false;
+  const descW = COLS[2]!.w - 16;
+  /** One line, never wrapped and never spilling into the next column: shrinks to fit instead. */
+  const fit = (text: string, x: number, atY: number, w: number, align: "left" | "right") => {
+    let size = BODY_PT;
+    while (size > 5.5 && doc.fontSize(size).widthOfString(text) > w) size -= 0.25;
+    doc.fontSize(size).text(text, x, atY + (BODY_PT - size) / 2, { width: w, align, lineBreak: false });
+    doc.fontSize(BODY_PT);
+  };
   for (const r of data.rows) {
+    const isVoid = r.status === "Failed" || r.status === "Reversed";
+    const details =
+      r.description +
+      (r.fee != null && r.debit != null && Math.abs(r.fee - r.debit) > 0.004 ? ` (incl. ${amount(r.fee)} fee)` : "") +
+      (r.status !== "Successful" && !data.card ? ` — ${r.status.toUpperCase()}` : "");
     doc.font(fonts.body).fontSize(BODY_PT);
-    const descLines = Math.min(
-      DESC_MAX_LINES,
-      Math.max(1, Math.ceil(doc.widthOfString(r.description) / (COLS[1]!.w - 10))),
-    );
-    const rowH = descLines > 1 ? 44 : 32;
+    // Measured the way it will be drawn, so a wrapped description never runs into the next row.
+    const descH = Math.min(DESC_MAX_LINES * (LINE_H + 1), doc.heightOfString(details, { width: descW, lineGap: 2 }));
+    const rowH = Math.max(2 * LINE_H + 2, descH) + 11;
     if (y + rowH > contentBottom()) {
       doc.addPage();
-      y = doc.page.margins.top;
-      y = header(y);
-      zebra = false;
+      y = header(doc.page.margins.top);
     }
 
-    if (zebra) doc.rect(left, y, width, rowH).fill(ZEBRA);
-    zebra = !zebra;
-
+    const cy = y + 5;
     let x = left;
-    const cy = y + 4;
-    const put = (text: string, col: typeof COLS[number], opts: Record<string, unknown> = {}) => {
-      doc.text(text, x + 5, cy, { width: col.w - 10, align: col.align, lineBreak: false, ...opts });
-      x += col.w;
-    };
+    const ink = isVoid ? VOID_INK : INK;
 
-    const dateCell = rowDateParts(r.date);
-    doc.font(fonts.body).fontSize(BODY_PT).fillColor(INK);
-    doc.text(dateCell.date, x + 5, cy, { width: COLS[0]!.w - 10, lineBreak: false });
-    if (dateCell.time) {
-      doc.text(dateCell.time, x + 5, cy + 12, { width: COLS[0]!.w - 10, lineBreak: false });
-    }
+    // "01-Sep-" over "2026": the date breaks where the model statement breaks it.
+    const d = statementDate(r.date);
+    const cut = d.lastIndexOf("-");
+    doc.font(fonts.body).fontSize(BODY_PT).fillColor(ink);
+    doc.text(cut > 0 ? d.slice(0, cut + 1) : d, x + 8, cy, { width: COLS[0]!.w - 16, lineBreak: false });
+    if (cut > 0) doc.text(d.slice(cut + 1), x + 8, cy + LINE_H + 2, { width: COLS[0]!.w - 16, lineBreak: false });
     x += COLS[0]!.w;
 
-    const descX = x;
-    const descW = COLS[1]!.w - 10;
-    doc.font(fonts.body).fontSize(BODY_PT).fillColor(INK);
-    doc.text(r.description, descX + 5, cy, {
-      width: descW,
-      lineBreak: true,
-      ellipsis: true,
-      height: DESC_MAX_LINES * 13,
-      lineGap: 0.5,
-    });
-    const provenance = [r.channel, shortReference(r.reference)].filter(Boolean).join("  ·  ");
-    doc.font(fonts.body).fontSize(SUB_PT).fillColor(INK)
-      .text(provenance, descX + 5, y + rowH - 13, { width: descW, lineBreak: false });
+    fit(statementReference(r.reference), x + 8, cy, COLS[1]!.w - 12, "left");
     x += COLS[1]!.w;
 
-    const isVoid = r.status === "Failed" || r.status === "Reversed";
-    doc.font(fonts.bold).fontSize(BODY_PT).fillColor(isVoid ? VOID_INK : INK);
-    put(cell(r.debit), COLS[2]!);
-    doc.fillColor(isVoid ? VOID_INK : CREDIT_INK);
+    doc.text(details, x + 8, cy, { width: descW, height: DESC_MAX_LINES * (LINE_H + 1), ellipsis: true, lineGap: 2 });
+    x += COLS[2]!.w;
+
+    const put = (text: string, col: typeof COLS[number]) => {
+      fit(text, x + 4, cy, col.w - 12, col.align);
+      x += col.w;
+    };
+    doc.fillColor(ink);
     put(cell(r.credit), COLS[3]!);
-    doc.font(fonts.body).fontSize(BODY_PT).fillColor(isVoid ? VOID_INK : INK);
-    put(cell(r.fee), COLS[4]!);
+    put(cell(r.debit), COLS[4]!);
     if (data.card) {
-      // A card has no per-row balance; its last column states the outcome instead.
       const statusInk = r.status === "Successful" ? CREDIT_INK : r.status === "Pending" ? PENDING_INK : isVoid ? FAILED_INK : WARN;
-      doc.font(fonts.bold).fontSize(8.5).fillColor(statusInk);
+      doc.fillColor(statusInk);
       put(r.status, COLS[5]!);
     } else {
-      doc.font(fonts.bold).fontSize(BODY_PT).fillColor(INK);
-      put(r.balance != null ? cell(r.balance) : "—", COLS[5]!);
+      put(r.balance != null ? columnAmount(r.balance) : "—", COLS[5]!);
     }
-
-    // The status sits on the description's second line, beside the channel and reference, so it
-    // belongs to the row rather than to whichever amount column happens to be next to it.
-    if (r.status !== "Successful") {
-      if (!data.card) {
-        const statusInk = r.status === "Pending" ? PENDING_INK : isVoid ? FAILED_INK : WARN;
-        doc.font(fonts.body).fontSize(SUB_PT);
-        const provW = Math.min(descW - 50, doc.widthOfString(provenance));
-        doc.font(fonts.bold).fillColor(statusInk).fontSize(6.5)
-          .text(`  ·  ${r.status.toUpperCase()}`, descX + 5 + provW, y + rowH - 12.5, {
-            width: descW - provW,
-            lineBreak: false,
-          });
-      }
-    }
-
     y += rowH;
-    doc.moveTo(left, y).lineTo(right, y).lineWidth(0.4).strokeColor(RULE).stroke();
   }
 
   if (data.rows.length === 0) {
     doc.font(fonts.body).fontSize(9).fillColor(MUTED)
-      .text("No transactions in this period.", left, y + 12, { width, align: "center" });
+      .text("No transactions in this period.", left, y + 10, { width, align: "center" });
     y += 34;
   }
 
-  if (y + 96 > contentBottom()) {
+  // ── Close: the column header once more, then help and the website ──────────
+  if (y + 120 > contentBottom()) {
     doc.addPage();
     y = doc.page.margins.top;
   }
-  y += 10;
-
-  const panelH = 84;
-  doc.roundedRect(left, y, width, panelH, 6).lineWidth(0.8).strokeColor(RULE).stroke();
-
-  const qrSize = 64;
-  const qrX = left + 12;
-  const qrY = y + 10;
-  if (data.verificationReference && data.qrPng) {
-    doc.image(data.qrPng, qrX, qrY, { width: qrSize, height: qrSize });
-  } else {
-    doc.rect(qrX, qrY, qrSize, qrSize).lineWidth(0.5).strokeColor(RULE).stroke();
-    doc.font(fonts.body).fontSize(6).fillColor(MUTED)
-      .text("Verification\nunavailable", qrX + 6, qrY + 24, { width: qrSize - 12, align: "center" });
-  }
-
-  const vx = qrX + qrSize + 14;
-  const vw = width - (qrSize + 40);
-  doc.font(fonts.bold).fontSize(8).fillColor(INK)
-    .text("VERIFY THIS STATEMENT", vx, y + 12, { characterSpacing: 0.6 });
-  doc.font(fonts.body).fontSize(7.5).fillColor(MUTED).text(
-    data.verificationReference
-      ? `Scan the code, or visit ${verificationUrl(data.verificationReference).replace(/^https?:\/\//, "")} ` +
-        "to confirm the figures on this statement against PulsePay's own records."
-      : "A verification code could not be issued for this copy. The statement is valid; " +
-        "contact support if you need it verified.",
-    vx, y + 25, { width: vw, lineGap: 1 },
-  );
-  if (data.verificationReference) {
-    doc.font(fonts.bold).fontSize(9).fillColor(INK)
-      .text(`Reference: ${data.verificationReference}`, vx, y + 58, { width: vw });
-  }
-  y += panelH;
-
-  y += 10;
-  doc.moveTo(left, y).lineTo(right, y).lineWidth(0.8).strokeColor(BRAND_ACCENT).stroke();
-  doc.font(fonts.bold).fontSize(7).fillColor(MUTED).text(
-    data.truncated
-      ? `END OF PAGE — THIS STATEMENT IS TRUNCATED AT ${data.rows.length} TRANSACTIONS`
-      : `END OF STATEMENT — ${data.totals.count} ${data.totals.count === 1 ? "TRANSACTION" : "TRANSACTIONS"} SHOWN`,
-    left,
-    y + 7,
-    { width, align: "center", characterSpacing: 0.8 },
+  y = header(y + 4) + 10;
+  doc.rect(left, y, width, 26).fill(BRAND);
+  doc.font(fonts.bold).fontSize(8).fillColor(ON_BRAND).text("Need help? ", left + 12, y + 9, { continued: true, lineBreak: false })
+    .font(fonts.body).text("Please ", { continued: true })
+    .font(fonts.bold).text("e-mail: ", { continued: true })
+    .font(fonts.body).text(`${ISSUER.supportEmail} or `, { continued: true })
+    .font(fonts.bold).text("chat: ", { continued: true })
+    .font(fonts.body).text("Support in the PulsePay app");
+  y += 34;
+  doc.font(fonts.bold).fontSize(9.5).fillColor(INK)
+    .text(`${ISSUER.website.replace(/^https?:\/\//, "")} | ${ISSUER.fullName}`, left, y, { lineBreak: false });
+  y += 18;
+  doc.font(fonts.body).fontSize(7).fillColor(MUTED).text(
+    (data.truncated
+      ? `End of page: this statement is truncated at ${data.rows.length} transactions. `
+      : `End of statement: ${plural(data.totals.count, "transaction")} shown. `) +
+      (data.verificationReference
+        ? `Statement reference ${data.verificationReference}. Verify it at ${verificationUrl(data.verificationReference).replace(/^https?:\/\//, "")} ` +
+          "to confirm these figures against PulsePay's own records."
+        : "A verification code could not be issued for this copy; contact support if you need it verified."),
+    left, y, { width: width - 200, lineGap: 1 },
   );
 
+  // ── Every page: the stamp and the page line ────────────────────────────────
   const range = doc.bufferedPageRange();
   const total = range.count;
-
   for (let i = range.start; i < range.start + total; i++) {
     doc.switchToPage(i);
-
     const margins = { ...doc.page.margins };
     doc.page.margins = { top: 0, bottom: 0, left: 0, right: 0 };
 
+    const sw = 196;
+    const sh = 62;
+    const sx = right - sw;
+    const sy = doc.page.height - sh - 16;
     doc.save();
-    doc.rotate(-38, { origin: [doc.page.width / 2, doc.page.height / 2] });
-    doc.font(fonts.bold).fontSize(22).fillColor(BRAND_ACCENT).fillOpacity(0.035)
-      .text("OFFICIAL STATEMENT OF ACCOUNT", 40, doc.page.height / 2 - 20, {
-        width: doc.page.width - 80,
-        align: "center",
-        lineBreak: false,
-      });
-    doc.fillOpacity(1);
+    doc.strokeOpacity(0.5).fillOpacity(0.5);
+    doc.rect(sx, sy, sw, sh).lineWidth(1.6).strokeColor(BRAND_ACCENT).stroke();
     doc.restore();
+    mark(sx + 16, sy + 7, 34, BRAND_ACCENT, 0.45);
+    doc.save();
+    doc.fillOpacity(0.55);
+    doc.font(fonts.bold).fontSize(19).fillColor(MUTED)
+      .text(ISSUER.name.toUpperCase(), sx + 58, sy + 11, { width: sw - 66, characterSpacing: 3.2, lineBreak: false });
+    doc.restore();
+    doc.save();
+    doc.strokeOpacity(0.5);
+    doc.moveTo(sx + 10, sy + 44).lineTo(sx + sw - 10, sy + 44).lineWidth(0.8).strokeColor(BRAND_ACCENT).stroke();
+    doc.restore();
+    doc.save();
+    doc.fillOpacity(0.6);
+    doc.font(fonts.body).fontSize(6.5).fillColor(BRAND_ACCENT)
+      .text(ISSUER.headOffice.toUpperCase(), sx, sy + 49, { width: sw, align: "center", characterSpacing: 1.4, lineBreak: false });
+    doc.restore();
+    doc.fillOpacity(1).strokeOpacity(1);
 
-    const fy = doc.page.height - margins.bottom + 4;
-    doc.moveTo(left, fy - 8).lineTo(right, fy - 8).lineWidth(0.5).strokeColor(RULE).stroke();
-
-    const qrFooter = 30;
-    const hasQr = Boolean(data.verificationReference && data.qrPng);
-    if (hasQr) {
-      doc.image(data.qrPng!, right - qrFooter, fy - 2, { width: qrFooter, height: qrFooter });
-    }
-    const footerTextW = width - (hasQr ? qrFooter + 10 : 0);
-
-    doc.font(fonts.bold).fontSize(7.5).fillColor(INK).text(
-      `Generated by PulsePay (ENICE Group) · Page ${i - range.start + 1} of ${total} · ` +
-        "Official Computer-Generated Document",
-      left,
-      fy,
-      { width: footerTextW, lineBreak: false },
-    );
-
-    doc.font(fonts.body).fontSize(7).fillColor(INK).text(
-      legalDisclaimer(data.period.generatedAt),
-      left, fy + 12, { width: footerTextW, lineGap: 0.5 },
+    const footW = sx - left - 16;
+    doc.font(fonts.bold).fontSize(7).fillColor(INK).text(
+      `Page ${i - range.start + 1} of ${total} · Official Computer-Generated Document`,
+      left, doc.page.height - 50, { width: footW, lineBreak: false },
     );
     doc.font(fonts.body).fontSize(6.5).fillColor(MUTED).text(
-      `${ISSUER.fullName} · ${ISSUER.rcNumber} · ${ISSUER.headOffice} · ${ISSUER.supportEmail} · ${ISSUER.website.replace(/^https?:\/\//, "")}` +
+      `${legalDisclaimer(data.period.generatedAt)} ${ISSUER.fullName} · ${ISSUER.rcNumber} · ${ISSUER.headOffice}` +
         (data.verificationReference ? ` · Verify: ${data.verificationReference}` : ""),
-      left, fy + 30, { width: footerTextW, lineBreak: false },
+      left, doc.page.height - 39, { width: footW, lineGap: 0.5 },
     );
-
     doc.page.margins = margins;
   }
 
   doc.end();
+}
+
+/** The account name as the bank holds it ("PULSEPAY/FAN BASE"), shown as the customer's name. */
+function titleCaseAccountName(accountName: string, fallback: string): string {
+  const name = accountName.replace(/^[^/]*\//, "").trim();
+  if (!name) return fallback;
+  return name.toLowerCase().replace(/(^|[\s\-'’])(\p{Ll})/gu, (_m, sep: string, ch: string) => sep + ch.toUpperCase());
 }
 
 export async function issueStatement(params: {
