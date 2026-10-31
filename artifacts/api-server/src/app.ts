@@ -1816,6 +1816,10 @@ app.use("/api/", generalApiLimiter);
     await runBannerDestinationMigration();
     await runSupportCsatMigration();
     await runSupportOwnershipMigration();
+    // A failed repair must not stop the migrations after it; it runs again on the next start.
+    await import("./cards/kycSync.js")
+      .then((m) => m.requeueRejectedBasicKyc())
+      .catch((e) => logger.warn({ err: e?.message }, "[CardKycSync] registration repair skipped"));
     await runAdminNameRequestMigration();
   } catch (e) {
     logger.warn(

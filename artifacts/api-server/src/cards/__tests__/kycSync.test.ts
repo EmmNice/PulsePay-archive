@@ -1267,8 +1267,13 @@ describe("details only the customer can supply", () => {
     expect(e.code).toBe("KYC_TIER_REQUIRED");
   });
 
-  it("reports city as well, since Swerv requires it and onboarding does not", async () => {
+  it("uses the local government area when the optional city was left blank", async () => {
     await seedUser({ city: null });
+    expect(await kycSync.missingCardDetails(USER)).not.toContain("city");
+  });
+
+  it("reports city only when there is no city and no local government area", async () => {
+    await seedUser({ city: null, lga: null });
     const e = await kycSync.cardEligibilityFor(USER, "USD");
     expect(e.code).toBe("CARD_DETAILS_REQUIRED");
     expect(e.missingDetails).toContain("city");

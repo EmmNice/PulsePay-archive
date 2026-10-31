@@ -655,50 +655,58 @@ describe("getCardTransactions", () => {
 });
 
 describe("createCustomer", () => {
-  it("creates the customer and then submits tier-1 KYC, because Swerv splits them", async () => {
+  const address = { street: "12 Admiralty Way", city: "Lekki", state: "Lagos", postalCode: "106104" };
+  const jane = {
+    firstName: "Jane",
+    lastName: "Doe",
+    email: "j@d.co",
+    bvn: "22222222222",
+    dateOfBirth: "1994-04-12",
+    phone: "08012345678",
+    address,
+  };
+
+  it("creates the customer, then submits tier ONE KYC with the full address (Swerv rejects tier '1')", async () => {
     request
       .mockResolvedValueOnce({ id: "cus_1", first_name: "Jane", last_name: "Doe", email: "j@d.co", status: "ACTIVE" })
       .mockResolvedValueOnce({ message: "ok" });
 
-    const customer = await adapter.createCustomer({
-      firstName: "Jane",
-      lastName: "Doe",
-      email: "j@d.co",
-      bvn: "22222222222",
-      dateOfBirth: "1994-04-12",
-      phone: "08012345678",
-    });
+    const customer = await adapter.createCustomer(jane);
 
     expect(request.mock.calls[0][1]).toBe("/customers");
     expect(request.mock.calls[0][2]).toMatchObject({ firstname: "Jane", lastname: "Doe", email: "j@d.co" });
     expect(request.mock.calls[0][2]).not.toHaveProperty("bvn");
 
     expect(request.mock.calls[1][1]).toBe("/customers/cus_1/kyc");
-    expect(request.mock.calls[1][2]).toMatchObject({
-      tier: "1",
-      information: { bvn: "22222222222", date_of_birth: "1994/04/12", phone_number: "+2348012345678" },
+    expect(request.mock.calls[1][2]).toEqual({
+      tier: "ONE",
+      information: {
+        bvn: "22222222222",
+        date_of_birth: "1994/04/12",
+        phone_number: "+2348012345678",
+        address: "12 Admiralty Way",
+        city: "Lekki",
+        state: "Lagos",
+        postal_code: "106104",
+        country: "NG",
+      },
     });
 
     expect(customer.customerId).toBe("cus_1");
     expect(customer.status).toBe("ACTIVE");
+    expect(customer.kycError).toBeUndefined();
   });
 
-  it("keeps the customer id when the KYC leg fails, so a retry does not duplicate", async () => {
+  it("keeps the customer id and reports the rejected KYC, so the retry submits KYC instead of creating again", async () => {
     request
       .mockResolvedValueOnce({ id: "cus_1", status: "ACTIVE" })
       .mockRejectedValueOnce(new Error("kyc rejected"));
 
-    const customer = await adapter.createCustomer({
-      firstName: "Jane",
-      lastName: "Doe",
-      email: "j@d.co",
-      bvn: "22222222222",
-      dateOfBirth: "1994-04-12",
-      phone: "08012345678",
-    });
+    const customer = await adapter.createCustomer(jane);
 
     expect(customer.customerId).toBe("cus_1");
     expect(customer.status).toBe("PENDING");
+    expect(customer.kycError).toBeTruthy();
   });
 
   it("never logs the BVN", async () => {
@@ -707,27 +715,26 @@ describe("createCustomer", () => {
       .mockResolvedValueOnce({ id: "cus_1", status: "ACTIVE" })
       .mockRejectedValueOnce(new Error("kyc rejected"));
 
-    await adapter.createCustomer({
-      firstName: "Jane",
-      lastName: "Doe",
-      email: "j@d.co",
-      bvn: "22222222222",
-      dateOfBirth: "1994-04-12",
-      phone: "08012345678",
-    });
+    await adapter.createCustomer(jane);
 
     const logged = errorSpy.mock.calls.flat().join(" ");
     expect(logged).not.toContain("22222222222");
   });
 
+  it.each([
+    ["no BVN", { bvn: "" }],
+    ["a short BVN", { bvn: "1234" }],
+    ["no email", { email: "" }],
+    ["no postcode", { address: { ...address, postalCode: "" } }],
+    ["no address", { address: undefined }],
+  ])("creates nothing at Swerv with %s", async (_label, change) => {
+    await expect(adapter.createCustomer({ ...jane, ...(change as object) })).rejects.toBeInstanceOf(ValidationError);
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("throws when Swerv returns no customer id", async () => {
     request.mockResolvedValueOnce({ message: "queued" });
-    await expect(
-      adapter.createCustomer({
-        firstName: "J", lastName: "D", email: "j@d.co",
-        bvn: "1", dateOfBirth: "1990-01-01", phone: "08012345678",
-      }),
-    ).rejects.toBeInstanceOf(ValidationError);
+    await expect(adapter.createCustomer(jane)).rejects.toBeInstanceOf(ValidationError);
   });
 });
 
@@ -748,6 +755,7 @@ describe("verifyCustomerAddress", () => {
 
     expect(request.mock.calls[0][1]).toBe("/customers/cus_1/kyc");
     expect(request.mock.calls[0][2]).toMatchObject({
+      tier: "ONE",
       information: { address: "12 Admiralty Way", city: "Lagos", state: "Lagos", country: "NG" },
       document: { document: "https://example.com/doc.jpg", document_type: "NIN" },
     });

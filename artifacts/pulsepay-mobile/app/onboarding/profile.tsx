@@ -11,6 +11,7 @@ import { FormInput } from '@/components/FormInput';
 import { DatePickerField } from '@/components/DatePickerField';
 import { AppDialog } from '@/components/AppDialog';
 import { useAuth } from '@/context/AuthContext';
+import { isValidNigerianPostcode } from '@workspace/kyc-tier2';
 import { registrationHref } from '@/lib/registrationGate';
 import {
   clearProfileDraft,
@@ -191,6 +192,10 @@ export default function OnboardingProfileScreen() {
       setFieldError('Select your state and local government area.');
       return;
     }
+    if (postalCode.trim() && !isValidNigerianPostcode(postalCode.trim())) {
+      setFieldError('A Nigerian postcode is 6 digits, like 100001.');
+      return;
+    }
     submit.mutate();
   };
 
@@ -293,7 +298,8 @@ export default function OnboardingProfileScreen() {
 
         <FormInput
           label="Postcode (needed for a card)"
-          placeholder="Required to create a card"
+          placeholder="6 digits, like 100001"
+          help="Our card partner needs it to set up any PulsePay card."
           value={postalCode}
           onChangeText={setPostalCode}
           keyboardType="number-pad"

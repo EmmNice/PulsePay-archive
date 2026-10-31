@@ -247,6 +247,11 @@ export interface CustomerDTO {
   status: CustomerStatus;
   cardEligible?: boolean;
   providerTier?: string;
+  /**
+   * Set when the customer record was created but the identity (KYC) submission that follows was
+   * rejected. The caller must treat registration as unfinished and submit KYC again.
+   */
+  kycError?: string;
 }
 
 /** Verified fields used only for an optional, exact provider-customer reconciliation lookup. */

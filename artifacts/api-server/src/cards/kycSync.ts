@@ -99,6 +99,44 @@ export async function enqueueAllApprovedTiers(userId: string, reason?: string): 
   }
 }
 
+/*
+ * Repair for customers registered before the tier fix.
+ *
+ * Registration used to send KYC as tier "1", which Swerv rejects ("Invalid kyc tier: 1"). The
+ * customer record was created, the error was only logged, and the sync row was marked synced, so
+ * those customers sit at Swerv as PENDING with no identity on file and nothing retries them.
+ * This puts them back in the queue as an unfinished KYC on the existing record (never a second
+ * create). Safe to run on every start: a row it has reset is no longer "synced", and a customer
+ * whose KYC lands is no longer PENDING.
+ */
+export async function requeueRejectedBasicKyc(): Promise<number> {
+  const result = await db.execute(sql`
+    WITH stuck AS (
+      UPDATE provider_customers
+         SET synced_kyc_tier = 0, updated_at = now()
+       WHERE provider = 'swerv'
+         AND upper(coalesce(status, '')) = 'PENDING'
+         AND coalesce(tier, '') = ''
+         AND synced_kyc_tier = 1
+         AND EXISTS (SELECT 1 FROM card_kyc_sync s
+                      WHERE s.user_id = provider_customers.user_id AND s.provider = 'swerv'
+                        AND s.tier = 1 AND s.status = 'synced' AND s.operation = 'create_customer')
+      RETURNING user_id
+    )
+    UPDATE card_kyc_sync
+       SET status = 'pending', attempts = 0, next_attempt_at = now(), synced_at = NULL,
+           operation = 'requeue_rejected_basic_kyc',
+           last_error = 'requeued: registration KYC was rejected by the issuer (tier "1")',
+           updated_at = now()
+     WHERE provider = 'swerv' AND tier = 1 AND status = 'synced'
+       AND user_id IN (SELECT user_id FROM stuck)
+    RETURNING user_id
+  `);
+  const n = ((result as any)?.rows ?? []).length;
+  if (n > 0) console.warn(`[CardKycSync] requeued ${n} customer(s) whose registration KYC the issuer had rejected`);
+  return n;
+}
+
 export async function retryCardKycNow(userId: string, reason?: string): Promise<void> {
   try {
     const result = await db.execute(sql`
@@ -420,7 +458,9 @@ export async function buildVerifiedProfile(
   }
 
   const street = user.streetAddress?.trim();
-  const city = user.city?.trim();
+  // The local government area stands in for a city the customer left blank: it is required and
+  // validated at onboarding, and Swerv rejects KYC without a city.
+  const city = user.city?.trim() || user.lga?.trim();
   const state = user.state?.trim();
   const postalCode = user.postalCode?.trim();
   if (street && city && state) {
@@ -686,8 +726,16 @@ async function syncOne(
   if (!cardIssuingConfigured(KYC_SYNC_CURRENCY)) return { kind: "skipped", detail: `${provider} is not configured` };
   const built = await buildVerifiedProfile(userId, tier);
   if (!built.ok) return { kind: "skipped", detail: `${built.refusal}: ${built.detail}` };
-  if (tier >= FULL_KYC_TIER && !built.profile.address?.postalCode) {
-    return { kind: "skipped", detail: "missing_address: FULL KYC requires street, city, state and postalCode" };
+  // Swerv's lowest tier needs the full address too, so nothing is registered without it. The
+  // refusal is revived when the customer adds the missing detail (retryCardKycNow).
+  if (!built.profile.address?.postalCode) {
+    return { kind: "skipped", detail: "missing_address: Swerv KYC requires street, city, state and postalCode" };
+  }
+  if (!/^\d{11}$/.test(built.profile.bvn ?? "")) {
+    return { kind: "skipped", detail: "identity_not_verified: no readable BVN on file to send to the card issuer" };
+  }
+  if (!built.profile.email) {
+    return { kind: "skipped", detail: "missing_name: no email on file to register with the card issuer" };
   }
 
   const issuer = cardIssuerFor(KYC_SYNC_CURRENCY);
@@ -701,9 +749,20 @@ async function syncOne(
         firstName: built.profile.firstName, lastName: built.profile.lastName,
         email: built.profile.email, bvn: built.profile.bvn ?? "",
         dateOfBirth: built.profile.dateOfBirth ?? "", phone: built.profile.phone,
+        address: {
+          street: built.profile.address.street,
+          city: built.profile.address.city,
+          state: built.profile.address.state,
+          postalCode: built.profile.address.postalCode,
+        },
       });
-      await saveProviderCustomer({ userId, provider, customerId: customer.customerId, syncedKycTier: 1, status: customer.status, tier: customer.providerTier ?? null, cardEligible: customer.cardEligible ?? null });
+      // The record exists either way. Only a KYC Swerv accepted counts as tier 1 delivered.
+      await saveProviderCustomer({ userId, provider, customerId: customer.customerId, syncedKycTier: customer.kycError ? 0 : 1, status: customer.status, tier: customer.providerTier ?? null, cardEligible: customer.cardEligible ?? null });
       await markCustomerMappingAccepted?.();
+      if (customer.kycError) {
+        // Retried as a KYC submission on the existing customer, never a second create.
+        return { kind: "failed", detail: `customer created but KYC was rejected: ${customer.kycError}` };
+      }
       if (tier > 1) return { kind: "advanced", operation: "create_customer", detail: `customer created; tier ${tier} FULL KYC is queued for the next claimed pass` };
       return { kind: "synced", operation: "create_customer" };
     }
@@ -849,6 +908,7 @@ export async function missingCardDetails(userId: string): Promise<string[]> {
     .select({
       streetAddress: users.streetAddress,
       city: users.city,
+      lga: users.lga,
       state: users.state,
       postalCode: users.postalCode,
     })
@@ -858,7 +918,7 @@ export async function missingCardDetails(userId: string): Promise<string[]> {
   if (!u) return [];
   const missing: string[] = [];
   if (!u.streetAddress?.trim()) missing.push("street");
-  if (!u.city?.trim()) missing.push("city");
+  if (!u.city?.trim() && !u.lga?.trim()) missing.push("city");
   if (!u.state?.trim()) missing.push("state");
   if (!u.postalCode?.trim()) missing.push("postalCode");
   return missing;

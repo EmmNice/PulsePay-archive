@@ -475,8 +475,27 @@ export class SwervAdapter implements IPaymentProvider {
     bvn: string;
     dateOfBirth: string;
     phone: string;
+    address?: { street: string; city: string; state: string; postalCode: string };
   }): Promise<CustomerDTO> {
     const op = "createCustomer";
+    /*
+     * Everything Swerv's tier ONE KYC needs is checked before the customer record is created.
+     * Tested against the Swerv sandbox: tier "1" is rejected ("Invalid kyc tier: 1"), and tier
+     * "ONE" also requires address, city, state and postal_code. Creating the record and then
+     * failing the KYC left customers registered as PENDING with no identity on file.
+     */
+    const missing: string[] = [];
+    if (!params.firstName?.trim()) missing.push("firstName");
+    if (!params.lastName?.trim()) missing.push("lastName");
+    if (!params.email?.trim()) missing.push("email");
+    if (!/^\d{11}$/.test(params.bvn ?? "")) missing.push("bvn");
+    if (!params.address?.street?.trim()) missing.push("address.street");
+    if (!params.address?.city?.trim()) missing.push("address.city");
+    if (!params.address?.state?.trim()) missing.push("address.state");
+    if (!params.address?.postalCode?.trim()) missing.push("address.postalCode");
+    if (missing.length) {
+      throw new ValidationError(PROVIDER, `createCustomer: missing or invalid ${missing.join(", ")}`);
+    }
     let dateOfBirth: string;
     let phoneNumber: string;
     try {
@@ -488,6 +507,7 @@ export class SwervAdapter implements IPaymentProvider {
         err instanceof Error ? err.message : "Customer identity details are invalid",
       );
     }
+    const address = params.address!;
 
     try {
       const created = await swervClient.request<SwervCustomer>("POST", "/customers", {
@@ -502,27 +522,28 @@ export class SwervAdapter implements IPaymentProvider {
         throw new ValidationError(PROVIDER, "POST /customers returned no customer id");
       }
 
-      let kycOk = true;
+      let kycError: string | undefined;
       try {
         await swervClient.request<SwervSuccessResponse>(
           "POST",
           `/customers/${encodeURIComponent(customerId)}/kyc`,
           {
-            tier: "1",
+            tier: SWERV_KYC_TIER_BASIC,
             information: {
               bvn: params.bvn,
               date_of_birth: dateOfBirth,
               phone_number: phoneNumber,
+              address: address.street.trim(),
+              city: address.city.trim(),
+              state: address.state.trim(),
+              postal_code: address.postalCode.trim(),
               country: "NG",
             },
           },
         );
       } catch (kycErr) {
-        kycOk = false;
-        console.error(
-          `[Swerv] customer ${customerId} created but tier-1 KYC submission failed: ` +
-            `${kycErr instanceof Error ? kycErr.message : String(kycErr)}`,
-        );
+        kycError = kycErr instanceof Error ? kycErr.message : String(kycErr);
+        console.error(`[Swerv] customer ${customerId} created but tier ONE KYC submission failed: ${kycError}`);
       }
 
       return {
@@ -530,9 +551,10 @@ export class SwervAdapter implements IPaymentProvider {
         firstName: created.first_name ?? params.firstName,
         lastName: created.last_name ?? params.lastName,
         email: created.email ?? params.email,
-        status: kycOk ? this.toCustomerStatus(created) : "PENDING",
+        status: kycError ? "PENDING" : this.toCustomerStatus(created),
         cardEligible: undefined,
         providerTier: created.tier,
+        ...(kycError ? { kycError } : {}),
       };
     } catch (err) {
       throw this.fail(err, op);
@@ -550,7 +572,7 @@ export class SwervAdapter implements IPaymentProvider {
   }): Promise<CustomerDTO> {
     try {
       const body: Record<string, unknown> = {
-        tier: "1",
+        tier: SWERV_KYC_TIER_BASIC,
         information: {
           address: params.address,
           city: params.city,

@@ -40,6 +40,7 @@ import { internalError } from "./http-errors";
 import { welcomeEmailHtml, WELCOME_EMAIL_SUBJECT } from "./email";
 import { enqueueEmail } from "./email/outbox.js";
 import * as cardKycSync from "./cards/kycSync.js";
+import { isValidNigerianPostcode } from "@workspace/kyc-tier2";
 
 /** In order. A customer's position is an index into this. */
 /**
@@ -590,6 +591,11 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
        * — and gave them nothing to change. The shared version names the actual
        * requirement.
        */
+      // Same rule as the card screen (/api/cards/postal-code). The card issuer rejects anything else.
+      if (postalCode && !isValidNigerianPostcode(postalCode)) {
+        res.status(400).json({ code: "POSTAL_CODE_INVALID", message: "A Nigerian postcode is 6 digits, like 100001." });
+        return;
+      }
       const streetProblem = validateStreet(street);
       if (streetProblem) {
         res.status(400).json({ code: "ADDRESS_INVALID", message: streetProblem });
@@ -640,7 +646,7 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
          * Only written when supplied, so a customer returning to this screen for an unrelated edit
          * cannot blank a postcode they gave earlier by submitting the form without it.
          */
-        ...(postalCode ? { postalCode } : {}),
+        ...(postalCode ? { postalCode, postalCodeSource: "USER_ENTERED" } : {}),
         address: composed,
         onboardingStep: "COMPLETE",
         updatedAt: new Date(),
@@ -665,7 +671,12 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
        * Fire-and-forget: rescheduling a background job must not fail the save the customer just
        * made, and `retryCardKycNow` never throws.
        */
-      void cardKycSync.retryCardKycNow(userId, "profile saved").catch(() => {});
+      // Queue every tier the customer has reached, then pull any waiting row forward, as the card
+      // screen's postcode route does.
+      void cardKycSync
+        .enqueueAllApprovedTiers(userId, "profile_saved")
+        .catch(() => {})
+        .finally(() => cardKycSync.retryCardKycNow(userId, "profile saved").catch(() => {}));
 
       /*
        * Welcome email fires HERE, and only here — the one point where onboarding
