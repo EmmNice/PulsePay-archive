@@ -15615,7 +15615,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         message,
         priorTurns.filter((t) => t.role === "user").map((t) => t.text),
       );
-      if (language) turnInstructions.push(language);
+      turnInstructions.push(language);
       if (turnInstructions.length) context.turnInstructions = turnInstructions;
 
       /*

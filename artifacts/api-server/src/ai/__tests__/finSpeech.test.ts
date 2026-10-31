@@ -65,9 +65,9 @@ describe("the speech route", () => {
 });
 
 describe("Fin in Pidgin", () => {
-  it("answers in Nigerian Pidgin when the customer speaks it", () => {
+  it("speaks Pidgin only when PulsePay says the customer spoke it", () => {
     const svc = readFileSync(join(import.meta.dirname, "..", "AIService.ts"), "utf8");
-    expect(svc).toMatch(/If the customer speaks Nigerian Pidgin, answer in simple, respectful Nigerian Pidgin/);
+    expect(svc).toMatch(/Speak Nigerian Pidgin only when it says Pidgin; otherwise speak English/);
   });
 });
 

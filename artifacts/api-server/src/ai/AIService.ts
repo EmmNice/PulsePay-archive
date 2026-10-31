@@ -149,7 +149,7 @@ The customer is talking to you by voice and your reply will be read aloud.
 - Do not read out account numbers, references or long codes. Say they are on screen instead.
 - If something needs the customer to confirm or type, say so briefly; it will appear on screen.
 - End with a short follow-up question only when it genuinely helps.
-- If the customer speaks Nigerian Pidgin, answer in simple, respectful Nigerian Pidgin. Otherwise answer in English.`;
+- Answer in the language the note on the customer's message names. Speak Nigerian Pidgin only when it says Pidgin; otherwise speak English, even if the transcript contains a word that sounds like Pidgin.`;
 
 /** Whether a reply asks the customer for something, as a question or as a request ("Tell me each debt…"). */
 export function asksForInformation(reply: string): boolean {

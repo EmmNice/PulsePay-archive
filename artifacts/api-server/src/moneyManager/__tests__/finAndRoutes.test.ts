@@ -158,6 +158,7 @@ describe("Fin answers in the customer's language", () => {
   it("replies in Pidgin to Pidgin, typed or spoken", async () => {
     const { buildFinVoiceStandard } = await import("../../ai/prompts/finVoice.js");
     expect(buildFinVoiceStandard()).toContain("your whole reply is in simple, respectful Nigerian Pidgin");
+    expect(buildFinVoiceStandard()).toContain("Never switch to Pidgin because a word looks like Pidgin");
   });
 
   it("recognises Pidgin, and does not mistake English for it", async () => {
@@ -165,20 +166,47 @@ describe("Fin answers in the customer's language", () => {
     for (const m of ["Abeg, how much I fit spend till my next salary?", "wetin I spend for data", "I don pay my DStv?", "how far, my money dey ok?"]) {
       expect(looksLikePidgin(m), m).toBe(true);
     }
-    for (const m of ["How much can I spend until payday?", "What did I spend on data in October?", "Is my Dangote shares payment done?"]) {
+    for (const m of [
+      "How much can I spend until payday?",
+      "What did I spend on data in October?",
+      "Is my Dangote shares payment done?",
+      // Each of these used to be answered in Pidgin.
+      "I don't know how much I spent last week",
+      "I don't think I can go to the market, am I over budget?",
+      "How far can my money go this month?",
+      "I am going to pay my rent, can I afford it?",
+      "Don't send anything, just tell me my balance",
+      "You don't need to explain, I just want plenty of savings",
+      "Can I fit a new phone into my budget?",
+      "I am not sure if I should go ahead with the loan",
+      "Please go over my spending for me",
+      "What am I spending the most on?",
+      "How I go about saving for a car is my question",
+      "Should I go to the bank or pay online?",
+      "I suppose I should save more",
+      "That makes sense, thanks",
+      "I want 50k for a new phone",
+      "Where did all my money go?",
+      "If I go ahead with the loan, can I still pay rent?",
+    ]) {
       expect(looksLikePidgin(m), m).toBe(false);
+    }
+    for (const m of ["I dey owe Carbon 50k", "my money dey reach month end?", "make I save small small", "na how much I spend for October?", "e go reach?", "no vex, show me my balance", "I wan gather 200k for my wedding", "How I go take manage my salary of 70k?", "my salary na 95k for month, I go pay tax?", "I fit afford 70k shoe this month?", "My money go reach month end?"]) {
+      expect(looksLikePidgin(m), m).toBe(true);
     }
     const { languageInstruction, PIDGIN_TURN_INSTRUCTION, ENGLISH_TURN_INSTRUCTION } = await import("../../fin/language.js");
     expect(languageInstruction("wetin I spend?", [])).toBe(PIDGIN_TURN_INSTRUCTION);
     // Back to English after a Pidgin exchange.
     expect(languageInstruction("What bills do I have?", ["abeg how much I fit spend"])).toBe(ENGLISH_TURN_INSTRUCTION);
-    expect(languageInstruction("What bills do I have?", ["How much can I spend?"])).toBeNull();
+    // English is always stated, so the model never chooses Pidgin by itself.
+    expect(languageInstruction("What bills do I have?", ["How much can I spend?"])).toBe(ENGLISH_TURN_INSTRUCTION);
     const routes = read("routes", "routes.ts");
-    expect(routes).toContain("if (language) turnInstructions.push(language);");
+    expect(routes).toContain("turnInstructions.push(language);");
     const { replyLanguageFor } = await import("../../fin/language.js");
     expect(replyLanguageFor("abeg wetin I spend", [])).toBe("pidgin");
     expect(replyLanguageFor("What bills do I have?", ["wetin I spend"])).toBe("english");
-    expect(replyLanguageFor("What bills do I have?", [])).toBeNull();
+    expect(replyLanguageFor("What bills do I have?", [])).toBe("english");
+    expect(replyLanguageFor("I don't know what I spent", [])).toBe("english");
     const ai = read("ai", "AIService.ts");
     expect(ai).toContain('`${safeMessage}\\n\\n(Reply in Nigerian Pidgin.)`');
     expect(ai).toContain('`${safeMessage}\\n\\n(Reply in English.)`');
