@@ -1,24 +1,37 @@
-import { and, eq, isNull, ne, or, sql, type SQL } from "drizzle-orm";
-import { users } from "@workspace/db";
+import { and, ne, sql, type SQL } from "drizzle-orm";
+import { staffAccounts } from "@workspace/db";
 import { db } from "./db";
 
 export type ApproverRole = "super" | "finance" | "compliance";
 
-export function holdsApproverRole(role: ApproverRole | null | undefined): SQL | undefined {
+const hasRole = (role: string): SQL => sql`${staffAccounts.roles} @> ${JSON.stringify([role])}::jsonb`;
+
+/**
+ * Roles that can approve an action needing `role`. Must agree with `canApprove` in fourEyes.ts.
+ * No role (or an unknown one) means any staff member with at least one role.
+ */
+export function holdsApproverRole(role: ApproverRole | null | undefined): SQL {
   switch (role) {
     case "finance":
-      return or(eq(users.isSuperAdmin, true), eq(users.isFinanceAdmin, true));
+      return sql`(${hasRole("super_admin")} OR ${hasRole("finance")})`;
     case "compliance":
-      return or(eq(users.isSuperAdmin, true), eq(users.isComplianceAdmin, true));
+      return sql`(${hasRole("super_admin")} OR ${hasRole("compliance")})`;
     case "super":
-      return eq(users.isSuperAdmin, true);
+      return hasRole("super_admin");
     default:
-      return undefined;
+      return sql`jsonb_array_length(${staffAccounts.roles}) > 0`;
   }
 }
 
 type Database = Pick<typeof db, "select">;
 
+/**
+ * Active staff accounts, other than the actor, who could approve an action needing `approverRole`.
+ *
+ * Staff live in `staff_accounts`. This used to count admin flags on the customer `users` table,
+ * which no longer reflects who can sign in to the console, so dual control could report "no other
+ * approver" and offer the single-person emergency override.
+ */
 export async function countOtherActiveAdmins(
   actorId: string,
   approverRole?: ApproverRole | null,
@@ -26,13 +39,12 @@ export async function countOtherActiveAdmins(
 ): Promise<number> {
   const [row] = await database
     .select({ count: sql<number>`cast(count(*) as int)` })
-    .from(users)
+    .from(staffAccounts)
     .where(
       and(
-        eq(users.isAdmin, true),
-        ne(users.id, actorId),
+        sql`${staffAccounts.status} = 'ACTIVE'`,
+        ne(staffAccounts.id, actorId),
         holdsApproverRole(approverRole),
-        or(eq(users.isSuspended, false), isNull(users.isSuspended)),
       ),
     );
   return row?.count ?? 0;

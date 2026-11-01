@@ -11,7 +11,9 @@ import { db } from "../db";
 import { isProduction } from "../env";
 import { emailDeliverable, sendEmail } from "../email/send";
 import { staffInviteEmailHtml } from "../email";
-import { getClientIp } from "../securityTelemetry";
+import { getClientIp, logSecurityEvent } from "../securityTelemetry";
+import { sharedRateLimitStore } from "../rateLimitStore";
+import { adminIpAllowlist } from "../adminIpAllowlist";
 import {
   ASSIGNABLE_DEPARTMENTS,
   readDepartment,
@@ -114,9 +116,35 @@ const otpLimiter = rateLimit({
   message: { message: "Too many attempts. Please wait and try again." },
 });
 
-export function registerStaffRoutes(app: Express): void {
+// Failed sign-ins per staff email. The IP limiter alone allows unlimited guessing from many addresses.
+const accountLoginLimiter = rateLimit({
+  store: sharedRateLimitStore("staff-login-account"),
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  skipSuccessfulRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => normaliseEmail(req.body?.email) || "no-email",
+  message: { message: "Too many attempts for this account. Please wait 15 minutes and try again." },
+});
 
-  app.post("/api/staff/auth/login", authLimiter, async (req: Request, res: Response) => {
+export function registerStaffRoutes(app: Express): void {
+  // Same allowlist as /api/admin, so sign-in, invites and role changes are covered too.
+  app.use(
+    "/api/staff",
+    adminIpAllowlist({
+      onRefused: ({ ip, path }) => {
+        logSecurityEvent("admin_ip_refused", {
+          ipAddress: ip,
+          endpoint: path,
+          details: `Staff request refused: ${ip} is not in ADMIN_ALLOWED_IPS`,
+        }).catch(() => {});
+      },
+    }),
+  );
+
+
+  app.post("/api/staff/auth/login", authLimiter, accountLoginLimiter, async (req: Request, res: Response) => {
     try {
       const email = normaliseEmail(req.body?.email);
       const password = typeof req.body?.password === "string" ? req.body.password : "";

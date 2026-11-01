@@ -213,7 +213,7 @@ import {
   VERIFICATION_SUCCEEDED_CUSTOMER_MESSAGE,
   type FieldChange,
 } from "../profileChangeRequests";
-import { validateDocumentBytes } from "../documentBytes";
+import { contentTypeForFormat, sniffDocumentFormat, validateDocumentBytes } from "../documentBytes";
 import { scheduleNamePatch } from "../nameChangeSchedule";
 import {
   applyNameChangeNow,
@@ -481,6 +481,9 @@ import {
   recordAdminFailedAttempt,
   accountLookupLimiter,
   statementVerifyLimiter,
+  exportLimiter,
+  MAX_EXPORT_DAYS,
+  neutraliseCsvFormula,
 } from "../security";
 import {
   reconcileBoundIdempotencyKeys,
@@ -1034,9 +1037,9 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/diag/readiness", async (_req, res) => {
+  const buildReadiness = async () => {
     const recentVends = await bills.recentBillVends(10).catch(() => []);
-    res.json(computeReadiness(process.env, {
+    return computeReadiness(process.env, {
       psbWaasEnabled: psbWaas.psbWaasEnabled,
       psbVasEnabled: psbVas.psbVasEnabled,
       psbVasRecoveryEnabled: psbVas.psbVasRecoveryEnabled,
@@ -1064,7 +1067,14 @@ export async function registerRoutes(
       documentStorageDurable: StorageService.isDurable,
       documentStorageProvider: StorageService.providerName,
       recentBillVends: recentVends,
-    }));
+    });
+  };
+
+  // Public: whether the service is ready, nothing more. Provider hosts, missing settings, the
+  // deployed commit and recent bill activity are on the admin route below.
+  app.get("/api/diag/readiness", async (_req, res) => {
+    const report = await buildReadiness();
+    res.json({ ready: report.ready, blockingCount: report.blockingCount });
   });
 
 
@@ -1244,8 +1254,8 @@ export async function registerRoutes(
     requireDualControl(action, {
       store: dualControlStore,
       actorOf: (req: any) => {
-        const id = getUserId(req);
-        return id ? { id, email: req.user?.email ?? undefined } : null;
+        const id = req.staff?.id ?? getUserId(req);
+        return id ? { id, email: req.staff?.email ?? req.user?.email ?? undefined } : null;
       },
       countEligibleApprovers: (actorId, approverRole) =>
         countOtherActiveAdmins(actorId, approverRole),
@@ -2304,6 +2314,8 @@ export async function registerRoutes(
   const isComplianceAdminMiddleware = requireAdminRole("Compliance Admin", (u) => !!(u?.isSuperAdmin || u?.isComplianceAdmin));
   const isSupportAdminMiddleware = requireAdminRole("Support Admin", (u) => !!(u?.isSuperAdmin || u?.isSupportAdmin));
   const isCardAdminMiddleware = requireAdminRole("Card Admin", (u) => !!(u?.isSuperAdmin || u?.isCardAdmin));
+  /** Bulk customer data exports (CSV). */
+  const isExportAdminMiddleware = requireAdminRole("Export Admin", (u) => !!(u?.isSuperAdmin || u?.isFinanceAdmin || u?.isComplianceAdmin));
   /** Home-screen content and promo banners: what every customer sees first. Super admin or operations. */
   const isContentAdminMiddleware = async (req: any, res: any, next: any) => {
     const identity = await authenticateStaffAdmin(req, res);
@@ -2341,6 +2353,10 @@ export async function registerRoutes(
       }),
     );
   }
+
+  app.get("/api/admin/diag/readiness", isAdminMiddleware, async (_req, res) => {
+    res.json(await buildReadiness());
+  });
 
   app.get(["/api/diag/swerv", "/api/admin/diag/swerv"], isAdminMiddleware, async (_req, res) => {
     const { paymentConfig: cfg } = await import("../payment/config/PaymentConfig.js");
@@ -4980,9 +4996,12 @@ export async function registerRoutes(
       try {
         const userId = getUserId(req);
         if (!req.file) return res.status(400).json({ message: "No file provided" });
-        const b64 = req.file.buffer.toString("base64");
-        const mime = req.file.mimetype || "image/jpeg";
-        const dataUrl = `data:${mime};base64,${b64}`;
+        // Trust the bytes, not the client's MIME type, so an SVG or HTML file can't be stored as a photo.
+        const format = sniffDocumentFormat(req.file.buffer);
+        if (format !== "png" && format !== "jpeg" && format !== "webp") {
+          return res.status(400).json({ message: "Please upload a JPG, PNG or WebP image." });
+        }
+        const dataUrl = `data:${contentTypeForFormat(format)};base64,${req.file.buffer.toString("base64")}`;
         const [updated] = await db
           .update(users)
           .set({ profileImageUrl: dataUrl, updatedAt: new Date() } as any)
@@ -4996,6 +5015,9 @@ export async function registerRoutes(
     });
   });
 
+  // The 5 MB upload limit, base64-encoded.
+  const MAX_AVATAR_DATA_URL = 7_000_000;
+
   app.patch("/api/auth/profile/avatar-url", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -5003,7 +5025,9 @@ export async function registerRoutes(
       if (!avatarUrl || typeof avatarUrl !== "string") {
         { res.status(400).json({ message: "avatarUrl is required" }); return; }
       }
-      const allowed = avatarUrl.startsWith("https://api.dicebear.com/") || avatarUrl.startsWith("data:");
+      const allowed =
+        avatarUrl.startsWith("https://api.dicebear.com/") ||
+        (/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(avatarUrl) && avatarUrl.length <= MAX_AVATAR_DATA_URL);
       if (!allowed) { res.status(400).json({ message: "Invalid avatar URL" }); return; }
       const [updated] = await db
         .update(users)
@@ -6561,6 +6585,8 @@ export async function registerRoutes(
         { res.status(400).json({ message: "Address document already submitted — awaiting admin review" }); return; }
       }
       if (!req.file) { res.status(400).json({ message: "No document file uploaded" }); return; }
+      const fileProblem = validateDocumentBytes(req.file.buffer, req.file.originalname ?? "document");
+      if (fileProblem) { res.status(400).json({ code: fileProblem.code, message: fileProblem.message }); return; }
 
       let storedKey: string;
       try {
@@ -7154,6 +7180,11 @@ export async function registerRoutes(
           res.status(400).json({ code: "DOCUMENT_REQUIRED", message: "Attach a recent utility bill as proof of address." });
           return;
         }
+        const proofProblem = validateDocumentBytes(req.file.buffer, req.file.originalname || "proof-of-address");
+        if (proofProblem) {
+          res.status(400).json({ code: proofProblem.code, message: proofProblem.message });
+          return;
+        }
 
         let documentKey: string;
         try {
@@ -7249,6 +7280,8 @@ export async function registerRoutes(
       const file = await StorageService.getDocument(claim.docPath);
       if (!file) { res.status(404).json({ message: "Document not found" }); return; }
       res.setHeader("Content-Type", file.contentType || "application/octet-stream");
+      res.setHeader("Content-Disposition", "inline");
+      res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Cache-Control", "no-store, private");
       res.send(file.body);
     } catch (e: any) {
@@ -18641,12 +18674,13 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         return;
       }
 
-      const approver = await storage.getUserById(approverId);
+      // Roles come from the staff session; staff accounts are not rows in `users`.
+      const flags = req.staffFlags;
       const verdict = canApprove({ requestedBy: row.requestedBy, approverRole: approverRoleFor(row.actionKey) }, {
         id: approverId,
-        isSuperAdmin: approver?.isSuperAdmin,
-        isFinanceAdmin: approver?.isFinanceAdmin,
-        isComplianceAdmin: approver?.isComplianceAdmin,
+        isSuperAdmin: !!flags?.isSuperAdmin,
+        isFinanceAdmin: !!flags?.isFinanceAdmin,
+        isComplianceAdmin: !!flags?.isComplianceAdmin,
       });
       if (!verdict.ok) {
         logSecurityEvent("admin_dual_control_refused", {
@@ -18669,7 +18703,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         .set({
           state: target,
           approvedBy: approverId,
-          approvedByEmail: approver?.email ?? null,
+          approvedByEmail: req.staff?.email ?? null,
           approvedAt: new Date(),
           decidedAt: new Date(),
         })
@@ -19388,10 +19422,12 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.get("/api/admin/export", isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/export", isExportAdminMiddleware, exportLimiter, async (req: any, res) => {
     try {
       const { type = "transactions", days = "30" } = req.query as Record<string, string>;
-      const since = new Date(Date.now() - parseInt(days) * 24 * 60 * 60 * 1000);
+      const periodDays = Math.min(Math.max(parseInt(days, 10) || 30, 1), MAX_EXPORT_DAYS);
+      const since = new Date(Date.now() - periodDays * 24 * 60 * 60 * 1000);
+      const csvCell = (v: unknown) => `"${neutraliseCsvFormula(String(v)).replace(/"/g, '""')}"`;
       let csvRows: string[] = [];
 
       if (type === "users") {
@@ -19400,7 +19436,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           kycTier: users.kycTier, isAdmin: users.isAdmin, createdAt: users.createdAt,
         }).from(users).orderBy(desc(users.createdAt)).limit(5000);
         csvRows = ["ID,Email,First Name,Last Name,KYC Tier,Is Admin,Created At",
-          ...rows.map(r => [r.id, r.email ?? "", r.firstName ?? "", r.lastName ?? "", r.kycTier, r.isAdmin ? "Yes" : "No", r.createdAt?.toISOString() ?? ""].map(v => `"${String(v).replace(/"/g, '""')}"`).join(","))];
+          ...rows.map(r => [r.id, r.email ?? "", r.firstName ?? "", r.lastName ?? "", r.kycTier, r.isAdmin ? "Yes" : "No", r.createdAt?.toISOString() ?? ""].map(csvCell).join(","))];
       } else if (type === "transactions") {
         const rows = await db.select({
           id: transactions.id, type: transactions.type, amount: transactions.amount,
@@ -19408,15 +19444,16 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           fromWalletId: transactions.fromWalletId, toWalletId: transactions.toWalletId,
         }).from(transactions).where(gte(transactions.createdAt, since)).orderBy(desc(transactions.createdAt)).limit(10000);
         csvRows = ["ID,Type,Amount (NGN),Status,Note,From Wallet,To Wallet,Created At",
-          ...rows.map(r => [r.id, r.type, parseFloat(r.amount).toFixed(2), r.status, r.note ?? "", r.fromWalletId ?? "", r.toWalletId ?? "", r.createdAt?.toISOString() ?? ""].map(v => `"${String(v).replace(/"/g, '""')}"`).join(","))];
+          ...rows.map(r => [r.id, r.type, parseFloat(r.amount).toFixed(2), r.status, r.note ?? "", r.fromWalletId ?? "", r.toWalletId ?? "", r.createdAt?.toISOString() ?? ""].map(csvCell).join(","))];
       } else if (type === "revenue") {
         const rows = await db.select().from(platformRevenue).where(gte(platformRevenue.createdAt, since)).orderBy(desc(platformRevenue.createdAt)).limit(10000);
         csvRows = ["ID,Type,Amount (NGN),Source,Description,Created At",
-          ...rows.map((r: any) => [r.id, r.type, parseFloat(r.amount).toFixed(2), r.sourceId ?? "", r.description ?? "", r.createdAt?.toISOString() ?? ""].map(v => `"${String(v).replace(/"/g, '""')}"`).join(","))];
+          ...rows.map((r: any) => [r.id, r.type, parseFloat(r.amount).toFixed(2), r.sourceId ?? "", r.description ?? "", r.createdAt?.toISOString() ?? ""].map(csvCell).join(","))];
       } else {
         { res.status(400).json({ message: "type must be users, transactions, or revenue" }); return; }
       }
 
+      await auditLog(req, "DATA_EXPORT", "export", type, { days: periodDays, rows: csvRows.length - 1 });
       const csv = csvRows.join("\n");
       const filename = `pulsepay-${type}-${new Date().toISOString().slice(0, 10)}.csv`;
       res.setHeader("Content-Type", "text/csv");
@@ -21576,6 +21613,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           return;
         }
         if (!req.file) { res.status(400).json({ message: "No document file uploaded" }); return; }
+        const fileProblem = validateDocumentBytes(req.file.buffer, req.file.originalname ?? "document");
+        if (fileProblem) { res.status(400).json({ code: fileProblem.code, message: fileProblem.message }); return; }
 
         const [application] = await db
           .select()

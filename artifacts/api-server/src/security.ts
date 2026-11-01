@@ -176,6 +176,27 @@ export const authLimiter = rateLimit({
  * across several accounts (or several NAT'd customers behind one IP) to reset
  * the window.
  */
+/** Bulk CSV exports, per staff account. */
+export const exportLimiter = rateLimit({
+  store: sharedRateLimitStore("admin-export"),
+  windowMs: 60 * 60_000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) => req.staff?.id ?? req.localUser?.id ?? "unauthenticated",
+  message: { message: "Export limit reached. Please try again later." },
+});
+
+export const MAX_EXPORT_DAYS = 366;
+
+/**
+ * Stop a spreadsheet treating a cell as a formula. Customer-controlled text (names, transfer
+ * notes) starting with = + - @ or a control character is prefixed with a quote.
+ */
+export function neutraliseCsvFormula(value: string): string {
+  return /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+}
+
 export const accountLookupLimiter = rateLimit({
   store: sharedRateLimitStore("account-lookup"),
   windowMs: 5 * 60_000,
