@@ -46,10 +46,22 @@ export function looksLikeMoneyMovement(message: string): boolean {
 const AFFORDABILITY_INTENT =
   /\b(can|could|should)\s+i\b|\bdo\s+i\s+have\s+enough\b|\bis\s+it\s+(safe|wise|ok|okay|sensible)\b|\bcan\s+i\s+afford\b|\bafford\b/i;
 
+/**
+ * Planning, not buying: "I earn ₦180,000, how much should I save?" names an INCOME and asks for a
+ * plan. Read as "can I afford ₦180,000?" it was answered with a balance shortfall (found in testing).
+ */
+const PLANNING_OR_INCOME =
+  /\b(?:i|we)\s+(?:earn|make|get\s+paid|receive|take\s+home)\b|\b(?:my|monthly|net|take[\s-]*home)\s+(?:salary|income|pay)\b|\b(?:salary|income|earnings?)\s+(?:is|of)\b|\bhow\s+much\s+(?:should|must|can)\s+i\s+(?:save|spend|keep|budget|set\s+aside|put\s+aside)\b|\bwhat\s+(?:percent\w*|%)\b|\bpercent(?:age)?s?\b|\bmoney\s*manager\b|\b(?:split|divide|share)\s+(?:my\s+)?(?:salary|income|pay|money)\b/i;
+
+export function isPlanningOrIncomeQuestion(message: string): boolean {
+  return PLANNING_OR_INCOME.test(String(message ?? ""));
+}
+
 export function affordabilityAmountInQuestion(message: string): number | null {
   const text = String(message ?? "");
   const amount = parseAmount(text);
   if (amount === null || !AFFORDABILITY_INTENT.test(text) || looksLikeMoneyMovement(text)) return null;
+  if (isPlanningOrIncomeQuestion(text)) return null;
   return amount;
 }
 
@@ -57,6 +69,7 @@ export function spendAmountInQuestion(message: string): number | null {
   const text = String(message ?? "");
   const amount = parseAmount(text);
   if (amount === null) return null;
+  if (isPlanningOrIncomeQuestion(text) && !looksLikeMoneyMovement(text)) return null;
   if (!AFFORDABILITY_INTENT.test(text) && !looksLikeMoneyMovement(text)) return null;
   return amount;
 }
