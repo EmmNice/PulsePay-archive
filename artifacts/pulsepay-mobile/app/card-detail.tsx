@@ -51,6 +51,7 @@ import {
 import type { Card, CardReveal, MerchantToken } from '@/lib/types';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import { CARD_SECTION_ROUTES } from '@/context/CardSessionContext';
+import { useSecureScreen } from '@/lib/secureScreen';
 
 interface WithdrawResult {
   card: Card;
@@ -92,6 +93,7 @@ function groupPan(pan?: string | null): string {
 }
 
 function CardDetailScreen() {
+  useSecureScreen('card-detail');
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();

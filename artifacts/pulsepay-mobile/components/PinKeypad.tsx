@@ -4,6 +4,7 @@ import { Animated, Pressable, StyleSheet, Text, TouchableOpacity, View } from 'r
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useColors } from '@/hooks/useColors';
+import { useSecureScreen } from '@/lib/secureScreen';
 
 export const PIN_LENGTH = 4;
 
@@ -64,6 +65,7 @@ export function PinKeypad({
   variant?: 'default' | 'lock';
   leftAction?: { label: string; onPress: () => void; color?: string; testID?: string };
 }) {
+  useSecureScreen('pin-keypad');
   const lock = variant === 'lock';
   const colors = useColors();
 

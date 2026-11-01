@@ -1,0 +1,26 @@
+import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const ROOT = join(__dirname, '..', '..');
+const read = (p: string) => readFileSync(join(ROOT, p), 'utf8');
+
+describe('screenshots and screen recording are blocked where secrets are shown', () => {
+  it.each([
+    ['components/PinKeypad.tsx', 'every PIN pad: payments, checkout, step-up, app lock'],
+    ['app/card-detail.tsx', 'full card number and CVV'],
+    ['app/transaction-detail.tsx', 'receipts'],
+    ['app/(auth)/pin-setup.tsx', 'setting a PIN'],
+    ['app/pin-change.tsx', 'changing a PIN'],
+    ['app/duress-pin.tsx', 'the duress PIN'],
+    ['app/account-recovery.tsx', 'account recovery codes and password'],
+  ])('%s (%s)', (file) => {
+    expect(read(file)).toMatch(/useSecureScreen\('[a-z-]+'\)/);
+  });
+
+  it('each mount holds its own key, so closing a sheet cannot unprotect the screen under it', () => {
+    const src = read('lib/secureScreen.ts');
+    expect(src).toContain('useId()');
+    expect(src).toMatch(/usePreventScreenCapture\(`pulsepay:\$\{label\}:\$\{id\}`\)/);
+  });
+});

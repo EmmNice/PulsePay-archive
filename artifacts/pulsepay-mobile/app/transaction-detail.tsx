@@ -41,6 +41,7 @@ import type { Transaction } from '@/lib/types';
 import { CounterpartyLogo } from '@/components/CounterpartyLogo';
 import { markForTransaction } from '@/lib/counterpartyMark';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
+import { useSecureScreen } from '@/lib/secureScreen';
 
 function toneColor(tone: StatusTone, colors: ReturnType<typeof useColors>): string {
   switch (tone) {
@@ -76,6 +77,7 @@ function formatShort(iso?: string | null): string {
 }
 
 function TransactionDetailScreen() {
+  useSecureScreen('receipt');
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const { id } = useLocalSearchParams<{ id: string }>();

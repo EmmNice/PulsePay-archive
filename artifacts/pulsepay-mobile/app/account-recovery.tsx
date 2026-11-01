@@ -12,6 +12,7 @@ import { useAuth } from '@/context/AuthContext';
 import { toUserMessage } from '@/lib/errors';
 import { PROTECTION_KEY, securityApi, type RecoveryView } from '@/lib/securityProtection';
 import { FACE_CAPTURE_RETURN_URL, parseCaptureReturn, pollDelays, toMobileCaptureUrl } from '@/lib/identityLogic';
+import { useSecureScreen } from '@/lib/secureScreen';
 
 /**
  * Recover an account from emergency lock: the emailed code, the account password, then a selfie
@@ -19,6 +20,7 @@ import { FACE_CAPTURE_RETURN_URL, parseCaptureReturn, pollDelays, toMobileCaptur
  * which alone lifts the lock. A support-assisted recovery uses the same steps, then waits for staff.
  */
 export default function AccountRecoveryScreen() {
+  useSecureScreen('recovery');
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const { refreshUser } = useAuth();

@@ -10,6 +10,7 @@ import { Button } from '@/components/Button';
 import { toUserMessage } from '@/lib/errors';
 import { appAlert } from '@/lib/appDialog';
 import { PROTECTION_KEY, duressPinProblem, securityApi } from '@/lib/securityProtection';
+import { useSecureScreen } from '@/lib/secureScreen';
 
 /**
  * Duress PIN: a second 4-digit PIN for when someone forces you to pay.
@@ -19,6 +20,7 @@ import { PROTECTION_KEY, duressPinProblem, securityApi } from '@/lib/securityPro
  * Nothing on the screen changes and no message is sent. Only PulsePay support can lift it.
  */
 export default function DuressPinScreen() {
+  useSecureScreen('duress-pin');
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const qc = useQueryClient();

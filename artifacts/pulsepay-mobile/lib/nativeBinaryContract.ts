@@ -1,4 +1,4 @@
-export const SHIPPED_VERSION_CODE = 24;
+export const SHIPPED_VERSION_CODE = 25;
 
 export const SHIPPED_IOS_BUILD_NUMBER: string | null = null;
 
@@ -27,6 +27,7 @@ export const MODULES_IN_BINARY: readonly string[] = [
   "expo-notifications",
   "expo-print",
   "expo-router",
+  "expo-screen-capture",
   "expo-secure-store",
   "expo-sharing",
   "expo-speech",

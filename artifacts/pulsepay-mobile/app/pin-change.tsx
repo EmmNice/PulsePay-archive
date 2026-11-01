@@ -10,6 +10,7 @@ import { Button } from '@/components/Button';
 import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import { toUserMessage } from '@/lib/errors';
+import { useSecureScreen } from '@/lib/secureScreen';
 
 type Via = 'sms' | 'email';
 type Step = 'choose' | 'code' | 'newPin';
@@ -21,6 +22,7 @@ const RESEND_SECONDS = 60;
  * and confirm the new PIN. One flow whether the customer forgot the PIN or just wants a new one.
  */
 export default function PinChangeScreen() {
+  useSecureScreen('pin-change');
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const { refreshUser } = useAuth();

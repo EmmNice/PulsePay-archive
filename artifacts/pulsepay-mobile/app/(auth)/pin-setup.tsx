@@ -12,6 +12,7 @@ import { toUserMessage } from '@/lib/errors';
 import { describePinWeakness } from '@/lib/pinPolicy';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
+import { useSecureScreen } from '@/lib/secureScreen';
 
 type Step = 'password' | 'current' | 'enter' | 'confirm';
 
@@ -24,6 +25,7 @@ interface PinSetResponse {
 }
 
 export default function PinSetupScreen() {
+  useSecureScreen('pin-setup');
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { refreshUser, logout } = useAuth();
