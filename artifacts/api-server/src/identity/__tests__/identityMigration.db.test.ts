@@ -1,5 +1,5 @@
 import { PGlite } from "@electric-sql/pglite";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 const client = new PGlite();
 let released = 0;
@@ -17,6 +17,12 @@ vi.mock("../../db", () => ({
 }));
 
 const { runIdentityVaultMigration } = await import("../../migrate_identity_vault");
+
+// PGlite boots a WASM Postgres on first query (1–4s, more under suite load). That is harness
+// start-up, not the migration, so it happens here with its own budget.
+beforeAll(async () => {
+  await client.query("SELECT 1");
+}, 30_000);
 
 afterAll(async () => {
   await client.close();

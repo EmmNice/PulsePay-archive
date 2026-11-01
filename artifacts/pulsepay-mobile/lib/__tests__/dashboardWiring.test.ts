@@ -60,7 +60,9 @@ describe('the launch window is used', () => {
   });
 
   it('hydrates with the authenticated customer, never before one is known', () => {
-    expect(authContext).toMatch(/hydrateQueryCache\(me\.id\)/);
+    // The auth epoch is passed too (account-switch race fix, #728), so a snapshot hydrating while a
+    // different customer signs in stops writing instead of leaking into the new session.
+    expect(authContext).toMatch(/hydrateQueryCache\(me\.id,\s*startedEpoch\)/);
   });
 });
 

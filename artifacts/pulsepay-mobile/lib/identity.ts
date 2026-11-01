@@ -3,7 +3,10 @@ import { api } from '@/lib/api';
 export interface IdentityStatusResponse {
   identity: {
     kycTier: number;
-    kycStatus: string;
+    /** Latest submission in onboarding (PENDING while 9PSB decides). Not the vault. */
+    submission: { status: 'NONE' | 'PENDING' | 'REJECTED' | 'VERIFIED'; rejectionReason: string | null };
+    /** True only once 9PSB has confirmed an identity. Facial enrollment requires it. */
+    vaultVerified: boolean;
     bvn: { status: string; verifiedAt: string | null; maskedNumber: string | null };
     nin: { status: string; verifiedAt: string | null; maskedNumber: string | null };
     facial: { status: string };

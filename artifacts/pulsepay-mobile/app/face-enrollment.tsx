@@ -19,6 +19,7 @@ import {
   pollDelays,
   statusCopy,
   TERMINAL_STATUSES,
+  enrollmentGate,
   toMobileCaptureUrl,
 } from '@/lib/identityLogic';
 
@@ -45,6 +46,7 @@ export default function FaceEnrollmentScreen() {
   const status = useQuery({ queryKey: STATUS_KEY, queryFn: identityApi.status });
   const facial = status.data?.facial;
   const enrolled = facial?.enrollment?.status === 'ENROLLED';
+  const gate = enrollmentGate(status.data?.identity);
 
   async function waitForDecision(sessionId: string, jobId: string | null): Promise<FacialSessionView> {
     let view = await identityApi.complete(sessionId, jobId);
@@ -112,6 +114,11 @@ export default function FaceEnrollmentScreen() {
           <ActivityIndicator />
         ) : !facial?.available ? (
           <Text style={[styles.body, { color: colors.mutedForeground }]}>{blockerMessage('unavailable')}</Text>
+        ) : !enrolled && !gate.canEnroll && phase !== 'done' ? (
+          <View style={{ gap: 12 }}>
+            <Text style={[styles.body, { color: colors.mutedForeground }]}>{gate.message}</Text>
+            {gate.action === 'kyc' && <Button title="Go to verification" onPress={() => router.push('/kyc')} />}
+          </View>
         ) : enrolled && phase !== 'done' ? (
           <View style={{ gap: 12 }}>
             <Feather name="check-circle" size={32} color={colors.success ?? colors.primary} />

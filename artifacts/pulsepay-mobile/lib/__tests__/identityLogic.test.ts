@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import {
+  enrollmentGate,
   blockerMessage,
   classifyIdentityError,
   parseCaptureReturn,
@@ -81,5 +82,25 @@ describe('server refusals map to plain messages', () => {
     const total = pollDelays().reduce((a, b) => a + b, 0);
     expect(total).toBeGreaterThan(60_000);
     expect(total).toBeLessThan(180_000);
+  });
+});
+
+describe('enrollment is offered only after 9PSB has confirmed the identity', () => {
+  it('pending submission: wait, no capture', () => {
+    const g = enrollmentGate({ vaultVerified: false, submission: { status: 'PENDING', rejectionReason: null } });
+    expect(g).toMatchObject({ canEnroll: false, action: null });
+    expect(g.message).toMatch(/being verified/);
+  });
+  it('rejected submission: shows the server copy and sends the customer to correct and resubmit', () => {
+    const g = enrollmentGate({ vaultVerified: false, submission: { status: 'REJECTED', rejectionReason: 'Check your details and submit again.' } });
+    expect(g).toMatchObject({ canEnroll: false, action: 'kyc', message: 'Check your details and submit again.' });
+  });
+  it('verified at onboarding but no vault record yet: cannot enroll, and is NOT told to verify again', () => {
+    const g = enrollmentGate({ vaultVerified: false, submission: { status: 'VERIFIED', rejectionReason: null } });
+    expect(g).toMatchObject({ canEnroll: false, action: null });
+    expect(g.message).not.toMatch(/verify your bvn/i);
+  });
+  it('confirmed identity: enroll', () => {
+    expect(enrollmentGate({ vaultVerified: true, submission: { status: 'PENDING', rejectionReason: null } }).canEnroll).toBe(true);
   });
 });

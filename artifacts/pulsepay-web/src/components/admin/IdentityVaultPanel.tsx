@@ -29,6 +29,9 @@ export interface MaskedIdentityRecord {
   kycStatus: string;
   bvn: MaskedNumber;
   nin: MaskedNumber;
+  bvnConfirmationSource: string | null;
+  ninConfirmationSource: string | null;
+  verifiedProfile: { name: string | null; gender: string | null; birthYear: string | null; phone: string | null; hasAddress: boolean } | null;
   facialStatus: string;
   duplicate: { flaggedAt: string; otherUserId: string | null } | null;
   erasedAt: string | null;
@@ -58,7 +61,7 @@ interface AccessEntry {
   createdAt: string;
 }
 
-type View = "search" | "failures" | "audit" | "corrections";
+type View = "search" | "failures" | "audit" | "corrections" | "deletions";
 
 const DATE_FMT = "d MMM yyyy, HH:mm";
 
@@ -66,6 +69,7 @@ const VIEW_LABELS: Record<View, string> = {
   search: "Records",
   failures: "Verification failures",
   corrections: "Correction requests",
+  deletions: "Provider deletions",
   audit: "Access audit",
 };
 
@@ -76,6 +80,22 @@ const OUTCOME_STYLE: Record<string, string> = {
   REVIEW: "bg-pending-surface text-pending",
   ERROR: "bg-muted text-muted-foreground",
 };
+
+/** How 9PSB's approval reached PulsePay — shown so nobody mistakes a backfill for a live confirmation. */
+export function confirmationLabel(source: string | null | undefined): string {
+  switch (source) {
+    case "PROVIDER_RESPONSE":
+      return "9PSB response";
+    case "WEBHOOK":
+      return "9PSB webhook";
+    case "PROVIDER_REQUERY":
+      return "9PSB status query";
+    case "LEGACY_BACKFILL":
+      return "Backfilled (verified before the vault)";
+    default:
+      return "—";
+  }
+}
 
 /** Simulated and sandbox results are labelled so nobody mistakes them for a live verification. */
 export function environmentLabel(env: string): string {
@@ -108,7 +128,7 @@ function Badge({ value, styles = OUTCOME_STYLE }: { value: string; styles?: Reco
   );
 }
 
-function RecordDetail({ userId, reason, onClose }: { userId: string; reason: string; onClose: () => void }) {
+function RecordDetail({ userId, reason, onClose, isSuperAdmin }: { userId: string; reason: string; onClose: () => void; isSuperAdmin: boolean }) {
   const { toast } = useToast();
   const [revokeReason, setRevokeReason] = useState("");
   const detail = useQuery<{ record: MaskedIdentityRecord; events: IdentityEvent[]; enrollments: any[] }>({
@@ -119,6 +139,31 @@ function RecordDetail({ userId, reason, onClose }: { userId: string; reason: str
     gcTime: 0,
   });
   const [dupReason, setDupReason] = useState("");
+  const [eraseReason, setEraseReason] = useState("");
+  // Four-eyes: the first press drafts an approval; once a second super admin approves it in
+  // Approvals, pressing Erase again executes it with the same reason.
+  const [eraseApprovalId, setEraseApprovalId] = useState<number | null>(null);
+  const erase = useMutation({
+    mutationFn: async () =>
+      (
+        await apiRequest("POST", `/api/admin/identity/records/${encodeURIComponent(userId)}/erase`, {
+          reason: eraseReason,
+          ...(eraseApprovalId ? { approvalId: eraseApprovalId } : {}),
+        })
+      ).json(),
+    onSuccess: (out: any) => {
+      if (out?.code === "DUAL_CONTROL_REQUIRED") {
+        setEraseApprovalId(Number(out.approvalId));
+        toast({ title: "Sent for approval", description: "A second super admin must approve this in Approvals, then press Erase again." });
+        return;
+      }
+      toast({ title: "Identity data erased" });
+      setEraseReason("");
+      setEraseApprovalId(null);
+      detail.refetch();
+    },
+    onError: (e: any) => toast({ title: "Could not erase", description: String(e?.message ?? e), variant: "destructive" }),
+  });
   const clearDuplicate = useMutation({
     mutationFn: async () =>
       (await apiRequest("POST", `/api/admin/identity/records/${encodeURIComponent(userId)}/duplicate/clear`, { reason: dupReason })).json(),
@@ -181,9 +226,12 @@ function RecordDetail({ userId, reason, onClose }: { userId: string; reason: str
         <div><dt className="text-muted-foreground">BVN</dt><dd>{record.bvn.status} {record.bvn.maskedNumber ?? ""}</dd></div>
         <div><dt className="text-muted-foreground">NIN</dt><dd>{record.nin.status} {record.nin.maskedNumber ?? ""}</dd></div>
         <div><dt className="text-muted-foreground">Face</dt><dd>{record.facialStatus}</dd></div>
-        <div><dt className="text-muted-foreground">BVN verified by</dt><dd>{record.bvn.provider ?? "—"} {record.bvn.providerRef ?? ""}</dd></div>
-        <div><dt className="text-muted-foreground">NIN verified by</dt><dd>{record.nin.provider ?? "—"} {record.nin.providerRef ?? ""}</dd></div>
+        <div><dt className="text-muted-foreground">BVN verified by</dt><dd>{record.bvn.provider ?? "—"} {record.bvn.providerRef ?? ""} · {confirmationLabel(record.bvnConfirmationSource)}</dd></div>
+        <div><dt className="text-muted-foreground">NIN verified by</dt><dd>{record.nin.provider ?? "—"} {record.nin.providerRef ?? ""} · {confirmationLabel(record.ninConfirmationSource)}</dd></div>
+        <div><dt className="text-muted-foreground">Name (9PSB)</dt><dd>{record.verifiedProfile?.name ?? "—"}</dd></div>
+        <div><dt className="text-muted-foreground">Born / phone</dt><dd>{record.verifiedProfile?.birthYear ?? "—"} · {record.verifiedProfile?.phone ?? "—"}</dd></div>
       </dl>
+      {record.erasedAt && <p className="text-xs text-muted-foreground">Identity data erased {formatDate(record.erasedAt, DATE_FMT)}.</p>}
 
       <section>
         <h4 className="mb-1 text-sm font-medium">Facial enrollments</h4>
@@ -223,6 +271,26 @@ function RecordDetail({ userId, reason, onClose }: { userId: string; reason: str
         <h4 className="mb-1 text-sm font-medium">Verification history</h4>
         <EventTable events={events} />
       </section>
+
+      {isSuperAdmin && !record.erasedAt && (
+        <section className="rounded border border-destructive-border p-2">
+          <h4 className="text-sm font-medium">Erase identity data</h4>
+          <p className="text-xs text-muted-foreground">
+            Only for a closed account whose retention period has expired. Irreversible; logged with your reason.
+          </p>
+          <div className="mt-2 flex gap-2">
+            <input
+              className="flex-1 rounded border px-2 py-1 text-sm"
+              placeholder="Erasure authority / ticket (min 10 characters)"
+              value={eraseReason}
+              onChange={(e) => setEraseReason(e.target.value)}
+            />
+            <Button size="sm" variant="destructive" disabled={!isValidAccessReason(eraseReason) || erase.isPending} onClick={() => erase.mutate()}>
+              {eraseApprovalId ? "Erase (approved?)" : "Erase"}
+            </Button>
+          </div>
+        </section>
+      )}
     </div>
   );
 }
@@ -320,7 +388,62 @@ function CorrectionsQueue() {
   );
 }
 
-export function IdentityVaultPanel() {
+interface PendingDeletion {
+  enrollmentId: string;
+  userId: string;
+  provider: string;
+  providerSubjectId: string;
+  environment: string;
+  revokedAt: string | null;
+  revokedReason: string | null;
+}
+
+/** Face references that must still be deleted at the provider (Smile ID portal), then confirmed here. */
+function ProviderDeletions() {
+  const { toast } = useToast();
+  const [refs, setRefs] = useState<Record<string, string>>({});
+  const list = useQuery<{ pending: PendingDeletion[] }>({
+    queryKey: ["/api/admin/identity/provider-deletions"],
+    queryFn: async () => (await apiRequest("GET", "/api/admin/identity/provider-deletions")).json(),
+  });
+  const done = useMutation({
+    mutationFn: async (id: string) =>
+      (await apiRequest("POST", `/api/admin/identity/enrollments/${id}/provider-deleted`, { reason: refs[id] ?? "" })).json(),
+    onSuccess: () => {
+      toast({ title: "Provider deletion recorded" });
+      list.refetch();
+    },
+    onError: (e: any) => toast({ title: "Could not record", description: String(e?.message ?? e), variant: "destructive" }),
+  });
+  if (list.isLoading) return <Loader2 className="h-5 w-5 animate-spin" />;
+  const rows = list.data?.pending ?? [];
+  if (rows.length === 0) return <p className="text-xs text-muted-foreground">Nothing awaiting deletion at the provider.</p>;
+  return (
+    <ul className="space-y-3">
+      {rows.map((r) => (
+        <li key={r.enrollmentId} className="rounded border p-3 text-sm">
+          <div className="text-xs text-muted-foreground">
+            {r.provider} · {environmentLabel(r.environment)} · subject <code>{r.providerSubjectId}</code> · {r.revokedReason ?? ""}{" "}
+            {r.revokedAt ? formatDate(r.revokedAt, DATE_FMT) : ""}
+          </div>
+          <div className="mt-2 flex gap-2">
+            <input
+              className="flex-1 rounded border px-2 py-1 text-sm"
+              placeholder="Provider deletion reference (min 10 characters)"
+              value={refs[r.enrollmentId] ?? ""}
+              onChange={(e) => setRefs({ ...refs, [r.enrollmentId]: e.target.value })}
+            />
+            <Button size="sm" disabled={!isValidAccessReason(refs[r.enrollmentId] ?? "") || done.isPending} onClick={() => done.mutate(r.enrollmentId)}>
+              Mark deleted
+            </Button>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function IdentityVaultPanel({ isSuperAdmin = false }: { isSuperAdmin?: boolean }) {
   const [view, setView] = useState<View>("search");
   const [term, setTerm] = useState("");
   const [duplicatesOnly, setDuplicatesOnly] = useState(false);
@@ -356,7 +479,7 @@ export function IdentityVaultPanel() {
         <span className="text-xs text-muted-foreground">Masked by default · every access is logged</span>
       </div>
       <div className="flex gap-2">
-        {(["search", "failures", "corrections", "audit"] as View[]).map((v) => (
+        {(["search", "failures", "corrections", "deletions", "audit"] as View[]).map((v) => (
           <Button key={v} size="sm" variant={view === v ? "default" : "outline"} onClick={() => setView(v)}>
             {VIEW_LABELS[v]}
           </Button>
@@ -436,7 +559,7 @@ export function IdentityVaultPanel() {
               </tbody>
             </table>
           )}
-          {opened && <RecordDetail userId={opened.userId} reason={opened.reason} onClose={() => setOpened(null)} />}
+          {opened && <RecordDetail userId={opened.userId} reason={opened.reason} onClose={() => setOpened(null)} isSuperAdmin={isSuperAdmin} />}
         </div>
       )}
 
@@ -447,6 +570,8 @@ export function IdentityVaultPanel() {
       )}
 
       {view === "corrections" && <CorrectionsQueue />}
+
+      {view === "deletions" && <ProviderDeletions />}
 
       {view === "audit" && (
         <div>

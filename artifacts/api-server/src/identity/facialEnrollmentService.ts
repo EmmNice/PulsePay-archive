@@ -15,7 +15,7 @@ import { logSecurityEvent } from "../securityTelemetry";
 import { BIOMETRIC_NOTICE_VERSION, identityLimits, PRODUCT_SCOPE } from "./identityConfig";
 import { newProviderSubjectId } from "./identityCrypto";
 import { providerDeletionCase } from "./providerDeletion";
-import { recordVerificationEvent, syncIdentityRecordFromUser } from "./identityVault";
+import { hasConfirmedIdentity, recordVerificationEvent } from "./identityVault";
 import {
   FacialProviderUnavailableError,
   getFaceProvider,
@@ -105,32 +105,24 @@ function isUniqueViolation(err: any): boolean {
  */
 async function assertIdentityEligible(userId: string, dbh: Db): Promise<void> {
   const [user] = await dbh
-    .select({
-      identityStatus: users.identityStatus,
-      bvnVerified: users.bvnVerified,
-      ninVerified: users.ninVerified,
-      isSuspended: users.isSuspended,
-      deletionState: users.deletionState,
-    })
+    .select({ isSuspended: users.isSuspended, deletionState: users.deletionState })
     .from(users)
     .where(eq(users.id, userId));
   if (!user) throw new FacialFlowError("SESSION_NOT_FOUND", 404, "Not found.");
   if (user.isSuspended || (user.deletionState && user.deletionState !== "ACTIVE")) {
     throw new FacialFlowError("ACCOUNT_RESTRICTED", 403, "Face enrollment isn't available on this account.");
   }
-  if (user.identityStatus !== "VERIFIED" || !(user.bvnVerified || user.ninVerified)) {
+  // The face is linked to an identity 9PSB confirmed — a vault record — not to a submission, a
+  // sandbox test-mode grant, or the account's KYC flags alone.
+  const confirmed = await hasConfirmedIdentity(userId, dbh);
+  if (!confirmed.ok) {
     throw new FacialFlowError(
       "KYC_NOT_VERIFIED",
       403,
       "Verify your BVN first. Face enrollment is linked to your verified identity.",
     );
   }
-  await syncIdentityRecordFromUser(userId, {}, dbh).catch(() => {});
-  const [rec] = await dbh
-    .select({ duplicateFlaggedAt: identityRecords.duplicateFlaggedAt })
-    .from(identityRecords)
-    .where(eq(identityRecords.userId, userId));
-  if (rec?.duplicateFlaggedAt) {
+  if (confirmed.duplicate) {
     throw new FacialFlowError(
       "IDENTITY_UNDER_REVIEW",
       403,
@@ -298,7 +290,7 @@ export interface OpenedSession {
 }
 
 async function openSession(
-  input: { userId: string; enrollment: EnrollmentRow; kind: "ENROLLMENT" | "VERIFICATION"; purpose: string },
+  input: { userId: string; enrollment: EnrollmentRow; kind: "ENROLLMENT" | "VERIFICATION"; purpose: string; recoveryRequestId?: string | null },
   provider: FaceEnrollmentProvider,
   dbh: Db,
   now: Date,
@@ -327,6 +319,7 @@ async function openSession(
       status: "CREATED",
       environment: provider.environment(),
       captureTokenHash: hashToken(captureToken),
+      recoveryRequestId: input.recoveryRequestId ?? null,
       expiresAt,
       createdAt: now,
     })
@@ -392,7 +385,7 @@ export async function initiateEnrollment(
 
 export async function initiateVerification(
   userId: string,
-  input: { purpose: "ACCOUNT_RECOVERY" | "STEP_UP" },
+  input: { purpose: "ACCOUNT_RECOVERY" | "STEP_UP"; recoveryRequestId?: string | null },
   dbh: Db = defaultDb,
   now = new Date(),
 ): Promise<OpenedSession> {
@@ -409,7 +402,12 @@ export async function initiateVerification(
     throw new FacialFlowError("CONSENT_REQUIRED", 400, "Biometric consent has been withdrawn.");
   }
   await assertAttemptBudget(userId, dbh, now);
-  return openSession({ userId, enrollment, kind: "VERIFICATION", purpose: input.purpose }, provider, dbh, now);
+  return openSession(
+    { userId, enrollment, kind: "VERIFICATION", purpose: input.purpose, recoveryRequestId: input.recoveryRequestId ?? null },
+    provider,
+    dbh,
+    now,
+  );
 }
 
 /**
@@ -632,18 +630,13 @@ export async function settleSession(sessionId: string, dbh: Db = defaultDb, now 
 }
 
 async function stillEligibleToEnroll(userId: string, tx: Db): Promise<boolean> {
-  const [user] = await tx
-    .select({ isSuspended: users.isSuspended, deletionState: users.deletionState, identityStatus: users.identityStatus })
-    .from(users)
-    .where(eq(users.id, userId));
-  if (!user || user.isSuspended || (user.deletionState && user.deletionState !== "ACTIVE") || user.identityStatus !== "VERIFIED") {
-    return false;
+  try {
+    await assertIdentityEligible(userId, tx);
+    return true;
+  } catch (err) {
+    if (err instanceof FacialFlowError) return false;
+    throw err;
   }
-  const [rec] = await tx
-    .select({ dup: identityRecords.duplicateFlaggedAt })
-    .from(identityRecords)
-    .where(eq(identityRecords.userId, userId));
-  return !rec?.dup;
 }
 
 /**
@@ -732,6 +725,10 @@ async function decide(
     return view(current);
   }
 
+  if (outcome.status === "PASSED" && session.kind === "ENROLLMENT") {
+    await notifyFaceEnrolled(session.userId, session.id, dbh).catch(() => {});
+  }
+
   if (outcome.status === "FAILED") {
     const lock = await lockState(session.userId, dbh, now);
     logSecurityEvent("facial_biometric_rejected", {
@@ -741,6 +738,36 @@ async function decide(
     }).catch(() => {});
   }
   return view(outcome.updated);
+}
+
+/**
+ * Tell the customer, out of band, that a face was enrolled on their account. A face enrolled from
+ * a hijacked session is the attack recovery must not trust, so the real owner is told at once —
+ * and the enrollment cannot be used for recovery until the cooling-off period has passed.
+ */
+async function notifyFaceEnrolled(userId: string, sessionId: string, dbh: Db): Promise<void> {
+  logSecurityEvent("facial_enrollment_completed", {
+    userId,
+    details: "A face was enrolled for this account. Usable for account recovery after the cooling-off period.",
+  }).catch(() => {});
+  const [user] = await dbh.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+  if (!user?.email) return;
+  const { enqueueEmail } = await import("../email/outbox");
+  const name = (user.firstName ?? "").replace(/[<>&"]/g, "") || "there";
+  enqueueEmail({
+    dedupeKey: `facial-enrolled:${sessionId}`,
+    to: user.email,
+    userId,
+    category: "account_security",
+    subject: "Face enrollment added to your PulsePay account",
+    html:
+      `<p>Hi ${name},</p><p>A face was just enrolled on your PulsePay account for identity checks. ` +
+      `If this was you, there is nothing to do.</p><p>If it wasn't you, open PulsePay, go to Security → ` +
+      `Face enrollment and remove it, then contact support immediately.</p>`,
+    text:
+      `Hi ${name}, a face was just enrolled on your PulsePay account for identity checks. If this wasn't you, ` +
+      `remove it in Security → Face enrollment and contact support immediately.`,
+  });
 }
 
 /** Client-driven completion: optional job pointer, then a server-side decision. */

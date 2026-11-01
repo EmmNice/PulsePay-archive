@@ -89,6 +89,43 @@ export function blockerMessage(blocker: EnrollmentBlocker): string {
   }
 }
 
+/**
+ * What the enrollment screen should say before offering capture, from the server's view of the
+ * customer's identity. Enrollment is only offered once 9PSB has confirmed an identity.
+ */
+export function enrollmentGate(identity: {
+  vaultVerified: boolean;
+  submission: { status: string; rejectionReason: string | null };
+} | null | undefined): { canEnroll: boolean; message: string | null; action: 'kyc' | null } {
+  if (!identity) return { canEnroll: false, message: null, action: null };
+  if (identity.vaultVerified) return { canEnroll: true, message: null, action: null };
+  if (identity.submission.status === 'PENDING') {
+    return {
+      canEnroll: false,
+      message: "Your identity is being verified by our banking partner. You can enroll your face once it's approved.",
+      action: null,
+    };
+  }
+  if (identity.submission.status === 'REJECTED') {
+    return {
+      canEnroll: false,
+      // The server sends customer-safe copy; never a provider's raw decline text.
+      message: identity.submission.rejectionReason ?? "Your identity details weren't approved. Correct them and submit again.",
+      action: 'kyc',
+    };
+  }
+  if (identity.submission.status === 'VERIFIED') {
+    // Verified at onboarding, but the verified identity record is not in place yet (a customer
+    // verified before it existed, or a record still being written). Not something they can fix.
+    return {
+      canEnroll: false,
+      message: "We're finishing setting up your verified identity. Please try again a little later.",
+      action: null,
+    };
+  }
+  return { canEnroll: false, message: blockerMessage('kyc'), action: 'kyc' };
+}
+
 export function statusCopy(status: string): { title: string; body: string; ok: boolean } {
   switch (status) {
     case 'PASSED':

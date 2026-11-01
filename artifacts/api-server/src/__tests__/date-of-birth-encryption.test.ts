@@ -81,7 +81,10 @@ describe("the value round-trips, and what is stored is really encrypted", () => 
   it("writes ciphertext and reads back the same date", () => {
     const patch = dateOfBirthWritePatch("1994-04-12");
 
-    expect(patch.dateOfBirthEncrypted).not.toContain("1994");
+    // The plaintext must not be present in any form. (Checking for the bare substring "1994"
+    // failed at random: hex ciphertext contains any given four digits about once in 1,500 writes.)
+    expect(patch.dateOfBirthEncrypted).not.toContain("1994-04-12");
+    expect(patch.dateOfBirthEncrypted).not.toContain(Buffer.from("1994-04-12").toString("hex"));
     expect(looksLikePiiCiphertext(patch.dateOfBirthEncrypted)).toBe(true);
     expect(decryptPii(patch.dateOfBirthEncrypted)).toBe("1994-04-12");
     expect(readDateOfBirth({ dateOfBirth: null, dateOfBirthEncrypted: patch.dateOfBirthEncrypted }))

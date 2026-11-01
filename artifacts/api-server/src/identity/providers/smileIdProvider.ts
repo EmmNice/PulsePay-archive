@@ -217,6 +217,8 @@ export class SmileIdProvider implements FaceEnrollmentProvider {
       logoUrl: env("SMILE_ID_LOGO_URL") || "https://pulsepay.com.ng/favicon.png",
       policyUrl: env("SMILE_ID_POLICY_URL") || "https://pulsepay.com.ng/privacy",
       themeColor: "#0F766E",
+      // On by default: active liveness is the stronger defence against photo and replay attacks.
+      strictMode: (process.env.SMILE_ID_STRICT_MODE ?? "true").trim().toLowerCase() !== "false",
     };
   }
 }

@@ -5,6 +5,7 @@ import { SmileIdProvider } from "./smileIdProvider";
 import type { FaceEnrollmentProvider } from "./types";
 
 let override: FaceEnrollmentProvider | null = null;
+let warnedUnapproved = false;
 
 /** Test seam. */
 export function setFaceProviderForTests(provider: FaceEnrollmentProvider | null): void {
@@ -21,7 +22,18 @@ export function setFaceProviderForTests(provider: FaceEnrollmentProvider | null)
 export function getFaceProvider(): FaceEnrollmentProvider | null {
   if (override) return override;
   const name = facialEnrollmentProviderName();
-  if (name === "smile_id") return new SmileIdProvider();
+  if (name === "smile_id") {
+    // Production needs an explicit sign-off flag on top of credentials: real-device sandbox
+    // testing, the DPIA and the Smile ID agreement are prerequisites no code can check.
+    if (isProduction && process.env.FACIAL_ENROLLMENT_APPROVED !== "true") {
+      if (!warnedUnapproved) {
+        console.warn("[IdentityVault] Smile ID configured but FACIAL_ENROLLMENT_APPROVED is not true — facial enrollment stays OFF in production.");
+        warnedUnapproved = true;
+      }
+      return null;
+    }
+    return new SmileIdProvider();
+  }
   if (name === "mock") {
     if (isProduction) {
       console.error("[IdentityVault] FACIAL_ENROLLMENT_PROVIDER=mock refused in production");

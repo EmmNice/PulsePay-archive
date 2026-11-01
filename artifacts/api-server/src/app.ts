@@ -83,6 +83,7 @@ import { runAccountSecurityMigration } from "./migrate_account_security";
 import { runIdentityVaultMigration } from "./migrate_identity_vault";
 import { reconcileFacialSessions } from "./identity/facialEnrollmentService";
 import { purgeExpiredIdentityData } from "./identity/identityRetention";
+import { sweepMissingBvnConfirmations } from "./identity/identityVault";
 import { runReferralCashMigration } from "./migrate_referral_cash";
 import { runBiometricLoginMigration } from "./migrate_biometric_login";
 import { runTxnBiometricMigration } from "./migrate_txn_biometric";
@@ -1901,6 +1902,10 @@ app.use("/api/", generalApiLimiter);
    */
   scheduleJob({ name: "facial-session-reconcile", intervalMs: 2 * 60_000, bootDelayMs: 30_000, jitterMs: 10_000 }, async () => {
     await reconcileFacialSessions();
+  });
+  // Tier 1 has no webhook: replay any 9PSB BVN SUCCESS whose vault write was lost.
+  scheduleJob({ name: "identity-vault-bvn-sweep", intervalMs: 10 * 60_000, bootDelayMs: 45_000, jitterMs: 20_000 }, async () => {
+    await sweepMissingBvnConfirmations();
   });
   scheduleJob({ name: "identity-retention-purge", intervalMs: 24 * 60 * 60_000, bootDelayMs: 60_000, jitterMs: 60_000 }, async () => {
     await purgeExpiredIdentityData();

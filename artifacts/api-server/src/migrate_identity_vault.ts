@@ -39,6 +39,9 @@ export const IDENTITY_VAULT_DDL: readonly string[] = [
   )
   `,
   `ALTER TABLE identity_records ADD COLUMN IF NOT EXISTS duplicate_reviewed_user_id varchar`,
+  `ALTER TABLE identity_records ADD COLUMN IF NOT EXISTS bvn_confirmation_source varchar`,
+  `ALTER TABLE identity_records ADD COLUMN IF NOT EXISTS nin_confirmation_source varchar`,
+  `ALTER TABLE identity_records ADD COLUMN IF NOT EXISTS verified_profile_encrypted text`,
   `CREATE UNIQUE INDEX IF NOT EXISTS identity_records_user_idx ON identity_records (user_id)`,
   `CREATE INDEX IF NOT EXISTS identity_records_bvn_index_idx ON identity_records (bvn_index)`,
   `CREATE INDEX IF NOT EXISTS identity_records_nin_index_idx ON identity_records (nin_index)`,
@@ -57,6 +60,9 @@ export const IDENTITY_VAULT_DDL: readonly string[] = [
     created_at     timestamp DEFAULT now()
   )
   `,
+  `ALTER TABLE identity_verification_events ADD COLUMN IF NOT EXISTS confirmation_source varchar`,
+  `ALTER TABLE identity_verification_events ADD COLUMN IF NOT EXISTS dedupe_key varchar`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS identity_events_dedupe_idx ON identity_verification_events (dedupe_key)`,
   `CREATE INDEX IF NOT EXISTS identity_events_user_idx ON identity_verification_events (user_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS identity_events_outcome_idx ON identity_verification_events (outcome, created_at)`,
   `
@@ -126,6 +132,28 @@ export const IDENTITY_VAULT_DDL: readonly string[] = [
     created_at        timestamp DEFAULT now()
   )
   `,
+  `ALTER TABLE facial_verification_sessions ADD COLUMN IF NOT EXISTS recovery_proof_consumed_at timestamp`,
+  `ALTER TABLE facial_verification_sessions ADD COLUMN IF NOT EXISTS recovery_request_id varchar`,
+  `
+  CREATE TABLE IF NOT EXISTS identity_submission_snapshots (
+    id               varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id          varchar NOT NULL,
+    kind             varchar NOT NULL,
+    account_number   varchar NOT NULL,
+    attempt_at       timestamp NOT NULL,
+    number_encrypted text NOT NULL,
+    id_type          varchar,
+    created_at       timestamp DEFAULT now()
+  )
+  `,
+  `CREATE UNIQUE INDEX IF NOT EXISTS identity_snapshots_attempt_idx ON identity_submission_snapshots (user_id, kind, attempt_at)`,
+  /*
+   * When the vault went live in this database. Tier 1 verifications before it are backfilled
+   * (LEGACY_BACKFILL) by an operator; the confirmation sweeper only replays ones after it, so it can
+   * never relabel a pre-vault customer as a live 9PSB response.
+   */
+  `CREATE TABLE IF NOT EXISTS identity_vault_meta (key varchar PRIMARY KEY, value timestamp NOT NULL DEFAULT now())`,
+  `INSERT INTO identity_vault_meta (key) VALUES ('installed_at') ON CONFLICT (key) DO NOTHING`,
   `CREATE INDEX IF NOT EXISTS facial_sessions_user_idx ON facial_verification_sessions (user_id, created_at)`,
   /*
    * A provider job can settle exactly one session. This is the replay defence: a job id that already

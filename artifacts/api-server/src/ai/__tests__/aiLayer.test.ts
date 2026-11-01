@@ -79,6 +79,12 @@ const ENV_KEYS = [
   "AWS_ACCESS_KEY",
   "AWS_SECRET_KEY",
   "AWS_PROFILE",
+  // Ambient-role variables the credential check also reads. A host that runs the suite with a
+  // container or web-identity role (ECS, CodeBuild, this sandbox) would otherwise make every
+  // "nothing is configured" assertion see a configured Bedrock.
+  "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+  "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+  "AWS_WEB_IDENTITY_TOKEN_FILE",
   "GEMINI_API_KEY",
   "AI_REQUEST_TIMEOUT_MS",
 ];
@@ -186,6 +192,17 @@ describe("aiConfig", () => {
     expect(aiConfig.bedrock.configured).toBe(true);
     expect(aiConfig.bedrock.credentialSource).toBe("ambient-role");
     delete process.env.AWS_PROFILE;
+  });
+
+  it.each([
+    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+    "AWS_WEB_IDENTITY_TOKEN_FILE",
+  ])("treats %s (a task or web-identity role) as an ambient role", (name) => {
+    process.env.AWS_REGION = "us-east-1";
+    process.env[name] = name.endsWith("FILE") ? "/var/run/token" : "http://169.254.170.2/v2/credentials/x";
+    expect(aiConfig.bedrock.configured).toBe(true);
+    expect(aiConfig.bedrock.credentialSource).toBe("ambient-role");
   });
 });
 

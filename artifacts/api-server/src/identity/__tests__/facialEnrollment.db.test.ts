@@ -36,6 +36,7 @@ const { encryptPii } = await import("../../piiCrypto");
 const svc = await import("../facialEnrollmentService");
 const { mockFaceProviderControl } = await import("../providers/mockFaceProvider");
 const { eraseBiometricsForClosure, purgeExpiredIdentityData } = await import("../identityRetention");
+const { recordConfirmedVerification } = await import("../identityVault");
 
 const USER = "cust-1";
 const OTHER = "cust-2";
@@ -46,6 +47,12 @@ async function insertUser(id: string, opts: { status?: string; bvn?: string; sus
      VALUES ($1, $2, 1, $3, true, $4, $5, 'legacy-cipher')`,
     [id, `${id}@example.com`, opts.status ?? "VERIFIED", encryptPii(opts.bvn ?? (id === USER ? "22211111111" : "22222222222")), opts.suspended ?? false],
   );
+  // 9PSB confirmed this identity — the only way a vault record (and so facial eligibility) exists.
+  if ((opts.status ?? "VERIFIED") === "VERIFIED") {
+    await recordConfirmedVerification({
+      userId: id, kind: "BVN", source: "PROVIDER_RESPONSE", providerRef: `PSB-${id}`, dedupeKey: `BVN:PASSED:PSB-${id}`,
+    });
+  }
 }
 
 async function subjectOf(userId: string): Promise<string> {
@@ -91,14 +98,24 @@ afterAll(async () => {
 });
 
 describe("eligibility: a face is only linked to an identity 9PSB verified", () => {
-  it("refuses a customer whose KYC is not verified", async () => {
-    await client.query(`UPDATE users SET identity_status = 'PENDING' WHERE id = $1`, [USER]);
-    await expect(svc.initiateEnrollment(USER, { consentGranted: true, ip: null })).rejects.toMatchObject({ code: "KYC_NOT_VERIFIED" });
+  it("refuses a customer whose identity 9PSB has not confirmed (submission only, no vault record)", async () => {
+    await client.query(`INSERT INTO users (id, identity_status, bvn_verified) VALUES ('pending-cust', 'PENDING', false)`);
+    await expect(svc.initiateEnrollment("pending-cust", { consentGranted: true, ip: null })).rejects.toMatchObject({ code: "KYC_NOT_VERIFIED" });
+  });
+
+  it("refuses a verified-looking account with no 9PSB confirmation in the vault", async () => {
+    await client.query(`INSERT INTO users (id, identity_status, bvn_verified) VALUES ('flags-only', 'VERIFIED', true)`);
+    await expect(svc.initiateEnrollment("flags-only", { consentGranted: true, ip: null })).rejects.toMatchObject({ code: "KYC_NOT_VERIFIED" });
   });
 
   it("refuses a SIMULATED (sandbox auto-granted) identity", async () => {
-    await client.query(`UPDATE users SET identity_status = 'SIMULATED' WHERE id = $1`, [USER]);
-    await expect(svc.initiateEnrollment(USER, { consentGranted: true, ip: null })).rejects.toMatchObject({ code: "KYC_NOT_VERIFIED" });
+    await insertUser("sim-cust", { status: "SIMULATED", bvn: "22233333333" });
+    await expect(svc.initiateEnrollment("sim-cust", { consentGranted: true, ip: null })).rejects.toMatchObject({ code: "KYC_NOT_VERIFIED" });
+  });
+
+  it("allows a Tier 1-verified customer whose Tier 2 is still pending at 9PSB", async () => {
+    await client.query(`UPDATE users SET identity_status = 'PENDING' WHERE id = $1`, [USER]);
+    await expect(svc.initiateEnrollment(USER, { consentGranted: true, ip: null })).resolves.toMatchObject({ kind: "ENROLLMENT" });
   });
 
   it("refuses a suspended account", async () => {
@@ -107,10 +124,10 @@ describe("eligibility: a face is only linked to an identity 9PSB verified", () =
   });
 
   it("refuses an identity flagged as a duplicate of another account", async () => {
+    // OTHER is confirmed by 9PSB with the same BVN as USER: BOTH accounts are blocked.
     await insertUser(OTHER, { bvn: "22211111111" });
-    const { syncIdentityRecordFromUser } = await import("../identityVault");
-    await syncIdentityRecordFromUser(OTHER);
     await expect(svc.initiateEnrollment(USER, { consentGranted: true, ip: null })).rejects.toMatchObject({ code: "IDENTITY_UNDER_REVIEW" });
+    await expect(svc.initiateEnrollment(OTHER, { consentGranted: true, ip: null })).rejects.toMatchObject({ code: "IDENTITY_UNDER_REVIEW" });
   });
 
   it("requires explicit consent and records it with the notice version", async () => {

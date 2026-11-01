@@ -49,6 +49,14 @@ export const identityRecords = pgTable(
     ninVerifiedAt: timestamp("nin_verified_at"),
     ninProvider: varchar("nin_provider"),
     ninProviderRef: varchar("nin_provider_ref"),
+    /** How 9PSB's approval reached us: PROVIDER_RESPONSE | WEBHOOK | PROVIDER_REQUERY | LEGACY_BACKFILL. */
+    bvnConfirmationSource: varchar("bvn_confirmation_source"),
+    ninConfirmationSource: varchar("nin_confirmation_source"),
+    /**
+     * AES-256-GCM (piiCrypto) JSON of the identity attributes 9PSB returned when it approved the
+     * BVN: names, date of birth, gender, phone, email, address. Never the identity number itself.
+     */
+    verifiedProfileEncrypted: text("verified_profile_encrypted"),
     /** NONE | PENDING | ENROLLED | FAILED | REVOKED — mirrors the active facial enrollment. */
     facialStatus: varchar("facial_status").notNull().default("NONE"),
     /** Set when another PulsePay account holds the same BVN/NIN index. Blocks facial enrollment. */
@@ -92,10 +100,18 @@ export const identityVerificationEvents = pgTable(
     reasonCode: varchar("reason_code"),
     /** SANDBOX | LIVE | SIMULATED — which environment produced this result. */
     environment: varchar("environment").notNull(),
+    confirmationSource: varchar("confirmation_source"),
+    /**
+     * Idempotency key: one row per (kind, outcome, provider reference / submission attempt). A
+     * webhook delivered twice, or a webhook and a reconciler pass reporting the same approval,
+     * insert once.
+     */
+    dedupeKey: varchar("dedupe_key"),
     createdAt: timestamp("created_at").defaultNow(),
   },
   (t) => [
     index("identity_events_user_idx").on(t.userId, t.createdAt),
+    uniqueIndex("identity_events_dedupe_idx").on(t.dedupeKey),
     index("identity_events_outcome_idx").on(t.outcome, t.createdAt),
     check("identity_verification_events_product_scope_check", sql`${t.productScope} = 'pulsepay'`),
   ],
@@ -198,6 +214,10 @@ export const facialVerificationSessions = pgTable(
     submittedAt: timestamp("submitted_at"),
     decidedAt: timestamp("decided_at"),
     lastPolledAt: timestamp("last_polled_at"),
+    /** Set when a PASSED ACCOUNT_RECOVERY session is spent by the recovery flow. Single use. */
+    recoveryProofConsumedAt: timestamp("recovery_proof_consumed_at"),
+    /** The recovery request that opened this check; the proof can only be spent for that request. */
+    recoveryRequestId: varchar("recovery_request_id"),
     createdAt: timestamp("created_at").defaultNow(),
   },
   (t) => [
@@ -206,6 +226,30 @@ export const facialVerificationSessions = pgTable(
     index("facial_sessions_status_idx").on(t.status, t.createdAt),
     uniqueIndex("facial_sessions_capture_token_idx").on(t.captureTokenHash),
   ],
+);
+
+/**
+ * What PulsePay actually sent to 9PSB for one Tier 2 submission attempt.
+ *
+ * The NIN in `users.nin_encrypted` is account state and can change under a pending decision (a
+ * corrected resubmission, an alternative-ID resubmission). 9PSB's approval webhook carries no
+ * submission id, so the vault records the number from THIS row — the one sent for the attempt
+ * 9PSB is answering — never from the account. `attempt_at` equals
+ * `virtual_accounts.provider_upgrade_requested_at` for that attempt.
+ */
+export const identitySubmissionSnapshots = pgTable(
+  "identity_submission_snapshots",
+  {
+    id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+    userId: varchar("user_id").notNull(),
+    kind: varchar("kind").notNull(),
+    accountNumber: varchar("account_number").notNull(),
+    attemptAt: timestamp("attempt_at").notNull(),
+    numberEncrypted: text("number_encrypted").notNull(),
+    idType: varchar("id_type"),
+    createdAt: timestamp("created_at").defaultNow(),
+  },
+  (t) => [uniqueIndex("identity_snapshots_attempt_idx").on(t.userId, t.kind, t.attemptAt)],
 );
 
 /**

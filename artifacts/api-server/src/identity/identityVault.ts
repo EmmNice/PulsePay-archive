@@ -2,14 +2,16 @@ import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 
 import {
   facialEnrollments,
+  identityVerificationSessions,
   identityAccessLogs,
   identityRecords,
+  identitySubmissionSnapshots,
   identityVerificationEvents,
   users,
 } from "@workspace/db";
 
 import { db as defaultDb } from "../db";
-import { decryptPii } from "../piiCrypto";
+import { decryptPii, encryptPii } from "../piiCrypto";
 import { maskEmail } from "../piiMask";
 import { logSecurityEvent } from "../securityTelemetry";
 import { PRODUCT_SCOPE, type IdentityEnvironment } from "./identityConfig";
@@ -26,6 +28,16 @@ export type IdentityEventKind =
 
 export type IdentityEventOutcome = "PASSED" | "FAILED" | "PENDING" | "REVIEW" | "ERROR" | "FLAGGED";
 
+export type ConfirmationSource =
+  /** 9PSB's answer to a call PulsePay's server made (Tier 1 identity/initiate, verify-otp). */
+  | "PROVIDER_RESPONSE"
+  /** 9PSB's authenticated account-upgrade webhook, re-confirmed with upgrade_status. */
+  | "WEBHOOK"
+  /** The reconciler's own upgrade_status query, for an approval whose webhook never arrived. */
+  | "PROVIDER_REQUERY"
+  /** Customers verified before the vault existed, written by the operator-run backfill. */
+  | "LEGACY_BACKFILL";
+
 export interface IdentityEventInput {
   userId: string;
   kind: IdentityEventKind;
@@ -34,6 +46,9 @@ export interface IdentityEventInput {
   outcome: IdentityEventOutcome;
   reasonCode?: string | null;
   environment: IdentityEnvironment;
+  confirmationSource?: ConfirmationSource | null;
+  /** Idempotency key. A repeat delivery with the same key records nothing. */
+  dedupeKey?: string | null;
 }
 
 /** Which environment 9PSB's answers came from. Sandbox and live are different claims. */
@@ -42,17 +57,25 @@ export function psbEnvironment(identityStatus?: string | null): IdentityEnvironm
   return (process.env.PROVIDER_ENV ?? "").trim().toLowerCase() === "live" ? "LIVE" : "SANDBOX";
 }
 
-export async function recordVerificationEvent(input: IdentityEventInput, dbh: Db = defaultDb): Promise<void> {
-  await dbh.insert(identityVerificationEvents).values({
-    userId: input.userId,
-    productScope: PRODUCT_SCOPE,
-    kind: input.kind,
-    provider: input.provider,
-    providerRef: input.providerRef ?? null,
-    outcome: input.outcome,
-    reasonCode: input.reasonCode ?? null,
-    environment: input.environment,
-  });
+/** Returns false when the dedupe key was already recorded (a duplicate delivery). */
+export async function recordVerificationEvent(input: IdentityEventInput, dbh: Db = defaultDb): Promise<boolean> {
+  const rows = await dbh
+    .insert(identityVerificationEvents)
+    .values({
+      userId: input.userId,
+      productScope: PRODUCT_SCOPE,
+      kind: input.kind,
+      provider: input.provider,
+      providerRef: input.providerRef ?? null,
+      outcome: input.outcome,
+      reasonCode: input.reasonCode ?? null,
+      environment: input.environment,
+      confirmationSource: input.confirmationSource ?? null,
+      dedupeKey: input.dedupeKey ?? null,
+    })
+    .onConflictDoNothing({ target: identityVerificationEvents.dedupeKey })
+    .returning({ id: identityVerificationEvents.id });
+  return rows.length > 0;
 }
 
 function safeDecrypt(ciphertext: string | null | undefined): string | null {
@@ -64,79 +87,373 @@ function safeDecrypt(ciphertext: string | null | undefined): string | null {
   }
 }
 
-export interface SyncOptions {
-  bvnProviderRef?: string | null;
-  ninProviderRef?: string | null;
-  event?: Omit<IdentityEventInput, "userId" | "environment"> & { environment?: IdentityEnvironment };
+/** Identity attributes 9PSB returned with an approval. Never includes the identity number. */
+export interface ApprovedIdentityProfile {
+  firstName?: string | null;
+  middleName?: string | null;
+  lastName?: string | null;
+  dateOfBirth?: string | null;
+  gender?: string | null;
+  phoneNumber?: string | null;
+  email?: string | null;
+  address?: string | null;
+}
+
+const PROFILE_FIELDS: (keyof ApprovedIdentityProfile)[] = [
+  "firstName",
+  "middleName",
+  "lastName",
+  "dateOfBirth",
+  "gender",
+  "phoneNumber",
+  "email",
+  "address",
+];
+
+/**
+ * Which returned attributes PulsePay retains. `IDENTITY_VAULT_PROFILE_FIELDS` narrows the default
+ * set if the 9PSB agreement or the DPIA restricts retention; an empty value retains none.
+ */
+export function retainedProfileFields(): (keyof ApprovedIdentityProfile)[] {
+  const raw = process.env.IDENTITY_VAULT_PROFILE_FIELDS;
+  if (raw === undefined) return PROFILE_FIELDS;
+  const wanted = new Set(raw.split(",").map((f) => f.trim()).filter(Boolean));
+  return PROFILE_FIELDS.filter((f) => wanted.has(f));
+}
+
+function cleanProfile(profile: ApprovedIdentityProfile | null | undefined): ApprovedIdentityProfile | null {
+  if (!profile) return null;
+  const out: ApprovedIdentityProfile = {};
+  for (const f of retainedProfileFields()) {
+    const v = profile[f];
+    if (typeof v === "string" && v.trim()) out[f] = v.trim().slice(0, 300);
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+export interface ConfirmedVerificationInput {
+  userId: string;
+  kind: "BVN" | "NIN";
+  source: ConfirmationSource;
+  /** The 9PSB transaction / upgrade reference this approval belongs to. */
+  providerRef: string;
+  /** Unique per submission attempt; makes repeated deliveries a no-op. */
+  dedupeKey: string;
+  profile?: ApprovedIdentityProfile | null;
+  /** Identity number as 9PSB returned it, when it does. Must match what the customer submitted. */
+  providerIdentityNumber?: string | null;
+  /**
+   * The number PulsePay sent to 9PSB for THIS attempt (Tier 2: from identity_submission_snapshots).
+   * When given it is the number recorded — never the mutable account column. Required for NIN.
+   */
+  submittedNumber?: string | null;
+  environment?: IdentityEnvironment;
+}
+
+export type ConfirmationResult =
+  | { status: "CREATED" | "UPDATED" }
+  | { status: "DUPLICATE" }
+  | { status: "REFUSED"; reason: "NOT_VERIFIED_ON_ACCOUNT" | "NO_NUMBER_ON_FILE" | "IDENTITY_NUMBER_MISMATCH" | "SIMULATED" | "UNKNOWN_USER" | "ERASED" };
+
+/**
+ * Write a VERIFIED identity into the vault — the only function that may.
+ *
+ * Called solely from points where 9PSB itself has confirmed the identity (see ConfirmationSource).
+ * A customer's submission never reaches here; it stays in the onboarding tables as PENDING.
+ *
+ * Defence in depth on top of the caller:
+ *   - the account's own KYC columns must already say verified (the onboarding path writes those
+ *     only after the same 9PSB answer) — so a stray call cannot mint a verified record;
+ *   - if 9PSB returned an identity number, it must equal the one the customer submitted;
+ *   - a sandbox test-mode grant (SIMULATED) is refused: it is not a verification;
+ *   - the dedupe key makes a repeated webhook, a webhook + reconciler pair, or a retry a no-op,
+ *     and the unique user_id index means one record per customer whatever the interleaving.
+ */
+export async function recordConfirmedVerification(
+  input: ConfirmedVerificationInput,
+  dbh: Db = defaultDb,
+): Promise<ConfirmationResult> {
+  return dbh.transaction(async (tx) => {
+    const t = tx as unknown as Db;
+    const [user] = await t
+      .select({
+        identityStatus: users.identityStatus,
+        kycTier: users.kycTier,
+        bvnVerified: users.bvnVerified,
+        ninVerified: users.ninVerified,
+        bvnEncrypted: users.bvnEncrypted,
+        ninEncrypted: users.ninEncrypted,
+      })
+      .from(users)
+      .where(eq(users.id, input.userId));
+    if (!user) return { status: "REFUSED", reason: "UNKNOWN_USER" } as const;
+    if (user.identityStatus === "SIMULATED") return { status: "REFUSED", reason: "SIMULATED" } as const;
+
+    const verifiedOnAccount = input.kind === "BVN" ? user.bvnVerified : user.ninVerified;
+    if (!verifiedOnAccount) return { status: "REFUSED", reason: "NOT_VERIFIED_ON_ACCOUNT" } as const;
+
+    // BVN: the account's BVN is written in the same commit as 9PSB's SUCCESS, so it IS the number
+    // 9PSB verified. NIN: only the per-attempt snapshot is trusted (see identitySubmissionSnapshots).
+    const number =
+      input.kind === "BVN"
+        ? normaliseIdentityNumber(input.submittedNumber ?? safeDecrypt(user.bvnEncrypted))
+        : normaliseIdentityNumber(input.submittedNumber);
+    // A verified record needs the number the customer submitted (to derive last-4 and the
+    // duplicate index). An approval with no number on file — e.g. Tier 2 via a passport — leaves
+    // the vault's NIN unverified rather than recording a NIN nobody gave us.
+    if (!number) return { status: "REFUSED", reason: "NO_NUMBER_ON_FILE" } as const;
+    const returned = normaliseIdentityNumber(input.providerIdentityNumber);
+    const env = input.environment ?? psbEnvironment(user.identityStatus);
+    const [prior] = await t
+      .select({ erasedAt: identityRecords.erasedAt })
+      .from(identityRecords)
+      .where(eq(identityRecords.userId, input.userId));
+    // Nothing — not even history — is written for a customer whose identity data was erased.
+    if (prior?.erasedAt) return { status: "REFUSED", reason: "ERASED" } as const;
+    if (returned && number && returned !== number) {
+      await recordVerificationEvent(
+        {
+          userId: input.userId,
+          kind: input.kind,
+          provider: "9psb",
+          providerRef: input.providerRef,
+          outcome: "FLAGGED",
+          reasonCode: "PROVIDER_NUMBER_MISMATCH",
+          environment: env,
+          confirmationSource: input.source,
+          dedupeKey: `${input.dedupeKey}:mismatch`,
+        },
+        t,
+      );
+      logSecurityEvent("identity_number_mismatch", {
+        userId: input.userId,
+        severity: "high",
+        details: `9PSB confirmed a ${input.kind} that differs from the one submitted. No vault record written.`,
+      }).catch(() => {});
+      return { status: "REFUSED", reason: "IDENTITY_NUMBER_MISMATCH" } as const;
+    }
+
+    const fresh = await recordVerificationEvent(
+      {
+        userId: input.userId,
+        kind: input.kind,
+        provider: "9psb",
+        providerRef: input.providerRef,
+        outcome: "PASSED",
+        environment: env,
+        confirmationSource: input.source,
+        dedupeKey: input.dedupeKey,
+      },
+      t,
+    );
+    if (!fresh) return { status: "DUPLICATE" } as const;
+
+    const [existing] = await t.select().from(identityRecords).where(eq(identityRecords.userId, input.userId));
+
+    const now = new Date();
+    const profile = cleanProfile(input.profile);
+    const mergedProfile = profile
+      ? encryptPii(JSON.stringify({ ...(safeJson(existing?.verifiedProfileEncrypted) ?? {}), ...profile }))
+      : (existing?.verifiedProfileEncrypted ?? null);
+
+    const kindValues =
+      input.kind === "BVN"
+        ? {
+            bvnStatus: "VERIFIED",
+            bvnLast4: last4(number),
+            bvnIndex: blindIndex("BVN", number),
+            bvnVerifiedAt: existing?.bvnVerifiedAt ?? now,
+            bvnProvider: "9psb",
+            bvnProviderRef: input.providerRef,
+            bvnConfirmationSource: input.source,
+          }
+        : {
+            ninStatus: "VERIFIED",
+            ninLast4: last4(number),
+            ninIndex: blindIndex("NIN", number),
+            ninVerifiedAt: existing?.ninVerifiedAt ?? now,
+            ninProvider: "9psb",
+            ninProviderRef: input.providerRef,
+            ninConfirmationSource: input.source,
+          };
+    const values = {
+      ...kindValues,
+      kycTier: user.kycTier ?? 0,
+      kycStatus: "VERIFIED",
+      verifiedProfileEncrypted: mergedProfile,
+      lastSyncedAt: now,
+      updatedAt: now,
+    };
+    await t
+      .insert(identityRecords)
+      .values({ userId: input.userId, productScope: PRODUCT_SCOPE, ...values })
+      .onConflictDoUpdate({ target: identityRecords.userId, set: values });
+
+    await flagDuplicates(input.userId, values.bvnIndex ?? existing?.bvnIndex ?? null, (values as any).ninIndex ?? existing?.ninIndex ?? null, env, t);
+    return { status: existing ? "UPDATED" : "CREATED" } as const;
+  });
 }
 
 /**
- * Bring a customer's vault record in line with the authoritative KYC columns on `users`.
- *
- * Called after each successful onboarding step, and lazily before any vault read, so a tier change
- * made by a path that does not call it (the Tier 2 reconciler, the 9PSB upgrade webhook, an admin
- * tier change) is still reflected the next time anyone looks.
- *
- * The identity numbers are decrypted in memory only to derive the last four digits and the blind
- * index. They are not written here, not returned, and not logged.
+ * Record a non-approval (rejected, pending, error) in the verification history. Never creates or
+ * changes a vault record: a rejected or pending submission is not a verified identity.
  */
-export async function syncIdentityRecordFromUser(
-  userId: string,
-  opts: SyncOptions = {},
+export async function recordUnconfirmedOutcome(
+  input: Omit<IdentityEventInput, "provider" | "environment"> & { provider?: string; environment?: IdentityEnvironment },
+  dbh: Db = defaultDb,
+): Promise<boolean> {
+  // Nothing is written for a customer whose identity data was erased.
+  const [prior] = await dbh
+    .select({ erasedAt: identityRecords.erasedAt })
+    .from(identityRecords)
+    .where(eq(identityRecords.userId, input.userId));
+  if (prior?.erasedAt) return false;
+  return recordVerificationEvent(
+    { provider: "9psb", environment: input.environment ?? psbEnvironment(), ...input } as IdentityEventInput,
+    dbh,
+  );
+}
+
+function safeJson(ciphertext: string | null | undefined): ApprovedIdentityProfile | null {
+  const raw = safeDecrypt(ciphertext);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Record what PulsePay is sending to 9PSB for a Tier 2 attempt, BEFORE the call. The webhook or
+ * reconciler that later reports 9PSB's decision reads it back with `submissionSnapshot`.
+ */
+export async function recordSubmissionSnapshot(
+  input: { userId: string; kind: "NIN"; accountNumber: string; attemptAt: Date; number: string; idType?: string | null },
   dbh: Db = defaultDb,
 ): Promise<void> {
-  const [user] = await dbh
-    .select({
-      id: users.id,
-      kycTier: users.kycTier,
-      identityStatus: users.identityStatus,
-      bvnVerified: users.bvnVerified,
-      ninVerified: users.ninVerified,
-      bvnEncrypted: users.bvnEncrypted,
-      ninEncrypted: users.ninEncrypted,
+  const digits = normaliseIdentityNumber(input.number);
+  if (!digits) return;
+  await dbh
+    .insert(identitySubmissionSnapshots)
+    .values({
+      userId: input.userId,
+      kind: input.kind,
+      accountNumber: input.accountNumber,
+      attemptAt: input.attemptAt,
+      numberEncrypted: encryptPii(digits),
+      idType: input.idType ?? null,
     })
+    .onConflictDoNothing();
+}
+
+export async function submissionSnapshot(
+  input: { userId: string; kind: "NIN"; attemptAt: Date | null },
+  dbh: Db = defaultDb,
+): Promise<{ number: string | null; idType: string | null } | null> {
+  if (!input.attemptAt) return null;
+  const [row] = await dbh
+    .select()
+    .from(identitySubmissionSnapshots)
+    .where(
+      and(
+        eq(identitySubmissionSnapshots.userId, input.userId),
+        eq(identitySubmissionSnapshots.kind, input.kind),
+        eq(identitySubmissionSnapshots.attemptAt, input.attemptAt),
+      ),
+    );
+  if (!row) return null;
+  return { number: normaliseIdentityNumber(safeDecrypt(row.numberEncrypted)), idType: row.idType };
+}
+
+/**
+ * Durability for Tier 1. BVN has no webhook, so if the vault write after 9PSB's SUCCESS is lost
+ * (a pool error, a restart between commit and write) nothing would ever repeat it. A VERIFIED
+ * identity_verification_sessions row is durable evidence of that SUCCESS — it is written in the
+ * same transaction as `users.bvn_verified` — so this replays the confirmation with the same
+ * idempotency key the route uses. The returned profile is not recoverable this way (the session
+ * row holds none); the record is otherwise identical.
+ */
+export async function sweepMissingBvnConfirmations(dbh: Db = defaultDb, now = new Date()): Promise<number> {
+  const quietFor = new Date(now.getTime() - 2 * 60_000);
+  const rows = await dbh
+    .select({ userId: identityVerificationSessions.userId, ref: identityVerificationSessions.transactionRef })
+    .from(identityVerificationSessions)
+    .innerJoin(users, eq(users.id, identityVerificationSessions.userId))
+    .where(
+      and(
+        eq(identityVerificationSessions.status, "VERIFIED"),
+        sql`${identityVerificationSessions.updatedAt} < ${quietFor}`,
+        // Vault era only: earlier verifications belong to the operator backfill.
+        sql`${identityVerificationSessions.updatedAt} >= (SELECT value FROM identity_vault_meta WHERE key = 'installed_at')`,
+        eq(users.bvnVerified, true),
+        sql`coalesce(${users.identityStatus}, '') <> 'SIMULATED'`,
+        // Nothing at all recorded for THIS attempt — a PASSED, a mismatch FLAG, or a previous
+        // sweep refusal. Anything already decided about it is never re-decided here.
+        sql`NOT EXISTS (SELECT 1 FROM identity_verification_events e
+                         WHERE e.user_id = ${identityVerificationSessions.userId}
+                           AND e.kind = 'BVN'
+                           AND (e.dedupe_key LIKE 'BVN:%:' || ${identityVerificationSessions.transactionRef} || '%'
+                                OR (e.outcome = 'PASSED')))`,
+        sql`NOT EXISTS (SELECT 1 FROM identity_records r
+                         WHERE r.user_id = ${identityVerificationSessions.userId} AND r.erased_at IS NOT NULL)`,
+      ),
+    )
+    .orderBy(desc(identityVerificationSessions.updatedAt))
+    .limit(200);
+  let written = 0;
+  for (const r of rows) {
+    const out = await recordConfirmedVerification(
+      { userId: r.userId, kind: "BVN", source: "PROVIDER_RESPONSE", providerRef: r.ref, dedupeKey: `BVN:PASSED:${r.ref}` },
+      dbh,
+    ).catch(() => null);
+    if (out && (out.status === "CREATED" || out.status === "UPDATED")) {
+      written++;
+    } else if (out?.status === "REFUSED") {
+      // Record the refusal so this attempt is not re-picked every run, and staff can see it.
+      await recordUnconfirmedOutcome(
+        { userId: r.userId, kind: "BVN", providerRef: r.ref, outcome: "REVIEW", reasonCode: `SWEEP_REFUSED_${out.reason}`, dedupeKey: `BVN:SWEEP_REFUSED:${r.ref}` },
+        dbh,
+      ).catch(() => {});
+    }
+  }
+  return written;
+}
+
+/**
+ * 9PSB returned a full identity number that is not the one the customer submitted — it verified
+ * somebody else's BVN/NIN. Only decides when both are complete 11-digit numbers (a masked or
+ * absent value cannot be compared and is not treated as a mismatch).
+ */
+export function identityNumberMismatch(submitted: string | null | undefined, returned: string | null | undefined): boolean {
+  const a = normaliseIdentityNumber(submitted);
+  const b = normaliseIdentityNumber(returned);
+  return !!a && !!b && a !== b;
+}
+
+/** One key format for a Tier 2 decision, whichever way 9PSB delivered it. */
+export function upgradeDedupeKey(outcome: "PASSED" | "FAILED", accountNumber: string, attemptAt: Date | null): string {
+  return `NIN:${outcome}:${accountNumber}:${attemptAt ? attemptAt.getTime() : "unknown"}`;
+}
+
+export function decryptVerifiedProfile(ciphertext: string | null | undefined): ApprovedIdentityProfile | null {
+  return safeJson(ciphertext);
+}
+
+/**
+ * Keep an EXISTING record's tier and KYC status current (a Tier 3 grant, a later decline). Never
+ * creates a record: only `recordConfirmedVerification` does that.
+ */
+export async function refreshIdentityRecord(userId: string, dbh: Db = defaultDb): Promise<void> {
+  const [user] = await dbh
+    .select({ kycTier: users.kycTier, identityStatus: users.identityStatus })
     .from(users)
     .where(eq(users.id, userId));
   if (!user) return;
-
-  const [existing] = await dbh.select().from(identityRecords).where(eq(identityRecords.userId, userId));
-  if (existing?.erasedAt) return;
-
-  const verifier = user.identityStatus === "SIMULATED" ? "simulated" : "9psb";
-  const bvn = user.bvnVerified ? normaliseIdentityNumber(safeDecrypt(user.bvnEncrypted)) : null;
-  const nin = user.ninVerified ? normaliseIdentityNumber(safeDecrypt(user.ninEncrypted)) : null;
-  const now = new Date();
-  const env = psbEnvironment(user.identityStatus);
-
-  const values = {
-    kycTier: user.kycTier ?? 0,
-    kycStatus: user.identityStatus ?? "NONE",
-    bvnStatus: user.bvnVerified ? "VERIFIED" : "NONE",
-    bvnLast4: last4(bvn),
-    bvnIndex: blindIndex("BVN", bvn),
-    bvnVerifiedAt: user.bvnVerified ? (existing?.bvnVerifiedAt ?? now) : null,
-    bvnProvider: user.bvnVerified ? verifier : null,
-    bvnProviderRef: opts.bvnProviderRef ?? existing?.bvnProviderRef ?? null,
-    ninStatus: user.ninVerified ? "VERIFIED" : "NONE",
-    ninLast4: last4(nin),
-    ninIndex: blindIndex("NIN", nin),
-    ninVerifiedAt: user.ninVerified ? (existing?.ninVerifiedAt ?? now) : null,
-    ninProvider: user.ninVerified ? verifier : null,
-    ninProviderRef: opts.ninProviderRef ?? existing?.ninProviderRef ?? null,
-    lastSyncedAt: now,
-    updatedAt: now,
-  };
-
   await dbh
-    .insert(identityRecords)
-    .values({ userId, productScope: PRODUCT_SCOPE, ...values })
-    .onConflictDoUpdate({ target: identityRecords.userId, set: values });
-
-  if (opts.event) {
-    await recordVerificationEvent({ userId, environment: opts.event.environment ?? env, ...opts.event }, dbh);
-  }
-
-  await flagDuplicates(userId, values.bvnIndex, values.ninIndex, env, dbh);
+    .update(identityRecords)
+    .set({ kycTier: user.kycTier ?? 0, kycStatus: user.identityStatus ?? "NONE", lastSyncedAt: new Date() })
+    .where(and(eq(identityRecords.userId, userId), isNull(identityRecords.erasedAt)));
 }
 
 /**
@@ -169,7 +486,7 @@ async function flagDuplicates(
   // Only LIVE accounts count: a closed account keeps its record for KYC retention, and a customer
   // who closes and re-onboards with the same BVN is not a duplicate. A pair staff already reviewed
   // and cleared is not raised again.
-  const [other] = await dbh
+  const others = await dbh
     .select({ userId: identityRecords.userId })
     .from(identityRecords)
     .innerJoin(users, eq(users.id, identityRecords.userId))
@@ -182,14 +499,29 @@ async function flagDuplicates(
         self?.reviewed ? ne(identityRecords.userId, self.reviewed) : undefined,
       ),
     )
-    .limit(1);
+    .orderBy(identityRecords.createdAt)
+    .limit(20);
 
-  if (!other) return;
+  if (others.length === 0) return;
 
+  // EVERY holder is flagged: any of them may be the impostor, and an unflagged earlier holder could
+  // still enroll a face and use it for recovery. An earlier holder already flagged keeps its first
+  // pairing; one that staff cleared against THIS account is not re-flagged.
+  const now = new Date();
   await dbh
     .update(identityRecords)
-    .set({ duplicateFlaggedAt: new Date(), duplicateOfUserId: other.userId, updatedAt: new Date() })
+    .set({ duplicateFlaggedAt: now, duplicateOfUserId: others[0].userId, updatedAt: now })
     .where(eq(identityRecords.userId, userId));
+  await dbh
+    .update(identityRecords)
+    .set({ duplicateFlaggedAt: now, duplicateOfUserId: userId, updatedAt: now })
+    .where(
+      and(
+        inArray(identityRecords.userId, others.map((o) => o.userId)),
+        isNull(identityRecords.duplicateFlaggedAt),
+        or(isNull(identityRecords.duplicateReviewedUserId), ne(identityRecords.duplicateReviewedUserId, userId)),
+      ),
+    );
   await recordVerificationEvent(
     {
       userId,
@@ -208,35 +540,83 @@ async function flagDuplicates(
   }).catch(() => {});
 }
 
+function logVaultFailure(userId: string, err: any): void {
+  // SQLSTATE only: a Drizzle error message embeds the query parameters, which here include the
+  // blind index, last four digits and encrypted profile.
+  const code = err?.cause?.code ?? err?.code ?? "unknown";
+  console.error(`[IdentityVault] write failed for ${userId} (code ${code})`);
+}
+
 /**
- * Best-effort wrapper for the onboarding path. The vault must never fail a KYC step that 9PSB has
- * already approved, so every error is caught and logged without identity values.
+ * Best-effort wrappers for the onboarding and webhook paths. The vault must never fail a KYC step
+ * 9PSB has already approved, nor make a webhook return non-200, so errors are caught and logged.
+ * The promise is returned so tests and callers that want to can await it.
  */
-export function syncIdentityRecordSafely(userId: string, opts: SyncOptions = {}): void {
-  syncIdentityRecordFromUser(userId, opts).catch((err: any) => {
-    // SQLSTATE only: a Drizzle error message embeds the query parameters, which here include the
-    // blind index and last four digits.
-    const code = err?.cause?.code ?? err?.code ?? "unknown";
-    console.error(`[IdentityVault] sync failed for ${userId} (code ${code})`);
+export function recordConfirmedVerificationSafely(input: ConfirmedVerificationInput): Promise<ConfirmationResult | null> {
+  return recordConfirmedVerification(input).catch((err) => {
+    logVaultFailure(input.userId, err);
+    return null;
+  });
+}
+
+export function recordUnconfirmedOutcomeSafely(
+  input: Parameters<typeof recordUnconfirmedOutcome>[0],
+): Promise<boolean> {
+  return recordUnconfirmedOutcome(input).catch((err) => {
+    logVaultFailure(input.userId, err);
+    return false;
   });
 }
 
 // ── Customer view ──────────────────────────────────────────────────────────────
 
+export type SubmissionState = "NONE" | "PENDING" | "REJECTED" | "VERIFIED";
+
+/**
+ * Customer-facing explanation of a rejection. The stored reason is 9PSB's own text (or our
+ * fallback naming 9PSB); it is for staff. Customers get plain copy without provider names.
+ */
+export const CUSTOMER_REJECTION_MESSAGE =
+  "Your details couldn't be verified by our banking partner. Check that they match your BVN/NIN records and submit again.";
+
 export interface CustomerIdentityStatus {
   kycTier: number;
-  kycStatus: string;
+  /** Where the customer's latest submission stands in onboarding (not the vault). */
+  submission: { status: SubmissionState; rejectionReason: string | null };
+  /** True only once 9PSB has confirmed an identity and the vault holds a record. */
+  vaultVerified: boolean;
   bvn: { status: string; verifiedAt: Date | null; maskedNumber: string | null };
   nin: { status: string; verifiedAt: Date | null; maskedNumber: string | null };
   facial: { status: string };
 }
 
+function submissionState(identityStatus: string | null | undefined): SubmissionState {
+  switch (identityStatus) {
+    case "PENDING":
+      return "PENDING";
+    case "FAILED":
+      return "REJECTED";
+    case "VERIFIED":
+      return "VERIFIED";
+    default:
+      return "NONE";
+  }
+}
+
 export async function getCustomerIdentityStatus(userId: string, dbh: Db = defaultDb): Promise<CustomerIdentityStatus> {
-  await syncIdentityRecordFromUser(userId, {}, dbh).catch(() => {});
+  await refreshIdentityRecord(userId, dbh).catch(() => {});
+  const [user] = await dbh
+    .select({ kycTier: users.kycTier, identityStatus: users.identityStatus, kycRejectionReason: users.kycRejectionReason })
+    .from(users)
+    .where(eq(users.id, userId));
   const [rec] = await dbh.select().from(identityRecords).where(eq(identityRecords.userId, userId));
   return {
-    kycTier: rec?.kycTier ?? 0,
-    kycStatus: rec?.kycStatus ?? "NONE",
+    kycTier: user?.kycTier ?? 0,
+    submission: {
+      status: submissionState(user?.identityStatus),
+      rejectionReason: user?.identityStatus === "FAILED" ? CUSTOMER_REJECTION_MESSAGE : null,
+    },
+    vaultVerified: !!rec && !rec.erasedAt && (rec.bvnStatus === "VERIFIED" || rec.ninStatus === "VERIFIED"),
     bvn: {
       status: rec?.bvnStatus ?? "NONE",
       verifiedAt: rec?.bvnVerifiedAt ?? null,
@@ -249,6 +629,20 @@ export async function getCustomerIdentityStatus(userId: string, dbh: Db = defaul
     },
     facial: { status: rec?.facialStatus ?? "NONE" },
   };
+}
+
+/**
+ * Is there a 9PSB-confirmed identity this customer's face may be linked to? Used by facial
+ * enrollment and by the recovery hooks. A vault record with a verified BVN or NIN, from 9PSB,
+ * not erased and not flagged as a duplicate.
+ */
+export async function hasConfirmedIdentity(userId: string, dbh: Db = defaultDb): Promise<{ ok: boolean; duplicate: boolean }> {
+  const [rec] = await dbh.select().from(identityRecords).where(eq(identityRecords.userId, userId));
+  if (!rec || rec.erasedAt) return { ok: false, duplicate: false };
+  const verified =
+    (rec.bvnStatus === "VERIFIED" && rec.bvnProvider === "9psb") ||
+    (rec.ninStatus === "VERIFIED" && rec.ninProvider === "9psb");
+  return { ok: verified, duplicate: !!rec.duplicateFlaggedAt };
 }
 
 // ── Staff view ─────────────────────────────────────────────────────────────────
@@ -277,6 +671,23 @@ export async function recordIdentityAccess(
   });
 }
 
+/**
+ * What staff see of the 9PSB-returned profile: the name (they need it to talk to the customer),
+ * gender, birth YEAR only, and the last four digits of the phone. Address and email are not shown.
+ */
+export function maskProfile(p: ApprovedIdentityProfile | null) {
+  if (!p) return null;
+  const year = p.dateOfBirth?.match(/(19|20)\d{2}/)?.[0] ?? null;
+  const phone = p.phoneNumber?.replace(/\D/g, "") ?? "";
+  return {
+    name: [p.firstName, p.middleName, p.lastName].filter(Boolean).join(" ") || null,
+    gender: p.gender ?? null,
+    birthYear: year,
+    phone: phone.length >= 4 ? `•••••••${phone.slice(-4)}` : null,
+    hasAddress: !!p.address,
+  };
+}
+
 /** The masked shape every staff screen receives. There is no unmasked variant of this function. */
 export function maskedRecord(rec: typeof identityRecords.$inferSelect, user?: { email: string | null; firstName: string | null; lastName: string | null } | null) {
   return {
@@ -299,6 +710,9 @@ export function maskedRecord(rec: typeof identityRecords.$inferSelect, user?: { 
       provider: rec.ninProvider,
       providerRef: rec.ninProviderRef,
     },
+    bvnConfirmationSource: rec.bvnConfirmationSource,
+    ninConfirmationSource: rec.ninConfirmationSource,
+    verifiedProfile: maskProfile(decryptVerifiedProfile(rec.verifiedProfileEncrypted)),
     facialStatus: rec.facialStatus,
     duplicate: rec.duplicateFlaggedAt
       ? { flaggedAt: rec.duplicateFlaggedAt, otherUserId: rec.duplicateOfUserId }
@@ -371,7 +785,7 @@ export async function clearDuplicateFlag(userId: string, dbh: Db = defaultDb): P
 }
 
 export async function getIdentityRecordDetail(userId: string, dbh: Db = defaultDb) {
-  await syncIdentityRecordFromUser(userId, {}, dbh).catch(() => {});
+  await refreshIdentityRecord(userId, dbh).catch(() => {});
   const [row] = await dbh
     .select({ rec: identityRecords, email: users.email, firstName: users.firstName, lastName: users.lastName })
     .from(identityRecords)

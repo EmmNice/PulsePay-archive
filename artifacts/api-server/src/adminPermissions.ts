@@ -14,6 +14,7 @@ export const ADMIN_PERMISSIONS = [
   "identity.read",
   "identity.audit.read",
   "identity.manage",
+  "identity.erase",
   "fraud.review",
   "accounts.restrict",
   "accounts.unrestrict",
@@ -65,6 +66,8 @@ export const SUPER_ADMIN_ONLY_PERMISSIONS: readonly AdminPermission[] = [
   "roles.manage",
   "security.manage",
   "system.config.manage",
+  // Irreversible: wipes a closed customer's identity evidence once its retention has expired.
+  "identity.erase",
 ] as const;
 
 export const ROLE_PERMISSIONS: Record<AdminRole, readonly AdminPermission[]> = {

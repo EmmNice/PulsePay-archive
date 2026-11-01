@@ -9,6 +9,7 @@ import { internalError } from "../http-errors";
 import { sharedRateLimitStore } from "../rateLimitStore";
 import { getClientIp, logSecurityEvent } from "../securityTelemetry";
 import { revokeEnrollment } from "./facialEnrollmentService";
+import { eraseIdentityForClosedAccount, listPendingProviderDeletions, markProviderDeletionDone } from "./identityRetention";
 import {
   clearDuplicateFlag,
   getIdentityRecordDetail,
@@ -21,7 +22,9 @@ import {
 
 export interface IdentityAdminGates {
   isAdminMiddleware: RequestHandler;
-  requirePermission: (permission: "identity.read" | "identity.audit.read" | "identity.manage") => RequestHandler;
+  requirePermission: (permission: "identity.read" | "identity.audit.read" | "identity.manage" | "identity.erase") => RequestHandler;
+  /** Four-eyes gate for erasure (fourEyes.ts IDENTITY_ERASE): a second super admin must approve. */
+  eraseDualControl: RequestHandler;
 }
 
 /**
@@ -64,7 +67,7 @@ export const identityStaffLimiter = rateLimit({
 });
 
 export function registerIdentityAdminRoutes(app: Express, gates: IdentityAdminGates): void {
-  const { isAdminMiddleware, requirePermission } = gates;
+  const { isAdminMiddleware, requirePermission, eraseDualControl } = gates;
 
   /**
    * Search. POST so a typed BVN/NIN travels in the body — which the admin audit redacts — rather
@@ -228,6 +231,78 @@ export function registerIdentityAdminRoutes(app: Express, gates: IdentityAdminGa
         res.json({ cleared: true });
       } catch (err) {
         internalError(res, err, "Could not clear the flag");
+      }
+    },
+  );
+
+  /**
+   * Authorized erasure of a closed customer's identity data, once the account lifecycle has marked
+   * it ELIGIBLE_FOR_ERASURE (its retention period has expired). Super admin only, reason required,
+   * refused for any other account state. The access log keeps a tombstone of who erased it and why.
+   */
+  app.post(
+    "/api/admin/identity/records/:userId/erase",
+    isAdminMiddleware,
+    requirePermission("identity.erase"),
+    eraseDualControl,
+    async (req: any, res) => {
+      try {
+        const userId = String(req.params.userId ?? "");
+        const reason = reasonOf(req.body?.reason);
+        if (!USER_ID_RE.test(userId) || !reason) {
+          res.status(400).json({ code: "ACCESS_REASON_REQUIRED", message: "A reason (10–300 characters) is required." });
+          return;
+        }
+        const out = await eraseIdentityForClosedAccount(userId);
+        if (!out.erased) {
+          res.status(409).json({ code: out.reason, message: "Only an account whose retention has expired (ELIGIBLE_FOR_ERASURE) can be erased." });
+          return;
+        }
+        await recordIdentityAccess(actorOf(req), { action: "ERASE_IDENTITY", targetUserId: userId, reason, fields: Object.keys(out.counts) });
+        res.json(out);
+      } catch (err) {
+        internalError(res, err, "Could not erase the identity record");
+      }
+    },
+  );
+
+  /** Face references awaiting deletion at the provider. Shows the subject id staff need there. */
+  app.get(
+    "/api/admin/identity/provider-deletions",
+    isAdminMiddleware,
+    requirePermission("identity.manage"),
+    async (req: any, res) => {
+      try {
+        const pending = await listPendingProviderDeletions();
+        await recordIdentityAccess(actorOf(req), { action: "LIST_PROVIDER_DELETIONS", reason: `count=${pending.length}` });
+        res.json({ pending });
+      } catch (err) {
+        internalError(res, err, "Could not load pending deletions");
+      }
+    },
+  );
+
+  app.post(
+    "/api/admin/identity/enrollments/:enrollmentId/provider-deleted",
+    isAdminMiddleware,
+    requirePermission("identity.manage"),
+    async (req: any, res) => {
+      try {
+        const id = String(req.params.enrollmentId ?? "");
+        const reason = reasonOf(req.body?.reason);
+        if (!/^[0-9a-f-]{36}$/i.test(id) || !reason) {
+          res.status(400).json({ code: "ACCESS_REASON_REQUIRED", message: "Give the provider deletion reference (10–300 characters)." });
+          return;
+        }
+        const out = await markProviderDeletionDone(id);
+        if (!out.done) {
+          res.status(404).json({ message: "No pending provider deletion for this enrollment" });
+          return;
+        }
+        await recordIdentityAccess(actorOf(req), { action: "PROVIDER_DELETION_DONE", targetUserId: out.userId, reason, fields: [id] });
+        res.json({ done: true });
+      } catch (err) {
+        internalError(res, err, "Could not record the deletion");
       }
     },
   );

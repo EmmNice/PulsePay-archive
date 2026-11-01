@@ -10,7 +10,7 @@ import {
   parseCaptureFragment,
   resultWasCancelled,
 } from "../faceCapture";
-import { classifySearchTerm, environmentLabel, isValidAccessReason } from "../../components/admin/IdentityVaultPanel";
+import { classifySearchTerm, confirmationLabel, environmentLabel, isValidAccessReason } from "../../components/admin/IdentityVaultPanel";
 
 const SID = "0e186954-7e8f-4c2c-8105-1f48d740a5d7";
 const TOKEN = "A".repeat(43);
@@ -80,5 +80,15 @@ describe("admin identity console helpers", () => {
     expect(environmentLabel("SIMULATED")).toMatch(/not a real verification/);
     expect(environmentLabel("SANDBOX")).toBe("Sandbox");
     expect(environmentLabel("LIVE")).toBe("Live");
+  });
+});
+
+describe("confirmation source labels", () => {
+  it("distinguishes how 9PSB's approval arrived, and never shows a backfill as a live confirmation", () => {
+    expect(confirmationLabel("WEBHOOK")).toBe("9PSB webhook");
+    expect(confirmationLabel("PROVIDER_RESPONSE")).toBe("9PSB response");
+    expect(confirmationLabel("PROVIDER_REQUERY")).toBe("9PSB status query");
+    expect(confirmationLabel("LEGACY_BACKFILL")).toMatch(/Backfilled/);
+    expect(confirmationLabel(null)).toBe("—");
   });
 });

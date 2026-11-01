@@ -7232,7 +7232,7 @@ export default function Admin() {
         {}
         {tab === "identity" && (isSuperAdmin || isComplianceAdmin) && (
           <TabErrorBoundary label="Identity">
-            <IdentityVaultPanel />
+            <IdentityVaultPanel isSuperAdmin={isSuperAdmin} />
           </TabErrorBoundary>
         )}
 

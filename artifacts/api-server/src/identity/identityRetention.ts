@@ -1,6 +1,8 @@
 import { and, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 
 import {
+  identityCorrectionRequests,
+  identityVerificationEvents,
   biometricConsents,
   facialEnrollments,
   facialVerificationSessions,
@@ -82,6 +84,106 @@ async function eraseVaultBiometrics(tx: Db, userId: string, now: Date): Promise<
 }
 
 /**
+ * Erase a closed customer's identity data once their retention has expired.
+ *
+ * Only for `deletion_state = ELIGIBLE_FOR_ERASURE`, which the account lifecycle sets when every
+ * retained category's period has run out. The vault record is kept as a tombstone (erased_at set,
+ * every identifying value nulled) so duplicate detection and audits can see an identity existed and
+ * was erased; history, consents, sessions and corrections are deleted. Facial enrollments keep
+ * their provider-deletion marker so the provider-side deletion is still tracked.
+ */
+export async function eraseIdentityForClosedAccount(userId: string, dbh: Db = defaultDb, now = new Date()) {
+  return dbh.transaction(async (tx) => {
+    const t = tx as unknown as Db;
+    // Checked under a row lock, inside the erasing transaction, so a concurrent reactivation or
+    // state change cannot slip between the check and the erasure.
+    const res: any = await t.execute(sql`SELECT deletion_state FROM users WHERE id = ${userId} FOR UPDATE`);
+    const state = (res?.rows ?? res)?.[0]?.deletion_state as string | undefined;
+    if (!state) return { erased: false as const, reason: "UNKNOWN_USER" as const };
+    if (state !== "ELIGIBLE_FOR_ERASURE") return { erased: false as const, reason: "NOT_ELIGIBLE_FOR_ERASURE" as const };
+
+    const rec = await t
+      .update(identityRecords)
+      .set({
+        erasedAt: now,
+        bvnLast4: null,
+        bvnIndex: null,
+        bvnProviderRef: null,
+        ninLast4: null,
+        ninIndex: null,
+        ninProviderRef: null,
+        verifiedProfileEncrypted: null,
+        duplicateOfUserId: null,
+        duplicateReviewedUserId: null,
+        updatedAt: now,
+      })
+      .where(eq(identityRecords.userId, userId))
+      .returning({ id: identityRecords.id });
+    const events = await t.delete(identityVerificationEvents).where(eq(identityVerificationEvents.userId, userId)).returning({ id: identityVerificationEvents.id });
+    const consents = await t.delete(biometricConsents).where(eq(biometricConsents.userId, userId)).returning({ id: biometricConsents.id });
+    const sessions = await t.delete(facialVerificationSessions).where(eq(facialVerificationSessions.userId, userId)).returning({ id: facialVerificationSessions.id });
+    const corrections = await t.delete(identityCorrectionRequests).where(eq(identityCorrectionRequests.userId, userId)).returning({ id: identityCorrectionRequests.id });
+    // The full NINs sent to 9PSB for each Tier 2 attempt.
+    const snapshotsRes: any = await t.execute(sql`DELETE FROM identity_submission_snapshots WHERE user_id = ${userId}`);
+    const snapshots = Number(snapshotsRes?.rowCount ?? snapshotsRes?.affectedRows ?? 0);
+    // A provider subject id is the only handle for deleting the face at the provider, so it is
+    // kept while that deletion is outstanding and scrubbed once it is done (or never needed).
+    await t
+      .update(facialEnrollments)
+      .set({ providerSubjectId: sql`'erased_' || ${facialEnrollments.id}`, enrollmentJobRef: null, consentId: "erased", updatedAt: now })
+      .where(and(eq(facialEnrollments.userId, userId), sql`${facialEnrollments.providerDeletionStatus} <> 'PENDING'`));
+    const pending = await t
+      .select({ id: facialEnrollments.id })
+      .from(facialEnrollments)
+      .where(and(eq(facialEnrollments.userId, userId), eq(facialEnrollments.providerDeletionStatus, "PENDING")));
+    return {
+      erased: true as const,
+      providerDeletionPending: pending.length,
+      counts: { record: rec.length, events: events.length, consents: consents.length, sessions: sessions.length, corrections: corrections.length, snapshots },
+    };
+  });
+}
+
+/**
+ * Record that the face reference was deleted at the provider (done by an operator in the Smile ID
+ * portal / API until an automated deletion call is confirmed). Scrubs the subject id if the
+ * account has already been erased.
+ */
+export async function markProviderDeletionDone(enrollmentId: string, dbh: Db = defaultDb, now = new Date()) {
+  const [row] = await dbh
+    .update(facialEnrollments)
+    .set({ providerDeletionStatus: "DONE", updatedAt: now })
+    .where(and(eq(facialEnrollments.id, enrollmentId), eq(facialEnrollments.providerDeletionStatus, "PENDING")))
+    .returning({ userId: facialEnrollments.userId });
+  if (!row) return { done: false as const };
+  const [rec] = await dbh.select({ erasedAt: identityRecords.erasedAt }).from(identityRecords).where(eq(identityRecords.userId, row.userId));
+  if (rec?.erasedAt) {
+    await dbh
+      .update(facialEnrollments)
+      .set({ providerSubjectId: sql`'erased_' || ${facialEnrollments.id}`, enrollmentJobRef: null })
+      .where(eq(facialEnrollments.id, enrollmentId));
+  }
+  return { done: true as const, userId: row.userId };
+}
+
+/** Enrollments whose face reference still has to be deleted at the provider. */
+export async function listPendingProviderDeletions(dbh: Db = defaultDb) {
+  return dbh
+    .select({
+      enrollmentId: facialEnrollments.id,
+      userId: facialEnrollments.userId,
+      provider: facialEnrollments.provider,
+      providerSubjectId: facialEnrollments.providerSubjectId,
+      environment: facialEnrollments.environment,
+      revokedAt: facialEnrollments.revokedAt,
+      revokedReason: facialEnrollments.revokedReason,
+    })
+    .from(facialEnrollments)
+    .where(eq(facialEnrollments.providerDeletionStatus, "PENDING"))
+    .limit(200);
+}
+
+/**
  * Periodic purge.
  *
  *   - Capture sessions are operational: after `IDENTITY_SESSION_RETENTION_DAYS` only the
@@ -104,6 +206,18 @@ export async function purgeExpiredIdentityData(dbh: Db = defaultDb, now = new Da
     )
     .returning({ id: facialVerificationSessions.id });
 
+  // A Tier 2 snapshot is needed only until 9PSB decides that attempt. Once a later NIN decision is
+  // recorded and the retention window has passed, the full NIN it holds is deleted.
+  const snapRes: any = await dbh.execute(sql`
+    DELETE FROM identity_submission_snapshots s
+     WHERE s.created_at < ${sessionCutoff}
+       AND EXISTS (SELECT 1 FROM identity_verification_events e
+                    WHERE e.user_id = s.user_id AND e.kind = 'NIN'
+                      AND e.outcome IN ('PASSED', 'FAILED', 'REVIEW')
+                      AND e.created_at >= s.created_at)
+  `);
+  const snapshots = Number(snapRes?.rowCount ?? snapRes?.affectedRows ?? 0);
+
   let accessLogs = 0;
   await dbh.transaction(async (tx) => {
     await tx.execute(sql`SELECT set_config('identity.retention_purge', 'on', true)`);
@@ -111,5 +225,5 @@ export async function purgeExpiredIdentityData(dbh: Db = defaultDb, now = new Da
     accessLogs = Number(res?.rowCount ?? res?.affectedRows ?? 0);
   });
 
-  return { sessions: sessions.length, accessLogs };
+  return { sessions: sessions.length, accessLogs, snapshots };
 }

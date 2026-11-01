@@ -98,6 +98,9 @@ export default function FaceCapture() {
       product: client.product,
       callback_url: client.callbackUrl,
       environment: client.environment,
+      // Enhanced SmartSelfie active liveness; agent (assisted) capture stays off.
+      use_strict_mode: client.strictMode !== false,
+      allow_agent_mode: false,
       partner_details: {
         partner_id: client.partnerId,
         name: client.partnerName,

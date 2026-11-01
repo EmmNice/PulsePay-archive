@@ -344,6 +344,10 @@ export type SecurityEventType =
    * Facial enrollment is blocked for the account until a person reviews it.
    */
   | "identity_duplicate_detected"
+  /** 9PSB confirmed an identity number different from the one the customer submitted. */
+  | "identity_number_mismatch"
+  /** A customer enrolled a face. Recorded so an enrollment from a hijacked session is visible. */
+  | "facial_enrollment_completed"
   /**
    * A facial enrollment or selfie verification was rejected by the biometric provider — spoof,
    * replay, not live, no match — or the account hit its consecutive-failure lock.
@@ -1125,6 +1129,8 @@ export type Severity = "low" | "medium" | "high" | "critical";
 
 export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   identity_duplicate_detected: "high",
+  identity_number_mismatch: "high",
+  facial_enrollment_completed: "low",
   facial_biometric_rejected: "medium",
   facial_webhook_rejected: "medium",
   facial_job_replay_attempt: "high",

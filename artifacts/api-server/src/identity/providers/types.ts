@@ -48,6 +48,8 @@ export interface CaptureClientConfig {
   logoUrl: string;
   policyUrl: string;
   themeColor: string;
+  /** Enhanced SmartSelfie: active liveness (head movements) on top of passive anti-spoofing. */
+  strictMode: boolean;
 }
 
 export class FacialProviderUnavailableError extends Error {

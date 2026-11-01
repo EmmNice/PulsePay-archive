@@ -345,7 +345,14 @@ describe("the middleware", () => {
 describe("the policy", () => {
   it("covers every action under dual control, and nothing has been added silently", () => {
     expect(Object.keys(DUAL_CONTROL_ACTIONS).sort())
-      .toEqual(["USER_BALANCE_ADJUST", "USER_PND_LIFT", "USER_UNSUSPEND", "VELOCITY_LIMITS_UPDATE"]);
+      .toEqual(["IDENTITY_ERASE", "USER_BALANCE_ADJUST", "USER_PND_LIFT", "USER_UNSUSPEND", "VELOCITY_LIMITS_UPDATE"]);
+  });
+
+  it("puts identity erasure behind a second SUPER admin, unconditionally", () => {
+    const action = DUAL_CONTROL_ACTIONS.IDENTITY_ERASE;
+    expect(action.approverRole).toBe("super");
+    expect(action.risk).toBe("critical");
+    expect(action.appliesWhen).toBeUndefined();
   });
 
   it("controls only the LIFTING of Post No Debit, never the applying", () => {

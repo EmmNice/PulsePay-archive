@@ -93,6 +93,7 @@ export class MockFaceProvider implements FaceEnrollmentProvider {
       logoUrl: "",
       policyUrl: "",
       themeColor: "#0F766E",
+      strictMode: true,
     };
   }
 }
