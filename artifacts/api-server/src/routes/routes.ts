@@ -63,6 +63,7 @@ import { requireSignedRequestIfEnrolled } from "../requestSigning";
 import { bootstrapSuperAdminId, isBootstrapSuperAdmin } from "../superAdmin";
 import {
   hasPermission,
+  ROLE_PERMISSIONS,
   assertRoleChangeAllowed,
   assertNotLastSuperAdmin,
   PrivilegeEscalationError,
@@ -2306,8 +2307,20 @@ export async function registerRoutes(
     return res.status(403).json({ code: "STAFF_FORBIDDEN", message: "You do not have permission for this action." });
   };
 
-  const requirePermission = (permission: AdminPermission) =>
-    requireAdminRole(`permission ${permission}`, (u) => hasPermission(u, permission));
+  /*
+   * A permission from the staff member's ROLES (staff_accounts.roles), not only the legacy flags.
+   * The flags cannot express `operations`, `risk` or `auditor`, so a flags-only check would refuse
+   * those roles every permission they were granted in ROLE_PERMISSIONS.
+   */
+  const requirePermission = (permission: AdminPermission) => async (req: any, res: any, next: any) => {
+    const identity = await authenticateStaffAdmin(req, res);
+    if (!identity) return;
+    const roles: string[] = Array.isArray((identity as any).roles) ? (identity as any).roles : [];
+    const granted = roles.some((r) => (ROLE_PERMISSIONS as Record<string, readonly string[]>)[r]?.includes(permission));
+    if (granted || hasPermission(req.staffFlags, permission)) return next();
+    console.warn(`[StaffConsole] ${identity.staffId} lacks permission "${permission}" for ${req.path}`);
+    return res.status(403).json({ code: "STAFF_FORBIDDEN", message: "You do not have permission for this action." });
+  };
 
   const isSuperAdminMiddleware = requireAdminRole("Super Admin", (u) => !!u?.isSuperAdmin);
   const isFinanceAdminMiddleware = requireAdminRole("Finance Admin", (u) => !!(u?.isSuperAdmin || u?.isFinanceAdmin));
@@ -3517,7 +3530,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/admin/users/:userId/clear-device", isAdminMiddleware, requireNonSuperAdminTarget("userId"), async (req: any, res) => {
+  app.post("/api/admin/users/:userId/clear-device", isAdminMiddleware, requirePermission("customers.update"), requireNonSuperAdminTarget("userId"), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const adminId = getUserId(req);
@@ -3531,7 +3544,7 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/admin/users/:userId/permissions", isAdminMiddleware, requireNonSuperAdminTarget("userId"), async (req, res) => {
+  app.patch("/api/admin/users/:userId/permissions", isAdminMiddleware, requirePermission("accounts.restrict"), requireNonSuperAdminTarget("userId"), async (req, res) => {
     try {
       const { userId } = req.params;
       const { canBuyAirtime, canBuyData, canPayElectricity, canPayCableTV, canFundWallet, canUseWallet, restrictionReason } = req.body;
@@ -3580,7 +3593,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/admin/users/:userId/reveal-contact", isAdminMiddleware, adminAuthLimiter, async (req: any, res) => {
+  app.post("/api/admin/users/:userId/reveal-contact", isAdminMiddleware, requirePermission("customers.read"), adminAuthLimiter, async (req: any, res) => {
       try {
         const adminId = getUserId(req);
         const { userId } = req.params;
@@ -5041,7 +5054,7 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/admin/users/:id/unlock-name-edit", isAdminMiddleware, requireNonSuperAdminTarget("id"), async (req: any, res) => {
+  app.patch("/api/admin/users/:id/unlock-name-edit", isAdminMiddleware, requirePermission("customers.update"), requireNonSuperAdminTarget("id"), async (req: any, res) => {
     try {
       const targetId = req.params.id;
       const { allow } = req.body;
@@ -12549,7 +12562,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.patch("/api/admin/billers/brands/:billerId", isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/billers/brands/:billerId", isAdminMiddleware, requirePermission("bills.catalogue.manage"), async (req: any, res) => {
     try {
       const billerId = String(req.params.billerId ?? "").trim();
       if (!billerId) { res.status(400).json({ message: "Unknown biller." }); return; }
@@ -12569,7 +12582,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.post("/api/admin/billers/brands/refresh", isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/billers/brands/refresh", isAdminMiddleware, requirePermission("bills.catalogue.manage"), async (req: any, res) => {
     try {
       const outcome = await billerBrandService.refreshBrandLogos({ force: true });
       await auditLog(req, "BILLER_BRAND_REFRESH", "biller_brand", "all", outcome);
@@ -12597,7 +12610,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.patch("/api/admin/cards/merchants/:merchantKey", isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/cards/merchants/:merchantKey", isAdminMiddleware, requirePermission("cards.manage"), async (req: any, res) => {
     try {
       const merchantKey = String(req.params.merchantKey ?? "").trim();
       if (!merchantKey) { res.status(400).json({ message: "Unknown merchant." }); return; }
@@ -12621,7 +12634,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.post("/api/admin/cards/merchants/resolve", isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/cards/merchants/resolve", isAdminMiddleware, requirePermission("cards.manage"), async (req: any, res) => {
     try {
       const limit = Number(req.body?.limit ?? 50);
       const outcome = await cardMerchantService.resolveOutstandingMerchants({
@@ -14576,7 +14589,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.post("/api/admin/diag/psb/vas/validate", isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/diag/psb/vas/validate", isAdminMiddleware, requirePermission("providers.read"), async (req: any, res) => {
     const { billerId, customerId, itemId, amount } = req.body ?? {};
     if (!billerId || !customerId) {
       res.status(400).json({ message: "billerId and customerId are required" });
@@ -16763,7 +16776,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.post("/api/admin/users/:userId/trigger-pin-reset", isAdminMiddleware, requireNonSuperAdminTarget("userId"), async (req: any, res) => {
+  app.post("/api/admin/users/:userId/trigger-pin-reset", isAdminMiddleware, requirePermission("accounts.unrestrict"), requireNonSuperAdminTarget("userId"), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const adminId = getUserId(req);
@@ -16783,7 +16796,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.post("/api/admin/users/:userId/unblock", isAdminMiddleware, requireNonSuperAdminTarget("userId"), async (req: any, res) => {
+  app.post("/api/admin/users/:userId/unblock", isAdminMiddleware, requirePermission("accounts.unrestrict"), requireNonSuperAdminTarget("userId"), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const adminId = getUserId(req);
@@ -16809,7 +16822,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.post("/api/admin/users/:userId/unlock-login", isAdminMiddleware, requireNonSuperAdminTarget("userId"), async (req: any, res) => {
+  app.post("/api/admin/users/:userId/unlock-login", isAdminMiddleware, requirePermission("customers.update"), requireNonSuperAdminTarget("userId"), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const adminId = getUserId(req);
@@ -17029,7 +17042,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.post("/api/admin/security-events/acknowledge", isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/security-events/acknowledge", isAdminMiddleware, requirePermission("fraud.review"), async (req: any, res) => {
     try {
       const adminId = getUserId(req);
       const raw = Array.isArray(req.body?.ids) ? req.body.ids : [];
@@ -17688,7 +17701,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e, "Failed to delete notifications"); }
   });
 
-  app.post("/api/admin/notifications/audience", isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/notifications/audience", isAdminMiddleware, requirePermission("email.campaigns.read"), async (req: any, res) => {
     try {
       const { resolveAudience, validateAudience } = await import("../notifications/audience.js");
       const filter = {
@@ -17719,7 +17732,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     }
   });
 
-  app.post("/api/admin/notifications/send", isAdminMiddleware, async (req, res) => {
+  app.post("/api/admin/notifications/send", isAdminMiddleware, requirePermission("email.campaigns.send"), async (req, res) => {
     try {
       const schema = z.object({
         target: z.enum(["all", "user"]),
@@ -17881,7 +17894,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.delete("/api/admin/notifications/:id", isAdminMiddleware, async (req, res) => {
+  app.delete("/api/admin/notifications/:id", isAdminMiddleware, requirePermission("email.campaigns.send"), async (req, res) => {
     try {
       const id = parseInt(req.params.id);
       if (isNaN(id)) { res.status(400).json({ message: "Invalid id" }); return; }
@@ -17895,7 +17908,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.delete("/api/admin/notifications/:id/user/:userId", isAdminMiddleware, async (req: any, res) => {
+  app.delete("/api/admin/notifications/:id/user/:userId", isAdminMiddleware, requirePermission("email.campaigns.send"), async (req: any, res) => {
     try {
       const id = parseInt(req.params.id);
       const targetUserId = req.params.userId;
@@ -18290,7 +18303,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.patch("/api/admin/disputes/:id", isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/disputes/:id", isAdminMiddleware, requirePermission("transactions.review"), async (req: any, res) => {
     try {
       const { id } = req.params;
       const { status, adminNotes } = req.body;

@@ -50,6 +50,28 @@ overrides:
   #   shell-quote GHSA-pqg4-j6r4-53mv — via react-native > react-devtools-core (mobile)
   proxy-addr: ^2.0.8
   shell-quote: ^1.11.0
+  # HIGH advisories from `pnpm audit --prod` (2026-11-01). Each floor stays inside the major the
+  # parent already asks for, so no API changes.
+  #   api-server (runtime, reachable from the internet):
+  'body-parser@>=2.0.0 <2.4.0': ^2.4.0
+  ip-address: ^10.3.1
+  '@xmldom/xmldom@>=0.7.0 <0.9.0': ^0.8.15
+  #   mobile build tooling (expo CLI, metro, config plugins — not in the app bundle):
+  '@xmldom/xmldom@>=0.9.0 <0.10.0': ^0.9.12
+  'brace-expansion@<2.0.0': ^1.1.20
+  'brace-expansion@>=2.0.0 <3.0.0': ^2.1.6
+  'brace-expansion@>=4.0.0 <6.0.0': ^5.0.11
+  browserslist: ^4.28.7
+  'fast-uri@>=3.0.0 <4.0.0': ^3.1.7
+  'image-size@>=2.0.0 <3.0.0': ^2.0.3
+  'js-yaml@>=3.0.0 <4.0.0': ^3.15.2
+  'js-yaml@>=4.0.0 <5.0.0': ^4.3.2
+  'nanoid@<4.0.0': ^3.3.18
+  node-forge: ^1.4.1
+  postcss: ^8.5.18
+  source-map-js: ^1.2.2
+  'tar@>=7.0.0 <8.0.0': ^7.5.21
+  'undici@>=6.0.0 <7.0.0': ^6.29.1
   '@expo/ngrok-bin>@expo/ngrok-bin-darwin-arm64': '-'
   '@expo/ngrok-bin>@expo/ngrok-bin-darwin-x64': '-'
   '@expo/ngrok-bin>@expo/ngrok-bin-freebsd-ia32': '-'

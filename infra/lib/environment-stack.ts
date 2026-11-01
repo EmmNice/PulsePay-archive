@@ -16,6 +16,7 @@ import * as s3 from "aws-cdk-lib/aws-s3";
 import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
 import * as sns from "aws-cdk-lib/aws-sns";
 import * as subs from "aws-cdk-lib/aws-sns-subscriptions";
+import * as wafv2 from "aws-cdk-lib/aws-wafv2";
 import { Construct } from "constructs";
 
 import { APP_SECRET_KEYS, EnvConfig } from "./config";
@@ -206,8 +207,15 @@ export class EnvironmentStack extends Stack {
       removeHeaders: fingerprintHeaders,
     });
 
+    // ── Edge firewall (AWS WAF) ───────────────────────────────────────────────
+    // One web ACL for both distributions (CloudFront scope, so it lives in us-east-1 with this stack).
+    // The app keeps its own per-account limiters; these are per-IP ceilings in front of it, set high
+    // because Nigerian mobile carriers put many customers behind one address (CGNAT).
+    const webAcl = buildEdgeFirewall(this, prefix);
+
     const apiDistribution = new cloudfront.Distribution(this, "ApiDistribution", {
       comment: `${prefix} customer app and API`,
+      webAclId: webAcl.attrArn,
       ...(apiCertificate
         ? {
             certificate: apiCertificate,
@@ -296,6 +304,7 @@ export class EnvironmentStack extends Stack {
 
     const adminDistribution = new cloudfront.Distribution(this, "AdminDistribution", {
       comment: `${prefix} admin console`,
+      webAclId: webAcl.attrArn,
       ...(adminCertificate
         ? {
             certificate: adminCertificate,
@@ -609,5 +618,120 @@ function guardDutyAgentPullStatement(region: string): iam.PolicyStatement {
   return new iam.PolicyStatement({
     actions: ["ecr:BatchCheckLayerAvailability", "ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage"],
     resources: [`arn:aws:ecr:${region}:593207742271:repository/aws-guardduty-agent-fargate`],
+  });
+}
+
+
+/** Paths where a guess is worth something: sign-in, codes, PINs, recovery. POST only. */
+export const CREDENTIAL_PATH_PREFIXES = [
+  "/api/auth/login",
+  "/api/auth/signup",
+  "/api/auth/verify-otp",
+  "/api/auth/resend-otp",
+  "/api/auth/reactivate",
+  "/api/auth/forgot-password",
+  "/api/auth/reset-password",
+  "/api/auth/verify-password",
+  "/api/auth/verify-phone",
+  "/api/auth/biometric/login",
+  "/api/auth/facial-verification",
+  "/api/pin/",
+  "/api/user/pin/set",
+  "/api/security/recovery/",
+  "/api/staff/auth/",
+  "/api/admin/otp/",
+] as const;
+
+/** Requests per client IP per 5 minutes. */
+export const EDGE_LIMITS = { credential: 100, general: 3000 } as const;
+
+const startsWith = (path: string): wafv2.CfnWebACL.StatementProperty => ({
+  byteMatchStatement: {
+    fieldToMatch: { uriPath: {} },
+    positionalConstraint: "STARTS_WITH",
+    searchString: path,
+    textTransformations: [{ priority: 0, type: "LOWERCASE" }],
+  },
+});
+
+const metric = (name: string): wafv2.CfnWebACL.VisibilityConfigProperty => ({
+  cloudWatchMetricsEnabled: true,
+  metricName: name,
+  sampledRequestsEnabled: true,
+});
+
+const managed = (name: string, priority: number, count: boolean, excludeCount: string[] = []): wafv2.CfnWebACL.RuleProperty => ({
+  name,
+  priority,
+  overrideAction: count ? { count: {} } : { none: {} },
+  statement: {
+    managedRuleGroupStatement: {
+      vendorName: "AWS",
+      name,
+      ...(excludeCount.length ? { ruleActionOverrides: excludeCount.map((r) => ({ name: r, actionToUse: { count: {} } })) } : {}),
+    },
+  },
+  visibilityConfig: metric(name),
+});
+
+export function buildEdgeFirewall(scope: Construct, prefix: string): wafv2.CfnWebACL {
+  const tooMany = { customResponse: { responseCode: 429, customResponseBodyKey: "tooMany" } };
+  return new wafv2.CfnWebACL(scope, "EdgeFirewall", {
+    name: `${prefix}-edge`,
+    scope: "CLOUDFRONT",
+    defaultAction: { allow: {} },
+    visibilityConfig: metric(`${prefix}-edge`),
+    customResponseBodies: {
+      tooMany: {
+        contentType: "APPLICATION_JSON",
+        content: JSON.stringify({ code: "RATE_LIMITED", message: "Too many requests. Please wait a few minutes and try again." }),
+      },
+    },
+    rules: [
+      // Addresses AWS has seen attacking (bots, scanners). Blocks.
+      managed("AWSManagedRulesAmazonIpReputationList", 0, false),
+      // Known exploit payloads (Log4Shell, path traversal, etc.). Blocks.
+      managed("AWSManagedRulesKnownBadInputsRuleSet", 1, false),
+      // Generic OWASP-style rules: COUNT only for now. Selfies, documents and inbound-email HTML
+      // trip its body-size and XSS rules; promote rule by rule once the counts have been reviewed.
+      managed("AWSManagedRulesCommonRuleSet", 2, true),
+      {
+        name: "credential-rate-limit",
+        priority: 10,
+        action: { block: tooMany },
+        statement: {
+          rateBasedStatement: {
+            limit: EDGE_LIMITS.credential,
+            evaluationWindowSec: 300,
+            aggregateKeyType: "IP",
+            scopeDownStatement: {
+              andStatement: {
+                statements: [
+                  { byteMatchStatement: { fieldToMatch: { method: {} }, positionalConstraint: "EXACTLY", searchString: "POST", textTransformations: [{ priority: 0, type: "NONE" }] } },
+                  { orStatement: { statements: CREDENTIAL_PATH_PREFIXES.map(startsWith) } },
+                ],
+              },
+            },
+          },
+        },
+        visibilityConfig: metric(`${prefix}-credential-rate`),
+      },
+      {
+        // Provider webhooks (9PSB, Swerv, Flutterwave, email) are exempt: a settlement burst must
+        // never be dropped at the edge. They are authenticated by the app.
+        name: "general-rate-limit",
+        priority: 11,
+        action: { block: tooMany },
+        statement: {
+          rateBasedStatement: {
+            limit: EDGE_LIMITS.general,
+            evaluationWindowSec: 300,
+            aggregateKeyType: "IP",
+            scopeDownStatement: { notStatement: { statement: startsWith("/api/webhooks/") } },
+          },
+        },
+        visibilityConfig: metric(`${prefix}-general-rate`),
+      },
+    ],
   });
 }

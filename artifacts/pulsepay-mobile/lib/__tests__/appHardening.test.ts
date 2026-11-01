@@ -8,6 +8,13 @@ const codeOnly = (text: string) =>
   text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
 
 describe('SSL pinning configuration', () => {
+  it('pins the CAs that actually sign pulsepay.com.ng (Amazon Root CA 1 and Starfield Services G2)', () => {
+    // Live chain, 2026-11-01. If CloudFront ever moves off Amazon Trust Services these must change
+    // BEFORE the certificate does, or every phone with pinning on is locked out.
+    expect(src).toContain('"++MBgDH5WGvL9Bcn5Be30cRcL0f5O+NyoXuWtQdX1aI="');
+    expect(src).toContain('"KwccWaCgrnaw6tsrrSO61FgLacNgG2MMLq8GE6+oP5I="');
+  });
+
   const src = codeOnly(read('lib/appHardening.ts'));
 
   it('pins at least two public key hashes', () => {
@@ -208,15 +215,17 @@ describe('SSL pin values match the live certificate chain', () => {
     return (match![1].match(/"([A-Za-z0-9+/=]{40,})"/g) ?? []).map((h) => h.slice(1, -1));
   })();
 
+  // The host moved to CloudFront + ACM; the chain was re-derived with scripts/print-pins.mjs on 2026-11-01:
+  // pulsepay.com.ng <- Amazon RSA 2048 M01 <- Amazon Root CA 1 <- Starfield Services Root CA G2.
   const OBSERVED = {
-    'WE1 (current issuing intermediate)': 'kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=',
-    'GTS Root R4 (current anchor)': 'mEflZT5enoR1FuXLgYYGqnVEoZvmf9c2bVBpiOjYQ0c=',
-    'YR2 (previous intermediate)': 'nWN7PSep5XDQdge5zK24CnCRXHr3KvzhKEGxsdqCX9E=',
-    'Root YR (previous anchor)': 'fk6IOKit1ild5647BH06ujSIq5XbCgqlbYl6ANhhi88=',
-    'ISRG Root X1 (previous anchor)': 'C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=',
+    'Amazon Root CA 1 (live anchor)': '++MBgDH5WGvL9Bcn5Be30cRcL0f5O+NyoXuWtQdX1aI=',
+    'Starfield Services Root CA G2 (live cross-sign anchor)': 'KwccWaCgrnaw6tsrrSO61FgLacNgG2MMLq8GE6+oP5I=',
+    'Amazon Root CA 2 (ACM RSA 4096)': 'f0KW/FtqTjs108NpYj42SrGvOB2PpxIVM8nWxjPqJGE=',
+    'Amazon Root CA 3 (ACM ECDSA P-256)': 'NqvDJlas/GRcYbcWE8S/IceH9cq77kg0jVhZeAPXq8k=',
+    'Amazon Root CA 4 (ACM ECDSA P-384)': '9+ze1cZgR9KO1kZrVDxA4HQ6voHRCSVNz4RdTCx4U8U=',
   };
 
-  it('covers BOTH certificate authorities, because the CA changed under us', () => {
+  it('covers every Amazon Trust Services root ACM can issue under', () => {
     expect(pins.length).toBeGreaterThanOrEqual(4);
   });
 
@@ -226,13 +235,15 @@ describe('SSL pin values match the live certificate chain', () => {
     });
   }
 
-  it('no longer pins the value that was in no chain at all', () => {
-    expect(pins).not.toContain('LoMHBotttiDko50Gi13uXW71eIy7LAttI+rYT8wXF4w=');
+  it('no longer pins the previous host\'s CAs (Google Trust Services / Let\'s Encrypt), which no longer sign this host', () => {
+    for (const old of ['kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=', 'mEflZT5enoR1FuXLgYYGqnVEoZvmf9c2bVBpiOjYQ0c=', 'C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=']) {
+      expect(pins).not.toContain(old);
+    }
   });
 
-  it('pins both trust anchors, because which one is used is the DEVICE\'s choice', () => {
-    expect(pins).toContain('fk6IOKit1ild5647BH06ujSIq5XbCgqlbYl6ANhhi88=');
-    expect(pins).toContain('C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=');
+  it('does not pin the leaf or the ACM intermediate, both of which rotate', () => {
+    expect(pins).not.toContain('xOLDRvhUSn9h9UrOYCpHFoz+lLuH0mz1EkIK/FplXfU=');
+    expect(pins).not.toContain('DxH4tt40L+eduF6szpY6TONlxhZhBd+pJ9wbHlQ2fuw=');
   });
 
   it('does not pin the leaf, which renews every 60-90 days with a new key', () => {

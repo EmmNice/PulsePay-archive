@@ -32,7 +32,8 @@
     "preview": {
       "distribution": "internal",
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://pulsepay.com.ng"
+        "EXPO_PUBLIC_API_URL": "https://pulsepay.com.ng",
+        "EXPO_PUBLIC_SSL_PINNING": "on"
       },
       "android": {
         "buildType": "apk"
@@ -46,7 +47,8 @@
       "distribution": "store",
       "autoIncrement": false,
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://pulsepay.com.ng"
+        "EXPO_PUBLIC_API_URL": "https://pulsepay.com.ng",
+        "EXPO_PUBLIC_SSL_PINNING": "on"
       },
       "android": {
         "buildType": "app-bundle"

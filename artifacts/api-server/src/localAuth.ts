@@ -37,6 +37,7 @@ import {
   TXN_BIOMETRIC_GRANT_TTL_MS,
 } from "./biometricPin";
 import { checkPinForDebit, pinContextOf } from "./pinGate";
+import { recognitionDeviceId } from "./deviceCookie";
 import {
   beginRegistration,
   completeRegistration,
@@ -1350,8 +1351,10 @@ export function registerLocalAuthRoutes(app: Express) {
        * Both funnel into the same OTP step-up, because building a second verification
        * mechanism for the same question is how two divergent ones end up in a codebase.
        */
+      // Browser sign-ins also carry the signed HttpOnly device cookie (deviceCookie.ts).
+      const recognitionId = recognitionDeviceId(req, res, deviceId);
       const deviceHash = computeDeviceHash({
-        deviceId,
+        deviceId: recognitionId,
         userAgent: req.headers["user-agent"] as string | undefined,
         acceptLanguage: req.headers["accept-language"] as string | undefined,
       });
@@ -1368,7 +1371,7 @@ export function registerLocalAuthRoutes(app: Express) {
          * themselves. See legacyDeviceHashes.
          */
         legacyHashes: legacyDeviceHashes({
-          deviceId,
+          deviceId: recognitionId,
           userAgent: req.headers["user-agent"] as string | undefined,
           acceptLanguage: req.headers["accept-language"] as string | undefined,
         }),
@@ -3110,7 +3113,7 @@ export function registerLocalAuthRoutes(app: Express) {
        */
       try {
         const verifiedHash = computeDeviceHash({
-          deviceId,
+          deviceId: recognitionDeviceId(req, res, deviceId),
           userAgent: req.headers["user-agent"] as string | undefined,
           acceptLanguage: req.headers["accept-language"] as string | undefined,
         });
