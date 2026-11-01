@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -45,17 +45,12 @@ describe('capture hand-off', () => {
   });
 });
 
-describe('the screen never decides the result itself', () => {
-  const screen = readFileSync(join(__dirname, '..', '..', 'app', 'face-enrollment.tsx'), 'utf8');
-
-  it('takes the shown result from the server session, not from the browser outcome', () => {
-    expect(screen).toMatch(/identityApi\.complete\(/);
-    expect(screen).toMatch(/setResult\(view\)/);
-    expect(screen).not.toMatch(/setResult\(\{[^}]*status:\s*['"]PASSED/);
-  });
-
-  it('collects explicit consent before starting', () => {
-    expect(screen).toMatch(/disabled=\{!agreed/);
+describe('face verification is not something the customer sets up', () => {
+  it('Security has no face-enrollment entry and the screen is gone', () => {
+    const security = readFileSync(join(__dirname, '..', '..', 'app', 'security.tsx'), 'utf8');
+    expect(security).not.toMatch(/router\.push\('\/face-enrollment'\)/);
+    expect(security).not.toContain('title="Face enrollment"');
+    expect(existsSync(join(__dirname, '..', '..', 'app', 'face-enrollment.tsx'))).toBe(false);
   });
 
   it('only PASSED reads as success', () => {

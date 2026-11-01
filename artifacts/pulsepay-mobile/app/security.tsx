@@ -334,18 +334,9 @@ function SecurityCenterScreen() {
             colors={colors}
           />
           {/*
-            Facial enrollment with the biometric provider — a third, different thing. It does not
-            unlock the app or approve payments; it links a live-checked face to the verified
-            identity, for account recovery. See app/face-enrollment.tsx.
+            No face-enrollment row: face checks are run by PulsePay when they are needed (account
+            recovery), against the photo on the customer's BVN/NIN record. Nothing to set up here.
           */}
-          <Row
-            icon="user-check"
-            title="Face enrollment"
-            subtitle="Link a live selfie to your verified identity"
-            trailing="chevron-right"
-            onPress={() => router.push('/face-enrollment')}
-            colors={colors}
-          />
           <Row
             icon="shield"
             title="Duress PIN"
