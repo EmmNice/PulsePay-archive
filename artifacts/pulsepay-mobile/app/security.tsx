@@ -325,7 +325,7 @@ function SecurityCenterScreen() {
             title="Block screenshots"
             subtitle={
               screenshots.enabled
-                ? 'On. PIN pads, card details and receipts can\'t be captured'
+                ? 'On. Screenshots and screen recording are blocked in the app'
                 : 'Off. Screenshots and screen recording are allowed'
             }
             toggle={screenshots.enabled}

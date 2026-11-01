@@ -17,7 +17,8 @@ import { useSecureScreen } from '@/lib/secureScreen';
  *
  * Typing it anywhere the transaction PIN is asked for looks like a normal PIN entry, but quietly
  * stops all money leaving the account (the payment shows as unavailable). Money can still come in.
- * Nothing on the screen changes and no message is sent. Only PulsePay support can lift it.
+ * Nothing on the screen changes and no message is sent. When safe, the customer removes the duress PIN
+ * here (transaction PIN, password, then a code to their email or phone), which ends it.
  */
 export default function DuressPinScreen() {
   useSecureScreen('duress-pin');
@@ -34,8 +35,11 @@ export default function DuressPinScreen() {
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // Removal, step 3: the code sent to the email (or phone) on the account.
+  const [codeStep, setCodeStep] = useState<{ via: 'email' | 'sms'; masked: string; sms: boolean; email: boolean } | null>(null);
+  const [code, setCode] = useState('');
 
-  const reset = () => { setPin(''); setConfirm(''); setCurrentPin(''); setPassword(''); setError(''); };
+  const reset = () => { setPin(''); setConfirm(''); setCurrentPin(''); setPassword(''); setError(''); setCodeStep(null); setCode(''); };
 
   const save = async () => {
     setError('');
@@ -55,18 +59,39 @@ export default function DuressPinScreen() {
     }
   };
 
-  const remove = async () => {
+  /** Steps 1–2 (PIN and password) send the code; `via` re-sends it by the other channel. */
+  const sendCode = async (via?: 'email' | 'sms') => {
     setError('');
-    const sure = await showAppDialog({
-      title: 'Remove your duress PIN?',
-      message: 'It will stop working straight away. If it was used, your account goes back to normal.',
-      tone: 'warning',
-      actions: [{ label: 'Remove', destructive: true }, { label: 'Cancel', quiet: true }],
-    });
-    if (sure !== 0) return;
     setBusy(true);
     try {
-      const res = await securityApi.removeDuressPin({ currentPin, password });
+      const res = await securityApi.removeDuressPin({ currentPin, password, ...(via ? { via } : {}) });
+      if (res.code === 'CODE_SENT') {
+        setCode('');
+        setCodeStep({ via: res.via ?? 'email', masked: res.masked ?? '', sms: !!res.channels?.sms, email: res.channels?.email !== false });
+      }
+    } catch (e) {
+      setError(toUserMessage(e, 'auth'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async () => {
+    setError('');
+    if (!codeStep) {
+      const sure = await showAppDialog({
+        title: 'Remove your duress PIN?',
+        message: 'It will stop working straight away. If it was used, your account goes back to normal. We will send you a code to confirm.',
+        tone: 'warning',
+        actions: [{ label: 'Continue', destructive: true }, { label: 'Cancel', quiet: true }],
+      });
+      if (sure !== 0) return;
+      await sendCode();
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await securityApi.removeDuressPin({ currentPin, password, via: codeStep.via, code });
       await qc.invalidateQueries({ queryKey: PROTECTION_KEY });
       // Cards duress froze are unfrozen, so everything that shows them is refreshed too.
       void qc.invalidateQueries();
@@ -97,7 +122,7 @@ export default function DuressPinScreen() {
             <Point icon="shield" text="Money stops leaving your account: transfers, bills, cards and withdrawals are refused as if the service were unavailable." colors={colors} />
             <Point icon="arrow-down-left" text="Money can still be paid in to you." colors={colors} />
             <Point icon="eye-off" text="Nothing on the screen changes and no message is sent, so the person with you cannot tell." colors={colors} />
-            <Point icon="life-buoy" text="When you are safe, contact PulsePay support to restore your account." colors={colors} />
+            <Point icon="unlock" text="When you are safe, remove the duress PIN here with your transaction PIN, password and a code we send you. Your account goes back to normal." colors={colors} />
             <View style={[styles.status, { backgroundColor: colors.card }]}>
               <Text style={[styles.statusText, { color: colors.foreground }]}>
                 {protection.isLoading ? 'Checking…' : isSet ? 'Duress PIN: on' : 'Duress PIN: off'}
@@ -117,6 +142,26 @@ export default function DuressPinScreen() {
             ) : (
               <Text style={[styles.lede, { color: colors.foreground }]}>Confirm it is you to remove your duress PIN.</Text>
             )}
+            {codeStep ? (
+              <>
+                <Text style={[styles.lede, { color: colors.foreground }]}>
+                  Enter the 6-digit code we {codeStep.via === 'sms' ? 'texted' : 'emailed'} to {codeStep.masked || 'you'}.
+                </Text>
+                <SecretField label="Code" value={code} onChange={setCode} length={6} testID="duress-code" />
+                <TouchableOpacity onPress={() => void sendCode(codeStep.via)} disabled={busy}>
+                  <Text style={[styles.link, { color: colors.primary }]}>Send a new code</Text>
+                </TouchableOpacity>
+                {codeStep.sms && codeStep.email ? (
+                  <TouchableOpacity onPress={() => void sendCode(codeStep.via === 'sms' ? 'email' : 'sms')} disabled={busy}>
+                    <Text style={[styles.link, { color: colors.primary }]}>
+                      {codeStep.via === 'sms' ? 'Send it to my email instead' : 'Send it to my phone instead'}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+              </>
+            ) : null}
+            {codeStep ? null : (
+            <>
             <SecretField label="Your transaction PIN" value={currentPin} onChange={setCurrentPin} length={4} testID="duress-current" />
             <View style={styles.field}>
               <Text style={[styles.label, { color: colors.foreground }]}>Your account password</Text>
@@ -131,6 +176,8 @@ export default function DuressPinScreen() {
                 />
               </View>
             </View>
+            </>
+            )}
           </>
         )}
         {error ? <Text style={[styles.error, { color: colors.destructive }]}>{error}</Text> : null}
@@ -157,10 +204,14 @@ export default function DuressPinScreen() {
         ) : (
           <>
             <Button
-              title={mode === 'set' ? 'Save duress PIN' : 'Remove duress PIN'}
+              title={mode === 'set' ? 'Save duress PIN' : codeStep ? 'Confirm and remove' : 'Remove duress PIN'}
               onPress={() => void (mode === 'set' ? save() : remove())}
               loading={busy}
-              disabled={busy || currentPin.length !== 4 || !password || (mode === 'set' && (pin.length !== 4 || confirm.length !== 4))}
+              disabled={
+                busy || currentPin.length !== 4 || !password ||
+                (mode === 'set' && (pin.length !== 4 || confirm.length !== 4)) ||
+                (mode === 'remove' && !!codeStep && code.length !== 6)
+              }
               size="lg"
               testID="duress-submit"
             />

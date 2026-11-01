@@ -257,7 +257,7 @@ describe("emergency-lock recovery with the identity system's liveness check", ()
   });
 });
 
-describe("removing the duress PIN after using it: no face check, just the real PIN and password", () => {
+describe("removing the duress PIN after using it: the real PIN and password, then a code to the email; no face check", () => {
   const PIN = "4826";
   const DURESS = "1212"; // a repeating pattern is accepted
 
@@ -278,8 +278,16 @@ describe("removing the duress PIN after using it: no face check, just the real P
     expect((await call("DELETE", "/api/security/duress-pin", { currentPin: PIN, password: "nope" })).status).toBe(401);
     expect(await restrictionOf()).toBe("DURESS");
 
-    // The real PIN and password: removed, duress mode ended, the account is back to normal.
-    const removed = await call("DELETE", "/api/security/duress-pin", { currentPin: PIN, password: PASSWORD });
+    // The real PIN and password: a code goes to the email on the account. Nothing removed yet.
+    const sent = await call("DELETE", "/api/security/duress-pin", { currentPin: PIN, password: PASSWORD });
+    expect(sent.status).toBe(202);
+    expect(sent.body).toMatchObject({ code: "CODE_SENT", via: "email" });
+    expect(await restrictionOf()).toBe("DURESS");
+    // A wrong code changes nothing.
+    expect((await call("DELETE", "/api/security/duress-pin", { currentPin: PIN, password: PASSWORD, code: "000000" })).status).toBe(400);
+    expect(await restrictionOf()).toBe("DURESS");
+    // The right code: removed, duress mode ended, the account is back to normal.
+    const removed = await call("DELETE", "/api/security/duress-pin", { currentPin: PIN, password: PASSWORD, code: "135790" });
     expect(removed.status).toBe(200);
     expect(removed.body).toMatchObject({ success: true, duressPin: { set: false }, duressEnded: true });
     expect(await restrictionOf()).toBeNull();
@@ -295,7 +303,8 @@ describe("removing the duress PIN after using it: no face check, just the real P
 
   it("removing it without duress mode on: just removed", async () => {
     expect((await call("POST", "/api/security/duress-pin", { pin: "1111", currentPin: PIN, password: PASSWORD })).status).toBe(200);
-    const removed = await call("DELETE", "/api/security/duress-pin", { currentPin: PIN, password: PASSWORD });
+    expect((await call("DELETE", "/api/security/duress-pin", { currentPin: PIN, password: PASSWORD })).status).toBe(202);
+    const removed = await call("DELETE", "/api/security/duress-pin", { currentPin: PIN, password: PASSWORD, code: "135790" });
     expect(removed.status).toBe(200);
     expect(removed.body.duressEnded).toBeUndefined();
     expect(await restrictionOf()).toBeNull();

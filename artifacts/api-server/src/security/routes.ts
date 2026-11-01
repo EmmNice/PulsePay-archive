@@ -5,6 +5,7 @@ import type { Express } from "express";
 import { db } from "../db.js";
 import { FacialVerificationService } from "../biometrics/index.js";
 import { issueCode, maskEmail, verifyCode } from "../contactVerification.js";
+import { smsDeliverable } from "../sms.js";
 import { PIN_COLLISION_MESSAGE, verifyTransferPin } from "../pin.js";
 import { pinContextOf } from "../pinGate.js";
 import { getClientIp } from "../securityTelemetry.js";
@@ -226,13 +227,43 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
         res.status(400).json({ code: "PROOF_REQUIRED", message: "Enter your transaction PIN and account password." });
         return;
       }
-      const u = rowsOf(await db.execute(sql`SELECT password_hash FROM users WHERE id = ${userId}`))[0];
+      const u = rowsOf(await db.execute(sql`SELECT password_hash, email, phone, first_name FROM users WHERE id = ${userId}`))[0];
       const check = await verifyTransferPin(userId, currentPin, pinContextOf(req, "duress-pin:remove"));
       if (check.duress) { res.status(DURESS_COVER.status).json({ ...DURESS_COVER.body }); return; }
       if (check.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Too many incorrect PIN attempts. Try again later." }); return; }
       if (!check.valid) { res.status(401).json({ code: "WRONG_PIN", message: "Incorrect transaction PIN.", attemptsLeft: check.attemptsLeft }); return; }
       if (!u?.password_hash || !(await bcrypt.compare(password, u.password_hash))) {
         res.status(401).json({ code: "WRONG_PASSWORD", message: "That password is not right." });
+        return;
+      }
+      // Third step: a one-time code to the email (or, where SMS can be delivered, the phone) on the account.
+      const smsOk = !!u.phone && smsDeliverable();
+      const via: "email" | "sms" = req.body?.via === "sms" && smsOk ? "sms" : "email";
+      const channel = via === "sms" ? "DURESS_REMOVE_SMS" : "DURESS_REMOVE";
+      const code = typeof req.body?.code === "string" ? req.body.code.trim() : "";
+      if (!code) {
+        if (via === "email" && !u.email) {
+          res.status(409).json({ code: "NO_EMAIL", message: "Add an email address to your account first." });
+          return;
+        }
+        const sent = await issueCode({ userId, channel, destination: String(via === "sms" ? u.phone : u.email), firstName: u.first_name });
+        res.status(202).json({
+          code: "CODE_SENT",
+          via,
+          masked: sent.masked,
+          sent: sent.sent,
+          channels: { email: !!u.email, sms: smsOk },
+          message: via === "sms" ? `Enter the code we texted to ${sent.masked}.` : `Enter the code we emailed to ${sent.masked}.`,
+        });
+        return;
+      }
+      const checked = await verifyCode({ userId, channel, code });
+      if (!checked.ok) {
+        res.status(400).json({
+          code: checked.code,
+          message: checked.message,
+          ...(checked.code === "INCORRECT" ? { attemptsLeft: checked.attemptsLeft } : {}),
+        });
         return;
       }
       const ip = getClientIp(req);

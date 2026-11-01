@@ -30,6 +30,7 @@ import { CardSessionProvider } from '@/context/CardSessionContext';
 import { ThemeProvider, useThemePreference } from '@/context/ThemeContext';
 import { useColors } from '@/hooks/useColors';
 import { AppLockGate } from '@/components/AppLockGate';
+import { useAppScreenshotBlocking } from '@/lib/secureScreen';
 import { AppDialogHost } from '@/components/AppDialogHost';
 import { LaunchReveal } from '@/components/LaunchReveal';
 import { DeviceIntegrityGate } from '@/components/DeviceIntegrityGate';
@@ -144,6 +145,8 @@ export default function RootLayout() {
     return () => handle.cancel();
   }, []);
   useOtaUpdates({ enabled: otaAllowed });
+  // Screenshots and screen recording blocked on every screen (Settings → Security → Block screenshots).
+  useAppScreenshotBlocking();
 
   useEffect(() => {
     const handle = InteractionManager.runAfterInteractions(() => {

@@ -39,8 +39,17 @@ export const securityApi = {
   protection: () => api.get<Protection>('/api/security/protection'),
   setDuressPin: (body: { pin: string; currentPin: string; password: string }) =>
     api.post<{ success: boolean }>('/api/security/duress-pin', body),
-  removeDuressPin: (body: { currentPin: string; password: string }) =>
-    api.delete<{ success: boolean; duressEnded?: boolean; message?: string }>('/api/security/duress-pin', body),
+  /** Without `code`: checks PIN + password and sends a code (202 CODE_SENT). With it: removes. */
+  removeDuressPin: (body: { currentPin: string; password: string; via?: 'email' | 'sms'; code?: string }) =>
+    api.delete<{
+      success?: boolean;
+      duressEnded?: boolean;
+      message?: string;
+      code?: 'CODE_SENT';
+      via?: 'email' | 'sms';
+      masked?: string;
+      channels?: { email: boolean; sms: boolean };
+    }>('/api/security/duress-pin', body),
   emergencyLock: () => api.post<{ locked: boolean; message: string }>('/api/security/emergency-lock', { confirm: true }),
   startRecovery: () =>
     api.post<{ recovery: RecoveryView; emailMasked?: string; emailSent?: boolean }>('/api/security/recovery/start', {}),

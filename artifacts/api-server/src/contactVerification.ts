@@ -10,17 +10,18 @@ import { recordProviderFailure } from "./providerDiag.js";
 import { logSecurityEvent } from "./securityTelemetry.js";
 import { isTestModeAllowed } from "./env.js";
 
-export type Channel = "EMAIL" | "PHONE" | "PIN_RESET" | "PIN_RESET_SMS" | "PIN_CHANGE" | "PIN_CHANGE_SMS" | "SECURITY_RECOVERY";
+export type Channel = "EMAIL" | "PHONE" | "PIN_RESET" | "PIN_RESET_SMS" | "PIN_CHANGE" | "PIN_CHANGE_SMS" | "SECURITY_RECOVERY" | "DURESS_REMOVE" | "DURESS_REMOVE_SMS";
 
-const EMAIL_CHANNELS: readonly Channel[] = ["EMAIL", "PIN_RESET", "PIN_CHANGE", "SECURITY_RECOVERY"];
+const EMAIL_CHANNELS: readonly Channel[] = ["EMAIL", "PIN_RESET", "PIN_CHANGE", "SECURITY_RECOVERY", "DURESS_REMOVE"];
 
-type EmailCodeChannel = "EMAIL" | "PIN_RESET" | "PIN_CHANGE" | "SECURITY_RECOVERY";
+type EmailCodeChannel = "EMAIL" | "PIN_RESET" | "PIN_CHANGE" | "SECURITY_RECOVERY" | "DURESS_REMOVE";
 
 const EMAIL_SUBJECTS: Record<EmailCodeChannel, string> = {
   EMAIL: "Your PulsePay verification code",
   PIN_RESET: "Reset your PulsePay transaction PIN",
   PIN_CHANGE: "Change your PulsePay transaction PIN",
   SECURITY_RECOVERY: "Recover your PulsePay account",
+  DURESS_REMOVE: "Remove your PulsePay duress PIN",
 };
 
 export const CODE_TTL_MS = 10 * 60 * 1000;
@@ -94,7 +95,7 @@ export async function issueCode(opts: {
       subject: EMAIL_SUBJECTS[channel as EmailCodeChannel],
       html: channel === "EMAIL"
         ? otpEmailHtml(opts.firstName?.trim() || "there", code)
-        : codeEmailHtml(channel as "PIN_RESET" | "PIN_CHANGE" | "SECURITY_RECOVERY", opts.firstName?.trim() || "there", code),
+        : codeEmailHtml(channel as "PIN_RESET" | "PIN_CHANGE" | "SECURITY_RECOVERY" | "DURESS_REMOVE", opts.firstName?.trim() || "there", code),
     });
     if (!result.ok) {
       recordProviderFailure("email", "sendVerificationCode", {

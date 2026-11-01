@@ -5,7 +5,7 @@ import { join } from 'node:path';
 const ROOT = join(__dirname, '..', '..');
 const read = (p: string) => readFileSync(join(ROOT, p), 'utf8');
 
-describe('screenshots and screen recording are blocked where secrets are shown', () => {
+describe('screenshots and screen recording are blocked in the app (and on the secret screens on their own)', () => {
   it.each([
     ['components/PinKeypad.tsx', 'every PIN pad: payments, checkout, step-up, app lock'],
     ['app/card-detail.tsx', 'full card number and CVV'],
@@ -29,6 +29,15 @@ describe('screenshots and screen recording are blocked where secrets are shown',
   it('only blocks while the customer has the switch on', () => {
     const src = read('lib/secureScreen.ts');
     expect(src).toMatch(/if \(!enabled\) return;\s*void preventScreenCaptureAsync\(key\)/);
+  });
+
+  it('covers every screen of the app: one guard at the root, following the same switch', () => {
+    const layout = read('app/_layout.tsx');
+    expect(layout).toContain('useAppScreenshotBlocking();');
+    const src = read('lib/secureScreen.ts');
+    expect(src).toMatch(/export function useAppScreenshotBlocking\(\)[\s\S]*?const \{ enabled \} = useScreenshotBlocking\(\);[\s\S]*?if \(!enabled\) return;[\s\S]*?preventScreenCaptureAsync\(key\)/);
+    // Hooks must run before the root layout's early returns.
+    expect(layout.indexOf('useAppScreenshotBlocking();')).toBeLessThan(layout.indexOf('if (!fontsLoaded && !fontError) return null;'));
   });
 
   it('the customer can turn it off and on in Security', () => {

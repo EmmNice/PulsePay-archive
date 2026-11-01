@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useId, useState } from 'react';
-import { allowScreenCaptureAsync, preventScreenCaptureAsync } from 'expo-screen-capture';
+import { Platform } from 'react-native';
+import {
+  allowScreenCaptureAsync,
+  disableAppSwitcherProtectionAsync,
+  enableAppSwitcherProtectionAsync,
+  preventScreenCaptureAsync,
+} from 'expo-screen-capture';
 
 import { PREFERENCE_KEYS, preferenceStore } from '@/lib/secureStorage';
 import { parseBlockScreenshots } from '@/lib/secureScreenPreference';
 
 /**
- * Block screenshots and screen recording while a sensitive view is on screen: PIN entry, full card
- * details, receipts. Android sets FLAG_SECURE (screenshots and recordings come out black, and the
+ * Block screenshots and screen recording in the PulsePay app: every screen while the app is open
+ * (useAppScreenshotBlocking, mounted once at the root), plus the sensitive views on their own
+ * (useSecureScreen: PIN entry, full card details, receipts). Android sets FLAG_SECURE (screenshots and recordings come out black, and the
  * app's preview in Recents is blank); iOS hides the content from screen recording and mirroring.
  *
  * On by default. The customer can turn it off (and on again) in Settings → Security → Block
@@ -68,4 +75,23 @@ export function useSecureScreen(label: string): void {
       void allowScreenCaptureAsync(key).catch(() => {});
     };
   }, [enabled, key]);
+}
+
+/**
+ * Every screen of the app, not only the sensitive ones: mounted once in the root layout. Follows the
+ * Settings → Security switch. On iOS the app is also blurred in the app switcher while it is on
+ * (Android's FLAG_SECURE already blanks the Recents preview).
+ */
+export function useAppScreenshotBlocking(): void {
+  const { enabled } = useScreenshotBlocking();
+  useEffect(() => {
+    if (!enabled) return;
+    const key = 'pulsepay:app';
+    void preventScreenCaptureAsync(key).catch(() => {});
+    if (Platform.OS === 'ios') void enableAppSwitcherProtectionAsync(0.9).catch(() => {});
+    return () => {
+      void allowScreenCaptureAsync(key).catch(() => {});
+      if (Platform.OS === 'ios') void disableAppSwitcherProtectionAsync().catch(() => {});
+    };
+  }, [enabled]);
 }

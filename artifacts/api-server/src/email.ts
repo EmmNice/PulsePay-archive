@@ -191,7 +191,7 @@ export function otpEmailHtml(firstName: string, code: string): string {
 
 export type CodePurpose = "EMAIL" | "PHONE" | "PIN_RESET" | "PIN_CHANGE" | "PIN_CHANGE_SMS";
 
-const CODE_COPY: Record<"EMAIL" | "PIN_RESET" | "PIN_CHANGE" | "SECURITY_RECOVERY", { title: string; body: string; ignore: string; preheader: string }> = {
+const CODE_COPY: Record<"EMAIL" | "PIN_RESET" | "PIN_CHANGE" | "SECURITY_RECOVERY" | "DURESS_REMOVE", { title: string; body: string; ignore: string; preheader: string }> = {
   EMAIL: {
     title: "Verify your email address",
     body: "enter this code to confirm your email address and continue your PulsePay registration.",
@@ -216,10 +216,16 @@ const CODE_COPY: Record<"EMAIL" | "PIN_RESET" | "PIN_CHANGE" | "SECURITY_RECOVER
     ignore: "If you are not recovering your account, do not use this code and contact support@pulsepay.com.ng straight away. Your account stays locked.",
     preheader: "Your code to recover your account",
   },
+  DURESS_REMOVE: {
+    title: "Remove your duress PIN",
+    body: "use the code below to confirm you are removing your duress PIN. If it was used, your account goes back to normal.",
+    ignore: "If you are not removing your duress PIN, do not use this code. Your duress PIN stays as it is.",
+    preheader: "Your code to remove your duress PIN",
+  },
 };
 
 /** A one-time code email, worded for what the code is for. */
-export function codeEmailHtml(purpose: "EMAIL" | "PIN_RESET" | "PIN_CHANGE" | "SECURITY_RECOVERY", firstName: string, code: string): string {
+export function codeEmailHtml(purpose: "EMAIL" | "PIN_RESET" | "PIN_CHANGE" | "SECURITY_RECOVERY" | "DURESS_REMOVE", firstName: string, code: string): string {
   const c = CODE_COPY[purpose];
   return emailWrapper(
     section(
