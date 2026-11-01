@@ -34,6 +34,7 @@ import { revokeBiometricToken } from "./biometricAuth.js";
 import { revokeTxnBiometricToken } from "./biometricPin.js";
 import { revokeWebauthnCredential } from "./webauthn.js";
 import { notifyUser } from "./notifications/notifyUser.js";
+import { revokeFamiliesForUserExceptSession } from "./refreshTokenStore.js";
 
 /**
  * How long outgoing transfers are held.
@@ -80,7 +81,7 @@ const REASON_COPY: Record<TransferHoldReason, string> = {
  * SQL exists nowhere else, because four call sites previously hand-wrote it and the
  * fifth forgot.
  */
-async function destroySessions(userId: string, keepSid: string | null): Promise<void> {
+async function destroySessions(userId: string, keepSid: string | null, reason: string): Promise<void> {
   if (keepSid) {
     await db.execute(
       sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId} AND sid != ${keepSid}`,
@@ -88,10 +89,12 @@ async function destroySessions(userId: string, keepSid: string | null): Promise<
     await db
       .delete(activeSessions)
       .where(and(eq(activeSessions.userId, userId), ne(activeSessions.sessionToken, keepSid)));
-    return;
+  } else {
+    await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId}`);
+    await db.delete(activeSessions).where(eq(activeSessions.userId, userId));
   }
-  await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId}`);
-  await db.delete(activeSessions).where(eq(activeSessions.userId, userId));
+  // Refresh tokens can rebuild a session, so they have to go too.
+  await revokeFamiliesForUserExceptSession(userId, keepSid, reason);
 }
 
 /**
@@ -120,7 +123,7 @@ export async function revokeSessionsForSecurityAction(
   opts: { ip?: string | null; details: string },
 ): Promise<void> {
   try {
-    await destroySessions(userId, null);
+    await destroySessions(userId, null, "security_action");
     await logSecurityEvent("session_revoked", {
       userId,
       ipAddress: opts.ip ?? null,
@@ -224,7 +227,7 @@ export async function applyTransferHold(
    * oversight at the call site.
    */
   try {
-    await destroySessions(userId, opts.currentSid ?? null);
+    await destroySessions(userId, opts.currentSid ?? null, `credential_change:${reason}`);
     await logSecurityEvent("session_revoked", {
       userId,
       ipAddress: opts.ip ?? null,

@@ -126,6 +126,7 @@ const OPS_ONLY: Record<string, string> = {
   "/api/admin/diag/psb/vas/fields/:billerId": "provider catalogue probe",
   "/api/admin/diag/psb/vas/validate": "provider probe, run by hand",
   "/api/admin/diag/rate-limits": "diagnostic, run by hand",
+  "/api/admin/diag/readiness": "full go-live report, run by hand; the public route returns only the summary",
   "/api/admin/diag/security-config": "diagnostic, run by hand",
   "/api/admin/diag/storage": "diagnostic, run by hand",
   "/api/admin/diag/storage/self-test": "diagnostic, run by hand",

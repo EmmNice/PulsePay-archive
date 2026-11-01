@@ -38,6 +38,7 @@ const {
   revokeFamily,
   revokeAllFamiliesForUser,
   revokeFamiliesForSession,
+  revokeFamiliesForUserExceptSession,
   isFamilyLive,
   bindFamilySession,
   listLiveFamilies,
@@ -273,10 +274,12 @@ describe("device binding", () => {
     expect(await isFamilyLive(family.familyId)).toBe(false);
   });
 
-  it("allows a client that cannot supply a device id at all", async () => {
+  it("refuses and revokes a device-bound token presented with no device id at all", async () => {
     const family = await mint(ALICE, "sess-1", "device-1");
     const result = await rotateRefreshToken({ presentedToken: family.token, deviceId: null });
-    expect(result.ok).toBe(true);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toBe("device_mismatch");
+    expect(await isFamilyLive(family.familyId)).toBe(false);
   });
 
   it("allows rotation when the family itself was minted without a device id", async () => {
@@ -388,5 +391,47 @@ describe("rebinding a family to a new session", () => {
 
     await revokeFamily(family.familyId, "test");
     expect(sessionRows.has("sess-new")).toBe(false);
+  });
+});
+
+describe("revokeFamiliesForUserExceptSession", () => {
+  it("revokes every family for the customer when nothing is kept, and the token can no longer refresh", async () => {
+    const phone = await mint(ALICE, "sess-phone", "phone-1");
+    const tablet = await mint(ALICE, "sess-tablet", "tablet-1");
+    const bob = await mint(BOB, "sess-bob", "phone-b");
+
+    const count = await revokeFamiliesForUserExceptSession(ALICE, null, "credential_change:PASSWORD_CHANGED");
+    expect(count).toBe(2);
+
+    expect(await isFamilyLive(phone.familyId)).toBe(false);
+    expect(await isFamilyLive(tablet.familyId)).toBe(false);
+    expect(await isFamilyLive(bob.familyId)).toBe(true);
+
+    const stolen = await rotateRefreshToken({ presentedToken: phone.token, deviceId: "phone-1" });
+    expect(stolen.ok).toBe(false);
+    if (!stolen.ok) expect(stolen.reason).toBe("revoked");
+  });
+
+  it("keeps only the family bound to the session making the change, and leaves that session row alone", async () => {
+    const current = await mint(ALICE, "sess-current", "phone-1");
+    const other = await mint(ALICE, "sess-other", "phone-2");
+
+    await revokeFamiliesForUserExceptSession(ALICE, "sess-current", "credential_change:PIN_CHANGED");
+
+    expect(await isFamilyLive(current.familyId)).toBe(true);
+    expect(await isFamilyLive(other.familyId)).toBe(false);
+    expect(sessionRows.has("sess-current")).toBe(true);
+    expect(sessionRows.has("sess-other")).toBe(false);
+  });
+
+  it("revokes a family that was never bound to a session even when a session is kept", async () => {
+    const unbound = await mint(ALICE, "sess-x", "phone-1");
+    await testDb
+      .update(refreshTokens)
+      .set({ sessionId: null })
+      .where(eq(refreshTokens.familyId, unbound.familyId));
+
+    await revokeFamiliesForUserExceptSession(ALICE, "sess-current", "credential_change:PIN_CHANGED");
+    expect(await isFamilyLive(unbound.familyId)).toBe(false);
   });
 });

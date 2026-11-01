@@ -298,10 +298,16 @@ export function dailySpendScope(walletId: number, since: Date) {
     eq(transactions.fromWalletId, walletId),
     ne(transactions.type, "transfer_in"),
     notInArray(transactions.type, [...PLATFORM_FEE_TYPES, ...INTERNAL_MOVEMENT_TYPES]),
-    eq(transactions.status, "completed"),
+    inArray(transactions.status, [...SPEND_COUNTED_STATUSES]),
     gte(transactions.createdAt, since),
   );
 }
+
+/**
+ * Statuses counted as spent. Pending transfers and processing bills have already left
+ * the wallet, so they count; failed/refunded/cancelled/abandoned rows do not.
+ */
+export const SPEND_COUNTED_STATUSES = ["completed", "pending", "processing"] as const;
 
 export function rolling24hStart(now: Date = new Date()): Date {
   return new Date(now.getTime() - 24 * 60 * 60 * 1000);

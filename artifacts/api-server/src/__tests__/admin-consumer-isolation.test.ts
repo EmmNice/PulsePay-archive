@@ -242,7 +242,7 @@ describe("the role middlewares", () => {
 
   const rolesSrc = (() => {
     const at = routes.indexOf("const requireAdminRole = (");
-    return routes.slice(at, routes.indexOf("const isCardAdminMiddleware") + 400);
+    return routes.slice(at, routes.indexOf("const isExportAdminMiddleware") + 400);
   })();
 
   it("authenticates the staff session and authorises from staff roles", () => {
@@ -261,6 +261,7 @@ describe("the role middlewares", () => {
     "isComplianceAdminMiddleware",
     "isSupportAdminMiddleware",
     "isCardAdminMiddleware",
+    "isExportAdminMiddleware",
   ] as const) {
     it(`${name} is built from the shared gate without a bootstrap bypass`, () => {
       const at = rolesSrc.indexOf(`const ${name} = `);
@@ -653,7 +654,7 @@ describe("the admin session is bound to one client", () => {
       routes.indexOf("const isSuperAdminMiddleware"),
     );
     expect(factory).toContain("authenticateStaffAdmin(req, res)");
-    expect(routes.match(/= requireAdminRole\(/g) ?? []).toHaveLength(5);
+    expect(routes.match(/= requireAdminRole\(/g) ?? []).toHaveLength(6);
     expect(bridge).toContain("resolveStaffSession(req)");
     expect(bridge).toContain("readStaffSessionForRequest(req)");
   });

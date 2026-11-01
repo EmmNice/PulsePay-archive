@@ -495,6 +495,13 @@ describe("the wiring", () => {
     expect(body).toContain("eq(adminPendingActions.state, row.state)");
   });
 
+  it("takes the approver's roles from the staff session, not the customer users table", () => {
+    const at = routes.indexOf('app.post("/api/admin/pending-actions/:id/approve"');
+    const body = routes.slice(at, routes.indexOf("\n  });", at));
+    expect(body).toContain("req.staffFlags");
+    expect(body).not.toContain("storage.getUserById(approverId)");
+  });
+
   it("creates the table in a migration, not only in a schema push", () => {
     expect(migration).toContain("CREATE TABLE IF NOT EXISTS admin_pending_actions");
     expect(schema).toContain('pgTable("admin_pending_actions"');
