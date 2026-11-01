@@ -54,15 +54,23 @@ PulsePay's credentials over TLS, so the customer's device never carries it and c
 is the same assurance as a webhook. If the vault write after that SUCCESS is lost (a pool error, or a
 restart between commit and write), the **`identity-vault-bvn-sweep`** job runs every 10 minutes and
 replays it. A `VERIFIED` session row is durable evidence of the SUCCESS, because it is committed
-together with `bvn_verified`, and the replay uses the same idempotency key.
+together with `bvn_verified`, and the replay uses the same idempotency key. The sweeper only replays an
+attempt that has **no** recorded outcome at all, and only for attempts after the vault was installed
+(`identity_vault_meta.installed_at`). Earlier attempts belong to the backfill. A refusal is recorded
+once, so the sweeper does not retry it. A swept record has no 9PSB profile, because the session row
+does not hold one.
 
 ### Safeguards inside `recordConfirmedVerification`
 
 - The account's own KYC flag must already say verified, so a stray call cannot create a record.
-- If 9PSB returned an identity number, it must match the submitted one. A mismatch writes no record, a
-  `FLAGGED` event, and an `identity_number_mismatch` security event.
+- If 9PSB returned an identity number, it must match the submitted one. **On a mismatch the Tier 1
+  route refuses the verification before any tier is granted.** The session and identity status are set
+  to FAILED, and a `FLAGGED` event and an `identity_number_mismatch` security event are recorded. The
+  vault also refuses independently.
 - A sandbox test-mode (`SIMULATED`) grant is refused.
 - A customer whose identity data was erased gets nothing written, not even history.
+- **Only a NIN-type submission verifies a NIN.** A passport or licence approval raises the tier, but on
+  both the synchronous and the webhook path it records no NIN in the vault.
 - **Tier 2 records the NIN that PulsePay sent for that attempt.** It is taken from
   `identity_submission_snapshots`, which is written before the `wallet_upgrade` call, and never from
   `users.nin_encrypted`, which a resubmission can change while a decision is pending. If 9PSB's
@@ -184,7 +192,7 @@ every request is enforced on the server.
 | search (exact customer id or email, or a full BVN/NIN through the blind index), record view (**reason required**), verification failures, corrections list | `identity.read` | compliance, super admin, auditor |
 | access audit | `identity.audit.read` | compliance, super admin, auditor |
 | revoke enrollment, clear a duplicate flag, resolve a correction, provider-deletion list and confirm | `identity.manage` | compliance, super admin |
-| **erase** (`ELIGIBLE_FOR_ERASURE` accounts only, checked under a row lock) | `identity.erase` | **super admin only, and a second super admin must approve** (`IDENTITY_ERASE`) |
+| **erase** (`ELIGIBLE_FOR_ERASURE` accounts only, checked under a row lock) | `identity.erase` | **super admin only, and a second super admin must approve** (`IDENTITY_ERASE`). A sole super admin **cannot** use `emergencyOverride` for this action. |
 
 How the controls work:
 - **Masking:** the vault holds no unmasked data to reveal. Staff see the last 4 digits, the name, the
@@ -197,8 +205,11 @@ How the controls work:
 **Retention and closure:**
 - Account closure erases biometric data in the same transaction. That covers the enrollment, open
   sessions, consent and the legacy onboarding selfie.
-- Capture sessions are purged after 90 days. The access log is purged after 7 years.
-- Erasure leaves a tombstone record.
+- Capture sessions are purged after 90 days. Tier 2 submission snapshots (encrypted NINs) are purged
+  once that attempt is decided and 90 days have passed. The access log is purged after 7 years.
+- Erasure deletes history, consents, sessions, corrections and every submission snapshot, and leaves
+  a tombstone record. Nothing is written for an erased customer afterwards, whether a confirmation, a
+  decline or a review.
 - Face references held at Smile ID are listed under "Provider deletions" until staff confirm they were
   deleted there. **No Smile ID deletion API is called.** That needs Smile ID to confirm their process.
 
@@ -224,25 +235,28 @@ Operator commands:
 
 | Scope | Result |
 |---|---|
-| api-server full suite | **12,097 passed, 0 failed** (52 skipped; the gated suites are listed below) |
+| api-server full suite | **12,105 passed, 0 failed** (52 skipped; the gated suites are listed below) |
 | web full suite | **1,456 passed, 0 failed** |
 | mobile full suite | **3,788 passed, 0 failed** |
 | Workspace typecheck; web customer and admin builds; `verify:bundle` (the API bundle boots); Expo Android Hermes export | all pass |
 | Credential scan (`no-committed-credentials`) | pass |
-| **Real PostgreSQL 16** (a throwaway local server): ledger concurrency (17), Tier 2 lifecycle (14), Expo push transport (20); identity boot migration run 4× concurrently plus a `drizzle-kit push` drift check | all pass |
+| **Real PostgreSQL 16** (a throwaway local server): ledger concurrency (17), Tier 2 lifecycle (14), Expo push transport (20); identity boot migration run 4× concurrently (9 tables, 1 install marker) plus a `drizzle-kit push` | all pass |
 
 Identity suites (PGlite in-process Postgres with the real DDL, unless stated):
-- `kycRoutesToVault.http` (7): the **real** `/api/kyc/tier1`, `/verify-otp` and `/nin` routes through
-  `registerRoutes`, with only 9PSB stubbed. Covers FACIAL SUCCESS, rejection, number mismatch,
-  OTP pending then wrong OTP then SUCCESS, the Tier 2 snapshot, synchronous SUCCESS, and decline then
-  resubmit.
-- `psbApprovalToVault.http` (23): the **real** 9PSB webhook pipeline. Covers pending, approval, a
-  forged approval that `upgrade_status` contradicts, unauthenticated posts, 5 repeated and 8 concurrent
-  deliveries, webhook plus reconciler, a lost webhook, decline then resubmit, a rejected NIN followed by
-  a passport resubmission, overlapping submissions, a missing snapshot, and synchronous SUCCESS plus
-  a webhook.
-- Vault (25), facial (55), HTTP routes (34), recovery and integration (17), Smile ID adapter against
-  mocked HTTP (25), migration (3), crypto and headers (11). Total across the 10 identity files: 200.
+- `kycRoutesToVault.http` (8): the **real** `/api/kyc/tier1`, `/verify-otp` and `/nin` routes through
+  `registerRoutes`, with only 9PSB stubbed. Covers:
+  - FACIAL SUCCESS, and rejection;
+  - a number mismatch refused on both the FACIAL and OTP paths, with no Tier 1 granted and no sweep revival;
+  - OTP pending, then a wrong OTP, then SUCCESS;
+  - the Tier 2 snapshot, synchronous SUCCESS, and decline then resubmit.
+- `psbApprovalToVault.http` (24): the **real** 9PSB webhook pipeline. Covers:
+  - pending, approval, and a forged approval that `upgrade_status` contradicts;
+  - unauthenticated posts;
+  - 5 repeated and 8 concurrent deliveries, webhook plus reconciler, and a lost webhook;
+  - decline then resubmit, a NIN taken from the snapshot rather than the account column, and a passport approval;
+  - overlapping submissions, a missing snapshot, and synchronous SUCCESS plus a webhook.
+- Vault (29), facial (55), HTTP routes (34), recovery and integration (19), Smile ID adapter against
+  mocked HTTP (25), migration (3), crypto and headers (11). Total across the 10 identity files: 208.
 - Web (11) and mobile (20) identity tests.
 
 ### Pre-existing failures that were fixed (each also failed on `main`)
