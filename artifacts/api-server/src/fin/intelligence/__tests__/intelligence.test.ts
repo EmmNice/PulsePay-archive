@@ -46,6 +46,23 @@ describe("detectIntents", () => {
     expect(detectIntents(message)).toEqual(expected);
   });
 
+  it("reads 'I earn X, how much should I save and spend?' as a salary split, not a savings target", () => {
+    // Found live: the salary was taken as a target ("you reach the full amount in 4 months").
+    for (const q of [
+      "I earn 180,000 naira every month. My rent is 600k a year. How much should I save and how much should I spend? I don't know what percentage to put",
+      "My salary is 250k. What percentage should I save?",
+      "I get paid ₦150,000 monthly, how should I split it in money manager?",
+      "I dey earn 120k, how I go arrange am for money manager?",
+    ]) {
+      const intents = detectIntents(q);
+      expect(intents, q).toContain("salary_allocation");
+      expect(intents, q).not.toContain("savings_target");
+      expect(intents, q).not.toContain("affordability");
+    }
+    // A real savings target with an income mentioned stays a target.
+    expect(detectIntents("I earn 300k. How much should I save monthly to buy a car of 3m in 12 months?")).toContain("savings_target");
+  });
+
   it("understands Pidgin", () => {
     expect(detectIntents("how i go manage my salary")).toContain("budget");
     expect(detectIntents("I dey owe my cousin 50k")).toContain("debt_payoff");

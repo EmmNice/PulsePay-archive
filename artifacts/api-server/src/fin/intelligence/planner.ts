@@ -195,6 +195,19 @@ export function detectIntents(message: string): PlanningIntent[] {
   ) {
     found.push("salary_allocation");
   }
+  // "I earn ₦180,000. How much should I save and how much should I spend? What percentage?" states an
+  // income and asks how to share it: a salary split, not a target to save up to. Read as a target it
+  // was answered "you reach the full amount in 4 months" (found in testing).
+  const statesIncome =
+    /\b(?:i|we)\s+(?:earn|make|get paid|receive|take home)\b|\bmy (?:salary|income|pay|take[- ]home)\b|\b(?:salary|income) (?:is|of)\b|\bi dey (?:earn|collect)\b/.test(text);
+  const asksShare =
+    /\bhow much (?:should|must|can|do) i (?:save|spend|keep|put aside|set aside)\b|\bpercent(?:age)?s?\b|\bwhat %|\bhow (?:should|do|can) i (?:split|share|divide|allocate|arrange)\b|\bmoney ?manager\b|\bhow i go (?:take )?(?:arrange|share|divide|split)\b/.test(text);
+  const namedGoal = /\b(?:to buy|for (?:a|an|my|the) (?!rent\b)\w+|towards|goal|target)\b/.test(text) && hasHorizon;
+  if (statesIncome && asksShare && !namedGoal) {
+    if (!found.includes("salary_allocation")) found.push("salary_allocation");
+    if (found.includes("savings_target")) found.splice(found.indexOf("savings_target"), 1);
+    if (found.includes("affordability")) found.splice(found.indexOf("affordability"), 1);
+  }
   // A loan with a quoted rate is a cost question first; the payoff plan is for debts already held.
   if (found.includes("loan_cost") && found.includes("debt_payoff") && !/\bi owe\b|\bmy (?:debts|loans)\b/.test(text)) {
     found.splice(found.indexOf("debt_payoff"), 1);
