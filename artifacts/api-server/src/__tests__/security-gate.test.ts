@@ -63,6 +63,10 @@ const MONEY_OUT: Array<[string, string]> = [
   ["DELETE", "/api/auth/account"],
   ["POST", "/api/security/duress-pin"],
   ["DELETE", "/api/security/duress-pin"],
+  // identity system: a new face would vouch for a later recovery
+  ["POST", "/api/identity/facial/enrollment/initiate"],
+  ["POST", "/api/identity/facial/consent/withdraw"],
+  ["POST", "/api/identity/corrections"],
 ];
 
 const ALLOWED: Array<[string, string]> = [
@@ -81,6 +85,11 @@ const ALLOWED: Array<[string, string]> = [
   ["POST", "/api/transactions/statement"],
   ["POST", "/api/transfers/resolve-account"],
   ["DELETE", "/api/sessions/4"],
+  // the recovery's own liveness check must stay reachable while locked
+  ["POST", "/api/security/recovery/face/start"],
+  ["POST", "/api/security/recovery/face/confirm"],
+  ["POST", "/api/identity/facial/sessions/0b3c5f2e-1111-4222-8333-944445555666/complete"],
+  ["POST", "/api/identity/facial/capture/config"],
 ];
 
 describe("which requests the gate refuses", () => {

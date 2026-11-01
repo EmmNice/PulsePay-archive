@@ -89,6 +89,12 @@ export const SECURITY_GATE_RULES: Rule[] = [
   { methods: POST, path: "/api/pin/change-codes" },
   { methods: ["DELETE"], path: "/api/auth/account" },
   { methods: ANY, path: "/api/security/duress-pin" },
+  // Identity system: enrolling a face (which later vouches for recovery), withdrawing it, or
+  // correcting identity details are account changes. Refused while restricted, so someone holding
+  // the phone cannot enrol their own face to unlock the account later.
+  { methods: POST, path: "/api/identity/facial/enrollment/initiate" },
+  { methods: POST, path: "/api/identity/facial/consent/withdraw" },
+  { methods: POST, path: "/api/identity/corrections" },
 ];
 
 function compile(path: string): RegExp {

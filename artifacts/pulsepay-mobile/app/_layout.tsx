@@ -101,6 +101,7 @@ function RootLayoutNav() {
       <Stack.Screen name="account-recovery" options={{ headerShown: false }} />
       <Stack.Screen name="app-passcode" options={{ headerShown: false }} />
       <Stack.Screen name="close-account" options={{ headerShown: false }} />
+      <Stack.Screen name="face-enrollment" options={{ headerShown: false, presentation: 'modal' }} />
       {}
       <Stack.Screen name="diagnostics" options={{ headerShown: false, presentation: 'modal' }} />
       {}

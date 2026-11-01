@@ -45,7 +45,9 @@ beforeAll(async () => {
       deletion_requested_at timestamp, deletion_effective_at timestamp,
       retention_until timestamp, deletion_reason text, erased_at timestamp,
       created_at timestamp DEFAULT now(), updated_at timestamp DEFAULT now(),
-      postal_code                   varchar
+      postal_code                   varchar,
+      face_template_encrypted text, face_template_object_key text,
+      face_template_source varchar, face_template_captured_at timestamp
     );
     CREATE TABLE wallets (
       id serial PRIMARY KEY, user_id text NOT NULL,

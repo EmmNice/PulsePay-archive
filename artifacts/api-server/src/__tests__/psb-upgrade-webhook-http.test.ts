@@ -483,7 +483,10 @@ describe("the rate limiter no longer answers 9PSB with 429", () => {
     const rateLimited = results.filter((r) => r.status === 429);
     expect(rateLimited).toHaveLength(0);
     expect(results.every((r) => r.status === 200)).toBe(true);
-  });
+    // 200 real HTTP deliveries through the full webhook pipeline into a single-connection PGlite:
+    // ~1.3s alone, but past vitest's 5s default when the whole suite competes for CPU. The limit
+    // measures the harness, not the property under test (no 429s), so it is set explicitly.
+  }, 30_000);
 
   it("still rate-limits ordinary API traffic, so the exemption is scoped", async () => {
     const app = express();

@@ -34,6 +34,7 @@ import { EmailSubscribers } from "@/components/admin/email/EmailSubscribers";
 import { EmailInboundLog } from "@/components/admin/email/EmailInboundLog";
 import { BillCatalogue } from "@/components/admin/billCatalogue/BillCatalogue";
 import TransactionTrace from "@/components/admin/TransactionTrace";
+import { IdentityVaultPanel } from "@/components/admin/IdentityVaultPanel";
 import {
   Activity,
   AlertCircle,
@@ -146,7 +147,7 @@ import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 import { copyText } from "@/lib/clipboard";
 import { CBN_REACTIVATION_DAILY_LIMIT_LABEL, CBN_REACTIVATION_HOURS } from "@workspace/nigeria";
-type AdminTab = "overview" | "profile" | "users" | "customer-360" | "customer-controls" | "transactions" | "support" | "support-ai" | "knowledge-base" | "admin-members" | "controls" | "cards-support" | "cards-ops" | "cards-settings" | "banners" | "notifications" | "email-broadcast" | "email-compose" | "email-campaigns" | "email-audiences" | "email-subscribers" | "email-inbound" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "security-incidents" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation" | "bill-catalogue" | "money-manager";
+type AdminTab = "overview" | "profile" | "users" | "customer-360" | "customer-controls" | "transactions" | "support" | "support-ai" | "knowledge-base" | "admin-members" | "controls" | "cards-support" | "cards-ops" | "cards-settings" | "banners" | "notifications" | "email-broadcast" | "email-compose" | "email-campaigns" | "email-audiences" | "email-subscribers" | "email-inbound" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "security-incidents" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "identity" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation" | "bill-catalogue" | "money-manager";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -3362,6 +3363,7 @@ export default function Admin() {
     ...(isSuperAdmin ? [{ key: "pricing" as const, label: "Pricing & Referrals", icon: DollarSign }] : []),
     { key: "referrals", label: "Referrals", icon: Gift, count: referralSummary?.counts?.earned || undefined },
     ...(isSuperAdmin || isComplianceAdmin ? [{ key: "compliance" as const, label: "Compliance", icon: ShieldAlert }] : []),
+    ...(isSuperAdmin || isComplianceAdmin ? [{ key: "identity" as const, label: "Identity", icon: ShieldCheck }] : []),
     ...(isSuperAdmin || isComplianceAdmin
       ? [{ key: "fraud" as const, label: "Fraud", icon: ShieldAlert, count: fraudSummary?.totals?.awaitingReview }]
       : []),
@@ -4138,7 +4140,7 @@ export default function Admin() {
     { label: "Transactions", items: tabs.filter(t => ["transactions"].includes(t.key)) },
     { label: "Support", items: tabs.filter(t => t.key === "support") },
     { label: "Knowledge", items: tabs.filter(t => t.key === "knowledge-base") },
-    { label: "Fraud & Security", items: tabs.filter(t => ["fraud", "security-incidents", "risk", "security", "compliance", "tx-monitor", "doc-vault", "str-report"].includes(t.key)) },
+    { label: "Fraud & Security", items: tabs.filter(t => ["fraud", "security-incidents", "risk", "security", "compliance", "identity", "tx-monitor", "doc-vault", "str-report"].includes(t.key)) },
     { label: "Cards", items: tabs.filter(t => ["cards-support", "cards-ops", "cards-settings"].includes(t.key)) },
     { label: "Refunds & Approvals", items: tabs.filter(t => ["approvals"].includes(t.key)) },
     { label: "Providers & Reconciliation", items: tabs.filter(t => ["bill-reconciliation", "psb-integration", "biller-pricing"].includes(t.key)) },
@@ -7243,6 +7245,12 @@ export default function Admin() {
         )}
 
         {}
+        {tab === "identity" && (isSuperAdmin || isComplianceAdmin) && (
+          <TabErrorBoundary label="Identity">
+            <IdentityVaultPanel isSuperAdmin={isSuperAdmin} />
+          </TabErrorBoundary>
+        )}
+
         {tab === "doc-vault" && (isSuperAdmin || isComplianceAdmin) && (
           <TabErrorBoundary label="Document Vault">
             <DocVaultTab isSuperAdmin={isSuperAdmin} />

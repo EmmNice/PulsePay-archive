@@ -33,6 +33,14 @@ import {
   type StaffRef,
 } from "./recovery.js";
 import { activateSecurityRestriction, readSecurityRestriction, recordIncidentEvent } from "./restriction.js";
+import { captureUrl } from "../identity/identityRoutes.js";
+import { completeSession, FacialFlowError } from "../identity/facialEnrollmentService.js";
+import {
+  consumeRecoveryProof,
+  getRecoveryReadiness,
+  RecoveryNotAvailableError,
+  startRecoveryFaceCheck,
+} from "../identity/recoveryHooks.js";
 
 type Mw = (req: any, res: any, next: any) => unknown;
 
@@ -43,6 +51,8 @@ export interface SecurityRouteDeps {
   isAdmin: Mw;
   limiter: Mw;
   auditLog: (req: any, action: string, targetType?: string, targetId?: string, details?: any) => Promise<unknown>;
+  /** Public origin of the customer web app, where the liveness capture page is served. */
+  publicOrigin?: () => string;
 }
 
 const rowsOf = (r: any): any[] => (r?.rows ?? r ?? []) as any[];
@@ -62,8 +72,30 @@ function staffOf(req: any): StaffRef | null {
   return { id: a.id, name: a.name, staffId: a.staffId, email: a.email };
 }
 
+/*
+ * Which face check a recovery uses, best first:
+ *
+ *   LIVENESS        Identity system (src/identity/): a live, liveness-checked selfie compared with
+ *                   the face the customer enrolled at least 72 hours earlier. Single-use proof bound
+ *                   to this recovery request (identity/recoveryHooks.ts).
+ *   IDENTITY_PHOTO  9PSB FACIAL: a selfie matched against the BVN/NIN record. No liveness check.
+ *
+ * Neither is the only factor: the email code and the account password always come first.
+ */
+export type FaceCheckMethod = "LIVENESS" | "IDENTITY_PHOTO";
+
+export async function faceCheckFor(userId: string): Promise<{ method: FaceCheckMethod | null; livenessFrom: string | null }> {
+  const readiness = await getRecoveryReadiness(userId).catch(() => null);
+  if (readiness?.faceRecoveryAvailable) return { method: "LIVENESS", livenessFrom: null };
+  if (await FacialVerificationService.canVerify(userId).catch(() => false)) {
+    return { method: "IDENTITY_PHOTO", livenessFrom: readiness?.usableForRecoveryFrom?.toISOString() ?? null };
+  }
+  return { method: null, livenessFrom: readiness?.usableForRecoveryFrom?.toISOString() ?? null };
+}
+
 /** What the customer's app may show of a recovery request. */
-function customerView(r: RecoveryRequest | null, faceAvailable: boolean) {
+function customerView(r: RecoveryRequest | null, face: { method: FaceCheckMethod | null; livenessFrom?: string | null } | boolean) {
+  const f = typeof face === "boolean" ? { method: face ? ("IDENTITY_PHOTO" as const) : null, livenessFrom: null } : face;
   if (!r) return null;
   return {
     id: r.id,
@@ -73,7 +105,10 @@ function customerView(r: RecoveryRequest | null, faceAvailable: boolean) {
     emailVerified: !!r.emailVerifiedAt,
     passwordVerified: !!r.passwordVerifiedAt,
     faceVerified: !!r.faceVerifiedAt || !!r.overrideProcedure,
-    faceCheckAvailable: faceAvailable,
+    faceCheckAvailable: !!f.method,
+    faceCheckMethod: f.method,
+    /** When an enrolled face becomes usable for recovery (end of the cooling-off), if not yet. */
+    livenessUsableFrom: f.livenessFrom ?? null,
     expiresAt: r.expiresAt,
   };
 }
@@ -103,7 +138,7 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
       const locked = kind === "EMERGENCY_LOCK";
       const open = await openRequestFor(userId);
       const showRecovery = open && (locked || open.method === "SUPPORT_ASSISTED") ? open : null;
-      const faceAvailable = showRecovery ? await FacialVerificationService.canVerify(userId).catch(() => false) : false;
+      const faceAvailable = showRecovery ? await faceCheckFor(userId) : false;
       res.json({
         duressPin: { set: !!u.duress_set, setAt: u.duress_pin_set_at ? new Date(u.duress_pin_set_at).toISOString() : null },
         transactionPinReady: !!u.pin_ready,
@@ -266,7 +301,7 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
       const kind = await readSecurityRestriction(db, userId);
       const open = await openRequestFor(userId);
       const visible = open && (kind === "EMERGENCY_LOCK" || open.method === "SUPPORT_ASSISTED") ? open : null;
-      const face = visible ? await FacialVerificationService.canVerify(userId).catch(() => false) : false;
+      const face = visible ? await faceCheckFor(userId) : false;
       res.json({ locked: kind === "EMERGENCY_LOCK", recovery: customerView(visible, face) });
     } catch (e: any) { sendError(res, e, "Could not load your recovery."); }
   });
@@ -276,7 +311,7 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
     try {
       const userId = getUserId(req);
       const r = await startCustomerRecovery(userId, getClientIp(req));
-      const face = await FacialVerificationService.canVerify(userId).catch(() => false);
+      const face = await faceCheckFor(userId);
       const email = !r.emailVerifiedAt ? await sendRecoveryCode(userId) : null;
       res.json({ recovery: customerView(r, face), ...(email ?? {}) });
     } catch (e: any) { sendError(res, e, "Could not start recovery."); }
@@ -302,7 +337,7 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
         return;
       }
       const updated = await recordProof(r.userId, r.id, "EMAIL", { ip: getClientIp(req) });
-      res.json({ recovery: customerView(updated, await FacialVerificationService.canVerify(r.userId).catch(() => false)) });
+      res.json({ recovery: customerView(updated, await faceCheckFor(r.userId)) });
     } catch (e: any) { sendError(res, e, "Could not check the code."); }
   });
 
@@ -322,7 +357,7 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
         return;
       }
       const updated = await recordProof(r.userId, r.id, "PASSWORD", { ip: getClientIp(req) });
-      res.json({ recovery: customerView(updated, await FacialVerificationService.canVerify(r.userId).catch(() => false)) });
+      res.json({ recovery: customerView(updated, await faceCheckFor(r.userId)) });
     } catch (e: any) { sendError(res, e, "Could not check your password."); }
   });
 
@@ -354,7 +389,86 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
         return;
       }
       const updated = await recordProof(r.userId, r.id, "FACE", { ip: getClientIp(req), faceMethod: `${decision.provider}:${decision.method}` });
-      res.json({ recovery: customerView(updated, true) });
+      res.json({ recovery: customerView(updated, { method: "IDENTITY_PHOTO" }) });
+    } catch (e: any) { sendError(res, e, "Could not check your selfie."); }
+  });
+
+  /**
+   * Liveness face check (Identity system). Opens an ACCOUNT_RECOVERY session bound to THIS recovery
+   * request and returns the hosted capture link. Only after the email code and the password.
+   */
+  app.post("/api/security/recovery/face/start", isAuthenticated, limiter, async (req: any, res) => {
+    try {
+      const r = await requireOpenRequest(req, res);
+      if (!r) return;
+      if (!r.emailVerifiedAt || !r.passwordVerifiedAt) {
+        res.status(409).json({ code: "STEPS_OUT_OF_ORDER", message: "Verify your email and password first." });
+        return;
+      }
+      const readiness = await getRecoveryReadiness(r.userId);
+      if (!readiness.faceRecoveryAvailable) {
+        const cooling = !!readiness.usableForRecoveryFrom && readiness.usableForRecoveryFrom > new Date();
+        res.status(409).json({
+          code: cooling ? "FACE_ENROLLMENT_TOO_RECENT" : "LIVENESS_CHECK_UNAVAILABLE",
+          message: cooling
+            ? `Your face was enrolled too recently to be used for recovery. You can use it from ${readiness.usableForRecoveryFrom!.toISOString()}, or contact support.`
+            : "The live selfie check is not available for this account. Contact support to finish recovery with an identity check.",
+          usableFrom: readiness.usableForRecoveryFrom?.toISOString() ?? null,
+        });
+        return;
+      }
+      const opened = await startRecoveryFaceCheck(r.userId, r.id);
+      await recordIncidentEvent(db, {
+        userId: r.userId, recoveryRequestId: r.id, event: "LIVENESS_CHECK_STARTED",
+        actor: { type: "CUSTOMER", id: r.userId }, ip: getClientIp(req), details: { sessionId: opened.sessionId },
+      });
+      const origin = deps.publicOrigin ? deps.publicOrigin() : (process.env.APP_URL || "https://pulsepay.com.ng").trim();
+      res.status(201).json({
+        sessionId: opened.sessionId,
+        expiresAt: opened.expiresAt,
+        environment: opened.environment,
+        captureUrl: captureUrl(origin, opened.sessionId, opened.captureToken),
+      });
+    } catch (e: any) {
+      if (e instanceof RecoveryNotAvailableError) {
+        res.status(409).json({ code: e.code, message: e.message, usableFrom: e.usableFrom?.toISOString() ?? null });
+        return;
+      }
+      if (e instanceof FacialFlowError) {
+        res.status(e.httpStatus).json({ code: e.code, message: e.message });
+        return;
+      }
+      sendError(res, e, "Could not start the selfie check.");
+    }
+  });
+
+  /**
+   * After capture: the server settles the session with the provider itself (a client verdict is
+   * ignored), then spends the single-use proof for THIS request and records the FACE step.
+   */
+  app.post("/api/security/recovery/face/confirm", isAuthenticated, limiter, async (req: any, res) => {
+    try {
+      const r = await requireOpenRequest(req, res);
+      if (!r) return;
+      const sessionId = String(req.body?.sessionId ?? "");
+      if (!/^[0-9a-f-]{36}$/i.test(sessionId)) { res.status(400).json({ code: "SESSION_REQUIRED", message: "Take the selfie first." }); return; }
+      const jobRef = typeof req.body?.jobId === "string" ? req.body.jobId.trim() : null;
+      const view: any = await completeSession(r.userId, sessionId, { jobRef }).catch((err: any) => {
+        if (err instanceof FacialFlowError) return { status: "ERROR", code: err.code };
+        throw err;
+      });
+      if (view?.status && !["PASSED", "FAILED", "REVIEW", "EXPIRED", "ERROR"].includes(String(view.status))) {
+        res.status(202).json({ code: "FACE_CHECK_PENDING", message: "Still checking your selfie. Try again in a moment.", status: view.status });
+        return;
+      }
+      const ok = await consumeRecoveryProof(r.userId, sessionId, r.id, { actorId: "security-recovery", ip: getClientIp(req) });
+      if (!ok) {
+        await recordProofFailure(r.userId, r.id, "FACE", { ip: getClientIp(req), detail: `liveness:${view?.status ?? "unknown"}` });
+        res.status(401).json({ code: "FACIAL_VERIFICATION_FAILED", message: "We could not confirm it was you. Please try again, or contact support." });
+        return;
+      }
+      const updated = await recordProof(r.userId, r.id, "FACE", { ip: getClientIp(req), faceMethod: "identity:LIVENESS" });
+      res.json({ recovery: customerView(updated, { method: "LIVENESS" }) });
     } catch (e: any) { sendError(res, e, "Could not check your selfie."); }
   });
 

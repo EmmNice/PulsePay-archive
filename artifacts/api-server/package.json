@@ -28,7 +28,9 @@
     "accounts:verify-uniqueness": "tsx scripts/verify-account-uniqueness.ts",
     "go-live:dry-run": "tsx scripts/go-live-dry-run.ts",
     "preview:statement": "tsx ./render-statement-preview.mjs",
-    "preview:fin-prompt": "tsx ./render-fin-prompt.mjs"
+    "preview:fin-prompt": "tsx ./render-fin-prompt.mjs",
+    "identity:backfill": "tsx scripts/identity-vault-backfill.ts",
+    "identity:smile-sandbox-check": "tsx scripts/smile-id-sandbox-check.ts"
   },
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.1109.0",

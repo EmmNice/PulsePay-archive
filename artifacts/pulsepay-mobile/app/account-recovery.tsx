@@ -11,6 +11,7 @@ import { SelfieCapture } from '@/components/SelfieCapture';
 import { useAuth } from '@/context/AuthContext';
 import { toUserMessage } from '@/lib/errors';
 import { PROTECTION_KEY, securityApi, type RecoveryView } from '@/lib/securityProtection';
+import { FACE_CAPTURE_RETURN_URL, parseCaptureReturn, pollDelays, toMobileCaptureUrl } from '@/lib/identityLogic';
 
 /**
  * Recover an account from emergency lock: the emailed code, the account password, then a selfie
@@ -53,6 +54,35 @@ export default function AccountRecoveryScreen() {
     try {
       const res = await fn();
       setRecovery(res.recovery);
+    } catch (e) {
+      setError(toUserMessage(e, 'auth'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /*
+   * Live selfie (liveness) check: the provider's hosted capture in the system browser, then the
+   * server settles the result with the provider and spends the one-time proof for this request.
+   */
+  const livenessCheck = async () => {
+    if (!recovery) return;
+    setError('');
+    setBusy(true);
+    try {
+      const opened = await securityApi.faceStart(recovery.id);
+      const WebBrowser = await import('expo-web-browser');
+      const outcome = await WebBrowser.openAuthSessionAsync(toMobileCaptureUrl(opened.captureUrl), FACE_CAPTURE_RETURN_URL);
+      const back = parseCaptureReturn(outcome.type === 'success' ? outcome.url : null);
+      if (back.cancelled && !back.jobId) return;
+      let res = await securityApi.faceConfirm(recovery.id, opened.sessionId, back.jobId);
+      for (const delay of pollDelays()) {
+        if (res.recovery) break;
+        await new Promise((r) => setTimeout(r, delay));
+        res = await securityApi.faceConfirm(recovery.id, opened.sessionId, back.jobId);
+      }
+      if (res.recovery) setRecovery(res.recovery);
+      else setError('We are still checking your selfie. Please try again in a moment.');
     } catch (e) {
       setError(toUserMessage(e, 'auth'));
     } finally {
@@ -112,7 +142,11 @@ export default function AccountRecoveryScreen() {
               </>
             ) : null}
             {step === 'FACE' ? (
-              recovery.faceCheckAvailable ? (
+              recovery.faceCheckMethod === 'LIVENESS' ? (
+                <Text style={[styles.lede, { color: colors.foreground }]}>
+                  Take a short live selfie. We compare it with the face you enrolled in Security, and check it is a live person, not a photo.
+                </Text>
+              ) : recovery.faceCheckAvailable ? (
                 <SelfieCapture
                   value={selfie}
                   onCapture={(b64) => { setSelfie(b64); setError(''); }}
@@ -149,6 +183,8 @@ export default function AccountRecoveryScreen() {
           <Button title="Next" onPress={() => void run(() => securityApi.verifyEmail(recovery.id, code))} disabled={busy || code.length !== 6} loading={busy} size="lg" />
         ) : recovery && step === 'PASSWORD' ? (
           <Button title="Next" onPress={() => void run(() => securityApi.verifyPassword(recovery.id, password))} disabled={busy || !password} loading={busy} size="lg" />
+        ) : recovery && step === 'FACE' && recovery.faceCheckMethod === 'LIVENESS' ? (
+          <Button title="Take a live selfie" onPress={() => void livenessCheck()} disabled={busy} loading={busy} size="lg" testID="recovery-liveness" />
         ) : recovery && step === 'FACE' && recovery.faceCheckAvailable ? (
           <Button title="Check my selfie" onPress={() => selfie && void run(() => securityApi.verifyFace(recovery.id, selfie))} disabled={busy || !selfie} loading={busy} size="lg" />
         ) : recovery && step === 'READY' ? (

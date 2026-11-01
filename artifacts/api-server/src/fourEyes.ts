@@ -19,6 +19,11 @@ export interface DualControlAction {
   risk?: AdminRiskLevel;
   approverRole?: "super" | "finance" | "compliance";
   appliesWhen?: (req: Request) => boolean;
+  /**
+   * When true, a sole administrator cannot proceed with `emergencyOverride`: the action waits for a
+   * second eligible approver to exist. For irreversible actions that are never urgent.
+   */
+  noEmergencyOverride?: boolean;
 }
 
 export function canonicalise(value: unknown): unknown {
@@ -175,6 +180,23 @@ export function requireDualControl(action: DualControlAction, deps: DualControlD
     if (deps.countEligibleApprovers) {
       const others = await deps.countEligibleApprovers(actor.id, action.approverRole);
       if (others === 0) {
+        if (action.noEmergencyOverride) {
+          deps.onSoleAdministrator?.({
+            actionKey: action.key,
+            actorId: actor.id,
+            approverRole: action.approverRole,
+            ip: req.ip,
+            overridden: false,
+          });
+          res.status(428).json({
+            code: "DUAL_CONTROL_SOLE_ADMINISTRATOR",
+            message: `${action.label} requires approval from a second administrator, and there is currently no other eligible approver. It cannot be overridden.`,
+            action: action.key,
+            risk: action.risk ?? "critical",
+            overridable: false,
+          });
+          return;
+        }
         const overrideRequested =
           body_isTrue((req.body as Record<string, unknown> | undefined)?.emergencyOverride);
 
@@ -340,6 +362,16 @@ export const DUAL_CONTROL_ACTIONS: Record<string, DualControlAction> = {
     risk: "critical",
     approverRole: "finance",
     appliesWhen: (req) => (req.body as any)?.outcome === "refund",
+  },
+  /** Irreversible erasure of a closed customer's identity data (Identity Vault). */
+  IDENTITY_ERASE: {
+    key: "IDENTITY_ERASE",
+    label: "Erasing a closed customer's identity data",
+    targetType: "user",
+    risk: "critical",
+    approverRole: "super",
+    // Irreversible and never urgent: a sole super admin cannot self-approve it.
+    noEmergencyOverride: true,
   },
   VELOCITY_LIMITS_UPDATE: {
     key: "VELOCITY_LIMITS_UPDATE",

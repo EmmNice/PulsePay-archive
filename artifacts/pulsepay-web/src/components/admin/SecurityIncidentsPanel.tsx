@@ -70,11 +70,11 @@ interface SecurityDetail {
 
 const KIND_LABEL = { DURESS: "Duress PIN", EMERGENCY_LOCK: "Emergency lock" } as const;
 
-export function recoveryProofsLabel(r: Pick<RecoveryRow, "email_verified_at" | "password_verified_at" | "face_verified_at" | "override_procedure">): string {
+export function recoveryProofsLabel(r: Pick<RecoveryRow, "email_verified_at" | "password_verified_at" | "face_verified_at" | "override_procedure"> & { face_method?: string | null }): string {
   const parts = [
     r.email_verified_at ? "email ✓" : "email ✗",
     r.password_verified_at ? "password ✓" : "password ✗",
-    r.face_verified_at ? "face ✓" : r.override_procedure ? `face overridden (${r.override_procedure})` : "face ✗",
+    r.face_verified_at ? (r.face_method === "identity:LIVENESS" ? "live selfie ✓ (liveness, enrolled face)" : "face ✓ (identity photo)") : r.override_procedure ? `face overridden (${r.override_procedure})` : "face ✗",
   ];
   return parts.join(" · ");
 }

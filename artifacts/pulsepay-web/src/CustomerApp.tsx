@@ -52,6 +52,7 @@ const Services = lazyRoute("Services", () => import("@/pages/Services"));
 const Rewards = lazyRoute("Rewards", () => import("@/pages/Rewards"));
 const Account = lazyRoute("Account", () => import("@/pages/Account"));
 const SecurityCenter = lazyRoute("SecurityCenter", () => import("@/pages/SecurityCenter"));
+const FaceCapture = lazyRoute("FaceCapture", () => import("@/pages/FaceCapture"));
 const NotificationsPage = lazyRoute("NotificationsPage", () => import("@/pages/Notifications"));
 const Demo = lazyRoute("Demo", () => import("@/pages/Demo"));
 const Features = lazyRoute("Features", () => import("@/pages/Features"));
@@ -700,6 +701,7 @@ function Router() {
       {}
       <Route path="/more"><Redirect to="/services" /></Route>
       <Route path="/security-center"><ProtectedRoute component={SecurityCenter} /></Route>
+      <Route path="/identity/face-capture" component={FaceCapture} />
       <Route path="/notifications"><ProtectedRoute component={NotificationsPage} /></Route>
       {}
       <Route component={NotFound} />

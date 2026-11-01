@@ -333,6 +333,19 @@ function SecurityCenterScreen() {
             onPress={() => toggleTxnBiometric(!txnBioEnrolledHere)}
             colors={colors}
           />
+          {/*
+            Facial enrollment with the biometric provider — a third, different thing. It does not
+            unlock the app or approve payments; it links a live-checked face to the verified
+            identity, for account recovery. See app/face-enrollment.tsx.
+          */}
+          <Row
+            icon="user-check"
+            title="Face enrollment"
+            subtitle="Link a live selfie to your verified identity"
+            trailing="chevron-right"
+            onPress={() => router.push('/face-enrollment')}
+            colors={colors}
+          />
           <Row
             icon="shield"
             title="Duress PIN"
