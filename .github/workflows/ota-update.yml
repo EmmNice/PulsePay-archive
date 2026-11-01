@@ -162,11 +162,10 @@ jobs:
         working-directory: artifacts/pulsepay-mobile
         # Inputs go through env, never straight into the script: a free-text message containing
         # `"; …` would otherwise run as shell in a step that holds EXPO_TOKEN.
-        # Every update is signed (expo-updates code signing, app.json updates.codeSigningCertificate).
-        # Binaries built with the certificate reject anything not signed by this key, so a leaked
-        # EXPO_TOKEN alone can no longer put code on customers' phones. The key is an
-        # ENVIRONMENT secret on `preview` and `production`, which need a reviewer's approval.
-        # Master copy: AWS Secrets Manager `pulsepay/mobile/expo-update-signing-key`.
+        # Update code signing (expo-updates). EAS only accepts signed updates on its Production plan,
+        # so it switches on when app.json carries `updates.codeSigningCertificate` (certificate ready
+        # in certs/certificate.pem; key in AWS Secrets Manager `pulsepay/mobile/expo-update-signing-key`
+        # and the EXPO_UPDATE_SIGNING_KEY environment secret). From then on an unsigned publish fails.
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           EXPO_UPDATE_SIGNING_KEY: ${{ secrets.EXPO_UPDATE_SIGNING_KEY }}
@@ -175,18 +174,24 @@ jobs:
           OTA_CHANNEL: ${{ github.event.inputs.channel }}
           OTA_MESSAGE: ${{ github.event.inputs.message }}
         run: |
-          if [ -z "$EXPO_UPDATE_SIGNING_KEY" ]; then
-            echo "::error::EXPO_UPDATE_SIGNING_KEY is not set on the '$OTA_CHANNEL' environment. Unsigned updates are not published."
-            exit 1
+          SIGN_ARGS=()
+          if node -e 'process.exit(require("./app.json").expo.updates.codeSigningCertificate ? 0 : 1)'; then
+            if [ -z "$EXPO_UPDATE_SIGNING_KEY" ]; then
+              echo "::error::app.json requires signed updates but EXPO_UPDATE_SIGNING_KEY is not set on '$OTA_CHANNEL'."
+              exit 1
+            fi
+            umask 077
+            KEY="$RUNNER_TEMP/expo-update-signing-key.pem"
+            printf '%s\n' "$EXPO_UPDATE_SIGNING_KEY" > "$KEY"
+            trap 'rm -f "$KEY"' EXIT
+            SIGN_ARGS=(--private-key-path "$KEY")
+          else
+            echo "::warning::Publishing an UNSIGNED update (code signing needs the EAS Production plan)."
           fi
-          umask 077
-          KEY="$RUNNER_TEMP/expo-update-signing-key.pem"
-          printf '%s\n' "$EXPO_UPDATE_SIGNING_KEY" > "$KEY"
-          trap 'rm -f "$KEY"' EXIT
           pnpm exec eas update \
             --branch "$OTA_CHANNEL" \
             --message "$OTA_MESSAGE" \
-            --private-key-path "$KEY" \
+            "${SIGN_ARGS[@]}" \
             --non-interactive
 
       - name: What happens next
