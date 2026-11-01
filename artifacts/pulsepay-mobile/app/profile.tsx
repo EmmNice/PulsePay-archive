@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { Image } from 'expo-image';
+import { router } from 'expo-router';
 import { SvgUri } from 'react-native-svg';
 import * as ImagePicker from 'expo-image-picker';
 import { useMutation } from '@tanstack/react-query';
@@ -180,7 +181,13 @@ function ProfileScreen() {
           <Text style={[styles.cardLabel, { color: colors.mutedForeground }]}>Personal information</Text>
           <InfoRow label="Full name" value={name} colors={colors} />
           <InfoRow label="Email" value={user?.email ?? '—'} verified colors={colors} />
-          <InfoRow label="Phone" value={user?.phone ?? '—'} verified={user?.phoneVerified} colors={colors} />
+          <InfoRow
+            label="Phone"
+            value={user?.phone ?? '—'}
+            verified={user?.phoneVerified}
+            colors={colors}
+            action={{ label: 'Change', onPress: () => router.push('/phone-change'), testID: 'profile-change-phone' }}
+          />
           <InfoRow label="Date of birth" value={user?.dateOfBirth ?? 'Not provided'} colors={colors} />
           {}
           <InfoRow label="Account no." value={accountNumber ?? 'Not yet issued'} colors={colors} />
@@ -258,12 +265,14 @@ function InfoRow({
   verified,
   colors,
   last,
+  action,
 }: {
   label: string;
   value: string;
   verified?: boolean;
   colors: ReturnType<typeof useColors>;
   last?: boolean;
+  action?: { label: string; onPress: () => void; testID?: string };
 }) {
   return (
     <View
@@ -278,6 +287,11 @@ function InfoRow({
           {value}
         </Text>
         {verified && <Feather name="check-circle" size={13} color={colors.success} />}
+        {action ? (
+          <TouchableOpacity onPress={action.onPress} hitSlop={8} accessibilityRole="button" testID={action.testID}>
+            <Text style={{ color: colors.primary, fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13.5 }}>{action.label}</Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
     </View>
   );

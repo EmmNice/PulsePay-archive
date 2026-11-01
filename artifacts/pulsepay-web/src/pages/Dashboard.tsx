@@ -282,6 +282,26 @@ export default function Dashboard() {
           </Link>
         )}
 
+        {/* The ₦20,000 / 24-hour limit after a phone-number change or a new device (limits.ts). */}
+        {(() => {
+          const reduced = (user as any)?.effectiveLimits?.reducedLimit as
+            | { until: string; reason: string; message: string }
+            | null
+            | undefined;
+          if (!reduced || new Date(reduced.until).getTime() <= Date.now()) return null;
+          return (
+            <div className="flex items-start gap-3 rounded-2xl border border-primary/20 bg-primary/5 p-4" data-testid="banner-reduced-limit" role="status">
+              <ShieldCheck className="w-5 h-5 text-primary shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-bold text-foreground">
+                  {reduced.reason === "PHONE_CHANGE" ? "New phone number: lower limit for 24 hours" : "New device: lower limit for 24 hours"}
+                </p>
+                <p className="text-xs text-muted-foreground mt-0.5">{reduced.message}</p>
+              </div>
+            </div>
+          );
+        })()}
+
         {}
         <motion.div
           initial={{ opacity: 0, y: 20 }}

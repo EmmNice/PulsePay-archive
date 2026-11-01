@@ -183,7 +183,10 @@ describe("the CBN ceiling follows the reason the challenge was issued", () => {
     const body = deviceAuth.slice(start, deviceAuth.indexOf("DELETE FROM sessions", start));
     expect(body).not.toBe("");
     expect(body).toMatch(/const limitUntil\s*=\s*cbnCeiling\s*\n?\s*\?/);
-    expect(body).toContain("reactivation_limit_until = ${limitUntil}");
+    // No ceiling: whatever cap is already running (e.g. after a phone change) is kept, never cleared.
+    expect(body).toContain("reactivation_limit_until = CASE WHEN ${limitUntil}::timestamp IS NULL THEN reactivation_limit_until");
+    // A ceiling never shortens an existing, later cap.
+    expect(body).toContain("GREATEST(COALESCE(reactivation_limit_until, ${limitUntil}::timestamp), ${limitUntil}::timestamp)");
     expect(body).not.toMatch(/const limitUntil = new Date\(Date\.now\(\)/);
   });
 

@@ -2,6 +2,12 @@ import { QueryClient, QueryFunction } from "@tanstack/react-query";
 import { adminHeadersFor } from "@admin-headers";
 import { API_BASE } from "./apiBase";
 import { hasStepUpHandler, readStepUpChallenge, requestStepUp, STEP_UP_HEADER } from "./stepUp";
+import {
+  hasIdentityCheckHandler,
+  IDENTITY_CHALLENGE_HEADER,
+  readIdentityChallenge,
+  requestIdentityCheck,
+} from "./identityCheck";
 
 export { API_BASE };
 
@@ -103,6 +109,16 @@ export async function apiRequest(
       throw new ApiError("Not confirmed, so nothing was changed.", "STEP_UP_CANCELLED", 428);
     }
     res = await send({ [STEP_UP_HEADER]: token });
+  }
+
+  // A risky customer action: the quick face check first, then the same request once more.
+  const identity = await readIdentityChallenge(res);
+  if (identity && (identity.status === "PASSED" || hasIdentityCheckHandler())) {
+    const passed = await requestIdentityCheck(identity);
+    if (!passed) {
+      throw new ApiError("The face check wasn't finished, so nothing was changed.", "IDENTITY_VERIFICATION_REQUIRED", 428);
+    }
+    res = await send({ [IDENTITY_CHALLENGE_HEADER]: passed });
   }
 
   await throwIfResNotOk(res);

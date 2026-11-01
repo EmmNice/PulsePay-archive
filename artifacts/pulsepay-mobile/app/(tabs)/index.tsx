@@ -26,6 +26,7 @@ import {
   type VirtualAccountInfo,
 } from '@/hooks/useAccountNumber';
 import { BalanceCard } from '@/components/BalanceCard';
+import { ReducedLimitBanner } from '@/components/ReducedLimitBanner';
 import { DashboardSkeleton } from '@/components/DashboardSkeleton';
 import { PromoBanner } from '@/components/PromoBanner';
 import { LatestCarousel } from '@/components/LatestCarousel';
@@ -302,6 +303,8 @@ function HomeScreen() {
               cashback={cashbackQ.data?.balance ?? null}
               onOpenCashback={() => router.push('/cashback')}
             />
+
+            <ReducedLimitBanner />
 
             {/*
               "I copied a number, I opened the app" — answered here rather than only on the transfer

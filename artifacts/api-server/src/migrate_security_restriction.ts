@@ -88,6 +88,36 @@ export function securityRestrictionCommands(): string[] {
     // customer's app can never substitute a session of its own when the result is read.
     `ALTER TABLE security_recovery_requests ADD COLUMN IF NOT EXISTS liveness_provider text;`,
     `ALTER TABLE security_recovery_requests ADD COLUMN IF NOT EXISTS liveness_session_id text;`,
+    // ── Identity verification challenges (src/identity/verification.ts) ─────────────────────
+    // One row per time PulsePay decides it needs to see the customer's face: a live selfie matched
+    // to the photo on their own BVN/NIN record. A PASSED row authorises exactly one action (its
+    // purpose) once, within minutes, and is then CONSUMED — so a result cannot be replayed.
+    `CREATE TABLE IF NOT EXISTS identity_challenges (
+       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+       user_id text NOT NULL,
+       reason text NOT NULL,
+       purpose text NOT NULL,
+       status text NOT NULL DEFAULT 'PENDING'
+         CHECK (status IN ('PENDING', 'PASSED', 'FAILED', 'EXPIRED', 'CONSUMED', 'CANCELLED')),
+       provider text,
+       provider_session_id text,
+       attempts integer NOT NULL DEFAULT 0,
+       max_attempts integer NOT NULL DEFAULT 3,
+       last_failure text,
+       face_score integer,
+       registry text,
+       context jsonb,
+       session_id text,
+       created_at timestamp NOT NULL DEFAULT now(),
+       expires_at timestamp NOT NULL,
+       passed_at timestamp,
+       consumed_at timestamp
+     );`,
+    `CREATE INDEX IF NOT EXISTS identity_challenges_user_idx ON identity_challenges (user_id, created_at DESC);`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS identity_challenges_provider_session_once
+       ON identity_challenges (provider_session_id) WHERE provider_session_id IS NOT NULL;`,
+    // Why a reduced limit applies (the cap itself is users.reactivation_limit_until).
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS restricted_limit_reason text;`,
     `CREATE UNIQUE INDEX IF NOT EXISTS security_recovery_one_open_per_user
        ON security_recovery_requests (user_id) WHERE status IN ('OPEN', 'AWAITING_SECOND_APPROVAL');`,
   ];

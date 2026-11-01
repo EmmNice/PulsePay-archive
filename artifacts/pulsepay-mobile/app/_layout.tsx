@@ -99,6 +99,7 @@ function RootLayoutNav() {
       <Stack.Screen name="duress-pin" options={{ headerShown: false }} />
       <Stack.Screen name="emergency-lock" options={{ headerShown: false }} />
       <Stack.Screen name="account-recovery" options={{ headerShown: false }} />
+      <Stack.Screen name="phone-change" options={{ headerShown: false }} />
       <Stack.Screen name="app-passcode" options={{ headerShown: false }} />
       <Stack.Screen name="close-account" options={{ headerShown: false }} />
       {}

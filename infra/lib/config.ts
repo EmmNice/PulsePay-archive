@@ -34,6 +34,11 @@ export interface EnvConfig {
   extraCorsOrigins: string[];
   /** Import this bucket for KYC documents instead of creating one. */
   existingDocumentsBucket?: string;
+  /**
+   * Pre-launch only: let the bytID SANDBOX key run in this environment even though it is prod.
+   * Sandbox face checks match almost any BVN/NIN, so they prove nothing. Remove at go-live.
+   */
+  bytidSandboxInProd?: boolean;
 }
 
 export const ACCOUNT = "359469026543";
@@ -85,6 +90,8 @@ export const ENVIRONMENTS: Record<EnvName, EnvConfig> = {
     // name someone else could claim must not stay trusted.
     extraCorsOrigins: [],
     existingDocumentsBucket: "pulsepay-prod-documents-359469026543-use1",
+    // Sandbox testing in production (owner's decision, Oct 2026). Set false with a uvk_live_ key.
+    bytidSandboxInProd: true,
   },
 };
 
@@ -125,7 +132,7 @@ export const APP_SECRET_KEYS = [
   "SUPPORT_EMAIL",
   // Fixed phone OTP while SMS is not wired up (sandbox phase). Remove when TERMII_API_KEY is set.
   "SANDBOX_PHONE_OTP",
-  // bytID liveness + face match (account recovery). Dev: sandbox key. Prod: empty until a live
-  // uvk_live_ key is issued; the app refuses a sandbox key in prod (DEPLOY_ENV=prod).
+  // bytID liveness + face match (identity verification). Dev: sandbox key. Prod: the sandbox key
+  // while bytidSandboxInProd is on (pre-launch testing), then a uvk_live_ key.
   "BYTID_API_KEY",
 ] as const;

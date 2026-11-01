@@ -67,6 +67,7 @@ import { useEffect, useState, useRef, useCallback, Component, Suspense } from "r
 import type { ReactNode } from "react";
 import { ThemeProvider } from "@/hooks/use-theme";
 import { AccountLockedModal } from "@/components/AccountLockedModal";
+import { IdentityCheckDialog } from "@/components/IdentityCheckDialog";
 import { CUSTOMER_THEME_KEY } from "@/lib/storageKeys";
 import { ShieldCheck, Loader2, Eye, EyeOff, LogOut, Pencil } from "lucide-react";
 
@@ -745,6 +746,7 @@ function App() {
         <QueryClientProvider client={queryClient}>
           <TooltipProvider>
             <Toaster />
+            <IdentityCheckDialog />
             <GlobalProviders>
 
               <Router />

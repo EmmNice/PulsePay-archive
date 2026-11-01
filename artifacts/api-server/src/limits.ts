@@ -237,17 +237,44 @@ export function effectiveLimitsPayload(row: {
   premiumVipDailyNgn?: string | number | null;
   premiumVipPerTxnNgn?: string | number | null;
   premiumVipBalanceUncapped?: boolean | null;
-}): { label: string; perTransaction: number; daily: number; balanceCap: number | null } {
+  reactivationLimitUntil?: Date | string | null;
+  restrictedLimitReason?: string | null;
+}, now: Date = new Date()): {
+  label: string;
+  perTransaction: number;
+  daily: number;
+  balanceCap: number | null;
+  /** The CBN ₦20,000 / 24-hour cap, while it applies; the same value evaluateSpend enforces. */
+  reducedLimit: null | { amount: number; until: string; reason: "NEW_DEVICE" | "PHONE_CHANGE"; message: string };
+} {
   const effective = limitsFor({
     tier: row.kycTier,
     accountType: row.accountType,
     premiumVip: premiumVipGrantFrom(row),
   });
+  const until = row.reactivationLimitUntil ? new Date(row.reactivationLimitUntil) : null;
+  const capActive = !!until && until > now;
+  const reason = row.restrictedLimitReason === "PHONE_CHANGE" ? "PHONE_CHANGE" : "NEW_DEVICE";
   return {
     label: effective.label,
-    perTransaction: effective.perTransaction,
-    daily: effective.daily,
+    perTransaction: capActive ? Math.min(effective.perTransaction, CBN_REACTIVATION_DAILY_LIMIT) : effective.perTransaction,
+    daily: capActive ? Math.min(effective.daily, CBN_REACTIVATION_DAILY_LIMIT) : effective.daily,
     balanceCap: Number.isFinite(effective.balanceCap) ? effective.balanceCap : null,
+    reducedLimit: capActive
+      ? {
+          amount: CBN_REACTIVATION_DAILY_LIMIT,
+          until: until!.toISOString(),
+          reason,
+          message:
+            (reason === "PHONE_CHANGE" ? "You changed your phone number, so " : "You signed in on a new device, so ") +
+            `you can send up to ${formatLimit(CBN_REACTIVATION_DAILY_LIMIT)} in total until ` +
+            `${until!.toLocaleString("en-NG", { timeZone: "Africa/Lagos", hour: "numeric", minute: "2-digit", day: "numeric", month: "short" })}. ` +
+            (reason === "PHONE_CHANGE"
+              ? "This is the CBN's limit for a newly linked device, which PulsePay also applies to a new number to protect you from SIM-swap fraud. "
+              : "This is a CBN rule to protect you. ") +
+            "Your normal limit comes back automatically.",
+        }
+      : null,
   };
 }
 
@@ -544,7 +571,8 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
         limit: perTransaction,
         message:
           `A ${formatLimit(CBN_REACTIVATION_DAILY_LIMIT)} per-transaction limit applies to your ` +
-          `account for 24 hours after switching devices, as required by CBN regulations.`,
+          `account for 24 hours after a new device or a new phone number, as required by CBN regulations. ` +
+          `Your normal limit comes back automatically.`,
       };
     }
     return {
@@ -569,7 +597,9 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
       limit: daily,
       remaining,
       message:
-        `Daily transaction limit of ${formatLimit(daily)} reached. ` +
+        (inReactivationWindow && daily === CBN_REACTIVATION_DAILY_LIMIT
+          ? `For 24 hours after a new device or a new phone number you can send up to ${formatLimit(daily)} in total (CBN rule). `
+          : `Daily transaction limit of ${formatLimit(daily)} reached. `) +
         `You have ${formatLimit(remaining)} remaining today.` +
         (!inReactivationWindow && !isBusiness && ctx.tier < 3
           ? ` Complete Tier ${ctx.tier + 1} verification to increase your limits.`

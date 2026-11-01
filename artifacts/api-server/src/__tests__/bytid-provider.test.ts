@@ -18,6 +18,18 @@ describe("bytID provider", () => {
     expect((await load()).isBytidConfigured()).toBe(true);
   });
 
+  it("runs a SANDBOX key in production only with the explicit BYTID_ALLOW_SANDBOX_IN_PROD=true opt-in", async () => {
+    process.env.BYTID_API_KEY = "uvk_test_abcdefghijkl";
+    process.env.DEPLOY_ENV = "prod";
+    process.env.BYTID_ALLOW_SANDBOX_IN_PROD = "yes";
+    expect((await load()).isBytidConfigured()).toBe(false);
+    process.env.BYTID_ALLOW_SANDBOX_IN_PROD = "true";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect((await load()).isBytidConfigured()).toBe(true);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("SANDBOX key in PRODUCTION"));
+    warn.mockRestore();
+  });
+
   it("uses a live key in production", async () => {
     process.env.BYTID_API_KEY = "uvk_live_abcdefghijkl";
     process.env.DEPLOY_ENV = "prod";

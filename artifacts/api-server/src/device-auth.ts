@@ -188,7 +188,10 @@ export async function completeReactivation(
       UPDATE users
       SET bound_device_id = ${deviceId},
           account_state = 'ACTIVE',
-          reactivation_limit_until = ${limitUntil},
+          -- Never shortens or clears a cap already running (e.g. 24 hours after a phone change).
+          reactivation_limit_until = CASE WHEN ${limitUntil}::timestamp IS NULL THEN reactivation_limit_until
+                                          ELSE GREATEST(COALESCE(reactivation_limit_until, ${limitUntil}::timestamp), ${limitUntil}::timestamp) END,
+          restricted_limit_reason = CASE WHEN ${limitUntil}::timestamp IS NULL THEN restricted_limit_reason ELSE 'NEW_DEVICE' END,
           reactivation_otp = NULL,
           reactivation_otp_expires_at = NULL,
           reactivation_otp_attempts = 0

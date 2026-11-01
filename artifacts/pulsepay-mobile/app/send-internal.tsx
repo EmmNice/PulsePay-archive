@@ -26,6 +26,7 @@ import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
 
 import { Banner } from '@/components/StateViews';
+import { ReducedLimitBanner } from '@/components/ReducedLimitBanner';
 import { Avatar } from '@/components/Avatar';
 import { p2pQuotePath, readP2PQuote, type P2PQuoteResponse } from '@/lib/p2pFee';
 import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';
@@ -514,6 +515,7 @@ function SendInternalScreen() {
       >
         {step === 'recipient' && (
           <View style={styles.section}>
+            <ReducedLimitBanner />
             {/*
               Recents first, because for a returning customer the answer to "who are you
               sending to?" is usually already on this row, and tapping it skips typing ten

@@ -382,6 +382,8 @@ export const users = pgTable("users", {
   boundDeviceId: text("bound_device_id"),                        // fingerprint of the one allowed device
   accountState: varchar("account_state").default("ACTIVE").notNull(), // ACTIVE | PENDING_REACTIVATION
   reactivationLimitUntil: timestamp("reactivation_limit_until"), // CBN 24-hour ₦20k cap expires at this time
+  /** Why the reduced limit applies: NEW_DEVICE or PHONE_CHANGE (CBN ₦20,000 for 24 hours). */
+  restrictedLimitReason: text("restricted_limit_reason"),
   reactivationOtp: text("reactivation_otp"),                     // bcrypt-hashed 6-digit OTP
   reactivationOtpExpiresAt: timestamp("reactivation_otp_expires_at"),
   reactivationOtpAttempts: integer("reactivation_otp_attempts").default(0).notNull(), // brute-force counter

@@ -36,8 +36,8 @@ import {
 import { activateSecurityRestriction, readSecurityRestriction, recordIncidentEvent } from "./restriction.js";
 import { captureUrl } from "../identity/identityRoutes.js";
 import { completeSession, FacialFlowError } from "../identity/facialEnrollmentService.js";
-import { bytid, BytidError, bytidMatchThreshold, isBytidConfigured } from "../identity/providers/bytid.js";
-import { decryptPii } from "../piiCrypto.js";
+import { BytidError, isBytidConfigured } from "../identity/providers/bytid.js";
+import { checkLivenessAndFace, openLivenessSession, registryIdFor as centralRegistryIdFor } from "../identity/verification.js";
 import {
   consumeRecoveryProof,
   getRecoveryReadiness,
@@ -89,20 +89,8 @@ function staffOf(req: any): StaffRef | null {
 export type FaceCheckMethod = "LIVENESS" | "IDENTITY_PHOTO";
 export type FaceCheckProvider = "bytid" | "identity" | "9psb";
 
-/** The verified identity number bytID can match the live face against (BVN first, then NIN). */
-export async function registryIdFor(userId: string): Promise<{ kind: "bvn" | "nin"; number: string } | null> {
-  const u = rowsOf(await db.execute(sql`
-    SELECT bvn_encrypted, bvn_verified, nin_encrypted, nin_verified FROM users WHERE id = ${userId}
-  `))[0];
-  if (!u) return null;
-  try {
-    if (u.bvn_verified && u.bvn_encrypted) return { kind: "bvn", number: decryptPii(String(u.bvn_encrypted)) };
-    if (u.nin_verified && u.nin_encrypted) return { kind: "nin", number: decryptPii(String(u.nin_encrypted)) };
-  } catch {
-    return null;
-  }
-  return null;
-}
+/** The verified identity number the face is matched against: the central service's answer. */
+export const registryIdFor = (userId: string) => centralRegistryIdFor(userId);
 
 export async function faceCheckFor(
   userId: string,
@@ -434,32 +422,23 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
       res.status(status).json({ code: "FACIAL_VERIFICATION_FAILED", message });
     };
     try {
-      const session = await bytid.getLivenessSession(sessionId);
-      if (session.status === "pending") {
+      // The same provider step every identity check uses (identity/verification.ts).
+      const out = await checkLivenessAndFace(r.userId, sessionId, `pprecfm_${sessionId}`);
+      if (out.state === "PENDING") {
         res.status(202).json({ code: "FACE_CHECK_PENDING", message: "Still checking your selfie. Finish it in the browser, then try again.", status: "pending" });
         return;
       }
-      if (session.status !== "passed" || !session.usable_for_face_match) {
-        await fail(`bytid:liveness:${session.status}:${(session.reasons ?? []).join("|")}`);
-        return;
-      }
-      const id = await registryIdFor(r.userId);
-      if (!id) { await fail("bytid:no_registry_id", 409, "We don't hold a verified BVN or NIN to check your face against. Contact support."); return; }
-      const match = await bytid.faceMatch({ kind: id.kind, idNumber: id.number, livenessSessionId: sessionId, reference: `pprecfm_${sessionId}` });
-      const fm = match.face_match;
-      const score = fm?.score ?? 0;
-      const flagged = match.duplicate_check?.status === "flagged";
       await recordIncidentEvent(db, {
         userId: r.userId, recoveryRequestId: r.id, event: "LIVENESS_FACE_MATCH",
         actor: { type: "SYSTEM", id: "bytid" }, ip,
-        details: { verificationId: match.id, status: match.status, face: fm?.status ?? null, score, liveness: fm?.liveness ?? null, registry: id.kind, duplicate: match.duplicate_check?.status ?? null },
+        details: { verificationId: out.verificationId ?? null, result: out.detail, score: out.score ?? null, registry: out.registry ?? null },
       });
-      if (match.status !== "verified" || fm?.status !== "matched" || fm.liveness !== "passed" || score < bytidMatchThreshold() || flagged) {
-        await fail(`bytid:face:${match.status}:${fm?.status ?? "none"}:${score}${flagged ? ":flagged" : ""}`);
+      if (out.state !== "PASSED") {
+        await fail(out.detail === "no_registry_id" ? "bytid:no_registry_id" : `bytid:${out.detail}`);
         return;
       }
       await setLivenessSession(r.userId, r.id, null, null);
-      const updated = await recordProof(r.userId, r.id, "FACE", { ip, faceMethod: `bytid:LIVENESS+${id.kind.toUpperCase()}_PHOTO` });
+      const updated = await recordProof(r.userId, r.id, "FACE", { ip, faceMethod: `bytid:LIVENESS+${out.registry!.toUpperCase()}_PHOTO` });
       res.json({ recovery: customerView(updated, { method: "LIVENESS" }) });
     } catch (e: any) {
       if (e instanceof BytidError) {
@@ -487,20 +466,17 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
       const origin = deps.publicOrigin ? deps.publicOrigin() : (process.env.APP_URL || "https://pulsepay.com.ng").trim();
       const face = await faceCheckFor(r.userId);
       if (face.provider === "bytid") {
-        const session = await bytid.createLivenessSession({
-          reference: `pprec_${r.id.replace(/-/g, "").slice(0, 12)}_${Date.now()}`,
-          redirectUrl: `${origin.replace(/\/+$/, "")}/identity/liveness-return`,
-        });
-        if (!session.url || !(await setLivenessSession(r.userId, r.id, "bytid", session.id))) {
+        const session = await openLivenessSession(`pprec_${r.id.replace(/-/g, "").slice(0, 12)}_${Date.now()}`, origin);
+        if (!(await setLivenessSession(r.userId, r.id, "bytid", session.sessionId))) {
           res.status(409).json({ code: "RECOVERY_NOT_OPEN", message: "This recovery has expired or finished. Please start again." });
           return;
         }
         await recordIncidentEvent(db, {
           userId: r.userId, recoveryRequestId: r.id, event: "LIVENESS_CHECK_STARTED",
           actor: { type: "CUSTOMER", id: r.userId }, ip: getClientIp(req),
-          details: { provider: "bytid", sessionId: session.id, environment: session.environment },
+          details: { provider: "bytid", sessionId: session.sessionId },
         });
-        res.status(201).json({ provider: "bytid", sessionId: session.id, expiresAt: session.expires_at ?? null, environment: session.environment, captureUrl: session.url });
+        res.status(201).json({ provider: "bytid", sessionId: session.sessionId, expiresAt: session.expiresAt, captureUrl: session.url });
         return;
       }
       const readiness = await getRecoveryReadiness(r.userId);

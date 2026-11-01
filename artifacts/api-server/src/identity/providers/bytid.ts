@@ -9,7 +9,8 @@
  *
  * The API key decides the environment (uvk_test_ = sandbox, uvk_live_ = live). A sandbox key
  * answers "matched" for almost any ID, so it is REFUSED in production: there the provider reports
- * itself unconfigured until a live key is set.
+ * itself unconfigured until a live key is set, unless BYTID_ALLOW_SANDBOX_IN_PROD=true is set for
+ * pre-launch sandbox testing in production.
  */
 
 const BASE = (process.env.BYTID_BASE_URL || "https://api.bytid.com/v1").replace(/\/+$/, "");
@@ -35,10 +36,27 @@ export function bytidEnvironment(): BytidEnvironment | null {
   return null;
 }
 
+/**
+ * Explicit, temporary opt-in to run the SANDBOX key in production while PulsePay is still
+ * testing there (BYTID_ALLOW_SANDBOX_IN_PROD=true). While it is on, face checks in production
+ * are NOT real (sandbox matches almost any BVN/NIN), so it is logged loudly at start-up.
+ */
+function sandboxAllowedInProd(): boolean {
+  return (process.env.BYTID_ALLOW_SANDBOX_IN_PROD || "").trim().toLowerCase() === "true";
+}
+
+let warnedSandboxInProd = false;
+
 export function isBytidConfigured(): boolean {
   const env = bytidEnvironment();
   if (!env) return false;
-  if (env === "test" && deployIsProd()) return false;
+  if (env === "test" && deployIsProd()) {
+    if (!sandboxAllowedInProd()) return false;
+    if (!warnedSandboxInProd) {
+      warnedSandboxInProd = true;
+      console.warn("[bytID] WARNING: SANDBOX key in PRODUCTION (BYTID_ALLOW_SANDBOX_IN_PROD=true). Face checks are simulated and do not prove identity. Set a uvk_live_ key and remove the flag before go-live.");
+    }
+  }
   return true;
 }
 

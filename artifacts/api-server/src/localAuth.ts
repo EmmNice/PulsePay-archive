@@ -38,6 +38,7 @@ import {
 } from "./biometricPin";
 import { checkPinForDebit, pinContextOf } from "./pinGate";
 import { recognitionDeviceId } from "./deviceCookie";
+import { flagSessionForVerification } from "./identity/verificationRoutes";
 import {
   beginRegistration,
   completeRegistration,
@@ -1612,6 +1613,18 @@ export function registerLocalAuthRoutes(app: Express) {
 
       req.session.userId = user.id;
       req.session.authProvider = "local";
+      /*
+       * Risk-based face check (identity/verificationRoutes.ts). Not on ordinary sign-ins: only when
+       * this one succeeded after wrong passwords from a network the account hasn't used, or the
+       * fraud engine already rates the account HIGH. The customer can sign in and look around; the
+       * first payment or security change asks for a quick face check.
+       */
+      if (
+        (recognition.newNetwork && Number((user as any).passwordAttempts ?? 0) >= 2) ||
+        (user as any).riskRating === "HIGH"
+      ) {
+        flagSessionForVerification(req, "SUSPICIOUS_SIGN_IN");
+      }
 
       // Persist session synchronously so we have a stable session ID before
       // device binding. This MUST happen before res.json() to prevent a race
@@ -3070,6 +3083,15 @@ export function registerLocalAuthRoutes(app: Express) {
       // Create session for the reactivated user
       req.session.userId = user.id;
       req.session.authProvider = "local";
+      // A new phone on a network this account hasn't used, or an account the fraud engine rates
+      // HIGH: one face check before the first payment or security change from it.
+      {
+        const lastPrefix = (user as any).lastLoginIpPrefix ?? null;
+        const nowPrefix = ipPrefix(getClientIp(req));
+        if ((lastPrefix && nowPrefix && lastPrefix !== nowPrefix) || (user as any).riskRating === "HIGH") {
+          flagSessionForVerification(req, "NEW_DEVICE");
+        }
+      }
 
       // Session MUST be saved before responding — same pattern as normal login.
       // Sending res.json() outside the callback creates a race window where the

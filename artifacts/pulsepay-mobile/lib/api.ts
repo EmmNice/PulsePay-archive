@@ -15,6 +15,13 @@ import { notifySessionExpired } from '@/lib/sessionExpiry';
 import { type PlatformConstantsLike, pickDeviceModel } from '@/lib/deviceModelSource';
 import { sanitiseDeviceModel } from '@/lib/securityLogic';
 import {
+  defaultVerificationDeps,
+  IDENTITY_CHALLENGE_HEADER,
+  isVerificationRequired,
+  runIdentityVerification,
+  type VerificationRequired,
+} from '@/lib/identityVerification';
+import {
   clearTokenPair,
   getAccessToken,
   getTokenPair,
@@ -591,6 +598,8 @@ interface RequestOptions extends RequestInit {
    * otherwise call itself until the stack ran out.
    */
   skipAuthRefresh?: boolean;
+  /** Internal: this request is already the retry after a face check (see `apiRequest`). */
+  skipIdentityCheck?: boolean;
 }
 
 /**
@@ -611,6 +620,7 @@ export async function apiFetch(
     idempotencyKey,
     timeoutMs: _timeoutMs,
     skipAuthRefresh,
+    skipIdentityCheck: _skipIdentityCheck,
     fetchImpl,
     ...init
   } = options;
@@ -848,12 +858,40 @@ function errorFrom(status: number, body: Record<string, unknown>): ApiError {
   return new ApiError(message, status, body);
 }
 
+/** The face-check sheet's own calls: raw status codes, and never a face check of their own. */
+async function identityPost(path: string): Promise<{ status: number; body: Record<string, unknown> }> {
+  const response = await apiFetch(path, { method: 'POST', body: '{}', skipIdentityCheck: true });
+  return { status: response.status, body: await readBody(response) };
+}
+
 async function apiRequest<T>(
   path: string,
   options: RequestOptions = {},
 ): Promise<T> {
   const response = await apiFetch(path, options);
   const body = await readBody(response);
+
+  /*
+   * The server asks for a face check before a risky action (lib/identityVerification.ts). Run it,
+   * then send the same request once more with the passed challenge; the idempotency key is
+   * unchanged, so a money request still can't happen twice. Never nested: the retry and the
+   * check's own calls are marked so a second 428 is reported instead of starting another check.
+   */
+  if (!options.skipIdentityCheck && isVerificationRequired(response.status, body)) {
+    const passed = await runIdentityVerification(
+      body as VerificationRequired,
+      defaultVerificationDeps(identityPost),
+    );
+    if (passed) {
+      return apiRequest<T>(path, {
+        ...options,
+        skipIdentityCheck: true,
+        headers: { ...((options.headers as Record<string, string>) ?? {}), [IDENTITY_CHALLENGE_HEADER]: passed },
+      });
+    }
+    // Not finished (or failed): nothing was changed; lib/errors.ts says so in plain words.
+    throw errorFrom(428, body);
+  }
 
   if (!response.ok) {
     const code = typeof body.code === 'string' ? body.code : null;

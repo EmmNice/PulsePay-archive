@@ -36,8 +36,17 @@ export interface User {
     perTransaction: number;
     daily: number;
     balanceCap: number | null;
+    /** The ₦20,000 / 24-hour limit after a new device or a phone-number change, while it applies. */
+    reducedLimit?: ReducedLimit | null;
   };
   createdAt?: string;
+}
+
+export interface ReducedLimit {
+  amount: number;
+  until: string;
+  reason: 'NEW_DEVICE' | 'PHONE_CHANGE';
+  message: string;
 }
 
 export interface Wallet {

@@ -8,6 +8,7 @@ import { DURESS_COVER, refusalForRejectionCode } from "../security/policy";
 import { assertNoSecurityRestrictionTx } from "../security/restriction";
 import { securityRestrictionGate } from "../security/gate";
 import { registerSecurityRoutes } from "../security/routes";
+import { identityCheck, registerVerificationRoutes, sessionRiskGate } from "../identity/verificationRoutes";
 import { generatePublicReference, transferProviderReference } from "../transfers/publicReference";
 import { resolveRecipientBankName } from "../transfers/bankName";
 import { withCounterparties } from "../transactions/counterparty.js";
@@ -624,6 +625,7 @@ import {
   LimitExceededError,
   isTierLimitSettingKey,
   validateTierLimitSetting,
+  CBN_REACTIVATION_DAILY_LIMIT,
 } from "../limits";
 import { isRiskThresholdKey, validateRiskThreshold, RISK_THRESHOLD_KEYS } from "../risk/thresholds";
 import { quoteVaultBreak, readLockDays, VAULT_EARLY_BREAK_PENALTY_LABEL } from "../vault/policy";
@@ -660,6 +662,7 @@ import { withSubscriptionDisplayAndCharge } from "../subscriptions/displaySerial
 import { requireFundingAccount } from "../requireFundingAccount";
 import {
   applyTransferHold,
+  endOtherSessions,
   evaluateTransferHold,
   revokeSessionsForSecurityAction,
   TRANSFER_HOLD_REASON,
@@ -1085,6 +1088,8 @@ export async function registerRoutes(
 
   // Duress PIN / Emergency Lock: refuse money-out and sensitive changes before any route runs.
   app.use(securityRestrictionGate());
+  // A sign-in the risk checks flagged: the first money-out or security change asks for a face check.
+  app.use(sessionRiskGate());
 
   app.use(inactivityCheck);
 
@@ -2595,6 +2600,13 @@ export async function registerRoutes(
   });
 
   registerVoucherWebhookRoute(app);
+
+  // The one identity-verification service: face-check sheet endpoints (identity/verificationRoutes.ts).
+  registerVerificationRoutes(app, {
+    isAuthenticated,
+    limiter: financialLimiter,
+    publicOrigin: () => (process.env.APP_URL || "https://pulsepay.com.ng").trim(),
+  });
 
   // Duress PIN, Emergency Lock and secure recovery (src/security/).
   registerSecurityRoutes(app, {
@@ -4632,7 +4644,22 @@ export async function registerRoutes(
     },
   );
 
-  app.patch("/api/auth/profile", isAuthenticated, checkSuspension, async (req: any, res) => {
+  /*
+   * Changing the registered phone number: a face check first (identity/verification.ts), bound to
+   * the NEW number so the pass can't be used for any other change.
+   */
+  const phoneChangeTarget = async (req: any): Promise<string | null> => {
+    const raw = req.body?.phone;
+    if (typeof raw !== "string" || !raw.trim()) return null;
+    const next = normalizeNgPhone(raw);
+    if (!next) return null;
+    const [cur] = await db.select({ phone: users.phone }).from(users).where(eq(users.id, getUserId(req)));
+    return cur?.phone === next ? null : next;
+  };
+  app.patch("/api/auth/profile", isAuthenticated, checkSuspension,
+    async (req: any, _res, next) => { req.__phoneChangeTo = await phoneChangeTarget(req).catch(() => null); next(); },
+    identityCheck("PHONE_CHANGE", (req) => (req.__phoneChangeTo ? `phone_change:${req.__phoneChangeTo}` : null)),
+    async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { firstName, middleName, lastName, phone } = req.body;
@@ -4732,11 +4759,33 @@ export async function registerRoutes(
         .returning();
 
       let phoneHoldUntil: Date | null = null;
+      let phoneLimitUntil: Date | null = null;
       if (updateData.phone) {
-        phoneHoldUntil = await applyTransferHold(userId, TRANSFER_HOLD_REASON.PHONE_CHANGED, {
-          ip: getClientIp(req),
-          currentSid: (req as any).session?.id ?? undefined,
-        });
+        /*
+         * A new phone number gets the CBN new-device treatment: outflows capped at ₦20,000 for the
+         * first 24 hours (CBN BVN/device-binding rules: ₦20,000 cap for 24 hours on a newly
+         * activated device; a number change is the SIM-swap case those rules target). Enforced by
+         * the limit engine (users.reactivation_limit_until, limits.ts), on every money-out channel.
+         *
+         * With a passed face check the customer can keep paying within the cap; every other
+         * session is ended. Without one (no verified BVN/NIN to check against), the existing
+         * 12-hour transfer pause applies as well.
+         */
+        phoneLimitUntil = new Date(Date.now() + 24 * 60 * 60 * 1000);
+        await db.execute(sql`
+          UPDATE users SET reactivation_limit_until = GREATEST(COALESCE(reactivation_limit_until, now()), ${phoneLimitUntil.toISOString()}::timestamp),
+                 restricted_limit_reason = 'PHONE_CHANGE'
+           WHERE id = ${userId}
+        `);
+        if (req.identityVerified) {
+          await endOtherSessions(userId, (req as any).session?.id ?? null, "phone_changed_verified");
+          logSecurityEvent("phone_changed", { userId, ipAddress: getClientIp(req), severity: "high", details: "Phone number changed after a passed face check; ₦20,000 limit for 24 hours" }).catch(() => {});
+        } else {
+          phoneHoldUntil = await applyTransferHold(userId, TRANSFER_HOLD_REASON.PHONE_CHANGED, {
+            ip: getClientIp(req),
+            currentSid: (req as any).session?.id ?? undefined,
+          });
+        }
       }
 
       const safeUser = toSafeUser(updated as any);
@@ -4744,6 +4793,19 @@ export async function registerRoutes(
         ...safeUser,
         ...(nameChangeEffectiveAt
           ? { nameChangeEffectiveAt: nameChangeEffectiveAt.toISOString() }
+          : {}),
+        ...(phoneLimitUntil
+          ? {
+              reducedLimit: {
+                amount: CBN_REACTIVATION_DAILY_LIMIT,
+                until: phoneLimitUntil.toISOString(),
+                reason: "PHONE_CHANGE",
+                message:
+                  `Because you changed your phone number, you can send up to ₦${CBN_REACTIVATION_DAILY_LIMIT.toLocaleString("en-NG")} in total ` +
+                  "for the next 24 hours. This is the CBN's limit for a newly linked device, which PulsePay also applies to a new " +
+                  "number to protect you from SIM-swap fraud. Your normal limit comes back automatically.",
+              },
+            }
           : {}),
         ...(phoneHoldUntil
           ? {
@@ -5099,7 +5161,7 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/auth/password", isAuthenticated, checkSuspension, authLimiter, async (req: any, res) => {
+  app.patch("/api/auth/password", isAuthenticated, checkSuspension, authLimiter, identityCheck("SENSITIVE_CHANGE", () => "password_change"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { currentPassword, newPassword } = req.body;
@@ -16733,7 +16795,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.post("/api/pin/reset-verify", isAuthenticated, financialLimiter, otpLimiter, async (req: any, res) => {
+  // Forgetting the PIN is the moment someone holding only the email could take the account: face check first.
+  app.post("/api/pin/reset-verify", isAuthenticated, financialLimiter, otpLimiter, identityCheck("SENSITIVE_CHANGE", () => "pin_reset"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { otp, newPin } = req.body;

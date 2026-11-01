@@ -26,6 +26,7 @@ import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { groupAmountInput, sanitiseAmountInput } from '@workspace/money-rules';
 import { amountToWords } from '@workspace/statement-period';
 import { normaliseBankName } from '@workspace/nigeria';
+import { ReducedLimitBanner } from '@/components/ReducedLimitBanner';
 import { Banner } from '@/components/StateViews';
 import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';
 import { useAccountNumber } from '@/hooks/useAccountNumber';
@@ -424,6 +425,7 @@ function SendExternalScreen() {
       >
         {step === 'form' && (
           <View style={styles.section}>
+            <ReducedLimitBanner />
             {}
             {}
             {beneficiariesQ.isPending ? (

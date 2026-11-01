@@ -584,6 +584,11 @@ export type SecurityEventType =
   | "security_restriction_activated"
   /** A security restriction was lifted after recovery (security/recovery.ts). */
   | "security_restriction_lifted"
+  | "identity_verification_required"
+  | "phone_changed"
+  | "identity_verification_passed"
+  | "identity_verification_failed"
+  | "identity_verification_repeated_failures"
   | "kyc_bypass_attempt"
   // A KYC tier granted without provider verification. Only reachable in a
   // non-production sandbox with ALLOW_TEST_MODE=true, and recorded so an auditor
@@ -1136,6 +1141,11 @@ export type Severity = "low" | "medium" | "high" | "critical";
 export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   security_restriction_activated: "critical",
   security_restriction_lifted: "high",
+  identity_verification_required: "medium",
+  phone_changed: "high",
+  identity_verification_passed: "low",
+  identity_verification_failed: "medium",
+  identity_verification_repeated_failures: "critical",
   identity_duplicate_detected: "high",
   identity_number_mismatch: "high",
   facial_enrollment_completed: "low",

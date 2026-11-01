@@ -145,6 +145,15 @@ export async function revokeSessionsForSecurityAction(
   }
 }
 
+/** End every session and refresh token of a user except `keepSid` (the request making the change). */
+export async function endOtherSessions(userId: string, keepSid: string | null, reason: string): Promise<void> {
+  try {
+    await destroySessions(userId, keepSid, reason);
+  } catch (err) {
+    console.error(`[TransferHold] endOtherSessions failed for ${userId} (${reason}):`, err);
+  }
+}
+
 /**
  * Apply a hold.
  *
