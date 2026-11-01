@@ -105,7 +105,9 @@ export type LoginResult =
   /** Emergency Lock: a live face check on the login screen unlocks it (app/(auth)/unlock-face.tsx). */
   | { type: 'lock_face_required'; attemptsLeft: number; message: string }
   /** Emergency Lock with no face to check against, or after duress: PulsePay support unlocks it. */
-  | { type: 'lock_support_required'; message: string };
+  | { type: 'lock_support_required'; message: string }
+  /** Support has opened an unlock: confirm the emailed code here, then staff finish it. */
+  | { type: 'lock_support_verify'; maskedEmail?: string; message: string };
 
 import {
   normaliseOnboardingStep,
@@ -428,6 +430,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       body = await response.json();
     } catch {}
+
+    if (response.status === 202 && body?.code === 'EMERGENCY_LOCK_SUPPORT_VERIFY') {
+      return {
+        type: 'lock_support_verify',
+        maskedEmail: body.maskedEmail as string | undefined,
+        message: String(body.message ?? ''),
+      };
+    }
 
     if (response.status === 202 && body?.code === 'EMERGENCY_LOCK_FACE_REQUIRED') {
       return {

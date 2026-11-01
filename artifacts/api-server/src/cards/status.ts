@@ -128,7 +128,7 @@ export function unfreezeBlockedMessage(reason: string | null | undefined): strin
     case "ISSUER":
       return "There is a block on this card. Please contact support@pulsepay.com.ng and we'll look into it.";
     case "SECURITY_LOCK":
-      return "This card is frozen because your account is in emergency lock. It is unfrozen automatically when you complete account recovery in Settings → Security.";
+      return "This card is frozen because your account is in emergency lock. It is unfrozen automatically when you unlock your account at sign-in.";
     default:
       return "This card cannot be unfrozen from the app. Please contact support@pulsepay.com.ng.";
   }

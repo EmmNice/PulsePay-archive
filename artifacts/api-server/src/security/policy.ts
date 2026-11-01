@@ -34,7 +34,7 @@ export const DURESS_COVER = {
 
 export const EMERGENCY_LOCK_MESSAGE =
   "Your account is in emergency lock. Money can still be paid in, but nothing can leave it and " +
-  "account changes are paused until you complete account recovery in Settings → Security.";
+  "account changes are paused. To unlock it, sign in with your password and take a quick live selfie.";
 
 export const EMERGENCY_LOCK_REFUSAL = {
   status: 403,

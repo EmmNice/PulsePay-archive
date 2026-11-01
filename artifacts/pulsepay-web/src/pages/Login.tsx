@@ -193,6 +193,8 @@ export default function Login() {
    */
   const [lockFace, setLockFace] = useState<{ attemptsLeft: number; waiting: boolean; error: string | null } | null>(null);
   const [lockSupport, setLockSupport] = useState<string | null>(null);
+  // Support has opened an unlock: the customer confirms the emailed code; staff then finish it.
+  const [lockSupportCode, setLockSupportCode] = useState<{ message: string; code: string; error: string | null; done: string | null; busy: boolean } | null>(null);
 
   const form = useForm<LoginForm>({
     resolver: zodResolver(loginSchema),
@@ -229,6 +231,10 @@ export default function Login() {
       return res.json();
     },
     onSuccess: (data) => {
+      if (data?.code === "EMERGENCY_LOCK_SUPPORT_VERIFY") {
+        setLockSupportCode({ message: data.message ?? "Enter the 6-digit code we just emailed you.", code: "", error: null, done: null, busy: false });
+        return;
+      }
       if (data?.code === "EMERGENCY_LOCK_FACE_REQUIRED") {
         setLockSupport(null);
         setLockFace({ attemptsLeft: typeof data.attemptsLeft === "number" ? data.attemptsLeft : 3, waiting: false, error: null });
@@ -448,6 +454,53 @@ export default function Login() {
       return;
     }
     setLockFace((f) => f && { ...f, waiting: false, error: "We didn't get a result. Try the selfie again." });
+  }
+
+  async function submitLockSupportCode() {
+    if (!lockSupportCode || lockSupportCode.code.length !== 6) return;
+    setLockSupportCode({ ...lockSupportCode, busy: true, error: null });
+    const r = await fetch(`${API_BASE}/api/auth/locked/email/verify`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include",
+      body: JSON.stringify({ code: lockSupportCode.code }),
+    }).catch(() => null);
+    const body = r ? await r.json().catch(() => ({})) : {};
+    if (r?.ok) { setLockSupportCode((x) => x && { ...x, busy: false, done: body.message ?? "PulsePay support will finish unlocking your account." }); return; }
+    setLockSupportCode((x) => x && { ...x, busy: false, error: body.message ?? "That code is incorrect or has expired." });
+  }
+
+  if (lockSupportCode) {
+    return (
+      <div className="min-h-screen flex flex-col lg:flex-row">
+        <BrandPanel />
+        <div className="flex-1 flex items-center justify-center bg-background px-4 py-12">
+          <div className="w-full max-w-md space-y-5" data-testid="panel-lock-support">
+            <div className="text-center space-y-2">
+              <Lock className="w-10 h-10 text-primary mx-auto" aria-hidden="true" />
+              <h1 className="text-2xl font-display font-bold text-foreground">Unlocking with PulsePay support</h1>
+              <p className="text-sm text-muted-foreground">{lockSupportCode.done ?? lockSupportCode.message}</p>
+            </div>
+            {!lockSupportCode.done && (
+              <div className="bg-card border border-border/50 rounded-2xl p-6 shadow-e1 space-y-4">
+                <Input
+                  inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="Enter 6-digit code"
+                  value={lockSupportCode.code}
+                  onChange={(e) => setLockSupportCode({ ...lockSupportCode, code: e.target.value.replace(/\D/g, "").slice(0, 6), error: null })}
+                  className="text-center text-2xl tracking-[0.5em] font-mono h-14"
+                  data-testid="input-lock-support-code"
+                />
+                {lockSupportCode.error && <p className="text-xs text-destructive" role="alert">{lockSupportCode.error}</p>}
+                <Button className="w-full h-12 rounded-lg font-semibold" disabled={lockSupportCode.busy || lockSupportCode.code.length !== 6} onClick={() => void submitLockSupportCode()}>
+                  {lockSupportCode.busy ? "Checking..." : "Confirm"}
+                </Button>
+              </div>
+            )}
+            <button onClick={() => setLockSupportCode(null)} className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mx-auto">
+              <ArrowLeft className="w-3.5 h-3.5" /> Back to login
+            </button>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   if (lockFace) {

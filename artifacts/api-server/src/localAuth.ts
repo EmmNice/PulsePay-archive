@@ -970,6 +970,22 @@ export function registerLocalAuthRoutes(app: Express) {
         Date.now() - lockUnlocked.at < 10 * 60 * 1000 && (lockUnlocked.deviceId ?? null) === ((req.body.deviceId as string | undefined) || null);
       if ((user as any).securityRestriction === "EMERGENCY_LOCK") {
         const locked = await beginLockedSignIn(user.id, getClientIp(req), { faceAvailable: await livenessAvailable(user.id) });
+        if (locked.kind === "SUPPORT" && locked.reason === "assisted_open" && locked.request && !locked.request.emailVerifiedAt) {
+          // Support has opened a recovery: the customer proves their email here (password just proven),
+          // then staff finish with their own identity check and two approvals.
+          await issueCode({ userId: user.id, channel: "SECURITY_RECOVERY", destination: user.email!, firstName: user.firstName });
+          req.session.pendingLockedSignIn = { userId: user.id, requestId: locked.request.id, deviceId: null, startedAt: Date.now() };
+          if ((await saveSession(req)) !== "ok") {
+            res.status(503).json({ message: "Verification service temporarily unavailable. Please try again in a moment." });
+            return;
+          }
+          res.status(202).json({
+            code: "EMERGENCY_LOCK_SUPPORT_VERIFY",
+            maskedEmail: maskEmail(user.email!),
+            message: "PulsePay support is helping you unlock your account. Enter the 6-digit code we just emailed you.",
+          });
+          return;
+        }
         if (locked.kind === "SUPPORT") {
           res.status(403).json({
             code: "EMERGENCY_LOCK_SUPPORT_REQUIRED",

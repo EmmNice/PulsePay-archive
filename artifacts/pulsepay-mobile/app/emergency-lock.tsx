@@ -27,7 +27,7 @@ export default function EmergencyLockScreen() {
   const lock = () => {
     appAlert(
       'Lock your account now?',
-      'Nothing will be able to leave your account and you will be signed out on every device. Money can still be paid in. To unlock, you will verify your email, password and face.',
+      'Nothing will be able to leave your account and you will be signed out on every device. Money can still be paid in. To unlock, sign in with your password and take a quick live selfie.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -74,7 +74,7 @@ export default function EmergencyLockScreen() {
             <Point icon="credit-card" text="Your cards are frozen." colors={colors} />
             <Point icon="log-out" text="Every device is signed out, including this one." colors={colors} />
             <Point icon="arrow-down-left" text="Money can still be paid in to you." colors={colors} />
-            <Point icon="unlock" text="The lock does not expire. To unlock, sign in and recover your account with your email, password and a selfie." colors={colors} />
+            <Point icon="unlock" text="The lock does not expire. To unlock, sign in with your password and take a quick live selfie, on any phone." colors={colors} />
           </>
         )}
       </ScrollView>

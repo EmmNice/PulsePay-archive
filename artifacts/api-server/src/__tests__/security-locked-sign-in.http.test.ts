@@ -86,7 +86,8 @@ const { encryptPii } = await import("../piiCrypto");
 const { securityRestrictionCommands } = await import("../migrate_security_restriction");
 const { registerSecurityRoutes } = await import("../security/routes");
 const restriction = await import("../security/restriction");
-const { beginLockedSignIn } = await import("../security/recovery");
+const recovery = await import("../security/recovery");
+const { beginLockedSignIn } = recovery;
 const { livenessAvailable } = await import("../identity/verification");
 
 const USER = "cust-lock";
@@ -113,6 +114,13 @@ app.post("/test/login", async (req: any, res) => {
   if (!(await bcrypt.compare(String(req.body.password ?? ""), u.password_hash))) { res.status(401).json({ code: "INVALID_CREDENTIALS" }); return; }
   if (u.security_restriction === "EMERGENCY_LOCK") {
     const locked = await beginLockedSignIn(USER, "127.0.0.1", { faceAvailable: await livenessAvailable(USER) });
+    if (locked.kind === "SUPPORT" && locked.reason === "assisted_open" && locked.request && !locked.request.emailVerifiedAt) {
+      const { issueCode } = await import("../contactVerification.js");
+      await issueCode({ userId: USER, channel: "SECURITY_RECOVERY", destination: u.email } as any);
+      req.session.pendingLockedSignIn = { userId: USER, requestId: locked.request.id, deviceId: null, startedAt: Date.now() };
+      res.status(202).json({ code: "EMERGENCY_LOCK_SUPPORT_VERIFY" });
+      return;
+    }
     if (locked.kind === "SUPPORT") { res.status(403).json({ code: "EMERGENCY_LOCK_SUPPORT_REQUIRED", reason: locked.reason }); return; }
     req.session.pendingLockedSignIn = { userId: USER, requestId: locked.request.id, deviceId: req.body.deviceId ?? null, startedAt: Date.now() };
     res.status(202).json({ code: "EMERGENCY_LOCK_FACE_REQUIRED", attemptsLeft: locked.attemptsLeft });
@@ -255,6 +263,23 @@ describe("unlocking an Emergency Lock at sign-in, from a new phone", () => {
     await restriction.activateSecurityRestriction(USER, "DURESS", { via: "test", actor: { type: "CUSTOMER", id: USER } });
     const login = await call("p", "/test/login", { password: PASSWORD, deviceId: DEVICE });
     expect(login.body).toMatchObject({ code: "EMERGENCY_LOCK_SUPPORT_REQUIRED", reason: "duress" });
+  });
+
+  it("no face reference: support opens an unlock, the customer proves password + email at sign-in, two staff approve", async () => {
+    await client.query(`UPDATE users SET bvn_verified = false, bvn_encrypted = NULL WHERE id = $1`, [USER]);
+    const A = { id: "staff-a", name: "Ada", staffId: "PP1001", email: "a@pulsepay.test" };
+    const B = { id: "staff-b", name: "Bola", staffId: "PP1002", email: "b@pulsepay.test" };
+    const S = { id: "staff-s", name: "Sade", staffId: "PP1003", email: "s@pulsepay.test" };
+    const r = await recovery.openAssistedRecovery(USER, A, "Customer called from the registered number", null);
+    const login = await call("p", "/test/login", { password: PASSWORD, deviceId: DEVICE });
+    expect(login.body.code).toBe("EMERGENCY_LOCK_SUPPORT_VERIFY");
+    expect((await call("p", "/api/auth/locked/email/verify", { code: "000000" })).status).toBe(400);
+    expect((await call("p", "/api/auth/locked/email/verify", { code: "135790" })).body.verified).toBe(true);
+    expect(await restrictionOf()).toBe("EMERGENCY_LOCK"); // not by the customer alone
+    await recovery.overrideFaceCheck(r.id, S, "VIDEO_CALL_ID_CHECK", "Video call: face matched the NIN slip and the selfie on file, answered account questions.", null);
+    await recovery.reviewAssistedRecovery(r.id, A, "approve", "identity confirmed on video", null);
+    await recovery.secondApproveAssistedRecovery(r.id, B, null);
+    expect(await restrictionOf()).toBeNull();
   });
 
   it("the unlock only signs in the device the face check was done on", async () => {

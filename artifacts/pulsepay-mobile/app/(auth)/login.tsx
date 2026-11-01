@@ -188,6 +188,8 @@ export default function LoginScreen() {
         // Kept in memory only, so the app can sign them in the moment the face check passes.
         holdLockedSignIn(email.trim().toLowerCase(), password);
         router.push({ pathname: '/(auth)/unlock-face', params: { attemptsLeft: String(result.attemptsLeft) } });
+      } else if (result.type === 'lock_support_verify') {
+        router.push({ pathname: '/(auth)/unlock-support', params: { maskedEmail: result.maskedEmail ?? '', message: result.message } });
       } else if (result.type === 'lock_support_required') {
         setError(result.message || 'Your account is locked. PulsePay support needs to confirm it\'s you before it can be unlocked.');
       } else if (result.type === 'facial_required') {

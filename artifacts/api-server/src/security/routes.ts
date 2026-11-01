@@ -324,7 +324,7 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
         signedOut: true,
         message:
           "Your account is locked. Money can still be paid in, but nothing can leave it. You have been signed out " +
-          "everywhere. To unlock it, sign in again and go to Settings → Security → Recover account.",
+          "everywhere. To unlock it, sign in with your password and take a quick live selfie.",
       });
     } catch (e: any) { sendError(res, e, "Could not lock your account. Please try again or contact support."); }
   });
@@ -546,6 +546,25 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
       }
       sendError(res, e, "Could not start the face check.");
     }
+  });
+
+  /** Support-assisted unlock: the customer proves their email at sign-in (see the login route). */
+  app.post("/api/auth/locked/email/verify", lockedSignInLimiter, async (req: any, res) => {
+    try {
+      const s = await lockedSubject(req, res);
+      if (!s) return;
+      if (s.r.method !== "SUPPORT_ASSISTED") { res.status(409).json({ code: "SIGN_IN_AGAIN", message: "Please sign in again to continue." }); return; }
+      const code = String(req.body?.code ?? "").trim();
+      const outcome = await verifyCode({ userId: s.userId, channel: "SECURITY_RECOVERY", code });
+      if (!outcome.ok) {
+        await recordProofFailure(s.userId, s.requestId, "EMAIL", { ip: getClientIp(req), detail: outcome.code });
+        res.status(400).json({ code: outcome.code, message: outcome.message });
+        return;
+      }
+      await recordProof(s.userId, s.requestId, "EMAIL", { ip: getClientIp(req) });
+      delete req.session.pendingLockedSignIn;
+      res.json({ verified: true, message: "Thank you. PulsePay support will finish confirming it's you and unlock your account." });
+    } catch (e: any) { sendError(res, e, "Could not check that code."); }
   });
 
   app.post("/api/auth/locked/face/confirm", lockedSignInLimiter, async (req: any, res) => {
