@@ -164,10 +164,10 @@ function DemoPhone({
   const pct = Math.round((Math.abs(diff) / summary.lastMonthOut) * 100);
   const trendLabel = `${diff >= 0 ? "\u2191" : "\u2193"} ${pct}%`;
   return (
-    <div className="mk-device mx-auto ring-1 ring-mk-on-ink/10">
-      <div className="mk-device-screen">
-        <div className="mk-device-notch" aria-hidden />
-        <div className="flex h-full flex-col pt-9">
+    <div className="mx-auto w-full max-w-[16.5rem]">
+      <div className="relative overflow-hidden rounded-[2rem] border-[6px] border-mk-ink bg-background shadow-e3 ring-1 ring-mk-on-ink/10">
+        <span className="absolute left-1/2 top-2 z-10 h-1.5 w-14 -translate-x-1/2 rounded-full bg-mk-ink/80" aria-hidden />
+        <div className="flex flex-col pb-3 pt-7">
           {/* Chrome is decorative; the conversation below is the accessible part. */}
           <div aria-hidden>
             <div className="flex items-center gap-1.5 px-3 pb-2.5">
@@ -197,7 +197,7 @@ function DemoPhone({
 
           {/* The live conversation. */}
           <div
-            className="mt-2 flex flex-1 flex-col justify-end gap-2 overflow-hidden px-3"
+            className="mt-2 flex min-h-[9.5rem] flex-col justify-end gap-2 px-3"
             role="log"
             aria-live="polite"
             aria-atomic="true"
@@ -231,7 +231,7 @@ function DemoPhone({
           </div>
 
           {/* Composer, decorative. */}
-          <div className="mx-3 mb-4 mt-2 flex items-center gap-1.5" aria-hidden>
+          <div className="mx-3 mt-3 flex items-center gap-1.5" aria-hidden>
             <div className="flex h-8 flex-1 items-center rounded-xl border border-border bg-card px-2.5">
               <span className="mk-screen-xs text-muted-foreground">Ask about your finances&hellip;</span>
             </div>
