@@ -146,7 +146,7 @@ describe("which console actions need a step-up", () => {
   });
 
   it("every rule (apart from new or wildcard routes) names a route that really exists", () => {
-    const src = ["routes/routes.ts", "staff/staffRoutes.ts", "localAuth.ts", "support/routes.ts", "email/adminRoutes.ts"]
+    const src = ["routes/routes.ts", "staff/staffRoutes.ts", "localAuth.ts", "support/routes.ts", "email/adminRoutes.ts", "security/routes.ts"]
       .map((f) => path.resolve(__dirname, "..", f))
       .filter((f) => fs.existsSync(f))
       .map((f) => fs.readFileSync(f, "utf8"))

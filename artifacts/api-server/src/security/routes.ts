@@ -1,0 +1,535 @@
+import bcrypt from "bcryptjs";
+import { sql } from "drizzle-orm";
+import type { Express } from "express";
+import { describePinWeakness } from "@workspace/pin-policy";
+
+import { db } from "../db.js";
+import { FacialVerificationService } from "../biometrics/index.js";
+import { issueCode, maskEmail, verifyCode } from "../contactVerification.js";
+import { PIN_COLLISION_MESSAGE, verifyTransferPin } from "../pin.js";
+import { pinContextOf } from "../pinGate.js";
+import { getClientIp } from "../securityTelemetry.js";
+import { staffActorOf } from "../staff/staffActor.js";
+import { DURESS_COVER, EMERGENCY_LOCK_MESSAGE, parseRestriction } from "./policy.js";
+import {
+  cancelCustomerRecovery,
+  completeSelfService,
+  getRequest,
+  hasActiveDuressIncident,
+  nextStep,
+  openAssistedRecovery,
+  openRequestFor,
+  overrideFaceCheck,
+  RecoveryError,
+  recordProof,
+  recordProofFailure,
+  reviewAssistedRecovery,
+  secondApproveAssistedRecovery,
+  startCustomerRecovery,
+  OVERRIDE_PROCEDURES,
+  type RecoveryRequest,
+  type StaffRef,
+} from "./recovery.js";
+import { activateSecurityRestriction, readSecurityRestriction, recordIncidentEvent } from "./restriction.js";
+
+type Mw = (req: any, res: any, next: any) => unknown;
+
+export interface SecurityRouteDeps {
+  isAuthenticated: Mw;
+  getUserId: (req: any) => string;
+  requirePermission: (permission: any) => Mw;
+  isAdmin: Mw;
+  limiter: Mw;
+  auditLog: (req: any, action: string, targetType?: string, targetId?: string, details?: any) => Promise<unknown>;
+}
+
+const rowsOf = (r: any): any[] => (r?.rows ?? r ?? []) as any[];
+
+function sendError(res: any, err: any, fallback: string): void {
+  if (err instanceof RecoveryError) {
+    res.status(err.status).json({ code: err.code, message: err.message });
+    return;
+  }
+  console.error(`[Security] ${fallback}: ${err?.message ?? err}`);
+  res.status(500).json({ message: fallback });
+}
+
+function staffOf(req: any): StaffRef | null {
+  const a = staffActorOf(req);
+  if (!a) return null;
+  return { id: a.id, name: a.name, staffId: a.staffId, email: a.email };
+}
+
+/** What the customer's app may show of a recovery request. */
+function customerView(r: RecoveryRequest | null, faceAvailable: boolean) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    method: r.method,
+    status: r.status,
+    nextStep: nextStep(r),
+    emailVerified: !!r.emailVerifiedAt,
+    passwordVerified: !!r.passwordVerifiedAt,
+    faceVerified: !!r.faceVerifiedAt || !!r.overrideProcedure,
+    faceCheckAvailable: faceAvailable,
+    expiresAt: r.expiresAt,
+  };
+}
+
+export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): void {
+  const { isAuthenticated, getUserId, requirePermission, isAdmin, limiter, auditLog } = deps;
+
+  /* ─────────────────────────── customer ─────────────────────────── */
+
+  /**
+   * GET /api/security/protection — what Settings → Security shows.
+   *
+   * Under DURESS this answers exactly as for an unrestricted account: nothing on the screen may
+   * change. Only an explicit Emergency Lock, or a recovery support has opened, is shown.
+   */
+  app.get("/api/security/protection", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const u = rowsOf(await db.execute(sql`
+        SELECT security_restriction, security_restricted_at, duress_pin_set_at,
+               (duress_pin_hash IS NOT NULL) AS duress_set,
+               (transfer_pin_hash IS NOT NULL AND forces_pin_reset = false) AS pin_ready
+          FROM users WHERE id = ${userId}
+      `))[0];
+      if (!u) { res.status(404).json({ message: "Account not found" }); return; }
+      const kind = parseRestriction(u.security_restriction);
+      const locked = kind === "EMERGENCY_LOCK";
+      const open = await openRequestFor(userId);
+      const showRecovery = open && (locked || open.method === "SUPPORT_ASSISTED") ? open : null;
+      const faceAvailable = showRecovery ? await FacialVerificationService.canVerify(userId).catch(() => false) : false;
+      res.json({
+        duressPin: { set: !!u.duress_set, setAt: u.duress_pin_set_at ? new Date(u.duress_pin_set_at).toISOString() : null },
+        transactionPinReady: !!u.pin_ready,
+        emergencyLock: {
+          active: locked,
+          since: locked && u.security_restricted_at ? new Date(u.security_restricted_at).toISOString() : null,
+          message: locked ? EMERGENCY_LOCK_MESSAGE : null,
+        },
+        recovery: customerView(showRecovery, faceAvailable),
+      });
+    } catch (e: any) { sendError(res, e, "Could not load your security settings."); }
+  });
+
+  /**
+   * POST /api/security/duress-pin — set or change the duress PIN.
+   * Proves the transaction PIN AND the account password. Refused while restricted (security/gate.ts).
+   */
+  app.post("/api/security/duress-pin", isAuthenticated, limiter, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { pin, currentPin, password } = req.body ?? {};
+      if (typeof pin !== "string" || !/^\d{4}$/.test(pin)) {
+        res.status(400).json({ code: "INVALID_PIN", message: "Your duress PIN must be exactly 4 digits." });
+        return;
+      }
+      if (typeof currentPin !== "string" || !/^\d{4}$/.test(currentPin)) {
+        res.status(400).json({ code: "PIN_REQUIRED", message: "Enter your transaction PIN." });
+        return;
+      }
+      if (typeof password !== "string" || !password) {
+        res.status(400).json({ code: "PASSWORD_REQUIRED", message: "Enter your account password." });
+        return;
+      }
+      const u = rowsOf(await db.execute(sql`
+        SELECT password_hash, transfer_pin_hash, forces_pin_reset FROM users WHERE id = ${userId}
+      `))[0];
+      if (!u?.transfer_pin_hash || u.forces_pin_reset) {
+        res.status(409).json({ code: "PIN_SETUP_REQUIRED", message: "Set your transaction PIN first." });
+        return;
+      }
+      const check = await verifyTransferPin(userId, currentPin, pinContextOf(req, "duress-pin:set"));
+      if (check.duress) { res.status(DURESS_COVER.status).json({ ...DURESS_COVER.body }); return; }
+      if (check.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Too many incorrect PIN attempts. Try again later." }); return; }
+      if (!check.valid) { res.status(401).json({ code: "WRONG_PIN", message: "Incorrect transaction PIN.", attemptsLeft: check.attemptsLeft }); return; }
+      if (!u.password_hash || !(await bcrypt.compare(password, u.password_hash))) {
+        res.status(401).json({ code: "WRONG_PASSWORD", message: "That password is not right." });
+        return;
+      }
+      // Never the same as the transaction PIN, so the two can never be confused when typed.
+      if (await bcrypt.compare(pin, u.transfer_pin_hash)) {
+        res.status(400).json({ code: "PIN_NOT_ALLOWED", message: PIN_COLLISION_MESSAGE });
+        return;
+      }
+      const weak = describePinWeakness(pin);
+      if (weak) {
+        res.status(400).json({ code: "WEAK_PIN", message: weak.replace("Consider a different one.", "Choose a different one.") });
+        return;
+      }
+      const hash = await bcrypt.hash(pin, 12);
+      await db.execute(sql`UPDATE users SET duress_pin_hash = ${hash}, duress_pin_set_at = now() WHERE id = ${userId}`);
+      await recordIncidentEvent(db, {
+        userId,
+        event: "DURESS_PIN_SET",
+        actor: { type: "CUSTOMER", id: userId },
+        ip: getClientIp(req),
+      });
+      res.json({ success: true, duressPin: { set: true } });
+    } catch (e: any) { sendError(res, e, "Could not save your duress PIN."); }
+  });
+
+  /** DELETE /api/security/duress-pin — remove it. Same proofs as setting it. */
+  app.delete("/api/security/duress-pin", isAuthenticated, limiter, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { currentPin, password } = req.body ?? {};
+      if (typeof currentPin !== "string" || !/^\d{4}$/.test(currentPin) || typeof password !== "string" || !password) {
+        res.status(400).json({ code: "PROOF_REQUIRED", message: "Enter your transaction PIN and account password." });
+        return;
+      }
+      const u = rowsOf(await db.execute(sql`SELECT password_hash FROM users WHERE id = ${userId}`))[0];
+      const check = await verifyTransferPin(userId, currentPin, pinContextOf(req, "duress-pin:remove"));
+      if (check.duress) { res.status(DURESS_COVER.status).json({ ...DURESS_COVER.body }); return; }
+      if (check.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Too many incorrect PIN attempts. Try again later." }); return; }
+      if (!check.valid) { res.status(401).json({ code: "WRONG_PIN", message: "Incorrect transaction PIN.", attemptsLeft: check.attemptsLeft }); return; }
+      if (!u?.password_hash || !(await bcrypt.compare(password, u.password_hash))) {
+        res.status(401).json({ code: "WRONG_PASSWORD", message: "That password is not right." });
+        return;
+      }
+      await db.execute(sql`UPDATE users SET duress_pin_hash = NULL, duress_pin_set_at = NULL WHERE id = ${userId}`);
+      await recordIncidentEvent(db, { userId, event: "DURESS_PIN_REMOVED", actor: { type: "CUSTOMER", id: userId }, ip: getClientIp(req) });
+      res.json({ success: true, duressPin: { set: false } });
+    } catch (e: any) { sendError(res, e, "Could not remove your duress PIN."); }
+  });
+
+  /**
+   * POST /api/security/emergency-lock — the customer locks their own account.
+   *
+   * Only the signed-in session and an explicit confirmation: locking only ever protects the
+   * customer, so it must be quick to reach in an emergency. Ends every session, this one included.
+   */
+  app.post("/api/security/emergency-lock", isAuthenticated, limiter, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      if (req.body?.confirm !== true) {
+        res.status(400).json({ code: "CONFIRMATION_REQUIRED", message: "Confirm that you want to lock your account." });
+        return;
+      }
+      const ctx = pinContextOf(req, "customer:emergency-lock");
+      const result = await activateSecurityRestriction(userId, "EMERGENCY_LOCK", {
+        via: "customer:emergency-lock",
+        actor: { type: "CUSTOMER", id: userId },
+        ip: ctx.ip,
+        deviceId: ctx.deviceId,
+        userAgent: ctx.userAgent,
+      });
+      res.json({
+        locked: true,
+        alreadyLocked: result.alreadyActive,
+        signedOut: true,
+        message:
+          "Your account is locked. Money can still be paid in, but nothing can leave it. You have been signed out " +
+          "everywhere. To unlock it, sign in again and go to Settings → Security → Recover account.",
+      });
+    } catch (e: any) { sendError(res, e, "Could not lock your account. Please try again or contact support."); }
+  });
+
+  const requireOpenRequest = async (req: any, res: any): Promise<RecoveryRequest | null> => {
+    const userId = getUserId(req);
+    const id = String(req.body?.requestId ?? "");
+    const r = id ? await getRequest(id) : null;
+    if (!r || r.userId !== userId) {
+      res.status(404).json({ code: "RECOVERY_NOT_FOUND", message: "Recovery request not found. Please start again." });
+      return null;
+    }
+    if (r.status !== "OPEN" || new Date(r.expiresAt).getTime() <= Date.now()) {
+      res.status(409).json({ code: "RECOVERY_NOT_OPEN", message: "This recovery has expired or finished. Please start again." });
+      return null;
+    }
+    return r;
+  };
+
+  const sendRecoveryCode = async (userId: string) => {
+    const u = rowsOf(await db.execute(sql`SELECT email, first_name FROM users WHERE id = ${userId}`))[0];
+    if (!u?.email) throw new RecoveryError("NO_EMAIL", "There is no email address on this account. Contact support.", 409);
+    const sent = await issueCode({ userId, channel: "SECURITY_RECOVERY", destination: String(u.email), firstName: u.first_name });
+    return { emailMasked: maskEmail(String(u.email)), emailSent: sent.sent };
+  };
+
+  app.get("/api/security/recovery/status", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const kind = await readSecurityRestriction(db, userId);
+      const open = await openRequestFor(userId);
+      const visible = open && (kind === "EMERGENCY_LOCK" || open.method === "SUPPORT_ASSISTED") ? open : null;
+      const face = visible ? await FacialVerificationService.canVerify(userId).catch(() => false) : false;
+      res.json({ locked: kind === "EMERGENCY_LOCK", recovery: customerView(visible, face) });
+    } catch (e: any) { sendError(res, e, "Could not load your recovery."); }
+  });
+
+  /** Start (or resume) recovery, and email the first code. */
+  app.post("/api/security/recovery/start", isAuthenticated, limiter, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const r = await startCustomerRecovery(userId, getClientIp(req));
+      const face = await FacialVerificationService.canVerify(userId).catch(() => false);
+      const email = !r.emailVerifiedAt ? await sendRecoveryCode(userId) : null;
+      res.json({ recovery: customerView(r, face), ...(email ?? {}) });
+    } catch (e: any) { sendError(res, e, "Could not start recovery."); }
+  });
+
+  app.post("/api/security/recovery/resend-email", isAuthenticated, limiter, async (req: any, res) => {
+    try {
+      const r = await requireOpenRequest(req, res);
+      if (!r) return;
+      res.json(await sendRecoveryCode(r.userId));
+    } catch (e: any) { sendError(res, e, "Could not send the code."); }
+  });
+
+  app.post("/api/security/recovery/verify-email", isAuthenticated, limiter, async (req: any, res) => {
+    try {
+      const r = await requireOpenRequest(req, res);
+      if (!r) return;
+      const code = String(req.body?.code ?? "").trim();
+      const outcome = await verifyCode({ userId: r.userId, channel: "SECURITY_RECOVERY", code });
+      if (!outcome.ok) {
+        await recordProofFailure(r.userId, r.id, "EMAIL", { ip: getClientIp(req), detail: outcome.code });
+        res.status(400).json({ code: outcome.code, message: outcome.message, ...(outcome.code === "INCORRECT" ? { attemptsLeft: outcome.attemptsLeft } : {}) });
+        return;
+      }
+      const updated = await recordProof(r.userId, r.id, "EMAIL", { ip: getClientIp(req) });
+      res.json({ recovery: customerView(updated, await FacialVerificationService.canVerify(r.userId).catch(() => false)) });
+    } catch (e: any) { sendError(res, e, "Could not check the code."); }
+  });
+
+  app.post("/api/security/recovery/verify-password", isAuthenticated, limiter, async (req: any, res) => {
+    try {
+      const r = await requireOpenRequest(req, res);
+      if (!r) return;
+      if (!r.emailVerifiedAt) { res.status(409).json({ code: "EMAIL_FIRST", message: "Enter the code we emailed you first." }); return; }
+      const password = req.body?.password;
+      const u = rowsOf(await db.execute(sql`SELECT password_hash FROM users WHERE id = ${r.userId}`))[0];
+      if (typeof password !== "string" || !u?.password_hash || !(await bcrypt.compare(password, u.password_hash))) {
+        const { closed } = await recordProofFailure(r.userId, r.id, "PASSWORD", { ip: getClientIp(req) });
+        res.status(401).json({
+          code: closed ? "RECOVERY_CLOSED" : "WRONG_PASSWORD",
+          message: closed ? "Too many incorrect passwords. This recovery was closed. Start again later or contact support." : "That password is not right.",
+        });
+        return;
+      }
+      const updated = await recordProof(r.userId, r.id, "PASSWORD", { ip: getClientIp(req) });
+      res.json({ recovery: customerView(updated, await FacialVerificationService.canVerify(r.userId).catch(() => false)) });
+    } catch (e: any) { sendError(res, e, "Could not check your password."); }
+  });
+
+  app.post("/api/security/recovery/verify-face", isAuthenticated, limiter, async (req: any, res) => {
+    try {
+      const r = await requireOpenRequest(req, res);
+      if (!r) return;
+      if (!r.emailVerifiedAt || !r.passwordVerifiedAt) {
+        res.status(409).json({ code: "STEPS_OUT_OF_ORDER", message: "Verify your email and password first." });
+        return;
+      }
+      const image = req.body?.image;
+      if (typeof image !== "string" || !image) { res.status(400).json({ code: "IMAGE_REQUIRED", message: "Take a selfie to continue." }); return; }
+      if (!(await FacialVerificationService.canVerify(r.userId).catch(() => false))) {
+        res.status(409).json({
+          code: "FACE_CHECK_UNAVAILABLE",
+          message: "We can't check your face for this account right now. Contact support to finish recovery with an identity check.",
+        });
+        return;
+      }
+      const decision = await FacialVerificationService.verify({ userId: r.userId, liveImage: image, purpose: "SECURITY_RECOVERY", ip: getClientIp(req) ?? undefined });
+      if (!decision.verified) {
+        await recordProofFailure(r.userId, r.id, "FACE", { ip: getClientIp(req), detail: decision.reason });
+        res.status(401).json({
+          code: decision.blockedUntil ? "FACIAL_VERIFICATION_BLOCKED" : "FACIAL_VERIFICATION_FAILED",
+          message: decision.reason ?? "We could not verify your face. Please try again.",
+          ...(decision.attemptsLeft !== undefined ? { attemptsLeft: decision.attemptsLeft } : {}),
+        });
+        return;
+      }
+      const updated = await recordProof(r.userId, r.id, "FACE", { ip: getClientIp(req), faceMethod: `${decision.provider}:${decision.method}` });
+      res.json({ recovery: customerView(updated, true) });
+    } catch (e: any) { sendError(res, e, "Could not check your selfie."); }
+  });
+
+  app.post("/api/security/recovery/complete", isAuthenticated, limiter, async (req: any, res) => {
+    try {
+      const r = await requireOpenRequest(req, res);
+      if (!r) return;
+      if (r.method !== "SELF_SERVICE") {
+        res.status(409).json({ code: "AWAITING_SUPPORT", message: "Your identity checks are done. PulsePay support will finish unlocking your account." });
+        return;
+      }
+      const out = await completeSelfService(r.userId, r.id, getClientIp(req));
+      res.json({
+        recovered: true,
+        cardsUnfrozen: out.cardsUnfrozen,
+        message:
+          "Your account is unlocked. Set a new transaction PIN before you send money; transfers stay paused for 12 hours after you set it.",
+      });
+    } catch (e: any) { sendError(res, e, "Could not finish recovery."); }
+  });
+
+  app.post("/api/security/recovery/cancel", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      await cancelCustomerRecovery(userId, String(req.body?.requestId ?? ""), getClientIp(req));
+      res.json({ success: true });
+    } catch (e: any) { sendError(res, e, "Could not cancel recovery."); }
+  });
+
+  /* ─────────────────────────── staff ─────────────────────────── */
+
+  const userSummary = async (userId: string) => {
+    const u = rowsOf(await db.execute(sql`
+      SELECT id, first_name, last_name, email, security_restriction, security_restricted_at,
+             (duress_pin_hash IS NOT NULL) AS duress_set, account_state
+        FROM users WHERE id = ${userId}
+    `))[0];
+    if (!u) return null;
+    return {
+      id: String(u.id),
+      name: [u.first_name, u.last_name].filter(Boolean).join(" ") || null,
+      email: u.email ?? null,
+      restriction: parseRestriction(u.security_restriction),
+      restrictedAt: u.security_restricted_at ? new Date(u.security_restricted_at).toISOString() : null,
+      duressPinSet: !!u.duress_set,
+      accountState: u.account_state ?? null,
+    };
+  };
+
+  /** GET /api/admin/security/incidents — the security review queue. */
+  app.get("/api/admin/security/incidents", isAdmin, requirePermission("fraud.review"), async (req: any, res) => {
+    try {
+      const status = String(req.query.status ?? "ACTIVE").toUpperCase();
+      const filter = status === "ALL" ? sql`` : sql`WHERE i.status = ${status === "RECOVERED" ? "RECOVERED" : "ACTIVE"}`;
+      const rows = rowsOf(await db.execute(sql`
+        SELECT i.*, u.first_name, u.last_name, u.email, u.security_restriction,
+               (SELECT r.id FROM security_recovery_requests r
+                 WHERE r.user_id = i.user_id AND r.status IN ('OPEN','AWAITING_SECOND_APPROVAL') LIMIT 1) AS open_recovery_id,
+               (SELECT r.status FROM security_recovery_requests r
+                 WHERE r.user_id = i.user_id AND r.status IN ('OPEN','AWAITING_SECOND_APPROVAL') LIMIT 1) AS open_recovery_status
+          FROM security_incidents i JOIN users u ON u.id = i.user_id
+          ${filter}
+         ORDER BY i.activated_at DESC LIMIT 200
+      `));
+      await auditLog(req, "security_incidents_viewed", "security", undefined, { status });
+      res.json(rows.map((r) => ({
+        id: Number(r.id),
+        userId: String(r.user_id),
+        customerName: [r.first_name, r.last_name].filter(Boolean).join(" ") || null,
+        customerEmail: r.email ?? null,
+        kind: r.kind,
+        status: r.status,
+        activatedVia: r.activated_via,
+        activatedIp: r.activated_ip,
+        activatedDeviceId: r.activated_device_id,
+        cardsFrozen: Number(r.cards_frozen ?? 0),
+        cardsFreezeUnconfirmed: Number(r.cards_freeze_unconfirmed ?? 0),
+        sessionsRevoked: !!r.sessions_revoked,
+        activatedAt: r.activated_at ? new Date(r.activated_at).toISOString() : null,
+        recoveredAt: r.recovered_at ? new Date(r.recovered_at).toISOString() : null,
+        currentRestriction: parseRestriction(r.security_restriction),
+        openRecoveryId: r.open_recovery_id ? String(r.open_recovery_id) : null,
+        openRecoveryStatus: r.open_recovery_status ?? null,
+      })));
+    } catch (e: any) { sendError(res, e, "Could not load security incidents."); }
+  });
+
+  /** GET /api/admin/security/users/:userId — restriction, incidents, recoveries, full trail. */
+  app.get("/api/admin/security/users/:userId", isAdmin, requirePermission("fraud.review"), async (req: any, res) => {
+    try {
+      const userId = String(req.params.userId);
+      const user = await userSummary(userId);
+      if (!user) { res.status(404).json({ message: "Customer not found" }); return; }
+      const [incidents, recoveries, events] = await Promise.all([
+        db.execute(sql`SELECT * FROM security_incidents WHERE user_id = ${userId} ORDER BY activated_at DESC LIMIT 50`),
+        db.execute(sql`SELECT * FROM security_recovery_requests WHERE user_id = ${userId} ORDER BY created_at DESC LIMIT 50`),
+        db.execute(sql`SELECT * FROM security_incident_events WHERE user_id = ${userId} ORDER BY created_at DESC, id DESC LIMIT 300`),
+      ]);
+      const activeDuress = await hasActiveDuressIncident(db, userId);
+      await auditLog(req, "security_user_viewed", "user", userId, {});
+      res.json({
+        user,
+        activeDuressIncident: activeDuress,
+        faceCheckAvailable: await FacialVerificationService.canVerify(userId).catch(() => false),
+        incidents: rowsOf(incidents),
+        recoveries: rowsOf(recoveries).map((r) => ({ ...r, override_evidence: r.override_evidence ?? null })),
+        events: rowsOf(events),
+        overrideProcedures: OVERRIDE_PROCEDURES,
+      });
+    } catch (e: any) { sendError(res, e, "Could not load this customer's security record."); }
+  });
+
+  /** Staff lock an account for a customer who calls in (lost phone, coercion). */
+  app.post("/api/admin/security/users/:userId/emergency-lock", isAdmin, requirePermission("accounts.restrict"), async (req: any, res) => {
+    try {
+      const staff = staffOf(req);
+      if (!staff) { res.status(403).json({ code: "STAFF_REQUIRED", message: "Staff sign-in required." }); return; }
+      const userId = String(req.params.userId);
+      const reason = String(req.body?.reason ?? "").trim();
+      if (reason.length < 10) { res.status(400).json({ code: "REASON_REQUIRED", message: "Give a reason (at least 10 characters)." }); return; }
+      if (!(await userSummary(userId))) { res.status(404).json({ message: "Customer not found" }); return; }
+      const result = await activateSecurityRestriction(userId, "EMERGENCY_LOCK", {
+        via: "staff:emergency-lock",
+        actor: { type: "STAFF", id: staff.id, name: [staff.name, staff.staffId].filter(Boolean).join(" · ") || null },
+        ip: getClientIp(req),
+      });
+      await recordIncidentEvent(db, {
+        userId, incidentId: result.incidentId, event: "STAFF_LOCK_REASON",
+        actor: { type: "STAFF", id: staff.id, name: staff.name }, ip: getClientIp(req), details: { reason },
+      });
+      await auditLog(req, "security_emergency_lock", "user", userId, { reason, incidentId: result.incidentId });
+      res.json({ success: true, incidentId: result.incidentId, alreadyActive: result.alreadyActive });
+    } catch (e: any) { sendError(res, e, "Could not lock this account."); }
+  });
+
+  /** Open a support-assisted recovery. */
+  app.post("/api/admin/security/users/:userId/recovery", isAdmin, requirePermission("accounts.unrestrict"), async (req: any, res) => {
+    try {
+      const staff = staffOf(req);
+      if (!staff) { res.status(403).json({ code: "STAFF_REQUIRED", message: "Staff sign-in required." }); return; }
+      const userId = String(req.params.userId);
+      const reason = String(req.body?.reason ?? "").trim();
+      if (reason.length < 10) { res.status(400).json({ code: "REASON_REQUIRED", message: "Describe how the customer contacted you (at least 10 characters)." }); return; }
+      const r = await openAssistedRecovery(userId, staff, reason.slice(0, 1000), getClientIp(req));
+      await auditLog(req, "security_recovery_opened", "user", userId, { recoveryId: r.id, reason });
+      res.json({ recovery: r });
+    } catch (e: any) { sendError(res, e, "Could not open recovery."); }
+  });
+
+  /** First review: approve (identity proven) or reject. */
+  app.post("/api/admin/security/recovery/:id/review", isAdmin, requirePermission("accounts.unrestrict"), async (req: any, res) => {
+    try {
+      const staff = staffOf(req);
+      if (!staff) { res.status(403).json({ code: "STAFF_REQUIRED", message: "Staff sign-in required." }); return; }
+      const decision = req.body?.decision === "reject" ? "reject" : req.body?.decision === "approve" ? "approve" : null;
+      const note = String(req.body?.note ?? "").trim();
+      if (!decision) { res.status(400).json({ code: "DECISION_REQUIRED", message: "Choose approve or reject." }); return; }
+      if (note.length < 10) { res.status(400).json({ code: "NOTE_REQUIRED", message: "Add a note (at least 10 characters)." }); return; }
+      const r = await reviewAssistedRecovery(String(req.params.id), staff, decision, note.slice(0, 1000), getClientIp(req));
+      await auditLog(req, `security_recovery_${decision === "approve" ? "first_approval" : "rejected"}`, "user", r.userId, { recoveryId: r.id, note });
+      res.json({ recovery: r });
+    } catch (e: any) { sendError(res, e, "Could not record the review."); }
+  });
+
+  /** Second approval by a different staff member: lifts the restriction. */
+  app.post("/api/admin/security/recovery/:id/approve-second", isAdmin, requirePermission("accounts.unrestrict"), async (req: any, res) => {
+    try {
+      const staff = staffOf(req);
+      if (!staff) { res.status(403).json({ code: "STAFF_REQUIRED", message: "Staff sign-in required." }); return; }
+      const before = await getRequest(String(req.params.id));
+      if (!before) { res.status(404).json({ code: "RECOVERY_NOT_FOUND", message: "Recovery request not found." }); return; }
+      const out = await secondApproveAssistedRecovery(before.id, staff, getClientIp(req));
+      await auditLog(req, "security_recovery_completed", "user", before.userId, { recoveryId: before.id, ...out });
+      res.json({ recovered: true, ...out });
+    } catch (e: any) { sendError(res, e, "Could not complete recovery."); }
+  });
+
+  /** Super admin: record an audited identity procedure in place of the face check. */
+  app.post("/api/admin/security/recovery/:id/override", isAdmin, requirePermission("security.manage"), async (req: any, res) => {
+    try {
+      const staff = staffOf(req);
+      if (!staff) { res.status(403).json({ code: "STAFF_REQUIRED", message: "Staff sign-in required." }); return; }
+      const r = await overrideFaceCheck(String(req.params.id), staff, String(req.body?.procedure ?? ""), String(req.body?.evidence ?? ""), getClientIp(req));
+      await auditLog(req, "security_recovery_face_override", "user", r.userId, { recoveryId: r.id, procedure: r.overrideProcedure, evidence: req.body?.evidence });
+      res.json({ recovery: r });
+    } catch (e: any) { sendError(res, e, "Could not record the override."); }
+  });
+}

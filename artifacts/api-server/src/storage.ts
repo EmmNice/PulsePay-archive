@@ -5,6 +5,7 @@ import { runningBalance, toKobo, subKobo, koboToNumber } from "./money";
 import { isDuplicateRefund } from "./refundGuard";
 import { notifyUser } from "./notifications/notifyUser";
 import { assertSpendWithinLimits } from "./limits";
+import { assertNoSecurityRestrictionTx } from "./security/restriction";
 import { quoteVaultBreak } from "./vault/policy";
 import { deactivateSchedulesForVault, reinstateSchedulesForVault } from "./vault/autoFund";
 /*
@@ -103,7 +104,7 @@ export interface IStorage {
   // Wallet
   getWallet(userId: string): Promise<Wallet | undefined>;
   createWallet(userId: string): Promise<Wallet>;
-  debitWallet(walletId: number, amount: number, note: string, type?: string, opts?: { gatewayReference?: string; enforceLimitsForUserId?: string; tx?: DbTransaction }): Promise<{ wallet: Wallet; transaction: Transaction }>;
+  debitWallet(walletId: number, amount: number, note: string, type?: string, opts?: { gatewayReference?: string; enforceLimitsForUserId?: string; tx?: DbTransaction; systemDebit?: boolean }): Promise<{ wallet: Wallet; transaction: Transaction }>;
   creditWallet(walletId: number, amount: number, note: string, type?: string, opts?: { gatewayReference?: string; capLimit?: number; tx?: DbTransaction }): Promise<{ wallet: Wallet; transaction: Transaction }>;
   searchUsers(query: string): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null }[]>;
 
@@ -482,7 +483,7 @@ export class DatabaseStorage implements IStorage {
     amount: number,
     note: string,
     type = "debit",
-    opts?: { gatewayReference?: string; enforceLimitsForUserId?: string; tx?: DbTransaction },
+    opts?: { gatewayReference?: string; enforceLimitsForUserId?: string; tx?: DbTransaction; systemDebit?: boolean },
   ): Promise<{ wallet: Wallet; transaction: Transaction }> {
     /*
      * `Number.isFinite` FIRST, because `NaN <= 0` is false.
@@ -548,6 +549,15 @@ export class DatabaseStorage implements IStorage {
           walletId,
           amount,
         });
+      } else if (!opts?.systemDebit) {
+        /*
+         * BINDING security-restriction check (Duress PIN / Emergency Lock, src/security/).
+         * Every customer-initiated debit is refused while the account is restricted, whether or
+         * not the caller opted into the limit check (that path already checks it). Takes the same
+         * spend lock as activation, so a debit cannot slip in beside it. Only PulsePay's own
+         * corrections (admin adjustment, cashback restore) pass `systemDebit` to skip it.
+         */
+        await assertNoSecurityRestrictionTx(tx, { walletId });
       }
 
       // Lock the row to prevent race conditions / double-spend

@@ -4,7 +4,8 @@ export type FacialVerificationPurpose =
   | "ACCOUNT_UNLOCK"
   | "PASSWORD_RESET"
   | "KYC_BASELINE_CAPTURE"
-  | "STEP_UP";
+  | "STEP_UP"
+  | "SECURITY_RECOVERY";
 
 export type FacialProviderName = "9psb" | "mock";
 

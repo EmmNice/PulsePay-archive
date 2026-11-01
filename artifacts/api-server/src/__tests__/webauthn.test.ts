@@ -157,9 +157,9 @@ describe("registration requires the real PIN gate, not a shortcut", () => {
     expect(at).toBeGreaterThan(-1);
     expect(nextAt).toBeGreaterThan(at);
     const block = src.slice(at, nextAt);
-    expect(block).toContain("checkPinForDebit(userId, req.body?.pin)");
+    expect(block).toContain("checkPinForDebit(userId, req.body?.pin");
     expect(block).toContain("completeRegistration(userId,");
-    expect(block.indexOf("checkPinForDebit(userId, req.body?.pin)")).toBeLessThan(
+    expect(block.indexOf("checkPinForDebit(userId, req.body?.pin")).toBeLessThan(
       block.indexOf("completeRegistration(userId,"),
     );
   });

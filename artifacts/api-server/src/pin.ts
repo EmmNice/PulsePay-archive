@@ -72,19 +72,35 @@ export interface PinVerifyResult {
   attemptsLeft?: number;
   lockedUntil?: Date;
   noPinSet?: boolean;
+  /**
+   * The customer entered their DURESS PIN (src/security/). `valid` is also true, so that nothing an
+   * onlooker can see differs from a correct PIN, and the DURESS restriction has ALREADY been
+   * activated (committed) before this returns, so any money-out the caller then attempts is refused
+   * by the gate and inside the debit transaction. Callers that act on a PIN themselves must check
+   * this and answer with the duress cover (security/policy.ts DURESS_COVER).
+   */
+  duress?: boolean;
 }
 
 export type PinPurpose = "money" | "read";
 
-export async function verifyTransferPin(userId: string, pin: string): Promise<PinVerifyResult> {
-  return await verifyPin(userId, pin, "money");
+/** Where a PIN was entered. Recorded on a duress incident for the security review. */
+export interface PinCallContext {
+  via?: string;
+  ip?: string | null;
+  deviceId?: string | null;
+  userAgent?: string | null;
 }
 
-export async function verifyPinForRead(userId: string, pin: string): Promise<PinVerifyResult> {
-  return await verifyPin(userId, pin, "read");
+export async function verifyTransferPin(userId: string, pin: string, ctx: PinCallContext = {}): Promise<PinVerifyResult> {
+  return await verifyPin(userId, pin, "money", ctx);
 }
 
-async function verifyPin(userId: string, pin: string, purpose: PinPurpose): Promise<PinVerifyResult> {
+export async function verifyPinForRead(userId: string, pin: string, ctx: PinCallContext = {}): Promise<PinVerifyResult> {
+  return await verifyPin(userId, pin, "read", ctx);
+}
+
+async function verifyPin(userId: string, pin: string, purpose: PinPurpose, ctx: PinCallContext = {}): Promise<PinVerifyResult> {
   const windowMs = PIN_ATTEMPT_WINDOW_MS;
   const moneyLockGuard =
     purpose === "money"
@@ -108,14 +124,22 @@ async function verifyPin(userId: string, pin: string, purpose: PinPurpose): Prom
              OR pin_last_failed_at IS NULL
              OR pin_last_failed_at <= now() - (interval '1 millisecond' * ${windowMs})
            )
-    RETURNING transfer_pin_hash AS hash, pin_attempts AS attempts
+    RETURNING transfer_pin_hash AS hash, duress_pin_hash AS duress_hash, pin_attempts AS attempts
   `);
-  const claimed = claim.rows[0] as { hash: string; attempts: number | string } | undefined;
+  const claimed = claim.rows[0] as { hash: string; duress_hash: string | null; attempts: number | string } | undefined;
 
   if (!claimed) return await explainRefusal(userId);
 
   const attempts = Number(claimed.attempts);
-  const match = await bcrypt.compare(pin, claimed.hash);
+  /*
+   * Both comparisons always run when a duress PIN exists, whichever matches, so the response time
+   * does not reveal which PIN was typed. The two hashes can never match the same PIN (setup refuses
+   * it both ways), so the order only matters for that impossible case, and the normal PIN wins.
+   */
+  const [match, duressMatch] = await Promise.all([
+    bcrypt.compare(pin, claimed.hash),
+    claimed.duress_hash ? bcrypt.compare(pin, claimed.duress_hash) : Promise.resolve(false),
+  ]);
 
   if (match) {
     await db
@@ -123,6 +147,22 @@ async function verifyPin(userId: string, pin: string, purpose: PinPurpose): Prom
       .set({ pinAttempts: 0, pinLastFailedAt: null })
       .where(eq(users.id, userId));
     return { valid: true, locked: false };
+  }
+  if (duressMatch) {
+    // Exactly what a correct PIN does to the counter, then the silent restriction.
+    await db
+      .update(users)
+      .set({ pinAttempts: 0, pinLastFailedAt: null })
+      .where(eq(users.id, userId));
+    const { activateSecurityRestriction } = await import("./security/restriction.js");
+    await activateSecurityRestriction(userId, "DURESS", {
+      via: ctx.via ?? `pin:${purpose}`,
+      actor: { type: "CUSTOMER", id: userId },
+      ip: ctx.ip ?? null,
+      deviceId: ctx.deviceId ?? null,
+      userAgent: ctx.userAgent ?? null,
+    });
+    return { valid: true, locked: false, duress: true };
   }
 
   if (attempts >= MAX_PIN_ATTEMPTS) return await lockAccount(userId);
@@ -185,3 +225,13 @@ export async function checkLockout(userId: string): Promise<{ locked: boolean; l
   }
   return { locked: false };
 }
+
+/** True when `pin` is this customer's duress PIN. For PIN setup: the two must never be the same. */
+export async function matchesDuressPin(userId: string, pin: string): Promise<boolean> {
+  const r = await db.execute(sql`SELECT duress_pin_hash FROM users WHERE id = ${userId}`);
+  const hash = (r.rows[0] as { duress_pin_hash?: string | null } | undefined)?.duress_pin_hash;
+  return !!hash && (await bcrypt.compare(pin, hash));
+}
+
+/** The message for a new PIN that collides with the other PIN. Deliberately says nothing about why. */
+export const PIN_COLLISION_MESSAGE = "This PIN can't be used. Choose a different 4-digit PIN.";

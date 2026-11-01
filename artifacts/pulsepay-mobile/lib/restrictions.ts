@@ -60,6 +60,7 @@ const BLOCKED = new Set([
   'CARD_FROZEN',
   'RECOVERY_RESTRICTED',
   'WITHDRAWAL_UNDER_REVIEW',
+  'EMERGENCY_LOCK_ACTIVE',
 ]);
 
 const WAIT = new Set([

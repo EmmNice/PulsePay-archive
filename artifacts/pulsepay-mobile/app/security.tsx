@@ -40,6 +40,7 @@ import {
   type SessionRow,
 } from '@/lib/securityLogic';
 import { appAlert } from '@/lib/appDialog';
+import { PROTECTION_KEY, securityApi } from '@/lib/securityProtection';
 
 const SESSIONS_KEY = ['sessions'] as const;
 
@@ -153,6 +154,11 @@ function SecurityCenterScreen() {
   const hasPin = !!user?.hasPin;
   const kycTier = user?.kycTier ?? 0;
   const posture = securityPosture(hasPin, kycTier);
+
+  // Duress PIN and Emergency Lock. The server never reports a duress restriction here.
+  const protectionQ = useQuery({ queryKey: PROTECTION_KEY, queryFn: securityApi.protection, retry: 1 });
+  const locked = !!protectionQ.data?.emergencyLock.active;
+  const recoveryOpen = !!protectionQ.data?.recovery;
 
   const sessionsQ = useQuery({
     queryKey: SESSIONS_KEY,
@@ -326,8 +332,35 @@ function SecurityCenterScreen() {
             trailing={txnBioBusy ? 'loading' : undefined}
             onPress={() => toggleTxnBiometric(!txnBioEnrolledHere)}
             colors={colors}
-            last
           />
+          <Row
+            icon="shield"
+            title="Duress PIN"
+            subtitle="A second PIN that quietly stops money leaving if you are forced to pay"
+            badge={protectionQ.data?.duressPin.set ? { label: 'On', tone: colors.success } : undefined}
+            onPress={() => router.push('/duress-pin')}
+            colors={colors}
+          />
+          {locked || recoveryOpen ? (
+            <Row
+              icon="unlock"
+              title="Recover account"
+              subtitle={locked ? 'Your account is in emergency lock. Verify it is you to unlock it' : 'Finish the recovery PulsePay support started'}
+              badge={locked ? { label: 'Locked', tone: colors.destructive } : undefined}
+              onPress={() => router.push('/account-recovery')}
+              colors={colors}
+              last
+            />
+          ) : (
+            <Row
+              icon="lock"
+              title="Emergency lock"
+              subtitle="Lost your phone or think someone is in your account? Lock it now"
+              onPress={() => router.push('/emergency-lock')}
+              colors={colors}
+              last
+            />
+          )}
 
         </View>
 

@@ -33,7 +33,7 @@ const FUNDED = 50_000;
 
 beforeAll(async () => {
   await client.exec(`
-    CREATE TABLE users (id text PRIMARY KEY,
+    CREATE TABLE users (security_restriction text, duress_pin_hash text, id text PRIMARY KEY,
 postal_code                   varchar
 );
     CREATE TABLE wallets (

@@ -63,7 +63,7 @@ describe("no money path can reach the read verifier", () => {
 
   it("defaults to the money check when no scope is supplied", () => {
     const branch = ROUTES.slice(ROUTES.indexOf('scope === "card-view"'));
-    expect(branch.slice(0, 200)).toContain("verifyTransferPin(userId, pin)");
+    expect(branch.slice(0, 200)).toContain("verifyTransferPin(userId, pin");
   });
 
   it("the card gate is what asks for the read scope", () => {

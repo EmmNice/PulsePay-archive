@@ -31,7 +31,7 @@ const REAL_PIN = "1234";
 
 beforeAll(async () => {
   await client.exec(`
-    CREATE TABLE users (
+    CREATE TABLE users (security_restriction text, duress_pin_hash text, 
       id text PRIMARY KEY,
       transfer_pin_hash varchar,
       pin_attempts integer NOT NULL DEFAULT 0,

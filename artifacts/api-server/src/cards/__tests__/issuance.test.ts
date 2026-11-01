@@ -33,7 +33,7 @@ async function reset() {
   await client.exec(`
     DROP TABLE IF EXISTS admin_audit_logs; DROP TABLE IF EXISTS card_transactions; DROP TABLE IF EXISTS card_issuance_attempts;
     DROP TABLE IF EXISTS virtual_cards; DROP TABLE IF EXISTS transactions; DROP TABLE IF EXISTS wallets; DROP TABLE IF EXISTS users;
-    CREATE TABLE users(id varchar PRIMARY KEY);
+    CREATE TABLE users(id varchar PRIMARY KEY, security_restriction text);
     CREATE TABLE wallets(id serial PRIMARY KEY,user_id varchar NOT NULL,balance numeric(10,2) NOT NULL);
     CREATE TABLE transactions(
       id serial PRIMARY KEY,wallet_transaction_reference uuid NOT NULL DEFAULT gen_random_uuid(),

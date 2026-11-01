@@ -19,6 +19,7 @@ import { LimitUpgradeQueue } from "@/components/admin/LimitUpgradeQueue";
 import { AdminStaffRoll } from "@/components/admin/AdminStaffRoll";
 import { MyStaffProfile } from "@/components/admin/MyStaffProfile";
 import { FraudQueue } from "@/components/admin/FraudQueue";
+import { SecurityIncidentsPanel } from "@/components/admin/SecurityIncidentsPanel";
 import { RiskPanel } from "@/components/admin/RiskPanel";
 import { BrandsPanel } from "@/components/admin/BrandsPanel";
 import { BillerPricingPanel } from "@/components/admin/BillerPricingPanel";
@@ -145,7 +146,7 @@ import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 import { copyText } from "@/lib/clipboard";
 import { CBN_REACTIVATION_DAILY_LIMIT_LABEL, CBN_REACTIVATION_HOURS } from "@workspace/nigeria";
-type AdminTab = "overview" | "profile" | "users" | "customer-360" | "customer-controls" | "transactions" | "support" | "support-ai" | "knowledge-base" | "admin-members" | "controls" | "cards-support" | "cards-ops" | "cards-settings" | "banners" | "notifications" | "email-broadcast" | "email-compose" | "email-campaigns" | "email-audiences" | "email-subscribers" | "email-inbound" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation" | "bill-catalogue" | "money-manager";
+type AdminTab = "overview" | "profile" | "users" | "customer-360" | "customer-controls" | "transactions" | "support" | "support-ai" | "knowledge-base" | "admin-members" | "controls" | "cards-support" | "cards-ops" | "cards-settings" | "banners" | "notifications" | "email-broadcast" | "email-compose" | "email-campaigns" | "email-audiences" | "email-subscribers" | "email-inbound" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "security-incidents" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation" | "bill-catalogue" | "money-manager";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -3365,6 +3366,9 @@ export default function Admin() {
       ? [{ key: "fraud" as const, label: "Fraud", icon: ShieldAlert, count: fraudSummary?.totals?.awaitingReview }]
       : []),
     ...(isSuperAdmin || isComplianceAdmin
+      ? [{ key: "security-incidents" as const, label: "Duress & Locks", icon: ShieldAlert }]
+      : []),
+    ...(isSuperAdmin || isComplianceAdmin
       ? [{ key: "risk" as const, label: "Risk", icon: TrendingUp, count: riskSummary?.openUnusual || undefined }]
       : []),
     ...(isSuperAdmin ? [{ key: "tx-monitor" as const, label: "TX Monitoring", icon: Activity }] : []),
@@ -4134,7 +4138,7 @@ export default function Admin() {
     { label: "Transactions", items: tabs.filter(t => ["transactions"].includes(t.key)) },
     { label: "Support", items: tabs.filter(t => t.key === "support") },
     { label: "Knowledge", items: tabs.filter(t => t.key === "knowledge-base") },
-    { label: "Fraud & Security", items: tabs.filter(t => ["fraud", "risk", "security", "compliance", "tx-monitor", "doc-vault", "str-report"].includes(t.key)) },
+    { label: "Fraud & Security", items: tabs.filter(t => ["fraud", "security-incidents", "risk", "security", "compliance", "tx-monitor", "doc-vault", "str-report"].includes(t.key)) },
     { label: "Cards", items: tabs.filter(t => ["cards-support", "cards-ops", "cards-settings"].includes(t.key)) },
     { label: "Refunds & Approvals", items: tabs.filter(t => ["approvals"].includes(t.key)) },
     { label: "Providers & Reconciliation", items: tabs.filter(t => ["bill-reconciliation", "psb-integration", "biller-pricing"].includes(t.key)) },
@@ -4638,6 +4642,10 @@ export default function Admin() {
         {}
         {tab === "fraud" && (isSuperAdmin || isComplianceAdmin) && (
           <FraudQueue active={tab === "fraud"} />
+        )}
+
+        {tab === "security-incidents" && (isSuperAdmin || isComplianceAdmin) && (
+          <SecurityIncidentsPanel active={tab === "security-incidents"} canOverride={!!isSuperAdmin} />
         )}
 
         {tab === "risk" && (isSuperAdmin || isComplianceAdmin) && (

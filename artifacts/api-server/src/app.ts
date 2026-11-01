@@ -112,6 +112,7 @@ import { runRecurringChargesMigration } from "./migrate_recurring_charges";
 import { runSubscriptionDeliveryMigration } from "./migrate_subscription_delivery";
 import { runBannerPlacementMigration } from "./migrate_banner_placement";
 import { runAdminConsoleV2Migration } from "./migrate_admin_console_v2";
+import { runSecurityRestrictionMigration } from "./migrate_security_restriction";
 import { installStaffStepUp } from "./staff/stepUpWiring";
 import { runBannerDestinationMigration } from "./migrate_banner_destination";
 import { runSupportCsatMigration } from "./migrate_support_csat";
@@ -570,7 +571,7 @@ declare module "http" {
 export const DEFAULT_JSON_LIMIT = "512kb";
 export const LARGE_JSON_LIMIT = "6mb";
 /** Routes that legitimately carry a large JSON body. Keep this list as short as possible. */
-export const LARGE_JSON_ROUTES: readonly string[] = ["/api/kyc/tier1", "/api/cards/usd-documents", "/api/admin/content/images"];
+export const LARGE_JSON_ROUTES: readonly string[] = ["/api/kyc/tier1", "/api/cards/usd-documents", "/api/admin/content/images", "/api/security/recovery/verify-face"];
 
 const captureRawBody = (req: any, _res: any, buf: Buffer) => {
   req.rawBody = buf;
@@ -1816,6 +1817,16 @@ app.use("/api/", generalApiLimiter);
     logger.warn(
       { err: e },
       "Admin console migration failed — audit lines will lack staff names until it succeeds",
+    );
+  }
+
+  try {
+    // Duress PIN and Emergency Lock (src/security/): the restriction columns, incidents, recovery.
+    await runSecurityRestrictionMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Security restriction migration failed — money-out checks read users.security_restriction and will refuse until it succeeds",
     );
   }
 

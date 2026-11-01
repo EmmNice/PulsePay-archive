@@ -3,6 +3,7 @@ import { cardSettings, transactions, users, wallets } from "@workspace/db";
 import { db } from "./db";
 import { evaluateTransferHold } from "./transferHold";
 import { PND_CUSTOMER_MESSAGE } from "./pnd";
+import { parseRestriction, spendRejectionFor } from "./security/policy";
 
 export const UNLIMITED = Number.POSITIVE_INFINITY;
 
@@ -331,7 +332,9 @@ export interface SpendRejection {
     | "VELOCITY_HOURLY_COUNT_EXCEEDED"
     | "VELOCITY_HOURLY_AMOUNT_EXCEEDED"
     | "VELOCITY_DAILY_COUNT_EXCEEDED"
-    | "ACCOUNT_PND";
+    | "ACCOUNT_PND"
+    | "SERVICE_DISABLED"
+    | "EMERGENCY_LOCK_ACTIVE";
   message: string;
   limit: number;
   remaining?: number;
@@ -350,6 +353,8 @@ export interface SpendContext {
   transferHoldUntil?: Date | null;
   transferHoldReason?: string | null;
   pndRestrictedAt?: Date | null;
+  /** Duress / Emergency Lock (security/). Checked before everything else. */
+  securityRestriction?: string | null;
   hourly?: { count: number; amount: number };
   dailyCount?: number;
   configured?: Readonly<Record<KycTier, TierLimits>>;
@@ -430,6 +435,9 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
     premiumVip: ctx.premiumVip,
   });
   const isBusiness = normalizeAccountType(ctx.accountType) === "BUSINESS";
+
+  const security = parseRestriction(ctx.securityRestriction);
+  if (security) return spendRejectionFor(security);
 
   if (ctx.pndRestrictedAt) {
     return {
@@ -595,6 +603,7 @@ export async function assertSpendWithinLimits(
       transferHoldUntil: users.transferHoldUntil,
       transferHoldReason: users.transferHoldReason,
       pndRestrictedAt: users.pndRestrictedAt,
+      securityRestriction: users.securityRestriction,
       premiumVipDailyNgn: users.premiumVipDailyNgn,
       premiumVipPerTxnNgn: users.premiumVipPerTxnNgn,
       premiumVipBalanceUncapped: users.premiumVipBalanceUncapped,
@@ -618,6 +627,7 @@ export async function assertSpendWithinLimits(
     transferHoldUntil: userRow?.transferHoldUntil ?? null,
     transferHoldReason: userRow?.transferHoldReason ?? null,
     pndRestrictedAt: userRow?.pndRestrictedAt ?? null,
+    securityRestriction: userRow?.securityRestriction ?? null,
     premiumVip: userRow ? premiumVipGrantFrom(userRow) : null,
     hourly,
     dailyCount: daily.count,

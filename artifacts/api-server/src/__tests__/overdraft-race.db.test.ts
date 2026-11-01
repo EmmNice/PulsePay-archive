@@ -22,7 +22,7 @@ const START = "10000.00";
 
 beforeAll(async () => {
   await client.exec(`
-    CREATE TABLE users (
+    CREATE TABLE users (security_restriction text, duress_pin_hash text, 
       id            varchar PRIMARY KEY,
       is_test_actor boolean NOT NULL DEFAULT false
     );

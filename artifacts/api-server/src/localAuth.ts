@@ -36,7 +36,7 @@ import {
   isTxnBiometricScope,
   TXN_BIOMETRIC_GRANT_TTL_MS,
 } from "./biometricPin";
-import { checkPinForDebit } from "./pinGate";
+import { checkPinForDebit, pinContextOf } from "./pinGate";
 import {
   beginRegistration,
   completeRegistration,
@@ -2079,7 +2079,7 @@ export function registerLocalAuthRoutes(app: Express) {
       }
 
       // The real money-out gate, including lockout and attempt counting.
-      const gate = await checkPinForDebit(userId, req.body?.pin);
+      const gate = await checkPinForDebit(userId, req.body?.pin, { ctx: pinContextOf(req) });
       if (!gate.ok) {
         res.status(gate.status).json(gate.body);
         return;
@@ -2410,7 +2410,7 @@ export function registerLocalAuthRoutes(app: Express) {
           return;
         }
 
-        const gate = await checkPinForDebit(userId, req.body?.pin);
+        const gate = await checkPinForDebit(userId, req.body?.pin, { ctx: pinContextOf(req) });
         if (!gate.ok) {
           res.status(gate.status).json(gate.body);
           return;

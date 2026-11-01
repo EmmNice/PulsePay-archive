@@ -35,7 +35,7 @@ const USER = "u1";
 
 beforeAll(async () => {
   await client.exec(`
-    CREATE TABLE users (
+    CREATE TABLE users (security_restriction text, duress_pin_hash text, 
       id text PRIMARY KEY,
       kyc_tier integer NOT NULL DEFAULT 0,
       -- assertSpendWithinLimits reads this to decide whether business (unlimited)

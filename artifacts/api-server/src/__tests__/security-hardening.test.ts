@@ -160,7 +160,7 @@ describe("every money-out endpoint is behind the PIN gate", () => {
       );
     }
     expect(routes).not.toMatch(/!pinResult\w*\.valid && !pinResult\w*\.noPinSet/);
-    expect(routes).toContain("checkPinForDebit(userId, transferPin)");
+    expect(routes).toContain("checkPinForDebit(userId, transferPin");
   });
 
   it("has no unbraced `if` guarding a PIN result", () => {

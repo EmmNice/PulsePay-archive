@@ -121,6 +121,12 @@ export const STEP_UP_RULES: Rule[] = [
 
   // customer account, KYC, compliance, fraud
   { methods: ALL, path: "/api/admin/users/:userId/pnd", action: "account.change" },
+  // Duress PIN / Emergency Lock: locking, recovery, approvals and the identity override
+  { methods: ["POST"], path: "/api/admin/security/users/:userId/emergency-lock", action: "account.change" },
+  { methods: ["POST"], path: "/api/admin/security/users/:userId/recovery", action: "account.change" },
+  { methods: ["POST"], path: "/api/admin/security/recovery/:id/review", action: "account.change" },
+  { methods: ["POST"], path: "/api/admin/security/recovery/:id/approve-second", action: "account.change" },
+  { methods: ["POST"], path: "/api/admin/security/recovery/:id/override", action: "account.change" },
   { methods: ALL, path: "/api/admin/users/:userId/suspend", action: "account.change" },
   { methods: ALL, path: "/api/admin/users/:userId/unblock", action: "account.change" },
   { methods: ALL, path: "/api/admin/users/:userId/unlock-login", action: "account.change" },

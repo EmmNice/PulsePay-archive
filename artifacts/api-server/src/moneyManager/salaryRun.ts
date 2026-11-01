@@ -2,6 +2,7 @@ import { and, eq, gte, inArray, sql } from "drizzle-orm";
 import { transactionOrigins, transactions, vaultSavings, wallets } from "@workspace/db";
 
 import { db } from "../db.js";
+import { securityRestrictionTx } from "../security/restriction.js";
 import { runningBalance } from "../money.js";
 import { SETTLED_TRANSACTION_STATUS_LIST } from "../fin/categorise.js";
 import { ensureMoneyManagerSchema } from "./schema.js";
@@ -233,6 +234,10 @@ async function carryOutSplit(s: {
         .where(and(eq(vaultSavings.id, s.vaultId ?? -1), eq(vaultSavings.userId, s.userId), eq(vaultSavings.isBroken, false)))
         .for("update");
       if (!vault) return record("vault_unavailable");
+
+      // Security restriction (src/security/): no automatic money movement while it is set. "failed"
+      // is retryable, so the split can be re-run after recovery.
+      if (await securityRestrictionTx(tx, { userId: s.userId })) return record("failed");
 
       await tx.execute(sql`SELECT id FROM wallets WHERE id = ${s.walletId} FOR UPDATE`);
       const debited = await tx

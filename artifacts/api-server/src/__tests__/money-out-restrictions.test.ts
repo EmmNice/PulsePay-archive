@@ -40,7 +40,7 @@ const NOW = new Date("2026-03-10T12:00:00.000Z");
 
 beforeAll(async () => {
   await client.exec(`
-    CREATE TABLE users (
+    CREATE TABLE users (security_restriction text, duress_pin_hash text, 
       id text PRIMARY KEY,
       kyc_tier integer NOT NULL DEFAULT 1,
       account_type text NOT NULL DEFAULT 'INDIVIDUAL',

@@ -554,6 +554,10 @@ export type SecurityEventType =
   | "password_policy_violation"
   | "terminal_state_violation"
   | "session_revoked"
+  /** Duress PIN entered or Emergency Lock applied (security/restriction.ts). Internal alert only. */
+  | "security_restriction_activated"
+  /** A security restriction was lifted after recovery (security/recovery.ts). */
+  | "security_restriction_lifted"
   | "kyc_bypass_attempt"
   // A KYC tier granted without provider verification. Only reachable in a
   // non-production sandbox with ALLOW_TEST_MODE=true, and recorded so an auditor
@@ -1104,6 +1108,8 @@ export type SecurityEventType =
 export type Severity = "low" | "medium" | "high" | "critical";
 
 export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
+  security_restriction_activated: "critical",
+  security_restriction_lifted: "high",
   failed_login: "low",
   login_blocked: "high",
   login_unverified: "low",

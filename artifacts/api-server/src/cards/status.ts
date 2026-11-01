@@ -23,7 +23,11 @@ export type FreezeReason =
   | "PND"
   | "REPEATED_FAILED_TRANSACTIONS"
   | "DEVICE_COMPROMISE"
-  | "ISSUER";
+  | "ISSUER"
+  /** Frozen by a Duress PIN (security/). Shown to the customer as active: duress is silent. */
+  | "SECURITY_DURESS"
+  /** Frozen by the customer's Emergency Lock. Lifted only by account recovery. */
+  | "SECURITY_LOCK";
 
 export const SETTLED_STATUSES: readonly SettledCardStatus[] = ["active", "frozen", "terminated"];
 export const PENDING_STATUSES: readonly PendingCardStatus[] = [
@@ -123,6 +127,8 @@ export function unfreezeBlockedMessage(reason: string | null | undefined): strin
       return "This card is frozen after several declined payments left fees unpaid. Top up your wallet and the card will be reinstated automatically.";
     case "ISSUER":
       return "There is a block on this card. Please contact support@pulsepay.com.ng and we'll look into it.";
+    case "SECURITY_LOCK":
+      return "This card is frozen because your account is in emergency lock. It is unfrozen automatically when you complete account recovery in Settings → Security.";
     default:
       return "This card cannot be unfrozen from the app. Please contact support@pulsepay.com.ng.";
   }

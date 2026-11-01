@@ -10,6 +10,7 @@ import { emailCardCreated, emailCardCreationFailed } from "./emails.js";
 import { isUniqueViolation } from "../idempotency.js";
 import { logSecurityEvent } from "../securityTelemetry.js";
 import { redactSensitiveAuditString } from "../adminAudit.js";
+import { assertNoSecurityRestrictionTx } from "../security/restriction.js";
 
 export const ISSUANCE_RETRY_AFTER_MS = 5_000;
 export const ACTIVATION_MAX_ATTEMPTS = 12;
@@ -119,6 +120,8 @@ export async function prepareCardIssuance(input: PrepareIssuanceInput) {
         throw new IssuanceConflictError("CARD_LIMIT_REACHED", `You already have the maximum number of ${input.currency} cards.`);
       }
 
+      // Binding security-restriction check (src/security/): the issuance fee is customer money out.
+      await assertNoSecurityRestrictionTx(tx, { userId: input.userId });
       await tx.execute(sql`SELECT id FROM wallets WHERE id=${input.walletId} FOR UPDATE`);
       const debitResult = await tx.execute(sql`
         UPDATE wallets SET balance=balance-${input.issuanceFeeNgn.toFixed(2)}::numeric

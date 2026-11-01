@@ -96,6 +96,9 @@ function RootLayoutNav() {
       <Stack.Screen name="schedule-transfer" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="security" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="pin-change" options={{ headerShown: false }} />
+      <Stack.Screen name="duress-pin" options={{ headerShown: false }} />
+      <Stack.Screen name="emergency-lock" options={{ headerShown: false }} />
+      <Stack.Screen name="account-recovery" options={{ headerShown: false }} />
       <Stack.Screen name="app-passcode" options={{ headerShown: false }} />
       <Stack.Screen name="close-account" options={{ headerShown: false }} />
       {}

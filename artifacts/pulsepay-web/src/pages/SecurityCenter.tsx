@@ -32,6 +32,7 @@ import { BiometricScreen, isBiometricEnabled } from "@/features/security/Biometr
 import { AppLockSettingsScreen, lockModeSummary } from "@/features/security/AppLockScreen";
 import { ChangePasswordForm } from "@/features/security/ChangePasswordForm";
 import { PasskeyScreen } from "@/features/security/PasskeyScreen";
+import { EmergencyLockCard } from "@/features/security/EmergencyLockCard";
 import { isWebauthnSupported } from "@/lib/webauthn";
 
 type SecurityScreen = "main" | "pin" | "biometric" | "app-lock" | "passkey";
@@ -187,6 +188,8 @@ export default function SecurityCenter() {
             </div>
           </div>
         </Card>
+
+        <EmergencyLockCard />
 
         {}
         <section aria-labelledby="sec-controls">

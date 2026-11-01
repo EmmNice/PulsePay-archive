@@ -473,6 +473,19 @@ export const users = pgTable("users", {
   /** The admin who applied it. Required for the compliance trail. */
   pndAppliedBy: text("pnd_applied_by"),
 
+  // ── Customer security restriction: Duress PIN / Emergency Lock (api-server/src/security/) ──
+  /**
+   * `DURESS` (silent: entered the duress PIN) or `EMERGENCY_LOCK` (the customer locked the account).
+   * While set, every money-out and sensitive change is refused; inbound money is credited normally.
+   * Cleared ONLY by a completed recovery (security/recovery.ts), never by time and never by a PIN
+   * reset, unlike `isManuallyLocked`.
+   */
+  securityRestriction: text("security_restriction"),
+  securityRestrictedAt: timestamp("security_restricted_at"),
+  /** bcrypt hash of the customer's duress PIN. Never equal to the transaction PIN. */
+  duressPinHash: text("duress_pin_hash"),
+  duressPinSetAt: timestamp("duress_pin_set_at"),
+
   // ── Facial verification (see src/biometrics/) ──────────────────────────────
   /**
    * Reference face artifact, AES-256-GCM encrypted with KYC_ENCRYPTION_KEY.

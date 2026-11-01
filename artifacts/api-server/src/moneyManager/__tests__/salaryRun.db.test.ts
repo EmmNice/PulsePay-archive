@@ -74,6 +74,7 @@ async function planWith(autoAllocate: boolean, pinVerified = autoAllocate) {
 
 beforeAll(async () => {
   await client.exec(`
+    CREATE TABLE users (id text PRIMARY KEY, security_restriction text);
     CREATE TABLE wallets (
       id serial PRIMARY KEY, user_id text NOT NULL UNIQUE,
       balance numeric(14,2) NOT NULL DEFAULT '0.00', currency text NOT NULL DEFAULT 'NGN'

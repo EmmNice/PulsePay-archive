@@ -385,6 +385,7 @@ export async function cashbackOnBillRefund(
     if (inserted) {
       await ops.debitWallet(input.walletId, koboToNumber(appliedKobo), `Cashback returned to your cashback balance (#${input.transactionId})`, "cashback_restore", {
         tx,
+        systemDebit: true,
         gatewayReference: `CASHBACK-RESTORE-${input.transactionId}`,
       });
       balanceKobo += appliedKobo;

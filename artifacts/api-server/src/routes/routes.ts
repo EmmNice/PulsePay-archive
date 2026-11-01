@@ -4,6 +4,10 @@ import { randomBytes, timingSafeEqual, randomInt, randomUUID } from "crypto";
 import path from "path";
 import fs from "fs";
 import { storage, transferLedgerReference, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
+import { DURESS_COVER, refusalForRejectionCode } from "../security/policy";
+import { assertNoSecurityRestrictionTx } from "../security/restriction";
+import { securityRestrictionGate } from "../security/gate";
+import { registerSecurityRoutes } from "../security/routes";
 import { generatePublicReference, transferProviderReference } from "../transfers/publicReference";
 import { resolveRecipientBankName } from "../transfers/bankName";
 import { withCounterparties } from "../transactions/counterparty.js";
@@ -52,8 +56,8 @@ import { registerLocalAuthRoutes, normalizeNgPhone } from "../localAuth";
 import { registerBearerAuthRoutes } from "../bearerAuthRoutes";
 import { isFamilyLive, revokeFamiliesForSession } from "../refreshTokenStore.js";
 import { respondUnauthorized } from "../bearerSession";
-import { setTransferPin, verifyTransferPin, verifyPinForRead, checkLockout, pinSetRequirement } from "../pin";
-import { checkPinForDebit, requirePinForDebit, consumeBiometricAuthorization, consumeWebauthnAuthorization } from "../pinGate";
+import { setTransferPin, verifyTransferPin, verifyPinForRead, checkLockout, pinSetRequirement, matchesDuressPin, PIN_COLLISION_MESSAGE } from "../pin";
+import { checkPinForDebit, requirePinForDebit, consumeBiometricAuthorization, consumeWebauthnAuthorization, pinContextOf } from "../pinGate";
 import { describePinWeakness, CARD_PIN_MUST_DIFFER_MESSAGE } from "@workspace/pin-policy";
 import { requireSignedRequestIfEnrolled } from "../requestSigning";
 import { bootstrapSuperAdminId, isBootstrapSuperAdmin } from "../superAdmin";
@@ -1065,6 +1069,9 @@ export async function registerRoutes(
 
   await setupAuth(app);
 
+  // Duress PIN / Emergency Lock: refuse money-out and sensitive changes before any route runs.
+  app.use(securityRestrictionGate());
+
   app.use(inactivityCheck);
 
   app.use(
@@ -1499,6 +1506,8 @@ export async function registerRoutes(
 
   const respondToDebitFailure = (res: any, err: any, fallbackMessage: string): void => {
     if (err instanceof LimitExceededError) {
+      const securityRefusal = refusalForRejectionCode(err.rejection.code);
+      if (securityRefusal) { res.status(securityRefusal.status).json(securityRefusal.body); return; }
       res.status(400).json({
         code: err.rejection.code,
         limit: err.rejection.limit,
@@ -2554,6 +2563,16 @@ export async function registerRoutes(
   });
 
   registerVoucherWebhookRoute(app);
+
+  // Duress PIN, Emergency Lock and secure recovery (src/security/).
+  registerSecurityRoutes(app, {
+    isAuthenticated,
+    getUserId,
+    requirePermission,
+    isAdmin: isAdminMiddleware,
+    limiter: financialLimiter,
+    auditLog,
+  });
 
   registerMoneyManagerRoutes(app, {
     isAuthenticated,
@@ -3995,7 +4014,8 @@ export async function registerRoutes(
               magnitude,
               request.reason,
               "debit",
-              { tx },
+              // PulsePay's own audited correction, not customer spend: not refused by a security restriction.
+              { tx, systemDebit: true },
             );
             executedTransactionId = transaction.id;
           }
@@ -8727,6 +8747,7 @@ export async function registerRoutes(
       const intPinGate = await checkPinForDebit(senderId, req.body?.pin, {
         biometricAuthorized: consumeBiometricAuthorization(req, "transfer"),
         webauthnAuthorized: consumeWebauthnAuthorization(req, "transfer"),
+        ctx: pinContextOf(req),
       });
       if (!intPinGate.ok) { res.status(intPinGate.status).json(intPinGate.body); return; }
       if (req.session) req.session.stepUpVerifiedAt = Date.now();
@@ -8812,6 +8833,8 @@ export async function registerRoutes(
       res.status(outcome.status).json(outcome.body);
     } catch (e: any) {
       if (e instanceof LimitExceededError) {
+      const securityRefusal = refusalForRejectionCode(e.rejection.code);
+      if (securityRefusal) { res.status(securityRefusal.status).json(securityRefusal.body); return; }
         res.status(400).json({
           code: e.rejection.code,
           limit: e.rejection.limit,
@@ -9023,6 +9046,7 @@ export async function registerRoutes(
       const extPinGate = await checkPinForDebit(userId, req.body?.pin, {
         biometricAuthorized: consumeBiometricAuthorization(req, "transfer"),
         webauthnAuthorized: consumeWebauthnAuthorization(req, "transfer"),
+        ctx: pinContextOf(req),
       });
       if (!extPinGate.ok) { res.status(extPinGate.status).json(extPinGate.body); return; }
       if (req.session) req.session.stepUpVerifiedAt = Date.now();
@@ -9138,6 +9162,8 @@ export async function registerRoutes(
       res.status(outcome.status).json(outcome.body);
     } catch (e: any) {
       if (e instanceof LimitExceededError) {
+      const securityRefusal = refusalForRejectionCode(e.rejection.code);
+      if (securityRefusal) { res.status(securityRefusal.status).json(securityRefusal.body); return; }
         res.status(400).json({
           code: e.rejection.code,
           limit: e.rejection.limit,
@@ -9159,8 +9185,17 @@ export async function registerRoutes(
   });
 
 
-  function toSafeCard(card: any) {
-    if (!card) return card;
+  function toSafeCard(rawCard: any) {
+    if (!rawCard) return rawCard;
+    /*
+     * A card frozen by a DURESS restriction is shown to the customer exactly as it was before
+     * (src/security/): someone watching the screen must not see it change. It is still frozen at
+     * the issuer, and every card action is refused (security/gate.ts). Shown honestly to staff.
+     */
+    const card = rawCard.freezeReason === "SECURITY_DURESS" &&
+      ["frozen", "freeze_pending"].includes(String(rawCard.status))
+      ? { ...rawCard, status: "active", freezeReason: null, frozenAt: null, frozenBy: null }
+      : rawCard;
     const {
       fullCardNumber: _pan,
       fullCardNumberEncrypted: _panEnc,
@@ -9650,6 +9685,8 @@ export async function registerRoutes(
           issuanceUsd: issuancePricing.issuanceUsd,
         });
       } catch (issueErr: any) {
+        const securityRefusal = issueErr instanceof LimitExceededError ? refusalForRejectionCode(issueErr.rejection.code) : null;
+        if (securityRefusal) { res.status(securityRefusal.status).json(securityRefusal.body); return; }
         if (issueErr instanceof issuanceWorker.IssuanceConflictError) {
           const insufficient = issueErr.message === "INSUFFICIENT_BALANCE_FOR_CARD_FEE";
           res.status(insufficient ? 400 : issueErr.code === "IDEMPOTENCY_KEY_REUSED" ? 422 : 409).json({
@@ -9798,6 +9835,7 @@ export async function registerRoutes(
       const termPinGate = await checkPinForDebit(userId, terminatePin, {
         biometricAuthorized: consumeBiometricAuthorization(req, "card_terminate"),
         webauthnAuthorized: consumeWebauthnAuthorization(req, "card_terminate"),
+        ctx: pinContextOf(req),
       });
       if (!termPinGate.ok) {
         if (termPinGate.body.code === "WRONG_PIN") {
@@ -10656,7 +10694,7 @@ export async function registerRoutes(
       );
       if (!card) { res.status(404).json({ message: "Card not found." }); return; }
 
-      const cardPinGate = await checkPinForDebit(userId, transferPin);
+      const cardPinGate = await checkPinForDebit(userId, transferPin, { ctx: pinContextOf(req) });
       if (!cardPinGate.ok) { res.status(cardPinGate.status).json(cardPinGate.body); return; }
 
       const [pinOwner] = await db
@@ -11381,6 +11419,8 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           [wallet] = await tx.insert(wallets).values({ userId, balance: "0.00", currency: "NGN" }).returning();
         }
 
+        // Binding security-restriction check (src/security/), same spend lock as activation.
+        await assertNoSecurityRestrictionTx(tx, { userId });
         await tx.execute(sql`SELECT id FROM wallets WHERE id = ${wallet.id} FOR UPDATE`);
         const [updatedWallet] = await tx
           .update(wallets)
@@ -11418,6 +11458,8 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
       res.json(updated);
     } catch (e: any) {
+      const securityRefusal = e instanceof LimitExceededError ? refusalForRejectionCode(e.rejection.code) : null;
+      if (securityRefusal) { res.status(securityRefusal.status).json(securityRefusal.body); return; }
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
       if (status === 500) { internalError(res, e, "Something went wrong. Please try again."); return; }
       res.status(status).json({ message: e.message || "Something went wrong. Please try again." });
@@ -14986,6 +15028,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           const outcome = await checkPinForDebit(userId, req.body?.pin, {
             biometricAuthorized: consumeBiometricAuthorization(req, "transfer"),
             webauthnAuthorized: consumeWebauthnAuthorization(req, "transfer"),
+            ctx: pinContextOf(req),
           });
           if (!outcome.ok) { res.status(outcome.status).json(outcome.body); return; }
           if (req.session) req.session.stepUpVerifiedAt = Date.now();
@@ -16280,7 +16323,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       if (requirement.proof === "CURRENT_PIN") {
         if (!oldPin) { res.status(400).json({ code: "OLD_PIN_REQUIRED", message: "Your current PIN is required to change it." }); return; }
-        const result = await verifyTransferPin(userId, oldPin);
+        const result = await verifyTransferPin(userId, oldPin, pinContextOf(req));
+        // Duress PIN typed as the "current PIN": the restriction is now active; answer as a disabled service.
+        if (result.duress) { res.status(DURESS_COVER.status).json({ ...DURESS_COVER.body }); return; }
         if (result.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Account locked. Too many failed attempts.", lockedUntil: result.lockedUntil }); return; }
         if (!result.valid) { res.status(401).json({ code: "WRONG_PIN", message: "Incorrect current PIN.", attemptsLeft: result.attemptsLeft }); return; }
 
@@ -16339,6 +16384,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           res.status(401).json({ code: "WRONG_PASSWORD", message: "That password is not right." });
           return;
         }
+      }
+
+      // The transaction PIN and the duress PIN must never be the same (src/security/).
+      if (await matchesDuressPin(userId, pin)) {
+        res.status(400).json({ code: "PIN_NOT_ALLOWED", message: PIN_COLLISION_MESSAGE });
+        return;
       }
 
       await setTransferPin(userId, pin);
@@ -16471,6 +16522,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         return;
       }
 
+      // The transaction PIN and the duress PIN must never be the same (src/security/).
+      if (await matchesDuressPin(userId, newPin)) {
+        res.status(400).json({ code: "PIN_NOT_ALLOWED", message: PIN_COLLISION_MESSAGE + " Request a new code to try again." });
+        return;
+      }
+
       await setTransferPin(userId, newPin);
       logSecurityEvent("pin_reset", { userId, ipAddress: getClientIp(req), details: "Transfer PIN reset via OTP" });
 
@@ -16597,8 +16654,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!pin) { res.json({ valid: false, error: "PIN is required" }); return; }
       const result =
         scope === "card-view"
-          ? await verifyPinForRead(userId, pin)
-          : await verifyTransferPin(userId, pin);
+          ? await verifyPinForRead(userId, pin, pinContextOf(req))
+          : await verifyTransferPin(userId, pin, pinContextOf(req));
+      // A duress PIN answers exactly like the right PIN (the restriction is already active).
       if (result.noPinSet) { res.json({ valid: false, noPinSet: true }); return; }
       if (result.locked) { res.json({ valid: false, locked: true, lockedUntil: result.lockedUntil }); return; }
       if (!result.valid) { res.json({ valid: false, attemptsLeft: result.attemptsLeft }); return; }
