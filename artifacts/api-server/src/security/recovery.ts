@@ -64,6 +64,8 @@ export interface RecoveryRequest {
   openedByStaff: string | null;
   openedReason: string | null;
   firstApprover: string | null;
+  livenessProvider: string | null;
+  livenessSessionId: string | null;
   firstApprovedAt: string | null;
   secondApprover: string | null;
   createdAt: string;
@@ -87,6 +89,8 @@ function shape(r: any): RecoveryRequest {
     openedByStaff: r.opened_by_staff ?? null,
     openedReason: r.opened_reason ?? null,
     firstApprover: r.first_approver ?? null,
+    livenessProvider: r.liveness_provider ?? null,
+    livenessSessionId: r.liveness_session_id ?? null,
     firstApprovedAt: iso(r.first_approved_at),
     secondApprover: r.second_approver ?? null,
     createdAt: iso(r.created_at)!,
@@ -489,4 +493,20 @@ export async function cancelCustomerRecovery(userId: string, requestId: string, 
     RETURNING id
   `))[0];
   if (r) await recordIncidentEvent(db, { userId, recoveryRequestId: requestId, event: "RECOVERY_CANCELLED", actor: { type: "CUSTOMER", id: userId }, ip });
+}
+
+/** Remember (or clear) the provider liveness session opened for an open request. */
+export async function setLivenessSession(
+  userId: string,
+  requestId: string,
+  provider: string | null,
+  sessionId: string | null,
+): Promise<boolean> {
+  if (!/^[0-9a-f-]{36}$/i.test(requestId)) return false;
+  const r = rowsOf(await db.execute(sql`
+    UPDATE security_recovery_requests SET liveness_provider = ${provider}, liveness_session_id = ${sessionId}
+     WHERE id = ${requestId}::uuid AND user_id = ${userId} AND status = 'OPEN' AND expires_at > now()
+    RETURNING id
+  `));
+  return r.length > 0;
 }

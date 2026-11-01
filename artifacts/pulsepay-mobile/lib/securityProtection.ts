@@ -21,6 +21,8 @@ export interface RecoveryView {
   /** LIVENESS: live selfie vs the face enrolled in Security (hosted capture). IDENTITY_PHOTO: selfie vs BVN/NIN photo. */
   faceCheckMethod: 'LIVENESS' | 'IDENTITY_PHOTO' | null;
   livenessUsableFrom: string | null;
+  /** bytid: hosted liveness + match to the BVN/NIN photo. identity: enrolled-face check. 9psb: photo match. */
+  faceCheckProvider: 'bytid' | 'identity' | '9psb' | null;
   expiresAt: string;
 }
 
@@ -51,7 +53,7 @@ export const securityApi = {
   verifyFace: (requestId: string, image: string) =>
     api.post<{ recovery: RecoveryView }>('/api/security/recovery/verify-face', { requestId, image }),
   faceStart: (requestId: string) =>
-    api.post<{ sessionId: string; captureUrl: string; expiresAt: string }>('/api/security/recovery/face/start', { requestId }),
+    api.post<{ provider: 'bytid' | 'identity'; sessionId: string; captureUrl: string; expiresAt: string | null }>('/api/security/recovery/face/start', { requestId }),
   /** Sends a job pointer only; the server takes the verdict from the provider itself. */
   faceConfirm: (requestId: string, sessionId: string, jobId: string | null) =>
     api.post<{ recovery?: RecoveryView; code?: string }>('/api/security/recovery/face/confirm', { requestId, sessionId, jobId }),

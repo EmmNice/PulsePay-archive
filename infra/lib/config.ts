@@ -125,4 +125,7 @@ export const APP_SECRET_KEYS = [
   "SUPPORT_EMAIL",
   // Fixed phone OTP while SMS is not wired up (sandbox phase). Remove when TERMII_API_KEY is set.
   "SANDBOX_PHONE_OTP",
+  // bytID liveness + face match (account recovery). Dev: sandbox key. Prod: empty until a live
+  // uvk_live_ key is issued; the app refuses a sandbox key in prod (DEPLOY_ENV=prod).
+  "BYTID_API_KEY",
 ] as const;

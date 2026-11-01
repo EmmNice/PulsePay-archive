@@ -395,6 +395,7 @@ export class EnvironmentStack extends Stack {
 
     const environment: Record<string, string> = {
       NODE_ENV: "production",
+      DEPLOY_ENV: cfg.name,
       PORT: "8080",
       AWS_REGION: this.region,
       AI_BEDROCK_REGION: this.region,

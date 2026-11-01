@@ -84,6 +84,10 @@ export function securityRestrictionCommands(): string[] {
        completed_at timestamp
      );`,
     `ALTER TABLE security_recovery_requests ADD COLUMN IF NOT EXISTS password_failures integer NOT NULL DEFAULT 0;`,
+    // The provider liveness session opened for this request (bytID). Held server-side so the
+    // customer's app can never substitute a session of its own when the result is read.
+    `ALTER TABLE security_recovery_requests ADD COLUMN IF NOT EXISTS liveness_provider text;`,
+    `ALTER TABLE security_recovery_requests ADD COLUMN IF NOT EXISTS liveness_session_id text;`,
     `CREATE UNIQUE INDEX IF NOT EXISTS security_recovery_one_open_per_user
        ON security_recovery_requests (user_id) WHERE status IN ('OPEN', 'AWAITING_SECOND_APPROVAL');`,
   ];

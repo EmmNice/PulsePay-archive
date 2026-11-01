@@ -25,6 +25,7 @@ import {
   RecoveryError,
   recordProof,
   recordProofFailure,
+  setLivenessSession,
   reviewAssistedRecovery,
   secondApproveAssistedRecovery,
   startCustomerRecovery,
@@ -35,6 +36,8 @@ import {
 import { activateSecurityRestriction, readSecurityRestriction, recordIncidentEvent } from "./restriction.js";
 import { captureUrl } from "../identity/identityRoutes.js";
 import { completeSession, FacialFlowError } from "../identity/facialEnrollmentService.js";
+import { bytid, BytidError, bytidMatchThreshold, isBytidConfigured } from "../identity/providers/bytid.js";
+import { decryptPii } from "../piiCrypto.js";
 import {
   consumeRecoveryProof,
   getRecoveryReadiness,
@@ -75,26 +78,49 @@ function staffOf(req: any): StaffRef | null {
 /*
  * Which face check a recovery uses, best first:
  *
- *   LIVENESS        Identity system (src/identity/): a live, liveness-checked selfie compared with
- *                   the face the customer enrolled at least 72 hours earlier. Single-use proof bound
- *                   to this recovery request (identity/recoveryHooks.ts).
- *   IDENTITY_PHOTO  9PSB FACIAL: a selfie matched against the BVN/NIN record. No liveness check.
+ *   LIVENESS (bytid)     bytID hosted liveness check, then that live face matched against the photo
+ *                        on the customer's own BVN/NIN record. No enrolment, no cooling-off.
+ *   LIVENESS (identity)  Identity system (src/identity/): a live selfie compared with the face the
+ *                        customer enrolled at least 72 hours earlier. Single-use proof.
+ *   IDENTITY_PHOTO       9PSB FACIAL: a selfie matched against the BVN/NIN record. No liveness check.
  *
  * Neither is the only factor: the email code and the account password always come first.
  */
 export type FaceCheckMethod = "LIVENESS" | "IDENTITY_PHOTO";
+export type FaceCheckProvider = "bytid" | "identity" | "9psb";
 
-export async function faceCheckFor(userId: string): Promise<{ method: FaceCheckMethod | null; livenessFrom: string | null }> {
-  const readiness = await getRecoveryReadiness(userId).catch(() => null);
-  if (readiness?.faceRecoveryAvailable) return { method: "LIVENESS", livenessFrom: null };
-  if (await FacialVerificationService.canVerify(userId).catch(() => false)) {
-    return { method: "IDENTITY_PHOTO", livenessFrom: readiness?.usableForRecoveryFrom?.toISOString() ?? null };
+/** The verified identity number bytID can match the live face against (BVN first, then NIN). */
+export async function registryIdFor(userId: string): Promise<{ kind: "bvn" | "nin"; number: string } | null> {
+  const u = rowsOf(await db.execute(sql`
+    SELECT bvn_encrypted, bvn_verified, nin_encrypted, nin_verified FROM users WHERE id = ${userId}
+  `))[0];
+  if (!u) return null;
+  try {
+    if (u.bvn_verified && u.bvn_encrypted) return { kind: "bvn", number: decryptPii(String(u.bvn_encrypted)) };
+    if (u.nin_verified && u.nin_encrypted) return { kind: "nin", number: decryptPii(String(u.nin_encrypted)) };
+  } catch {
+    return null;
   }
-  return { method: null, livenessFrom: readiness?.usableForRecoveryFrom?.toISOString() ?? null };
+  return null;
+}
+
+export async function faceCheckFor(
+  userId: string,
+): Promise<{ method: FaceCheckMethod | null; provider: FaceCheckProvider | null; livenessFrom: string | null }> {
+  if (isBytidConfigured() && (await registryIdFor(userId).catch(() => null))) {
+    return { method: "LIVENESS", provider: "bytid", livenessFrom: null };
+  }
+  const readiness = await getRecoveryReadiness(userId).catch(() => null);
+  if (readiness?.faceRecoveryAvailable) return { method: "LIVENESS", provider: "identity", livenessFrom: null };
+  const from = readiness?.usableForRecoveryFrom?.toISOString() ?? null;
+  if (await FacialVerificationService.canVerify(userId).catch(() => false)) {
+    return { method: "IDENTITY_PHOTO", provider: "9psb", livenessFrom: from };
+  }
+  return { method: null, provider: null, livenessFrom: from };
 }
 
 /** What the customer's app may show of a recovery request. */
-function customerView(r: RecoveryRequest | null, face: { method: FaceCheckMethod | null; livenessFrom?: string | null } | boolean) {
+function customerView(r: RecoveryRequest | null, face: { method: FaceCheckMethod | null; provider?: FaceCheckProvider | null; livenessFrom?: string | null } | boolean) {
   const f = typeof face === "boolean" ? { method: face ? ("IDENTITY_PHOTO" as const) : null, livenessFrom: null } : face;
   if (!r) return null;
   return {
@@ -107,6 +133,7 @@ function customerView(r: RecoveryRequest | null, face: { method: FaceCheckMethod
     faceVerified: !!r.faceVerifiedAt || !!r.overrideProcedure,
     faceCheckAvailable: !!f.method,
     faceCheckMethod: f.method,
+    faceCheckProvider: (f as any).provider ?? null,
     /** When an enrolled face becomes usable for recovery (end of the cooling-off), if not yet. */
     livenessUsableFrom: f.livenessFrom ?? null,
     expiresAt: r.expiresAt,
@@ -393,6 +420,58 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
     } catch (e: any) { sendError(res, e, "Could not check your selfie."); }
   });
 
+  /*
+   * bytID result, read by the server from bytID. The session id is the one stored on the recovery
+   * request when it was opened; anything the app sends is ignored. A passed liveness session is then
+   * matched against the photo on the customer's own BVN/NIN record, once.
+   */
+  const confirmBytid = async (req: any, res: any, r: RecoveryRequest): Promise<void> => {
+    const ip = getClientIp(req);
+    const sessionId = r.livenessSessionId!;
+    const fail = async (detail: string, status = 401, message = "We could not confirm it was you. Please try again, or contact support.") => {
+      await setLivenessSession(r.userId, r.id, null, null);
+      await recordProofFailure(r.userId, r.id, "FACE", { ip, detail });
+      res.status(status).json({ code: "FACIAL_VERIFICATION_FAILED", message });
+    };
+    try {
+      const session = await bytid.getLivenessSession(sessionId);
+      if (session.status === "pending") {
+        res.status(202).json({ code: "FACE_CHECK_PENDING", message: "Still checking your selfie. Finish it in the browser, then try again.", status: "pending" });
+        return;
+      }
+      if (session.status !== "passed" || !session.usable_for_face_match) {
+        await fail(`bytid:liveness:${session.status}:${(session.reasons ?? []).join("|")}`);
+        return;
+      }
+      const id = await registryIdFor(r.userId);
+      if (!id) { await fail("bytid:no_registry_id", 409, "We don't hold a verified BVN or NIN to check your face against. Contact support."); return; }
+      const match = await bytid.faceMatch({ kind: id.kind, idNumber: id.number, livenessSessionId: sessionId, reference: `pprecfm_${sessionId}` });
+      const fm = match.face_match;
+      const score = fm?.score ?? 0;
+      const flagged = match.duplicate_check?.status === "flagged";
+      await recordIncidentEvent(db, {
+        userId: r.userId, recoveryRequestId: r.id, event: "LIVENESS_FACE_MATCH",
+        actor: { type: "SYSTEM", id: "bytid" }, ip,
+        details: { verificationId: match.id, status: match.status, face: fm?.status ?? null, score, liveness: fm?.liveness ?? null, registry: id.kind, duplicate: match.duplicate_check?.status ?? null },
+      });
+      if (match.status !== "verified" || fm?.status !== "matched" || fm.liveness !== "passed" || score < bytidMatchThreshold() || flagged) {
+        await fail(`bytid:face:${match.status}:${fm?.status ?? "none"}:${score}${flagged ? ":flagged" : ""}`);
+        return;
+      }
+      await setLivenessSession(r.userId, r.id, null, null);
+      const updated = await recordProof(r.userId, r.id, "FACE", { ip, faceMethod: `bytid:LIVENESS+${id.kind.toUpperCase()}_PHOTO` });
+      res.json({ recovery: customerView(updated, { method: "LIVENESS" }) });
+    } catch (e: any) {
+      if (e instanceof BytidError) {
+        if (e.code === "liveness_not_usable" || e.code === "duplicate_reference") { await fail(`bytid:${e.code}`, 409, "That selfie check can't be used again. Start a new one."); return; }
+        console.error(`[SecurityRecovery] bytID confirm failed: ${e.code} ${e.message}`);
+        res.status(503).json({ code: "LIVENESS_CHECK_UNAVAILABLE", message: "The selfie check is unavailable right now. Please try again shortly." });
+        return;
+      }
+      sendError(res, e, "Could not check your selfie.");
+    }
+  };
+
   /**
    * Liveness face check (Identity system). Opens an ACCOUNT_RECOVERY session bound to THIS recovery
    * request and returns the hosted capture link. Only after the email code and the password.
@@ -403,6 +482,25 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
       if (!r) return;
       if (!r.emailVerifiedAt || !r.passwordVerifiedAt) {
         res.status(409).json({ code: "STEPS_OUT_OF_ORDER", message: "Verify your email and password first." });
+        return;
+      }
+      const origin = deps.publicOrigin ? deps.publicOrigin() : (process.env.APP_URL || "https://pulsepay.com.ng").trim();
+      const face = await faceCheckFor(r.userId);
+      if (face.provider === "bytid") {
+        const session = await bytid.createLivenessSession({
+          reference: `pprec_${r.id.replace(/-/g, "").slice(0, 12)}_${Date.now()}`,
+          redirectUrl: `${origin.replace(/\/+$/, "")}/identity/liveness-return`,
+        });
+        if (!session.url || !(await setLivenessSession(r.userId, r.id, "bytid", session.id))) {
+          res.status(409).json({ code: "RECOVERY_NOT_OPEN", message: "This recovery has expired or finished. Please start again." });
+          return;
+        }
+        await recordIncidentEvent(db, {
+          userId: r.userId, recoveryRequestId: r.id, event: "LIVENESS_CHECK_STARTED",
+          actor: { type: "CUSTOMER", id: r.userId }, ip: getClientIp(req),
+          details: { provider: "bytid", sessionId: session.id, environment: session.environment },
+        });
+        res.status(201).json({ provider: "bytid", sessionId: session.id, expiresAt: session.expires_at ?? null, environment: session.environment, captureUrl: session.url });
         return;
       }
       const readiness = await getRecoveryReadiness(r.userId);
@@ -420,10 +518,10 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
       const opened = await startRecoveryFaceCheck(r.userId, r.id);
       await recordIncidentEvent(db, {
         userId: r.userId, recoveryRequestId: r.id, event: "LIVENESS_CHECK_STARTED",
-        actor: { type: "CUSTOMER", id: r.userId }, ip: getClientIp(req), details: { sessionId: opened.sessionId },
+        actor: { type: "CUSTOMER", id: r.userId }, ip: getClientIp(req), details: { provider: "identity", sessionId: opened.sessionId },
       });
-      const origin = deps.publicOrigin ? deps.publicOrigin() : (process.env.APP_URL || "https://pulsepay.com.ng").trim();
       res.status(201).json({
+        provider: "identity",
         sessionId: opened.sessionId,
         expiresAt: opened.expiresAt,
         environment: opened.environment,
@@ -438,6 +536,11 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
         res.status(e.httpStatus).json({ code: e.code, message: e.message });
         return;
       }
+      if (e instanceof BytidError) {
+        console.error(`[SecurityRecovery] bytID liveness start failed: ${e.code} ${e.message}`);
+        res.status(503).json({ code: "LIVENESS_CHECK_UNAVAILABLE", message: "The selfie check is unavailable right now. Please try again shortly, or contact support." });
+        return;
+      }
       sendError(res, e, "Could not start the selfie check.");
     }
   });
@@ -450,6 +553,10 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
     try {
       const r = await requireOpenRequest(req, res);
       if (!r) return;
+      if (r.livenessProvider === "bytid" && r.livenessSessionId) {
+        await confirmBytid(req, res, r);
+        return;
+      }
       const sessionId = String(req.body?.sessionId ?? "");
       if (!/^[0-9a-f-]{36}$/i.test(sessionId)) { res.status(400).json({ code: "SESSION_REQUIRED", message: "Take the selfie first." }); return; }
       const jobRef = typeof req.body?.jobId === "string" ? req.body.jobId.trim() : null;

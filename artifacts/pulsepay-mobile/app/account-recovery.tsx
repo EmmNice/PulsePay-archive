@@ -72,9 +72,17 @@ export default function AccountRecoveryScreen() {
     try {
       const opened = await securityApi.faceStart(recovery.id);
       const WebBrowser = await import('expo-web-browser');
-      const outcome = await WebBrowser.openAuthSessionAsync(toMobileCaptureUrl(opened.captureUrl), FACE_CAPTURE_RETURN_URL);
-      const back = parseCaptureReturn(outcome.type === 'success' ? outcome.url : null);
-      if (back.cancelled && !back.jobId) return;
+      let back: { cancelled: boolean; jobId: string | null };
+      if (opened.provider === 'bytid') {
+        // The provider's hosted check runs in the browser; it returns to a PulsePay page that says
+        // to close it. The server then reads the result from the provider itself.
+        await WebBrowser.openBrowserAsync(opened.captureUrl);
+        back = { cancelled: false, jobId: null };
+      } else {
+        const outcome = await WebBrowser.openAuthSessionAsync(toMobileCaptureUrl(opened.captureUrl), FACE_CAPTURE_RETURN_URL);
+        back = parseCaptureReturn(outcome.type === 'success' ? outcome.url : null);
+        if (back.cancelled && !back.jobId) return;
+      }
       let res = await securityApi.faceConfirm(recovery.id, opened.sessionId, back.jobId);
       for (const delay of pollDelays()) {
         if (res.recovery) break;
@@ -144,7 +152,9 @@ export default function AccountRecoveryScreen() {
             {step === 'FACE' ? (
               recovery.faceCheckMethod === 'LIVENESS' ? (
                 <Text style={[styles.lede, { color: colors.foreground }]}>
-                  Take a short live selfie. We compare it with the face you enrolled in Security, and check it is a live person, not a photo.
+                  {recovery.faceCheckProvider === 'bytid'
+                    ? 'Take a short live selfie. We check it is a live person, not a photo, and compare it with the photo on your BVN or NIN record.'
+                    : 'Take a short live selfie. We compare it with the face you enrolled in Security, and check it is a live person, not a photo.'}
                 </Text>
               ) : recovery.faceCheckAvailable ? (
                 <SelfieCapture
