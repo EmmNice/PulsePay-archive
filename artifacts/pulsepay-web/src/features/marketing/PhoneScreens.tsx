@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { FinMark } from "@/components/brand/AssistMark";
 import { formatNaira } from "@/lib/format";
+import { CardFace } from "./CardStack";
 import { MOCK, SCREEN_LABELS, type MockTransaction, type ScreenId } from "./content";
 import { bankTransferFee, usePublicPricing } from "./pricing";
 
@@ -241,13 +242,9 @@ function CardsScreen() {
       <div className="px-4 pb-3">
         <p className="mk-screen-lg font-extrabold text-foreground">{L.title}</p>
       </div>
-      <div className="mx-3 flex aspect-[1.586] flex-col justify-between rounded-2xl bg-mk-ink p-3.5 text-mk-on-ink">
-        <div className="flex items-center justify-between">
-          <p className="mk-screen-sm font-bold">PulsePay</p>
-          <p className="mk-screen-xs text-mk-on-ink-muted">{c.network}</p>
-        </div>
-        <p className="mk-screen-md font-semibold tabular-nums tracking-widest">&bull;&bull;&bull;&bull; &bull;&bull;&bull;&bull; &bull;&bull;&bull;&bull; {c.last4}</p>
-        <p className="mk-screen-xs text-mk-on-ink-muted">{c.label}</p>
+      {/* The real card face the app draws (dollar card on Mastercard), not a drawing of one. */}
+      <div className="mx-3">
+        <CardFace network="MASTERCARD" />
       </div>
       {/* Available balance, centred under the card as the app shows it. */}
       <div className="mt-3 flex flex-col items-center gap-0.5">
@@ -345,8 +342,8 @@ function FinScreen() {
         </div>
       </div>
 
-      {/* The conversation. */}
-      <div className="mt-3 flex flex-1 flex-col gap-2 px-3">
+      {/* The conversation, resting just above the composer like a live chat. */}
+      <div className="mt-3 flex flex-1 flex-col justify-end gap-2 px-3">
         {f.messages.map((m, i) => (
           <FinBubble key={i} role={m.role} text={m.text} />
         ))}

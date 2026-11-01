@@ -223,7 +223,7 @@
   --mk-display-lg: clamp(2.25rem, 4.6vw, 4.25rem);
   --mk-display-md: clamp(1.75rem, 3vw, 2.75rem);
   --mk-lede: clamp(1.0625rem, 1.3vw, 1.3125rem);
-  --mk-device-width: clamp(15.5rem, 26vw, 19rem);
+  --mk-device-width: clamp(14rem, 22vw, 17rem);
   --shadow-e1: 0 1px 2px 0 hsl(var(--shadow-color) / 0.05),
                0 1px 3px 0 hsl(var(--shadow-color) / 0.04);
   --shadow-e2: 0 2px 4px -1px hsl(var(--shadow-color) / 0.06),
@@ -859,7 +859,7 @@
   /* A phone, drawn in CSS so no screenshot can go stale. */
   .mk-device {
     width: var(--mk-device-width);
-    aspect-ratio: 9 / 19.5;
+    aspect-ratio: 9 / 18;
     padding: 0.625rem;
     border-radius: var(--mk-radius-device);
     background: hsl(var(--mk-ink));

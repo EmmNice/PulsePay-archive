@@ -160,6 +160,9 @@ function DemoPhone({
   thinkingLabel: string;
   summary: FinSample;
 }) {
+  const diff = summary.spent - summary.lastMonthOut;
+  const pct = Math.round((Math.abs(diff) / summary.lastMonthOut) * 100);
+  const trendLabel = `${diff >= 0 ? "\u2191" : "\u2193"} ${pct}%`;
   return (
     <div className="mk-device mx-auto ring-1 ring-mk-on-ink/10">
       <div className="mk-device-screen">
@@ -186,15 +189,15 @@ function DemoPhone({
                 <p className="mk-screen-sm font-bold tabular-nums text-foreground">{formatNaira(summary.spent, { kobo: false })}</p>
               </div>
               <div className="min-w-0 border-l border-border pl-2">
-                <p className="mk-screen-xs uppercase tracking-wider text-muted-foreground">To spend</p>
-                <p className="mk-screen-sm font-bold tabular-nums text-foreground">{formatNaira(summary.safeToSpend, { kobo: false })}</p>
+                <p className="mk-screen-xs uppercase tracking-wider text-muted-foreground">vs last mo.</p>
+                <p className="mk-screen-sm font-bold tabular-nums text-warning">{trendLabel}</p>
               </div>
             </div>
           </div>
 
           {/* The live conversation. */}
           <div
-            className="mt-3 flex flex-1 flex-col gap-2 overflow-hidden px-3"
+            className="mt-2 flex flex-1 flex-col justify-end gap-2 overflow-hidden px-3"
             role="log"
             aria-live="polite"
             aria-atomic="true"
