@@ -134,7 +134,7 @@ export function registerVerificationRoutes(
           ...view(c), outcome: "FAILED", code: left > 0 ? "FACE_CHECK_FAILED" : "FACE_CHECK_FAILED_FINAL",
           message: left > 0
             ? `We couldn't confirm it was you. ${left} ${left === 1 ? "try" : "tries"} left. Use good light and face the camera.`
-            : "We couldn't confirm it was you. For your safety this action is blocked; please contact support.",
+            : "We couldn't confirm it was you, so nothing was changed. You can start the action again for a new check.",
         });
         return;
       }

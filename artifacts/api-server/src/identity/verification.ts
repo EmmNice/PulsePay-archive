@@ -216,9 +216,9 @@ export async function startChallenge(userId: string, id: string, origin: string)
   if (c.status !== "PENDING" || new Date(c.expiresAt).getTime() <= Date.now()) {
     throw new VerificationError("CHALLENGE_NOT_OPEN", "This check has finished. Try the action again.", 409);
   }
-  if (c.attempts >= c.maxAttempts) throw new VerificationError("TOO_MANY_ATTEMPTS", "Too many tries. Please wait a while, or contact support.", 429);
+  if (c.attempts >= c.maxAttempts) throw new VerificationError("TOO_MANY_ATTEMPTS", "That was the last try for this check. Start the action again for a fresh check.", 429);
   if ((await recentFailures(userId)) >= FAILED_CHALLENGES_BEFORE_REVIEW) {
-    throw new VerificationError("TOO_MANY_FAILED_CHECKS", "Too many face checks didn't match today. Please contact support so we can help you.", 429);
+    throw new VerificationError("TOO_MANY_FAILED_CHECKS", "Face checks are paused for today after several didn't match. Try again tomorrow, in good light and facing the camera. Everything else in the app works as normal.", 429);
   }
   if (!(await livenessAvailable(userId))) {
     throw new VerificationError("LIVENESS_UNAVAILABLE", "The face check isn't available right now. Please try again shortly.", 503);
