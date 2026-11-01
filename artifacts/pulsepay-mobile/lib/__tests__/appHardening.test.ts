@@ -223,6 +223,7 @@ describe('SSL pin values match the live certificate chain', () => {
     'Amazon Root CA 2 (ACM RSA 4096)': 'f0KW/FtqTjs108NpYj42SrGvOB2PpxIVM8nWxjPqJGE=',
     'Amazon Root CA 3 (ACM ECDSA P-256)': 'NqvDJlas/GRcYbcWE8S/IceH9cq77kg0jVhZeAPXq8k=',
     'Amazon Root CA 4 (ACM ECDSA P-384)': '9+ze1cZgR9KO1kZrVDxA4HQ6voHRCSVNz4RdTCx4U8U=',
+    'Starfield Class 2 (anchor on old Android trust stores)': 'FfFKxFycfaIz00eRZOgTf+Ne4POK6FgYPwhBDqgqxLQ=',
   };
 
   it('covers every Amazon Trust Services root ACM can issue under', () => {

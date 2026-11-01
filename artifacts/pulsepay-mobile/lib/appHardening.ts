@@ -15,6 +15,9 @@ const PULSEPAY_PUBLIC_KEY_HASHES = [
   "NqvDJlas/GRcYbcWE8S/IceH9cq77kg0jVhZeAPXq8k=", // Amazon Root CA 3 (ECC P-256)
   "9+ze1cZgR9KO1kZrVDxA4HQ6voHRCSVNz4RdTCx4U8U=", // Amazon Root CA 4 (ECC P-384)
   "KwccWaCgrnaw6tsrrSO61FgLacNgG2MMLq8GE6+oP5I=", // Starfield Services Root CA G2 — live chain
+  // Older Android trust stores lack the Amazon roots and anchor the same chain at the Starfield
+  // Class 2 root that cross-signs Starfield Services G2.
+  "FfFKxFycfaIz00eRZOgTf+Ne4POK6FgYPwhBDqgqxLQ=", // Starfield Class 2 Certification Authority
 ] as const;
 
 const SSL_PINNING_ENABLED = ["1", "true", "on"].includes(
