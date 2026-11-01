@@ -41,6 +41,17 @@ export const ADMIN_PERMISSIONS = [
   "roles.manage",
   "security.manage",
   "system.config.manage",
+  // Company-wide financial records: revenue, inflows, settlements, reconciliation, financial exports.
+  "financials.read",
+  // Security events, suspicious logins, device/session and authentication incidents.
+  "security.events.read",
+  // Audit trails: staff actions and sensitive-data-access records. Read-only; the tables are append-only.
+  "audit.read",
+  // Suspicious-activity flags: raise, view status, and review (claim + decide). Review never blocks an
+  // account by itself; a restriction still goes through accounts.restrict and dual control.
+  "flags.create",
+  "flags.read",
+  "flags.review",
 ] as const;
 
 export type AdminPermission = (typeof ADMIN_PERMISSIONS)[number];
@@ -88,6 +99,9 @@ export const ROLE_PERMISSIONS: Record<AdminRole, readonly AdminPermission[]> = {
     "fees.read",
     "limits.read",
     "webhooks.read",
+    // Operations investigate, so they may raise and track a flag, but not decide one.
+    "flags.create",
+    "flags.read",
   ],
 
   finance: [
@@ -108,6 +122,10 @@ export const ROLE_PERMISSIONS: Record<AdminRole, readonly AdminPermission[]> = {
     "limits.manage",
     "webhooks.read",
     "webhooks.replay",
+    // Company-wide financial reports, revenue and inflows. Not granted to support.
+    "financials.read",
+    "flags.create",
+    "flags.read",
   ],
 
   compliance: [
@@ -125,6 +143,13 @@ export const ROLE_PERMISSIONS: Record<AdminRole, readonly AdminPermission[]> = {
     "accounts.restrict",
     "accounts.unrestrict",
     "limits.read",
+    // Security and Audit sit under Compliance: it sees security events and audit trails,
+    // and it reviews (approves/rejects) the flags Support and others raise.
+    "security.events.read",
+    "audit.read",
+    "flags.create",
+    "flags.read",
+    "flags.review",
   ],
 
   support: [
@@ -135,6 +160,10 @@ export const ROLE_PERMISSIONS: Record<AdminRole, readonly AdminPermission[]> = {
     "cards.read",
     "email.inbound.read",
     "email.campaigns.read",
+    // Support may flag a suspicious customer/transaction for Compliance or Risk and track its
+    // status, but cannot review/decide it, and cannot restrict an account.
+    "flags.create",
+    "flags.read",
   ],
 
   risk: [
@@ -146,6 +175,10 @@ export const ROLE_PERMISSIONS: Record<AdminRole, readonly AdminPermission[]> = {
     "accounts.restrict",
     "accounts.unrestrict",
     "limits.read",
+    "security.events.read",
+    "flags.create",
+    "flags.read",
+    "flags.review",
   ],
 
   technical: [

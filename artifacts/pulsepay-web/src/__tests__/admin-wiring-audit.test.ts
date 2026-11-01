@@ -132,6 +132,11 @@ const OPS_ONLY: Record<string, string> = {
   "/api/admin/diag/storage/self-test": "diagnostic, run by hand",
   "/api/admin/diag/webhook-failures": "diagnostic, run by hand",
 
+  "/api/admin/flags": "suspicious-activity flag queue; API-first, the review console screen is not built yet",
+  "/api/admin/flags/:id": "flag detail; API-first, console screen not built yet",
+  "/api/admin/flags/:id/claim": "flag review claim; API-first, console screen not built yet",
+  "/api/admin/flags/:id/decide": "flag review decision; API-first, console screen not built yet",
+
   "/api/admin/kyc/docs/backfill": "one-off backfill",
   "/api/admin/webhooks/enable-ip-allowlist": "infrastructure change, deliberately not one click",
 

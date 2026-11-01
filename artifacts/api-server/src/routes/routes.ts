@@ -526,6 +526,17 @@ import type { DualControlAction } from "../fourEyes";
 import { maskAdminTransfer, maskAdminUser } from "../piiMask";
 import { traceTransaction, traceToCsv } from "../admin/transactionTrace";
 import { searchCustomers, buildCustomerProfile } from "../admin/customerLookup";
+import {
+  createFlag,
+  listFlags,
+  getFlag,
+  claimFlag,
+  decideFlag,
+  FLAG_SUBJECT_TYPES,
+  FLAG_QUEUES,
+  FLAG_CATEGORIES,
+  FLAG_DECISIONS,
+} from "../admin/activityFlags";
 import { reconciliationExceptions } from "../bills/reconciliationExceptions";
 import { resolveStuckBill } from "../bills/resolveStuck";
 import { RECONCILIATION_REQUIRED } from "../migrate_reconciliation";
@@ -3159,12 +3170,13 @@ export async function registerRoutes(
     res.json(stats);
   });
 
-  app.get("/api/admin/users", resolveAdminCrossOriginAuth, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/users", resolveAdminCrossOriginAuth, isAdminMiddleware, requirePermission("customers.read"), async (_req, res) => {
     const allUsers = await storage.getAllUsers();
     res.json(allUsers.map(maskAdminUser));
   });
 
-  app.get("/api/admin/transactions", resolveAdminCrossOriginAuth, isAdminMiddleware, async (_req, res) => {
+  // The company-wide ledger, not one customer's history. Finance and auditors, not support.
+  app.get("/api/admin/transactions", resolveAdminCrossOriginAuth, isAdminMiddleware, requirePermission("financials.read"), async (_req, res) => {
     const allTxs = await storage.getAllTransactions();
     res.json(allTxs);
   });
@@ -3516,7 +3528,7 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/admin/users/:userId/suspend", isAdminMiddleware, requireNonSuperAdminTarget("userId"), dualControl(DUAL_CONTROL_ACTIONS.USER_UNSUSPEND), async (req: any, res) => {
+  app.patch("/api/admin/users/:userId/suspend", isAdminMiddleware, requirePermission("accounts.restrict"), requireNonSuperAdminTarget("userId"), dualControl(DUAL_CONTROL_ACTIONS.USER_UNSUSPEND), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const { suspend, reason } = req.body;
@@ -3662,7 +3674,7 @@ export async function registerRoutes(
       }
   });
 
-  app.get("/api/admin/users/:userId/details", isAdminMiddleware, async (req, res) => {
+  app.get("/api/admin/users/:userId/details", isAdminMiddleware, requirePermission("customers.read"), async (req, res) => {
     try {
       const { userId } = req.params;
       const [userRow] = await db.select().from(users).where(eq(users.id, userId));
@@ -4443,7 +4455,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/admin/cards/reconciliation", isAdminMiddleware, async (_req: any, res) => {
+  app.get("/api/admin/cards/reconciliation", isAdminMiddleware, requirePermission("cards.read"), async (_req: any, res) => {
     try {
       const drift = await executeRows(sql`
         SELECT d.*, vc.masked_number
@@ -6963,7 +6975,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/admin/kyc/docs/generate/:userId", isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/kyc/docs/generate/:userId", isAdminMiddleware, requirePermission("kyc.read"), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const [user] = await db.select({ kycDocPath: users.kycDocPath }).from(users).where(eq(users.id, userId));
@@ -10825,7 +10837,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/admin/cards/pci-status", isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/cards/pci-status", isAdminMiddleware, requirePermission("cards.read"), async (_req, res) => {
     try {
       const result: any = await db.execute(sql`
         SELECT
@@ -10851,7 +10863,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/admin/card-settings", isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/card-settings", isAdminMiddleware, requirePermission("cards.read"), async (_req, res) => {
     const settings = await db.select().from(cardSettings);
     res.json(settings);
   });
@@ -10914,7 +10926,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/admin/cards/fx-conversions", isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/cards/fx-conversions", isAdminMiddleware, requirePermission("cards.read"), async (req: any, res) => {
     try {
       const limit = Math.min(parseInt(String(req.query.limit ?? "100"), 10) || 100, 500);
       const rows = await db
@@ -10964,7 +10976,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/admin/card-transactions", isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/card-transactions", isAdminMiddleware, requirePermission("cards.read"), async (_req, res) => {
     const txs = await db.select().from(cardTransactions).orderBy(desc(cardTransactions.createdAt)).limit(200);
     res.json(txs);
   });
@@ -12838,7 +12850,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   });
 
 
-  app.get("/api/admin/audit-trails", isAdminMiddleware, async (req, res) => {
+  app.get("/api/admin/audit-trails", isAdminMiddleware, requirePermission("audit.read"), async (req, res) => {
     try {
       const limit = Math.min(Number(req.query.limit) || 200, 500);
       const trails = await db
@@ -17038,7 +17050,150 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
 const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
-  app.get("/api/admin/security-events", isAdminMiddleware, async (req: any, res) => {
+  /*
+   * Suspicious-activity flags. Support (and others with flags.create) raise them; Compliance or Risk
+   * (flags.review) claim and decide them. A decision records the outcome only — it never restricts the
+   * customer. Blocking still goes through accounts.restrict and dual control, so Support cannot block
+   * anyone and one reviewer cannot either.
+   */
+  const flagActor = (req: any) => ({
+    id: String(req.staff?.staffId ?? req.staff?.id ?? getUserId(req) ?? "unknown"),
+    name: (req.staff?.fullName ?? req.staff?.email ?? null) as string | null,
+  });
+  const canReviewFlags = (req: any): boolean => {
+    const roles: string[] = Array.isArray(req.staff?.roles) ? req.staff.roles : [];
+    return roles.some((r) => (ROLE_PERMISSIONS as Record<string, readonly string[]>)[r]?.includes("flags.review"));
+  };
+
+  app.post("/api/admin/flags", isAdminMiddleware, requirePermission("flags.create"), async (req: any, res) => {
+    try {
+      const subjectType = String(req.body?.subjectType ?? "").toUpperCase();
+      const queue = String(req.body?.queue ?? "").toUpperCase();
+      const category = String(req.body?.category ?? "").toUpperCase();
+      const subjectId = String(req.body?.subjectId ?? "").trim();
+      const reason = String(req.body?.reason ?? "").trim();
+      if (!(FLAG_SUBJECT_TYPES as readonly string[]).includes(subjectType)) {
+        return res.status(400).json({ code: "INVALID_SUBJECT_TYPE", message: `subjectType must be one of ${FLAG_SUBJECT_TYPES.join(", ")}.` });
+      }
+      if (!(FLAG_QUEUES as readonly string[]).includes(queue)) {
+        return res.status(400).json({ code: "INVALID_QUEUE", message: `queue must be one of ${FLAG_QUEUES.join(", ")}.` });
+      }
+      if (!(FLAG_CATEGORIES as readonly string[]).includes(category)) {
+        return res.status(400).json({ code: "INVALID_CATEGORY", message: `category must be one of ${FLAG_CATEGORIES.join(", ")}.` });
+      }
+      if (!subjectId) return res.status(400).json({ code: "SUBJECT_REQUIRED", message: "subjectId is required." });
+      if (reason.length < 10) {
+        return res.status(400).json({ code: "REASON_REQUIRED", message: "Describe why this is suspicious (at least 10 characters)." });
+      }
+      const actor = flagActor(req);
+      const flag = await createFlag({
+        subjectType: subjectType as any,
+        subjectId,
+        category: category as any,
+        reason,
+        queue: queue as any,
+        actorStaffId: actor.id,
+        actorName: actor.name,
+      });
+      await auditLog(req, "ACTIVITY_FLAG_RAISED", subjectType.toLowerCase(), subjectId, {
+        reference: flag.reference,
+        queue,
+        category,
+      });
+      return res.status(201).json({ flag });
+    } catch (e: any) {
+      return internalError(res, e, "Could not raise the flag");
+    }
+  });
+
+  app.get("/api/admin/flags", isAdminMiddleware, requirePermission("flags.read"), async (req: any, res) => {
+    try {
+      const reviewer = canReviewFlags(req);
+      const actor = flagActor(req);
+      const status = typeof req.query.status === "string" ? req.query.status.toUpperCase() : undefined;
+      const queue = typeof req.query.queue === "string" ? req.query.queue.toUpperCase() : undefined;
+      // A non-reviewer (e.g. Support) sees only the flags they raised, with their statuses.
+      const flags = await listFlags({
+        status,
+        queue,
+        raisedByStaffId: reviewer ? undefined : actor.id,
+      });
+      return res.json({ flags, canReview: reviewer });
+    } catch (e: any) {
+      return internalError(res, e, "Could not load flags");
+    }
+  });
+
+  app.get("/api/admin/flags/:id", isAdminMiddleware, requirePermission("flags.read"), async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ message: "Invalid flag id." });
+      const flag = await getFlag(id);
+      // A non-reviewer may only see their own flag; others 404 rather than confirm it exists.
+      if (!flag || (!canReviewFlags(req) && flag.raisedByStaffId !== flagActor(req).id)) {
+        return res.status(404).json({ message: "Flag not found." });
+      }
+      return res.json({ flag });
+    } catch (e: any) {
+      return internalError(res, e, "Could not load the flag");
+    }
+  });
+
+  app.post("/api/admin/flags/:id/claim", isAdminMiddleware, requirePermission("flags.review"), async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ message: "Invalid flag id." });
+      const actor = flagActor(req);
+      const result = await claimFlag({ id, actorStaffId: actor.id, actorName: actor.name });
+      if (!result.ok) {
+        if (result.reason === "not_found") return res.status(404).json({ message: "Flag not found." });
+        return res.status(409).json({ code: "INVALID_STATE", message: `This flag is ${result.status}, so it cannot be claimed.` });
+      }
+      await auditLog(req, "ACTIVITY_FLAG_CLAIMED", "activity_flag", String(id), { reference: result.flag.reference });
+      return res.json({ flag: result.flag });
+    } catch (e: any) {
+      return internalError(res, e, "Could not claim the flag");
+    }
+  });
+
+  app.post("/api/admin/flags/:id/decide", isAdminMiddleware, requirePermission("flags.review"), async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ message: "Invalid flag id." });
+      const decision = String(req.body?.decision ?? "").toUpperCase();
+      const note = String(req.body?.note ?? "").trim();
+      if (!(FLAG_DECISIONS as readonly string[]).includes(decision)) {
+        return res.status(400).json({ code: "INVALID_DECISION", message: `decision must be one of ${FLAG_DECISIONS.join(", ")}.` });
+      }
+      if (note.length < 5) {
+        return res.status(400).json({ code: "NOTE_REQUIRED", message: "Record why (at least 5 characters)." });
+      }
+      const actor = flagActor(req);
+      const result = await decideFlag({ id, decision: decision as any, note, actorStaffId: actor.id, actorName: actor.name });
+      if (!result.ok) {
+        if (result.reason === "not_found") return res.status(404).json({ message: "Flag not found." });
+        return res.status(409).json({
+          code: "INVALID_STATE",
+          message: `This flag is ${result.status}. Claim it for review before deciding.`,
+        });
+      }
+      await auditLog(req, "ACTIVITY_FLAG_DECIDED", "activity_flag", String(id), {
+        reference: result.flag.reference,
+        decision,
+      });
+      return res.json({
+        flag: result.flag,
+        note:
+          decision === "APPROVED"
+            ? "Recorded. To restrict this customer, use the account-restriction workflow, which needs a second approver."
+            : "Recorded. No restriction applied.",
+      });
+    } catch (e: any) {
+      return internalError(res, e, "Could not record the decision");
+    }
+  });
+
+  app.get("/api/admin/security-events", isAdminMiddleware, requirePermission("security.events.read"), async (req: any, res) => {
     try {
       const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? "100")) || 100, 1), 500);
       const offset = Math.max(parseInt(String(req.query.offset ?? "0")) || 0, 0);
@@ -17087,7 +17242,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.get("/api/admin/security-events/summary", isAdminMiddleware, async (_req: any, res) => {
+  app.get("/api/admin/security-events/summary", isAdminMiddleware, requirePermission("security.events.read"), async (_req: any, res) => {
     try {
       const rows = await db
         .select({ severity: securityEvents.severity, n: sql<number>`count(*)::int` })
@@ -17150,7 +17305,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.get("/api/admin/audit-log", isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/audit-log", isAdminMiddleware, requirePermission("audit.read"), async (req: any, res) => {
     try {
       const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
       const offset = Math.max(Number(req.query.offset) || 0, 0);
@@ -18620,7 +18775,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.get("/api/admin/gateway/inflows", isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/gateway/inflows", isAdminMiddleware, requirePermission("financials.read"), async (req: any, res) => {
     try {
       const days = parseInt(String(req.query.days ?? "30"));
       const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
@@ -19479,7 +19634,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     );
   })();
 
-  app.get("/api/admin/reconciliation", isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/reconciliation", isAdminMiddleware, requirePermission("financials.read"), async (req: any, res) => {
     try {
       const limit = Math.min(parseInt(req.query.limit as string) || 30, 90);
       const reports = await db.select().from(reconciliationReports).orderBy(desc(reconciliationReports.runDate)).limit(limit);
