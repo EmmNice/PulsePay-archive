@@ -81,12 +81,13 @@ jobs:
     # the job is already restricted to main below.
     environment: ${{ github.event.inputs.channel == 'production' && 'production' || 'preview' }}
     steps:
-      # A production OTA reaches every installed store build on its next launch, so it may only
-      # be published from main. Any other ref can still publish to preview/development.
-      - name: Production updates ship from main only
-        if: github.event.inputs.channel == 'production' && github.ref != 'refs/heads/main'
+      # Installed builds are subscribed to `preview` (see the channel input above), so an update
+      # there reaches every customer on their next launch, the same as production would. Both
+      # ship from main only. Other refs can still publish to development.
+      - name: Customer-facing updates ship from main only
+        if: github.event.inputs.channel != 'development' && github.ref != 'refs/heads/main'
         run: |
-          echo "::error::Production OTA updates can only be published from main (this run is on $GITHUB_REF)."
+          echo "::error::OTA updates to ${{ github.event.inputs.channel }} can only be published from main (this run is on $GITHUB_REF)."
           exit 1
 
       - uses: actions/checkout@v4
