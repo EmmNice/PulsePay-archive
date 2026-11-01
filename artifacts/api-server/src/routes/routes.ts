@@ -471,6 +471,7 @@ import {
 import {
   authLimiter,
   financialLimiter,
+  identityVerificationLimiter,
   pinVerifyLimiter,
   otpLimiter,
   inactivityCheck,
@@ -2604,7 +2605,7 @@ export async function registerRoutes(
   // The one identity-verification service: face-check sheet endpoints (identity/verificationRoutes.ts).
   registerVerificationRoutes(app, {
     isAuthenticated,
-    limiter: financialLimiter,
+    limiter: identityVerificationLimiter,
     publicOrigin: () => (process.env.APP_URL || "https://pulsepay.com.ng").trim(),
   });
 

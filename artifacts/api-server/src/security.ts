@@ -147,6 +147,25 @@ export const pinVerifyLimiter = rateLimit({
   },
 });
 
+/**
+ * Face-check sheet (identity/verificationRoutes.ts): 120 calls / 5 minutes per user, in its OWN
+ * bucket. The app polls `/confirm` while bytID decides, so sharing `financialLimiter` (10/min across
+ * every money route) refused the polling and then the payment the check was for. Tries are bounded
+ * elsewhere: 3 per challenge, and 3 failed challenges in 24 hours stop new checks.
+ */
+export const identityVerificationLimiter = rateLimit({
+  store: sharedRateLimitStore("identity-verification"),
+  windowMs: 5 * 60_000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    req.session?.userId ?? req.localUser?.id ?? "unauthenticated",
+  message: {
+    message: "Too many face-check requests. Please wait a few minutes and try again.",
+  },
+});
+
 /** Auth endpoint guard — 10 attempts per 15 minutes per IP */
 export const authLimiter = rateLimit({
   store: sharedRateLimitStore("auth"),

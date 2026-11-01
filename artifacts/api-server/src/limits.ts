@@ -571,7 +571,7 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
         limit: perTransaction,
         message:
           `A ${formatLimit(CBN_REACTIVATION_DAILY_LIMIT)} per-transaction limit applies to your ` +
-          `account for 24 hours after a new device or a new phone number, as required by CBN regulations. ` +
+          `account for 24 hours after a new device (a CBN rule) or a new phone number (the same safeguard). ` +
           `Your normal limit comes back automatically.`,
       };
     }
@@ -598,7 +598,7 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
       remaining,
       message:
         (inReactivationWindow && daily === CBN_REACTIVATION_DAILY_LIMIT
-          ? `For 24 hours after a new device or a new phone number you can send up to ${formatLimit(daily)} in total (CBN rule). `
+          ? `For 24 hours after a new device (a CBN rule) or a new phone number (the same safeguard) you can send up to ${formatLimit(daily)} in total. `
           : `Daily transaction limit of ${formatLimit(daily)} reached. `) +
         `You have ${formatLimit(remaining)} remaining today.` +
         (!inReactivationWindow && !isBusiness && ctx.tier < 3
