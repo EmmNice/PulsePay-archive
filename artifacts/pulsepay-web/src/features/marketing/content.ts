@@ -437,7 +437,7 @@ export const LANDING = {
     cta: { label: "Get your card", href: "/signup" },
     hint: "hover the cards",
     hintTouch: "tap the cards",
-    fees: (naira: string, dollar: string) => `Naira card: ${naira}. Dollar card: ${dollar}.`,
+    points: ["Naira and dollar cards", "Freeze or unfreeze in one tap", "Every card payment in your history"],
   },
   bills: {
     title: ["Pay bills", "without the queue"],

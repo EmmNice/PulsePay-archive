@@ -259,7 +259,6 @@ export function LandingEveryday() {
 
 export function LandingCards() {
   const c = LANDING.cards;
-  const fees = useLiveFees();
   const [open, setOpen] = useState(false);
   return (
     <section className="lp-night lp-band overflow-hidden" aria-labelledby="cards-title">
@@ -298,9 +297,13 @@ export function LandingCards() {
         </p>
       </div>
 
-      {fees.ready && fees.ngnCard && fees.usdCard ? (
-        <p className="lp-wrap mt-6 text-center text-sm text-white/70">{c.fees(fees.ngnCard, fees.usdCard)}</p>
-      ) : null}
+      <ul className="lp-wrap lp-reveal mt-8 flex flex-wrap justify-center gap-2" aria-label="What the cards do">
+        {c.points.map((p) => (
+          <li key={p} className="inline-flex items-center gap-2 rounded-full border border-white/20 px-4 py-2 text-sm text-white/90">
+            <Check className="h-4 w-4 text-primary" /> {p}
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }
@@ -436,7 +439,9 @@ export function LandingReceive() {
 
 export function LandingFees() {
   const f = LANDING.fees;
-  const { rows, ready } = useLiveFees();
+  const live = useLiveFees();
+  const ready = live.ready;
+  const rows = live.rows?.filter((r) => r.label !== FEES.rows.usdCard && r.label !== FEES.rows.ngnCard) ?? null;
   const { isLoading } = usePublicPricing();
   return (
     <section id="fees" className="lp-band scroll-mt-16 bg-muted/60" aria-labelledby="fees-title">
