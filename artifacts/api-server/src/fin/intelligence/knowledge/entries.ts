@@ -66,7 +66,6 @@ const REVIEW_HALF_YEAR = "2027-04-30";
 const PULSEPAY_GUIDANCE: KnowledgeSource = { name: "PulsePay financial guidance (internal)", url: "https://pulsepay.com.ng/learn" };
 
 export const KNOWLEDGE: readonly KnowledgeEntry[] = [
-  // ── Tax ───────────────────────────────────────────────────────────────────
   {
     id: "tax-nta-2025-bands",
     title: "Personal income tax bands (Nigeria Tax Act 2025)",
@@ -110,7 +109,6 @@ export const KNOWLEDGE: readonly KnowledgeEntry[] = [
     reviewAfter: REVIEW_YEARLY,
   },
 
-  // ── Pension and statutory deductions ──────────────────────────────────────
   {
     id: "pension-contributory-scheme",
     title: "Contributory pension scheme",
@@ -166,7 +164,6 @@ export const KNOWLEDGE: readonly KnowledgeEntry[] = [
     reviewAfter: REVIEW_HALF_YEAR,
   },
 
-  // ── Banking safety ────────────────────────────────────────────────────────
   {
     id: "ndic-deposit-insurance",
     title: "Deposit insurance (NDIC)",
@@ -210,7 +207,6 @@ export const KNOWLEDGE: readonly KnowledgeEntry[] = [
     reviewAfter: REVIEW_HALF_YEAR,
   },
 
-  // ── Debt and lending ──────────────────────────────────────────────────────
   {
     id: "deon-loan-app-regulation",
     title: "Loan apps and digital lenders (FCCPC DEON Regulations 2025)",
@@ -283,7 +279,6 @@ export const KNOWLEDGE: readonly KnowledgeEntry[] = [
     reviewAfter: REVIEW_YEARLY,
   },
 
-  // ── Saving and emergencies ────────────────────────────────────────────────
   {
     id: "emergency-fund-guideline",
     title: "Emergency fund",
@@ -334,7 +329,6 @@ export const KNOWLEDGE: readonly KnowledgeEntry[] = [
     reviewAfter: REVIEW_YEARLY,
   },
 
-  // ── Household realities ───────────────────────────────────────────────────
   {
     id: "annual-rent-sinking-fund",
     title: "Saving for rent paid yearly",
@@ -397,7 +391,6 @@ export const KNOWLEDGE: readonly KnowledgeEntry[] = [
     reviewAfter: REVIEW_YEARLY,
   },
 
-  // ── Investing and risk ────────────────────────────────────────────────────
   {
     id: "investment-basics",
     title: "Before investing",
@@ -455,7 +448,6 @@ export const KNOWLEDGE: readonly KnowledgeEntry[] = [
     reviewAfter: REVIEW_HALF_YEAR,
   },
 
-  // ── Insurance ─────────────────────────────────────────────────────────────
   {
     id: "insurance-basics",
     title: "Insurance",

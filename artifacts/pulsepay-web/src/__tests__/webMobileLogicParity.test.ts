@@ -175,9 +175,8 @@ describe("toUserMessage agrees on both platforms", () => {
 });
 
 /*
- * Money and security rules are no longer copied between the apps, so "both copies agree" is replaced
- * by the stronger property: there is only one copy. Each rule lives in a shared package and neither app
- * may grow its own again.
+ * Money and security rules live in shared packages, so these tests check that neither app keeps
+ * its own copy.
  */
 describe("business rules have one implementation", () => {
   const SHARED: Array<{ rule: string; pkg: string; mustNotExist: string[] }> = [

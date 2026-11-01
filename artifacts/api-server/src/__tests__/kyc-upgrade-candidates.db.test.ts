@@ -23,17 +23,16 @@ beforeAll(async () => {
       id text PRIMARY KEY,
       kyc_tier integer NOT NULL DEFAULT 0,
       identity_status varchar,
-      -- The dedicated pending clock. updated_at is a generic row-touch column, and
-      -- using it as the clock is what let a customer be neither polled nor reported.
+      -- Dedicated pending clock. updated_at changes on any row touch, so it cannot
+      -- serve as the clock without customers being neither polled nor reported.
       identity_pending_since timestamptz,
       updated_at timestamptz,
       postal_code                   varchar
     );
     /*
-     * provider defaults to 'psb' HERE ONLY, so the many fixtures below can stay
-     * positional and readable. Production defaults to 'legacy'; that is not a property
-     * of the reconciler, and the property that IS -- that a legacy account is never
-     * polled against 9PSB -- is proven by an explicit 'legacy' fixture further down.
+     * provider defaults to 'psb' only in this fixture so the inserts below stay short.
+     * Production defaults to 'legacy'. A legacy account is never polled against 9PSB,
+     * which an explicit 'legacy' fixture below covers.
      */
     CREATE TABLE virtual_accounts (
       account_number text PRIMARY KEY,
@@ -112,9 +111,8 @@ describe("the shipped query selects exactly who it should", () => {
         VALUES ('stuck', 1, 'PENDING', now() - interval '20 days');
       INSERT INTO virtual_accounts VALUES ('1000000001', 'stuck');
 
-      -- Submitted 5 minutes ago. 9PSB retry a webhook 5 times, so the delivery
-      -- sequence may still be in progress; polling now would spend a billable call to
-      -- learn something already on its way.
+      -- Submitted 5 minutes ago. 9PSB retry a webhook 5 times, so a poll now would be
+      -- a billable call for a result that may still arrive.
       INSERT INTO users (id, kyc_tier, identity_status, updated_at)
         VALUES ('fresh', 1, 'PENDING', now() - interval '5 minutes');
       INSERT INTO virtual_accounts VALUES ('1000000002', 'fresh');
@@ -174,8 +172,7 @@ describe("the shipped query selects exactly who it should", () => {
 describe("the ordering and the cap are real, not intended", () => {
   it("returns the longest-waiting customer first", async () => {
     await client.exec(`
-      -- Just past the 30-minute grace period, which is set to outlast 9PSB's five
-      -- webhook retry attempts rather than race them.
+      -- Just past the 30-minute grace period, which outlasts 9PSB's five webhook retries.
       INSERT INTO users (id, kyc_tier, identity_status, updated_at)
         VALUES ('recent', 1, 'PENDING', now() - interval '40 minutes');
       INSERT INTO virtual_accounts VALUES ('2000000001', 'recent');

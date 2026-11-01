@@ -70,18 +70,15 @@ postal_code                   varchar
       provider_transaction_id text,
       provider_reference text,
       provider_event_type text,
-      -- Merchant identity, added with migrate_card_merchants.ts. Present here
-      -- because drizzle selects every column in the schema, so a table without
-      -- them fails the SELECT rather than just the INSERT.
+      -- Merchant columns from migrate_card_merchants.ts. Drizzle selects every
+      -- declared column, so without them reads fail as well as writes.
       merchant_name text,
       merchant_key text,
       merchant_mcc text,
       merchant_mid text,
       merchant_city text,
       merchant_country text,
-      -- Recurrence, added with migrate_recurring_charges.ts. Same reason as the
-      -- merchant columns above: drizzle selects every column the schema declares, so a
-      -- table without these fails reads as well as writes.
+      -- Recurrence columns from migrate_recurring_charges.ts, needed for the same reason.
       provider_category text,
       is_recurring boolean NOT NULL DEFAULT FALSE,
       recurring_reason text,

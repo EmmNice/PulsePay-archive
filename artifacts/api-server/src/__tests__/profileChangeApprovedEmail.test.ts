@@ -1,14 +1,6 @@
-// Approving a change-of-name or date-of-birth form confirms it to the customer, automatically, and
-// without promising anything that will not happen.
-//
-// ## The claim that was in it
-//
-// "If you hold a PulsePay card, it will be updated with your new name automatically."
-//
-// That cannot happen. The name is embossed when the card is made and the card provider has no rename
-// operation — `updateCustomerContact` takes an email and a phone number and nothing else — so an
-// existing card keeps the name it was made with until it is replaced. A customer told their card would
-// update, who then looks at the old name on it, has been given a reason to distrust the rest.
+// Approving a change-of-name or date-of-birth form confirms it to the customer without promising
+// anything that will not happen. A card keeps its embossed name until replaced: the card provider has
+// no rename operation (`updateCustomerContact` takes only email and phone).
 
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -32,8 +24,7 @@ describe("the confirmation email", () => {
   });
 
   it("names no banking or card partner", () => {
-    // The customer does not need to know who issues the account number or the plastic, and naming a
-    // partner in customer copy becomes wrong the day the partner changes.
+    // Customer copy does not name partners; it would go stale when a partner changes.
     expect(nameEmail).not.toMatch(/9PSB|9 Payment Service|Swerv/i);
   });
 
@@ -57,8 +48,7 @@ describe("what it says about the card is the recorded outcome, never an assumpti
   });
 
   it("says a replacement is needed, plainly, when that is the actual outcome", () => {
-    // The issuer has no rename operation, so the card they hold cannot show the new name. Saying
-    // otherwise leaves a customer staring at the old name wondering whether the change worked.
+    // The issuer has no rename operation, so an existing card cannot show the new name.
     const email = profileChangeApprovedEmailHtml("Godson", SUMMARY, {
       nameChanged: true,
       card: "REPLACEMENT_REQUIRED",
@@ -120,7 +110,7 @@ describe("the approval path sends it", () => {
   });
 
   it("addresses them by their NEW first name when the name changed", () => {
-    // Greeting a customer by the name they just replaced would undercut the whole message.
+    // Greet the customer by the new name, not the one they replaced.
     expect(routes).toMatch(/nameWasRequested \? intendedName\.firstName : user\.firstName/);
   });
 });

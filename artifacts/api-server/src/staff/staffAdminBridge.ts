@@ -22,10 +22,8 @@ export interface StaffAdminFlags {
   isSupportAdmin: boolean;
   isCardAdmin: boolean;
   /**
-   * Not derived from roles — it is a property of the account, not of what it is allowed to do.
-   *
-   * Carried on the flags so an authorization decision has the whole actor in one object. A check that
-   * has to fetch this separately is a check somebody will forget to make.
+   * A property of the account, not derived from roles. Carried on the flags so an authorization
+   * check has the whole actor in one object and need not fetch it separately.
    */
   isTestActor: boolean;
 }

@@ -1,13 +1,7 @@
 /*
- * Independent check of the transfer, not using the transfer's own bookkeeping.
- *
- * Two things the row-count comparison inside db-transfer cannot tell us:
- *
- *   1. Whether the MONEY is identical. Row counts matching is necessary, not sufficient —
- *      a numeric column arriving truncated would keep the count and change the balance.
- *   2. Whether the source took WRITES while the transfer ran. The application is live, so
- *      anything written after the dump began is not in the copy. If the source total has
- *      moved since, the transfer has to be redone.
+ * Independent check of a db-transfer, without its own bookkeeping. Matching row counts do not
+ * prove the money is identical (a truncated numeric keeps the count), and the live source may
+ * take writes after the dump began; if the source total has moved since, redo the transfer.
  */
 import pg from "pg";
 const { Client } = pg;

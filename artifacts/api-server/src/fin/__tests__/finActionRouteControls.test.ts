@@ -1,12 +1,7 @@
-// The controls around the confirm route, and what Fin's audit trail is allowed to contain.
+// The controls around the confirm route, and what Fin's audit trail may contain.
 //
-// Two separate concerns, together because both are about the request boundary rather than about what
-// an action does once it is executing.
-//
-// The audit assertions matter more than they look. `logSecurityEvent` stores `details` verbatim — it
-// applies no redaction of its own — so the only thing standing between an action payload and a
-// permanent row containing a PIN or an account number is `safeDetail`. It is an allowlist, and these
-// tests are what stop it quietly becoming a denylist later.
+// `logSecurityEvent` stores `details` verbatim with no redaction, so `safeDetail` is all that keeps
+// a PIN or account number out of the audit table. These tests keep it an allowlist.
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
@@ -62,8 +57,8 @@ describe("the confirm route is guarded", () => {
   });
 
   it("accepts no endpoint, method or URL from the client", () => {
-    // The action id is the whole input. A client-supplied endpoint would be a request to proxy an
-    // arbitrary call through Fin's confirmation UI.
+    // The action id is the whole input. A client-supplied endpoint would let Fin's confirmation UI proxy
+    // an arbitrary call.
     expect(confirmHandler).not.toMatch(/req\.body\.(endpoint|method|url|path)/);
   });
 
@@ -121,8 +116,7 @@ describe("Fin's rate limits survive more than one instance", () => {
 
   it("no longer leaves the chat limiter on the in-process default", () => {
     const chat = routes.slice(routes.indexOf("const aiChatLimiter"), routes.indexOf("const finWriteLimiter"));
-    // An in-memory limiter advertises a number it cannot hold: two instances double it, and the way
-    // to defeat it is to scale the service up.
+    // An in-memory limiter doubles with two instances, so scaling up would defeat it.
     expect(chat).toContain('sharedRateLimitStore("fin-chat")');
     expect(chat).toContain("keyGenerator");
   });
@@ -145,8 +139,8 @@ describe("Fin's rate limits survive more than one instance", () => {
   });
 
   it("keys the buckets by user, not by IP", () => {
-    // These routes are all authenticated, the cost is per account, and an IP key would punish
-    // everyone behind one mobile carrier NAT.
+    // These routes are authenticated and the cost is per account; an IP key would punish everyone
+    // behind one mobile carrier NAT.
     expect(routes).toContain("const finLimitKey = (req: any) =>");
     expect(routes).toMatch(/finLimitKey[\s\S]{0,200}session\?\.userId/);
   });
@@ -191,8 +185,7 @@ describe("the audit trail carries no sensitive data", () => {
   });
 
   it("never records a financial amount", () => {
-    // The figures belong in the record's own table, which has its own history. Duplicating them
-    // here would spread the same data across more tables and add nothing.
+    // The figures belong in the record's own table, which has its own history.
     const detail = safeDetail({
       kind: "create_auto_fund",
       amount: 20_000,
@@ -205,8 +198,7 @@ describe("the audit trail carries no sensitive data", () => {
   });
 
   it("ignores a key it has not been taught, rather than logging it", () => {
-    // An allowlist, not a denylist: a field added to a payload next quarter does not silently start
-    // appearing in the audit log.
+    // An allowlist, so a new payload field does not start appearing in the audit log.
     expect(safeDetail({ somethingNew: "surprise", kind: "create_goal" } as Record<string, unknown>)).toBe(
       "kind=create_goal",
     );
@@ -268,8 +260,7 @@ describe("the data-access trail is proportionate", () => {
   });
 
   it("leaves the data-access layer itself free of logging calls", () => {
-    // Logging inside each accessor would produce a dozen rows per question, which is a table nobody
-    // inspects — the appearance of oversight rather than the substance.
+    // Logging inside each accessor would write a dozen rows per question that nobody inspects.
     const dataAccess = stripComments(read("fin/dataAccess.ts"));
     expect(dataAccess).not.toContain("logSecurityEvent");
   });

@@ -157,10 +157,8 @@ describe.skipIf(!ENABLED)("Tier 2 upgrade lifecycle (real database)", () => {
     const deadline = Date.now() + timeoutMs;
     let snapshot: string[] = [];
     while (Date.now() < deadline) {
-      // Processing rows only. Since the pipeline began writing a pre-auth RECEIPT row
-      // (`receipt_<ref>`, status auth_ok / rejected_bad_auth) before authenticating, waiting for
-      // every row to be terminal could never succeed: a receipt records authentication, not
-      // processing, and stays auth_ok by design.
+      // Processing rows only. The pre-auth receipt row (`receipt_<ref>`, auth_ok / rejected_bad_auth)
+      // records authentication, not processing, and stays auth_ok.
       const rows = await db
         .select({ status: webhookLogs.status, ref: webhookLogs.eventRef })
         .from(webhookLogs);

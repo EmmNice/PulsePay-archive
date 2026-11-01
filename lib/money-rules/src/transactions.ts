@@ -1,11 +1,8 @@
 import { toKobo, fromKobo, toMoneyNumber } from "./kobo";
 
 /**
- * What a ledger row IS — its category, which way the money went, and whether it left the customer at
- * all — and the totals built on top of that.
- *
- * Icons are not here. They are presentation, and each platform maps a category to its own icon set.
- * Everything that decides a NUMBER the customer sees is here, once.
+ * Classification of ledger rows (category, direction, whether internal) and the totals built on it.
+ * Every number the customer sees is decided here; icons are left to each platform.
  */
 export type TxDirection = "in" | "out";
 
@@ -27,12 +24,7 @@ export interface TxClassification {
   label: string;
   category: TxCategory;
   direction: TxDirection;
-  /**
-   * Money that moved between the customer's own balances — wallet to card, wallet to vault.
-   *
-   * Excluded from every spending and income total. Moving ₦50,000 into savings is not spending
-   * ₦50,000, and a history screen that says it is has told the customer they are poorer than they are.
-   */
+  /** Movement between the customer's own balances (wallet to card or vault). Excluded from all totals. */
   internal?: boolean;
 }
 
@@ -113,18 +105,15 @@ export interface ClassifiableTransaction {
   fromWalletId?: number | null;
   toWalletId?: number | null;
   /**
-   * Set by the SERVER when the other side is a PulsePay customer (api-server
-   * transactions/counterparty.ts). Never inferred on a client from a name or a bank string.
+   * Set by the server when the other side is a PulsePay customer (api-server
+   * transactions/counterparty.ts). Never inferred on a client from a name or bank.
    */
   counterpartyIsPulsePay?: boolean | null;
 }
 
 /**
- * Bank-rail rows the server has proven were between two PulsePay customers.
- *
- * Re-labelled as the PulsePay transfers they are. Category and label change; direction does not,
- * and neither does anything that decides an amount or a total — so web, mobile and the statement
- * still add up identically.
+ * Labels for bank-rail rows the server has proven were between two PulsePay customers. Only label
+ * and category change, so totals on web, mobile and the statement still match.
  */
 const PEER_RELABEL: Readonly<Record<string, TxClassification>> = {
   funding: { label: "Transfer received", category: "transfer", direction: "in" },
@@ -173,11 +162,8 @@ export function txDirection(tx: ClassifiableTransaction, myWalletId?: number | n
 }
 
 /**
- * Whether the money definitely moved.
- *
- * A strict SUBSET of the server's settled set (`fin/categorise.ts`): a client must never count a row
- * the server would not. `pending`, `processing` and `failed` are not settled — the money has not moved,
- * or did not.
+ * Whether the money definitely moved. Must stay a subset of the server's settled set
+ * (`fin/categorise.ts`) so a client never counts a row the server would not.
  */
 export function isSettled(tx: Pick<ClassifiableTransaction, "status">): boolean {
   const s = String(tx.status ?? "").trim().toLowerCase();
@@ -190,18 +176,15 @@ export interface HistoryTotals {
   net: number;
   /** Rows that contributed to the totals. */
   countedRows: number;
-  /** Settled moves between the customer's own balances — not income, not spending. */
+  /** Settled moves between the customer's own balances, counted as neither income nor spending. */
   internalRows: number;
-  /** Pending, processing or failed — shown in the list, never in a total. */
+  /** Pending, processing or failed rows, shown in the list but never in a total. */
   unsettledRows: number;
 }
 
 /**
- * "Spent", "Received" and "Net" for a list of transactions.
- *
- * Both clients used to total EVERY row: a failed transfer counted as money spent, a pending one as
- * money gone, and moving savings into a vault as spending. This counts only settled rows that left or
- * reached the customer, in kobo.
+ * "Spent", "Received" and "Net" for a list of transactions. Counts only settled, non-internal rows,
+ * summed in kobo.
  */
 export function historyTotals(
   txs: readonly ClassifiableTransaction[],

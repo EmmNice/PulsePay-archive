@@ -1,40 +1,11 @@
-// Fee and charge detail, itemised.
+// Itemised fee and charge detail for Fin.
 //
-// Fin could already state a fee TOTAL, because "Fees and charges" is one of the categories
-// netMoneyFlow() returns. What it could not do was answer the obvious follow-up — "what were
-// they for?" — because the individual rows never left the ledger. The customer was sent to the
-// transaction list to do by hand something PulsePay already knew.
-//
-// Two rules shape this module, and both exist to stop Fin stating a fee figure that contradicts
-// a figure it stated a moment earlier.
-//
-// ## 1. The total here MUST equal the "Fees and charges" category total
-//
-// So the arithmetic is netMoneyFlow()'s arithmetic, deliberately duplicated: settled rows only,
-// fee refunds subtracted rather than listed as income, floored at zero. If this module summed
-// fees its own way, a customer asking "how much in fees?" and "what were my fees for?" would get
-// two different totals from the same assistant in the same conversation, and neither would be
-// trustworthy afterwards.
-//
-// ## 2. A transfer fee is NOT one of these rows
-//
-// `applyTransferFee` writes the margin to `platform_revenue` and folds it into the ledger amount
-// of the `bank_transfer` row (`total = amount + fee`, routes.ts). So a transfer fee is already
-// counted inside the Transfers category and appears nowhere in the fee category. Adding it to the
-// fee total would double-count it against Transfers; omitting it entirely would understate what
-// the customer actually paid to move money.
-//
-// It is therefore reported as a SEPARATE window with an explicit "already inside Transfers"
-// caveat, sourced from `bank_transfers.fee` — which is the only authoritative per-transfer record
-// of it. See buildTransferFeeWindow.
-//
-// ## Why `typeEstablished` exists
-//
-// A charge whose type is not in FEE_LABELS gets `typeEstablished: false`, and the prompt turns
-// that into "the available data doesn't specify the exact fee type". The alternative — passing
-// the raw column value through, or letting the model pick the likeliest-sounding reason — is how
-// an assistant invents a reason for taking someone's money. The labels below are PulsePay's own
-// statement wording, not new prose, so a fee is described the same way here as on the statement.
+// The total must equal netMoneyFlow()'s "Fees and charges" category: settled rows only, fee
+// refunds subtracted, floored at zero. Transfer fees are not fee rows; `applyTransferFee` folds
+// them into the `bank_transfer` ledger amount, so they sit inside Transfers. They are reported as
+// a separate window from `bank_transfers.fee` (see buildTransferFeeWindow).
+// A type missing from FEE_LABELS gets `typeEstablished: false` rather than a guessed label.
+// Labels match the statement wording.
 
 import { categorise, isSettled, type CategorisableTransaction } from "./categorise.js";
 
@@ -47,12 +18,8 @@ function round2(value: number): number {
 export const MAX_FEE_CHARGES = 25;
 
 /**
- * Human wording per fee type, taken from the statement renderer so the two agree.
- *
- * A type absent from this map is NOT given an invented label — it becomes
- * `typeEstablished: false`. feesReconcile.test.ts asserts every member of FEE_TYPES is
- * present, so adding a fee type without wording fails the build rather than silently
- * degrading every fee answer.
+ * Wording per fee type, taken from the statement renderer.
+ * feesReconcile.test.ts asserts every FEE_TYPES member is present here.
  */
 export const FEE_LABELS: Readonly<Record<string, string>> = {
   card_maintenance_fee: "Card maintenance fee",
@@ -74,22 +41,11 @@ export interface FeeCharge {
   type: string;
   /** PulsePay's own wording, or "" when the type is not established. */
   label: string;
-  /**
-   * Whether the ledger records WHAT KIND of fee this is.
-   *
-   * False only when a type reaches the fee category without wording in FEE_LABELS — which cannot
-   * happen today (feesReconcile asserts every FEE_TYPES member is labelled) and is the point:
-   * when someone adds a fee type and forgets the wording, the charge degrades to "type not
-   * recorded" instead of being rendered with a guessed or raw internal name.
-   */
+  /** Whether the fee type has wording in FEE_LABELS. False renders as "type not recorded". */
   typeEstablished: boolean;
   /**
-   * Whether anything ties this charge to a particular transaction.
-   *
-   * This is the uncertainty that actually occurs. A fee row carries a type, so Fin can say what
-   * KIND of charge it was, but a row with neither a narration nor a reference cannot be linked to
-   * the payment that caused it. Saying "this ₦500 was the fee on your DStv payment" on that
-   * evidence is a guess, and the customer would act on it.
+   * Whether a narration or reference ties this charge to a particular transaction.
+   * Without one, Fin must not attribute the fee to a specific payment.
    */
   linkEstablished: boolean;
   note: string;
@@ -131,11 +87,8 @@ function isoDay(value: Date | string | null | undefined): string {
 }
 
 /**
- * Strip a reference that could carry an account, card or phone number.
- *
- * Internal references (`PP-XFER-441`, `VAULT-AF-12-20260927T0900`) are useful to quote at
- * support and survive this. `redactForModel` would also catch a long digit run downstream;
- * doing it here as well means the context object itself never holds one.
+ * Strip a reference that could carry an account, card or phone number (10+ digits).
+ * Internal references such as `PP-XFER-441` survive. `redactForModel` also checks downstream.
  */
 export function sanitiseReference(raw: unknown): string {
   const value = String(raw ?? "").trim();
@@ -151,9 +104,7 @@ function safeNote(tx: CategorisableTransaction): string {
 
 /**
  * Itemise the fee category for one window.
- *
- * `transactions` must already be filtered to the window; `label`, `from` and `to` are carried
- * through verbatim so the prompt can state the window alongside every figure.
+ * `transactions` must already be filtered to the window; `label`, `from` and `to` pass through unchanged.
  */
 export function buildFeeWindow(params: {
   label: string;
@@ -171,9 +122,7 @@ export function buildFeeWindow(params: {
   const charges: FeeCharge[] = [];
 
   for (const tx of params.transactions) {
-    // Unsettled rows are excluded for the same reason netMoneyFlow excludes them: an
-    // outcome that has not happened is not a charge. Including one here would put this
-    // total above the category total.
+    // Unsettled rows are excluded, as in netMoneyFlow, so the totals match.
     if (!isSettled(tx)) continue;
 
     const cat = categorise(tx);
@@ -183,8 +132,7 @@ export function buildFeeWindow(params: {
     if (amount === 0) continue;
 
     if (cat.flow === "refund") {
-      // Only a refund that offsets fees comes off the fee total. A bill refund or a bare
-      // reversal offsets nothing and is not a fee event at all.
+      // Only a refund that offsets fees reduces the fee total.
       if (cat.offsets !== "fees") continue;
       refundedTotal += amount;
       refundCount += 1;
@@ -254,11 +202,8 @@ export interface TransferFeeRecord {
 }
 
 /**
- * Total the fees charged on external bank transfers in one window.
- *
- * Sourced from `bank_transfers.fee`, the only per-transfer record of the margin. Reported
- * separately from buildFeeWindow because this money is already counted inside the Transfers
- * category — see the module header.
+ * Total the fees charged on external bank transfers in one window, from `bank_transfers.fee`.
+ * Separate from buildFeeWindow because this money is already inside the Transfers category.
  */
 export function buildTransferFeeWindow(params: {
   label: string;

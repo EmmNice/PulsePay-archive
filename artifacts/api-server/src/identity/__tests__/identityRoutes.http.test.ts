@@ -6,12 +6,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { createIdentityTestDb, truncateIdentity } from "./pgliteHarness";
 
 /**
- * The identity HTTP surface, end to end over a real socket.
- *
- * The customer and staff gates are stand-ins (the real ones are covered by their own suites and by
- * adminRouteGuards.test.ts), but the PERMISSION decision uses the real `hasPermission` table, the
- * rate limiters are the real limiters on an in-memory store, and the database is PGlite with the
- * real DDL. Biometric outcomes come from the SIMULATED provider.
+ * The identity HTTP surface, end to end over a real socket. Customer and staff gates are stubs
+ * (see adminRouteGuards.test.ts); permissions use the real `hasPermission` table, rate limiters
+ * run on an in-memory store, the database is PGlite with the real DDL, and biometric outcomes come
+ * from the simulated provider.
  */
 
 const { client, db: testDb } = await createIdentityTestDb();
@@ -75,7 +73,7 @@ const requirePermission = (p: any): express.RequestHandler => (req: any, res, ne
   res.status(403).json({ code: "STAFF_FORBIDDEN" });
 };
 
-// The REAL four-eyes middleware over an in-memory store; a test approves a draft by hand.
+// The real four-eyes middleware over an in-memory store; a test approves a draft by hand.
 const { requireDualControl, DUAL_CONTROL_ACTIONS } = await import("../../fourEyes");
 const drafts = new Map<number, any>();
 const dualStore = {

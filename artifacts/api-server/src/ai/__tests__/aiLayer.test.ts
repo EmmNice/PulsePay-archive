@@ -79,9 +79,9 @@ const ENV_KEYS = [
   "AWS_ACCESS_KEY",
   "AWS_SECRET_KEY",
   "AWS_PROFILE",
-  // Ambient-role variables the credential check also reads. A host that runs the suite with a
-  // container or web-identity role (ECS, CodeBuild, this sandbox) would otherwise make every
-  // "nothing is configured" assertion see a configured Bedrock.
+  // Ambient-role variables the credential check also reads. On a host with a container or
+  // web-identity role (ECS, CodeBuild) every "nothing is configured" assertion would otherwise
+  // see a configured Bedrock.
   "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
   "AWS_CONTAINER_CREDENTIALS_FULL_URI",
   "AWS_WEB_IDENTITY_TOKEN_FILE",
@@ -235,8 +235,8 @@ describe("AIService.askGeneralAssistant", () => {
     expect(result.degraded).toBe(true);
     expect(result.reason).toBe("RATE_LIMITED");
     expect(result.reply).not.toMatch(/throttl/i);
-    // No dead ends: not the provider name, not "live chat" (this screen), and not a "Talk to a human"
-    // button that no longer exists now escalation is the assistant's job. Ask them to retry shortly.
+    // No provider name, no "live chat" (this screen) and no "Talk to a human" button, since escalation
+    // is handled by the assistant. The reply asks them to retry shortly.
     expect(result.reply).not.toMatch(/talk to a human/i);
     expect(result.reply).not.toMatch(/live chat/i);
     expect(result.reply).toMatch(/send your message again/i);

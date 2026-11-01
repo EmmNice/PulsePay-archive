@@ -62,8 +62,7 @@ export function extractAmounts(text: string): FoundAmount[] {
 
 /**
  * Whether an amount is stated per year: "₦6m a year", "₦6m per annum", "₦6m p.a.", "annual salary of ₦6m".
- * Anchored to the words right next to the amount, so "₦100,000 a month. How much PAYE…" is monthly:
- * an unanchored "pa" used to match the start of "PAYE".
+ * Anchored to the words next to the amount, so "pa" cannot match the start of "PAYE".
  */
 export function isYearlyAmount(a: FoundAmount): boolean {
   return (

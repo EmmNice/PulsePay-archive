@@ -1,28 +1,10 @@
 /**
  * Verify that the production bundle actually boots.
  *
- * WHY THIS EXISTS
- *
- * typecheck, unit tests and the web build all passed while the api-server bundle
- * was completely unbootable. Adding pdfkit put `import PDFDocument from "pdfkit"`
- * at the top of statements.ts; esbuild bundled it, could not resolve
- * pdfkit -> fontkit -> @swc/helpers, and the process died with MODULE_NOT_FOUND at
- * module load — before it ever listened.
- *
- * Nothing caught it:
- *   • tsc type-checks source, not the bundle.
- *   • vitest imports the modules directly, unbundled, so pdfkit resolved fine.
- *   • the web build is a different package entirely.
- *   • The deploy health check DID catch it, and correctly kept the previous deploy
- *     serving — which meant production looked healthy while five merged PRs sat
- *     undeployed behind a build that could never start. A silent rollback is the
- *     worst kind of failure: nothing is down, so nothing alerts.
- *
- * The only honest check is to run the artefact that ships and confirm it reaches
- * the point of listening. A deliberately unreachable DATABASE_URL is used so the
- * test needs no database: boot order is migrations-then-listen, so "Server
- * listening" appearing at all proves every module imported and the HTTP server
- * bound. The subsequent connection failures are expected and ignored.
+ * tsc and vitest work on unbundled source, so a bundling failure such as an unresolved
+ * pdfkit dependency only shows up when dist/index.mjs runs. This starts the bundle with
+ * an unreachable DATABASE_URL and waits for "Server listening", which proves every module
+ * imported and the HTTP server bound. The later connection failures are expected.
  */
 
 import { spawn } from "node:child_process";
@@ -53,18 +35,10 @@ if (!migrationBundle.includes(PREPARE_DDL)) {
 console.log("  normal API bundle excludes funding-identity prepare DDL ✓");
 
 /*
- * The CLI must be able to TERMINATE, and shipping one that cannot is not a visible failure.
- *
- * The deploy runs `prepare` as a one-off task before the service rolls, which is a gate: it waits for the container to
- * exit before starting the new image. The first release of this CLI did its work, logged
- * `prepare/index phase complete`, and then never exited — `db.ts` builds the shared pool with
- * `min: 2` and `keepAlive: true`, so two live sockets kept Node's event loop from ever emptying.
- * The deployment sat in BUILDING indefinitely, the new image was never started, and nothing
- * alerted, because nothing had failed. It was cancelled by hand after 25 minutes.
- *
- * So the shipped artifact is checked for the shutdown path itself, not just for its DDL. A
- * behavioural check would need a live database; this asserts the code that closes the pool and the
- * unref'd watchdog that forces an exit are both present in the bundle that actually runs.
+ * The deploy waits for the prepare CLI to exit before starting the new image. The shared
+ * pool in db.ts (min: 2, keepAlive) keeps the event loop alive, so the CLI must close the
+ * pool and have an unref'd exit watchdog. Checked statically because a behavioural check
+ * would need a live database.
  */
 if (!migrationBundle.includes("pool.end") && !/\.end\(\)/.test(migrationBundle)) {
   console.error("✖ funding-identity CLI never closes the database pool — the deploy gate will hang");
@@ -100,18 +74,12 @@ const child = spawn(process.execPath, [entry], {
     ...process.env,
     NODE_ENV: "production",
     /*
-     * A BLACKHOLE address, not a closed port. 192.0.2.0/24 is TEST-NET-1 (RFC 5737) and is
-     * not routable, so the TCP connect hangs rather than being refused.
-     *
-     * That difference is what makes the `/api/health` probe below meaningful. Against a
-     * closed port every migration failed in microseconds and the process exited before the
-     * probe could connect, so the check silently never ran. Hanging holds the process in
-     * the state we actually want to inspect — listening, mid-boot, routes not yet
-     * registered — which is exactly the state the platform's healthcheck arrives in.
+     * 192.0.2.1 is TEST-NET-1 (RFC 5737) and unroutable, so the connect hangs instead of
+     * being refused. That keeps the process listening and mid-boot for the /api/health
+     * probe; with a closed port it exits before the probe can connect.
      */
     DATABASE_URL: "postgres://verify:verify@192.0.2.1:5432/verify",
-    // A concrete high port: index.ts validates PORT and rejects 0, so "let the OS
-    // choose" is not available here.
+    // index.ts rejects PORT=0, so pick a concrete high port.
     PORT: String(PORT),
     // Keep the check quiet and side-effect free.
     RESEND_API_KEY: "",
@@ -139,24 +107,11 @@ function finish(code, message) {
 }
 
 /**
- * Prove `/api/health` answers while the app is still booting.
+ * Check that `/api/health` is registered while the app is still booting.
  *
- * This is the check that would have caught two failed production deploys. `index.ts` starts
- * listening immediately and the ~24 migrations run behind it, so for the whole of boot the
- * process accepts connections. If the healthcheck route is registered inside
- * `registerRoutes` — which runs at the END of boot — then a probe arriving during boot gets
- * a bare Express **404**, and the platform fails the deploy while nothing is actually wrong.
- * The build passes, the tests pass, the log says "Server listening".
- *
- * There is no database here, so boot never COMPLETES and this cannot wait for readiness.
- * What it can do is assert the route exists. The assertion is therefore deliberately narrow:
- *
- *   · **404 → fail.** That is the bug, unambiguously: listening, but no health route.
- *   · anything else → pass. 503 (booting) and 200 (ready) are both correct, and a closed
- *     connection just means the process exited first, which the existing checks cover.
- *
- * Narrow on purpose. A stricter assertion would go flaky against a process that is racing
- * to exit because its database is unreachable, and a flaky gate gets disabled.
+ * The server listens before migrations run, so a health route registered at the end of
+ * boot returns 404 and the platform fails the deploy. Only 404 fails; 503 and 200 are
+ * both correct. Anything stricter would be flaky against a process with no database.
  */
 async function probeHealth() {
   try {
@@ -176,11 +131,8 @@ async function probeHealth() {
     console.log(`  /api/health answered ${res.status} during boot (not 404) ✓`);
   } catch (err) {
     /*
-     * Connection refused/reset, or a timeout. Reported rather than swallowed, because a
-     * TIMEOUT here is itself a finding: it means the probe reached the socket and nothing
-     * answered, which is what happened while the healthcheck sat behind the
-     * Postgres-backed rate limiter. Not fatal — this check must not go flaky against a
-     * process that is racing to exit because it has no database — but it should be visible.
+     * Refused, reset or timed out. Logged but not fatal. A timeout means nothing answered
+     * on an open socket, for example a health route behind the Postgres-backed rate limiter.
      */
     console.log(`  /api/health probe did not complete (${err?.name ?? "error"}) — not asserted`);
   }

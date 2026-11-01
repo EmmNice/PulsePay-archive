@@ -145,10 +145,8 @@ function pinGatedRoutes(): Array<[string, string]> {
 
 describe("no PIN-gated money route is missing from the gate", () => {
   const routes = pinGatedRoutes();
-  // Vault withdraw moves money back INTO the wallet; it stays reachable from the gate, and the PIN
-  // gate itself refuses it once restricted (checkPinForDebit checks the restriction first).
-  // Pausing a schedule only reduces what can leave. Both stay reachable at the gate and are refused
-  // by the PIN gate once restricted anyway.
+  // Vault withdraw moves money into the wallet and pausing a schedule only reduces what can leave,
+  // so both stay reachable at the gate; checkPinForDebit refuses them once restricted.
   const INTO_WALLET = new Set(["POST /api/vault/:id/withdraw", "POST /api/scheduled-transfers/:id/pause"]);
 
   it("found the PIN-gated routes", () => {

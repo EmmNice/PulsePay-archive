@@ -1,8 +1,4 @@
-// The provider-step store, executed against a real table rather than described.
-//
-// Earlier in this codebase a mirroring function shipped with no execution test because the test
-// fixture had no such table — every query threw straight into a catch and the function had never once
-// run. These are the SQL guarantees the approval gate depends on, so they run for real here.
+// The provider-step store run against a real table: the approval gate depends on these SQL guarantees.
 
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
@@ -51,8 +47,7 @@ describe("creating the steps a request needs", () => {
 
   it("never resets a confirmation somebody already recorded", async () => {
     /*
-     * The review packet is opened repeatedly, and by more than one admin. If re-opening it wiped a
-     * recorded confirmation, approval would silently start waiting again for work already done.
+     * Re-opening the review packet must not wipe a recorded confirmation.
      */
     await ensureSteps(1, ["BANK"]);
     await recordStepOutcome(1, "BANK", { state: "CONFIRMED", by: "admin-1", reference: "TICKET-9" });
@@ -138,8 +133,7 @@ describe("recording a partner's answer", () => {
 
 describe("a live enquiry recording its own observation", () => {
   it("confirms the bank step and attributes it to the system, not to a person", async () => {
-    // An audit trail that credits an admin for a machine's observation is worse than one that says
-    // nothing, because it invents a human decision that was never made.
+    // An automatic observation must not be attributed to an admin in the audit trail.
     await ensureSteps(1, ["BANK"]);
     const out = await confirmBankStepFromLiveEnquiry(1, "PP / Chukwuemeka Godson");
     expect(out?.state).toBe("CONFIRMED");
@@ -182,8 +176,7 @@ describe("the table refuses nonsense", () => {
   });
 
   it("rejects a second row for the same partner on the same request", async () => {
-    // Two rows would let two admins record contradictory answers, and approval would depend on which
-    // one it happened to read.
+    // Two rows would let two admins record contradictory answers.
     await ensureSteps(1, ["BANK"]);
     await expect(
       client.query(

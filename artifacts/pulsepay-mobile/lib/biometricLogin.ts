@@ -100,9 +100,8 @@ export async function clearBiometricToken(): Promise<void> {
 /**
  * Retire this handset's quick sign-in when it belongs to someone other than `email`.
  *
- * Local only. The server-side token belongs to the other account, and the revoke endpoint
- * acts on whoever is signed in now — calling it here would revoke the wrong account's
- * enrolment. The other account's token is simply forgotten on this device.
+ * Local only. The revoke endpoint acts on whoever is signed in now, so calling it here would
+ * revoke the wrong account's enrolment. The other account's token is forgotten on this device.
  */
 export async function forgetBiometricLoginIfForAnotherAccount(
   email: string | null | undefined,

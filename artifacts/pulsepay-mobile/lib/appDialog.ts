@@ -1,17 +1,10 @@
 /*
  * PulsePay's own dialogs, callable like `Alert.alert`.
  *
- * `Alert.alert` draws the operating system's dialog — on Android the grey Material box with
- * upper-case teal buttons that customers saw for "Use face unlock next time?" and "Sign out".
- * It cannot be styled, so it looked like a different app at exactly the moments that should
- * feel most trustworthy: security choices. This keeps the same call shape, so screens switch
- * over without restructuring, and renders through the branded `AppDialog`
- * (components/AppDialogHost.tsx, mounted once at the root).
- *
- * The operating system's own biometric sheet is NOT replaced by this, and must not be: only the
- * OS can read a face or fingerprint, and a look-alike drawn by the app would be a phishing
- * surface. The PulsePay dialog explains and asks; the OS sheet then does the check.
- *
+ * `Alert.alert` draws the unstyleable OS dialog. This keeps the same call shape and renders
+ * through the branded `AppDialog` (components/AppDialogHost.tsx, mounted once at the root).
+ * The OS biometric sheet is not replaced: only the OS can read a face or fingerprint, and an
+ * app-drawn look-alike would be a phishing surface.
  * No React Native import, so the queueing is unit-testable.
  */
 
@@ -107,9 +100,9 @@ export function showAppDialog(input: {
 /**
  * A drop-in for `Alert.alert(title, message, buttons, options)`.
  *
- * Button order is kept as written. A `cancel` button is drawn quiet, a `destructive` one in
- * the warning colour. Dismissing with the back button or the backdrop runs `options.onDismiss`
- * — and, like the OS alert, the cancel button's handler when there is one.
+ * Button order is kept as written. A `cancel` button is drawn quiet, a `destructive` one in the
+ * warning colour. Dismissing with the back button or backdrop runs `options.onDismiss` and, like
+ * the OS alert, the cancel button's handler when there is one.
  */
 export function appAlert(
   title: string,

@@ -56,7 +56,7 @@ export function identityRetention() {
   return {
     /** Capture-session rows (job refs, outcomes) are operational data; purged after this. */
     sessionDays: int("IDENTITY_SESSION_RETENTION_DAYS", 90, 7, 3650),
-    /** Staff access log retention. Default 7 years — CBN record-keeping horizon. */
+    /** Staff access log retention. Default 7 years, the CBN record-keeping horizon. */
     accessLogDays: int("IDENTITY_ACCESS_LOG_RETENTION_DAYS", 7 * 365, 365, 20 * 365),
   };
 }

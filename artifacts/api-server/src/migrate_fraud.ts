@@ -1,36 +1,10 @@
 /**
- * Fraud monitoring schema, and the audit immutability that was only ever claimed.
+ * Fraud monitoring schema, plus append-only enforcement for the audit tables.
  *
- * ## Two separate problems this migration closes
- *
- * ### 1. The compliance audit log was never immutable
- *
- * `schema.ts` described `compliance_audit_logs` as "immutable — Postgres
- * DENY_AUDIT_MUTATION rule applied at boot", and `compliance.ts` repeated the
- * claim. `DENY_AUDIT_MUTATION` appeared nowhere in the codebase except those
- * comments. No rule, no trigger, no grant restriction — the table was freely
- * UPDATE-able and DELETE-able by the application's own database role.
- *
- * A regulatory audit trail that merely claims to be tamper-evident is worse than
- * one that makes no claim, because everyone downstream trusts it. Immutability is
- * enforced here by a BEFORE UPDATE OR DELETE trigger that raises an exception.
- *
- * Triggers rather than RULEs: rules rewrite the query tree and behave
- * surprisingly with RETURNING and with multi-row statements. A trigger that
- * raises is unambiguous.
- *
- * ### 2. Tables the code queries were declared nowhere
- *
- * `compliance_audit_logs`, `compliance_documents`, `users.risk_rating` and
- * `users.failed_verification_count` are all read and written by the running
- * application, and a comment in routes.ts asserted they "are all created by
- * runMigrations() in server/index.ts". They are not — no migration in the repo
- * creates any of them. They exist in the live database only because something
- * created them out of band, so a fresh environment would boot and then fail on
- * first compliance write. They are created here, idempotently.
- *
- * Every statement is IF NOT EXISTS / conditional so this is safe to re-run, which
- * is what lets it live on the boot path.
+ * Creates compliance, KYB, support SLA, card sync and fraud tables and columns the application uses.
+ * Audit tables are made immutable with triggers that raise on UPDATE, DELETE and TRUNCATE; triggers
+ * rather than RULEs because rules behave unpredictably with RETURNING and multi-row statements.
+ * Every statement is idempotent, so this runs on boot.
  */
 
 import { pool } from "./db.js";
@@ -40,36 +14,20 @@ export const APPEND_ONLY_TABLES = [
   "compliance_audit_logs",
   "fraud_alerts",
   "fraud_alert_reviews",
-  // The whole value of a card-action trail is that it survives someone later
-  // deciding it looks bad.
   "card_lifecycle_events",
   /*
-   * The admin trails.
-   *
-   * `admin_audit_logs` carried the comment "Immutable — no UPDATE/DELETE allowed" in the
-   * schema for as long as it existed, with no trigger behind it: a plain
-   * `DELETE FROM admin_audit_logs WHERE admin_id = '…'` succeeded. The point of this
-   * table is that a compromised administrator cannot erase their own tracks, and that
-   * property was documented rather than enforced.
-   *
-   * `admin_audit_trails` is the older, overlapping trail — 50 call sites still write to
-   * it — and it had the same gap.
+   * Admin trails, so a compromised administrator cannot erase their own actions.
+   * `admin_audit_trails` is the older trail and still has writers.
    */
   "admin_audit_logs",
   "admin_audit_trails",
 ] as const;
 
 /**
- * The migration, as data.
- *
- * Exported so the test suite executes THESE statements rather than a
- * hand-copied approximation of them. The previous immutability claim was a
- * comment with no SQL behind it; a test that asserted against its own private copy
- * of the DDL could have passed while production had no trigger at all. The only
- * way the test proves anything about production is by running production's SQL.
+ * The migration statements, exported so tests run the same SQL as production.
  */
 export const FRAUD_MIGRATION_STATEMENTS: readonly string[] = [
-  // ── Tables the application already assumed existed ────────────────────────
+  // Tables the application already reads and writes.
   `CREATE TABLE IF NOT EXISTS compliance_audit_logs (
      id          serial PRIMARY KEY,
      timestamp   timestamp NOT NULL DEFAULT now(),
@@ -91,16 +49,12 @@ export const FRAUD_MIGRATION_STATEMENTS: readonly string[] = [
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS risk_rating text NOT NULL DEFAULT 'LOW'`,
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS failed_verification_count integer NOT NULL DEFAULT 0`,
 
-  // ── Business (KYB) verification ───────────────────────────────────────────
-  // Defaults to INDIVIDUAL, so every existing account keeps its tier limits.
-  // Only the admin approval path ever writes anything else.
+  // Business (KYB) verification. Defaults to INDIVIDUAL so existing accounts keep their tier limits;
+  // only admin approval writes anything else.
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS account_type text NOT NULL DEFAULT 'INDIVIDUAL'`,
 
-  // ── Tier 2 identity documents beyond NIN ──────────────────────────────────
-  // 9PSB WaaS v3.1 §6a accepts four ID types (1 NIN, 2 Driver's Licence,
-  // 3 Voter's Card, 4 International Passport) and their own reference payload
-  // sends `"nin": ""`. Tier 2 nevertheless demanded an 11-digit NIN, locking out
-  // every customer who holds one of the other three.
+  // Tier 2 ID documents. 9PSB WaaS v3.1 §6a accepts 1 NIN, 2 Driver's Licence, 3 Voter's Card and
+  // 4 International Passport, so Tier 2 must not require a NIN.
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS kyc_id_type text`,
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS kyc_id_number_encrypted text`,
   `CREATE TABLE IF NOT EXISTS business_verifications (
@@ -125,16 +79,12 @@ export const FRAUD_MIGRATION_STATEMENTS: readonly string[] = [
    )`,
   `CREATE INDEX IF NOT EXISTS business_verifications_user_idx ON business_verifications(user_id)`,
   `CREATE INDEX IF NOT EXISTS business_verifications_status_idx ON business_verifications(status)`,
-  // At most one open application per customer. Without this, a customer could
-  // submit repeatedly and an admin could approve a stale duplicate.
+  // At most one open application per customer, so an admin cannot approve a stale duplicate.
   `CREATE UNIQUE INDEX IF NOT EXISTS business_verifications_one_open_idx
      ON business_verifications(user_id) WHERE status IN ('PENDING','UNDER_REVIEW')`,
 
-  // ── Support: service levels, structured outcomes, case linking ────────────
-  // There was no SLA concept at all, and closing a case required only free text —
-  // so nobody could say how many cases were overdue or how many disputes ended in
-  // a refund. `IF NOT EXISTS` throughout: support_tickets already exists in every
-  // environment, created by migrate_support_tickets.ts.
+  // Support SLAs, structured outcomes and case linking. support_tickets is created by
+  // migrate_support_tickets.ts.
   `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS first_response_due_at timestamp`,
   `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS resolution_due_at timestamp`,
   `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS first_responded_at timestamp`,
@@ -144,18 +94,12 @@ export const FRAUD_MIGRATION_STATEMENTS: readonly string[] = [
   `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS refund_amount numeric(12,2)`,
   `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS chargeback_id integer`,
   `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS linked_ticket_id integer`,
-  // The overdue queue sorts on these, and it is read on every admin page load.
+  // The overdue queue sorts on these on every admin page load.
   `CREATE INDEX IF NOT EXISTS idx_support_tickets_first_response_due ON support_tickets(first_response_due_at)`,
   `CREATE INDEX IF NOT EXISTS idx_support_tickets_resolution_due ON support_tickets(resolution_due_at)`,
   /*
-   * Backfill deadlines for tickets that predate the SLA columns.
-   *
-   * Derived from each ticket's OWN created_at and priority rather than from now(),
-   * so a three-day-old unanswered case shows as breached — which it is. Stamping
-   * now() would have quietly reset every overdue case to on-time, hiding exactly
-   * the backlog this feature exists to surface.
-   *
-   * Hours match SLA_TARGETS in support/sla.ts.
+   * Backfill deadlines from each ticket's own created_at and priority, not now(), so old unanswered
+   * cases show as breached. Hours match SLA_TARGETS in support/sla.ts.
    */
   `UPDATE support_tickets SET
      first_response_due_at = created_at + (CASE priority
@@ -170,18 +114,14 @@ export const FRAUD_MIGRATION_STATEMENTS: readonly string[] = [
        ELSE               interval '120 hours' END)
    WHERE first_response_due_at IS NULL`,
   /*
-   * Backfill first_responded_at from the existing message history, so historic
-   * cases that WERE answered are not reported as never-answered breaches.
-   * `last_agent_reply_at` is the closest existing signal.
+   * Backfill first_responded_at from last_agent_reply_at, the closest existing signal, so answered
+   * historic cases are not reported as breaches.
    */
   `UPDATE support_tickets SET first_responded_at = last_agent_reply_at
      WHERE first_responded_at IS NULL AND last_agent_reply_at IS NOT NULL`,
 
-  // ── Card lifecycle / provider synchronisation ─────────────────────────────
-  //
-  // A card action is not complete when PulsePay's row changes; it is complete
-  // when the issuer agrees. These columns hold the in-between, so a divergence is
-  // visible instead of being silently presented to the customer as protection.
+  // Card lifecycle and issuer sync. An action is complete only when the issuer confirms it; these
+  // columns track the pending state so a divergence is visible.
   `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS sync_status text NOT NULL DEFAULT 'CONFIRMED'`,
   `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS sync_attempts integer NOT NULL DEFAULT 0`,
   `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS sync_last_error text`,
@@ -190,8 +130,7 @@ export const FRAUD_MIGRATION_STATEMENTS: readonly string[] = [
   `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS freeze_reason text`,
   `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS frozen_by text`,
   `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS frozen_at timestamp`,
-  // The reconciler polls on these, and a full scan of every card on every run
-  // would get slower exactly as the card base grows.
+  // The reconciler polls on these.
   `CREATE INDEX IF NOT EXISTS virtual_cards_sync_status_idx ON virtual_cards(sync_status)`,
   `CREATE INDEX IF NOT EXISTS virtual_cards_sync_retry_idx ON virtual_cards(sync_next_retry_at)`,
 
@@ -218,7 +157,7 @@ export const FRAUD_MIGRATION_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS card_lifecycle_events_user_idx ON card_lifecycle_events(user_id)`,
   `CREATE INDEX IF NOT EXISTS card_lifecycle_events_created_idx ON card_lifecycle_events(created_at)`,
 
-  // ── Fraud detection records ───────────────────────────────────────────────
+  // Fraud detection records.
   `CREATE TABLE IF NOT EXISTS fraud_alerts (
      id           serial PRIMARY KEY,
      user_id      varchar NOT NULL,
@@ -248,13 +187,8 @@ export const FRAUD_MIGRATION_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS fraud_alert_reviews_alert_idx ON fraud_alert_reviews(alert_id)`,
 
   /*
-   * The two admin trails.
-   *
-   * Created here, idempotently, for the same reason the compliance tables are: the
-   * trigger below cannot be attached to a table that does not exist, and relying on a
-   * Drizzle push having run first would make the immutability guarantee conditional on
-   * deployment order. The column lists mirror `adminAuditLogs` and `adminAuditTrails` in
-   * lib/db — `IF NOT EXISTS` means the real definition wins wherever it already exists.
+   * Admin trails, created here so the triggers below can attach regardless of deployment order.
+   * Columns mirror `adminAuditLogs` and `adminAuditTrails` in lib/db; an existing table wins.
    */
   `CREATE TABLE IF NOT EXISTS admin_audit_logs (
      id          serial PRIMARY KEY,
@@ -285,11 +219,7 @@ export const FRAUD_MIGRATION_STATEMENTS: readonly string[] = [
      created_at  timestamp DEFAULT now()
    )`,
 
-  // ── The immutability that was previously fictional ────────────────────────
-  //
-  // One shared trigger function. It names the offending table and operation in the
-  // error, so a developer who trips it knows which write was rejected and why
-  // rather than seeing a generic constraint failure.
+  // Shared trigger function; the error names the table and operation that was rejected.
   `CREATE OR REPLACE FUNCTION deny_audit_mutation() RETURNS trigger AS $$
    BEGIN
      RAISE EXCEPTION
@@ -299,17 +229,8 @@ export const FRAUD_MIGRATION_STATEMENTS: readonly string[] = [
    END;
    $$ LANGUAGE plpgsql`,
 
-  // DROP then CREATE so a re-run picks up a changed function, and so a
-  // partially-applied earlier attempt cannot leave a stale trigger behind.
-  //
-  // TWO triggers per table, not one.
-  //
-  // A row-level BEFORE UPDATE OR DELETE trigger does NOT fire for TRUNCATE —
-  // Postgres treats TRUNCATE as a DDL-ish statement operation, so a single
-  // `TRUNCATE compliance_audit_logs` would have emptied the "immutable" audit
-  // trail without the trigger ever running. That is precisely the statement
-  // someone covering their tracks would reach for, so it needs its own
-  // statement-level guard.
+  // DROP then CREATE so a re-run picks up changes. Row-level triggers do not fire on TRUNCATE, so
+  // each table also gets a statement-level TRUNCATE trigger.
   ...APPEND_ONLY_TABLES.flatMap((table) => [
     `DROP TRIGGER IF EXISTS ${table}_append_only ON ${table}`,
     `CREATE TRIGGER ${table}_append_only

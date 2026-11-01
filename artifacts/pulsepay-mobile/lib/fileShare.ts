@@ -12,10 +12,8 @@ export type SavedFileResult =
 const DIR = `${FileSystem.cacheDirectory ?? ''}downloads/`;
 
 /**
- * Download a file from the API, keep it in the app's cache, and open the share sheet — from which
- * the customer can save it to Files / Drive, open it in a viewer, or send it on.
- *
- * The bytes are the server's, untouched: a statement is never assembled on the phone.
+ * Download a file from the API into the app cache and open the share sheet.
+ * The bytes are the server's, unchanged; statements are never assembled on the phone.
  */
 export async function downloadAndShare(input: {
   path: string;

@@ -5,10 +5,8 @@ import { createIdentityTestDb, truncateIdentity } from "./pgliteHarness";
 /**
  * Facial enrollment and verification against the SIMULATED provider.
  *
- * Every biometric outcome in this file is one the test seeded into `MockFaceProvider`. Nothing
- * here measures a face: these tests prove PulsePay's decision logic, consent, replay and
- * attempt controls — not Smile ID's liveness model. Results recorded here carry
- * environment = SIMULATED, and a test below asserts that.
+ * Outcomes are seeded into `MockFaceProvider`, so this tests PulsePay's decision logic, consent,
+ * replay and attempt controls, not Smile ID's liveness model. Results carry environment = SIMULATED.
  */
 
 const { client, db: testDb } = await createIdentityTestDb();
@@ -47,7 +45,7 @@ async function insertUser(id: string, opts: { status?: string; bvn?: string; sus
      VALUES ($1, $2, 1, $3, true, $4, $5, 'legacy-cipher')`,
     [id, `${id}@example.com`, opts.status ?? "VERIFIED", encryptPii(opts.bvn ?? (id === USER ? "22211111111" : "22222222222")), opts.suspended ?? false],
   );
-  // 9PSB confirmed this identity — the only way a vault record (and so facial eligibility) exists.
+  // A vault record, and so facial eligibility, exists only once 9PSB confirms the identity.
   if ((opts.status ?? "VERIFIED") === "VERIFIED") {
     await recordConfirmedVerification({
       userId: id, kind: "BVN", source: "PROVIDER_RESPONSE", providerRef: `PSB-${id}`, dedupeKey: `BVN:PASSED:PSB-${id}`,
@@ -124,7 +122,7 @@ describe("eligibility: a face is only linked to an identity 9PSB verified", () =
   });
 
   it("refuses an identity flagged as a duplicate of another account", async () => {
-    // OTHER is confirmed by 9PSB with the same BVN as USER: BOTH accounts are blocked.
+    // OTHER is confirmed by 9PSB with the same BVN as USER, so both accounts are blocked.
     await insertUser(OTHER, { bvn: "22211111111" });
     await expect(svc.initiateEnrollment(USER, { consentGranted: true, ip: null })).rejects.toMatchObject({ code: "IDENTITY_UNDER_REVIEW" });
     await expect(svc.initiateEnrollment(OTHER, { consentGranted: true, ip: null })).rejects.toMatchObject({ code: "IDENTITY_UNDER_REVIEW" });
@@ -239,8 +237,8 @@ describe("replay attacks", () => {
     const mine = await openRedeemed();
     const result = await svc.completeSession(USER, mine.sessionId, { jobRef: other.job });
     expect(result.status).toBe("SUBMITTED");
-    // After the grace window the session is closed as an ERROR — not left open forever, and not a
-    // FAILED that would count toward the customer's lockout (a bogus pointer must not lock anyone out).
+    // After the grace window the session closes as ERROR, not FAILED, so a bogus pointer does not
+    // count toward the customer's lockout.
     const later = new Date(Date.now() + 11 * 60_000);
     const settled = await svc.settleSession(mine.sessionId, testDb as any, later);
     expect(settled).toMatchObject({ status: "ERROR", resultCode: "JOB_NOT_FOUND_FOR_SUBJECT" });

@@ -1,37 +1,16 @@
-// The subscription register: every recurring payment and the state it is actually in.
+// The subscription register: every recurring payment and its lifecycle state, for Fin.
 //
-// `upcomingCommitments` in recurring.ts answers one narrow question — what will PulsePay collect
-// in the next 45 days — and answers it well enough that cashflow and affordability are built on
-// it. It is deliberately left alone here, because changing what `committed` means would move the
-// affordability verdict.
+// `upcomingCommitments` in recurring.ts drops stopped rows and anything beyond 45 days, and
+// affordability depends on it, so it stays unchanged. This module keeps all five states:
+//   active     billing normally
+//   past_due   a charge failed for lack of funds; retries are scheduled
+//   paused     stopped by the customer; resumable, not a failure
+//   suspended  dunning gave up; a billing failure to report
+//   cancelled  ended by the customer
+// Paused and suspended both stop billing but must not be conflated.
 //
-// What it cannot answer is the question customers actually ask: "what subscriptions do I have?"
-// It drops CANCELLED and SUSPENDED rows, drops anything with `isActive === false`, and drops
-// anything due further out than 45 days. A paused subscription and a cancelled one are equally
-// absent, so Fin could not tell a customer that the thing they stopped last month is still
-// there, intact, waiting to be resumed.
-//
-// This module carries all five lifecycle states through, because they mean materially different
-// things to the person paying:
-//
-//   ACTIVE    — billing normally.
-//   PAST_DUE  — a charge failed for want of funds; retries are scheduled. Money still expected.
-//   PAUSED    — the customer stopped it. Intact, resumable, and NOT a failure.
-//   SUSPENDED — dunning gave up. Billing has stopped and this one is a problem to report.
-//   CANCELLED — ended by the customer. Terminal.
-//
-// The PAUSED/SUSPENDED pair is the one that matters most: both stop billing, and conflating them
-// either alarms a customer about a deliberate choice or hides a real billing failure behind
-// reassuring language. `state` is carried verbatim and `billing` is derived from it, so the prompt
-// can describe the state without the model having to infer whether money will move.
-//
-// ## What is not projected
-//
-// `scheduledRestOfMonth` counts ONE payment per subscription — the next one — and only when that
-// date falls before the month ends. A weekly subscription will bill again inside the same month,
-// but `next_payment_date` is the only date on record and the later ones do not exist yet.
-// `repeatsWithinMonth` flags that case so Fin can say the total counts one payment each rather
-// than quietly understating the month.
+// `scheduledRestOfMonth` counts only the next payment per subscription, because later dates are not
+// on record. `repeatsWithinMonth` flags weekly and similar cadences so Fin can say so.
 
 const DAY_MS = 86_400_000;
 
@@ -89,7 +68,7 @@ export interface SubscriptionEntry {
   state: SubscriptionState;
   /** Whether PulsePay still intends to collect. Derived from state, never from isActive alone. */
   billing: boolean;
-  /** Only populated when billing — a stopped subscription's stale date promises nothing. */
+  /** Only set when billing; a stopped subscription's stored date is stale. */
   nextPaymentOn: string | null;
   daysUntilNextPayment: number | null;
   pausedOn: string | null;
@@ -100,10 +79,10 @@ export interface SubscriptionsContext {
   entries: SubscriptionEntry[];
   billingCount: number;
   stoppedCount: number;
-  /** Sum of the NEXT payment of each billing subscription due before this month ends. */
+  /** Sum of the next payment of each billing subscription due before this month ends. */
   scheduledRestOfMonth: number;
   scheduledRestOfMonthCount: number;
-  /** True when a billing subscription bills more often than monthly — see module header. */
+  /** True when a billing subscription bills more often than monthly. See the module header. */
   repeatsWithinMonth: boolean;
   none: boolean;
 }
@@ -168,8 +147,7 @@ export function buildSubscriptionsContext(params: {
     });
   }
 
-  // Billing first, then soonest due, then largest — the order a customer scans for "what is
-  // about to come out".
+  // Billing first, then soonest due, then largest.
   entries.sort((a, b) => {
     if (a.billing !== b.billing) return a.billing ? -1 : 1;
     const ad = a.daysUntilNextPayment;

@@ -265,8 +265,8 @@ function CableScreen() {
   }
 
   const packages = catalogue.packagesFor(provider);
-  // Everything the storefront knows about, including what cannot be bought today. `packages` stays the
-  // buyable set, so selection, pricing and the confirm step are unchanged.
+  // Every listed package, including unbuyable ones. `packages` is the buyable set used for selection,
+  // pricing and confirmation.
   const listings = catalogue.listingsFor(provider);
 
   const selectedPackage = packages.find((p) => p.planName === planName) ?? null;
@@ -409,9 +409,8 @@ function CableScreen() {
           <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Package</Text>
           {}
           {/*
-            * Both states key off `listings`, not `packages`. A biller whose every bouquet is unpriced
-            * has no buyable packages but plenty to show, and telling that customer "no packages
-            * available" while withholding the list — and the reason — is the behaviour being fixed.
+            * Both states key off `listings`, not `packages`: a biller with only unpriced bouquets
+            * still has a list to show.
             */}
           {catalogue.loading && listings.length === 0 ? (
             <View style={[styles.catalogueState, { borderColor: colors.border, backgroundColor: colors.card }]}>
@@ -437,14 +436,11 @@ function CableScreen() {
           ) : null}
           {listings.map((p) => {
             /*
-             * Unavailable packages are shown, disabled, with the reason. They used to be filtered out
-             * of the list entirely, so a bouquet a customer bought last month simply vanished with
-             * nothing to explain it — which is a support ticket rather than an answer.
+             * Unavailable packages are shown disabled, with the reason.
              */
             const buyable = isPackagePurchasable(p);
             const active = buyable && planName === p.planName;
-            // `?? 0` is unreachable for a rendered price: the branch below requires a non-null amount.
-            // It exists only so the fee quote is a plain number for the rows that do show one.
+            // `?? 0` only keeps the type a number; rows that show a price always have an amount.
             const charge = utilityCharge(p.amount ?? 0, utilityFee.fee);
             return (
             <TouchableOpacity

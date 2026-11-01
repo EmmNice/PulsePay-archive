@@ -170,11 +170,8 @@ export interface TransactionTrace {
   ledger: Record<string, unknown>;
   counterparties: { fromWallet: unknown; toWallet: unknown };
   /**
-   * The customer who owns the wallet this ledger row moved, or null.
-   *
-   * Sent explicitly so the console does not have to infer it from whichever side of a transfer happens
-   * to be populated. An adjustment raised against the wrong side would be a correction applied to the
-   * wrong person, which is the one mistake this screen must not make easy.
+   * The customer who owns the wallet this ledger row moved, or null. Sent explicitly so the console
+   * never infers it from a transfer's populated side and applies an adjustment to the wrong person.
    */
   ownerUserId: string | null;
   idempotency: unknown[];

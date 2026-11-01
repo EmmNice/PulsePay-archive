@@ -1,18 +1,14 @@
 /*
- * A brand-new customer's journey, over real HTTP, against the real schema.
- *
- * Reported: "I intentionally stopped during registration without completing all required steps,
- * left, and was still able to enter the app." This drives the actual sign-up, verification,
- * sign-in and onboarding routes and the actual `isAuthenticated` gate that every customer route
- * goes through, on an in-process Postgres (PGlite) built from the full Drizzle schema:
+ * A new customer's journey over real HTTP against the full Drizzle schema on PGlite, through the
+ * real sign-up, verification, sign-in and onboarding routes and the `isAuthenticated` gate. A
+ * customer who leaves mid-registration stays refused until "About you" is complete:
  *
  *   sign up → verify email (signed in, step VERIFY) → product refused
  *   → leave (sign out) → sign in again → still refused, told where they stopped
  *   → verify phone (step PROFILE) → still refused
  *   → "About you" → COMPLETE → product open
  *
- * and then a second customer on the same phone, to show the first one's session and data do
- * not follow.
+ * Then a second customer on the same phone, whose session must not see the first one's data.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
@@ -253,7 +249,7 @@ describe("a customer who stops mid-registration cannot use the product", () => {
     const me = await handset.call("GET", "/api/auth/me");
     expect(me.body.id).toBe(verified.id);
     expect(me.body.email).toBe(bola.email);
-    // Bola is mid-registration: refused — and certainly not answered with Ada's data.
+    // Bola is mid-registration: refused, and never answered with Ada's data.
     const wallet = await handset.call("GET", "/api/wallet");
     expect(wallet.status).toBe(403);
     expect(JSON.stringify(wallet.body)).not.toContain(adaId);

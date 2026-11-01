@@ -75,11 +75,7 @@ export function unsubscribeLandingHtml(opts: { token: string; state: "confirm" |
   <div class="card">
     <div class="mark">PulsePay</div>${body}
   </div>
-  <!--
-    The entity name comes from the same constant the email footer uses. It was written out as
-    "ENICE Group" here and in the footer independently, which is two places for one legal disclosure
-    to be wrong in.
-  -->
+  <!-- The legal entity name uses the same constant as the email footer. -->
   <p class="footer">Operated by ${OPERATING_COMPANY}. Need assistance?
     <a href="mailto:support@pulsepay.com.ng">support@pulsepay.com.ng</a></p>
 </body>

@@ -1,28 +1,7 @@
-// Every place a customer's name appears is accounted for, or this test fails.
-//
-// ## The requirement this exists for
-//
-// "when we approve, to appear everywhere not just half."
-//
-// That cannot be checked by reading `applyNameChangeNow` and hoping, because the failure mode is a
-// surface nobody remembered. A name change was approved, the name changed in some places, and nobody
-// could say which places were left — the only record was a `console.error`.
-//
-// So the schema is the source of truth. This scans it for every column that holds a person's name and
-// fails if one is not classified in `nameSurfaces.ts`. Adding a table with a customer name in it now
-// breaks the build until somebody decides what a rename should do to it, which is the only way
-// "everywhere" stays true as the product grows.
-//
-// ## Why not simply update all of them
-//
-// Because three of the classes must NOT be updated, and the reasons matter:
-//
-//   - the NUBAN name belongs to 9PSB and is what other banks return on a name enquiry, so ours has to
-//     mirror theirs or a sender sees a different name from the app;
-//   - the card face is embossed at issue and only a reissue changes it;
-//   - a receipt from March has to keep saying what it said in March.
-//
-// The test therefore checks CLASSIFICATION, not blanket mutation.
+// Every column that holds a customer's name must be classified in `nameSurfaces.ts`, so an approved
+// rename reaches every surface. The schema is scanned, so a new name column fails this test until
+// someone decides how a rename treats it. Not every surface is updated: the NUBAN name mirrors 9PSB,
+// the card face changes only on reissue, and old receipts keep their original name.
 
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
@@ -39,7 +18,7 @@ import {
 
 const REPO = join(__dirname, "..", "..", "..", "..");
 
-/** Column names that hold a person's name. Deliberately generous — a false positive is cheap. */
+/** Column names that hold a person's name. Generous, since a false positive is cheap. */
 const NAME_COLUMN = /"((?:[a-z_]*_)?(?:first|middle|last|full|sender|holder|beneficiary|customer|account|recipient_account|name_on)_name|name_on_card)"/;
 
 /** Tables whose names are not a customer's own, so a customer rename cannot affect them. */
@@ -51,7 +30,7 @@ const NOT_CUSTOMER_NAMES = new Set([
   // Also staff, and created by raw SQL rather than drizzle.
   "staff_accounts",
   "staff_invites",
-  // A biller, a bank, a product — not a person.
+  // Billers, banks and products, not people.
   "banks",
   "bill_catalogue_items",
   "bill_catalogue_provider_mappings",
@@ -93,11 +72,8 @@ const SQL_NAME_COLUMN =
 /**
  * Name columns in tables created by raw SQL rather than drizzle.
  *
- * Not every table is in the drizzle schema. `statement_verifications` is created by
- * `migrate_statement_verification.ts` and holds `account_name`, which is served by an UNAUTHENTICATED
- * endpoint to anyone scanning the QR code on a statement — the most publicly visible name in the
- * product. Scanning only the drizzle schema meant the registry could not see it, so "everything is
- * classified" was true of the schema and false of the database.
+ * For example `statement_verifications.account_name` (created by migrate_statement_verification.ts)
+ * is served unauthenticated to anyone scanning a statement's QR code.
  */
 function sqlMigrationNameColumns(): Array<{ table: string; column: string }> {
   const dir = join(__dirname, "..");
@@ -131,8 +107,7 @@ describe("the registry covers every name in the database", () => {
   });
 
   it("scans tables created by raw SQL too, not only the drizzle schema", () => {
-    // If this scan ever silently returns nothing, the most publicly visible name in the product —
-    // the one on a statement's verification page — stops being guarded, and the suite still passes.
+    // An empty scan would silently stop guarding the statement verification page's name.
     expect(sqlMigrationNameColumns().map((c) => `${c.table}.${c.column}`)).toContain(
       "statement_verifications.account_name",
     );
@@ -154,8 +129,7 @@ describe("the registry covers every name in the database", () => {
   });
 
   it("classifies nothing that does not exist", () => {
-    // The other direction: a surface left behind after a table was dropped would quietly become a
-    // promise about nothing.
+    // Every registered surface must still exist in the schema.
     const real = new Set(columns.map(({ table, column }) => `${table}.${column}`));
     /*
      * Two exemptions, both real columns the scan cannot see:
@@ -176,8 +150,7 @@ describe("the registry covers every name in the database", () => {
 
 describe("the classes mean what they say", () => {
   it("only `users` is ours to write freely", () => {
-    // Including the `pending_*` columns, which hold a self-service rename for its hour and are
-    // cleared by the same write that applies it.
+    // Includes the `pending_*` columns, which hold a self-service rename until it is applied.
     expect(surfacesOfClass("ours").every((s) => s.id.startsWith("users."))).toBe(true);
     expect(surfacesOfClass("ours").map((s) => s.id)).toContain("users.first_name");
     expect(surfacesOfClass("ours").map((s) => s.id)).toContain("users.pending_first_name");
@@ -197,8 +170,7 @@ describe("the classes mean what they say", () => {
   });
 
   it("the card face is never claimed as updatable", () => {
-    // There is no rename endpoint at the issuer. Reporting otherwise would have the app disagree with
-    // the plastic in the customer's hand.
+    // The issuer has no rename endpoint, so the card keeps its name until reissue.
     expect(nameSurface("virtual_cards.name_on_card")!.class).toBe("embossed");
     expect(nameSurface("virtual_cards.name_on_card")!.remedy).toMatch(/reissue/i);
   });
@@ -219,7 +191,7 @@ describe("what the admin is told after approving", () => {
   });
 
   it("names the wallet when the bank has not renamed it yet", () => {
-    // The case the customer's report came from: approved, and the wallet still shows the old name.
+    // Approved, but the wallet still shows the old name.
     const outcomes = describeNameSurfaces({ users: true, walletMirrored: false });
     const wallet = outcomes.find((o) => o.id === "virtual_accounts.account_name")!;
     expect(wallet.carriesNewName).toBe(false);
@@ -229,7 +201,7 @@ describe("what the admin is told after approving", () => {
   });
 
   it("says nothing about the wallet for a customer who has no wallet", () => {
-    // An outstanding item pointing at nothing is how a report stops being read.
+    // Every outstanding item must point at a real surface.
     const outcomes = describeNameSurfaces({ users: true, walletMirrored: null });
     expect(outcomes.some((o) => o.id === "virtual_accounts.account_name")).toBe(false);
     expect(outcomes.some((o) => o.id === "virtual_accounts.all_accounts")).toBe(false);
@@ -237,7 +209,7 @@ describe("what the admin is told after approving", () => {
   });
 
   it("counts the other customers whose beneficiary list was rewritten", () => {
-    // The surface the customer's complaint was really about: other people still seeing the old name.
+    // Other people must not keep seeing the old name.
     const outcomes = describeNameSurfaces({
       users: true,
       walletMirrored: true,
@@ -248,7 +220,7 @@ describe("what the admin is told after approving", () => {
   });
 
   it("treats zero rewritten rows as success, not as a failure", () => {
-    // Zero means every stored copy already carried the new name. Nothing to do.
+    // Zero means every stored copy already has the new name.
     const outcomes = describeNameSurfaces({
       users: true,
       walletMirrored: true,
@@ -294,7 +266,7 @@ describe("what the admin is told after approving", () => {
   });
 
   it("says nothing about QR settlement for a customer with no QR merchant", () => {
-    // Absent is not the same as failed. Listing it would bury the items that need action.
+    // Absent is not failed; listing it would bury the items that need action.
     const none = describeNameSurfaces({ users: true, walletMirrored: true, qrMirrored: null });
     expect(none.some((o) => o.id === "qr_merchants.account_name")).toBe(false);
 
@@ -303,7 +275,7 @@ describe("what the admin is told after approving", () => {
   });
 
   it("never lists a historical record as outstanding work", () => {
-    // A March receipt keeping March's name is correct, not a task.
+    // An old receipt keeping its original name is correct, not a task.
     const outcomes = describeNameSurfaces({ users: true, walletMirrored: false, hasCard: true });
     for (const o of outcomes) {
       expect(nameSurface(o.id)!.class, `${o.id} should not be reported`).not.toBe("historical");
@@ -318,9 +290,7 @@ describe("the approval path reports it instead of logging it", () => {
   ).replace(/\r\n/g, "\n");
 
   const handler = (() => {
-    // Anchored on the route itself rather than on a string inside it. It used to key off
-    // PROFILE_CHANGE_PROVIDER_OVERRIDE, which vanished with the override mechanism and took this whole
-    // suite down with it — a slice should not depend on a detail the feature might legitimately remove.
+    // Anchored on the route itself, not on a string inside it that the feature might remove.
     const at = routes.indexOf('"/api/admin/profile-change-requests/:id/review"');
     expect(at, "the review route should exist").toBeGreaterThan(-1);
     // To the end of the review handler, so the response body is inside the slice.
@@ -336,7 +306,7 @@ describe("the approval path reports it instead of logging it", () => {
   });
 
   it("takes them from the apply result rather than rebuilding them at the route", () => {
-    // One source of truth. A second opinion assembled here would drift from what actually happened.
+    // Use the single source of truth rather than assembling a second view here.
     expect(handler).toContain("applyResult.surfaces");
   });
 });
@@ -356,7 +326,7 @@ describe("the apply path writes the wallet and the QR settlement name together",
   });
 
   it("mirrors the QR settlement account name, which was drifting", () => {
-    // Same 9PSB wallet as `virtual_accounts`, so the same name — and nothing was updating it.
+    // Same 9PSB wallet as `virtual_accounts`, so the same name.
     expect(apply).toContain("mirrorQrSettlementName");
     expect(apply).toContain("qrMerchants");
   });

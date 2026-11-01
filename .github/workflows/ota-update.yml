@@ -1,32 +1,11 @@
-# Publish a JavaScript change to phones that already have the app — no store review.
+# Publish a JavaScript change to installed apps without store review, so the Expo token lives
+# only in repository secrets.
 #
-# ## Why this exists as a workflow rather than a command
+# Ships JS, TS and assets only. Native modules, native app.json changes and version bumps need
+# mobile-build.yml. See artifacts/pulsepay-mobile/docs/ota-updates.md.
 #
-# `eas update` is one line in a terminal, and that line was the only way to get a shipped
-# change onto a device. That is a problem when the person who needs to ship does not use a
-# terminal: every release then depends on someone else being available to type it, and the
-# Expo account token has to be handed around to whoever that is. A credential that gets
-# passed between people is a credential that ends up in a chat log.
-#
-# So this moves the whole operation into the browser. The token is stored once, encrypted,
-# in the repository's own secret store; publishing becomes Actions → this workflow → Run
-# workflow. Nobody ever holds the token again, and it can be revoked in one click without
-# needing to find everywhere it was pasted.
-#
-# ## What this can and cannot ship
-#
-# JavaScript, TypeScript and assets ONLY. It cannot ship a new or upgraded native module,
-# anything in app.json that affects the native project, or a version bump — those need
-# `mobile-build.yml`. See artifacts/pulsepay-mobile/docs/ota-updates.md.
-#
-# ## Setup, once (all in the browser)
-#
-#   1. Create a token at expo.dev → Account settings → Access tokens.
-#   2. Repository → Settings → Secrets and variables → Actions → New repository secret.
-#      Name: EXPO_TOKEN     Value: the token
-#   3. Actions → "Publish OTA update" → Run workflow.
-#
-# Nothing needs to be installed and nothing runs locally.
+# Setup: create a token at expo.dev (Account settings, Access tokens), save it as the
+# repository secret EXPO_TOKEN, then run "Publish OTA update" from Actions.
 name: Publish OTA update
 
 on:
@@ -35,21 +14,10 @@ on:
       channel:
         description: Which audience receives this update
         required: true
-        # `preview`, NOT `production`, and this default is load-bearing.
-        #
-        # The project has exactly ONE update branch — `preview`, carrying every update
-        # published so far. There is no `production` branch at all. So a publish to
-        # `production` succeeds, prints "Published!", creates a branch nobody's app is
-        # subscribed to, and reaches ZERO devices — the most misleading possible outcome,
-        # because nothing about it looks like a failure.
-        #
-        # `runtimeVersion.policy` is "nativeVersion", so an update also only reaches builds
-        # made from the same version + versionCode (currently `1.0.0(22)`). Between the
-        # channel and the runtime there are two independent ways to publish into a void,
-        # neither of which reports an error.
-        #
-        # Change this default only alongside a store release, when a `production` branch
-        # exists and real builds are subscribed to it.
+        # Installed builds subscribe to `preview`; no build uses `production` yet, so a publish
+        # there succeeds but reaches no devices. Updates also only reach builds with the same
+        # version and versionCode (runtimeVersion policy "nativeVersion", currently 1.0.0(22)).
+        # Change this default only with a store release that subscribes to `production`.
         default: preview
         type: choice
         options:
@@ -62,8 +30,7 @@ on:
         default: JS update
 
 concurrency:
-  # One publish at a time per channel. Two overlapping publishes race to be the newest
-  # update on the same channel, and which one wins is decided by whichever finishes last.
+  # One publish at a time per channel, otherwise the last to finish becomes the newest update.
   group: ota-${{ github.event.inputs.channel }}
   cancel-in-progress: false
 
@@ -76,14 +43,11 @@ jobs:
     name: ${{ github.event.inputs.channel }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # The `production` GitHub environment is where required reviewers belong (Settings →
-    # Environments → production). Until reviewers are configured there it adds no wait, but
-    # the job is already restricted to main below.
+    # Required reviewers can be configured on the `production` environment. The job is
+    # already restricted to main below.
     environment: ${{ github.event.inputs.channel == 'production' && 'production' || 'preview' }}
     steps:
-      # Installed builds are subscribed to `preview` (see the channel input above), so an update
-      # there reaches every customer on their next launch, the same as production would. Both
-      # ship from main only. Other refs can still publish to development.
+      # `preview` reaches every installed app, so it and `production` ship from main only.
       - name: Customer-facing updates ship from main only
         if: github.event.inputs.channel != 'development' && github.ref != 'refs/heads/main'
         run: |
@@ -104,25 +68,16 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      # ── THE GATE ────────────────────────────────────────────────────────────
-      # An OTA update reaches installed phones within two launches and there is no
-      # review step in front of it, so it is the fastest possible way to break a
-      # payment app for every existing customer at once. A store build at least has
-      # a queue and a rollout; this does not.
-      #
-      # Same three checks as mobile-build.yml, in the same order, cheapest first.
+      # An OTA update reaches every installed app within two launches with no review or
+      # staged rollout. Same checks as mobile-build.yml, cheapest first.
       - name: Typecheck (all packages)
         run: pnpm run typecheck
 
       - name: Unit tests (all packages)
         run: pnpm -r --if-present run test
 
-      # Metro + Hermes over the real entry point. This is the check that matters most
-      # here: a typecheck cannot see a missing module, a bad require, or syntax Hermes
-      # rejects, and an OTA bundle carrying any of those white-screens the app on
-      # launch. Because updates apply AT launch, the app then crashes again on the
-      # retry — so a bad bundle is not merely a broken screen, it can lock customers
-      # out of the app entirely until a new update is published.
+      # Typecheck cannot catch a missing module or syntax Hermes rejects. A bad OTA bundle
+      # crashes on every launch until a fixed update is published.
       - name: Verify the bundle compiles (Metro + Hermes)
         working-directory: artifacts/pulsepay-mobile
         env:
@@ -133,10 +88,7 @@ jobs:
           echo "Hermes bundle produced:"
           ls -la .bundle-check/_expo/static/js/android/*.hbc
 
-      # Checked through env, not `if: ${{ !secrets.EXPO_TOKEN }}`. The `secrets`
-      # context is not available in step-level `if` expressions, so that condition
-      # would evaluate as though the token were present and the failure would surface
-      # later as an opaque EAS auth error. Same reasoning as mobile-build.yml.
+      # Checked through env because `secrets` is not available in step-level `if` expressions.
       - name: Confirm the token is configured
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
@@ -152,16 +104,11 @@ jobs:
           eas-version: latest
           token: ${{ secrets.EXPO_TOKEN }}
 
-      # `EAS_NO_VCS=1` because the runner's checkout is a shallow clone and EAS
-      # otherwise tries to resolve the git history to decide what to include.
-      # artifacts/pulsepay-mobile/docs/ota-updates.md records the same flag for local
-      # publishes, and the reason `runtimeVersion` is `nativeVersion` rather than
-      # `fingerprint`: with EAS_NO_VCS the local and server fingerprints see different
-      # file sets and never match.
+      # EAS_NO_VCS=1 because the checkout is shallow. docs/ota-updates.md explains why this
+      # rules out the `fingerprint` runtime policy.
       - name: Publish the update
         working-directory: artifacts/pulsepay-mobile
-        # Inputs go through env, never straight into the script: a free-text message containing
-        # `"; …` would otherwise run as shell in a step that holds EXPO_TOKEN.
+        # Inputs go through env so a free-text message cannot inject shell into a step holding EXPO_TOKEN.
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           EAS_NO_VCS: '1'

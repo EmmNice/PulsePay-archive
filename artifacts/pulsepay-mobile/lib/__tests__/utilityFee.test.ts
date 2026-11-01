@@ -7,8 +7,8 @@ import { utilityCharge } from '@workspace/money-rules';
 import { utilityFeeRows } from '../utilityFee';
 
 /*
- * utilityCharge and canQuoteTotal are tested where they now live, in @workspace/money-rules. What
- * remains here is mobile's own: the itemised rows the sheet renders, and the screens' wiring.
+ * utilityCharge and canQuoteTotal are tested in @workspace/money-rules. This file covers mobile's
+ * own parts: the itemised rows the sheet renders, and the screens' wiring.
  */
 describe('utilityFeeRows', () => {
   const rows = utilityFeeRows(utilityCharge(2150, 200), {

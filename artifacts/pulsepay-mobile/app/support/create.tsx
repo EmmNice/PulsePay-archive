@@ -94,9 +94,9 @@ export default function CreateTicketScreen() {
       }),
     onSuccess: async (ticket) => {
       /*
-       * Files go up after the report exists, one at a time, to the report's own endpoint — which
-       * checks the report is this customer's. A file that fails does not lose the report: the case
-       * screen says so and offers to attach it again.
+       * Files upload one at a time after the report exists, to the report's own endpoint, which
+       * checks the report is this customer's. A failed file does not lose the report; the case
+       * screen offers to attach it again.
        */
       let failed = 0;
       for (const file of files) {

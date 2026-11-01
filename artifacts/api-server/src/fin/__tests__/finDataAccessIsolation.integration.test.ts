@@ -1,14 +1,9 @@
-// Cross-user isolation for Fin's financial reads, proved against a real database.
+// Cross-user isolation for Fin's financial reads, run against a database.
 //
-// The source-text assertions in finDataAccessSurface.test.ts check that the ownership predicates
-// are WRITTEN. This file checks that they WORK: two customers are given a full set of financial
-// records each, then every accessor is called with Alice's scope and asserted to return nothing
-// belonging to Bob — transactions, balance, vaults, Auto Fund, fees and recurring payments.
-//
-// It runs on PGlite with the module-level `db` mocked out, the same pattern as the other
-// integration suites here. The tables are created by hand rather than generated from the drizzle
-// schema so that the column set under test is explicit and a schema change cannot quietly alter
-// what the isolation test is exercising.
+// finDataAccessSurface.test.ts checks that the ownership predicates are written; this checks they
+// work. Two customers each get a full set of records, and every accessor called with Alice's scope
+// must return nothing of Bob's. Runs on PGlite with the module-level `db` mocked. Tables are created
+// by hand so the column set under test is explicit and a schema change cannot alter it unnoticed.
 
 import { PGlite } from "@electric-sql/pglite";
 import { sql } from "drizzle-orm";
@@ -21,7 +16,7 @@ const testDb = drizzle(client);
 vi.mock("../../db.js", () => ({
   db: testDb,
   // `query` is stubbed because importing dataAccess pulls in storage, which sets up a shared
-  // rate-limit counter table on the pool. Not under test here; stubbed to keep the output clean.
+  // rate-limit counter table on the pool. Not under test here.
   pool: { end: async () => {}, query: async () => ({ rows: [] }) },
 }));
 
@@ -320,8 +315,8 @@ describe("balances are isolated", () => {
   });
 
   it("will not return a balance for a wallet the user does not own", async () => {
-    // A forged scope pairing Alice's id with Bob's wallet must resolve to nothing: the query
-    // requires BOTH to match, so neither half alone is sufficient.
+    // A forged scope pairing Alice's id with Bob's wallet must resolve to nothing, because the query
+    // requires both to match.
     const forged = { userId: ALICE, walletId: bobScope.walletId, __finScope: true } as const;
     expect(await access.getCurrentBalance(forged)).toBeNull();
   });
@@ -345,8 +340,7 @@ describe("transactions are isolated", () => {
     const rows = await access.getBalanceSnapshots(aliceScope, { since: SINCE });
     expect(rows.length).toBeGreaterThan(0);
     const bobRows = await access.getBalanceSnapshots(bobScope, { since: SINCE });
-    // Both customers have snapshots; the point is that neither read returns the other's count
-    // plus its own.
+    // Both customers have snapshots; neither read may return the other's as well as its own.
     expect(rows.length).toBe(1);
     expect(bobRows.length).toBe(1);
   });
@@ -369,12 +363,8 @@ describe("transactions are isolated", () => {
   });
 });
 
-// "Find the receipt where I wrote food stuff" is answered from bank_transfers.narration, because
-// that is the customer's own text and the only copy that sits beside the recipient's name and bank.
-// A second searchable column is a second way to read the wrong account, so it is isolated here too.
-// `vault_savings` records THAT a vault was withdrawn and not WHEN, so the payout row is the only date
-// available — and it is what lets Fin stop volunteering a vault the customer emptied months ago. A
-// second table Fin can read is a second way to read the wrong account, so it is isolated here too.
+// `vault_savings` records that a vault was withdrawn but not when, so Fin dates it from the payout
+// row. That is a second table Fin can read, so it is isolated too.
 describe("vault closure dates are isolated", () => {
   it("returns only the caller's payout dates", async () => {
     const rows = await access.getVaultClosures(aliceScope);
@@ -461,7 +451,7 @@ describe("fees are isolated", () => {
   });
 
   it("will not return another customer's transfer by id", async () => {
-    // The ids are guessable; ownership is what stops the read, not obscurity.
+    // The ids are guessable; ownership is what stops the read.
     const bobTransfers = await access.getTransferRecords(bobScope, { ids: [1, 2, 3, 4, 5] });
     const aliceTransfers = await access.getTransferRecords(aliceScope, { ids: [1, 2, 3, 4, 5] });
     expect(aliceTransfers.map((t) => t.name)).toEqual(["Alice Recipient"]);

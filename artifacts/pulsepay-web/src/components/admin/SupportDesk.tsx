@@ -10,17 +10,9 @@ import { AccountLookup, HandoffQueue } from "./SupportAiCentre";
 export type DeskTab = "cases" | "live" | "lookup" | "handoffs";
 
 /*
- * The support desk: one place for everything an agent does, laid out like a helpdesk.
- *
- *   Cases            the ticket queue: take a case, work it, resolve it
- *   Live chat        customers waiting to talk to a person now
- *   Customer lookup  find an account before or during a conversation
- *
- * What the assistant knows is a separate section of the console (KnowledgeBase.tsx): it is
- * content work, not queue work.
- *
- * Older assistant handoffs only show while some are still waiting, so a retired queue does not
- * sit beside the live one looking like a second place to work.
+ * The support desk: cases, live chat and customer lookup in one place. Assistant knowledge is
+ * edited separately (KnowledgeBase.tsx). Older assistant handoffs show only while some are still
+ * waiting, so the retired queue does not look like a second place to work.
  */
 export function SupportDesk({
   adminUserId,

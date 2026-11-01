@@ -1,12 +1,7 @@
 /*
- * Auto Fund is for LOCKED vaults only.
- *
- * Proved on full-schema Postgres at the one service every caller goes through (the Vault screen's
- * route, and anything Fin hands off to), so no client can start a schedule on a Flexible vault:
- *
- *   locked vault              → a schedule can be created
- *   flexible vault            → refused, nothing written (no schedule, no history version)
- *   existing flexible schedule → left running: still pausable, resumable, editable and cancellable
+ * Auto Fund is for locked vaults only, enforced in the service every caller uses (Vault route and
+ * Fin). A locked vault can get a schedule; a flexible one is refused with nothing written; an
+ * existing flexible schedule keeps running and can still be paused, resumed, edited or cancelled.
  */
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
@@ -111,7 +106,7 @@ describe("Auto Fund is for locked vaults only", () => {
     expect((await updateAutoFundSchedule({ ...base, amountKobo: 300_000 })).amountKobo).toBe(300_000);
     expect((await setAutoFundStatus({ ...base, action: "cancel" })).status).toBe("cancelled");
 
-    // Once stopped, a NEW one cannot be started on it.
+    // Once stopped, a new one cannot be started on it.
     await expect(create(v.id)).rejects.toMatchObject({ message: FLEXIBLE_VAULT_AUTOFUND_MESSAGE });
   });
 });

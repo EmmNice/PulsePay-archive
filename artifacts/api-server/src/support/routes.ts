@@ -62,25 +62,16 @@ import { findCuratedAnswers, recordCuratedUse } from "./kbLookup.js";
 import { registerSupportAiRoutes } from "./aiCentreRoutes.js";
 
 /**
- * Support case routes: customer, public and admin.
+ * Support case routes: customer, public and admin, registered from routes.ts as one unit.
  *
- * Registered from routes.ts as one unit so the whole support surface has a single
- * home. The old support endpoints (/api/support, /api/support/public-ticket,
- * /api/support/guest, /api/disputes and the chat-room family) are superseded by
- * these — see SUPPORT_MIGRATION notes in routes.ts for which were kept as
- * compatibility shims and why.
+ * These supersede the old support endpoints; see the SUPPORT_MIGRATION notes in routes.ts for the
+ * compatibility shims.
  */
 
 interface Deps {
   isAuthenticated: RequestHandler;
   isAdminMiddleware: RequestHandler;
-  /**
-   * The Support Admin gate, for the live chat agent endpoints.
-   *
-   * Passed in rather than rebuilt here, for the same reason every other gate is: a second
-   * implementation of an authorization check is the shape of bug `requireAdminRole` was consolidated
-   * to prevent.
-   */
+  /** The Support Admin gate for live chat agent endpoints. Passed in so there is one implementation. */
   isSupportAdmin: RequestHandler;
   checkSuspension: RequestHandler;
   getUserId: (req: any) => string;
@@ -130,10 +121,8 @@ async function toCustomerTicket(ticket: any) {
     livePublicReference =
       ((rows.rows as Array<{ publicReference: string | null }>) ?? [])[0]?.publicReference ?? null;
   }
-  // Ticket-aware: closes the CLOSED resolved-vs-declined ambiguity and applies the
-  // deliberately-neutral wording a fraud/unauthorised report gets while open. Still
-  // a pure projection of stored state (status + resolutionCode + category), never a
-  // manually-maintained display flag.
+  // Derived from status, resolutionCode and category. Separates resolved from declined CLOSED cases
+  // and uses neutral wording for open fraud reports.
   const facing = customerFacingForTicket(ticket);
   return {
     reference: ticket.reference,
@@ -160,61 +149,24 @@ async function toCustomerTicket(ticket: any) {
     // True on a new report, and later only while an agent has opened uploads to ask for a file.
     canAddAttachments: customerCanUpload(ticket),
     /*
-     * ── THE TWO FLAGS THE SCREEN COULD NOT DERIVE ───────────────────────────
-     *
-     * `status` here is the CUSTOMER-FACING step, and `customerFacingForTicket` maps the internal
-     * `CLOSED` onto the step `resolved`. That is right for presentation and it made two distinct
-     * states indistinguishable to the client, which produced the reported screen:
-     *
-     *   · a CLOSED case still rendered the primary button "This is resolved", because the screen
-     *     tested `status === 'resolved'`. Pressing it got a 409 — `confirmResolution` accepts only an
-     *     internal `RESOLVED` — so the one prominent action on a finished case was guaranteed to fail;
-     *   · and the "reopened the maximum number of times" sentence fired for ANY closed case, because
-     *     `canReopen` is false for `CLOSED` whatever the count. A case closed on the first pass was
-     *     told it had been reopened twice.
-     *
-     * So both facts are now sent explicitly rather than guessed from a presentation value:
-     *
-     *   `canConfirm`  — an internal RESOLVED awaiting the customer's confirmation. The ONLY state in
-     *                   which "This is resolved" can succeed, so it is the only state that shows it.
-     *   `isClosed`    — terminal. Nothing to confirm, nothing to reopen; the screen offers a new
-     *                   ticket instead of controls that cannot work.
-     *
-     * `reopenLimitReached` is separate from `isClosed` for the same reason: "you have used your
-     * reopens" and "this case is finished" are different sentences and the customer deserves the one
-     * that is true.
+     * The customer-facing `status` maps both RESOLVED and CLOSED to `resolved`, so send these
+     * explicitly. `canConfirm`: internal RESOLVED, the only state `confirmResolution` accepts.
+     * `isClosed`: terminal, nothing to confirm or reopen. `reopenLimitReached` is separate again.
      */
     canConfirm: ticket.status === "RESOLVED",
     isClosed: ticket.status === "CLOSED",
-    /*
-     * Whether the satisfaction question has been answered, so the screen asks once and then stops.
-     * The ANSWER is deliberately not sent back: re-rendering "you said this was not resolved" on a
-     * case the customer is still waiting on adds nothing they do not know and reads as an argument.
-     */
+    // Whether the satisfaction question was answered, so the screen asks once. The answer is not sent.
     satisfactionAnswered: ticket.satisfactionAt != null,
     reopenLimitReached:
       (ticket.status === "RESOLVED" || ticket.status === "REJECTED") &&
       ticket.reopenCount >= MAX_REOPENS,
     /*
-     * What the customer is told about timing.
-     *
-     * There was no response commitment shown anywhere, so "when will someone look
-     * at this" had no answer in the product and customers chased instead. The
-     * target quoted here is the same number the SLA is measured against, so the
-     * promise and the measurement cannot drift.
-     *
-     * Deliberately NOT exposing the raw deadline, the breach flag or the internal
-     * priority: a customer seeing "SLA breached" tends to complain about the
-     * complaint, and the honest wording in `customerCaseAgeMessage` is more useful to
-     * them than a red badge.
+     * Response target from the same SLA we measure against. The raw deadline, breach flag and
+     * priority stay internal; `customerCaseAgeMessage` gives the customer wording instead.
      */
     responseTarget: slaFor(ticket.priority).label,
     timingMessage: customerCaseAgeMessage(ticket),
-    /*
-     * The outcome, in structured form. Only exposed once resolved, and only the
-     * customer-meaningful parts — whether they were refunded and how much. The
-     * internal `upheld` judgement stays internal.
-     */
+    // Outcome once resolved: refund and amount only. The internal `upheld` judgement stays internal.
     outcome:
       ticket.status === "RESOLVED" || ticket.status === "CLOSED"
         ? {
@@ -226,38 +178,13 @@ async function toCustomerTicket(ticket: any) {
               : Number(ticket.refundAmount),
           }
         : null,
-    /*
-     * `assistantAvailable` was here and is gone.
-     *
-     * It told the client to render an "Ask PulsePay Support" box and a "Talk to a human"
-     * button on the case. The box posted to /api/support/tickets/:reference/assist, which this
-     * server hard-disabled with HTTP 410 — so the flag advertised a feature that could only
-     * fail, on the screen a customer opens when a transfer has already gone wrong. The button
-     * asked for the human every case already gets: creation routes every ticket to an agent.
-     *
-     * Removed from the DTO rather than just from the screens, so no client can render it again
-     * by reading a field the server still sends.
-     */
+    // No `assistantAvailable` flag: the per-case assist endpoint returns 410.
     transaction: ticket.transactionReference
       ? {
           /*
-           * ── A REFERENCE A CUSTOMER CAN READ OUT ─────────────────────────────
-           *
-           * This sent `wallet_transaction_reference` — a `gen_random_uuid()` — so the case screen
-           * showed `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` under "Reference", wrapping onto two lines,
-           * directly beneath a header reading "Case PP-541461". The screen taught the customer that
-           * PulsePay references look like `PP-######` and then showed them 36 characters of hex for
-           * the transaction the case is actually about.
-           *
-           * `REF-PP-<id>` follows the house style already used everywhere else (`PP-XFER-<id>`,
-           * `9P<kind><id>`, the `PP-######` case reference): short, prefixed, uppercase, and speakable
-           * down a phone line. See `customerReference.ts`, including why the `REF-` is mandatory.
-           *
-           * The UUID is still sent, as `internalReference`. Older receipts, emails and screenshots
-           * carry it, `findTransactionByReference` still accepts it, and support still needs to be
-           * able to match on it — this is a display format layered over the same row, not a migration.
-           * `null` when the id is missing, so a legacy snapshot degrades to showing the UUID rather
-           * than showing nothing.
+           * Show a short, speakable reference (`REF-PP-<id>`, see `customerReference.ts`) rather than
+           * the UUID. The UUID is still sent as `internalReference` for older receipts and support
+           * lookups, and is the fallback when no display reference can be derived.
            */
           reference:
             livePublicReference ??
@@ -284,25 +211,12 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
   const { isAuthenticated, isAdminMiddleware, isSupportAdmin, checkSuspension, getUserId, auditLog } =
     deps;
 
-  /*
-   * The AI support centre — the trainable answer corpus and the human-handoff queue — is
-   * registered from its own module.
-   *
-   * Kept apart from the case routes above because they are separate products and conflating
-   * them is the confusion this was built to remove: a case is a record you follow, the
-   * assistant is a conversation that can hand you to a person. See support/aiCentreRoutes.ts.
-   */
+  // The AI support centre (answer corpus and human-handoff queue) is a separate product from cases.
+  // See support/aiCentreRoutes.ts.
   registerSupportAiRoutes(app, { isAuthenticated, isAdminMiddleware, getUserId });
 
-  /*
-   * The live conversation: sessions a customer can come back to, and a human who takes over inside
-   * the same thread.
-   *
-   * Separate from the case routes above and from the knowledge base beside them, because it is a
-   * third thing again: a CASE is a record you follow, the KB is what the assistant knows, and this
-   * is a conversation. Conflating the first and the third is what produced a live chat that told the
-   * customer to reply to an email.
-   */
+  // Live chat: resumable sessions where a human can take over in the same thread. Separate from
+  // cases and the knowledge base.
   // Any signed-in staff member reaches the live desk; which chats they see and can open is decided
   // per chat by department (support/departments.ts). A chat passed to Compliance has to be
   // reachable by Compliance staff who do not hold the Support role.
@@ -321,8 +235,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       .from(supportTickets)
       .where(and(eq(supportTickets.reference, reference), eq(supportTickets.userId, userId)));
     if (!ticket) {
-      // 404 rather than 403: confirming that a reference exists but belongs to
-      // someone else is a way to enumerate other people's cases.
+      // 404 rather than 403, so references cannot be enumerated.
       res.status(404).json({ message: "Ticket not found" });
       return null;
     }
@@ -330,15 +243,9 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
   }
 
   /*
-   * ── WHO IS WORKING A CASE ─────────────────────────────────────────────────
-   *
-   * Console agents sign in with staff accounts, so the actor comes from `req.staff`. Looking the id
-   * up in `users` (as the old assign route did) finds nothing and was the cause of "That user is
-   * not a support agent". The `users` fallback stays for older harnesses that have no staff session.
-   *
-   * A case is worked by one agent at a time. Anyone in the console can see the queue, but reading the
-   * case and acting on it needs the case to be held: taken when nobody has it, or taken over with an
-   * explicit click when somebody does.
+   * Console agents sign in with staff accounts, so the actor comes from `req.staff`; the `users`
+   * fallback is for older harnesses without a staff session. One agent holds a case at a time:
+   * anyone can see the queue, but reading or acting on a case requires holding it.
    */
   interface CaseAgent extends DeskAgent {
     /** Works at least one support queue: Customer Support, or a department cases can be sent to. */
@@ -437,20 +344,14 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     return true;
   }
 
-  // ── Taxonomy ────────────────────────────────────────────────────────────
-  // Served from the server so the form cannot offer a category the backend does
-  // not know, and so adding one does not need a frontend release.
+  // Served by the API so the form only offers known categories and new ones need no frontend release.
   app.get("/api/support/categories", (_req, res) => {
     res.json({ categories: SUPPORT_CATEGORIES });
   });
 
-  // ── Public complaint (landing page) ─────────────────────────────────────
   /*
-   * Deliberately not the authenticated experience. A visitor who cannot log in
-   * needs a way to reach a human, but giving the public an AI assistant with no
-   * identity attached invites abuse and can say nothing useful about an account
-   * it cannot see. This produces a real case in the same queue, marked as coming
-   * from the public site.
+   * Public complaint form (landing page). Creates a real case in the same queue, marked as public.
+   * No AI assistant here: it would invite abuse and cannot see an account.
    */
   app.post("/api/support/contact", publicSupportLimiter, async (req, res) => {
     try {
@@ -464,15 +365,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         return;
       }
 
-      /*
-       * Bound every field an anonymous caller controls.
-       *
-       * There were no length limits here. The only ceiling was the global 12 MB
-       * JSON body limit, so one unauthenticated request could store megabytes, and
-       * the values are rendered in the agent console and quoted into notification
-       * email. Rejecting is better than silently truncating: a customer whose
-       * message was cut in half would not know the agent is reading a fragment.
-       */
+      // Bound every anonymous field. Reject rather than truncate so the sender knows.
       const tooLong = ([
         ["name", name, 120],
         ["email", email, 254],
@@ -523,26 +416,12 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     }
   });
 
-  // ── PulseAssist support chat ─────────────────────────────────────────────
   /**
-   * The original chat endpoint, now a thin front door onto a live-chat SESSION.
+   * PulseAssist chat endpoint, kept for installed apps. It is a front door onto a live-chat session
+   * (same store, thread and agent queue) without live delivery.
    *
-   * ## Why it still exists
-   *
-   * Installed apps call it. An endpoint that customers' phones are pointed at cannot be replaced by
-   * deleting it, so it now does exactly what the session endpoints do — same store, same thread, same
-   * agent queue — and an app that has not been updated keeps working, just without live delivery.
-   *
-   * ## What changed inside it
-   *
-   * It no longer creates a CASE. A [HANDOVER] used to raise a `PP-` ticket and escalate it, which is
-   * how asking to speak to somebody produced an email telling the customer to reply to that email to
-   * continue a live conversation. Now it moves the session into the agent queue, in place, and a
-   * person joins the thread the customer is already looking at. Cases are still created by the
-   * raise-a-case flow, and only by it.
-   *
-   * `history` in the request body is now IGNORED. The server holds the conversation, so a
-   * client-supplied copy is at best redundant and at worst a caller telling us what we said.
+   * A handover moves the session to the agent queue; it never creates a case. Request-body `history`
+   * is ignored because the server holds the conversation.
    */
   app.post("/api/support/chat", isAuthenticated, supportChatLimiter, async (req: any, res) => {
     try {
@@ -552,8 +431,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         return;
       }
 
-      // Cap message length to prevent inflated AI prompts (mirrors the 5000-char
-      // limit on the public contact route).
+      // Same 5000-character cap as the public contact route, to bound AI prompts.
       if (String(message).trim().length > 5000) {
         res.status(400).json({ message: "Message is too long — please keep it under 5,000 characters." });
         return;
@@ -585,10 +463,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         return;
       }
 
-      /*
-       * History comes from the store, and the customer's new message is dropped from the tail because
-       * it is passed separately as `message`.
-       */
+      // History from the store, minus the new message, which is passed separately.
       const thread = await liveChat.messagesSince(session.id, 0);
       const history = thread
         .filter((m) => m.author === "customer" || m.author === "assistant")
@@ -613,10 +488,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         sessionStatus: customerStateContract(result.session.status).status,
         state: result.session.status,
         collection: customerTriage(result.triage),
-        /*
-         * `ticketReference` is deliberately absent now. There is no case for a chat, and returning a
-         * reference would put one back on the customer's screen.
-         */
+        /* No `ticketReference`: a chat has no case. */
         ...(result.degraded ? { degraded: true } : {}),
       });
     } catch (e: any) {
@@ -628,7 +500,6 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     }
   });
 
-  // ── Customer: create ────────────────────────────────────────────────────
   app.post("/api/support/tickets", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -663,21 +534,8 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       );
 
       /*
-       * The ticket stays at RECEIVED, so the customer sees "Submitted" and it lands in the
-       * admin Open queue for an agent to pick up.
-       *
-       * It is deliberately NOT auto-escalated any more. Escalating every new ticket on creation
-       * had three reported consequences: the customer saw a brand-new report as "Escalated"
-       * instead of "Submitted"; fresh submissions were buried under the alarming Escalated
-       * bucket instead of appearing as new; and an agent moving the case to "Under review" looked
-       * like it did nothing, because Escalated and Under review sit on the same step of the
-       * customer's tracker. Escalation is now a deliberate move an agent makes when a case
-       * genuinely needs a specialist.
-       *
-       * Every case still reaches a human — RECEIVED tickets are in the Open queue; AI assist is
-       * disabled. Sensitive/fraud reports keep their raised priority (initialPriority), and
-       * fraud/unauthorised claims still open a dedicated fraud investigation inside
-       * TicketService.create — both independent of this ticket's status.
+       * New tickets stay RECEIVED ("Submitted" to the customer) in the Open queue; agents escalate by
+       * hand. Fraud reports still get raised priority and a fraud investigation in TicketService.create.
        */
       res.status(201).json(await toCustomerTicket(ticket));
     } catch (e: any) {
@@ -686,24 +544,10 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     }
   });
 
-  // ── Customer: list ──────────────────────────────────────────────────────
   app.get("/api/support/tickets", isAuthenticated, async (req: any, res) => {
     try {
       const tickets = await TicketService.listForCustomer(getUserId(req));
-      /*
-       * `Promise.all`, because `toCustomerTicket` is async.
-       *
-       * It became async when it started resolving a transfer's live public reference, and five call
-       * sites gained an `await` in that change. This one is inside a `.map()` and did not, so the
-       * route serialised an array of PROMISES. `JSON.stringify` of a promise is `{}`, so every field
-       * of every ticket arrived undefined: the customer's "My feedback" list showed blank subjects,
-       * "Updated Invalid Date", an empty status pill, and — because `isOpenTicket(undefined)` is
-       * false — filed every case under Closed. The data was never wrong; none of it was ever sent.
-       *
-       * Called through an arrow rather than passed by reference: `.map` also supplies the index and
-       * the array, and a serialiser that silently accepts extra arguments is how the next version of
-       * this bug gets in.
-       */
+      // `toCustomerTicket` is async, so await the array; a promise serialises as `{}`.
       res.json({ tickets: await Promise.all(tickets.map((t) => toCustomerTicket(t))) });
     } catch (e: any) {
       console.error("[Support] ticket list failed:", e?.message);
@@ -711,7 +555,6 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     }
   });
 
-  // ── Customer: one ticket, with thread and timeline ──────────────────────
   app.get("/api/support/tickets/:reference", isAuthenticated, async (req: any, res) => {
     const ticket = await loadOwnTicket(req, res);
     if (!ticket) return;
@@ -731,8 +574,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         createdAt: m.createdAt,
       })),
       timeline: events
-        // Provenance rows from the consolidation migration are bookkeeping, not
-        // something a customer should read.
+        // Migration provenance rows are internal bookkeeping.
         .filter((e) => e.type !== "migrated")
         .map((e) => ({
           type: e.type,
@@ -744,12 +586,8 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     });
   });
 
-  // ── Customer: attachments on their own report ──────────────────────────
-  //
-  // A screenshot of the error, the debit alert from another bank, a receipt. Ownership is the
-  // ticket's: `loadOwnTicket` scopes by reference AND the signed-in customer, and every attachment
-  // read is scoped by ticket AND user again, so neither a reference nor an attachment id can reach
-  // another customer's file — an unknown id and someone else's id are the same 404.
+  // Customer attachments. Reads are scoped by ticket and user, so another customer's file is the
+  // same 404 as an unknown id.
   async function listOwnUploads(ticketId: number, userId: string) {
     const rows = await db
       .select({
@@ -891,10 +729,8 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     await sendUpload(res, row);
   });
 
-  // ── Customer: reply ─────────────────────────────────────────────────────
-  // The case screen is for tracking only. When support needs something they email the customer,
-  // and the customer's reply to that email lands on the case through inboundEmail.ts. Older app
-  // builds still have a reply box, so they get a clear answer instead of a silent failure.
+  // Case replies are by email (inbound via inboundEmail.ts). Older app builds still have a reply box,
+  // so answer 410 with an explanation.
   app.post("/api/support/tickets/:reference/messages", isAuthenticated, async (_req: any, res) => {
     res.status(410).json({
       code: "CASE_REPLIES_BY_EMAIL",
@@ -902,15 +738,13 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     });
   });
 
-  // ── Customer: ask PulseAssist about this case ──────────────────────────
-  // AI assistance has been disabled. All tickets go directly to human agents.
+  // Per-case AI assistance is disabled; every ticket goes to a human agent.
   app.post("/api/support/tickets/:reference/assist", isAuthenticated, checkSuspension, async (req: any, res) => {
     res.status(410).json({
       message: "AI assistance is not available. Your ticket has been sent to our support team.",
     });
   });
 
-  // ── Customer: ask for a human ──────────────────────────────────────────
   app.post("/api/support/tickets/:reference/escalate", isAuthenticated, checkSuspension, async (req: any, res) => {
     const ticket = await loadOwnTicket(req, res);
     if (!ticket) return;
@@ -926,30 +760,18 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     res.json(await toCustomerTicket(updated));
   });
 
-  // ── Customer: confirm resolution / reopen ──────────────────────────────
   app.post("/api/support/tickets/:reference/confirm", isAuthenticated, async (req: any, res) => {
     const ticket = await loadOwnTicket(req, res);
     if (!ticket) return;
 
     /*
-     * ── "WAS YOUR ISSUE RESOLVED?" IS ANSWERED HERE ──────────────────────────
-     *
-     * Recorded on the confirm route rather than on a route of its own, because the answer and the
-     * confirmation are the same customer action. The screen asks one question — Yes / No — and "Yes"
-     * IS the confirmation this endpoint already models. A separate `/satisfaction` endpoint would have
-     * meant two writes for one tap, able to disagree about whether the customer answered.
-     *
-     * `resolved` is optional so an older client that just posts `{}` still confirms exactly as before.
-     * When absent the satisfaction columns are left NULL — "not asked" — which is the honest record
-     * rather than a `true` inferred from the fact they pressed a button.
-     *
-     * A "No" does NOT confirm. It is written as the satisfaction answer and the case is left in
-     * RESOLVED for the customer to reopen with a reason, because "no, it isn't fixed" is the reopen
-     * signal and silently closing a case on it would be the exact opposite of what they said.
+     * The "Was your issue resolved?" answer is recorded here, since "Yes" is the confirmation.
+     * `resolved` is optional: older clients post `{}` and satisfaction stays NULL. A "No" does not
+     * confirm; the case stays RESOLVED so the customer can reopen it with a reason.
      */
     const hasAnswer = typeof req.body?.resolved === "boolean";
     const answeredResolved: boolean | null = hasAnswer ? Boolean(req.body.resolved) : null;
-    // Capped where the input arrives. A comment is only meaningful on a "No".
+    // A comment is only kept on a "No", capped at 500 characters.
     const comment =
       answeredResolved === false && typeof req.body?.comment === "string"
         ? req.body.comment.trim().slice(0, 500) || null
@@ -977,11 +799,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       res.status(409).json({ message: "Only a resolved case can be confirmed." });
       return;
     }
-    /*
-     * Written after the confirmation, and only when the customer actually answered. Not folded into
-     * `confirmResolution` because that function is also called by paths with no customer answer to
-     * record, and giving it an optional satisfaction argument would let a caller imply one.
-     */
+    // Only when the customer answered. Kept out of `confirmResolution`, which other paths also call.
     const withAnswer = hasAnswer
       ? await TicketService.recordSatisfaction(ticket.id, { resolved: true, comment: null })
       : null;
@@ -1010,8 +828,6 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     }
     res.json(await toCustomerTicket(result.ticket));
   });
-
-  // ══ ADMIN ═══════════════════════════════════════════════════════════════
 
   /** One queue for every case, whatever it was raised through. */
   app.get("/api/admin/support/tickets", isAdminMiddleware, async (req: any, res) => {
@@ -1127,13 +943,9 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       : [null];
 
     /*
-     * The LIVE linked transaction — for the provider-investigation and refund/reversal view.
-     *
-     * The ticket carries a SNAPSHOT taken when the case was opened; that is what the case is
-     * about, but it goes stale. An operator working a payment dispute needs the CURRENT state:
-     * did the partner requery land, has it settled, what did the provider say. So this reads the
-     * authoritative `transactions` row afresh. Strictly read-only — no money moves here; the
-     * money actions live behind the finance-gated Transaction Trace, which this links to.
+     * The live linked transaction. The ticket holds a snapshot from when the case opened, but agents
+     * need the current provider and reconciliation state. Read-only; money actions are in the
+     * finance-gated Transaction Trace.
      */
     let linkedTransaction: Record<string, unknown> | null = null;
     if (ticket.transactionId) {
@@ -1162,9 +974,8 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
           id: tx.id,
           reference:
             bankTransfer?.publicReference ?? (tx as any).walletTransactionReference ?? null,
-          // Admin-only investigation field: exactly the correlation submitted to
-          // 9PSB. A historical null gateway uses the legacy PP-XFER wire fallback;
-          // the customer's public reference is never mistaken for provider evidence.
+          // Admin-only: the reference submitted to 9PSB (legacy PP-XFER when the gateway ref is null).
+          // Never the customer's public reference.
           providerReference:
             tx.type === "bank_transfer" && bankTransfer
               ? transferProviderReference(bankTransfer)
@@ -1173,27 +984,15 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
           direction: (tx as any).direction ?? null,
           amount: tx.amount,
           status: tx.status,
-          // Provider investigation state — what our payment partner reports and where
-          // reconciliation stands.
+          // Provider and reconciliation state.
           providerStatus: (tx as any).providerStatus ?? null,
           reconciliationStatus: (tx as any).reconciliationStatus ?? null,
           lastRequeryAt: (tx as any).lastRequeryAt ?? null,
           requeryAttempts: (tx as any).requeryAttempts ?? null,
           createdAt: tx.createdAt,
           /*
-           * ── WHICH PROVIDER HOLDS THIS, FOR THE AGENT WORKING THE CASE ─────
-           *
-           * The same computation the transaction trace uses, from the same module, because an agent
-           * about to tell a customer "we're checking with the provider" needs to know WHICH — and
-           * the reported confusion was reading a card issuer's reference inside a 9PSB-branded
-           * screen and concluding 9PSB.
-           *
-           * Called rather than reimplemented: two places deciding which rail a movement is on drift
-           * apart the first time either is touched, and support and finance disagreeing about that
-           * on the same transaction is how a customer gets two different answers.
-           *
-           * Guarded, because attribution is a nicety on this screen and the case notes are not. A
-           * failed supporting read must not take out the ticket a customer is waiting on.
+           * Which provider holds the movement, from the same module as the transaction trace so support
+           * and finance agree. A failure here must not break the ticket view.
            */
           providerAttribution: await attributeLedgerRow(tx, {
             knownOwnerId: ticket.userId,
@@ -1209,43 +1008,23 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         ...ticket,
         department: ticket.department ?? DEFAULT_DESK_DEPARTMENT,
         departmentLabel: departmentLabel(ticket.department),
-        // What the customer actually sees — ticket-aware so a closed-declined case
-        // and an open fraud report read correctly in the "Customer sees:" line.
+        // What the customer sees, for the console's "Customer sees:" line.
         customerFacingStatus: customerFacingForTicket(ticket),
         allowedTransitions: allowedTransitions(ticket.status as TicketStatus),
       },
-      /*
-       * The phone is masked here too.
-       *
-       * A support agent opening a ticket does not need the full number to answer it, and
-       * this sidebar is the single most-viewed customer record in the console. The
-       * agent-facing reveal lives on the customer's own record
-       * (`POST /api/admin/users/:userId/reveal-contact`), where it is password-checked and
-       * recorded — so the number is one deliberate click away rather than on every ticket.
-       *
-       * A ticket raised by someone who is NOT a customer carries the contact details they
-       * typed into the public form themselves, and those are masked on the same rule: the
-       * console does not need to display a full number to work.
-       */
       customer: customer
         ? {
             id: customer.id,
             name: [customer.firstName, customer.lastName].filter(Boolean).join(" ").trim(),
             email: customer.email,
-            /*
-             * In full. A ticket is the one place an agent has to be able to read the number back to
-             * the customer — most often to confirm which line an airtime or data top-up went to —
-             * and a masked number cannot settle that, because the prefix identifies nobody and the
-             * last three digits do not separate the intended line from a typo one digit out.
-             */
+            // Unmasked so the agent can confirm which line an airtime or data top-up went to.
             phone: customer.phone,
             kycTier: customer.kycTier,
           }
         : {
             name: ticket.contactName,
             email: ticket.contactEmail,
-            // The contact number the reporter gave. Masking the only way to call them back is
-            // self-defeating on a support ticket.
+            // The number the reporter gave, unmasked so they can be called back.
             phone: ticket.contactPhone,
           },
       messages,
@@ -1266,18 +1045,11 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         .from(supportTicketUploads)
         .where(eq(supportTicketUploads.ticketId, ticket.id))
         .catch(() => []),
-      // The live linked transaction (provider investigation + refund/reversal state). Null
-      // when the case is not attached to a transaction.
+      // Null when the case is not attached to a transaction.
       linkedTransaction,
       /*
-       * DIAGNOSTIC ONLY.
-       *
-       * Deliberately a sibling of the case rather than a field on it, and named
-       * `diagnostics` so it reads as such. The agent workflow must not depend on
-       * knowing the courier: a case that arrived by email is handled exactly like one
-       * opened in the app, and no screen should make the provider a decision the
-       * agent has to think about. This exists so that "the customer says they never
-       * got our reply" is answerable without shell access.
+       * Diagnostics only, kept outside the case so the agent workflow never depends on the email
+       * provider. Answers "the customer never got our reply" without shell access.
        */
       diagnostics: {
         emailProvider: activeEmailProviderName(),
@@ -1309,12 +1081,8 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
   });
 
   /**
-   * Fetch one inbound attachment, on demand, through the provider adapter.
-   *
-   * The bytes are not stored by PulsePay — see migrate_support_email.ts for why —
-   * so this proxies a fresh, short-lived provider URL. Admin-only: an inbound
-   * attachment is unverified content from an anonymous sender, and is not something
-   * to expose on a public URL.
+   * Fetch one inbound attachment on demand through the email provider adapter. PulsePay does not store
+   * the bytes (see migrate_support_email.ts). Admin-only, since the content is unverified.
    */
   app.get(
     "/api/admin/support/attachments/:id",
@@ -1340,13 +1108,8 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         return;
       }
 
-      /*
-       * Fetched through the CURRENTLY ACTIVE provider, and only when it is the one
-       * that carried the file. After a provider switch, old attachments are no longer
-       * retrievable — the previous provider holds the bytes and we deliberately never
-       * copied them. Saying so plainly beats a generic failure, and beats pretending
-       * a different vendor can serve another vendor's storage.
-       */
+      // Only the provider that received the file can serve it. After a provider switch, old
+      // attachments cannot be retrieved, so say so.
       const provider = activeEmailProvider();
       if (!provider || (row.emailProvider && row.emailProvider !== provider.name)) {
         res.status(409).json({
@@ -1365,8 +1128,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       }
 
       res.setHeader("Content-Type", file.contentType ?? row.contentType ?? "application/octet-stream");
-      // Always an attachment, never inline: this is unverified content from an
-      // anonymous sender and must not be rendered in the admin origin.
+      // Never inline: unverified content must not render in the admin origin.
       res.setHeader(
         "Content-Disposition",
         `attachment; filename="${row.filename.replace(/["\\\r\n]/g, "_")}"`,
@@ -1389,9 +1151,8 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     const isInternalNote = req.body?.internal === true;
 
     /*
-     * A reply that asks the customer for something should stop the case sitting in the review queue
-     * as though we were still working it. The agent opts in, because only they know whether they
-     * asked a question. It sends one email with their words and the case number.
+     * The agent can mark a reply as a request for information, which moves the case out of the review
+     * queue and sends one email with their words and the case number.
      */
     if (!isInternalNote && req.body?.requestInformation === true) {
       const updated = await TicketService.requestInformation(
@@ -1416,8 +1177,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       ticketId: ticket.id,
       authorType: "agent",
       authorId: agent.id,
-      // Customers see the team, not an individual's name — support staff should
-      // not be personally identifiable to the public.
+      // Customers see the team name, not the agent's.
       authorName: isInternalNote ? agent.name : "PulsePay Support",
       body,
       isInternalNote,
@@ -1444,24 +1204,12 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     res.json({ ok: true, ticket: updated });
   });
 
-  /**
-   * The resolution outcomes an agent may choose. Served from the server so the
-   * picker cannot offer a code the route will reject.
-   */
+  /** Resolution outcomes an agent may choose, served by the API so the picker matches validation. */
   app.get("/api/admin/support/resolution-outcomes", isAdminMiddleware, async (_req, res) => {
     res.json({ outcomes: listResolutionOutcomes(), priorities: TICKET_PRIORITIES });
   });
 
-  /**
-   * Cases that have missed, or are about to miss, their service target.
-   *
-   * This is the report that did not exist. "How many complaints are overdue right
-   * now" is the first question a complaint-handling function is judged on, and
-   * before this there was no way to answer it — no target, no deadline, no flag.
-   *
-   * Sorted by how late each case is, so the worst one is first rather than the
-   * newest.
-   */
+  /** Cases that have missed, or are about to miss, their service target, latest first. */
   app.get("/api/admin/support/sla", isAdminMiddleware, async (_req: any, res) => {
     try {
       const open = await db
@@ -1497,11 +1245,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       const breached = assessed.filter((x) => x.sla.state === "BREACHED").map(shape).sort(byLatest);
       const dueSoon = assessed.filter((x) => x.sla.state === "DUE_SOON").map(shape).sort(byLatest);
 
-      /*
-       * Historic breaches too. A case that was late and then resolved evaluates as
-       * MET, so without the stored `slaBreachedAt` stamp the report would show a
-       * clean sheet the moment the backlog was cleared.
-       */
+      // Historic breaches come from `sla_breached_at`, since a late case evaluates as MET once resolved.
       const [historic] = (await executeRows(sql`
         SELECT
           COUNT(*) FILTER (WHERE sla_breached_at IS NOT NULL)::int AS ever_breached,
@@ -1541,14 +1285,8 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
   });
 
   /**
-   * Change a case's priority.
-   *
-   * Priority was set once at creation by a keyword rule and then never changeable
-   * by anyone — so an agent who realised a "normal" query was actually an
-   * account takeover had no way to reflect that. Changing it re-derives the
-   * deadlines from the ORIGINAL creation time, not from now: the customer has been
-   * waiting since they filed, and restarting the clock on reprioritisation would
-   * hide the wait.
+   * Change a case's priority. Deadlines are re-derived from the original creation time so the
+   * customer's wait is not reset.
    */
   app.patch("/api/admin/support/tickets/:reference/priority", isAdminMiddleware, async (req: any, res) => {
     try {
@@ -1639,8 +1377,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
           .where(eq(supportTickets.id, ticket.id))
           .catch((err: any) => console.warn(`[Support] could not set department on ${ticket.reference}:`, err?.message));
       }
-      // The person who opened it holds it until they pass it on. The case already exists and the
-      // customer has been told, so this must never fail the request.
+      // The creator holds the case. The customer has already been told, so this must not fail the request.
       if (adminId) {
         await TicketService.assign(ticket.id, adminId, actor, adminName).catch((err: any) =>
           console.warn(`[Support] could not assign ${ticket.reference} to its creator:`, err?.message),
@@ -1670,21 +1407,12 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     }
     const resolution = String(req.body?.resolution ?? "").trim();
     if ((to === "RESOLVED" || to === "REJECTED") && !resolution) {
-      // A disposition with no explanation is the commonest complaint about bank
-      // support: the case concludes and the customer never learns what happened.
-      // A decline especially must say why, in words the customer reads.
+      // The customer must be told what happened, especially on a decline.
       res.status(400).json({ message: "Explain the outcome — the customer will see this." });
       return;
     }
 
-    /*
-     * A structured outcome is required alongside the free text on resolution.
-     *
-     * Free text alone tells one customer what happened and nothing else: you cannot
-     * count how many disputes ended in a refund, separate a provider fault from a
-     * customer error, or notice that one root cause produced forty cases. Both are
-     * recorded — the prose for the customer, the code for everyone else.
-     */
+    // A structured outcome code is required with the free text, so outcomes can be reported on.
     const resolutionCode = req.body?.resolutionCode ? String(req.body.resolutionCode).trim() : "";
     let outcome = null;
     if (to === "RESOLVED" || to === "REJECTED") {
@@ -1698,11 +1426,8 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         return;
       }
       /*
-       * A decline and a resolution are not interchangeable dispositions. REJECTED
-       * means we could not approve what was asked, so its outcome must be one that
-       * neither upholds the complaint nor returns money — an outcome like "Refunded"
-       * or "Provider fault — resolved" is a RESOLVED. Keeping the two aligned is what
-       * lets the customer-facing "Declined" derive purely from stored state.
+       * REJECTED needs an outcome that neither upholds the complaint nor refunds; those are RESOLVED.
+       * This keeps the customer-facing "Declined" derivable from stored state.
        */
       if (to === "REJECTED" && (outcome.upheld || outcome.refundIssued)) {
         res.status(400).json({
@@ -1715,13 +1440,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       }
     }
 
-    /*
-     * A refunding outcome must state the amount.
-     *
-     * "Refunded" with no figure cannot be reconciled against the credits actually
-     * issued, which is the one check that catches a refund that was promised and
-     * never paid.
-     */
+    // A refunding outcome must state the amount so it can be reconciled against credits issued.
     let refundAmount: number | null = null;
     if (outcome?.refundIssued) {
       const parsed = Number(req.body?.refundAmount);
@@ -1758,9 +1477,8 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     }
 
     if (to === "RESOLVED" || to === "REJECTED") {
-      // The customer-facing explanation is posted to the thread so it sits in the
-      // conversation the customer reads, not only in the status metadata. The resolved or
-      // declined notice already carries it, so this adds no second notice.
+      // Post the explanation to the thread as well. The resolved or declined notice already carries
+      // it, so no second notice is sent.
       await TicketService.addMessage({
         ticketId: ticket.id,
         authorType: "agent",
@@ -1941,27 +1659,14 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
   });
 
   /**
-   * Attach a transaction to a case that has none.
-   *
-   * The gap this closes was reported by comparing two real cases: one raised FROM a transaction
-   * carried the reference, amount, provider ref and reconciliation state, and was "easier for admin
-   * to tackle"; one raised from generic in-app support showed "no details", so an agent read
-   * "the transfer did not go through" with no payment to check against.
-   *
-   * Ownership is verified inside `TicketService` against the customer's own wallets, so this cannot be
-   * used to staple a stranger's payment to a case. It records evidence only — no status change, no
-   * money — which is what keeps a complaint incapable of paying anybody.
+   * Attach a transaction to a case that has none. `TicketService` checks it belongs to the customer's
+   * own wallets. Records evidence only: no status change, no money movement.
    */
   app.post("/api/admin/support/tickets/:reference/attach-transaction", isAdminMiddleware, async (req: any, res) => {
     const held = await loadHeldCase(req, res);
     if (!held) return;
     const { ticket, agent } = held;
-    /*
-     * No customer, no ownership check possible. Refused rather than attached on trust: the whole
-     * defence is that the transaction belongs to the person complaining, and with no account on the
-     * case there is nothing to compare against. The console offers "link a customer" first for
-     * exactly this reason.
-     */
+    // Without a linked customer there is nothing to check ownership against, so refuse.
     if (!ticket.userId) {
       res.status(409).json({
         code: "NO_CUSTOMER_LINKED",
@@ -1970,10 +1675,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       return;
     }
     if (ticket.transactionId) {
-      /*
-       * Not an overwrite. Correcting a wrong attachment is a different decision from filling an empty
-       * one, and replacing the evidence on a case somebody is working should not happen by accident.
-       */
+      // Never overwrite an attached transaction.
       res.status(409).json({
         code: "ALREADY_ATTACHED",
         message: `This case already references transaction ${ticket.transactionReference ?? `#${ticket.transactionId}`}.`,
@@ -1982,21 +1684,9 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     }
 
     /*
-     * ── BY REFERENCE, OR BY ID ──────────────────────────────────────────────
-     *
-     * `reference` is what the console now sends: the agent types the reference the customer quoted,
-     * and no list of that customer's other payments is rendered anywhere. That was the correction —
-     * *"don't add other of the customer's transactions, only that ticket's details"* — and typing a
-     * reference is a stronger guarantee than a browsable list that happens to be closed by default.
-     *
-     * `transactionId` is kept because the transaction trace and Customer 360 legitimately hand over
-     * an id they are already looking at, and because a ticket raised FROM a transaction arrives
-     * pre-attached by id through the same service. Both paths end at the same ownership check.
-     *
-     * Resolution is scoped to this customer's own wallets in SQL — see
-     * `TicketService.findTransactionByReference`. So an unknown reference and another customer's
-     * reference are the same answer, which is what stops this being a way to test whether a
-     * reference exists.
+     * By `reference` (the console: the agent types what the customer quoted, so no list of their other
+     * payments is shown) or by `transactionId` (transaction trace, Customer 360). Lookup is scoped to
+     * the customer's wallets in SQL, so an unknown and a foreign reference give the same answer.
      */
     const rawReference = typeof req.body?.reference === "string" ? req.body.reference.trim() : "";
     let transactionId = Number(req.body?.transactionId);
@@ -2004,10 +1694,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     if (rawReference !== "") {
       const resolved = await TicketService.findTransactionByReference(ticket.userId, rawReference);
       if (!resolved) {
-        /*
-         * Deliberately the same 404 wording the ownership failure below uses. "No such reference" and
-         * "not this customer's" must be indistinguishable, or the difference becomes a probe.
-         */
+        // Same 404 wording as the ownership failure below, so references cannot be probed.
         res.status(404).json({
           message: "That reference was not found on this customer's account.",
         });
@@ -2021,11 +1708,6 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       return;
     }
 
-    /*
-     * Named, not just id'd. The timeline entry this writes is read by whoever picks the case up next,
-     * and "attached by an id" is not something a person can act on. Same resolution the priority and
-     * assignment routes use.
-     */
     const updated = await TicketService.attachTransactionToTicket({
       ticketId: ticket.id,
       userId: ticket.userId,
@@ -2033,10 +1715,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       actor: agentActor(agent),
     });
     if (!updated) {
-      /*
-       * Deliberately does not distinguish "no such transaction" from "not this customer's". Saying
-       * which would turn this into a way to test whether an arbitrary transaction id exists.
-       */
+      // Same answer for missing and foreign transactions, so ids cannot be probed.
       res.status(404).json({ message: "That transaction was not found on this customer's account." });
       return;
     }

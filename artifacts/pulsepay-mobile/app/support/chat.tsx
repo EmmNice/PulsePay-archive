@@ -107,8 +107,8 @@ export default function SupportChatScreen() {
     const submittedVersion = draftVersion.current;
     setSendError(null);
     try {
-      // Send it, and nothing else. Whether a person is needed is the assistant's call, made from the
-      // reply it returns — the customer never escalates themselves. See the [HANDOVER] path server-side.
+      // Only send. The assistant's reply decides whether a person is needed; the customer never
+      // escalates directly. See the [HANDOVER] path server-side.
       await send(text);
       if (draftVersion.current === submittedVersion) setInput('');
     } catch (error) {

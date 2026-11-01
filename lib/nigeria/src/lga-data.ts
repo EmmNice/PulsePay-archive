@@ -1,24 +1,10 @@
 /**
- * Nigeria: all 36 states + the FCT, and all 774 Local Government Areas.
+ * Nigeria: all 36 states plus the FCT, and all 774 Local Government Areas.
  *
- * GENERATED DATA - do not hand-edit. Verified on generation:
- *   - 37 top-level entries (36 states + FCT)
- *   - 774 LGAs in total, the official count
- *   - per-state counts match the official figures (Kano 44, Katsina 34,
- *     Oyo 33, Bayelsa 8, FCT 6)
- *
- * Two normalisations were applied to the source data:
- *   - "Federal Capital Territory" is keyed as "FCT", matching the label already
- *     used elsewhere in this codebase and on Nigerian ID documents.
- *   - Three LGAs carried a disambiguating suffix because their names repeat
- *     across states ("Surulere Oyo State", "Surulere Lagos State", "Ekiti Kwara
- *     State"). The suffix is not part of the LGA name and would not match a
- *     provider record or a utility bill, so it is stripped. Surulere therefore
- *     appears in both Lagos and Oyo, and Ekiti in both Ekiti and Kwara -
- *     correctly.
- *
- * LGAs are sorted alphabetically within each state so a dropdown needs no
- * sorting at render time.
+ * Generated data, do not hand-edit. Per-state counts match the official figures.
+ * "Federal Capital Territory" is keyed as "FCT", as on Nigerian ID documents. Disambiguating
+ * suffixes in the source ("Surulere Oyo State") are stripped, so Surulere appears in Lagos and Oyo,
+ * and Ekiti in Ekiti and Kwara. LGAs are sorted alphabetically within each state.
  */
 
 export const NIGERIA_LGAS: Readonly<Record<string, readonly string[]>> = {

@@ -1,29 +1,12 @@
 /*
  * Speaking one Fin answer: sentences in, continuous speech out.
  *
- * Sentences are pushed as the server streams them. The session groups them into clips (chunks.ts),
- * fetches each clip's audio IN ORDER while the previous one plays, prepares the next player before
- * the current one ends, and plays them back to back.
- *
- * What it guarantees, each covered by a test:
- *
- *   ONE VOICE. The voice is fixed when the session is created and every clip is requested in it. If
- *   Fin's voice cannot be fetched after retries, the session stops and reports it. It never hands the
- *   rest of the answer to the phone's built-in voice, which is what turned a chosen male voice into a
- *   female one half-way through a sentence. The text is on screen either way.
- *
- *   RETRIES, NOT GIVING UP. A clip that fails for a reason a retry can fix (dropped connection, stall,
- *   gateway, throttling) is retried with backoff for up to `clipStallBudgetMs` before the session
- *   gives up.
- *
- *   SHORT GAPS. Audio for the next clip is fetched and its player prepared while the current clip
- *   plays. The gap between clips is measured and returned.
- *
- *   SMALLER AUDIO ON SLOW LINKS. If a clip downloads slower than about 1.3× real time, later clips are
- *   requested at the lower sample rate (same voice, roughly two-thirds the bytes).
- *
- *   PROMPT CANCELLATION. `cancel()` stops playback, aborts every request in flight and releases every
- *   prepared clip.
+ * Sentences are grouped into clips (chunks.ts) as the server streams them. Each clip's audio is
+ * fetched in order while the previous one plays, and its player is prepared before the current one
+ * ends. Every clip uses the voice fixed at creation; if it cannot be fetched after retrying
+ * retryable failures for `clipStallBudgetMs`, the session stops rather than falling back to the
+ * device voice. Slow links get smaller clips and a lower sample rate (see `adapt`). `cancel()` stops
+ * playback, aborts requests and releases every prepared clip.
  */
 
 import { SLOW_LINK_MAX_CHARS, takeClip } from "./chunks";
@@ -210,8 +193,7 @@ export class SpeechSession<C, P> {
 
   /** Plan clips from waiting sentences, keeping `lookahead` clips beyond the one playing. */
   private plan(playing: number): void {
-    // Until the first clip has arrived nothing is known about the connection, so later clips are not
-    // sized yet. Fetches run one at a time anyway, so this costs nothing.
+    // Later clips are not sized until the first clip has measured the connection.
     const lookahead = this.linkRatio === null ? 0 : this.options.lookahead ?? 2;
     while (this.planned.length <= playing + lookahead) {
       const first = this.planned.length === 0;
@@ -226,8 +208,7 @@ export class SpeechSession<C, P> {
         return;
       }
       this.result.clips.push(text);
-      // Fetches run one after another, in order: on a thin connection two parallel downloads would
-      // each take twice as long, and the clip needed next would arrive later.
+      // Fetch in sequence: on a thin connection parallel downloads delay the clip needed next.
       const ready = this.fetchChain.then(() => this.fetchClip(text));
       this.fetchChain = ready.catch(() => undefined);
       this.planned.push({ text, ready });
@@ -281,11 +262,9 @@ export class SpeechSession<C, P> {
   }
 
   /**
-   * Measure the connection against speech itself: how long this clip took to arrive compared with
-   * how long it plays. Polly makes audio about five times faster than real time, so on a good link
-   * the ratio is around 0.2. Above 0.35 later clips are made smaller, so each one arrives while the
-   * previous is still playing; above 0.55 they are also requested at the lower sample rate (same
-   * voice, about two-thirds the bytes).
+   * Measure download time against playback time. A good link with Polly gives about 0.2. Above 0.35
+   * later clips are made smaller; above 0.55 they also use the lower sample rate (same voice, about
+   * two-thirds the bytes).
    */
   private adapt(s: SynthResult<C>, _text: string): void {
     if (s.ms <= 0 || s.bytes <= 0) return;

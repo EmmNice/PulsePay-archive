@@ -192,8 +192,6 @@ function OverviewTab({ o }: { o: Overview }) {
   );
 }
 
-/* ── Analytics ── */
-
 function AnalyticsTab({ o }: { o: Overview }) {
   const [range, setRange] = useState<RangeId>("this_month");
   const [bucket, setBucket] = useState<string | null>(null);
@@ -318,8 +316,6 @@ function AnalyticsTab({ o }: { o: Overview }) {
     </div>
   );
 }
-
-/* ── Salary ── */
 
 function SalaryTab({ o }: { o: Overview }) {
   const qc = useQueryClient();
@@ -460,8 +456,6 @@ function SalaryTab({ o }: { o: Overview }) {
   );
 }
 
-/* ── Budgets ── */
-
 function BudgetsTab({ o }: { o: Overview }) {
   const qc = useQueryClient();
   const fin = useQuery<{ categories: Array<{ key: string; label: string }> }>({ queryKey: ["/api/fin/budgets"] });
@@ -540,8 +534,6 @@ function BudgetsTab({ o }: { o: Overview }) {
   );
 }
 
-/* ── Bills ── */
-
 function BillsTab({ o }: { o: Overview }) {
   const qc = useQueryClient();
   const [form, setForm] = useState({ name: "", category: "rent", amount: "", frequency: "monthly" as Bill["frequency"], nextDueDate: "", remindDays: "2" });
@@ -609,8 +601,6 @@ function BillsTab({ o }: { o: Overview }) {
     </div>
   );
 }
-
-/* ── Goals ── */
 
 function GoalsTab({ o }: { o: Overview }) {
   return (

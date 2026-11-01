@@ -35,7 +35,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
     void preferenceStore.get(THEME_PREFERENCE_KEY).then((stored) => {
       if (cancelled) return;
-      // 'graphite' was briefly its own option; it is now what Dark is.
+      // A stored 'graphite' preference maps to Dark.
       if (stored === 'graphite') setPreferenceState('dark');
       else if (isThemePreference(stored)) setPreferenceState(stored);
       setLoading(false);

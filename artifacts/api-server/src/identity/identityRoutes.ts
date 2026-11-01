@@ -55,8 +55,8 @@ export const identityReadLimiter = rateLimit({
 });
 
 /**
- * The capture page authenticates with a capture token, not a session, so it is keyed by IP. Low,
- * because a legitimate capture redeems exactly one token; anything more is somebody guessing.
+ * The capture page uses a capture token, not a session, so it is keyed by IP. A real capture
+ * redeems one token, so the limit is low.
  */
 export const captureTokenLimiter = rateLimit({
   store: sharedRateLimitStore("identity-capture-token"),
@@ -77,7 +77,7 @@ export function sendFacialError(res: any, err: unknown, fallback: string): void 
 }
 
 export function captureUrl(origin: string, sessionId: string, captureToken: string): string {
-  // The token rides in the URL FRAGMENT: browsers never send a fragment to any server, so it does
+  // The token rides in the URL fragment: browsers never send a fragment to any server, so it does
   // not appear in access logs, proxies or the Referer header.
   return `${origin.replace(/\/+$/, "")}/identity/face-capture#s=${encodeURIComponent(sessionId)}&c=${encodeURIComponent(captureToken)}`;
 }
@@ -86,8 +86,6 @@ const CORRECTION_FIELDS = new Set(["name", "date_of_birth", "gender", "bvn", "ni
 
 export function registerIdentityRoutes(app: Express, gates: IdentityRouteGates): void {
   const { isAuthenticated, checkSuspension, getUserId } = gates;
-
-  // ── Status ──────────────────────────────────────────────────────────────────
 
   app.get("/api/identity/status", isAuthenticated, identityReadLimiter, async (req: any, res) => {
     try {
@@ -98,8 +96,6 @@ export function registerIdentityRoutes(app: Express, gates: IdentityRouteGates):
       sendFacialError(res, err, "Could not load your verification status");
     }
   });
-
-  // ── Facial enrollment ──────────────────────────────────────────────────────
 
   app.post(
     "/api/identity/facial/enrollment/initiate",
@@ -149,9 +145,8 @@ export function registerIdentityRoutes(app: Express, gates: IdentityRouteGates):
   );
 
   /**
-   * Completion. The body may name the provider job the capture produced. It is NOT a result:
-   * `success`, `verified`, `status` or anything else a client sends here is ignored, and the
-   * decision comes from the provider's server-side status.
+   * Completion. The body may name the provider job, but any `success`, `verified` or `status` it
+   * sends is ignored; the decision comes from the provider's server-side status.
    */
   app.post(
     "/api/identity/facial/sessions/:sessionId/complete",
@@ -177,8 +172,6 @@ export function registerIdentityRoutes(app: Express, gates: IdentityRouteGates):
     }
   });
 
-  // ── Consent ────────────────────────────────────────────────────────────────
-
   app.get("/api/identity/facial/consent", isAuthenticated, identityReadLimiter, async (req: any, res) => {
     try {
       const status = await getFacialStatus(getUserId(req));
@@ -202,7 +195,7 @@ export function registerIdentityRoutes(app: Express, gates: IdentityRouteGates):
     }
   });
 
-  // ── Data correction (NDPA rectification) ────────────────────────────────────
+  // Data correction (NDPA rectification).
 
   app.post("/api/identity/corrections", isAuthenticated, checkSuspension, facialStartLimiter, async (req: any, res) => {
     try {
@@ -257,7 +250,7 @@ export function registerIdentityRoutes(app: Express, gates: IdentityRouteGates):
     }
   });
 
-  // ── Capture page (no customer session — capture token only) ────────────────
+  // Capture page: no customer session, capture token only.
 
   app.post("/api/identity/facial/capture/config", captureTokenLimiter, async (req: any, res) => {
     try {
@@ -268,8 +261,6 @@ export function registerIdentityRoutes(app: Express, gates: IdentityRouteGates):
       sendFacialError(res, err, "Could not start the camera check");
     }
   });
-
-  // ── Provider callback ──────────────────────────────────────────────────────
 
   app.post("/api/webhooks/smile-id", async (req: any, res) => {
     try {

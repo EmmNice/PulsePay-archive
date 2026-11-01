@@ -1,10 +1,7 @@
 /**
- * Minimal Web Storage stub.
- *
- * The lock policy persists its preference and its background timestamp through
- * localStorage/sessionStorage, and the distinction between the two matters to its
- * behaviour (the lock flag is per-tab, the timestamp deliberately is not). Two
- * independent stores are therefore required, not one shared map.
+ * Minimal Web Storage stub with separate localStorage and sessionStorage. The lock
+ * policy keeps its flag per tab and its background timestamp across tabs, so the
+ * two stores must be independent.
  */
 class MemoryStorage implements Storage {
   private store = new Map<string, string>();

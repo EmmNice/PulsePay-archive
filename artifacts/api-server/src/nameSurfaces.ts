@@ -1,36 +1,11 @@
-// Every place a customer's name appears, and what happens to each one when the name changes.
+// Every place a customer's name appears, and what a name change does to each.
+// `nameSurfaceCoverage.test.ts` fails if a name-bearing column in the schema is not listed here.
 //
-// ## Why this is a registry and not a list in someone's head
-//
-// A name change was approved and the name changed in some places and not others. Nobody could say
-// which places, because "everywhere" was never written down — it was whatever
-// `applyNameChangeNow` happened to touch, plus two `console.error` lines for the surfaces it knew
-// it had skipped.
-//
-// So this enumerates them. Each surface says which class it belongs to, and the class decides what
-// an approval does to it. `nameSurfaceCoverage.test.ts` scans the schema for every name-bearing
-// column and fails if one is not listed here — so a new table with a customer name in it cannot be
-// added without somebody deciding what a rename should do to it.
-//
-// ## The four classes, and why a rename does not simply update everything
-//
-// OURS — PulsePay owns the value. A rename writes it. `users` is the only one.
-//
-// PROVIDER — the value belongs to 9PSB or the card issuer and we hold a copy. A rename writes what
-// the PROVIDER now holds, never what we wish they held. This matters more than it looks: the name on
-// a NUBAN is returned by 9PSB to any bank doing a name enquiry, so if we showed our new name while
-// 9PSB still had the old one, everyone sending money to that account would see a different name from
-// the one in our app. Showing theirs is the honest choice, and the reason approval is gated on the
-// provider having renamed first.
-//
-// EMBOSSED — set once at the provider and not changeable. The card face is printed at issue and
-// Swerv has no rename endpoint; only a reissue changes it. A rename reports this rather than fixing
-// it, because pretending otherwise would have the app disagree with the plastic in the customer's
-// hand.
-//
-// HISTORICAL — a record of what was true at the time, and rewriting it would be falsifying a
-// record. A receipt from March should say the name that was on the account in March. These are
-// deliberately left alone, and that is not the same thing as being forgotten.
+// OURS: PulsePay owns the value and a rename writes it (`users` only).
+// PROVIDER: 9PSB or the card issuer owns it; a rename copies what the provider now holds. 9PSB
+// returns the NUBAN name on name enquiries, so approval waits for the provider to rename first.
+// EMBOSSED: printed on the card at issue; Swerv has no rename endpoint, so only a reissue changes it.
+// HISTORICAL: records of the past, such as receipts, which keep the name they had.
 
 /** What kind of thing a name surface is, which decides what a rename does to it. */
 export type NameSurfaceClass = "ours" | "provider" | "embossed" | "historical";
@@ -229,26 +204,19 @@ export interface NameSurfaceOutcome {
 }
 
 /**
- * Turn the raw results of an approval into a report an admin can act on.
- *
- * The whole point is that the answer is never "done": a rename lands on some surfaces immediately,
- * waits on a provider for others, and needs a card reissue for one. An approval that reported only
- * success is what let a half-applied rename look finished.
+ * Turn the raw results of an approval into a report an admin can act on, listing surfaces that
+ * still wait on a provider or a card reissue.
  */
 export function describeNameSurfaces(applied: {
   /** True once `users` has been written. */
   users: boolean;
-  /**
-   * True when the wallet name was mirrored from what the provider now holds. Null when the customer
-   * has no wallet, so there is no wallet name to be stale.
-   */
+  /** True when the wallet name was mirrored from the provider. Null when the customer has no wallet. */
   walletMirrored: boolean | null;
   /** True when the QR settlement name was mirrored. Absent when the customer has no QR merchant. */
   qrMirrored?: boolean | null;
   /**
    * How many other customers' saved beneficiary rows were rewritten. Null when nobody has this
-   * customer saved. Zero is a success: every copy already carried the new name. `false` is a failure,
-   * which zero must never be mistaken for.
+   * customer saved. Zero is success (every copy already had the new name); `false` is failure.
    */
   beneficiariesMirrored?: number | false | null;
   /** True when the customer holds at least one card that keeps its embossed name. */
@@ -257,8 +225,7 @@ export function describeNameSurfaces(applied: {
   const out: NameSurfaceOutcome[] = [];
 
   for (const surface of NAME_SURFACES) {
-    // Historical surfaces are not part of a rename at all, and listing them as failures would bury
-    // the two that actually need action.
+    // Historical surfaces are left out so they do not bury the items that need action.
     if (surface.class === "historical") continue;
 
     let carries: boolean;
@@ -269,9 +236,8 @@ export function describeNameSurfaces(applied: {
       if (applied.qrMirrored === null || applied.qrMirrored === undefined) continue;
       carries = applied.qrMirrored;
     } else if (surface.id === "saved_beneficiaries.account_name") {
-      // Null means nobody has this customer saved. A count means the rewrite ran — including zero,
-      // which means every copy already carried the new name. `false` means it failed, and must not be
-      // confused with zero.
+      // Null: nobody has this customer saved. A count, including zero, means the rewrite ran.
+      // `false` means it failed.
       if (applied.beneficiariesMirrored === null || applied.beneficiariesMirrored === undefined) continue;
       carries = applied.beneficiariesMirrored !== false;
     } else {

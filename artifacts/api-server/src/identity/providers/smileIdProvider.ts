@@ -26,9 +26,8 @@ import {
  *                           Response-Timestamp + partner_id + "sid_request")), smileid-job-id,
  *                           user-id
  *
- * The webhook signature covers only the timestamp and partner id, NOT the body. A signed callback
- * therefore proves "Smile ID says something happened" and nothing about what — which is why every
- * decision is taken from GET /v3/status, never from a callback body.
+ * The webhook signature covers only the timestamp and partner id, not the body, so every decision
+ * is taken from GET /v3/status, never from a callback body.
  *
  * Sandbox: https://testapi.smileidentity.com. Production: https://api.smileidentity.com.
  */
@@ -105,7 +104,7 @@ export class SmileIdProvider implements FaceEnrollmentProvider {
       return false;
     }
     // An unresolvable base URL (unset in production, sandbox with PROVIDER_ENV=live) means "not
-    // configured" — a clean 503 — rather than a 500 on every call.
+    // configured" (a clean 503) rather than a 500 on every call.
     try {
       this.baseUrl();
       return true;
@@ -158,7 +157,7 @@ export class SmileIdProvider implements FaceEnrollmentProvider {
     if (!this.isValidJobRef(input.jobRef)) {
       return { state: "NOT_FOUND", jobRef: input.jobRef, subjectId: null, createdAt: null };
     }
-    // A token minted FOR THIS SUBJECT: Smile ID answers 404 for a job belonging to anyone else,
+    // The token is minted for this subject. Smile ID answers 404 for a job belonging to anyone else,
     // so a customer cannot settle their session with another person's job id.
     const token = await this.createCaptureToken({ subjectId: input.subjectId, product: "AUTHENTICATION" });
     const res = await this.call(`/v3/status/${encodeURIComponent(input.jobRef)}`, {

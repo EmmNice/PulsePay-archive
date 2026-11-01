@@ -108,9 +108,8 @@ describe('a confirmed action cannot be confirmed twice', () => {
 describe('the request is the server\'s, not the client\'s', () => {
   it('posts the endpoint it was given, and adds nothing but the PIN', () => {
     expect(webPage).toMatch(/apiRequest\(action\.method, action\.endpoint, action\.body\)/);
-    // Mobile sends `body`, which is the server's `action.body` plus the transaction PIN when the
-    // action needs one. The PIN is the single thing the client contributes, because it is typed by
-    // the customer and must never travel from the server or be stored with the action.
+    // Mobile sends the server's `action.body` plus the PIN when needed. The PIN is the only client
+    // input; it must never come from the server or be stored with the action.
     expect(finTab).toMatch(/api\.put\(action\.endpoint, body\)/);
     expect(finTab).toMatch(/api\.post\(action\.endpoint, body\)/);
     expect(finTab).toMatch(/const body = pin \? \{ \.\.\.action\.body, pin \} : action\.body/);
@@ -207,16 +206,8 @@ describe('the action shape matches what the server sends', () => {
     );
   });
 
-  /*
-   * Every kind on the server's allowlist is actually proposed by the proposer.
-   *
-   * This used to name three kinds literally, one of which — `create_goal` — had been removed from the
-   * product months earlier and survived only as a word inside a comment. The test passed while
-   * asserting something untrue, which is worse than no test.
-   *
-   * Reading the allowlist instead means the assertion follows the code: add a kind and this test asks
-   * where it is proposed, remove one and it stops asking.
-   */
+  // Every kind on the server's allowlist is proposed by the proposer. Reading the allowlist keeps
+  // this in step when kinds are added or removed.
   it('proposes every kind the server allows', () => {
     const allowlist = read(
       REPO, 'artifacts', 'api-server', 'src', 'fin', 'actionSafety.ts',
@@ -234,8 +225,8 @@ describe('the action shape matches what the server sends', () => {
   });
 
   it('no longer proposes anything that needs a PIN', () => {
-    // Setting up automatic saving was the only PIN-gated action, and it moved to the Vault screen.
-    // The clients keep their PIN sheet for proposals recorded before that change.
+    // No current kind needs a PIN (automatic saving is set up on the Vault screen). The PIN sheet
+    // remains for older stored proposals.
     expect(serverActions).not.toContain('"create_auto_fund"');
     expect(serverActions).not.toContain('"update_auto_fund"');
   });

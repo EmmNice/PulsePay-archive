@@ -29,9 +29,7 @@ describe("the trace page invents no way to move money", () => {
       // invalidated so it shows the new pending request.
       "/api/admin/balance-adjustments",
       "/api/admin/refunds/pending",
-      // `/api/admin/transactions` (the bare list) is deliberately absent. It used to be invalidated
-      // here because the adjustment was applied on the spot. Raising a request moves no money, so
-      // invalidating the ledger list would tell the operator something had changed when nothing had.
+      // `/api/admin/transactions` is not invalidated: raising a request moves no money.
       "/api/admin/transactions/${txId}/trace",
       "/api/admin/transactions/${txId}/trace.csv",
       "/api/admin/transfers/pending",
@@ -50,10 +48,7 @@ describe("the trace page invents no way to move money", () => {
 
   it("uses the existing verbs — POST to requery, refund, and to RAISE an adjustment", () => {
     expect(TRACE_CODE).toMatch(/requeryMut[\s\S]{0,200}apiRequest\("POST", endpoint/);
-    /*
-     * POST, not PATCH. The old PATCH applied the balance change immediately; it is retired. The page now
-     * raises a request that a second administrator approves, which is what its button always claimed.
-     */
+    // POST a request for a second administrator to approve; the direct PATCH is retired.
     expect(TRACE_CODE).toMatch(/reconcileMut[\s\S]{0,600}apiRequest\("POST", endpoint/);
     expect(TRACE_CODE).not.toMatch(/apiRequest\("PATCH"/);
   });
@@ -65,11 +60,7 @@ describe("the trace page invents no way to move money", () => {
 });
 
 describe("the adjustment is never reported as done", () => {
-  /*
-   * The property is unchanged and now holds more strongly: the page cannot apply an adjustment at all.
-   * It raises a request, so there is no success path that could claim the money moved — where before it
-   * had to be careful to distinguish a 202 from a 200.
-   */
+  // The page cannot apply an adjustment, so no success path may claim the money moved.
   it("never tells the operator the balance moved", () => {
     const body = TRACE_CODE.slice(
       TRACE_CODE.indexOf("const reconcileMut"),

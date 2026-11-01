@@ -3,37 +3,14 @@ import type { Config } from "tailwindcss";
 /**
  * PulsePay Tailwind theme.
  *
- * Design-system constraints enforced here rather than by convention:
- *
- *  RADIUS — exactly four values exist (6 / 10 / 14 / 18px) plus `full`.
- *    The audit found 15 distinct radii in use. Rather than editing ~1,100
- *    call sites, the scale itself is collapsed: xl aliases lg, and 3xl
- *    aliases 2xl. Existing markup keeps working and instantly becomes
- *    consistent.
- *
- *  ELEVATION — exactly three values exist (e1 / e2 / e3). The audit found
- *    10 shadows including four hand-rolled coloured glows. All default
- *    Tailwind shadow steps are remapped onto the three real elevations.
- *
- *  COLOUR — every colour resolves to a CSS variable declared in index.css,
- *    so light/dark and any future theme are handled in one place.
+ * The radius scale has four values (6 / 10 / 14 / 18px) plus `full`; xl aliases lg and 3xl aliases
+ * 2xl so existing markup collapses onto it. Shadows map onto three elevations (e1 / e2 / e3). Every
+ * colour resolves to a CSS variable declared in index.css.
  */
 /**
- * The admin console's source, which the CUSTOMER build has no use for.
- *
- * `Admin.tsx` alone is 328 KB of source and `components/admin/` another 60 KB. Tailwind
- * scanned all of it for every build, so every utility class that exists only in the
- * back-office — its tables, its dense forms, its `admin-*` colour tokens — was emitted
- * into the stylesheet a customer downloads. That stylesheet is render-blocking and was
- * 168 KB.
- *
- * Verified admin-only before excluding: `CustomerApp.tsx` references none of these (its
- * single "Admin" match is a comment explaining that the console is a separate entry
- * point), and `components/admin/` is imported by `Admin.tsx` and nothing else.
- *
- * Tailwind's scan is purely static, so a class cannot be "used at runtime" from a file
- * that was not scanned — if a shared component needs a class, that class appears in the
- * shared component's own source and is still found.
+ * Admin console sources, excluded from the customer build so admin-only classes do not bloat the
+ * render-blocking customer stylesheet. Nothing outside these files imports `components/admin/`.
+ * Tailwind's scan is static, so classes used by shared components are still found in their own source.
  */
 const ADMIN_ONLY_SOURCES = [
   "./src/pages/Admin.tsx",
@@ -43,14 +20,9 @@ const ADMIN_ONLY_SOURCES = [
 ];
 
 /**
- * Which sources this build scans.
- *
- * Read from `APP_TARGET`, the same variable `vite.config.ts` requires for a production
- * build, so the stylesheet is scoped by the same switch that scopes the JavaScript. When
- * it is unset — `tailwind` invoked directly, an editor's language server, a test — the
- * default is to scan EVERYTHING. Fewer classes is the risk-bearing direction, so the
- * fallback is the conservative one: a missing variable produces a larger stylesheet, never
- * a broken one.
+ * Which sources this build scans, from `APP_TARGET` (the variable `vite.config.ts` uses). When it is
+ * unset (direct CLI, editor, tests) everything is scanned, so a missing variable gives a larger
+ * stylesheet rather than missing classes.
  */
 function contentForTarget(): string[] {
   const all = ["./index.html", "./src/**/*.{js,jsx,ts,tsx}"];
@@ -113,15 +85,8 @@ export default {
         primary: {
           DEFAULT: "hsl(var(--primary) / <alpha-value>)",
           foreground: "hsl(var(--primary-foreground) / <alpha-value>)",
-          /*
-           * The fill behind white text on a filled control.
-           *
-           * Deliberately distinct from `DEFAULT`: the brand colour itself is
-           * 3.56:1 against white and fails AA for normal text, so it may be the
-           * identity but not the background for a label. See the long note in
-           * index.css. Anything that draws a coral surface UNDER TEXT uses this;
-           * anything that draws the brand uses `DEFAULT`.
-           */
+          // White text on a filled control uses this. The brand `DEFAULT` is 3.56:1 on white and
+          // fails AA for normal text (see index.css).
           fill: "hsl(var(--primary-fill) / <alpha-value>)",
           hover: "hsl(var(--primary-hover) / <alpha-value>)",
           active: "hsl(var(--primary-active) / <alpha-value>)",
@@ -144,7 +109,7 @@ export default {
           border: "var(--accent-border)",
         },
 
-        /* --- Financial semantics --- */
+        /* Financial semantics */
         "money-in": {
           DEFAULT: "hsl(var(--money-in) / <alpha-value>)",
           surface: "hsl(var(--money-in-surface) / <alpha-value>)",
@@ -154,7 +119,7 @@ export default {
           surface: "hsl(var(--money-out-surface) / <alpha-value>)",
         },
 
-        /* --- Status semantics --- */
+        /* Status semantics */
         success: {
           DEFAULT: "hsl(var(--success) / <alpha-value>)",
           foreground: "hsl(var(--success-foreground) / <alpha-value>)",
@@ -236,7 +201,7 @@ export default {
           badge: "hsl(var(--admin-badge) / <alpha-value>)",
           "badge-foreground": "hsl(var(--admin-badge-foreground) / <alpha-value>)",
         },
-        /* --- Marketing site (tokens in index.css, "Marketing site") --- */
+        /* Marketing site (tokens in index.css, "Marketing site") */
         mk: {
           page: "hsl(var(--mk-page) / <alpha-value>)",
           subtle: "hsl(var(--mk-subtle) / <alpha-value>)",

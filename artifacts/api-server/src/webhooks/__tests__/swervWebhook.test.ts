@@ -75,8 +75,8 @@ postal_code                   varchar
       id serial PRIMARY KEY,
       user_id varchar NOT NULL,
       card_id text NOT NULL UNIQUE,
-      -- The consecutive-decline streak and its review escalation. Mirrors migrate_swerv.ts;
-      -- NOT NULL DEFAULT 0 so the increment cannot evaluate to NULL and stall the streak.
+      -- Decline streak and review escalation, as in migrate_swerv.ts. NOT NULL DEFAULT 0
+      -- so the increment never yields NULL.
       consecutive_declines integer NOT NULL DEFAULT 0,
       decline_review_required_at timestamp,
       masked_number text,
@@ -110,16 +110,15 @@ postal_code                   varchar
       archived_at timestamp,
       provider_status text,
       status_synced_at timestamp,
-      -- The EVENT time of the stored balance, guarding against a stale delivery rolling it
-      -- backwards. Nullable, matching the model: a card whose balance has never been synced
-      -- has no such moment, and the guard treats NULL as "anything is newer".
+      -- Event time of the stored balance, so a stale delivery cannot roll it back.
+      -- NULL means never synced, and the guard treats any event as newer.
       balance_synced_at timestamp,
       provider text,
       updated_at timestamp DEFAULT now()
     );
 
-    -- Exactly the shape migrate_security.ts creates plus the audit columns
-    -- migrate_swerv.ts adds. The UNIQUE on event_key is the whole mechanism.
+    -- Matches migrate_security.ts plus the audit columns from migrate_swerv.ts.
+    -- The UNIQUE on event_key is what deduplicates deliveries.
     CREATE TABLE card_webhook_events (
       id serial PRIMARY KEY,
       event_key text NOT NULL UNIQUE,
@@ -132,9 +131,8 @@ postal_code                   varchar
       process_status text,
       process_error text,
       processed_at timestamp,
-      -- The deferral counters. A provider event naming a card that is not in
-      -- virtual_cards YET is parked here rather than dropped: the USD card lost that
-      -- race by 86 ms and its $1.00 creation credit was lost with it.
+      -- Deferral counters. An event for a card not yet in virtual_cards is parked
+      -- and retried, not dropped, so an early creation credit is not lost.
       deferred_attempts integer NOT NULL DEFAULT 0,
       next_attempt_at timestamp
     );
@@ -153,18 +151,15 @@ postal_code                   varchar
       provider_transaction_id text,
       provider_reference text,
       provider_event_type text,
-      -- The merchant fields the handler now records. Present here because drizzle
-      -- selects every column the schema declares, so a table missing them fails
-      -- reads as well as writes.
+      -- Drizzle selects every column the schema declares, so a table missing these
+      -- fails reads as well as writes.
       merchant_name text,
       merchant_key text,
       merchant_mcc text,
       merchant_mid text,
       merchant_city text,
       merchant_country text,
-      -- Recurrence, added with migrate_recurring_charges.ts. Same reason as the
-      -- merchant columns above: drizzle selects every column the schema declares, so a
-      -- table without these fails reads as well as writes.
+      -- Recurrence columns from migrate_recurring_charges.ts, needed for the same reason.
       provider_category text,
       is_recurring boolean NOT NULL DEFAULT FALSE,
       recurring_reason text,
@@ -197,16 +192,9 @@ postal_code                   varchar
         );
 
     /*
-     * The discovered merchant catalogue.
-     *
-     * recordMerchantSighting upserts here on every card purchase. It swallows its
-     * own errors by design - a missing logo must never lose a record of a customer's
-     * money moving - so omitting this table would NOT fail any test. It would just
-     * mean the sighting path silently did nothing while looking exercised, which is
-     * the more expensive kind of gap.
-     *
-     * (No backticks in this comment: it lives inside a template literal, and one
-     * would terminate the string.)
+     * Merchant catalogue. recordMerchantSighting swallows its own errors, so without
+     * this table the sighting path would silently do nothing and no test would fail.
+     * No backticks in this comment, as one would end the template literal.
      */
     CREATE TABLE card_merchants (
       id serial PRIMARY KEY,
@@ -233,16 +221,13 @@ postal_code                   varchar
       created_at timestamp NOT NULL DEFAULT now(),
       updated_at timestamp NOT NULL DEFAULT now()
     );
-    -- Required, not decorative: the upsert is ON CONFLICT (merchant_key) and
-    -- Postgres rejects that outright without a matching unique index.
+    -- The upsert uses ON CONFLICT (merchant_key), which Postgres rejects without this index.
     CREATE UNIQUE INDEX card_merchants_merchant_key_idx ON card_merchants (merchant_key);
 
     /*
-     * The tables the transaction handler now reaches into: a DECLINED event records a
-     * failure, and a WITHDRAW settlement resolves a pending withdrawal and credits a
-     * wallet. They were absent, which meant those deliveries were failing on a missing
-     * relation and being answered 503 while the assertions — which only looked at
-     * card_transactions — still passed.
+     * The transaction handler writes to these: a DECLINED event records a failure, and
+     * a WITHDRAW settlement resolves a pending withdrawal and credits a wallet. Without
+     * them those deliveries fail with 503 while card_transactions assertions still pass.
      */
     CREATE TABLE wallets (
       id serial PRIMARY KEY,

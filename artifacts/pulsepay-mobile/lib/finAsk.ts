@@ -7,12 +7,9 @@ import { FIN_REQUEST_TIMEOUT_MS } from '@/lib/apiTimeouts';
 /**
  * Asking Fin from the phone, with the answer streamed sentence by sentence.
  *
- * Streaming needs a fetch whose response body can be read as it arrives. React Native's built-in
- * fetch cannot do that; `expo/fetch` can, and it is part of Expo itself, so every current build has
- * it. It is still probed first, the same way the speech modules are, so an over-the-air update can
- * never crash a build that lacks it. Without it the same request is made with the built-in fetch:
- * the answer arrives whole at the end, and everything else (retries, resume, honest errors) still
- * applies.
+ * Streaming needs `expo/fetch`, since React Native's built-in fetch cannot read the body as it
+ * arrives. It is probed first so an over-the-air update cannot crash a build without it; the
+ * fallback is the built-in fetch, with the answer arriving whole but retries and resume intact.
  */
 const expoFetchNative = requireOptionalNativeModule('ExpoFetchModule');
 type ExpoFetch = (input: string, init: RequestInit) => Promise<Response>;
@@ -135,15 +132,15 @@ export function askFinFromPhone(
       onSentence: opts.onSentence,
       onStatus: (s) => opts.onStatus?.(s),
     },
-    // The same overall budget as before; within it, a stalled connection is noticed in 25 s, not 120.
+    // Same overall budget; a stalled connection is detected in 25 s.
     { signal: opts.signal, totalTimeoutMs: FIN_REQUEST_TIMEOUT_MS },
   );
 }
 
 /**
- * The line under "Fin is thinking" while the connection is struggling. Failures are classified in
- * lib/fin-voice (network.ts): a request that failed while PulsePay was still reachable is retried
- * quietly, and only a phone that cannot reach PulsePay at all is told it is offline.
+ * The line under "Fin is thinking" while the connection is struggling. Per lib/fin-voice
+ * (network.ts), failures while PulsePay is reachable are retried quietly; only a phone that cannot
+ * reach PulsePay is told it is offline.
  */
 export function finStatusLine(status: FinChatStatus | null): string {
   switch (status) {

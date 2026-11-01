@@ -150,8 +150,7 @@ export default function FundWallet() {
         toast({ title: "Copied!", description: "Account number copied." });
         setTimeout(() => setCopiedIdx(null), 2000);
       })
-      // Same reasoning as the dashboard copy button: this is a funding blocker, so the
-      // fallback shows the number instead of failing silently.
+      // Copy failure would block funding, so show the number instead of failing silently.
       .catch(() => {
         toast({
           title: "Could not copy automatically",
@@ -162,27 +161,10 @@ export default function FundWallet() {
   }
 
   /*
-   * ONE account, from the canonical record. `allAccounts` is no longer rendered.
-   *
-   * This used to `JSON.parse(virtualAccount.allAccounts)` with no validation and render
-   * each element as its own fundable account card, falling back to the top-level record
-   * only when the array was empty or unparseable.
-   *
-   * `all_accounts` is a Monnify-era column. It existed because that provider returned
-   * several *collection* banks for one reference — shared accounts, with the payer
-   * identified by a transaction reference. 9PSB returns exactly one wallet, so
-   * provisioning writes a single-element array and the column's meaning changed
-   * underneath the readers without a data migration.
-   *
-   * So on a legacy record this loop rendered the retired provider's Wema account as a
-   * real, copyable, fundable account number — the exact defect reported. It was the last
-   * client-side surface where a legacy row could still reach a customer, and it bypassed
-   * the top-level `bankName` the server normalises.
-   *
-   * The server is now provider-scoped (`GET /api/virtual-account` returns only an active
-   * 9PSB record), so the canonical fields are authoritative and are the only thing
-   * displayed. Bank name, account name and number therefore always come from the SAME
-   * record and cannot describe different accounts.
+   * One account, from the canonical record. `allAccounts` is a Monnify-era list of collection
+   * banks and must not be rendered as fundable accounts; 9PSB returns exactly one wallet.
+   * `GET /api/virtual-account` returns only an active 9PSB record, so bank name, account name and
+   * number all come from the same record.
    */
   const accounts: ParsedAccount[] = virtualAccount
     ? [{
@@ -193,27 +175,7 @@ export default function FundWallet() {
       }]
     : [];
 
-  /*
-   * REMOVED: a filter that preferred a Wema Bank account over every other one.
-   *
-   * It read:
-   *
-   *     const wemaAccounts = accounts.filter(a =>
-   *       a.bankName?.toLowerCase().includes("wema") || a.bankCode === "035");
-   *     const displayAccounts = wemaAccounts.length > 0 ? wemaAccounts : accounts;
-   *
-   * That is left over from a previous provisioning provider whose accounts were
-   * issued through Wema. It hid every other account whenever a Wema one existed,
-   * and it is the same defect already recorded in docs/design/02-design-system.md:
-   * "Dashboard.tsx and FundWallet.tsx displayed 'Wema Bank' for the customer's own
-   * account in four places. 9PSB is the sole issuing bank ... A customer funding
-   * from another app would have been sent to the wrong institution." The hardcoded
-   * labels were removed then; this filter survived and could still put the wrong
-   * institution in front of a customer about to send real money to it.
-   *
-   * The bank name is now whatever the server says it is, for every account on the
-   * record, and the server is the only thing that decides it.
-   */
+  /* The bank name is whatever the server returns; no bank is preferred client-side. */
   const displayAccounts = accounts;
   const hasAccount = !!virtualAccount && !(error as any);
 
@@ -259,8 +221,7 @@ export default function FundWallet() {
                 <Building2 className="w-5 h-5 text-primary" />
               </div>
               <div className="flex-1">
-                {/* Real bank name when we have one — it is where the money lands.
-                    The fallback names no vendor. */}
+                {/* The real bank name, where the money lands. The fallback names no vendor. */}
                 <p className="font-bold text-sm text-foreground">{acct.bankName || "PulsePay"}</p>
                 <p className="text-xs text-muted-foreground">Bank Transfer · Instant · No fees</p>
               </div>
@@ -306,7 +267,7 @@ export default function FundWallet() {
 
       </div>
 
-      {/* ── Card Funding Modal ──────────────────────────────────────────────── */}
+      {/* Card funding modal */}
       <Dialog open={showCardModal} onOpenChange={(o) => { if (!o) closeCardModal(); }}>
         <DialogContent className="max-w-sm mx-auto rounded-3xl border-0 shadow-2xl p-0 overflow-hidden" data-testid="card-funding-modal">
           {/* Premium colored header */}
@@ -329,7 +290,7 @@ export default function FundWallet() {
             <div className="space-y-5 pt-1">
               <div className="space-y-2">
                 <Label>Amount (₦)</Label>
-                {/* The shared amount field — see components/CurrencyInput.tsx. */}
+                {/* The shared amount field; see components/CurrencyInput.tsx. */}
                 <CurrencyInput
                   placeholder="e.g. 5,000"
                   value={cardAmount}

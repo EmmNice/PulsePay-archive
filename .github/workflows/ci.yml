@@ -1,34 +1,10 @@
 # Typecheck, test and bundle-check every push and pull request.
-#
-# ## Why this exists
-#
-# There were no workflows in this repository at all, and that absence has a cost that
-# is already documented in the code. `security-hardening.test.ts` pins that all four
-# bill routes require a transaction PIN server-side — and all four CLIENT screens
-# shipped unable to send one, so airtime, data, electricity and cable could not be
-# paid on either platform. The server half was tested thoroughly; nothing ran the
-# client half automatically, so nobody found out until a customer reported it.
-#
-# Three gates, cheapest first:
-#
-#   1. typecheck — the whole workspace, libraries built first
-#   2. unit tests — api-server, web and mobile
-#   3. bundle checks — a real Vite production build and a real Metro + Hermes compile
-#
-# The third gate is the one worth explaining. A typecheck cannot see a missing module,
-# a bad require, or syntax Hermes rejects. Those produce an app that installs and then
-# white-screens, or a web build that fails only in CI. Compiling both bundles here is
-# the difference between "the types line up" and "this actually builds".
+# The bundle checks (a Vite production build and a Metro + Hermes compile) catch missing modules,
+# bad requires and syntax Hermes rejects, which a typecheck cannot see.
 name: CI
 
-# Actions minutes are metered on this private repository, so a run that cannot fail is
-# a run not worth paying for. Markdown and the agent notebook are inert: no build reads
-# them and no test asserts on them.
-#
-# `docs/**` is deliberately NOT ignored as a whole. `psb-upgrade-contract.test.ts` reads
-# `docs/9psb-waas.postman.json` as a test INPUT — it is 9PSB's collection committed
-# verbatim, and the test compares our request shape against it. Skipping CI on a change
-# to that file would skip the one check that notices the provider contract moving.
+# Actions minutes are metered, so skip runs where only Markdown or .agents/ changed.
+# `docs/**` is not ignored: psb-upgrade-contract.test.ts reads docs/9psb-waas.postman.json.
 on:
   push:
     branches: [main]
@@ -52,10 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      # `fetch-depth: 0` so the mobile-change check below can diff against the pull
-      # request's base commit. The default shallow clone has no merge base to compare
-      # with, and a diff that silently returns nothing would skip the mobile compile on
-      # every pull request.
+      # Full history so the mobile-change check can diff against the pull request's base commit.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -72,57 +45,29 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      # ── Gate 0: committed credentials and tokens (BLOCKING) ─────────────────
-      #
-      # This scans every tracked, text-readable file — including provider collections
-      # and documentation — before the slower workspace suite. Credentials and session
-      # cookies are bearer material: redact/revoke them rather than adding exemptions.
+      # Scan every tracked text file for committed credentials and session cookies. Revoke and redact
+      # them rather than adding exemptions.
       - name: Committed credential and token scan (BLOCKING)
         run: pnpm --filter @workspace/api-server exec vitest run src/__tests__/no-committed-credentials.test.ts
 
-      # ── Gate 1: dependency vulnerabilities (SCA) ──────────────────────────────
-      #
-      # There was no dependency scanning anywhere — not here, not in verify.sh — so a
-      # known-vulnerable transitive package could reach production with every gate green.
-      # For a platform holding customer funds that is the cheapest possible gap to close.
-      #
-      # The gate is `--prod --audit-level critical`, and the scoping is the whole point:
-      #
-      #   • `--prod` excludes devDependencies. A vulnerability in a build tool is real but
-      #     it is not in the deployed artifact, and a gate that fails on the CLI used to
-      #     compile the app teaches everyone to bypass the gate. Measured at the time this
-      #     was added: 58 advisories in total (11 critical) but 0 CRITICAL once dev
-      #     dependencies are excluded — every critical was dev-only tooling.
-      #   • `critical` blocks; `high` is reported below but does not block. There are 28
-      #     high advisories in the production tree today, essentially all transitive
-      #     through `expo → @expo/cli`, which cannot be resolved by this repository alone.
-      #     Starting at "fail on critical" is a gate that passes today and genuinely stops
-      #     the next critical; starting at "fail on high" is a gate somebody disables on
-      #     day one.
-      #
-      # Policy, remediation windows and the exception process: docs/security/dependency-policy.md
+      # Dependency audit. Blocks only on critical advisories in production dependencies; dev tooling is
+      # not deployed, and the remaining highs are transitive through expo -> @expo/cli.
+      # Policy and exceptions: docs/security/dependency-policy.md
       - name: Dependency audit — production, critical (BLOCKING)
         run: pnpm audit --prod --audit-level critical
 
-      # Visibility, deliberately non-blocking. `|| true` is load-bearing: this step exists
-      # to print the full picture (dev included) into the run log so highs are tracked
-      # rather than invisible, without turning pre-existing upstream advisories into a red
-      # pipeline that gets ignored.
+      # Full report including dev dependencies, for visibility only.
       - name: Dependency audit — full report (non-blocking)
         run: pnpm audit || true
 
-      # Runs typecheck:libs first, which builds the lib/* project references. Without
-      # that, api-server fails with TS6305 ("output file has not been built from source
-      # file") — a confusing error that has nothing to do with the change under test.
+      # Builds the lib/* project references first; without them api-server fails with TS6305.
       - name: Typecheck
         run: pnpm run typecheck
 
       - name: Tests
         run: pnpm -r --if-present run test
 
-      # APP_TARGET is mandatory and the build refuses to guess. That refusal is
-      # deliberate — "unset" silently meaning "customer" is how the admin console once
-      # came to build and serve the customer app. See the Dockerfile.
+      # APP_TARGET is required for production builds. See the Dockerfile.
       - name: Web production build (customer)
         run: APP_TARGET=customer pnpm --filter @workspace/pulsepay-web run build
 
@@ -132,20 +77,9 @@ jobs:
       - name: API server bundle boots
         run: pnpm --filter @workspace/api-server run verify:bundle
 
-      # Metro + Hermes over the real entry point — the only check in this file that
-      # validates the mobile app actually compiles. There is no emulator available, so
-      # this is the strongest automated signal the app is not broken; it is still
-      # weaker than running it on a handset, and should not be described as more.
-      #
-      # Conditional because it is by far the most expensive step here, and this is a
-      # PRIVATE repository: Actions minutes are metered against a monthly allowance,
-      # and a full Metro build on every push to every branch does not fit inside it.
-      # Running it on `main` and on pull requests that actually touch mobile keeps the
-      # signal where it changes anything.
-      #
-      # `dorny/paths-filter` is deliberately NOT used: it is another third-party action
-      # to trust in a pipeline that builds a payment system. `git diff` against the
-      # merge base answers the same question with no new dependency.
+      # Metro + Hermes compile of the real entry point. This is not a device test.
+      # It is the most expensive step, so it runs on push to main and on pull requests that touch
+      # mobile or shared code. Uses git diff instead of a third-party paths-filter action.
       - name: Does this change touch mobile?
         id: mobile_touched
         run: |
@@ -154,8 +88,7 @@ jobs:
             exit 0
           fi
           base="${{ github.event.pull_request.base.sha }}"
-          # Shared libraries feed the mobile bundle too, so a change there must not
-          # skip the compile that would catch it.
+          # Shared libraries are part of the mobile bundle too.
           if git diff --name-only "$base"...HEAD \
                | grep -Eq '^(artifacts/pulsepay-mobile/|lib/|package.json|pnpm-lock.yaml)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
@@ -175,35 +108,14 @@ jobs:
           test -f "$hbc" || { echo "::error::No Hermes bundle was produced."; exit 1; }
           echo "Hermes bundle: $(du -h "$hbc" | cut -f1)"
 
-      # Reported, not enforced. The count is above its recorded baseline for reasons
-      # that predate this workflow, so failing the build on it would mean every pull
-      # request is red on arrival and the signal gets ignored. Surfacing the number
-      # lets it be driven down deliberately; flip this to a hard failure once it is
-      # at or under baseline.
+      # Advisory until the count is at or under its recorded baseline; then make it blocking.
       - name: Design-system lint (advisory)
         continue-on-error: true
         run: pnpm --filter @workspace/pulsepay-web run design-lint
 
-  # ── Gate 4: the KYC upgrade lifecycle, against a real PostgreSQL ─────────────
-  #
-  # ## Why this is its own job, and why it is now in CI at all
-  #
-  # `tier2-lifecycle.integration.test.ts` is gated behind TIER2_LIFECYCLE_DB, so
-  # `pnpm -r run test` skips it. Nothing automated ever ran it, and it rotted: the
-  # fixture inserted a virtual account without `provider`, the column defaults to
-  # 'legacy', and attribution is correctly scoped to 'psb' — so every upgrade logged
-  # "Upgrade for unknown account" and changed no KYC state. NINE of its twelve tests
-  # were failing, and the green pipeline said nothing, because the suite that would
-  # have caught it was the suite nobody ran.
-  #
-  # The properties it proves cannot be shown any other way — they are GREATEST()
-  # semantics and conditional UPDATEs against real PostgreSQL, not logic PGlite or a
-  # mock can stand in for. A tier granted on an unreviewed upgrade, or a Tier 3
-  # customer demoted by a late Tier 2 approval, are both regulatory problems.
-  #
-  # A `services:` container rather than provisioning a server in the runner: it is a
-  # documented GitHub feature, it does not depend on the runner image shipping initdb,
-  # and it keeps the job to one step.
+  # KYC Tier 2 upgrade lifecycle against real PostgreSQL. `pnpm -r run test` skips it without
+  # TIER2_LIFECYCLE_DB. It checks GREATEST() semantics and conditional UPDATEs that PGlite cannot,
+  # so an unreviewed upgrade cannot grant a tier and a late Tier 2 approval cannot demote Tier 3.
   tier2-lifecycle:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -215,8 +127,7 @@ jobs:
           POSTGRES_DB: pulsepay_tier2_test
         ports:
           - 5432:5432
-        # Without this the job races the container and the schema push hits a
-        # connection refused that reads like a broken test.
+        # Wait for Postgres to be ready before the schema push.
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
@@ -237,12 +148,8 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      # TIER2_LIFECYCLE_USE_EXISTING_DB is an explicit opt-in, deliberately not
-      # inferred from DATABASE_URL being set: this script runs `drizzle-kit push
-      # --force`, and inferring consent from an ambient variable is how a test suite
-      # recreates somebody's development schema. The script additionally refuses any
-      # non-local host. Both paths — self-provisioning and this one — run the same env
-      # vars, the same schema push and the same vitest invocation.
+      # TIER2_LIFECYCLE_USE_EXISTING_DB is an explicit opt-in, not inferred from DATABASE_URL, because
+      # the script runs `drizzle-kit push --force`. The script also refuses any non-local host.
       - name: KYC Tier 2 upgrade lifecycle (real PostgreSQL)
         working-directory: artifacts/api-server
         env:
@@ -251,42 +158,10 @@ jobs:
         run: ./scripts/run-tier2-lifecycle.sh
 
 
-  # ── Gate 5: the ledger invariant, against a real PostgreSQL ──────────────────
-  #
-  # ## Why this is its own job
-  #
-  # The same reason `tier2-lifecycle` is, and the comment above it applies verbatim:
-  # the ledger's concurrency proofs were gated behind `LEDGER_TEST_DATABASE_URL`, which
-  # nothing set and for which no job provisioned a server — so `pnpm -r run test`
-  # skipped all eight of them on every push, and `scripts/ledger-adversarial.cjs` (44
-  # assertions) had never run automatically at all. Both files say in their own headers
-  # that they are gated "so CI without a server stays green rather than silently not
-  # running", which is precisely what was happening.
-  #
-  # These are the only checks that can speak to the hard financial invariant, because
-  # the claim is about SIMULTANEOUS requests: PGlite is a single connection and cannot
-  # express two parallel transactions, so the suites that run in gate 2 prove the
-  # non-concurrent half only. "Two requests must never spend the same balance" needs
-  # real connections racing a real lock manager.
-  #
-  # What runs here:
-  #   • ledger-adversarial.cjs   — 44 assertions: 30 parallel full-balance debits on
-  #     ₦3,000 → exactly 1 wins; 40 parallel ₦200 debits → exactly 15 win, closing
-  #     ₦0.00; ₦3,000.00 succeeds and ₦3,000.01 is refused; 10 identical webhook
-  #     redeliveries → exactly 1 credit; a failed ledger insert rolls the debit back.
-  #   • ledger-journal-concurrency.db.test.ts — 13 cases: the deferred balance
-  #     constraint under concurrency, concurrent backfills, mid-transaction rollback,
-  #     and the Phase 2 stage 1 balance-authority constraint — including the case that
-  #     proves a legitimate debit is NOT refused on an account that already has a
-  #     balance row, which is what a BEFORE-trigger version of the guard did.
-  #
-  # A suite gated behind an environment variable that nothing supplies runs NOWHERE, and
-  # this repository has been bitten by that three times. `ci-runs-every-gated-suite.test.ts`
-  # now fails if a gated suite is not named here (and in scripts/verify.sh), so a new one
-  # cannot be added and quietly never run.
-  #
-  # The harness DROPs and recreates its tables, so it is pointed at a throwaway
-  # database on the service container and nothing else.
+  # Ledger concurrency invariants against real PostgreSQL. PGlite has a single connection and cannot
+  # run parallel transactions, so "two requests never spend the same balance" is only tested here.
+  # ci-runs-every-gated-suite.test.ts fails if a gated suite is missing from this file or verify.sh.
+  # The harness drops and recreates its tables, so point it only at this throwaway database.
   ledger-invariant:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -318,8 +193,7 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      # The lib/* project references have to be built before api-server code imports
-      # resolve, exactly as in gate 1. Without it this fails with TS6305.
+      # Build lib/* project references first, or imports fail with TS6305.
       - name: Build libraries
         run: pnpm run typecheck:libs
 

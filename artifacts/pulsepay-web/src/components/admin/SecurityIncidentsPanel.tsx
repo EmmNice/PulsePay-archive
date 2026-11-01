@@ -10,14 +10,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { Skeleton } from "@/components/ui/skeleton";
 
 /*
- * Duress PIN and Emergency Lock incidents (api-server/src/security/).
- *
- * The review queue and the recovery desk. A DURESS incident means the customer typed their duress
- * PIN: they may be in danger and their app shows nothing. Do not contact them through the app or
- * by email first; wait for them to reach support, or follow the incident procedure.
- *
- * Lifting a restriction always takes the customer's own email, password and face proofs (or a super
- * admin's recorded identity procedure in place of the face check), then two different staff.
+ * Duress PIN and Emergency Lock incidents (api-server/src/security/): the review queue and recovery
+ * desk. A duress incident means the customer typed their duress PIN and may be in danger, while their
+ * app shows nothing. Do not contact them through the app or by email first; wait for them to reach
+ * support, or follow the incident procedure. Lifting a restriction needs the customer's email,
+ * password and face proofs (or a super admin's recorded identity procedure), then two different staff.
  */
 
 export interface SecurityIncident {

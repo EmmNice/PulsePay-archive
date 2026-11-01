@@ -4,8 +4,8 @@ import { quoteDiscount, type DiscountRules } from '@workspace/money-rules';
 import { discountBadge } from '../discountLogic';
 
 /*
- * The badge wording is mobile product copy and is allowed to differ from web. The AMOUNT it
- * describes is not copy: it comes from the shared quoteDiscount, tested in @workspace/money-rules.
+ * The badge wording is mobile product copy and may differ from web. The amount it describes
+ * comes from the shared quoteDiscount, tested in @workspace/money-rules.
  */
 const RULES: DiscountRules = {
   airtime: { MTN: 2, AIRTEL: 3 },

@@ -1,11 +1,7 @@
 /*
- * The customer's financial profile, assembled fresh for every message from the records Fin is
- * already allowed to read (see fin/dataAccess.ts). Nothing here is stored: the profile is rebuilt
- * each turn, so it follows the customer's circumstances as they change.
- *
- * Every value carries where it came from, because "your salary is ₦350,000" means something
- * different when PulsePay saw it arrive than when the customer typed it into a form, and Fin is
- * required to say which.
+ * The customer's financial profile, rebuilt for every message from the records Fin may read (see
+ * fin/dataAccess.ts). Nothing is stored. Every value carries its source, because Fin must say
+ * whether PulsePay saw a figure or the customer typed it.
  */
 
 import type { FinancialContext } from "../../ai/prompts/fin.js";

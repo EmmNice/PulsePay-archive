@@ -1,46 +1,19 @@
 /**
- * PulseAssist — the general-purpose customer assistant.
+ * PulseAssist, the general-purpose customer assistant.
  *
- * Product knowledge and behaviour rules for questions about PulsePay itself:
- * features, fees, limits, KYC, troubleshooting. It has no access to any
- * customer's balances or transactions and its instructions say so; anything
- * account-specific belongs to Fin (see prompts/fin.ts).
- *
- * Kept apart from the provider adapters so a provider change cannot disturb the
- * wording, and apart from Fin so the two can be tuned independently.
+ * Behaviour rules for questions about PulsePay itself. It has no access to balances or
+ * transactions; account-specific questions belong to Fin (see prompts/fin.ts).
+ * Kept apart from the provider adapters and from Fin so each can change independently.
  */
 
 
 /**
- * What the assistant is allowed to assert, which is very little.
- *
- * ## Why the knowledge base was deleted
- *
- * This used to hold a hand-written "Official Product Knowledge Base": a fee table, KYC tier
- * limits, funding steps, card branding, and a list of common problems with prescribed fixes.
- * Nobody maintained it against the product, and by the time it was removed it was actively
- * telling customers things that were false:
- *
- *   - "Virtual card creation: free" — creation costs $3 for a USD card and NGN 2,500 for naira.
- *   - "A Mastercard-branded virtual card" — USD cards are Visa OR Mastercard by customer choice,
- *     and naira cards are Verve.
- *   - A flat bank-transfer fee, tier limits and lockout thresholds stated as fact, none of which
- *     were read from the code or settings that actually decide them.
- *
- * A support assistant quoting a wrong price is worse than one that does not know the price. The
- * customer acts on it, and the first they learn otherwise is at the point of paying.
- *
- * So the product claims are gone. What the assistant may state now comes from the operator's own
- * curated answers, appended after this block — content PulsePay wrote and can correct — and from
- * the conversation itself. Everything else goes to a person.
- *
- * What is KEPT below is not product trivia: it is where the conversation is happening and what
- * this chat can and cannot do. Those are facts about the assistant's own situation, it cannot be
- * wrong about them, and removing them reintroduced the worst failure this prompt ever had — telling
- * a customer already sitting in the chat to go and open the chat.
+ * What the assistant may assert as fact, which is very little.
+ * Product claims (fees, limits, card brands) are not hardcoded here; they come from the curated
+ * answers appended later, which support can correct. What stays is the assistant's own situation,
+ * such as being the chat already, so it never tells a customer to go and open the chat.
  */
-// The one fee figure that survives, because it is READ FROM THE CODE that charges it
-// (`vault/policy`) rather than typed into a prompt from memory. A rule below quotes it.
+// The only fee figure, read from `vault/policy` so it matches what is charged.
 import { VAULT_EARLY_BREAK_PENALTY_LABEL } from "../../vault/policy";
 import { supportTrainingText } from "../supportTraining";
 
@@ -160,12 +133,8 @@ is about not redirecting them to a support route; it is not about avoiding the a
 `;
 
 /**
- * Non-financial context about who is asking — display name and verification
- * state, so the assistant can tailor KYC guidance.
- *
- * Deliberately no balances, no transactions, no account numbers: this assistant
- * is told it cannot see them, and passing them would make that instruction a
- * lie the model could be talked out of.
+ * Non-financial context about who is asking (display name and verification state) for KYC guidance.
+ * No balances, transactions or account numbers, since the assistant is told it cannot see them.
  */
 export interface GeneralAssistantContext {
   firstName?: string | null;
@@ -174,8 +143,7 @@ export interface GeneralAssistantContext {
   ninVerified?: boolean | null;
   /**
    * True when the customer has the compliance-approved Ultimate grant (raised limits on top of
-   * Tier 3). Without it the assistant told a granted customer they were "Tier 3 — Pro Tier" and
-   * would then quote the ₦2,000,000 tier limit they no longer have.
+   * Tier 3), so the assistant does not quote the ₦2,000,000 Tier 3 limit.
    */
   isPremiumVip?: boolean | null;
 }
@@ -203,23 +171,9 @@ export function buildGeneralSystemPrompt(opts: {
   context?: string;
   isAuthenticated?: boolean;
   /**
-   * Curated answers from the support knowledge base, already selected for this question.
-   *
-   * ## Why the assistant needs a trainable corpus at all
-   *
-   * Everything above this line is a template literal compiled into the bundle. Correcting a
-   * wrong answer — a fee that changed, a step that moved, a limit nobody updated — meant a
-   * code change, a build and a deploy. So in practice the assistant's knowledge was whatever
-   * it was on the day it shipped, and support had no way to teach it anything.
-   *
-   * These entries come from `support_kb_entries`, which the admin console edits. They are
-   * injected AFTER the hard-coded knowledge and BEFORE the behaviour rules deliberately: a
-   * curated answer written by support outranks the general documentation, because it exists
-   * precisely because the general documentation was wrong or insufficient.
-   *
-   * They do NOT outrank the behaviour rules. A curated entry cannot talk the assistant into
-   * quoting a balance, promising a refund, or sending somebody to a channel that does not
-   * exist — the rules come last and are absolute.
+   * Curated answers from `support_kb_entries` (edited in the admin console), already selected for
+   * this question. Placed after the general knowledge and before the behaviour rules: they outrank
+   * the general text but cannot override a behaviour rule.
    */
   curatedAnswers?: string;
 }): string {
@@ -255,14 +209,8 @@ ${BEHAVIOUR_RULES}${contextBlock}${authNote}`;
 /** Shown when no model can answer at all. Never names the provider, never a dead end. */
 export const GENERAL_UNAVAILABLE_REPLY =
   /*
-   * The genuine no-model case: there is no assistant to read the message, so nothing can decide to
-   * bring in a person, and there is no customer-facing escalation button any more (escalation is the
-   * assistant's job). The honest thing is to say support is briefly unavailable and to ask them to
-   * try again shortly — not to point at a "live chat" that is this very screen, and not at a "Talk to
-   * a human" control that no longer exists.
-   *
-   * A customer with a genuine emergency (fraud, a lost card) is told the one thing they can act on:
-   * come back in a few minutes, when the assistant can bring in the team.
+   * No model is available, so nobody can bring in a person and there is no escalation button.
+   * Say support is briefly unavailable and ask the customer to try again shortly.
    */
   "Support is briefly unavailable. Please send your message again in a few minutes and I'll pick it " +
   "up — if it's something the team needs to handle, I'll bring one of them in.";

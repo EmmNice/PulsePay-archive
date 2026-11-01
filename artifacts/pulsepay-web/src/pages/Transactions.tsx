@@ -52,9 +52,8 @@ function typeIcon(t: string, isIn: boolean) {
 }
 
 /*
- * Direction comes from the shared rules. This page had its own test — "topup", "credit", or a
- * lower-case "credit" direction — which missed `transfer_in` and every upper-case ledger direction, so
- * money RECEIVED by transfer was drawn as money out and added to "Spent".
+ * Direction comes from the shared rules, which cover `transfer_in` and upper-case ledger
+ * directions, so money received by transfer is never counted as spent.
  */
 function isIncoming(t: any, walletId: number | null) {
   return txDirection(t, walletId) === "in";
@@ -186,7 +185,7 @@ export default function Transactions() {
   }, [transactions, viewYear, viewMonth, typeFilter, search]);
 
   // Settled money only, in kobo. A failed or pending transfer, or a move into a vault or onto a card,
-  // is not money spent — the old loop counted all three.
+  // is not money spent.
   const summary = useMemo(() => {
     const t = historyTotals(filtered, walletId);
     return { inflow: t.moneyIn, outflow: t.moneyOut, net: t.net, count: filtered.length };

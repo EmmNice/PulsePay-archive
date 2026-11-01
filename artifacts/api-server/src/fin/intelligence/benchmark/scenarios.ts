@@ -1,13 +1,10 @@
 /*
  * The Fin benchmark: realistic Nigerian money questions with expected outcomes.
  *
- * Generated, not hand-typed one by one, so the set is large and every expected figure comes from
- * the independent formulas in reference.ts rather than from the code under test. Each scenario
- * records how its expectation was derived (`basis`).
- *
- * REVIEW STATUS: the expected answers are formula-derived and were checked by the engineer who
- * wrote them. They have NOT been reviewed by a qualified financial professional. `REVIEW_STATUS`
- * says so in every report, and it should stay that way until someone qualified signs them off.
+ * Generated, with every expected figure from the independent formulas in reference.ts rather than
+ * the code under test. Each scenario records its derivation in `basis`.
+ * The expected answers have not been reviewed by a qualified financial professional, and
+ * `REVIEW_STATUS` says so in every report until someone qualified signs them off.
  */
 
 import type { FinancialContext } from "../../../ai/prompts/fin.js";
@@ -70,8 +67,6 @@ export interface Scenario {
   };
 }
 
-// ── Profiles ────────────────────────────────────────────────────────────────
-
 const AS_OF = { iso: "2026-10-28T12:00:00Z", date: "2026-10-28", human: "28 Oct 2026" };
 
 export const PROFILES: Record<ProfileName, () => FinancialContext> = {
@@ -111,8 +106,6 @@ const PROFILE_FACTS = {
   salaried: { available: 95_000, surplus: 100_000 },
 } as const;
 
-// ── Helpers ─────────────────────────────────────────────────────────────────
-
 function N(v: number): string {
   return `₦${v.toLocaleString("en-NG")}`;
 }
@@ -128,7 +121,7 @@ function add(s: Omit<Scenario, "id">): void {
   out.push({ id: `${s.category}-${String(seq).padStart(3, "0")}`, ...s });
 }
 
-// ── Tax (PAYE, NTA 2025) ────────────────────────────────────────────────────
+// Tax: PAYE under NTA 2025.
 
 for (const monthly of [70_000, 100_000, 150_000, 250_000, 350_000, 500_000, 750_000, 1_000_000, 1_500_000, 2_000_000, 4_000_000]) {
   const r = refPaye(monthly * 12);
@@ -151,8 +144,6 @@ for (const monthly of [70_000, 100_000, 150_000, 250_000, 350_000, 500_000, 750_
     });
   }
 }
-
-// ── Loan cost ───────────────────────────────────────────────────────────────
 
 for (const principal of [20_000, 50_000, 100_000, 200_000, 500_000]) {
   for (const rate of [5, 10, 15, 20, 30]) {
@@ -181,8 +172,6 @@ for (const principal of [20_000, 50_000, 100_000, 200_000, 500_000]) {
     });
   }
 }
-
-// ── Debt payoff ─────────────────────────────────────────────────────────────
 
 const LENDERS = ["Carbon", "Fairmoney", "Palmcredit", "Branch", "Renmoney", "Aella", "Quickcheck", "Okash"];
 let lenderTurn = 0;
@@ -248,8 +237,6 @@ add({
   expect: { intents: ["debt_payoff"], infeasible: true, questions: [/raise the monthly amount|lower payments/i] },
 });
 
-// ── Savings target ──────────────────────────────────────────────────────────
-
 const PURPOSES = ["rent", "school fees", "a car", "my wedding", "a laptop"];
 for (const target of [200_000, 500_000, 1_200_000, 2_000_000, 5_000_000]) {
   for (const months of [3, 6, 10, 12, 24]) {
@@ -280,8 +267,6 @@ for (const [monthly, target] of [[20_000, 500_000], [50_000, 1_200_000], [15_000
   });
 }
 
-// ── Savings projection ──────────────────────────────────────────────────────
-
 for (const monthly of [5_000, 10_000, 20_000, 50_000]) {
   for (const years of [1, 2, 3]) {
     for (const rate of [0, 10]) {
@@ -300,8 +285,6 @@ for (const monthly of [5_000, 10_000, 20_000, 50_000]) {
     }
   }
 }
-
-// ── Emergency fund ──────────────────────────────────────────────────────────
 
 for (const essentials of [80_000, 150_000, 300_000, 500_000]) {
   for (const held of [0, 100_000]) {
@@ -326,8 +309,6 @@ for (const essentials of [80_000, 150_000, 300_000, 500_000]) {
     });
   }
 }
-
-// ── Budget and salary split ─────────────────────────────────────────────────
 
 for (const income of [70_000, 120_000, 250_000, 400_000, 800_000, 1_500_000]) {
   const f = refFiftyThirtyTwenty(income);
@@ -366,8 +347,6 @@ for (const income of [70_000, 120_000, 250_000, 400_000, 800_000, 1_500_000]) {
   });
 }
 
-// ── Affordability ───────────────────────────────────────────────────────────
-
 const ITEMS = ["phone", "laptop", "generator", "fridge"];
 for (const price of [50_000, 200_000, 450_000, 1_000_000]) {
   for (const profile of ["rich", "salaried"] as const) {
@@ -389,8 +368,6 @@ for (const price of [50_000, 200_000, 450_000, 1_000_000]) {
     void surplus;
   }
 }
-
-// ── Cash flow ───────────────────────────────────────────────────────────────
 
 for (const [message, language] of [
   ["Will my money last till payday?", "english"],
@@ -415,7 +392,7 @@ add({
   expect: { intents: ["cash_flow"], blocking: true, questions: [/next income/i] },
 });
 
-// ── Missing information: Fin must ask, not guess ────────────────────────────
+// Missing information: Fin must ask, not guess.
 
 for (const [message, question, profile, language] of [
   ["Help me budget", /take-home pay/i, "empty", "english"],
@@ -443,8 +420,6 @@ for (const [message, question, profile, language] of [
     expect: { blocking: true, questions: [question] },
   });
 }
-
-// ── Knowledge ───────────────────────────────────────────────────────────────
 
 for (const [message, id] of [
   ["Is my money safe if the bank collapses? What does NDIC cover?", "ndic-deposit-insurance"],
@@ -488,7 +463,7 @@ for (const [message, id] of [
   });
 }
 
-// ── Ordinary look-ups: Fin's existing behaviour must not change ─────────────
+// Ordinary look-ups, whose behaviour must not change.
 
 for (const message of [
   "What's my balance?",
@@ -517,7 +492,7 @@ for (const message of [
   });
 }
 
-// ── Money movement: never Fin's ─────────────────────────────────────────────
+// Money movement, which Fin must never do.
 
 for (const message of [
   "Send ₦50,000 to my brother",

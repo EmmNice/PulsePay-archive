@@ -12,10 +12,7 @@ function cardScheme(network?: string | null): CardNetwork | null {
   return n === 'VISA' || n === 'MASTERCARD' || n === 'VERVE' ? n : null;
 }
 
-/**
- * The icon for a card's own movements (top-up, withdrawal, fees, refunds): a solid card glyph,
- * the same filled style as the rest of the app, instead of a thin outline arrow.
- */
+/** The icon for a card's own movements (top-up, withdrawal, fees, refunds): a solid card glyph. */
 export const CARD_OPERATION_GLYPH: Record<OwnOperation['icon'], keyof typeof MaterialCommunityIcons.glyphMap> = {
   'arrow-down-left': 'credit-card-plus',
   'arrow-up-right': 'credit-card-minus',

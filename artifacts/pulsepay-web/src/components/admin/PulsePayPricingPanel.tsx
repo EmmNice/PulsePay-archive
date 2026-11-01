@@ -9,7 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 
 /*
- * PulsePay-to-PulsePay pricing — its own transfer type, priced apart from bank transfers.
+ * PulsePay-to-PulsePay pricing, set apart from bank transfers.
  *
  * Writes four existing-style controls through PATCH /api/admin/controls/:key (super admin,
  * audit-logged, validated on the server). The server applies them on the very next transfer; no

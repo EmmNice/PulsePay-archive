@@ -1,38 +1,19 @@
 /**
- * Stops PulsePay's assistants from describing themselves as somebody else's product.
+ * Stops PulsePay's assistants from describing themselves as another company's product.
  *
- * ## Why this exists
- *
- * Fin answered a customer's "How are you" with "I'm an AI system built by a team of inventors at
- * Amazon, here to assist you…". That sentence is the stock self-introduction of Amazon's own
- * Bedrock models, so the model serving Fin fell back on its trained identity and ignored the
- * system prompt, which already says never to name a model, vendor or provider. A prompt rule is
- * a request; this is the check that holds when the request is ignored.
- *
- * ## What counts
- *
- * A sentence is an identity leak when it talks about the assistant itself (I / I'm / me / my)
- * and does one of these:
- *   - says it was built, trained, made or powered by an AI vendor or model family;
- *   - credits "inventors", "engineers" or a "team" at such a vendor;
- *   - says it IS one ("I'm Claude");
- *   - calls itself a language model.
- *
- * A vendor name alone is not a leak. "You spent ₦12,000 at Amazon" and "your Google Play
- * subscription renewed" are ordinary answers about the customer's money and must survive, so the
- * sentence has to be about the assistant AND about its origin.
- *
- * Leaking sentences are removed. If nothing useful is left, the whole reply becomes Fin's
- * standard introduction.
+ * Bedrock models can ignore the system prompt and give their stock self-introduction ("I'm an AI
+ * system built by ... Amazon"). A sentence is removed when it is about the assistant (I, I'm, me,
+ * my) and says it was built, trained or powered by an AI vendor, credits a team at one, says it is
+ * one, or calls itself a language model. A vendor name alone is fine ("You spent ₦12,000 at Amazon").
+ * If nothing useful is left, the reply becomes Fin's standard introduction.
  */
 
 const VENDOR_NAMES =
   "amazon|aws|bedrock|nova|titan|anthropic|claude|openai|chat\\s?gpt|gpt(?:-?\\d[\\w.]*)?|google|gemini|deepmind|meta|llama|mistral|cohere|microsoft|copilot";
 
 /**
- * Words allowed between "I'm" / "I was" and the origin verb. Deliberately a closed list: an
- * open gap would let "I'm showing that you made a purchase at Amazon" read as a claim about
- * the assistant.
+ * Words allowed between "I'm" / "I was" and the origin verb. A closed list, so "I'm showing that
+ * you made a purchase at Amazon" is not read as a claim about the assistant.
  */
 const SELF_DESCRIPTION =
   "(?:(?:an?|the|just|only|simply|originally|actually|ai|artificial|intelligence|system|assistant|model|chatbot|bot|virtual|digital|language|large|program|computer|that|who|which|was|been|being|is)\\s+)*";

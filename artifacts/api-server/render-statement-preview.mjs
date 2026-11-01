@@ -1,17 +1,11 @@
 /**
- * Render a statement to PDF so it can be converted to an image and LOOKED AT.
- *
- * Every layout defect fixed on this document was found this way and none of them were
- * findable by reading the code: "Transfer to user" on every row, a "REFEREN / CE" header
- * split across two lines, an amber warning badge on perfectly normal transactions, and a
- * page that appeared to have stopped printing halfway down. A test can assert that a
- * valid PDF came out. It cannot tell you the document is unreadable.
+ * Render a statement to PDF so it can be converted to an image and checked by eye. Layout defects
+ * such as split headers or wrong row labels do not show up in tests.
  *
  *   pnpm --filter @workspace/api-server run preview:statement
  *   pdftoppm -png -r 110 artifacts/api-server/statement-preview.pdf /tmp/page
  *
- * The data mirrors the owner's real statement, so what comes out is comparable with the
- * photograph they sent. It is deliberately fake — no database is read.
+ * The data is fake but mirrors a real statement; no database is read.
  */
 process.env.DATABASE_URL ??= 'postgres://unused:unused@127.0.0.1:5432/unused';
 
@@ -24,9 +18,8 @@ const { fileURLToPath } = await import('node:url');
 const REFERENCE = 'T9YA-M9YU-DF8F-J5ZB';
 
 /*
- * The real QR, generated exactly as the issuing path generates it. Passing null here
- * previewed the fallback placeholder instead — so the preview was showing a state
- * customers almost never see, and hiding the one they always do.
+ * The real QR, generated as the issuing path does, so the preview does not show the fallback
+ * placeholder.
  */
 const QRCode = (await import('qrcode')).default;
 const qrPng = await QRCode.toBuffer(`https://pulsepay.com.ng/verify-statement/${REFERENCE}`, {

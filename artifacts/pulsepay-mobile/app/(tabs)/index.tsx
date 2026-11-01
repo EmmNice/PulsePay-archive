@@ -103,10 +103,8 @@ function HomeScreen() {
   const account = useAccountNumber();
 
   /*
-   * The account number on the clipboard, offered the moment the customer lands here.
-   *
-   * `current: ''` because there is no input on this screen — eligibility is decided entirely by the
-   * parser and by excluding the customer's own number, which is the one they copy most often.
+   * Offer an account number from the clipboard. `current` is empty because this screen has no input;
+   * the parser decides eligibility and the customer's own number is excluded.
    */
   const clipboardAccount = useClipboardAccountSuggestion({
     current: '',
@@ -187,7 +185,7 @@ function HomeScreen() {
       }
       showsVerticalScrollIndicator={false}
     >
-      {/* Avatar, a search field, then notifications and help — the reference's header row. */}
+      {/* Header row: avatar, search, notifications and help. */}
       <View style={styles.header}>
         <TouchableOpacity
           onPress={() => router.push('/account')}
@@ -304,14 +302,9 @@ function HomeScreen() {
             />
 
             {/*
-              "I copied a number, I opened the app" — answered here rather than only on the transfer
-              screen, because opening the app IS the moment somebody acts on a number they were sent.
-
-              This is a shortcut into the transfer flow, not a transfer. Tapping it opens the send
-              screen with the number filled, where the name lookup confirms who owns it before
-              anything can move — the same steps as typing it by hand, minus the typing.
-
-              Never the customer's own account number: see lib/clipboardAccount.ts.
+              Shortcut into the transfer flow with the copied number filled in; the name lookup still
+              confirms the owner before anything moves. Never the customer's own number (see
+              lib/clipboardAccount.ts).
             */}
             {clipboardAccount.suggestion ? (
               <View
@@ -332,10 +325,8 @@ function HomeScreen() {
                   testID="home-clipboard-suggestion"
                 >
                   {/*
-                    A bare glyph at full brand strength, not a tinted circle. `dashboardContrast`
-                    forbids tinting an icon surface with the icon's own colour on this screen — it
-                    washes out on one of the two themes — and a convenience row does not need the
-                    extra weight of a surface anyway.
+                    A bare glyph, not a tinted circle: `dashboardContrast` forbids tinting an icon
+                    surface with the icon's own colour on this screen.
                   */}
                   <Feather name="clipboard" size={18} color={colors.primary} />
                   <View style={{ flex: 1, minWidth: 0 }}>
@@ -383,9 +374,8 @@ function HomeScreen() {
                 )}
               </View>
               {/*
-                Four square tiles to a row. Each tile is a quarter of the row with no padding of its
-                own; the card inside it is inset by 3 on each side, which is the 6px gutter that
-                quickActionLabels.test measures "Subscriptions" against.
+                Four tiles per row. Each card is inset by 3 on each side, the 6px gutter that
+                quickActionLabels.test measures against.
               */}
               <View style={styles.actions}>
                 {visibleQuickActions(actionsExpanded).map((a) => (
@@ -548,13 +538,7 @@ const styles = StyleSheet.create({
   section: { gap: 0 },
   sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingBottom: 12 },
   group: { borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
-  /*
-   * The clipboard shortcut, directly under the balance.
-   *
-   * A card rather than a bare row, because on the home screen it has to read as an offer worth
-   * noticing — but no accent fill, because it is a convenience and must not compete with the balance
-   * or with anything that reports the customer's money.
-   */
+  // Clipboard shortcut card under the balance. No accent fill, so it does not compete with the balance.
   pasteCard: {
     flexDirection: 'row',
     alignItems: 'center',

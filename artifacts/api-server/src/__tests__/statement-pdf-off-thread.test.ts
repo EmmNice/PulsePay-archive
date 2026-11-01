@@ -92,7 +92,7 @@ describe("the fallback is safe by design", () => {
   });
 
   it("states the rule once, so the next person does not re-classify failures", () => {
-    expect(SRC).toMatch(/OPTIMISATION FAILING MUST NEVER BE VISIBLE TO A CUSTOMER/);
+    expect(SRC).toMatch(/OPTIMISATION FAILING MUST NEVER BE VISIBLE TO A CUSTOMER/i);
   });
 
   it("warns once rather than on every statement", () => {

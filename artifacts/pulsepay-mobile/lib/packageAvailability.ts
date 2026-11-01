@@ -1,23 +1,10 @@
 /**
  * Why a bill package cannot be bought right now, in words a customer can act on.
  *
- * ## Why this exists
- *
- * The storefront sends every product with `purchasable` and `unavailableReason`, but the customer
- * screens only rendered the ones with a price. An unpriced or unmapped bouquet therefore vanished from
- * the list entirely. To someone who bought it last month, the package they are looking for has simply
- * gone, with nothing on screen to say why or whether it is coming back — and the most likely next step
- * is a support ticket asking where it went.
- *
- * ## Why the copy lives here and not on the server
- *
- * The server's `VEND_REFUSAL_MESSAGE` answers a different question: it explains a refusal *after* an
- * attempt, so every line ends with "Nothing has been charged." Nothing has been attempted here — the
- * customer is still browsing — so that reassurance would be confusing rather than reassuring. These are
- * shorter, present-tense, and sit under a greyed-out row.
- *
- * No vendor is named in any of them. A customer buys from PulsePay; which partner a package is routed
- * through is PulsePay's business, and naming one in customer copy makes it wrong the day it changes.
+ * Unavailable packages are shown greyed out with a reason rather than hidden. The server's
+ * `VEND_REFUSAL_MESSAGE` explains a refusal after an attempt ("Nothing has been charged."), so it
+ * does not suit a customer who is still browsing. No vendor is named, because the routing partner
+ * can change.
  */
 export type PackageUnavailableReason =
   | "UNKNOWN_BILLER"
@@ -33,9 +20,8 @@ export type PackageUnavailableReason =
 const REASONS: Record<PackageUnavailableReason, string> = {
   UNKNOWN_BILLER: "Not available",
   UNKNOWN_PRODUCT: "Not available",
-  // Deliberately the same sentence for three different internal causes. "Disabled", "not mapped" and
-  // "no price set" are distinctions for an operator; to a customer they are one fact — they cannot buy
-  // it today and it may come back. Exposing the difference would leak how the catalogue is configured.
+  // One sentence for three internal causes. "Disabled", "not mapped" and "no price set" matter to an
+  // operator, and exposing them would leak how the catalogue is configured.
   PRODUCT_DISABLED: "Unavailable right now",
   BILLER_DISABLED: "Unavailable right now",
   NOT_MAPPED: "Unavailable right now",
@@ -45,7 +31,7 @@ const REASONS: Record<PackageUnavailableReason, string> = {
   PRODUCT_WITHDRAWN: "No longer offered",
 };
 
-/** The fallback is deliberately vague rather than alarming: an unrecognised code is our bug, not theirs. */
+/** Vague rather than alarming: an unrecognised code is our bug, not theirs. */
 const FALLBACK = "Unavailable right now";
 
 export function packageUnavailableLabel(reason: string | null | undefined): string {
@@ -60,11 +46,8 @@ export interface AvailabilityFlags {
 }
 
 /**
- * Whether a package can be selected.
- *
- * Both conditions matter. `purchasable` is the server's verdict, and a null `amount` is independently
- * disqualifying because a row with no price cannot be totalled, quoted or confirmed — the screen would
- * have to render "₦NaN" to show it.
+ * Whether a package can be selected. Requires the server's `purchasable` verdict and a non-null
+ * `amount`, since a row with no price cannot be totalled, quoted or confirmed.
  */
 export function isPackagePurchasable(pkg: AvailabilityFlags): boolean {
   if (pkg.purchasable === false) return false;

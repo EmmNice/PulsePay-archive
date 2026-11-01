@@ -1,12 +1,8 @@
 /*
- * A handset that signed in to a new account kept authenticating as the OLD one.
- *
- * The app still held the old account's bearer pair. `bearerSessionShim` prefers the bearer
- * token over the cookie, so the new account's cookie was overridden; and when the old
- * session had gone, `/api/auth/refresh` found the new account's session "not reusable",
- * destroyed it and rebuilt one for the old account. These tests pin the two server-side
- * defences: a sign-in retires another account's family it arrives carrying, and a refresh
- * never replaces a session that belongs to someone else.
+ * A handset that signs in to a new account must not keep authenticating as the old one.
+ * `bearerSessionShim` prefers the bearer token over the cookie, so a stale bearer pair
+ * would override the new session. A sign-in retires another account's token family it
+ * arrives carrying, and a refresh never replaces a session that belongs to someone else.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";

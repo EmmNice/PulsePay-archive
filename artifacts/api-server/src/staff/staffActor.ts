@@ -1,11 +1,7 @@
 /*
- * Who did it: the acting staff member, in the form every audit record stores.
- *
- * Since staff sign in to their own accounts (staff_accounts), the request carries `req.staff`. The
- * audit writers were still looking the actor up in the CUSTOMER table by the staff account's id, which
- * finds nothing, so every line in admin_audit_logs was written as `admin_email = "unknown"`,
- * `admin_role = "UNKNOWN"` and no staff ID (prod: 132 of 132 rows in the 14 days to 31 Oct 2026).
- * This reads the identity the console already authenticated.
+ * The acting staff member, in the form every audit record stores. Staff sign in to staff_accounts,
+ * so the identity comes from `req.staff`. Looking the id up in the customer table finds nothing and
+ * writes "unknown" into admin_audit_logs.
  */
 
 import type { Request } from "express";
@@ -47,9 +43,8 @@ export function staffLabel(actor: Pick<StaffActor, "name" | "staffId" | "email">
 }
 
 /**
- * Names and staff IDs for audit lines written before they were recorded. The old lines kept the
- * staff account's id in `admin_id` even when everything else said "unknown", so the person can
- * still be named by looking that id up.
+ * Names and staff IDs for older audit lines that recorded only the staff account's id in
+ * `admin_id`, so the person can still be named.
  */
 export async function staffDirectoryFor(ids: readonly string[]): Promise<Map<string, { staffId: string; name: string }>> {
   const unique = [...new Set(ids.filter((v) => /^[0-9a-f-]{36}$/i.test(String(v))))];

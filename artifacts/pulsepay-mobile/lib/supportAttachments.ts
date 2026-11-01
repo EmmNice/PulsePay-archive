@@ -1,7 +1,7 @@
 /*
  * Files on a support report. Mirrors the server's limits (support/routes.ts): five files a report,
- * 5 MB each, photos or PDFs. The server re-checks every byte — these exist so the customer hears
- * "too big" before waiting for an upload, not instead of the server's check.
+ * 5 MB each, photos or PDFs. The server re-checks everything; these only give the customer early
+ * feedback before an upload.
  */
 import type { PickedProof } from './proofPicker';
 

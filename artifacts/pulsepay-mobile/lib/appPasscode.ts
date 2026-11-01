@@ -1,5 +1,5 @@
 /**
- * The app passcode: six digits the customer chooses to open the app, like Kuda's. It is NOT the
+ * The app passcode: six digits the customer chooses to open the app. It is not the
  * transaction PIN (which approves payments) and never leaves this phone. Only a salted, stretched
  * hash is kept, in the device keychain. Five wrong tries and the passcode stops working until the
  * customer signs in with their password.

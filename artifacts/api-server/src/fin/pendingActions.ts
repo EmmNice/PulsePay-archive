@@ -1,16 +1,9 @@
 // The record of what Fin offered, and what became of it.
 //
-// Every query here is scoped by `user_id` in the same predicate as the id, so a confirm request
-// carrying somebody else's action id finds nothing. It answers "not found" rather than "forbidden"
-// for the same reason the conversation routes do: a 403 confirms the row exists.
-//
-// ## Claiming is the idempotency mechanism
-//
-// `claimForExecution` is an `UPDATE ... WHERE status = 'pending'` that returns the row it changed.
-// Two taps on the same button therefore race in the database and exactly one gets the row; the
-// other sees zero rows and is told the action was already handled. That is the only place the
-// guarantee lives — not a check-then-act in application code, which would have a window between
-// the check and the act wide enough for a double-tap on a slow connection.
+// Every query scopes by `user_id` alongside the id, so another customer's action id finds nothing
+// and gets "not found", not a 403 that would confirm the row exists.
+// `claimForExecution` is the idempotency mechanism: an `UPDATE ... WHERE status = 'pending'`, so of
+// two concurrent taps exactly one gets the row. A check-then-act in application code would race.
 
 import { randomBytes } from "node:crypto";
 
@@ -97,11 +90,8 @@ function hydrate(row: Row): PendingAction {
 }
 
 /**
- * An unguessable id.
- *
- * Not a serial: the id travels to the client and back, and a sequential one would disclose how many
- * actions the platform has offered as well as inviting a confirm request for a neighbouring number.
- * Ownership is still enforced on every read — this only removes the temptation.
+ * An unguessable id. Not a serial, which would disclose volumes and invite guessing neighbouring ids.
+ * Ownership is still enforced on every read.
  */
 export function newActionId(): string {
   return `fa_${randomBytes(16).toString("hex")}`;
@@ -140,7 +130,7 @@ export async function recordProposedActions(params: {
   }
 }
 
-/** Load one action, scoped to its owner. Null when it does not exist OR is not theirs. */
+/** Load one action, scoped to its owner. Null when it does not exist or is not theirs. */
 export async function loadAction(userId: string, id: string): Promise<PendingAction | null> {
   await ensureFinPlanningSchema();
   const result = await db.execute(sql`
@@ -153,11 +143,8 @@ export async function loadAction(userId: string, id: string): Promise<PendingAct
 }
 
 /**
- * Take exclusive ownership of an action for execution.
- *
- * Returns null when another request already claimed it, when it has been executed, or when it has
- * expired. The expiry is evaluated in SQL against `now()` rather than in Node so that a process
- * with a skewed clock cannot resurrect a stale offer.
+ * Take exclusive ownership of an action for execution. Null when already claimed, executed or
+ * expired. Expiry is checked against SQL `now()` so a skewed Node clock cannot revive a stale offer.
  */
 export async function claimForExecution(
   userId: string,

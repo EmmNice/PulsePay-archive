@@ -1,26 +1,10 @@
 /**
- * Offer the account number on the clipboard, when the customer is somewhere it makes sense.
+ * Offer the account number on the clipboard when the transfer screen comes into view.
  *
- * ## Why the read happens on FOCUS and not at launch
- *
- * Reading a clipboard is reading whatever the customer last copied, wherever they copied it. Doing
- * that when the app starts means doing it with no idea why — and on iOS it shows the customer a
- * "pasted from" banner for something they never asked for, which reads as the app going through
- * their phone.
- *
- * Reading when the TRANSFER screen comes into view is a different act. The customer has navigated to
- * the one screen whose entire purpose is entering an account number, so a read there is obviously in
- * service of what they are doing, and the banner iOS shows makes sense to them.
- *
- * ## Why it suggests rather than fills
- *
- * A wrong prefill on a transfer screen is how money reaches the wrong person. So this never writes to
- * the field: it returns a candidate, the screen shows it as something to tap, and `accountNumber`
- * only changes because the customer chose it. The name lookup then confirms the owner before the
- * transfer can proceed, which is the real safety net.
- *
- * `hasStringAsync` runs first because it does not trigger the iOS paste banner. On a clipboard
- * holding an image, or nothing, the customer sees no banner at all.
+ * The clipboard is read on focus rather than at launch, so the iOS paste banner only appears where
+ * entering an account number is the point of the screen. `hasStringAsync` runs first because it does
+ * not trigger the banner. The number is only suggested, never filled in: a wrong prefill can send
+ * money to the wrong person, and the name lookup confirms the owner before the transfer proceeds.
  */
 import { useCallback, useRef, useState } from "react";
 import { useFocusEffect } from "expo-router";
@@ -48,10 +32,8 @@ export function useClipboardAccountSuggestion(params: {
   /** The customer's own account number, so it is never offered back to them. */
   ownAccountNumber?: string | null;
   /**
-   * False to stop reading entirely — e.g. once the flow has left the form step.
-   *
-   * The read is skipped rather than the result discarded, so no banner appears on a screen where the
-   * customer is reviewing or entering a PIN.
+   * False to skip the read entirely, for example once the flow has left the form step, so no banner
+   * appears while the customer reviews or enters a PIN.
    */
   enabled?: boolean;
 }): ClipboardAccountSuggestion {
@@ -60,11 +42,8 @@ export function useClipboardAccountSuggestion(params: {
   const [suggestion, setSuggestion] = useState<string | null>(null);
 
   /*
-   * What has been settled lives in the module, not in a ref here.
-   *
-   * `HomeScreen` is keyed on `useScreenInstance('/')`, so leaving and returning — including a tab
-   * switch — remounts it. A ref would be discarded, and the number the customer had just dismissed or
-   * just used would be offered all over again.
+   * The settled list lives in the module, not a ref, because `HomeScreen` is keyed on
+   * `useScreenInstance('/')` and remounts on every return, which would re-offer a dismissed number.
    */
   const offered = useRef<string | null>(null);
 
@@ -98,31 +77,19 @@ export function useClipboardAccountSuggestion(params: {
           offered.current = candidate;
           setSuggestion(candidate);
         } catch {
-          /*
-           * A clipboard read can fail — a permission the customer revoked, a platform that refuses,
-           * an unreadable item. There is nothing to tell them: this is a convenience they did not ask
-           * for, so it fails to nothing and they type the number as before.
-           */
+          /* A failed clipboard read is silent; the customer types the number as usual. */
         }
       })();
 
       return () => {
         cancelled = true;
       };
-      // `current` is deliberately out of the dependency list. Re-reading on every keystroke would
-      // fire a clipboard read — and an iOS banner — while the customer is typing. The read belongs to
-      // arriving on the screen; `shouldOfferClipboardAccount` uses the value captured at that moment.
+      // `current` is left out of the dependencies so typing does not trigger a read and an iOS banner.
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [enabled, ownAccountNumber]),
   );
 
-  /*
-   * Record it, then clear it — in that order, and NOT inside the state updater.
-   *
-   * The previous version mutated the settled list from inside `setSuggestion(prev => …)`. A state
-   * updater has to be pure: React may call it more than once, and on the home screen the component is
-   * remounted on every return anyway, so the write had to move somewhere that survives both.
-   */
+  /* Record, then clear. The write stays outside the state updater, which React may call twice. */
   const settle = useCallback(() => {
     if (offered.current) markClipboardAccountSettled(offered.current);
     offered.current = null;

@@ -1,33 +1,12 @@
 /**
  * The cashback engine.
  *
- * Airtime and data used to be sold at a discount: the customer paid less up front. They now pay
- * the full price, and once the purchase is confirmed delivered they earn cashback at the SAME
- * percentage the admin sets per network in Biller Settings (`biller_instant_discounts`: an
- * airtime % and a data % for each network). A network with no percentage earns nothing; there
- * is no default rate and no second settings page.
- *
- * Rules, all enforced here on the server:
- *
- *   1. The amount is computed from the configuration in force at the moment of purchase and
- *      written to `cashback_quotes` with the purchase. Nothing the app sends can change it, and
- *      a later percentage change cannot change what an earlier purchase earns.
- *   2. A percentage above CASHBACK_MAX_PERCENT is refused at save time and, defensively, earns
- *      nothing at purchase time.
- *   3. Cashback is credited only after the purchase row is `completed` (provider confirmed) and
- *      has not been refunded. UNIQUE (source_transaction_id, kind) makes every credit, spend,
- *      restore and reversal happen at most once, whatever retries or reconcilers do.
- *   4. Cashback lives in `cashback_accounts`, never in `wallets.balance`, so it cannot be
- *      transferred, withdrawn or put on a card. It can only pay for airtime or data.
- *   5. Only the part of a purchase paid from the wallet earns cashback. Spending ₦100 of
- *      cashback on airtime earns nothing, so there is no reward loop.
- *   6. A refunded purchase gives back the cashback it spent (RESTORE) and takes back any
- *      cashback it earned (REVERSAL, never below zero).
- *
- * Ledger: the wallet legs of a cashback spend or restore are ordinary `transactions` rows
- * (`cashback_redemption` / `cashback_restore`), journaled against `liability:cashback` by the
- * posting trigger. Earning and reversing are platform pairs between `expense:cashback` and
- * `liability:cashback`, keyed on a deterministic ref so a retry cannot post twice.
+ * Airtime and data are charged at full price and earn cashback, after confirmed delivery, at
+ * the per-network percentage in Biller Settings (`biller_instant_discounts`). No percentage
+ * means no cashback. The amount is fixed in `cashback_quotes` at purchase time. Cashback lives
+ * in `cashback_accounts`, not `wallets.balance`, and only pays for airtime or data. Only the
+ * wallet-funded part earns. A refund restores spent cashback and reverses earned cashback
+ * (never below zero). UNIQUE (source_transaction_id, kind) makes each movement happen once.
  */
 import { sql } from "drizzle-orm";
 import { db } from "../db";
@@ -58,8 +37,6 @@ async function cashbackTablesReady(exec: Exec): Promise<boolean> {
   const r = rowsOf<{ ok: string | null }>(await exec.execute(sql`SELECT to_regclass('cashback_quotes')::text AS ok`));
   return !!r[0]?.ok;
 }
-
-/* ── Calculation (pure) ───────────────────────────────────────────────────── */
 
 export interface CashbackInput {
   kind: CashbackKind;
@@ -100,7 +77,7 @@ export function computeCashback(input: CashbackInput): CashbackQuote {
   const base = koboToNumber(baseKobo);
   if (priceKobo <= 0 || baseKobo <= 0) return { percent: null, base, amount: 0, source: "none" };
 
-  // The percentage set for this network, for this kind. No rule, no cashback.
+  // No rule for this network and kind means no cashback.
   const network = canonicalNetwork(input.network);
   const q = quoteDiscount({
     kind: "airtime",
@@ -117,17 +94,15 @@ export function computeCashback(input: CashbackInput): CashbackQuote {
     return { percent, base, amount: 0, source, refused: `rate ${percent}% is outside 0–${CASHBACK_MAX_PERCENT}%` };
   }
 
-  // Only the wallet-funded share earns: scale down, rounding DOWN to the kobo.
+  // Only the wallet-funded share earns, rounded down to the kobo.
   let amountKobo = Math.floor((fullKobo * baseKobo) / priceKobo);
   if (amountKobo > baseKobo) amountKobo = baseKobo;
   if (amountKobo < 0) amountKobo = 0;
   return { percent, base, amount: koboToNumber(amountKobo), source };
 }
 
-/** Every out-of-range value in the admin's rule table. The same check the save route runs. */
+/** Every out-of-range value in the admin's rule table, as checked by the save route. */
 export { discountRuleProblems as cashbackRuleProblems } from "../billerDiscounts";
-
-/* ── Configuration ───────────────────────────────────────────────────────── */
 
 export async function loadCashbackConfig() {
   return { rules: await getDiscountRules() };
@@ -144,8 +119,6 @@ export async function quoteCashback(input: {
   return computeCashback({ ...input, ...config });
 }
 
-/* ── Balance ─────────────────────────────────────────────────────────────── */
-
 export async function cashbackBalance(userId: string, exec: Exec = db): Promise<number> {
   const r = rowsOf<{ balance: string }>(
     await exec.execute(sql`SELECT balance FROM cashback_accounts WHERE user_id = ${userId}`),
@@ -153,7 +126,7 @@ export async function cashbackBalance(userId: string, exec: Exec = db): Promise<
   return r[0] ? Number(r[0].balance) : 0;
 }
 
-/** Lock the customer's cashback row (creating it at zero), and return its balance in kobo. */
+/** Lock the customer's cashback row, creating it at zero, and return its balance in kobo. */
 async function lockAccount(tx: Exec, userId: string): Promise<number> {
   await tx.execute(sql`INSERT INTO cashback_accounts (user_id) VALUES (${userId}) ON CONFLICT (user_id) DO NOTHING`);
   const r = rowsOf<{ balance: string }>(
@@ -186,8 +159,6 @@ async function appendEntry(
   return r.length > 0;
 }
 
-/* ── Purchase: charge the full price, optionally spending cashback first ── */
-
 export interface WalletOps {
   debitWallet: (walletId: number, amount: number, note: string, type: string, opts: any) => Promise<{ wallet: any; transaction: any }>;
   creditWallet: (walletId: number, amount: number, note: string, type: string, opts: any) => Promise<{ wallet: any; transaction: any }>;
@@ -201,10 +172,9 @@ export interface ChargeResult {
 }
 
 /**
- * Debit the FULL price for an airtime or data purchase and record its cashback quote, in one
- * database transaction. With `useCashback`, up to the price is taken from the cashback balance
- * first: it is moved into the wallet (`cashback_redemption`) and the full price is debited, so
- * the wallet nets out the part cashback paid and the ledger shows both legs.
+ * Debit the full price for an airtime or data purchase and record its cashback quote in one
+ * transaction. With `useCashback`, cashback is first credited to the wallet
+ * (`cashback_redemption`) and then the full price is debited, so the ledger shows both legs.
  */
 export async function chargeBillPurchase(
   ops: WalletOps,
@@ -224,7 +194,7 @@ export async function chargeBillPurchase(
   const config = await loadCashbackConfig();
 
   return db.transaction(async (tx: any) => {
-    // Before the migration has run, purchases still go through at full price, without cashback.
+    // Before the migration has run, purchases go through at full price with no cashback.
     const ready = await cashbackTablesReady(tx);
     let appliedKobo = 0;
     let cashbackAfterKobo = 0;
@@ -272,15 +242,13 @@ export async function chargeBillPurchase(
   });
 }
 
-/* ── Award: only after the purchase is confirmed ───────────────────────── */
-
 export type AwardOutcome =
   | { awarded: true; amount: number; balance: number }
   | { awarded: false; reason: "not_found" | "not_completed" | "no_reward" | "refunded" | "already_awarded" };
 
 /**
- * Credit a purchase's cashback, once. Safe to call from every place a bill becomes completed
- * and from the sweep: it re-reads the row under a lock and the unique entry makes repeats no-ops.
+ * Credit a purchase's cashback once. Safe to call repeatedly: the row is re-read under a lock
+ * and the unique entry makes repeats no-ops.
  */
 export async function awardBillCashback(transactionId: number): Promise<AwardOutcome> {
   const outcome: AwardOutcome = await db.transaction(async (tx: any) => {
@@ -345,17 +313,11 @@ export function awardBillCashbackSafely(transactionId: number): void {
     .catch((err) => console.error(`[Cashback] award for tx ${transactionId} failed: ${err?.message}`));
 }
 
-/* ── Refund: give back cashback spent, take back cashback earned ──────── */
-
 /**
- * Called from `creditWallet` inside the SAME transaction that books a bill refund
- * (`bill_refund`, `REFUND-<id>`), with the wallet row already locked. So the refund, the restore
- * and the reversal commit together or not at all.
- *
- *   RESTORE   the cashback this purchase spent goes back to the cashback balance, and that part
- *             of the refund leaves the wallet again (`cashback_restore`). Otherwise a refund would
- *             turn cashback into withdrawable money.
- *   REVERSAL  any cashback this purchase earned is taken back, never below zero.
+ * Called from `creditWallet` in the transaction that books a bill refund (`REFUND-<id>`), with
+ * the wallet row locked, so refund, restore and reversal commit together.
+ * RESTORE moves spent cashback back out of the wallet so a refund cannot make it withdrawable.
+ * REVERSAL takes back earned cashback, never below zero.
  */
 export async function cashbackOnBillRefund(
   tx: any,
@@ -471,12 +433,7 @@ export async function reverseCashbackByAdmin(
   return result;
 }
 
-/* ── Catch-up sweep ──────────────────────────────────────────────────── */
-
-/**
- * Awards cashback for any confirmed purchase a completion path did not hand to the engine
- * (for instance a provider adapter added later). Idempotent, so it may run as often as wanted.
- */
+/** Awards cashback for confirmed purchases that no completion path handed over. Idempotent. */
 export async function sweepCashbackAwards(limit = 200): Promise<number> {
   const due = rowsOf<{ id: number }>(
     await db.execute(sql`
@@ -497,8 +454,6 @@ export async function sweepCashbackAwards(limit = 200): Promise<number> {
   }
   return awarded;
 }
-
-/* ── Customer view ──────────────────────────────────────────────────── */
 
 export async function cashbackSummary(userId: string) {
   const balance = await cashbackBalance(userId);

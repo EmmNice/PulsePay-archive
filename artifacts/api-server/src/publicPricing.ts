@@ -6,10 +6,9 @@ import * as cardFees from "./cards/fees";
 /**
  * The customer-facing fee schedule, read from the same controls the charging code reads.
  *
- * Public on purpose: the marketing site shows these figures so fees are visible before sign-up.
- * Nothing here is per-customer. Wholesale cost, margin and free-transfer tokens are left out,
- * because they are either internal or depend on who is asking. The charging paths remain the
- * authority; this is a read of their inputs, never a second copy of their rules.
+ * Public so the marketing site can show fees before sign-up. Nothing here is per-customer:
+ * wholesale cost, margin and free-transfer tokens are left out. The charging paths remain the
+ * authority; this reads their inputs and never copies their rules.
  */
 export interface PublicFeeSchedule {
   currency: "NGN";

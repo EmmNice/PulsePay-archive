@@ -1,16 +1,11 @@
 /**
  * Whether a message is written in Nigerian Pidgin, so Fin answers in kind.
  *
- * The rule is: Pidgin only when the customer actually wrote or spoke Pidgin. English is the default,
- * and a false "Pidgin" is the worse mistake, because a customer who did not speak it is answered in a
- * register they never chose. So the detector errs towards English:
- *
- *   - Contractions are expanded first. "I don't" used to read as Pidgin "I don", and voice
- *     transcripts are full of "don't".
- *   - Words that are also everyday English ("go", "am", "plenty", "fit") no longer count at all.
- *   - "How far" counts only as the greeting ("How far, …"), not in "how far can my money go".
- *   - One unmistakable marker ("abeg", "wetin", "I don pay", "my money dey") is enough. Otherwise two
- *     different weaker markers are needed.
+ * English is the default, and a false "Pidgin" is the worse mistake, so the detector errs towards
+ * English. Contractions are expanded first ("I don't" is not Pidgin "I don"). Words that are also
+ * everyday English ("go", "am", "plenty", "fit") do not count. "How far" counts only as the greeting.
+ * One strong marker ("abeg", "wetin", "I don pay", "my money dey") decides; otherwise two different
+ * weaker markers are needed.
  */
 
 /** Unmistakable Pidgin. Each on its own decides the message. */
@@ -81,8 +76,8 @@ export const ENGLISH_TURN_INSTRUCTION = `## REPLY IN ENGLISH
 The customer's latest message is in English. Write your whole reply in English, even if earlier messages or replies in this conversation were in Pidgin, and even if a word in the message looks like Pidgin. Never switch to Pidgin unless you are told the customer wrote in Pidgin.`;
 
 /**
- * The language instruction for this turn. Always one or the other: leaving it to the model let it
- * switch to Pidgin on its own whenever a word looked Pidgin, which customers who never spoke it noticed.
+ * The language instruction for this turn. Always one or the other, so the model does not switch to
+ * Pidgin on its own for customers who never wrote it.
  */
 export function languageInstruction(message: string, _earlierCustomerMessages: readonly string[] = []): string {
   return looksLikePidgin(message) ? PIDGIN_TURN_INSTRUCTION : ENGLISH_TURN_INSTRUCTION;

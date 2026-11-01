@@ -1,10 +1,6 @@
 /**
- * Email design tokens.
- *
- * The palette is neutral with one accent. Coral is the brand, so it is used sparingly: the
- * masthead rule, the wordmark, links and the primary action. Everything structural (page,
- * hairlines, panels) is a cool grey, which is what makes a statement or a receipt read as a
- * financial document rather than a marketing message.
+ * Email design tokens. Coral is the only accent (masthead rule, wordmark, links, primary action);
+ * structure is cool grey so statements and receipts read as financial documents.
  */
 export const EMAIL_BRAND = {
   coral: "#D86552",
@@ -22,10 +18,8 @@ export const EMAIL_BRAND = {
 } as const;
 
 /**
- * The one image any email loads: the masthead (coral diagonal band with the PulsePay mark on a
- * round white badge), served from our own domain. Transparent around the band, so a dark-mode
- * client shows its own colour there instead of a white slab. Fixed size and alt text, so a client
- * that blocks images still lays out the same and reads "PulsePay".
+ * The only image an email loads: the masthead, served from our own domain. Transparent around the
+ * band for dark-mode clients; fixed size and alt text so blocked images keep the layout.
  */
 export const BRAND_HEADER = {
   src: "https://pulsepay.com.ng/brand/email-wordmark.png",

@@ -17,16 +17,10 @@ import { providerDeletionCase } from "./providerDeletion";
 type Db = typeof defaultDb;
 
 /**
- * Biometric erasure at account closure.
- *
- * Biometric data is held on consent and has no use once the account cannot be signed into, so it
- * goes at restriction time — unlike BVN/NIN evidence, which AML rules keep for the KYC retention
- * period. Runs inside the closure transaction (`accountLifecycle.applyRestriction`), so a closed
- * account never keeps a face reference.
- *
- * Covers both the new provider enrollment and the legacy encrypted selfie on `users`
- * (`face_template_*`, written by Tier 1 baseline capture), which the closure path previously left
- * in place.
+ * Biometric erasure at account closure, inside the closure transaction
+ * (`accountLifecycle.applyRestriction`). Biometrics are held on consent, so they go at closure,
+ * unlike BVN/NIN evidence, which AML rules keep for the KYC retention period. Covers the provider
+ * enrollment and the legacy `face_template_*` selfie on `users`.
  */
 export async function eraseBiometricsForClosure(tx: Db, userId: string, now = new Date()): Promise<void> {
   await tx
@@ -39,9 +33,8 @@ export async function eraseBiometricsForClosure(tx: Db, userId: string, now = ne
     })
     .where(eq(users.id, userId));
 
-  // The vault tables are created by a non-fatal boot migration. If they are absent there is no
-  // enrollment to erase, and account closure must not fail because of it — so they run in a
-  // savepoint and ONLY a missing-table error is tolerated.
+  // The vault tables come from a non-fatal boot migration and may be absent. Run in a savepoint
+  // and tolerate only a missing-table error, so closure does not fail.
   try {
     await tx.transaction(async (sp) => {
       await eraseVaultBiometrics(sp as unknown as Db, userId, now);
@@ -184,12 +177,9 @@ export async function listPendingProviderDeletions(dbh: Db = defaultDb) {
 }
 
 /**
- * Periodic purge.
- *
- *   - Capture sessions are operational: after `IDENTITY_SESSION_RETENTION_DAYS` only the
- *     verification EVENT (kept with KYC evidence) is needed.
- *   - The staff access log is evidence and append-only; the trigger allows deletion only inside a
- *     transaction that sets `identity.retention_purge`, which this is the only caller of.
+ * Periodic purge. Capture sessions go after `IDENTITY_SESSION_RETENTION_DAYS`; the verification
+ * event stays with the KYC evidence. The access log is append-only, and its trigger allows deletes
+ * only in a transaction that sets `identity.retention_purge`, which only this function does.
  */
 export async function purgeExpiredIdentityData(dbh: Db = defaultDb, now = new Date()) {
   const r = identityRetention();

@@ -10,31 +10,20 @@ import { getFaceProvider } from "./providers";
 type Db = typeof defaultDb;
 
 /**
- * Integration surface for account recovery.
- *
- * The recovery and security workflows are owned elsewhere; this module is the only thing they
- * need from the Identity system, and it deliberately does NOT decide recovery policy (which
- * channel, which second factor, what gets reset). It answers three questions:
- *
- *   1. Can this customer prove their face right now?           → getRecoveryReadiness
- *   2. Start a face check for recovery.                         → startRecoveryFaceCheck
- *   3. Did they pass one — and spend that proof exactly once.   → consumeRecoveryProof
- *
- * The caller is responsible for having identified the customer (e.g. an email/phone OTP) before
- * calling 2 or 3: these functions take a user id, not a session. A face check proves "the person
- * enrolled on this PulsePay identity is present", never who the caller claims to be by itself.
+ * What account recovery needs from the Identity system: readiness (getRecoveryReadiness), starting
+ * a face check (startRecoveryFaceCheck) and spending a passed check once (consumeRecoveryProof).
+ * Recovery policy lives elsewhere. Callers must identify the customer (for example by OTP) first;
+ * a face check only proves the enrolled person is present.
  */
 
 export const RECOVERY_PROOF_MAX_AGE_MINUTES = 10;
 
 /**
- * A face enrolled less than this long ago cannot be used for recovery.
+ * Hours before a new face enrollment can be used for recovery.
  *
- * Smile ID SmartSelfie compares later selfies to the FIRST face enrolled; it does not compare that
- * face to the BVN/NIN registry photo (that is Smile's Biometric KYC, which requires sending the
- * BVN/NIN to Smile — not authorized). So an enrollment proves "same person as at enrollment", and
- * an enrollment from a hijacked session would vouch for the attacker. The owner is emailed on
- * every enrollment; this window gives them time to see it and remove it before it can be used.
+ * Smile ID SmartSelfie compares selfies to the first enrolled face, not the BVN/NIN registry photo
+ * (that needs Biometric KYC, which is not authorised). An enrollment from a hijacked session would
+ * vouch for the attacker, so the owner, who is emailed on every enrollment, gets time to remove it.
  */
 export function recoveryCoolingOffHours(): number {
   const raw = Number(process.env.IDENTITY_RECOVERY_MIN_ENROLLMENT_HOURS);
@@ -52,8 +41,8 @@ export interface RecoveryReadiness {
   /** When the enrollment becomes usable for recovery (end of the cooling-off period). */
   usableForRecoveryFrom: Date | null;
   /**
-   * Always false today: the enrolled face has not been matched to the BVN/NIN registry photo. A
-   * recovery policy should treat a face check as a factor alongside others, not as sole proof.
+   * Always false: the face is not matched to the BVN/NIN registry photo, so treat a face check as
+   * one factor among others, not sole proof.
    */
   faceBoundToRegistryPhoto: false;
   /** All of the above: a face check can be offered as a recovery factor. */
@@ -135,13 +124,10 @@ export async function startRecoveryFaceCheck(
 }
 
 /**
- * Spend a passed recovery face check. Returns true at most once per session, only for:
- *   - this customer's session,
- *   - purpose ACCOUNT_RECOVERY, kind VERIFICATION, status PASSED (decided server-side by Smile ID),
- *   - opened for the SAME recovery request,
- *   - decided within RECOVERY_PROOF_MAX_AGE_MINUTES,
- *   - consent still active.
- * Atomic (single conditional UPDATE), so two concurrent recovery requests cannot both use it.
+ * Spend a passed recovery face check. Returns true at most once per session, and only for this
+ * customer's PASSED ACCOUNT_RECOVERY verification, opened for the same recovery request, decided
+ * within RECOVERY_PROOF_MAX_AGE_MINUTES, with consent still active. A single conditional UPDATE
+ * stops two concurrent requests both using it.
  */
 export async function consumeRecoveryProof(
   userId: string,

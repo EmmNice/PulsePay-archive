@@ -32,9 +32,8 @@ import {
 } from "@workspace/money-rules";
 
 /*
- * What a transaction IS — label, category, direction, and whether it is a move between the customer's
- * own balances — is decided once, in @workspace/money-rules, and shared with mobile. This file adds only
- * web's icons.
+ * Label, category, direction and whether a transaction moves money between the customer's own
+ * balances come from @workspace/money-rules, shared with mobile. This file adds only web's icons.
  */
 export {
   CARD_TX_TYPES,

@@ -42,9 +42,8 @@ export default function Index() {
   return <Redirect href="/(tabs)" />;
 }
 
-// The sliding line at the top shows progress from the first moment, so the words wait longer. A
-// cold launch from Nigeria often refreshes the sign-in token and then checks the session: two
-// trips to the server, which routinely takes more than 1.5 seconds.
+// The progress line shows from the start, so the text waits longer. A cold launch often makes two
+// server trips (token refresh, then session check), which routinely exceeds 1.5 seconds.
 const LAUNCH_WAIT_DISCLOSE_MS = 4000;
 
 function LaunchWait() {
@@ -134,11 +133,8 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
   const attemptRef = useRef(runAttempt);
   attemptRef.current = runAttempt;
 
-  /*
-   * Keep trying without being asked. On a slow 2G/3G network the next try usually gets through,
-   * and the customer should not have to keep tapping for it. The first try comes 2 seconds after
-   * this screen appears; the waits then grow to 30 seconds. Retry still works at any time.
-   */
+  // Retry automatically, since on slow networks the next try usually succeeds. First retry after
+  // 2 seconds, backing off to 30 seconds; manual Retry still works.
   useEffect(() => {
     setBackoff((current) => (current.failures === 0 ? afterFailedRetry(current, Date.now()) : current));
   }, []);
@@ -184,9 +180,7 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
         </Text>
       </TouchableOpacity>
       {/*
-        No "Contact Support" here. This screen means the app cannot reach PulsePay — almost always
-        no connection — and the in-app support centre needs that same connection, so the link opened
-        a screen of spinners. Retry is the one action that can work from here.
+        No "Contact Support" link: in-app support needs the same connection that has failed.
       */}
     </View>
   );

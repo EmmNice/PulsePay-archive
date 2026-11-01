@@ -10,14 +10,11 @@
  *   {"type":"final","status":200,"reply":"…", "sentences":[…], "actions":[…], …}
  *
  * Every attempt carries the same `requestId`. The server keeps the run for ten minutes, so a retry
- * after a dropped connection re-attaches to the same answer (sentences already sent are replayed and
- * de-duplicated here by index) instead of asking the model again and writing the question into the
- * conversation twice.
+ * re-attaches to the same answer (replayed sentences are de-duplicated by index) rather than asking
+ * the model again.
  *
- * Retries: only for failures that a second try can fix (see network.ts). Before retrying a network
- * failure, a small health check decides between "the internet is working, the request just failed"
- * (retry straight away) and "the phone is offline" (wait for the connection to come back, then
- * retry). That is the difference between a false "check your connection" and an honest one.
+ * Only retryable failures are retried (see network.ts). Before retrying a network failure, a health
+ * check decides whether to retry at once or wait for the phone to come back online.
  */
 
 import { NdjsonDecoder } from "./ndjson";
@@ -251,8 +248,7 @@ export async function askFin(
         if (serverRetries >= 1) return fail(err.kind);
         serverRetries++;
       }
-      // Is the internet there at all? A failed request on a working connection is retried at once;
-      // an offline phone waits for the connection to return.
+      // Probe reachability: retry at once if online, otherwise wait for the connection to return.
       let reachable = false;
       try {
         const pc = new AbortController();

@@ -1,21 +1,12 @@
 /*
- * Live evaluation of Fin on Bedrock: the real system prompt, the real analysis and the real reply
- * check, against several models.
+ * Live evaluation of Fin on Bedrock with the real system prompt, analysis and reply check, across
+ * several models. Writes nothing to the database; run one-off in the migrate task (it has the
+ * Bedrock configuration). Logs one `FIN_EVAL_CASE` line per result and one `FIN_EVAL_MODEL` per model.
  *
  *   node dist/finEval.mjs [--models a,b,c] [--limit N]
  *
- * Run as a one-off in the migrate task (it has the app's Bedrock configuration). It writes nothing
- * to the database. Each result is logged as one `FIN_EVAL_CASE` line and each model as one
- * `FIN_EVAL_MODEL` line, so the numbers can be read back out of the logs.
- *
- * What it scores, per reply:
- *   - figures the model invented in its FIRST draft (before the reply check corrects it), and in
- *     the final reply the customer would see;
- *   - claims that something was done, in the first draft and the final reply;
- *   - whether it asked when the analysis said essential information was missing;
- *   - whether the key calculated figure made it into the reply;
- *   - for debt plans, whether it recommended the cheaper order;
- *   - latency, and tokens in and out.
+ * Scores per reply: invented figures and false "done" claims (first draft and final), asking when
+ * essential information is missing, the key figure appearing, cheaper debt order, latency and tokens.
  */
 
 import { AIProviderFactory } from "./ai/AIProviderFactory.js";
@@ -202,7 +193,7 @@ async function main() {
       continue;
     }
     const results: CaseResult[] = [probe];
-    // Sequential within a model: latency is measured per request, not under self-inflicted contention.
+    // Sequential within a model, so latency is per request and not under self-made contention.
     for (const s of cases.slice(1)) results.push(await runCase(model, s, usage));
     for (const r of results) console.log(`FIN_EVAL_CASE ${JSON.stringify(r)}`);
     const ok = results.filter((r) => r.ok && r.servedBy === model);

@@ -18,8 +18,6 @@ import {
 import { bankTransferFee, feeRows, usePublicPricing } from "./pricing";
 import { ProductScreen } from "./PhoneScreens";
 
-/* ── Shared pieces ──────────────────────────────────────────────────────────── */
-
 /** A link that is a route for paths and a plain anchor for hashes and mailto (wouter treats a hash as a path). */
 export function SmartLink({ href, className, children, testId, onClick }: { href: string; className?: string; children: React.ReactNode; testId?: string; onClick?: () => void }) {
   if (href.startsWith("/") && !href.includes("#")) {
@@ -45,8 +43,6 @@ function SectionHeading({ eyebrow, title, lede, onInk = false, center = false }:
     </div>
   );
 }
-
-/* ── Hero ───────────────────────────────────────────────────────────────────── */
 
 export function Hero() {
   return (
@@ -82,8 +78,6 @@ export function Hero() {
     </section>
   );
 }
-
-/* ── Calculator: the fee, before sign-up ───────────────────────────────────── */
 
 function parseAmount(raw: string): number {
   const n = Number(raw.replace(/[^\d.]/g, ""));
@@ -176,8 +170,6 @@ export function TransferCalculator() {
   );
 }
 
-/* ── Product rows ──────────────────────────────────────────────────────────── */
-
 export function ProductRows() {
   return (
     <section id="product" className="bg-mk-page">
@@ -212,8 +204,6 @@ export function ProductRows() {
   );
 }
 
-/* ── Everything in the app ─────────────────────────────────────────────────── */
-
 export function ServicesGrid({ eyebrow = "Everything in one app", title = "One app for the money things you do every day." }: { eyebrow?: string; title?: string }) {
   return (
     <section className="mk-section bg-mk-page">
@@ -234,8 +224,6 @@ export function ServicesGrid({ eyebrow = "Everything in one app", title = "One a
     </section>
   );
 }
-
-/* ── Security ──────────────────────────────────────────────────────────────── */
 
 export function SecurityBand({ showLink = true }: { showLink?: boolean }) {
   return (
@@ -262,8 +250,6 @@ export function SecurityBand({ showLink = true }: { showLink?: boolean }) {
     </section>
   );
 }
-
-/* ── Fees ──────────────────────────────────────────────────────────────────── */
 
 export function FeesSection() {
   const { data, isLoading, isError } = usePublicPricing();
@@ -301,8 +287,6 @@ export function FeesSection() {
   );
 }
 
-/* ── Support ───────────────────────────────────────────────────────────────── */
-
 export function SupportSection() {
   return (
     <section className="mk-section bg-mk-page">
@@ -328,8 +312,6 @@ export function SupportSection() {
     </section>
   );
 }
-
-/* ── FAQ ───────────────────────────────────────────────────────────────────── */
 
 export function FaqSection({ items = FAQS }: { items?: Array<{ q: string; a: string }> }) {
   const [open, setOpen] = useState<number | null>(0);
@@ -364,8 +346,6 @@ export function FaqSection({ items = FAQS }: { items?: Array<{ q: string; a: str
   );
 }
 
-/* ── Final call to action ──────────────────────────────────────────────────── */
-
 export function FinalCta() {
   return (
     <section className="mk-section bg-mk-page">
@@ -386,8 +366,6 @@ export function FinalCta() {
     </section>
   );
 }
-
-/* ── Footer ────────────────────────────────────────────────────────────────── */
 
 export function SiteFooter() {
   return (

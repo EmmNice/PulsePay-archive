@@ -1,16 +1,5 @@
-// The two sides of Fin's destination registry, checked against each other and against the app.
-//
-// ## Why this test earns its place
-//
-// Fin can no longer set up automatic saving or a recurring bill — both need the transaction PIN, so
-// both moved to the screens the product built for them. What stops that being a dead end is a link
-// beside Fin's reply that opens the right screen.
-//
-// That link only works if three things line up: the server offers an id, this app maps it to a route,
-// and the route is a screen that exists. Break any one and the customer taps something that does
-// nothing — which is worse than Fin admitting the limit, because it looks like it worked.
-//
-// Modelled on bannerDestinations.test.ts, which does the same job for promo banners.
+// Fin's destination links: every id the server offers must map to a route here, and every route must
+// be a real screen. Same approach as bannerDestinations.test.ts.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -96,8 +85,7 @@ describe("the Auto Fund link lands on the step it promises", () => {
   });
 
   it("is read by vault-detail, so the mode is not silently ignored", () => {
-    // A param the screen does not read would land the customer on the detail view hunting for the
-    // card — exactly the hunt this link exists to remove.
+    // The screen must read this param, or the customer lands on the view without the right card.
     const screen = fs.readFileSync(path.join(MOBILE, "app/vault-detail.tsx"), "utf8");
     expect(screen).toMatch(/useLocalSearchParams<\{\s*id:\s*string;\s*mode\?:\s*string\s*\}>/);
     expect(screen).toContain("params.mode === 'auto-fund'");

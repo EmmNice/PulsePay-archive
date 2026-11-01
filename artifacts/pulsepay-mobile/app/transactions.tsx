@@ -386,10 +386,8 @@ function StatementModal({
   });
 
   /*
-   * Download, on the phone. The PDF is the server's own — the same document the email carries and
-   * the web downloads, from GET /api/transactions/statement.pdf, with its opening and closing
-   * balances read from the ledger and its verification reference and QR. The app sends only the
-   * dates; it computes nothing.
+   * Download on the phone. The PDF is the server's own, from GET /api/transactions/statement.pdf,
+   * the same document the email and the web use. The app sends only the dates and computes nothing.
    */
   const [downloading, setDownloading] = useState(false);
   const download = async () => {

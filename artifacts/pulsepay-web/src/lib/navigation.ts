@@ -294,14 +294,9 @@ export function activeTabFor(path: string): string | null {
 }
 
 /**
- * No existing route was moved or renamed by this rework — the hubs are
- * additions layered over the existing paths, so every bookmark, push
- * notification deep link and email link keeps working unchanged. `/more`
- * redirects to `/services` for links issued before the rename.
+ * The hubs sit over the existing paths, so bookmarks, push deep links and email
+ * links keep working. `/more` redirects to `/services` for older links.
  *
- * Note that `/security` is the PUBLIC marketing page about how PulsePay
- * protects customers, while the authenticated security area is
- * `/security-center`. They are deliberately different routes; do not alias one
- * onto the other. (Both were previously also exported as constants that nothing
- * imported — the paths are written literally where they are used.)
+ * `/security` is the public marketing page; the signed-in area is
+ * `/security-center`. Do not alias one onto the other.
  */

@@ -1,16 +1,8 @@
-// The scheduler, executed against a real table.
+// The scheduler, run against a real table.
 //
-// ## What this is defending
-//
-// Every background job used to be a bare `setInterval` in the API process, which made the schedule a
-// property of process uptime. An hourly job with no boot run only fired if the server stayed up for an
-// uninterrupted hour, so deploying more often than that meant it never ran — and nothing recorded that
-// it hadn't. A customer's Tier 2 approval sat unapplied for a fortnight because the poll that existed to
-// catch a missed webhook kept being reset by deploys.
-//
-// These tests are the properties that make that impossible: the schedule lives in the database, a
-// restart cannot defer a due job or repeat a fresh one, and two instances cannot both run the same pass.
-// The claim SQL is the load-bearing part, so it runs for real here rather than being described.
+// The schedule lives in the database rather than in process uptime, so a restart cannot defer a
+// due job or repeat a fresh one, and two instances cannot run the same pass. A bare `setInterval`
+// never fires an hourly job when deploys come more often than hourly. The claim SQL runs for real here.
 
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
@@ -76,8 +68,7 @@ describe("a restart cannot starve a job", () => {
 
   it("runs an overdue job on the very first attempt after boot", async () => {
     /*
-     * The fix, stated as a test. Under the old scheduler this job would have waited a further hour
-     * after every restart, and with deploys more frequent than that it would never have run at all.
+     * A due job runs on boot rather than waiting a further interval after every restart.
      */
     await attemptJob({ name: "job", intervalMs: HOUR }, async () => {});
     await ageLastSuccess("job", 2 * HOUR);
@@ -91,7 +82,7 @@ describe("a restart cannot starve a job", () => {
   });
 
   it("does NOT re-run a job that succeeded moments ago, however often the process restarts", async () => {
-    // The other half: attempting on boot must not turn a crash loop into a burst of provider calls.
+    // Running on boot must not turn a crash loop into a burst of provider calls.
     await attemptJob({ name: "job", intervalMs: HOUR }, async () => {});
 
     let ran = 0;
@@ -122,8 +113,8 @@ describe("a restart cannot starve a job", () => {
 describe("two instances cannot run the same job", () => {
   it("only one of two simultaneous claims wins", async () => {
     /*
-     * The claim is a single conditional UPDATE precisely so this holds: Postgres serialises the row
-     * write, and the loser finds the predicates no longer true.
+     * The claim is a single conditional UPDATE: Postgres serialises the row write, and the loser finds
+     * the predicates no longer true.
      */
     const [a, b] = await Promise.all([
       claimJob("job", HOUR, HOUR),
@@ -140,8 +131,8 @@ describe("two instances cannot run the same job", () => {
   });
 
   it("recovers a lease left behind by a process that died mid-pass", async () => {
-    // A plain "running" flag set by a process that then crashes is a job that never runs again. An
-    // expiring lease heals itself.
+    // A "running" flag set by a process that then crashes would block the job forever. An expiring
+    // lease heals itself.
     await claimJob("job", HOUR, 1_000);
     await client.query(
       `UPDATE scheduled_job_runs SET lease_until = now() - interval '1 second' WHERE job_name = 'job'`,
@@ -172,9 +163,8 @@ describe("two instances cannot run the same job", () => {
 describe("a timeout keeps the lease", () => {
   it("records TIMEOUT and does not hand the job to anyone else", async () => {
     /*
-     * The scheduler can stop WAITING for a pass; it cannot cancel it. Releasing the lease on timeout
-     * would invite a second copy of a provider poll that is still in flight, duplicating billable calls
-     * and any write they make.
+     * The scheduler can stop waiting for a pass but cannot cancel it. Releasing the lease on timeout
+     * would allow a second copy of a provider poll still in flight, duplicating billable calls and writes.
      */
     const ok = await attemptJob({ name: "job", intervalMs: HOUR, timeoutMs: 20 }, async () => {
       await new Promise((r) => setTimeout(r, 200));
@@ -242,7 +232,7 @@ describe("what actually happened is written down", () => {
   });
 
   it("answers 'when did this last actually run' without reading logs", async () => {
-    // The question that had no answer before: a log line only proves a process said something once.
+    // The job's run history is recorded in the table, not just in a log line.
     await attemptJob({ name: "compliance-sweep", intervalMs: HOUR }, async () => 12);
     await ageLastSuccess("compliance-sweep", 3 * HOUR);
 

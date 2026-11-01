@@ -1,28 +1,12 @@
 /**
  * Business days and business-hour anchors in a named timezone.
  *
- * ## Why this exists
+ * Timestamps are stored as UTC instants, but a business day is a Lagos day: a close anchored at
+ * 23:59 UTC would file Monday's report at 00:59 Tuesday WAT. The timezone is a required argument
+ * with no default, so nothing depends on the host's local time. Functions here return UTC instants.
  *
- * Every timestamp in the database is a UTC instant and stays that way — that is the only sane way to
- * store a moment. But a *business day* is not a UTC concept. PulsePay's customers, its support hours and
- * its reconciliation obligations are all in Nigeria, so "the takings for Monday" means Monday in Lagos,
- * and a daily close anchored at 23:59 UTC closes the Nigerian day an hour late: it files Monday's report
- * at 00:59 Tuesday WAT, having already counted the first hour of Tuesday as Monday's.
- *
- * The anchors used to come from `Date.prototype.setHours`, which silently means "whatever timezone this
- * process happens to be in". On the servers that is UTC, so the intent was invisible in the code and would
- * have changed if the host ever did. The timezone is now a required, explicit argument. There is no
- * default: a function that guesses a timezone is how the wrong day gets reported.
- *
- * ## What is NOT changed by this
- *
- * Storage. `zonedDayBounds` returns UTC instants, and those are what get written and compared. This
- * module converts at the edge — business intent in, UTC out — and nothing downstream has to know.
- *
- * Africa/Lagos has observed UTC+1 with no daylight saving since 1919, so in practice the arithmetic here
- * is a fixed offset. It is written generally anyway, because a fixed offset hardcoded as `+1` is a lie
- * that holds until it doesn't, and because the conversion is the part worth testing once rather than
- * reasoning about per call site.
+ * Africa/Lagos is UTC+1 with no daylight saving, but the conversion is written generally rather than
+ * hardcoding the offset.
  */
 
 /** Nigeria. The business timezone for reporting and customer-facing schedules. */
@@ -82,14 +66,9 @@ export function zoneOffsetMs(instant: Date, timeZone: string): number {
 /**
  * The UTC instant at which `timeZone`'s clock reads the given wall-clock time.
  *
- * Resolved by iteration because the offset depends on the instant, and the instant is what we are
- * solving for. Two passes settle it for every real zone: the first uses the offset near the guess, the
- * second corrects it if that guess landed the other side of a transition. Africa/Lagos has no
- * transitions, so the first pass is already exact there.
- *
- * On a zone that *does* observe daylight saving, a wall-clock time inside a spring-forward gap does not
- * exist. This returns the instant the clock next reads at or after it rather than throwing, because a
- * scheduler that raises on one day a year is worse than one that fires a minute late.
+ * Two passes, because the offset depends on the instant being solved for; the second corrects a
+ * guess that landed across a transition. A time inside a spring-forward gap resolves to the next
+ * instant the clock reads at or after it, rather than throwing.
  */
 export function zonedTimeToUtc(parts: ZonedParts, timeZone: string, ms = 0): Date {
   const naive = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, ms);
@@ -109,9 +88,8 @@ export function zonedDayString(instant: Date, timeZone: string): string {
 /**
  * The half-open business day containing `instant`, as UTC instants.
  *
- * `end` is inclusive at millisecond resolution (…T22:59:59.999Z for Lagos), matching how the existing
- * reporting queries are written. For Lagos a day runs 23:00 the previous UTC date to 22:59:59.999 on the
- * date itself, which is exactly the shift that makes a UTC-anchored close wrong.
+ * `end` is inclusive at millisecond resolution, matching the reporting queries. For Lagos a day runs
+ * from 23:00 UTC the previous date to 22:59:59.999Z on the date itself.
  */
 export function zonedDayBounds(instant: Date, timeZone: string): { start: Date; end: Date } {
   const { year, month, day } = zonedParts(instant, timeZone);
@@ -129,8 +107,8 @@ export function zonedDayBounds(instant: Date, timeZone: string): { start: Date; 
 /**
  * The most recent occurrence of `hour:minute` in `timeZone`, at or before `now`.
  *
- * This is the scheduler's notion of "the anchor that has gone by". Returning the anchor rather than a
- * boolean is what lets a pass recovering after an outage know which day it is accountable for.
+ * Returns the anchor rather than a boolean so a pass recovering after an outage knows which day it
+ * is accountable for.
  */
 export function lastZonedOccurrence(
   anchor: { hour: number; minute?: number },

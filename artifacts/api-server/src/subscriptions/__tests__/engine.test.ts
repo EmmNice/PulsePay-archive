@@ -83,14 +83,13 @@ postal_code                   varchar
       last_charged_at timestamp,
       last_failure_reason text,
       current_cycle_key text,
-      -- Delivery target, added with migrate_subscription_delivery.ts. Present here
-      -- because drizzle selects every column the schema declares, so a table without
-      -- them fails the claiming SELECT before any charge is even attempted.
+      -- Delivery target from migrate_subscription_delivery.ts. Drizzle selects every
+      -- declared column, so without these the claiming SELECT fails.
       biller_kind text,
       biller_params jsonb,
-      -- Customer pause, and the MANDATE: evidence the customer authorised this standing debit,
-      -- plus the ceiling it may not exceed. Nullable exactly as in the migration, so these rows
-      -- exercise the grandfathering path — a null ceiling must never be re-priced upward.
+      -- Customer pause and the mandate: authorisation evidence and the ceiling it may not
+      -- exceed. Nullable as in the migration, so these rows exercise grandfathering, where
+      -- a null ceiling is never re-priced upward.
       paused_at timestamp,
       authorised_at timestamp,
       authorisation_method text,
@@ -110,7 +109,7 @@ postal_code                   varchar
       balance_at_attempt numeric(12,2),
       transaction_id integer,
       detail text,
-      -- Delivery outcome, added with migrate_subscription_delivery.ts. Same reason.
+      -- Delivery outcome from migrate_subscription_delivery.ts. Same reason.
       delivery_status text,
       delivery_ref text,
       delivery_detail text,

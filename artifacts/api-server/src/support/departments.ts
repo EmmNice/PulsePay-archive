@@ -1,16 +1,12 @@
 import { ASSIGNABLE_DEPARTMENTS, type AdminDepartment } from "../admin/staffId.js";
 
 /*
- * ── WHICH DEPARTMENT A CASE OR CHAT IS WITH, AND WHO MAY OPEN IT ─────────────
+ * Which department a case or chat is with, and who may open it.
  *
- * Every case and live chat starts with Customer Support. An agent can pass it to another
- * department (Engineering for a technical fault, Compliance for a KYC or AML question, and so on).
- * While it is with a department, only that department's staff can see or work it. Super admins
- * oversee every queue.
- *
- * A staff account's department is chosen when the admin is invited (staffRoutes.ts, readDepartment)
- * and is the only thing that decides this. Customer Support also includes anyone holding the
- * Support role, which is how the desk worked before departments.
+ * Cases and chats start with Customer Support and can be passed to another department. Only that
+ * department's staff can see or work them; super admins see every queue. A staff member's
+ * department is set at invite time (staffRoutes.ts, readDepartment). Customer Support also includes
+ * anyone with the Support role.
  */
 
 export const DEFAULT_DESK_DEPARTMENT: AdminDepartment = "CUSTOMER_SUPPORT";

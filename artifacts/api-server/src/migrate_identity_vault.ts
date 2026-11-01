@@ -3,9 +3,9 @@ import { pool } from "./db.js";
 /**
  * Identity Vault tables. Idempotent DDL mirroring `lib/db/src/schema/models/identity.ts`.
  *
- * Non-fatal at boot: no money-movement or login control reads these tables, and every write into
- * them from the onboarding path is best-effort (see `identityVault.ts`). A failure here disables the
- * vault and facial enrollment — both answer 503 — rather than stopping the bank.
+ * Non-fatal at boot: no money-movement or login control reads these tables, and onboarding writes to
+ * them are best-effort (see `identityVault.ts`). A failure disables the vault and facial enrollment
+ * (both answer 503) rather than stopping the bank.
  */
 export const IDENTITY_VAULT_DDL: readonly string[] = [
   `
@@ -101,9 +101,9 @@ export const IDENTITY_VAULT_DDL: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS facial_enrollments_user_idx ON facial_enrollments (user_id)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS facial_enrollments_subject_idx ON facial_enrollments (provider, provider_subject_id)`,
   /*
-   * At most one live enrollment per customer. PENDING counts as live so two concurrent "start
-   * enrollment" requests cannot both create one — the second hits this index and is told to resume
-   * the first. Database-enforced because an application check alone loses that race.
+   * At most one live enrollment per customer. PENDING counts as live, so of two concurrent "start
+   * enrollment" requests the second hits this index and is told to resume the first. Enforced in the
+   * database because an application check alone loses that race.
    */
   `
   CREATE UNIQUE INDEX IF NOT EXISTS facial_enrollments_one_live_per_user_idx
@@ -156,8 +156,7 @@ export const IDENTITY_VAULT_DDL: readonly string[] = [
   `INSERT INTO identity_vault_meta (key) VALUES ('installed_at') ON CONFLICT (key) DO NOTHING`,
   `CREATE INDEX IF NOT EXISTS facial_sessions_user_idx ON facial_verification_sessions (user_id, created_at)`,
   /*
-   * A provider job can settle exactly one session. This is the replay defence: a job id that already
-   * decided a session cannot be presented again to decide another.
+   * A provider job can settle exactly one session, so a job id cannot be replayed to decide another.
    */
   `CREATE UNIQUE INDEX IF NOT EXISTS facial_sessions_job_idx ON facial_verification_sessions (provider, provider_job_ref)`,
   `CREATE INDEX IF NOT EXISTS facial_sessions_status_idx ON facial_verification_sessions (status, created_at)`,

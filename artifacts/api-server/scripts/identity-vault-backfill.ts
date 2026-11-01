@@ -1,7 +1,7 @@
 /**
  * Write Identity Vault records for customers 9PSB verified before the vault existed.
  *
- * Dry run by default — prints how many accounts qualify and writes nothing.
+ * Dry run by default: prints how many accounts qualify and writes nothing.
  *
  *   pnpm --filter @workspace/api-server run identity:backfill            # dry run
  *   pnpm --filter @workspace/api-server run identity:backfill -- --apply # write

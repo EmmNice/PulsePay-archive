@@ -47,7 +47,7 @@ async function queue(scope: string): Promise<Array<{ id: string; kyc_status: str
 describe("the Tier 3 review queue sees every applicant", () => {
   beforeEach(async () => {
     await client.exec(`
-      -- Saved an address, never uploaded a document. Previously invisible.
+      -- Saved an address, never uploaded a document.
       INSERT INTO users (id, kyc_tier, kyc_status, address, updated_at)
         VALUES ('stalled', 2, 'AWAITING_DOCUMENT', '1 Test Rd, Lagos, Lagos', now() - interval '11 days');
       -- Uploaded, ready for a decision.

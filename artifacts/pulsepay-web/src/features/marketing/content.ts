@@ -1,15 +1,12 @@
 /**
  * Everything the public site says, in one place.
  *
- * Layout components render whatever is here and contain no copy of their own, so a wording
- * change, a new FAQ or a reordered section is an edit to this file. Visual values (colour,
- * spacing, type, radius) are tokens in index.css under "Marketing site".
- *
- * Rules for editing:
- * - Only claim what the product does today. `marketing-claims-match-the-code.test.ts` and
- *   `no-vendor-names-in-ui.test.ts` fail the build on the common overstatements and vendor names.
- * - Fees are NOT written here. They are read live from `/api/pricing/public`, which reads the same
- *   controls the charging code uses, so the site cannot advertise a price the app does not charge.
+ * Layout components contain no copy of their own. Visual values (colour, spacing, type, radius) are
+ * tokens in index.css under "Marketing site".
+ * Only claim what the product does today: `marketing-claims-match-the-code.test.ts` and
+ * `no-vendor-names-in-ui.test.ts` fail the build on common overstatements and vendor names.
+ * Fees are not written here. They are read live from `/api/pricing/public`, which uses the same
+ * controls as the charging code.
  */
 import type { LucideIcon } from "lucide-react";
 import {
@@ -77,9 +74,8 @@ export const CALCULATOR = {
   belowMinimum: (min: string) => `The smallest bank transfer is ${min}.`,
 } as const;
 
-/* ── Product screens ─────────────────────────────────────────────────────────
-   Mock data for the phone visuals. These mirror the real app's screens (Home,
-   Pay, Activity, Cards) and their labels. Names and figures are illustrative. */
+/* Mock data for the phone visuals, mirroring the real app's screens (Home, Pay, Activity, Cards)
+   and their labels. Names and figures are illustrative. */
 
 export interface MockTransaction {
   title: string;
@@ -306,8 +302,6 @@ export const FOOTER = {
     `© ${year} ${COMPANY.product}, operated by ${COMPANY.operator}.`,
 } as const;
 
-/* ── Inner pages ─────────────────────────────────────────────────────────── */
-
 export const PAGES = {
   features: {
     eyebrow: "Features",
@@ -341,11 +335,8 @@ export const PAGES = {
   },
 } as const;
 
-/* ── Landing page, section by section ──────────────────────────────────────
-   The order and shape follow a "big type, three hero cards, panels" layout.
-   Every figure here is either live (fees) or a statement about how the
-   product works; there are no customer counts, ratings or testimonials,
-   because PulsePay has none it can stand behind yet. */
+/* Landing page. Every figure is either live (fees) or a statement about how the product works;
+   there are no customer counts, ratings or testimonials. */
 
 /**
  * Rendered 3D artwork for the landing page (public/brand/3d). Width and height are the files'

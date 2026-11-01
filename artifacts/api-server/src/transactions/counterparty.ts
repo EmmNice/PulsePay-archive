@@ -21,7 +21,7 @@ export interface Counterparty {
   name: string | null;
   bank?: string | null;
   accountNumber?: string | null;
-  /** The other side is a PulsePay customer — by the internal rail, or proven on the bank rail. */
+  /** The other side is a PulsePay customer, by the internal rail or proven on the bank rail. */
   isPulsePay?: boolean;
 }
 

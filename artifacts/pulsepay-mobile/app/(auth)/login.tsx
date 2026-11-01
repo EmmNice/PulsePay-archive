@@ -78,9 +78,8 @@ export default function LoginScreen() {
     const label = biometricLabel(hardware.kind);
 
     /*
-     * PulsePay's own dialog, not the system alert. It explains and asks; if the customer agrees,
-     * the phone's own biometric sheet then does the actual check — that part belongs to the
-     * operating system and cannot (and must not) be imitated by the app.
+     * PulsePay's own dialog explains and asks. If the customer agrees, the operating system's
+     * biometric sheet does the check; the app must not imitate it.
      */
     await new Promise<void>((resolve) => {
       appAlert(

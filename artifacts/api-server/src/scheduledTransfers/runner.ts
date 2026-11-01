@@ -20,17 +20,14 @@ import {
 /**
  * Pays scheduled transfers that are due.
  *
- * Safety, in order of importance:
- *  - Exactly once. Each payment attempt inserts a run row keyed (schedule, occurrence, attempt)
- *    in the SAME transaction as the money. A second worker, a restart or a retry collides on that
- *    key and rolls back instead of paying again. The schedule row is also locked FOR UPDATE SKIP
- *    LOCKED, so two workers never work the same schedule at once.
- *  - The same rules as a transfer the customer makes by hand: the money moves through
- *    performInternalTransferTx (limits, transfer hold, fee, balance and recipient cap checks).
- *    The customer authorised the schedule with their transaction PIN when they created it.
- *  - Never late by surprise: a run more than MAX_LATENESS_MS overdue is skipped, not paid.
- *  - Failed payments: no money moves. Not enough money is retried once after RETRY_AFTER_MS; any
- *    other failure skips that occurrence. Either way the schedule moves on to its next date.
+ *  - Exactly once. Each attempt inserts a run row keyed (schedule, occurrence, attempt) in the same
+ *    transaction as the money, so a second worker, restart or retry collides and rolls back. The
+ *    schedule row is locked FOR UPDATE SKIP LOCKED.
+ *  - Same rules as a manual transfer, via performInternalTransferTx. The customer authorised the
+ *    schedule with their transaction PIN.
+ *  - A run more than MAX_LATENESS_MS overdue is skipped, not paid.
+ *  - Failed payments move no money. Not enough money is retried once after RETRY_AFTER_MS; any other
+ *    failure skips that occurrence. Either way the schedule moves to its next date.
  *
  * Notifications are returned, not sent, so they go out after the money transaction commits.
  */

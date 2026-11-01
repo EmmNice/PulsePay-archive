@@ -320,17 +320,9 @@ export function requireDualControl(action: DualControlAction, deps: DualControlD
 
 export const DUAL_CONTROL_ACTIONS: Record<string, DualControlAction> = {
   /**
-   * HISTORICAL. No route uses this any more.
-   *
-   * Manual balance adjustment is no longer a dual-controlled PATCH. It is its own request/approval
-   * workflow with a Super Admin override, in `admin/balanceAdjustment.ts` and the
-   * `balance_adjustment_requests` table — the generic payload blob here could not express supporting
-   * evidence, nor join a decision to the ledger entry it produced.
-   *
-   * The entry is kept because `admin_pending_actions` rows raised under the old mechanism still carry
-   * `action_key = 'USER_BALANCE_ADJUST'`, and the pending-actions queue reads this map for their label
-   * and approver role. Deleting it would leave historical rows rendering as an unknown action. It is a
-   * legend for old records, not a live policy — do not wire it to a route.
+   * Historical, not used by any route. Manual balance adjustment lives in `admin/balanceAdjustment.ts` and the
+   * `balance_adjustment_requests` table. This entry stays so old `admin_pending_actions` rows with
+   * `action_key = 'USER_BALANCE_ADJUST'` still get a label and approver role. Do not wire it to a route.
    */
   USER_BALANCE_ADJUST: {
     key: "USER_BALANCE_ADJUST",

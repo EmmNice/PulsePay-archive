@@ -26,31 +26,17 @@ export async function setTransferPin(userId: string, pin: string): Promise<void>
 /**
  * What a customer must prove to set a transaction PIN, and whether transfers then pause.
  *
- * The PIN is the second factor on every money-out route, so setting it is itself a money decision.
- *
- *   - Changing a PIN they know: prove the current PIN.
- *   - No current PIN to prove — a first PIN, or one cleared by a forced reset: prove the account
- *     password. This used to need only the session, so anyone holding an open session on an account
- *     without a PIN could set their own and send the balance away.
- *   - No password on the account (single sign-on): use the emailed-code reset instead.
- *
- * Transfers pause for 12 hours after a change and after a forced reset. A forced reset clears the old
- * PIN, so it used to look like a first PIN and get no pause — after a lockout or a reported compromise,
- * the events that most call for one. A genuinely first PIN gets no pause: the password is its
- * protection, and a new customer should not wait half a day for their first transfer.
- */
-/*
- * Two proofs, and only two. PulsePay has no SSO: every customer registers with an email and a
- * password, so a first PIN (or one after a forced reset) is always proven with that password.
+ * Changing a known PIN needs the current PIN. A first PIN, or one cleared by a forced reset, needs
+ * the account password, since the session alone is not enough. Every customer has a password (no SSO).
+ * Transfers pause for 12 hours after a change or a forced reset, but not after a first PIN.
  */
 export type PinSetProof = "CURRENT_PIN" | "PASSWORD";
 
 export interface PinSetRequirement {
   proof: PinSetProof;
   /**
-   * Always `PIN_CHANGED` when a pause applies — never `PIN_RESET`. `PIN_RESET` means an emailed-code
-   * recovery, where no session is trusted and every one is ended. A PIN set here is proven inside a
-   * live session (current PIN or password), so that session is kept and the others are ended.
+   * `PIN_CHANGED` when a pause applies, never `PIN_RESET`, which is for emailed-code recovery and ends
+   * every session. A PIN set here is proven in a live session, so that session is kept.
    */
   holdReason: "PIN_CHANGED" | null;
 }
@@ -73,11 +59,9 @@ export interface PinVerifyResult {
   lockedUntil?: Date;
   noPinSet?: boolean;
   /**
-   * The customer entered their DURESS PIN (src/security/). `valid` is also true, so that nothing an
-   * onlooker can see differs from a correct PIN, and the DURESS restriction has ALREADY been
-   * activated (committed) before this returns, so any money-out the caller then attempts is refused
-   * by the gate and inside the debit transaction. Callers that act on a PIN themselves must check
-   * this and answer with the duress cover (security/policy.ts DURESS_COVER).
+   * The customer entered their duress PIN (src/security/). `valid` is also true so an onlooker sees
+   * no difference, and the DURESS restriction is committed before this returns. Callers that act on
+   * a PIN themselves must check this and reply with DURESS_COVER (security/policy.ts).
    */
   duress?: boolean;
 }
@@ -132,9 +116,8 @@ async function verifyPin(userId: string, pin: string, purpose: PinPurpose, ctx: 
 
   const attempts = Number(claimed.attempts);
   /*
-   * Both comparisons always run when a duress PIN exists, whichever matches, so the response time
-   * does not reveal which PIN was typed. The two hashes can never match the same PIN (setup refuses
-   * it both ways), so the order only matters for that impossible case, and the normal PIN wins.
+   * Run both comparisons so response time does not reveal which PIN was typed. Setup prevents the
+   * two PINs matching, so the order of the checks below does not matter.
    */
   const [match, duressMatch] = await Promise.all([
     bcrypt.compare(pin, claimed.hash),
@@ -149,7 +132,7 @@ async function verifyPin(userId: string, pin: string, purpose: PinPurpose, ctx: 
     return { valid: true, locked: false };
   }
   if (duressMatch) {
-    // Exactly what a correct PIN does to the counter, then the silent restriction.
+    // Reset the counter as a correct PIN would, then apply the silent restriction.
     await db
       .update(users)
       .set({ pinAttempts: 0, pinLastFailedAt: null })
@@ -233,5 +216,5 @@ export async function matchesDuressPin(userId: string, pin: string): Promise<boo
   return !!hash && (await bcrypt.compare(pin, hash));
 }
 
-/** The message for a new PIN that collides with the other PIN. Deliberately says nothing about why. */
+/** Message for a new PIN that matches the other PIN. It does not say why. */
 export const PIN_COLLISION_MESSAGE = "This PIN can't be used. Choose a different 4-digit PIN.";

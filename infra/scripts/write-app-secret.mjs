@@ -65,10 +65,10 @@ const namespace = () => {
 const value = {};
 for (const key of KEYS) if (source[key] !== undefined) value[key] = String(source[key]);
 
-// Values that identify an environment's data. Prod is a MOVE of the existing deployment, so it
-// takes them from the source: a new KYC key could not decrypt existing PII, a new session key
-// would sign everyone out, and a new 9PSB namespace is a new provider identity. Dev generates
-// its own. Either way an existing value in Secrets Manager wins, so a re-run never rotates one.
+// Values tied to an environment's data. Prod is a move of the existing deployment, so it copies
+// them: a new KYC key cannot decrypt existing PII, a new session key signs everyone out, and a new
+// 9PSB namespace is a new provider identity. Dev generates its own. An existing value in Secrets
+// Manager always wins, so a re-run never rotates one.
 const IDENTITY_KEYS = ["SESSION_SECRET", "KYC_ENCRYPTION_KEY", "PSB_VAS_REFERENCE_ERA", "STAFF_BOOTSTRAP_PASSWORD"];
 if (envName === "prod") {
   for (const key of IDENTITY_KEYS) {

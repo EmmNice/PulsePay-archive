@@ -65,8 +65,7 @@ const DDL = `
     identity_status text,
     kyc_rejection_reason text,
     identity_pending_since timestamp,
-    -- Read and written by applyComplianceRisk, which is deliberately left unmocked. Its absence was
-    -- what turned that call into a logged error on every upgrade.
+    -- Read and written by applyComplianceRisk, which is not mocked here.
     risk_rating text,
     created_at timestamp DEFAULT now(),
     updated_at timestamp DEFAULT now()
@@ -117,11 +116,9 @@ const DDL = `
     acknowledged_by varchar,
     acknowledged_note text
   );
-  -- The email queue, so the customer notice is asserted against a real row.
-  --
-  -- queueEmail logs and swallows its own INSERT failures by design, so omitting this table would not
-  -- fail anything -- it would just make the approval email quietly not happen, which is the exact
-  -- defect being pinned. campaign_send_id is nullable and must be present for the same reason.
+  -- Email queue, so the customer notice is asserted against a real row. queueEmail
+  -- swallows insert errors, so a missing table or campaign_send_id column would only
+  -- show up as no approval email.
   CREATE TABLE email_outbox (
     id serial PRIMARY KEY,
     dedupe_key text NOT NULL UNIQUE,

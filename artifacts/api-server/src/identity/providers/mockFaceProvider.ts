@@ -9,7 +9,7 @@ import {
 } from "./types";
 
 /**
- * SIMULATED provider for automated tests and local development.
+ * Simulated provider for automated tests and local development.
  *
  * Every result it reports is one a test put there with `seedJob`. Nothing about it measures a face,
  * so any result recorded through it is labelled environment = SIMULATED and can never be mistaken

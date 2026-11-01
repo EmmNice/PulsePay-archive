@@ -1,13 +1,8 @@
 /**
- * Real-network check of the Smile ID integration, against the SANDBOX only. No paid call is
- * made: sandbox calls are free, and this script refuses to run against a production host.
- *
- * What it proves, with SMILE_ID_PARTNER_ID / SMILE_ID_API_KEY / SMILE_ID_CALLBACK_URL set:
- *   1. POST /v3/token accepts PulsePay's credentials and returns a token, for both products.
- *   2. GET /v3/status/{job} answers for a well-formed job id that does not exist (expect NOT_FOUND),
- *      i.e. the status endpoint the server decides from is reachable and authenticated.
- *   3. Optionally (SMILE_JOB_ID=job_… SMILE_SUBJECT_ID=pp_…), the real status of a job captured on
- *      a device during the sandbox checklist.
+ * Real-network check of the Smile ID sandbox (free; refuses production hosts). Needs
+ * SMILE_ID_PARTNER_ID, SMILE_ID_API_KEY and SMILE_ID_CALLBACK_URL. Checks POST /v3/token for both
+ * products, GET /v3/status/{job} for an unknown job (expects NOT_FOUND), and optionally a real job
+ * via SMILE_JOB_ID and SMILE_SUBJECT_ID.
  *
  *   pnpm --filter @workspace/api-server run identity:smile-sandbox-check
  */

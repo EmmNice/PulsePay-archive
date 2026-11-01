@@ -1,9 +1,7 @@
 /*
- * Held-out scenarios: written by hand in varied, messy wording, after the generated set was passing,
- * and scored before any code was changed for them. Their first-run score is recorded in RESULTS.md
- * as the honest estimate of how the planner copes with phrasing it was not tuned on.
- *
- * Expected figures are from reference.ts or worked by hand (marked "hand").
+ * Held-out scenarios in varied, hand-written wording. Their first-run score in RESULTS.md is the
+ * estimate for phrasing the planner was not tuned on. Expected figures come from reference.ts or
+ * are worked by hand (marked "hand").
  */
 
 import { refEmergency, refFiftyThirtyTwenty, refFlatLoan, refPaye, refPayoff, refProjection, refRequiredMonthly } from "./reference.js";

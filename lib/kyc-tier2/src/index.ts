@@ -1,73 +1,15 @@
 /**
- * Tier 2 wallet upgrade — the 9PSB WaaS v3.1 §6a document bundle.
+ * Tier 2 wallet upgrade: the 9PSB WaaS v3.1 §6a document bundle.
  *
- * ## Why this file is the size it is
+ * There is no standalone NIN endpoint at 9PSB. Tier 2 goes through `POST /api/v1/wallet_upgrade`,
+ * and `PsbAdapter.upgradeWalletTier` rejects the request locally unless every mandatory field is
+ * present: userPhoto, idNumber, idIssueDate, idCardFront, idCardBack, houseNumber, streetName,
+ * state, city, localGovernment, pep, customerSignature, utilityBill, nearestLandmark, plus
+ * idExpiryDate for every ID type except NIN. placeOfBirth is optional. The five images are base64.
  *
- * `POST /api/kyc/nin` does not verify a NIN in isolation. There is no standalone
- * NIN endpoint at the provider (see the note in the api-server's kyc route and
- * `PsbAdapter.verifyNin` → UNSUPPORTED). Tier 2 rides on 9PSB's
- * `POST /api/v1/wallet_upgrade`, and that call refuses to proceed without a
- * complete document bundle. `PsbAdapter.upgradeWalletTier` enumerates the
- * mandatory fields and fails the request locally — before it ever reaches the
- * provider — with "Missing required document fields for a tier 2 upgrade: …".
- *
- * That is exactly why Tier 2 was failing: the client sent `{ nin }` and nothing
- * else, so the adapter's `missing` list was never empty. Collecting the full
- * bundle is not gold-plating; it is the minimum the provider accepts.
- *
- * ## The contract, verbatim from the adapter
- *
- * Mandatory for tier 2:
- *   userPhoto, idNumber, idIssueDate, idCardFront, idCardBack, houseNumber,
- *   streetName, state, city, localGovernment, pep, customerSignature,
- *   utilityBill, nearestLandmark
- * Plus `idExpiryDate` for every ID type EXCEPT NIN (§6a: "Mandatory, Optional for
- * NIN" — a NIN does not expire).
- * Optional: placeOfBirth.
- * Tier 3 additionally requires proofOfAddressVerification (handled by the Tier 3
- * screen, not here).
- *
- * `userPhoto`, `idCardFront`, `idCardBack`, `customerSignature` and `utilityBill`
- * are **base64** strings (`WalletUpgradeParams` in psb-waas.ts marks each one
- * `// base64`). Everything else is plain text.
- *
- * ## Why three steps now, and why there were five
- *
- * The wizard was `document → photos → address → declaration → review`. That split
- * was drawn along the shape of the 9PSB payload — a screen per section of §6a —
- * rather than along anything a customer recognises. Two of the five barely earned a
- * screen: `declaration` was a single yes/no radio group, and `review` collected
- * nothing at all. A customer who came to "verify my NIN" was counted through five
- * screens and reported it as such: *"NIN verification should be one step not 4 … I
- * thought it NIN other ID and Utility?"*
- *
- * The steps are now grouped the way that sentence groups them — by the thing the
- * customer is holding:
- *
- *   identity  ("Your ID")        idType, idNumber, idIssueDate, idExpiryDate,
- *                               idCardFront, idCardBack
- *   selfie    ("Your photo")     userPhoto, customerSignature
- *   residence ("Where you live") houseNumber, streetName, city, state,
- *                               localGovernment, nearestLandmark, utilityBill, pep
- *
- * **No field was dropped.** This is a regrouping of the same fourteen mandatory
- * fields and five images onto fewer screens. It could not be a reduction: the
- * adapter's `required` list above is checked before the request leaves our server,
- * and 9PSB rejects an incomplete bundle, so removing any one of these makes Tier 2
- * impossible rather than shorter. Every validation rule that ran under the old five
- * step names still runs — under the step that now owns the field.
- *
- * `review` is gone as a *step*, not as a *safeguard*. The customer still sees what is
- * about to be sent, as a compact summary rendered directly above the submit button on
- * `residence`. A whole screen that collects nothing is what made this feel like five
- * steps; the summary was never the problem, its own page number was.
- *
- * The PEP declaration lives on `residence` because it is one radio group, and because
- * it is asked for the same reason the address is: it is a residency-and-standing
- * question, not an identity one.
- *
- * This module is deliberately free of React and react-native so every rule below
- * is unit-testable without a device.
+ * The wizard groups these fields into three steps (identity, selfie, residence). No field can be
+ * dropped without making Tier 2 impossible. This module has no React dependency so every rule is
+ * unit-testable.
  */
 
 /** The five images 9PSB wants, as base64, for a tier 2 upgrade. */
@@ -93,40 +35,20 @@ export interface CapturedImage {
 }
 
 /**
- * The whole wizard's state, in one object.
- *
- * Grouped by the step that collects each field, so the draft reads in the same
- * order the customer fills it in. `images` stays one map rather than being split
- * per step — `TIER2_STEP_IMAGES` below says which step owns which image, and the
- * payload builder wants them together anyway.
+ * The whole wizard's state, grouped by the step that collects each field. `images` stays one map;
+ * `TIER2_STEP_IMAGES` says which step owns which image.
  */
 export interface Tier2Draft {
-  // ── identity ──────────────────────────────────────────────────────────────
   idType: string;
   idNumber: string;
   /**
-   * The customer's NIN, required by 9PSB on EVERY Tier 2 upgrade whichever document is
-   * photographed.
-   *
-   * ## Why this is separate from `idNumber`
-   *
-   * `idType` + `idNumber` describe the document being uploaded. The NIN is a different thing, and
-   * 9PSB want both. Measured against their sandbox on 2026-09-13:
-   *
-   *     idType 2 (Driver's Licence), nin ""   -> FAILED responseCode 96 "nin is required"
-   *     idType 2 (Driver's Licence), nin set  -> SUCCESS "Wallet Upgrade request Submitted!"
-   *
-   * Before this field existed, choosing a driver's licence, voter's card or passport produced a
-   * provider rejection every time, because the client sent no NIN and the server sent `nin: ""`. The
-   * picker was offering three options that could not work.
-   *
-   * When `idType` is '1' this stays empty and the NIN is read from `idNumber` — asking for the same
-   * eleven digits twice on one screen would be its own defect. `ninForUpgrade` resolves which.
+   * The customer's NIN. 9PSB requires it on every Tier 2 upgrade whichever document is used, and
+   * returns responseCode 96 "nin is required" without it. When `idType` is '1' this stays empty and
+   * the NIN is read from `idNumber`; `ninForUpgrade` resolves which.
    */
   nin: string;
   idIssueDate: string;
   idExpiryDate: string;
-  // ── residence ─────────────────────────────────────────────────────────────
   houseNumber: string;
   streetName: string;
   nearestLandmark: string;
@@ -134,31 +56,17 @@ export interface Tier2Draft {
   state: string;
   localGovernment: string;
   /**
-   * Postcode — asked here, and NOT sent to 9PSB.
+   * Postcode, required by the card issuer's KYC and not sent to 9PSB.
    *
-   * ## Why it lives on the Tier 2 address step
-   *
-   * The USD/naira card issuer refuses a KYC submission without one, and 9PSB requires
-   * one nowhere. So before this field existed, a customer finished Tier 2, was told they
-   * were verified, and then hit "we need a little more detail" on the Create Card screen
-   * — sent to a different screen to type an address they had *just* typed here. The
-   * postcode was the only genuinely new thing that screen collected.
-   *
-   * ## Why it is not in `Tier2Documents`
-   *
-   * `buildTier2Documents` is the 9PSB `wallet_upgrade` payload and it is deliberately
-   * unchanged by this field. 9PSB has no postcode field in §6a; adding an unexpected key
-   * to a provider payload to serve a *different* provider's requirement risks a
-   * validation rejection on the upgrade itself, which would break Tier 2 for everyone to
-   * benefit cards. The postcode travels as a top-level field on our own request instead
-   * and is persisted locally. A test asserts the 9PSB payload still contains no postcode.
+   * It is kept out of `Tier2Documents` because §6a has no postcode field and an unexpected key could
+   * get the upgrade rejected. It travels as a top-level field on our own request instead.
    */
   postalCode: string;
   /** Optional at the provider (§6a), so it gates nothing. */
   placeOfBirth: string;
-  /** 'true' | 'false' — a politically exposed person declaration. */
+  /** 'true' | 'false': the politically exposed person declaration. */
   pep: string;
-  // ── images, spread across all three steps ─────────────────────────────────
+  // Images are spread across all three steps.
   images: Partial<Record<Tier2ImageField, CapturedImage>>;
 }
 
@@ -211,22 +119,14 @@ export const TIER2_IMAGE_SPEC: Record<
 };
 
 /**
- * The wizard steps, in order.
- *
- * Three, grouped by what the customer is holding rather than by which section of
- * the 9PSB payload the field lands in — see the regrouping note at the top of this
- * file. `nextStep`, `previousStep`, `stepNumber` and both step rails are all derived
- * from this array, so changing it changes the wizard everywhere at once.
+ * The wizard steps, in order. `nextStep`, `previousStep`, `stepNumber` and both step rails derive
+ * from this array.
  */
 export const TIER2_STEPS = ['identity', 'selfie', 'residence'] as const;
 
 export type Tier2Step = (typeof TIER2_STEPS)[number];
 
-/**
- * Labels in the customer's words, not the provider's. "Your ID" rather than
- * "Document", because the complaint that prompted this restructure was phrased as
- * "NIN, other ID and Utility" — that is the vocabulary being answered.
- */
+/** Labels in the customer's words, not the provider's. */
 export const TIER2_STEP_LABELS: Record<Tier2Step, string> = {
   identity: 'Your ID',
   selfie: 'Your photo',
@@ -234,17 +134,8 @@ export const TIER2_STEP_LABELS: Record<Tier2Step, string> = {
 };
 
 /**
- * Which step captures which image.
- *
- * The five images used to sit together on one `photos` screen, which is why that
- * screen existed at all. They now travel with the thing they are a photo *of*: the
- * ID card scans belong beside the ID number, the utility bill belongs beside the
- * address it proves. Only `customerSignature` has no natural partner, so it joins
- * the selfie — both are "a picture of you", and neither needs a screen alone.
- *
- * Exhaustiveness matters: an image missing from every step here would be collected
- * by no screen and then rejected by 9PSB. A test asserts the union of these lists
- * is exactly `TIER2_IMAGE_FIELDS`, with no field appearing twice.
+ * Which step captures which image. Every image must belong to exactly one step, or no screen
+ * collects it and 9PSB rejects the bundle; a test asserts this.
  */
 export const TIER2_STEP_IMAGES: Record<Tier2Step, readonly Tier2ImageField[]> = {
   identity: ['idCardFront', 'idCardBack'],
@@ -264,119 +155,50 @@ export function requiresExpiry(idType: string): boolean {
 }
 
 /**
- * True when the customer has to type their NIN as a separate field.
- *
- * Only for the non-NIN documents. A type-1 submission already carries the NIN as its `idNumber`, so
- * a second field would ask for the same eleven digits twice.
+ * True when the customer has to type their NIN as a separate field. A type-1 submission already
+ * carries the NIN as its `idNumber`.
  */
 export function requiresSeparateNin(idType: string): boolean {
   return String(idType) !== '1';
 }
 
 /**
- * The NIN to send to the provider, whichever document was chosen.
- *
- * One function so the two clients and the server cannot disagree about which field holds the NIN —
- * the exact disagreement that made three of the four ID types unusable.
+ * The NIN to send to the provider, whichever document was chosen. Shared so the clients and the
+ * server agree on which field holds it.
  */
 export function ninForUpgrade(draft: Pick<Tier2Draft, 'idType' | 'idNumber' | 'nin'>): string {
   return (String(draft.idType) === '1' ? draft.idNumber : draft.nin).trim();
 }
 
 /**
- * A Nigerian postcode, as NIPOST actually issues them.
+ * A Nigerian postcode as NIPOST issues them: six digits, never starting with 0.
  *
- * Six digits. The first is one of nine postal zones, the next two the dispatch district,
- * the last three the delivery area — so the leading digit is never 0, and the real range
- * starts at 100001 (Ikeja HO, Lagos). `[1-9]\d{5}` is therefore the honest rule: it
- * rejects `000000`, `012345` and short input without pretending to know which of the
- * ~900,000 remaining combinations are assigned.
- *
- * ## Why there is no state-to-postcode fallback table here
- *
- * The obvious shortcut is to derive a code from the customer's state — Lagos → 100001,
- * FCT → 900001. Those two values are real (they are the head-office codes for Ikeja and
- * Garki), so the temptation is understandable, and it was explicitly considered and
- * rejected.
- *
- * Three reasons:
- *
- *  1. **It is our assertion, not the customer's.** This value is forwarded to a licensed
- *     card issuer as part of a KYC submission. Deriving it silently means PulsePay states
- *     a fact about where somebody lives that nobody checked and the customer never saw.
- *     Everything else in `buildVerifiedProfile` refuses to do exactly this — an
- *     unverified date of birth is sent as absent rather than guessed.
- *  2. **A state-level code is wrong for most people in that state.** NIPOST codes are per
- *     delivery area; a state has hundreds. Lagos State is not 100001 — Ikeja's head
- *     office is. Stamping it on a customer in Badagry records a real code for the wrong
- *     place, which is worse than a blank, because a blank is visibly missing and a wrong
- *     code looks verified.
- *  3. **Prefilling a guess is the same problem with an extra tap.** A prefilled field is
- *     accepted, not read. "Confirm this suggestion" reliably produces confirmations of
- *     whatever was suggested, so it launders our guess into the customer's assertion
- *     without adding any accuracy.
- *
- * So the postcode is asked for, once, on the step that already asks where the customer
- * lives — and for customers who verified before this field existed, asked once more in a
- * single-field prompt at the moment it is actually needed. Nothing is derived. What the
- * customer typed is recorded as having been typed, via `users.postal_code_source`.
+ * There is no fallback from state to postcode. The value goes to a licensed card issuer as KYC data,
+ * and a state-level code is wrong for most people in that state, so it is always typed by the
+ * customer (recorded via `users.postal_code_source`).
  */
 export function isValidNigerianPostcode(value: string | null | undefined): boolean {
   return /^[1-9]\d{5}$/.test(String(value ?? '').trim());
 }
 
 /**
- * Payload budget — set by 9PSB, not by us.
+ * Per-image limit set by 9PSB: base64 images must not exceed 100,000 characters.
  *
- * ## The provider's constraint
- *
- * 9PSB, in writing: *"if you are using Base64 to pass the image, the character
- * length should not exceed 100,000 characters."* That is a limit on the **base64
- * character count of each image**, which is the unit it is expressed in here.
- * Deriving everything else from it means the provider's number appears once.
- *
- * ## What this replaced, and why it mattered
- *
- * This was previously a locally-invented ceiling of 1,600,000 decoded bytes per
- * image, reasoned from our own 12 MB JSON body limit. That is about 2,133,336
- * base64 characters — **21x over what 9PSB accepts**. Every image that passed our
- * validation was far too large for the provider, in both clients.
- *
- * It was not caught by the successful sandbox round-trip because that used a
- * 772-byte JPEG fixture, roughly 1,030 base64 characters. A test asset three
- * orders of magnitude smaller than a real photo proved the field plumbing and
- * nothing about the size limit.
- *
- * ## Ambiguity worth closing
- *
- * "The image" reads as per-image, which is how it is implemented. If 9PSB meant
- * 100,000 characters for the whole request, the real per-image budget across six
- * images would be ~16,600 characters and these numbers all need revisiting.
- *
- * STILL UNCONFIRMED by 9PSB. Treat the per-image reading as an assumption, not as
- * something they have agreed to.
+ * 9PSB has not confirmed it is per image. If it is per request, each image gets about 16,600.
  */
 export const PSB_IMAGE_MAX_BASE64_CHARS = 100_000;
 
 /**
- * The same limit as decoded bytes, for the byte-oriented UI budget.
- * base64 carries 3 bytes per 4 characters, so this is the largest image that can
- * possibly encode within the character limit.
+ * The same limit as decoded bytes (base64 carries 3 bytes per 4 characters).
  */
 export const TIER2_IMAGE_MAX_BYTES = Math.floor((PSB_IMAGE_MAX_BASE64_CHARS * 3) / 4);
 
-/**
- * Derived rather than chosen, so it cannot drift from the per-image rule: if every
- * image is within the provider's limit, the total is within this by construction.
- */
+/** Derived from the per-image rule so it cannot drift from it. */
 export const TIER2_TOTAL_MAX_BYTES = TIER2_IMAGE_FIELDS.length * TIER2_IMAGE_MAX_BYTES;
 
 /**
- * Base64 character count, ignoring any `data:` URL prefix.
- *
- * This is the quantity 9PSB actually limits. Checking decoded bytes instead is off
- * by the 4/3 factor, which is exactly the kind of near-miss that passes locally and
- * is rejected by the provider.
+ * Base64 character count, ignoring any `data:` URL prefix. This is the quantity 9PSB limits,
+ * not decoded bytes.
  */
 export function base64CharLength(base64: string): number {
   return String(base64 ?? '').replace(/^data:[^;]+;base64,/, '').length;
@@ -396,24 +218,9 @@ export interface Tier2CompressionStep {
 /**
  * Ordered attempts for bringing a photo under 9PSB's character limit.
  *
- * ## Why a ladder and not one quality setting
- *
- * A JPEG quality value does not bound the output size — it bounds how much detail is
- * discarded, and the resulting byte count depends entirely on the image. A blank wall
- * at q0.7 is a few kilobytes; a detailed utility bill at the same setting can be
- * hundreds. Both clients previously used a single fixed setting (web: 1600px @ 0.72,
- * mobile: no resize at all, quality 0.5) and therefore could not guarantee anything.
- * The only reliable approach is to encode, measure the actual character count, and
- * step down until it fits.
- *
- * The first rung is where most documents already land, so the common case is one
- * encode. Each subsequent rung drops both resolution and quality, because reducing
- * one alone hits a floor: past a point, extra quality on a large image costs more
- * than the same quality on a smaller one.
- *
- * The last rung is deliberately small. An ID card at 440px is still legible for
- * verification, and a rejected upgrade is worse for the customer than a soft image.
- * If even that overflows, the client says so rather than sending a doomed request.
+ * JPEG quality does not bound output size, so the client encodes, measures and steps down until the
+ * image fits. Each rung drops both resolution and quality. An ID card at 440px is still legible; if
+ * even that overflows, the client reports it rather than sending a doomed request.
  */
 export const TIER2_COMPRESSION_LADDER: readonly Tier2CompressionStep[] = [
   { maxEdge: 1400, quality: 0.7 },
@@ -425,9 +232,8 @@ export const TIER2_COMPRESSION_LADDER: readonly Tier2CompressionStep[] = [
 ];
 
 /**
- * Fit `width`x`height` inside `maxEdge` on its longest side, preserving aspect ratio.
- * Never scales up, and never returns a zero dimension — a 1px result is still a valid
- * image, whereas 0 throws in both canvas and ImageManipulator.
+ * Fit `width`x`height` inside `maxEdge` on its longest side, preserving aspect ratio. Never scales
+ * up and never returns 0, which throws in both canvas and ImageManipulator.
  */
 export function scaledDimensions(
   width: number,
@@ -461,12 +267,8 @@ export function totalImageBytes(images: Tier2Draft['images']): number {
 }
 
 /**
- * Which images are still missing, in presentation order.
- *
- * `fields` narrows the question to one step's images, which is what per-step
- * validation needs now that the five are spread across three screens: a Continue
- * button must not complain about a photo the customer has not been asked for yet.
- * Defaults to the whole bundle, which is the question the submit button asks.
+ * Which images are still missing, in presentation order. `fields` narrows the check to one step's
+ * images; the default covers the whole bundle.
  */
 export function missingImages(
   images: Tier2Draft['images'],
@@ -488,18 +290,8 @@ export function isIsoDate(value: string): boolean {
 }
 
 /**
- * Validate one wizard step. Split per step so the Continue button reflects only
- * the fields the customer can currently see — a form that disables its own button
- * because of a field on another screen is unusable.
- *
- * Every rule here also ran under the old five-step split; they have moved step, not
- * changed. The mapping is: `document` → `identity`, `declaration` → `residence`,
- * `address` → `residence`, and the `photos` image checks split three ways along
- * `TIER2_STEP_IMAGES`. `review`'s aggregate check is now `isTier2Complete`, which is
- * what gates submit.
- *
- * `now` is injected so the "issue date in the past / expiry in the future" rules
- * are testable.
+ * Validate one wizard step, so the Continue button reflects only the fields on screen.
+ * `now` is injected so the date rules are testable.
  */
 export function validateTier2Step(
   step: Tier2Step,
@@ -521,14 +313,7 @@ export function validateTier2Step(
       errors.idNumber = 'Enter the number exactly as printed on the document';
     }
 
-    /*
-     * The NIN, for every document except the NIN itself.
-     *
-     * Checked on this step rather than at submission because the provider's refusal — `96 nin is
-     * required` — arrives after the customer has photographed four documents and taken a selfie.
-     * Asking for eleven digits on the screen where they chose the document costs them nothing; being
-     * rejected three screens later costs them the whole submission.
-     */
+    // 9PSB rejects a missing NIN only at submission, so check it on the step where the document is chosen.
     if (requiresSeparateNin(draft.idType)) {
       const nin = draft.nin.trim();
       if (!nin) {
@@ -539,11 +324,8 @@ export function validateTier2Step(
     }
 
     /*
-     * These messages must NOT name a format. The draft stores ISO, but that is an
-     * internal wire detail — both clients now ask the customer for YYYY/MM/DD via
-     * `@workspace/date-input`, so telling them to "enter it as YYYY-MM-DD" would
-     * describe a field that does not exist. The date fields render the precise
-     * reason from `parseDateInput` anyway; this is the fallback for an empty field.
+     * Do not name a format here. The draft stores ISO, but the clients ask for YYYY/MM/DD via
+     * `@workspace/date-input`, whose fields show the exact parse error. This is the empty-field fallback.
      */
     if (!isIsoDate(draft.idIssueDate)) {
       errors.idIssueDate = 'Enter the issue date on your document';
@@ -568,39 +350,21 @@ export function validateTier2Step(
     if (!draft.state) errors.state = 'Select your state';
     if (!draft.localGovernment) errors.localGovernment = 'Select your local government area';
 
-    /*
-     * Required — and it is the one field here that 9PSB does not want.
-     *
-     * Asked now because this is the screen that asks where the customer lives, and
-     * because the alternative is what used to happen: the customer reaches Create Card,
-     * is told their profile is incomplete, and is sent to re-enter an address they
-     * already gave. The error text says what it is for, since a customer who has never
-     * been asked their postcode by a Nigerian bank deserves to know why this one is.
-     */
+    // Required for the card issuer, not 9PSB. The message says why, since Nigerian banks rarely ask.
     if (!draft.postalCode.trim()) {
       errors.postalCode = 'Enter your postcode — your card provider requires it';
     } else if (!isValidNigerianPostcode(draft.postalCode)) {
       errors.postalCode = 'A Nigerian postcode is 6 digits, like 100001';
     }
 
-    // Was its own `declaration` screen. One radio group does not earn a step, and
-    // it is asked for the same reason the address is.
     if (draft.pep !== 'true' && draft.pep !== 'false') {
       errors.pep = 'Answer the politically exposed person question';
     }
   }
 
   /*
-   * The image rules, formerly the whole of the `photos` step.
-   *
-   * Presence is checked only for the images THIS step asks for, so Continue reflects
-   * the screen the customer is looking at.
-   *
-   * The total-bytes budget is a property of the whole request, not of one screen, so
-   * it is checked on every step that can add an image. `totalImageBytes` only counts
-   * what has actually been captured, so this can never fire over a photo the customer
-   * has not been asked for yet — it fires the moment their latest capture pushes the
-   * bundle over, which is the moment they can still do something about it.
+   * Presence is checked only for this step's images. The total-size budget covers the whole request,
+   * but `totalImageBytes` counts only captured images, so it fires on the capture that crosses it.
    */
   const stepImages = TIER2_STEP_IMAGES[step];
   if (stepImages?.length) {
@@ -616,15 +380,8 @@ export function validateTier2Step(
 }
 
 /**
- * Validate the entire bundle, whatever step the customer is on.
- *
- * This is what the old `review` step's aggregate check was for, and it is the reason
- * dropping that screen is safe: the gate was never the page, it was this. Submit is
- * driven from here, so a gap left on `identity` still blocks a submission attempted
- * from `residence`.
- *
- * Iterates `TIER2_STEPS` rather than naming steps, so a future step cannot be added
- * to the wizard and silently left out of the completeness check.
+ * Validate the entire bundle, whatever step the customer is on. Submit is gated here. Iterates
+ * `TIER2_STEPS` so a new step cannot be left out.
  */
 export function validateTier2All(
   draft: Tier2Draft,
@@ -637,7 +394,7 @@ export function validateTier2All(
   return { valid: Object.keys(errors).length === 0, errors };
 }
 
-/** True when every step passes — drives the submit button. */
+/** True when every step passes; drives the submit button. */
 export function isTier2Complete(draft: Tier2Draft, now: Date = new Date()): boolean {
   return validateTier2All(draft, now).valid;
 }
@@ -665,27 +422,9 @@ export interface Tier2Documents {
 /**
  * Build the `documents` object the api-server forwards to 9PSB.
  *
- * Field names match `WalletTierUpgradeDocuments` exactly — the route merges its
- * own validated `idType`/`idNumber` over the top, so those two are sent for
- * completeness rather than authority. `idExpiryDate` and `placeOfBirth` are
- * omitted entirely when empty rather than sent blank, because the adapter treats
- * any falsy mandatory field as missing and a blank optional one is noise.
- *
- * ## `draft.postalCode` is deliberately NOT in here
- *
- * The residence step now collects a postcode, and this payload does not carry it. That
- * is the point, not an oversight.
- *
- * 9PSB's §6a document list has no postcode field. The postcode exists solely because the
- * card issuer's KYC refuses a submission without one. Adding an unrecognised key to a
- * provider payload in order to satisfy a *different* provider is how a working
- * integration breaks: a strict validator rejects the whole upgrade, and Tier 2 — which
- * gates the naira wallet, not just cards — fails for every customer.
- *
- * So this function's output is byte-for-byte what 9PSB received before the postcode
- * existed. The postcode rides as a top-level field on our own request and is persisted
- * locally for the card issuer to read. `tier2PostcodeAndAddress.test.ts` asserts both
- * halves: that the key is absent here, and that the field list is otherwise unchanged.
+ * Field names match `WalletTierUpgradeDocuments`. The route overrides `idType`/`idNumber` with its
+ * own validated values. Empty `idExpiryDate` and `placeOfBirth` are omitted, not sent blank.
+ * `postalCode` is excluded because 9PSB has no such field; `tier2PostcodeAndAddress.test.ts` asserts it.
  */
 export function buildTier2Documents(draft: Tier2Draft): Tier2Documents {
   const img = (key: Tier2ImageField): string => draft.images[key]?.base64 ?? '';
@@ -731,9 +470,7 @@ export function stepNumber(step: Tier2Step): number {
 }
 
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Tier 2 milestone state — shared by both clients
-// ─────────────────────────────────────────────────────────────────────────────
+// Tier 2 milestone state, shared by both clients.
 
 /** How the Tier 2 step is presented on the KYC checklist. */
 export type Tier2MilestoneState = "verified" | "pending" | "rejected" | "action" | "locked";
@@ -742,31 +479,16 @@ export interface Tier2StatusLike {
   kycTier?: number | null;
   bvnVerified?: boolean | null;
   ninVerified?: boolean | null;
-  /** From GET /api/kyc/status — PENDING | VERIFIED | FAILED | SIMULATED. */
+  /** From GET /api/kyc/status: PENDING | VERIFIED | FAILED | SIMULATED. */
   identityStatus?: string | null;
 }
 
 /**
  * The Tier 2 milestone's state, including the in-review and declined cases.
  *
- * ## Why this is shared, and why it exists at all
- *
- * Both clients derived this as `ninVerified ? "verified" : bvnVerified ? "action"
- * : "locked"` and ignored `identityStatus` completely — even though
- * `GET /api/kyc/status` returns it. 9PSB reviews a Tier 2 upgrade asynchronously, so
- * a customer sits in PENDING for real time, and during that window both apps showed
- * the step as an untouched, tappable "Add a valid ID". That invites a second
- * submission of a bundle already under review. A DECLINED upgrade looked exactly the
- * same, so the one customer who most needs to know something went wrong was told
- * nothing.
- *
- * `identityStatus` is only read once Tier 1 is done. Before that it can describe the
- * BVN identity check rather than the Tier 2 upgrade, and reading it earlier would
- * mislabel the step.
- *
- * PENDING deliberately maps to a NON-interactive state in both UIs: the correct
- * action while a review is open is to wait, and offering a button would produce a
- * duplicate upgrade request.
+ * 9PSB reviews upgrades asynchronously. PENDING maps to a non-interactive state so the customer
+ * cannot submit a duplicate request. `identityStatus` is read only after Tier 1, because before
+ * that it can describe the BVN check instead.
  */
 export function tier2MilestoneState(status: Tier2StatusLike | null | undefined): Tier2MilestoneState {
   const tier = Number(status?.kycTier ?? 0);

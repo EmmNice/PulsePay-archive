@@ -1,15 +1,14 @@
 /**
  * Pure helpers for the face-capture page (`pages/FaceCapture.tsx`).
  *
- * The capture link is `/identity/face-capture#s=<sessionId>&c=<captureToken>[&r=app]`. The token is
- * in the fragment so it is never sent to any server or written to an access log; the page removes
- * it from the address bar as soon as it has read it.
+ * Link format: `/identity/face-capture#s=<sessionId>&c=<captureToken>[&r=app]`. The token is in the
+ * fragment so it never reaches a server or access log. The page strips it from the address bar after reading.
  */
 
 export interface CaptureFragment {
   sessionId: string;
   captureToken: string;
-  /** "app": opened from the mobile app in the system browser — hand back via deep link. */
+  /** "app": opened from the mobile app in the system browser, so hand back via deep link. */
   returnTo: "app" | "web";
 }
 
@@ -24,9 +23,8 @@ export function parseCaptureFragment(hash: string): CaptureFragment | null {
 }
 
 /**
- * The provider SDK's result callback reports that a job was SUBMITTED, never whether it passed.
- * All we take from it is the job id, as a pointer for the server to look up. Shapes differ
- * between SDK versions, so look in the documented places only.
+ * The SDK callback only reports that a job was submitted, not whether it passed, so take just the
+ * job id for the server to look up. Shapes vary by SDK version; check the documented places only.
  */
 export function extractJobId(result: unknown): string | null {
   const r = result as any;
@@ -43,9 +41,9 @@ export function resultWasCancelled(result: unknown): boolean {
 }
 
 /**
- * Deep link back into the mobile app. Carries only ids — no outcome the app could trust. Points at
- * the app's existing `face-enrollment` route, so if Android's router sees the link before the auth
- * session does, it lands on the screen that is already waiting for the result.
+ * Deep link back into the mobile app. Carries only ids, never an outcome. Uses the existing
+ * `face-enrollment` route so that if Android's router catches the link before the auth session,
+ * it still lands on the screen waiting for the result.
  */
 export function buildAppReturnUrl(sessionId: string, jobId: string | null, cancelled: boolean): string {
   const q = new URLSearchParams({ session: sessionId });

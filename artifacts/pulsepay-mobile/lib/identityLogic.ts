@@ -1,10 +1,9 @@
 /**
  * Pure logic for facial enrollment (screen: app/face-enrollment.tsx).
  *
- * Capture runs in Smile ID's hosted Web SDK, opened in the system browser via
- * expo-web-browser's auth session — already in the shipped binary, so no native build is needed.
- * The page hands back only `session` and `job` ids by deep link. The app never decides a result:
- * it asks the server, which asks Smile ID.
+ * Capture runs in Smile ID's hosted Web SDK via expo-web-browser's auth session, so no native build
+ * is needed. The page returns only `session` and `job` ids by deep link; the result always comes
+ * from the server, which asks Smile ID.
  */
 
 export const FACE_CAPTURE_RETURN_URL = 'pulsepay://face-enrollment';
@@ -115,8 +114,8 @@ export function enrollmentGate(identity: {
     };
   }
   if (identity.submission.status === 'VERIFIED') {
-    // Verified at onboarding, but the verified identity record is not in place yet (a customer
-    // verified before it existed, or a record still being written). Not something they can fix.
+    // Verified at onboarding but the identity record is missing or still being written. The
+    // customer cannot fix this.
     return {
       canEnroll: false,
       message: "We're finishing setting up your verified identity. Please try again a little later.",

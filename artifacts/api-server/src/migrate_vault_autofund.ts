@@ -172,16 +172,11 @@ export async function runVaultAutoFundMigration(): Promise<void> {
   }
 
   /*
-   * ── Configuration history ────────────────────────────────────────────────────────────────
-   *
-   * Added here rather than in a migration of its own because it is part of the same feature: a
-   * schedule and the record of what that schedule used to be are one thing, and splitting them
-   * across two migrations would allow a deploy in which schedules exist and their history silently
-   * does not.
+   * Configuration history, in the same migration as the schedules so a deploy cannot have one
+   * without the other.
    *
    * Every edit writes a row. `effective_to IS NULL` is the version in force, and the partial unique
-   * index below is what makes that a lookup rather than a sort — without it, two open versions
-   * would be possible and "what is it now" would have no single answer.
+   * index below allows only one open version per schedule.
    */
   await pool.query(`
     CREATE TABLE IF NOT EXISTS vault_auto_fund_config_versions (
@@ -249,14 +244,9 @@ export async function runVaultAutoFundMigration(): Promise<void> {
   /*
    * Backfill an opening version for every schedule that predates this table.
    *
-   * `effective_from` is the schedule's own `created_at`, NOT now: claiming the current settings
-   * began at the moment of migration would be a false statement about when they took effect, and
-   * that statement would be read back to a customer.
-   *
-   * These rows carry change_reason 'created' and changed_by 'system:backfill' so they are
-   * distinguishable from a version actually observed being created — which matters, because a
-   * backfilled schedule genuinely has no earlier configuration on record and Fin must say so
-   * rather than presenting the backfill as the original.
+   * `effective_from` is the schedule's own `created_at`, not now, because the date is read back to a
+   * customer. These rows carry change_reason 'created' and changed_by 'system:backfill', so Fin can
+   * say a backfilled schedule has no earlier configuration on record.
    */
   await pool.query(`
     INSERT INTO vault_auto_fund_config_versions (

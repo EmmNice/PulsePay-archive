@@ -18,10 +18,8 @@ async function buildAll() {
     entryPoints: [
       path.resolve(artifactDir, "src/index.ts"),
       /*
-       * The KYC document backfill is a second entry point so it can be run as a
-       * one-off (`node dist/migrate_kyc_docs_to_s3.mjs --apply`) without booting
-       * the server. It is NOT imported by index.ts on purpose — see the header of
-       * that file for why it must not run at boot.
+       * KYC document backfill, run as a one-off (`node dist/migrate_kyc_docs_to_s3.mjs --apply`).
+       * Not imported by index.ts; see that file's header for why it must not run at boot.
        */
       path.resolve(artifactDir, "src/migrate_kyc_docs_to_s3.ts"),
       /*
@@ -31,17 +29,10 @@ async function buildAll() {
        */
       path.resolve(artifactDir, "src/migrate_card_transaction_identity.ts"),
       /*
-       * The statement PDF renderer, bundled as its own entry so it can be run in a
-       * worker thread. `renderStatementPdf` is synchronous and blocks the event loop for
-       * up to 2.4 seconds at the 2,000-row cap (measured), during which this process
-       * serves nobody — including inbound 9PSB credit webhooks, which they retry only
-       * five times.
-       *
-       * Deliberately NOT imported by index.ts. A worker entry that is also reachable
-       * in-process is one careless import away from doing the work back on the main
-       * thread, which is the thing this fixes. `statementPdfOffThread.ts` locates the
-       * built file by URL at runtime and falls back to inline rendering if it is absent,
-       * so a missing bundle degrades rather than breaks.
+       * Statement PDF renderer, run in a worker thread. `renderStatementPdf` is synchronous and
+       * blocks for up to 2.4 s at the 2,000-row cap, which would stall 9PSB credit webhooks (retried
+       * only five times). Must not be imported by index.ts. `statementPdfOffThread.ts` finds the
+       * built file at runtime and falls back to inline rendering if it is missing.
        */
       path.resolve(artifactDir, "src/statementPdfWorker.ts"),
       /*
@@ -64,25 +55,9 @@ async function buildAll() {
     external: [
       "*.node",
       /*
-       * pdfkit MUST stay external. It is the textbook case this list exists for.
-       *
-       * Bundling it broke production silently and completely:
-       *
-       *   1. pdfkit -> fontkit -> @swc/helpers/cjs/_define_property.cjs could not be
-       *      resolved inside the bundle, so `import PDFDocument from "pdfkit"` threw
-       *      MODULE_NOT_FOUND at module load. statements.ts imports it at the top
-       *      level, so the process died before the server ever listened, the platform
-       *      health check failed, and the previous deploy kept serving. Nothing was
-       *      down, so nothing alerted — five subsequent merges queued up behind a
-       *      build that could never boot.
-       *
-       *   2. Even past that, pdfkit reads its standard-font metrics with a path
-       *      relative to its own package directory (data/Helvetica.afm and 13
-       *      others). Bundled, those resolve against dist/, which has no data/
-       *      directory, so every PDF would have failed with ENOENT.
-       *
-       * External means Node resolves it from node_modules at runtime, where both its
-       * font data and fontkit's own dependencies are present.
+       * pdfkit must stay external. Bundled, fontkit's @swc/helpers import fails with
+       * MODULE_NOT_FOUND at load (statements.ts imports it at top level, so the server never
+       * starts), and pdfkit's font metrics (data/*.afm) resolve against dist/ and fail with ENOENT.
        */
       "pdfkit",
       "fontkit",

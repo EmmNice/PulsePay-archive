@@ -81,14 +81,12 @@ export async function saveProviderCustomer(args: {
         provider_customer_id = EXCLUDED.provider_customer_id,
         status = COALESCE(EXCLUDED.status, provider_customers.status),
         tier   = COALESCE(EXCLUDED.tier,   provider_customers.tier),
-        -- Never let a later sync lower the recorded tier: tiers only go up, and a
-        -- Tier 1 re-sync arriving after Tier 2 must not erase the Tier 2 record.
+        -- Tiers only go up, so a late Tier 1 re-sync must not overwrite a Tier 2 record.
         synced_kyc_tier = GREATEST(
           COALESCE(EXCLUDED.synced_kyc_tier, 0),
           COALESCE(provider_customers.synced_kyc_tier, 0)
         ),
-        -- COALESCE, so an unknown verdict preserves the last known one rather than
-        -- overwriting "eligible" with "we did not ask".
+        -- An unknown verdict keeps the last known one.
         card_eligible = COALESCE(EXCLUDED.card_eligible, provider_customers.card_eligible),
         last_synced_at = now(),
         updated_at = now()

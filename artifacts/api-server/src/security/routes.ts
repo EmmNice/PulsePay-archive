@@ -116,12 +116,10 @@ function customerView(r: RecoveryRequest | null, face: { method: FaceCheckMethod
 export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): void {
   const { isAuthenticated, getUserId, requirePermission, isAdmin, limiter, auditLog } = deps;
 
-  /* ─────────────────────────── customer ─────────────────────────── */
-
   /**
-   * GET /api/security/protection — what Settings → Security shows.
+   * GET /api/security/protection: what Settings → Security shows.
    *
-   * Under DURESS this answers exactly as for an unrestricted account: nothing on the screen may
+   * Under duress this answers exactly as for an unrestricted account: nothing on the screen may
    * change. Only an explicit Emergency Lock, or a recovery support has opened, is shown.
    */
   app.get("/api/security/protection", isAuthenticated, async (req: any, res) => {
@@ -153,8 +151,8 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
   });
 
   /**
-   * POST /api/security/duress-pin — set or change the duress PIN.
-   * Proves the transaction PIN AND the account password. Refused while restricted (security/gate.ts).
+   * POST /api/security/duress-pin: set or change the duress PIN.
+   * Proves the transaction PIN and the account password. Refused while restricted (security/gate.ts).
    */
   app.post("/api/security/duress-pin", isAuthenticated, limiter, async (req: any, res) => {
     try {
@@ -209,7 +207,7 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
     } catch (e: any) { sendError(res, e, "Could not save your duress PIN."); }
   });
 
-  /** DELETE /api/security/duress-pin — remove it. Same proofs as setting it. */
+  /** DELETE /api/security/duress-pin: remove it. Same proofs as setting it. */
   app.delete("/api/security/duress-pin", isAuthenticated, limiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -234,7 +232,7 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
   });
 
   /**
-   * POST /api/security/emergency-lock — the customer locks their own account.
+   * POST /api/security/emergency-lock: the customer locks their own account.
    *
    * Only the signed-in session and an explicit confirmation: locking only ever protects the
    * customer, so it must be quick to reach in an emergency. Ends every session, this one included.
@@ -255,9 +253,8 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
         userAgent: ctx.userAgent,
       });
       /*
-       * Every stored session was destroyed by the activation, but THIS request still holds its
-       * session in memory and express-session would write it back when the response ends. Destroy
-       * it here too, so the device that pressed the button is signed out like every other.
+       * The activation destroyed every stored session, but express-session would write this
+       * request's in-memory session back on response, so destroy it here too.
        */
       await new Promise<void>((resolve) => (req.session?.destroy ? req.session.destroy(() => resolve()) : resolve()));
       res.clearCookie(USER_SESSION_COOKIE);
@@ -394,7 +391,7 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
   });
 
   /**
-   * Liveness face check (Identity system). Opens an ACCOUNT_RECOVERY session bound to THIS recovery
+   * Liveness face check (Identity system). Opens an ACCOUNT_RECOVERY session bound to this recovery
    * request and returns the hosted capture link. Only after the email code and the password.
    */
   app.post("/api/security/recovery/face/start", isAuthenticated, limiter, async (req: any, res) => {
@@ -444,7 +441,7 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
 
   /**
    * After capture: the server settles the session with the provider itself (a client verdict is
-   * ignored), then spends the single-use proof for THIS request and records the FACE step.
+   * ignored), then spends the single-use proof for this request and records the FACE step.
    */
   app.post("/api/security/recovery/face/confirm", isAuthenticated, limiter, async (req: any, res) => {
     try {
@@ -502,8 +499,6 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
     } catch (e: any) { sendError(res, e, "Could not cancel recovery."); }
   });
 
-  /* ─────────────────────────── staff ─────────────────────────── */
-
   const userSummary = async (userId: string) => {
     const u = rowsOf(await db.execute(sql`
       SELECT id, first_name, last_name, email, security_restriction, security_restricted_at,
@@ -522,7 +517,7 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
     };
   };
 
-  /** GET /api/admin/security/incidents — the security review queue. */
+  /** GET /api/admin/security/incidents: the security review queue. */
   app.get("/api/admin/security/incidents", isAdmin, requirePermission("fraud.review"), async (req: any, res) => {
     try {
       const status = String(req.query.status ?? "ACTIVE").toUpperCase();
@@ -560,7 +555,7 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
     } catch (e: any) { sendError(res, e, "Could not load security incidents."); }
   });
 
-  /** GET /api/admin/security/users/:userId — restriction, incidents, recoveries, full trail. */
+  /** GET /api/admin/security/users/:userId: restriction, incidents, recoveries, full trail. */
   app.get("/api/admin/security/users/:userId", isAdmin, requirePermission("fraud.review"), async (req: any, res) => {
     try {
       const userId = String(req.params.userId);

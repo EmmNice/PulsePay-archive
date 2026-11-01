@@ -1,13 +1,6 @@
-// What the transfer screens are allowed to offer from the clipboard.
-//
-// ## Why this is the file that matters
-//
-// Reading a clipboard means reading whatever the customer last copied, wherever they copied it — a
-// password, a one-time code, a private message. The screens never fill the field themselves; they
-// offer, and the customer taps. But an offer that is wrong often enough to need checking is worse than
-// no offer at all, because it teaches people to tap without reading.
-//
-// So the value of this feature is entirely in what it REFUSES, and that is what these tests pin.
+// What the transfer screens may offer from the clipboard. The clipboard can hold passwords, codes
+// or private messages, and a frequently wrong offer teaches people to tap without reading, so these
+// tests pin what the parser refuses.
 
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -27,7 +20,7 @@ describe("a bare account number is recognised", () => {
   });
 
   it("tolerates the spacing people actually copy", () => {
-    // Bank apps and chat messages group the digits. A customer should not have to tidy it up.
+    // Bank apps and chat messages group the digits.
     for (const copied of ["0123 456 789", "012-345-6789", "  0123456789  ", "0123\u00a0456\u00a0789"]) {
       expect(accountNumberFromClipboard(copied), copied).toBe("0123456789");
     }
@@ -53,22 +46,20 @@ describe("what it refuses, and why", () => {
   });
 
   it("never trims a longer number down to ten", () => {
-    // A 16-digit card number must not become an account number by truncation. This is the single most
-    // dangerous thing a lenient parser here could do.
+    // A 16-digit card number must never become an account number by truncation.
     expect(accountNumberFromClipboard("4111111111111111")).toBeNull();
     expect(accountNumberFromClipboard("4111 1111 1111 1111")).toBeNull();
   });
 
   it("refuses a one-time code", () => {
-    // Filtered by length, which is the robust reason — no pattern matching on the word "OTP" needed.
+    // Rejected by length, without matching on the word "OTP".
     for (const copied of ["123456", "Your PulsePay code is 483920"]) {
       expect(accountNumberFromClipboard(copied), copied).toBeNull();
     }
   });
 
   it("gives up when two numbers compete", () => {
-    // "Send 5000 to 0123456789" has an amount and an account. Guessing which is which is how the
-    // amount ends up in the account field.
+    // "Send 5000 to 0123456789" has two numbers; guessing could put the amount in the account field.
     expect(accountNumberFromClipboard("Send 5000 to 0123456789")).toBeNull();
     expect(accountNumberFromClipboard("0123456789 or 9876543210")).toBeNull();
   });
@@ -103,7 +94,7 @@ describe("when the offer is actually worth showing", () => {
   });
 
   it("stays quiet once the customer starts typing", () => {
-    // Replacing digits under somebody mid-entry is worse than letting them finish.
+    // Do not replace digits while the customer is typing.
     expect(shouldOfferClipboardAccount({ ...base, current: "01" })).toBe(false);
   });
 
@@ -116,9 +107,7 @@ describe("when the offer is actually worth showing", () => {
   });
 
   it("never offers the customer their own account number", () => {
-    // It is the most-copied number in the app — the deposit screen and the balance card both have a
-    // copy button for it — so without this the offer would appear constantly, for a transfer that
-    // cannot succeed.
+    // The customer's own number is the most-copied number in the app, and a transfer to it cannot succeed.
     expect(
       shouldOfferClipboardAccount({ ...base, ownAccountNumber: "0123456789" }),
     ).toBe(false);
@@ -156,9 +145,8 @@ describe("the screens offer rather than fill", () => {
     ) as string;
 
   /*
-   * The property that matters: `setAccountNumber` / `setIdentifier` must only ever be reached from a
-   * press handler, never from the clipboard read itself. If a future change writes the candidate
-   * straight into state, a wrong number goes into a transfer field with nobody having chosen it.
+   * `setAccountNumber` / `setIdentifier` must only be reached from a press handler, never from the
+   * clipboard read, so no number enters a transfer field without the customer choosing it.
    */
   it("only writes the number inside an onPress", () => {
     for (const [file, setter] of [
@@ -219,12 +207,8 @@ describe("the clipboard is only ever read on a transfer screen", () => {
   });
 
   /*
-   * Three screens, named explicitly, because the point of the list is that it is SHORT.
-   *
-   * Home is on it deliberately: "I copied a number and opened the app" is the actual behaviour asked
-   * for, and the transfer screens alone did not deliver it. But a clipboard read belongs only where
-   * an account number is plausibly what the customer wants — not on the bills, cards or settings
-   * screens, where reading it would be surveillance with no purpose.
+   * Home and the two transfer screens only. The clipboard is read only where an account number is
+   * plausibly what the customer wants, not on bills, cards or settings.
    */
   it("is wired into the three screens where an account number is the point, and nowhere else", () => {
     const { execSync } = require("node:child_process");
@@ -253,17 +237,8 @@ describe("the clipboard is only ever read on a transfer screen", () => {
 });
 
 
-// ── The reported bug ──────────────────────────────────────────────────────────
-//
-// "even when I tap and it take me to account number and I leave there its still showing on home and
-// again even if I press the x it still don't go"
-//
-// Both faces of one mistake. The settled list was a `useRef` inside the component, and `HomeScreen` is
-// keyed on `useScreenInstance('/')` — so leaving home and coming back, INCLUDING a tab switch,
-// remounts it and discards the ref. A dismissed number came straight back, and a number the customer
-// had already tapped was waiting for them when they returned from the transfer screen.
-//
-// The fix is that settling is recorded in module state, which no remount can throw away.
+// Settled numbers live in module state because `HomeScreen` is keyed on `useScreenInstance('/')` and
+// remounts on every return, including a tab switch, which would discard a ref.
 
 describe("a settled number stays settled", () => {
   beforeEach(() => {
@@ -282,7 +257,7 @@ describe("a settled number stays settled", () => {
   });
 
   it("survives what a remount would destroy", () => {
-    // The screen being rebuilt from scratch is exactly what broke this. Module state does not care.
+    // Module state survives the screen being rebuilt.
     markClipboardAccountSettled("0123456789");
     expect(isClipboardAccountSettled("0123456789")).toBe(true);
     // A fresh read of the store, as a newly mounted component would do.
@@ -290,8 +265,7 @@ describe("a settled number stays settled", () => {
   });
 
   it("is shared across screens, so dismissing on home settles it for the transfer screen too", () => {
-    // One store, not one per screen. Dismissing in one place and being asked again in another is the
-    // same annoyance from the customer's side.
+    // One store for all screens.
     markClipboardAccountSettled("0123456789");
     for (const current of ["", ""]) {
       expect(
@@ -341,7 +315,7 @@ describe("the hook records settling outside the state updater", () => {
   });
 
   it("never mutates the store from inside setSuggestion", () => {
-    // A state updater has to be pure — React may call it more than once.
+    // A state updater must be pure; React may call it more than once.
     const at = hook.indexOf("setSuggestion((");
     expect(at, "there should be no updater-form setSuggestion left").toBe(-1);
   });
@@ -360,8 +334,7 @@ describe("accepting from home settles before navigating away", () => {
   ) as string;
 
   it("records the acceptance before the push, not after", () => {
-    // `router.push` unmounts nothing here, but the ordering is what guarantees the number is settled
-    // even if the screen is rebuilt on the way back.
+    // Settling first keeps the number settled even if the screen is rebuilt on the way back.
     const at = home.indexOf("home-clipboard-suggestion");
     const block = home.slice(Math.max(0, at - 800), at);
     const accept = block.lastIndexOf("clipboardAccount.accept()");

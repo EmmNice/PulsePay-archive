@@ -1,24 +1,16 @@
 /**
- * 9PSB Tier 2 upgrade — field-by-field diff, and a real sandbox round-trip.
+ * Compare the 9PSB Tier 2 upgrade request we send against the provider's collection.
  *
- * `docs/9psb-waas.postman.json` (the provider's published collection) is the
- * authoritative reference. This script does NOT read our source and infer a
- * payload: it runs the real `PsbAdapter.upgradeWalletTier` and intercepts the
- * actual HTTP request at the `fetch` boundary, so what gets compared is the true
- * wire body. Reading code and assuming what it sends is exactly how the
- * `channelType` claim ended up wrong.
+ * `docs/9psb-waas.postman.json` is the reference. The script runs the real
+ * `PsbAdapter.upgradeWalletTier` and captures the request at `fetch`, so it compares the wire body.
  *
- * Two modes:
- *
- *   DRY (default) — stubs fetch, prints the field-by-field table, exits non-zero
- *   on any missing or invented field. Needs no credentials.
+ * DRY (default) stubs fetch and exits non-zero on a missing or extra field. No credentials needed.
  *
  *     pnpm tsx scripts/psb-tier2-diff.ts
  *
- *   LIVE — sends the request to the real sandbox. Requires PSB_BASE_URL,
- *   PSB_WAAS_USERNAME, PSB_WAAS_PASSWORD, PSB_WAAS_CLIENT_ID, PSB_WAAS_CLIENT_SECRET,
- *   and a real provisioned sandbox account number + BVN. Captures the exact HTTP
- *   status and response body. PII and secrets are redacted in all output.
+ * LIVE sends to the 9PSB sandbox. Needs PSB_BASE_URL, PSB_WAAS_USERNAME, PSB_WAAS_PASSWORD,
+ * PSB_WAAS_CLIENT_ID, PSB_WAAS_CLIENT_SECRET and a provisioned sandbox account number and BVN.
+ * PII and secrets are redacted in all output.
  *
  *     PSB_LIVE=1 PSB_TEST_ACCOUNT_NUMBER=... PSB_TEST_BVN=... \
  *       pnpm tsx scripts/psb-tier2-diff.ts
@@ -29,7 +21,7 @@ import { join } from "node:path";
 const ROOT = join(import.meta.dirname, "..");
 const LIVE = process.env.PSB_LIVE === "1";
 
-// ── The authoritative body, from the provider's own collection ───────────────
+// Reference body from the provider's collection.
 const collection = JSON.parse(
   readFileSync(join(ROOT, "docs", "9psb-waas.postman.json"), "utf8"),
 );
@@ -54,11 +46,9 @@ if (!upgradeReq) {
 const referenceBody: Record<string, string> = JSON.parse(upgradeReq.request.body.raw);
 const referenceUrl = String(upgradeReq.request.url?.raw ?? upgradeReq.request.url);
 
-// ── Credentials ──────────────────────────────────────────────────────────────
 /*
- * In DRY mode fetch never leaves the process, so placeholders are enough to get
- * past the `psbWaasEnabled` gate — which is computed at module load, hence set
- * BEFORE the dynamic import below.
+ * In DRY mode placeholders pass the `psbWaasEnabled` gate. It is computed at module load, so set
+ * these before the dynamic import below.
  */
 const requiredLiveVars = [
   "PSB_BASE_URL",
@@ -84,7 +74,7 @@ if (LIVE) {
   process.env.PSB_WAAS_CLIENT_SECRET ||= "dry-run";
 }
 
-// ── Intercept (or observe) the outbound request ───────────────────────────────
+// Intercept the outbound request, or observe it in LIVE mode.
 interface Seen {
   url: string;
   body: Record<string, unknown>;
@@ -130,33 +120,20 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
 }) as typeof fetch;
 
 /*
- * A real, decodable JPEG — loaded from a fixture, not inlined.
- *
- * 9PSB DECODES these images server-side. A hand-assembled base64 "JPEG" was
- * rejected with `responseCode 96` and `"Error Occurred. Bogus Huffman table
- * definition"` — a libjpeg error, not a contract error. That is a useful fact in
- * itself (it confirms the images must be genuine JPEGs, which is what the camera
- * and canvas paths in both clients produce), but as a fixture it was useless: it
- * made every run fail for a reason unrelated to the field mapping under test.
- *
- * Kept in a file because a base64 blob pasted into source cannot be eyeballed for
- * validity. `scripts/fixtures/sample-document.jpg.base64` decodes to a 772-byte
- * 96x96 JPEG with correct SOI/EOI markers, verified through a real decoder.
+ * A valid 96x96 JPEG fixture. 9PSB decodes the images server-side and rejects invalid ones with
+ * `responseCode 96` ("Bogus Huffman table definition").
  */
 const TINY_JPEG = readFileSync(
   join(ROOT, "scripts", "fixtures", "sample-document.jpg.base64"),
   "utf8",
 ).trim();
 
-// ── Run the real adapter ─────────────────────────────────────────────────────
 const { PsbAdapter } = await import("../src/payment/adapters/PsbAdapter.js");
 const adapter: any = new (PsbAdapter as any)();
 
 /*
- * A complete, valid Tier 2 bundle — the same fields the web and mobile clients now
- * collect. In LIVE mode the account number and BVN must be a real provisioned
- * sandbox wallet, or 9PSB will reject on the prerequisite rather than the payload,
- * which would tell us nothing about the field mapping.
+ * A complete Tier 2 bundle with the fields the clients collect. In LIVE mode use a provisioned
+ * sandbox wallet, or 9PSB rejects on the prerequisite rather than the payload.
  */
 const result = await adapter.upgradeWalletTier({
   accountNumber: process.env.PSB_TEST_ACCOUNT_NUMBER ?? "1100040229",
@@ -194,7 +171,6 @@ if (!upgradeSeen) {
   process.exit(1);
 }
 
-// ── Diff ─────────────────────────────────────────────────────────────────────
 const seen: Seen = upgradeSeen;
 const ours = seen.body;
 const refKeys = Object.keys(referenceBody);
@@ -243,9 +219,8 @@ if (LIVE) {
 }
 
 /*
- * Legitimately absent for a tier 2 NIN upgrade: the collection itself sends
- * `"nin": ""`; `approvalStatus` is provider-side; `idExpiryDate` is documented
- * "Optional for NIN"; `proofOfAddressVerification` belongs to tier 3.
+ * Allowed to be absent for a Tier 2 NIN upgrade: `approvalStatus` is set by the provider,
+ * `idExpiryDate` is optional for NIN, and `proofOfAddressVerification` is for Tier 3.
  */
 const ALLOWED_ABSENT = new Set(["proofOfAddressVerification", "approvalStatus", "idExpiryDate"]);
 const unexpectedMissing = missing.filter((k) => !ALLOWED_ABSENT.has(k));
@@ -261,13 +236,8 @@ console.log("\nOK — every documented field we send is in the collection, and w
 
 if (LIVE) {
   /*
-   * A successful ROUND-TRIP is not the same as a completed upgrade, and conflating
-   * the two is the bug this script helped find.
-   *
-   * 9PSB accepts a valid submission with HTTP 200 + top-level SUCCESS and puts the
-   * upgrade under review; `upgrade_status` then reports "Pending" until a human or
-   * batch approves it. So PENDING from the adapter is the CORRECT outcome here and
-   * must count as a pass. Only a provider-side rejection is a failure.
+   * 9PSB accepts a valid submission with HTTP 200 and SUCCESS, then reports "Pending" in
+   * `upgrade_status` until it is approved. PENDING is a pass; only a provider rejection fails.
    */
   const httpOk = typeof seen.status === "number" && seen.status >= 200 && seen.status < 300;
   const providerAccepted = /"status"\s*:\s*"SUCCESS"/i.test(seen.responseBody ?? "");

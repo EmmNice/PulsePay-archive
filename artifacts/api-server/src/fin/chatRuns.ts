@@ -1,19 +1,12 @@
 /*
  * One Fin question, kept long enough to survive a dropped connection.
  *
- * A phone on 2G or 3G loses its connection mid-answer often enough that the old behaviour (the
- * answer is lost, the customer asks again, the question is written into the conversation twice and
- * the model is paid for twice) was a real cost. Every attempt now carries the same `requestId`:
- *
- *   - the first attempt creates a run and does the work;
- *   - a retry while the work is in progress attaches to the same run: sentences already produced are
- *     replayed, then it follows along;
- *   - a retry after it finished gets the stored final answer at once.
- *
- * Runs are per user (a request id from another account finds nothing), kept for ten minutes after
- * they finish, and capped in number. They live in this process: the API runs one task per
- * environment, and a run lost to a restart only means the retry does the work again, which is
- * what happened on every retry before.
+ * Every attempt at a question carries the same `requestId`. The first attempt creates a run and does
+ * the work. A retry while it is in progress replays the sentences so far and then follows along; a
+ * retry after it finished gets the stored answer. This avoids a duplicate question in the
+ * conversation and a second paid model call.
+ * Runs are per user, kept ten minutes after finishing, capped in number and held in this process
+ * (one API task per environment). A run lost to a restart only means the retry does the work again.
  */
 
 import { splitSentences } from "@workspace/fin-voice";
@@ -132,8 +125,6 @@ export function runFor(userId: string, requestId: string | null): { run: FinChat
 export function clearRuns(): void {
   runs.clear();
 }
-
-/* ── Writing a run to the HTTP response ─────────────────────────────────────────────────── */
 
 export function sendFinRunAsJson(res: any, run: FinChatRun): void {
   run.subscribe({

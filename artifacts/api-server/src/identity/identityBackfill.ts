@@ -9,19 +9,11 @@ import { recordConfirmedVerification } from "./identityVault";
 type Db = typeof defaultDb;
 
 /**
- * One-off backfill for customers 9PSB verified BEFORE the vault existed.
- *
- * Evidence required, not just flags:
- *   - BVN: a VERIFIED identity_verification_sessions row — written in the same transaction as
- *     `bvn_verified` after 9PSB's SUCCESS — and an account that is not SIMULATED. Its
- *     transaction reference becomes the vault's provider reference. No session row → not backfilled
- *     (a sandbox test-mode grant that later moved through Tier 2 has none).
- *   - NIN: `nin_verified`, a NIN-type ID on file (`kyc_id_type = '1'`) and the NIN itself. There is
- *     no per-attempt snapshot for pre-vault upgrades, so this is the best evidence that exists; the
- *     record is tagged LEGACY_BACKFILL so it stays distinguishable.
- *
- * Dry run by default; reports what WOULD be written and why others are skipped. Idempotent.
- * Pages through every account by id, not just the first N.
+ * One-off backfill for customers 9PSB verified before the vault existed. Requires evidence, not flags.
+ * BVN: a VERIFIED identity_verification_sessions row and a non-SIMULATED account; its transaction
+ * reference becomes the vault's provider reference. NIN: `nin_verified`, `kyc_id_type = '1'` and the
+ * NIN itself, tagged LEGACY_BACKFILL as there is no per-attempt snapshot.
+ * Dry run by default, idempotent, and pages through every account by id.
  */
 export async function backfillIdentityVault(opts: { apply: boolean; pageSize?: number }, dbh: Db = defaultDb) {
   const pageSize = Math.min(Math.max(opts.pageSize ?? 500, 1), 2000);

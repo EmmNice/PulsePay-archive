@@ -8,10 +8,9 @@ import express from "express";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
- * The REAL onboarding KYC routes (registerRoutes: /api/kyc/tier1, /api/kyc/verify-otp,
- * /api/kyc/nin) over HTTP, against the full schema in PGlite. Only 9PSB is stubbed — the
- * PaymentService calls whose answers a test must choose. Proves the vault hooks fire at the right
- * points with the right data, and only there.
+ * The real onboarding KYC routes (/api/kyc/tier1, /api/kyc/verify-otp, /api/kyc/nin) over HTTP,
+ * against the full schema in PGlite. Only the 9PSB PaymentService calls are stubbed. Checks the
+ * vault hooks fire at the right points with the right data, and nowhere else.
  */
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
@@ -67,8 +66,8 @@ beforeAll(async () => {
 
   const { registerRoutes } = await import("../../routes/routes");
   const app = express();
-  // Each test presents its own client address, so the REAL per-IP otpLimiter (5 per 10 minutes)
-  // stays in force without one test's calls exhausting the next test's budget.
+  // Each test uses its own client address, so the real per-IP otpLimiter (5 per 10 minutes) stays
+  // on without one test exhausting the next one's budget.
   app.set("trust proxy", true);
   app.use(express.json({ limit: "6mb" }));
   // Test identity: a signed-in customer, as the session middleware would produce.

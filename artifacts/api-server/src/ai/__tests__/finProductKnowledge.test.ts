@@ -1,20 +1,9 @@
-// What Fin knows about PulsePay's own products.
+// What Fin knows about PulsePay's own products: Vault terms, early-withdrawal fees and the
+// subscription catalogue (TV and electricity only, no Netflix).
 //
-// ## The reports
-//
-// "For recurring subscriptions we only do airtime, data, and in the subscription menu you can put TV
-// and electricity — and Fin is telling me Netflix, so it's wrong. He should know all these things."
-//
-// "Make Fin know more about Pulse Vault rules and the rest, plus the fees that are charged if you
-// withdraw early."
-//
-// Both are the same gap. Fin could read a customer's Vault balances and subscriptions but knew nothing
-// about the TERMS or the CATALOGUE, so it filled the space with what a fintech usually offers. That is
-// how a customer got told about Netflix — there is no Netflix — and how "what does breaking my Vault
-// cost" went unanswered or, worse, answered with an invented figure.
-//
-// Everything asserted here is generated from the constants the product enforces, so the prompt cannot
-// state a term that is no longer true or a product that does not exist.
+// Without this Fin fills the gap with what a fintech usually offers or invents a fee. Everything
+// asserted here is generated from the constants the product enforces, so the prompt cannot state
+// a term that is no longer true or a product that does not exist.
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
@@ -54,8 +43,7 @@ describe("Fin knows the Vault terms", () => {
   });
 
   it("states the early-break fee from the constant, not from memory", () => {
-    // 2.5% today. If somebody changes the rate, this text changes with it rather than Fin
-    // confidently quoting last quarter's penalty.
+    // 2.5% today. If the rate changes, this text changes with it.
     expect(prompt).toContain(VAULT_EARLY_BREAK_PENALTY_LABEL);
     expect(prompt).toMatch(/LOCKED Vault broken BEFORE its lock date/i);
   });
@@ -81,18 +69,15 @@ describe("Fin knows the Vault terms", () => {
   });
 
   it("explains the cancellable withdrawal window", () => {
-    // The thirty-minute hold is the feature, not the delay — somebody who withdrew by mistake has a
-    // way back, and that is worth more to them than sympathy.
+    // The thirty-minute hold lets someone who withdrew by mistake undo it.
     expect(prompt).toContain(String(VAULT_PAYOUT_HOLD_MINUTES));
     expect(prompt).toMatch(/during that window the customer can cancel it/i);
   });
 
   it("refuses to project a maturity value, because there is no return to project", () => {
     /*
-     * This used to assert "never quote a rate from memory", which presupposed there was a real rate
-     * to quote from the records. There is not: `interest_rate` was written as 7.00 and never accrued
-     * or credited anywhere, so Fin was quoting 7% a year on money that only ever grows by what the
-     * customer puts in. The rate is gone from the data and the claim is gone from the prompt.
+     * `interest_rate` was stored as 7.00 but never accrued or credited, so Vaults earn no interest.
+     * The rate is gone from the data and the prompt must say so.
      */
     expect(prompt).toMatch(/NO INTEREST/);
     expect(prompt).toMatch(/no interest, no yield, no return/i);
@@ -158,8 +143,8 @@ describe("Fin stops naming services PulsePay does not sell", () => {
   });
 
   it("still reads a customer's own subscription name back to them", () => {
-    // Their label on a TV bill might say anything. Reading it back is right; concluding PulsePay
-    // sells that service is not.
+    // The customer's label on a TV bill might say anything. Read it back, but do not conclude
+    // PulsePay sells that service.
     expect(prompt).toMatch(/read the name back as they wrote it/i);
     expect(prompt).toMatch(/Do not conclude from the name that PulsePay sells that service/i);
   });

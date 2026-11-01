@@ -1,11 +1,6 @@
 /*
- * A card as staff may see it in the admin console.
- *
- * The admin card search used to strip `cvv`, `pin`, `fullPan` and `track*`, names that are not
- * columns on `virtual_cards`. The real secret columns (`fullCardNumber`, `fullCardNumberEncrypted`,
- * `cardCvv`, `cardPinHash`) were therefore sent to the browser on every search. The UI never showed
- * them, but they were in every response. This is the single place an admin card is shaped, and it
- * removes them by their real names.
+ * A card as staff may see it in the admin console. This is the only place an admin card is shaped,
+ * and it removes the secret columns of `virtual_cards` by their real names (PCI).
  */
 
 /** Columns that must never leave the server in an admin response. */

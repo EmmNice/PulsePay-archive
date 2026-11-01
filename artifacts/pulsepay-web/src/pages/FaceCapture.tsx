@@ -13,15 +13,11 @@ import {
 } from "@/lib/faceCapture";
 
 /**
- * Face capture, hosted by Smile ID's Web SDK.
- *
- * Reached two ways:
- *   - from the mobile app, in the system browser (`r=app`) — no PulsePay session here, so the page
- *     authenticates with the single-use capture token and hands the job id back by deep link;
- *   - from the signed-in web app — the page reports the job id and shows the server's decision.
- *
- * Either way this page decides nothing. The SDK's callback only says a capture was submitted; the
- * result shown comes from the server, which got it from Smile ID directly.
+ * Face capture, hosted by Smile ID's Web SDK. From the mobile app (`r=app`, system browser, no
+ * session) it authenticates with the single-use capture token and returns the job id by deep link;
+ * from the signed-in web app it reports the job id and shows the server's decision.
+ * The page decides nothing: the SDK callback only means a capture was submitted, and the result
+ * comes from the server, which gets it from Smile ID directly.
  */
 
 declare global {

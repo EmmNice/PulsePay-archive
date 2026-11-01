@@ -88,9 +88,8 @@ describe("an unauthenticated caller is turned away before ownership is considere
     expect(authMiddleware).toContain("respondUnauthorized(req, res)");
     expect(authMiddleware).not.toContain("redirect(");
     /*
-     * The one 403 is for a SIGNED-IN account that has not finished registering (onboardingGateBlocks),
-     * and it is reached only after the session's user row was found. Anyone without a session still
-     * falls through to the 401 at the end.
+     * The only 403 is for a signed-in account that has not finished registering (onboardingGateBlocks),
+     * reached after the session's user row is found. Anyone without a session falls through to the 401.
      */
     const forbidden = [...authMiddleware.matchAll(/res\.status\(403\)/g)];
     expect(forbidden).toHaveLength(1);

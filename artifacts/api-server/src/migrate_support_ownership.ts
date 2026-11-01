@@ -3,16 +3,10 @@ import { pool } from "./db.js";
 /*
  * Case ownership for staff-console agents.
  *
- * Agents sign in with staff accounts, whose ids live in staff_accounts, not users. The old foreign
- * key from assigned_to_admin_id to users.id made "Take this case" impossible for them, so it goes.
- * The holder's name is stored beside the id so the queue can show who has a case without a join
- * across two identity tables.
- *
- * customer_uploads_open is set by an agent who needs a file from the customer. While it is true the
- * customer sees an upload button on their case. customer_uploads_locked records that an agent closed
- * them, which overrides the short window after a new report.
- *
- * department routes a case or live chat to a team (see support/departments.ts).
+ * Agent ids live in staff_accounts, not users, so the foreign key from assigned_to_admin_id to
+ * users.id is dropped. The holder's name is stored beside the id to avoid a join across two identity
+ * tables. customer_uploads_open shows the customer an upload button; customer_uploads_locked
+ * overrides the short window after a new report. department routes to a team (support/departments.ts).
  */
 export function supportOwnershipCommands(): string[] {
   return [

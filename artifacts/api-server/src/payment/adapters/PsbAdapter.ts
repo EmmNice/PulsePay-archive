@@ -1,10 +1,10 @@
 /**
- * PsbAdapter — IPaymentProvider implementation backed by 9PSB WAAS.
+ * IPaymentProvider implementation backed by 9PSB WAAS.
  *
  * Routing (confirmed against "WALLET AS A SERVICE - BUEZ Final" Postman collection):
  *   getBanks               → GET  /api/v1/get_banks
  *   verifyBankAccount      → POST /api/v1/other_banks_enquiry
- *   disburseFunds          → POST /api/v1/wallet_other_banks  (PSB_BASE_URL — confirmed by 9PSB 2026-08-04, same host as everything else)
+ *   disburseFunds          → POST /api/v1/wallet_other_banks  (same PSB_BASE_URL host)
  *   getDisbursementStatus  → POST /api/v1/wallet_requery      (body: {transactionId})
  *   verifyTransaction      → POST /api/v1/wallet_requery
  *   checkProviderHealth    → POST /api/v1/authenticate (token check)
@@ -15,17 +15,10 @@
  *
  * Identity:
  *   verifyBvn              → POST /api/v1/identity/initiate with `bvn` (OTP, or
- *                            FACIAL when a selfie is supplied). This line previously
- *                            read "POST /api/v1/get_wallet (§16 existence pre-check
- *                            only)", which is not what the method does.
- *   verifyNin              → POST /api/v1/identity/initiate with `nin` (implemented
- *                            below). This line previously read "UNSUPPORTED (no such
- *                            endpoint)" while the method underneath called it — the
- *                            endpoint is in 9PSB's Postman collection and 9PSB have
- *                            confirmed its OTP behaviour. NOTE: 9PSB have also
- *                            confirmed standalone NIN verification is unavailable in
- *                            the SANDBOX, so no customer route calls this today —
- *                            Tier 2 rides on §6a wallet_upgrade instead.
+ *                            FACIAL when a selfie is supplied).
+ *   verifyNin              → POST /api/v1/identity/initiate with `nin`. 9PSB say
+ *                            standalone NIN verification is unavailable in sandbox,
+ *                            so no customer route calls it; Tier 2 uses §6a wallet_upgrade.
  *
  * Inbound notifications:
  *   confirmInflow          → POST /api/v1/notification_requery (§15)
@@ -42,11 +35,7 @@ import {
   isKycIdTypeCode,
   listKycIdTypes,
 } from "../../kyc-id-types.js";
-/*
- * 9PSB's own per-image base64 limit, from the shared Tier 2 package rather than
- * restated here. Both clients validate against the same constant, so a bundle that
- * passes in the app cannot be rejected by this check for a different number.
- */
+// 9PSB's per-image base64 limit, shared with the clients via the Tier 2 package.
 import { PSB_IMAGE_MAX_BASE64_CHARS, base64CharLength } from "@workspace/kyc-tier2";
 import { classifyProviderError, UnsupportedOperationError, ValidationError } from "../types/errors.js";
 import type { IPaymentProvider, ProviderName } from "../types/IPaymentProvider.js";
@@ -79,19 +68,9 @@ const PROVIDER: ProviderName = "psb" as ProviderName;
 
 /**
  * What an `identity/initiate` answer proves about the customer.
- *
- * Reported: a customer skipped the selfie on "Verify your BVN", tapped Verify, and went straight
- * to the dashboard with an account number — no selfie, and no code. The adapter treated ANY
- * `SUCCESS` as verified, including one for a request made in OTP mode, and treated a missing
- * `validated` flag as true. In OTP mode the code sent to the BVN phone IS the proof that the
- * person holding the app owns the BVN; a `SUCCESS` that skips it proves nothing about who is
- * holding the phone, only that the BVN exists.
- *
- * So:
- *  - FACIAL counts only with an explicit `validated: true` — the selfie matched the BVN photo.
- *  - OTP never completes here. A `SUCCESS` is downgraded to `PENDING`, so the customer is asked
- *    for the code, and verification completes only through identity/verify-otp.
- *  - Anything else passes through unchanged.
+ * FACIAL succeeds only with an explicit `validated: true`. OTP `SUCCESS` becomes `PENDING`,
+ * since only the code (via identity/verify-otp) proves the person holds the BVN phone.
+ * Other statuses pass through.
  */
 export function bvnInitiateOutcome(
   requested: "OTP" | "FACIAL",
@@ -107,22 +86,12 @@ export class PsbAdapter implements IPaymentProvider {
   readonly providerName: ProviderName = PROVIDER;
 
   /**
-   * Declared false rather than left undefined.
-   *
-   * 9PSB publishes no card-issuance API, so every card method below throws
-   * `UnsupportedOperationError` — merchant tokens included. Omitting this field leaves
-   * `merchantTokensSupported` reading `undefined`, and the product then OFFERS the feature and
-   * discovers it does not exist by calling it, which surfaced to a customer as a retry prompt on
-   * their own Connected Subscriptions screen for an API that has never existed.
-   *
-   * An adapter that cannot do something should say so, not stay silent and let the caller find
-   * out.
+   * 9PSB has no card-issuance API, so merchant tokens are unsupported. Declared explicitly
+   * because `undefined` makes the product offer the feature.
    */
   readonly supportsMerchantTokens = false;
 
-  // ── Wallet (open_wallet → maps to VirtualAccountDTO) ─────────────────────
-  // 9PSB open_wallet creates a numbered wallet account (accountNumber returned).
-  // We map it to VirtualAccountDTO so PaymentService can route transparently.
+  // 9PSB open_wallet creates a numbered wallet, mapped to VirtualAccountDTO for PaymentService.
 
   async createVirtualAccount(params: {
     accountReference: string;
@@ -131,7 +100,7 @@ export class PsbAdapter implements IPaymentProvider {
     customerName:     string;
     bvn?:             string;
     // Extended fields passed through metadata by PulsePay registration flow:
-    /** ISO `yyyy-MM-dd`, `yyyy/MM/dd`, or legacy `dd/MM/yyyy` — converted to 9PSB's `dd/MM/yyyy` wire format here. */
+    /** ISO `yyyy-MM-dd`, `yyyy/MM/dd`, or legacy `dd/MM/yyyy`; converted to 9PSB's `dd/MM/yyyy` here. */
     dateOfBirth?:     string;
     /** 9PSB code: 0 = Male, 1 = Female. */
     gender?:          number;
@@ -158,10 +127,8 @@ export class PsbAdapter implements IPaymentProvider {
       const lastName   = params.lastName   ?? nameParts.slice(-1)[0]  ?? "";
       const otherNames = params.otherNames ?? nameParts.slice(0, -1).join(" ") ?? "";
 
-      // Format conversion happens HERE, at the provider boundary — the app
-      // stores ISO dates and human-readable genders; 9PSB requires `DD/MM/YYYY`
-      // and 0=Male/1=Female. Both throw rather than guess, because a silently
-      // wrong DOB or gender is a KYC data-integrity failure.
+      // Convert to 9PSB's `DD/MM/YYYY` and 0=Male/1=Female at the boundary. Both throw
+      // rather than guess, because a wrong DOB or gender is a KYC data error.
       const dateOfBirth = toPsbDateOfBirth(params.dateOfBirth ?? "");
       const gender = toPsbGender(params.gender ?? params.genderLabel);
 
@@ -223,15 +190,9 @@ export class PsbAdapter implements IPaymentProvider {
     }
   }
 
-  // ── Identity — POST /api/v1/identity/initiate ────────────────────────────
-  //
-  // RESTORED 2026-08-12. These endpoints are real (confirmed in the official
-  // Postman collection with 8 + 4 saved responses); an earlier audit wrongly
-  // deleted them because they're absent from the v3.0 PDF's numbered sections.
-  //
-  // OTP mode returns PENDING with a maskedPhone — identity is NOT yet proven.
-  // Callers MUST treat PENDING as unverified and complete the flow via
-  // completeIdentityOtp(). Auto-upgrading on PENDING is a KYC control failure.
+  // POST /api/v1/identity/initiate. It is in 9PSB's Postman collection, not the v3.0 PDF.
+  // OTP mode returns PENDING with a maskedPhone: treat it as unverified until
+  // completeIdentityOtp() succeeds. Upgrading on PENDING breaks KYC controls.
   async verifyBvn(params: {
     bvn:         string;
     name:        string;
@@ -270,13 +231,12 @@ export class PsbAdapter implements IPaymentProvider {
           identityType:   d?.type,
           gender:         d?.gender,
           address:        d?.address,
-          // For the Identity Vault: the number 9PSB says it verified (checked against the one the
-          // customer submitted) and the rest of the returned profile.
+          // For the Identity Vault: the number 9PSB verified and the rest of its profile.
           identityNo:     d?.identityNo,
           middleName:     d?.middleName,
           email:          d?.email,
-          // Exactly what 9PSB returned — `phoneNumber` above falls back to the submitted number,
-          // which must never be recorded as provider-verified.
+          // Exactly what 9PSB returned. `phoneNumber` above falls back to the submitted number,
+          // which must not be recorded as provider-verified.
           providerProfile: d
             ? { firstName: d.firstName, lastName: d.lastName, middleName: d.middleName, dateOfBirth: d.dateOfBirth,
                 gender: d.gender, phoneNumber: d.phoneNumber, email: d.email, address: d.address }
@@ -289,9 +249,8 @@ export class PsbAdapter implements IPaymentProvider {
   }
 
   /**
-   * NIN verification — same endpoint, `nin` instead of `bvn`.
-   * 9PSB requires the customer's phone number, so it is demanded rather than
-   * fabricated.
+   * NIN verification on the same endpoint, with `nin` instead of `bvn`.
+   * 9PSB requires the customer's phone number.
    */
   async verifyNin(
     nin: string,
@@ -336,7 +295,7 @@ export class PsbAdapter implements IPaymentProvider {
 
   /**
    * Complete the OTP leg of an identity verification.
-   * POST /api/v1/identity/verify-otp — only a SUCCESS here proves identity.
+   * POST /api/v1/identity/verify-otp. Only a SUCCESS here proves identity.
    */
   async completeIdentityOtp(
     transactionRef: string,
@@ -356,14 +315,9 @@ export class PsbAdapter implements IPaymentProvider {
   }
 
   /**
-   * §6a UPGRADE ACCOUNT — POST /api/v1/wallet_upgrade
-   *
-   * This is the REAL path to tier 2/3, and the only thing that may raise a
-   * user's tier. The doc marks a large document bundle mandatory (userPhoto,
-   * idCardFront, address parts, signature, utilityBill, nearestLandmark…), so
-   * we validate the mandatory set up-front and return a precise FAILED result
-   * rather than firing an incomplete request and surfacing an opaque provider
-   * error. `proofOfAddressVerification` is additionally mandatory for tier 3.
+   * Upgrade a wallet to tier 2 or 3 via §6a POST /api/v1/wallet_upgrade, the only path that raises a tier.
+   * Mandatory documents are validated locally so failures name the field; tier 3 also needs
+   * `proofOfAddressVerification`.
    */
   async upgradeWalletTier(params: {
     accountNumber: string;
@@ -378,29 +332,11 @@ export class PsbAdapter implements IPaymentProvider {
     const d = params.documents ?? {};
 
     /*
-     * idType is a numeric code, not a label. WaaS v3.1 §6a settles this:
-     *
-     *   1 – National ID (NIN)   ← recommended by 9PSB
-     *   2 – Driver's Licence
-     *   3 – Voter's Card
-     *   4 – International Passport
-     *
-     * Nothing here previously constrained it: `d.idType` was passed straight
-     * through, so the value depended entirely on whatever the caller happened to
-     * send. That is why Tier 2 upgrades were rejected with no useful reason —
-     * plausible-looking labels ("NIN", "NATIONAL_ID", "National ID") are all
-     * invalid, and the provider answers with a generic parameter error rather than
-     * naming the field. Validating locally turns a provider rejection into a
-     * message that says what the value must be.
+     * idType is a numeric code (WaaS v3.1 §6a): 1 NIN (recommended by 9PSB), 2 Driver's Licence,
+     * 3 Voter's Card, 4 International Passport. 9PSB rejects labels with a generic error, so
+     * validate locally.
      */
-    /*
-     * The codes come from `kyc-id-types.ts`, which declares itself the single
-     * source of truth for them. This function used to keep its own private copy of
-     * the same four codes, which made that claim false: a change to one map and not
-     * the other yields a request that passes our validation and is rejected by the
-     * provider, or one the customer-facing route rejects while the provider would
-     * have accepted it. Same values, two places, no test that they agree.
-     */
+    // Codes come from `kyc-id-types.ts`, the single source of truth.
     const idType = String(d.idType ?? DEFAULT_KYC_ID_TYPE).trim();
     if (!isKycIdTypeCode(idType)) {
       return {
@@ -413,16 +349,13 @@ export class PsbAdapter implements IPaymentProvider {
       };
     }
 
-    // Mandatory per doc §6a. Listed explicitly so the failure message tells the
-    // caller exactly what to collect instead of a generic provider rejection.
+    // Mandatory per §6a, listed so the failure message names what is missing.
     const required: Array<[string, unknown]> = [
       ["userPhoto", d.userPhoto],
       ["idNumber", d.idNumber],
       ["idIssueDate", d.idIssueDate],
       ["idCardFront", d.idCardFront],
-      // §6a lists idCardBack as Mandatory for the JSON endpoint (it is Optional
-      // only on the multipart variant §6b). It was missing from this list, so a
-      // request could pass our own validation and then be rejected by 9PSB.
+      // Mandatory on the JSON endpoint (§6a); optional only on multipart §6b.
       ["idCardBack", d.idCardBack],
       ["houseNumber", d.houseNumber],
       ["streetName", d.streetName],
@@ -434,15 +367,7 @@ export class PsbAdapter implements IPaymentProvider {
       ["utilityBill", d.utilityBill],
       ["nearestLandmark", d.nearestLandmark],
     ];
-    /*
-     * idExpiryDate is "Mandatory, Optional for NIN" (§6a). A NIN does not expire,
-     * so requiring it for type 1 would make Tier 2 impossible; not requiring it
-     * for the other three guarantees a provider rejection.
-     *
-     * Read from `requiresExpiry` rather than re-testing `idType !== "1"`, so the
-     * rule lives with the codes it describes instead of being restated as a magic
-     * literal here.
-     */
+    // idExpiryDate is mandatory except for NIN, which does not expire (§6a).
     if (KYC_ID_TYPES[idType].requiresExpiry) {
       required.push(["idExpiryDate", d.idExpiryDate]);
     }
@@ -460,19 +385,8 @@ export class PsbAdapter implements IPaymentProvider {
     }
 
     /*
-     * 9PSB cap each base64 image at 100,000 characters, in writing: "if you are
-     * using Base64 to pass the image, the character length should not exceed 100,000
-     * characters."
-     *
-     * Checked here for the same reason every other §6a rule is checked here — the
-     * provider answers an oversized bundle with a generic error that does not name
-     * the field, and five images make "which one" the entire question. This names
-     * each offender and by how much.
-     *
-     * It is a real ceiling, not a formality: our own clients previously allowed
-     * 1.6 MB per image (~2.13M characters, 21x over), and the successful sandbox
-     * round-trip used a 772-byte fixture — about 1,030 characters — so nothing in
-     * the proven path ever approached the limit.
+     * 9PSB cap each base64 image at 100,000 characters. Their rejection does not name the
+     * field, so name each oversized image here.
      */
     const oversized = (
       [
@@ -502,13 +416,7 @@ export class PsbAdapter implements IPaymentProvider {
       };
     }
 
-    /*
-     * Normalise the document dates before they reach the provider.
-     *
-     * These were the only 9PSB dates sent unvalidated — see `toPsbIdDate`. A
-     * malformed date now fails here, naming the field, instead of becoming an
-     * opaque provider rejection that looks like a KYC problem.
-     */
+    // Normalise document dates (`toPsbIdDate`) so a malformed date fails here, naming the field.
     let idIssueDate: string;
     let idExpiryDate: string | undefined;
     try {
@@ -528,19 +436,8 @@ export class PsbAdapter implements IPaymentProvider {
         bvn: params.bvn,
         nin: params.nin,
         accountName: params.accountName,
-        /*
-         * `channelType` IS part of the provider's contract.
-         *
-         * This comment previously claimed the opposite — "it is our own invention…
-         * a candidate cause of upgrade rejections" — and named it as the first
-         * thing to try removing when Tier 2 failed. That was wrong, and wrong in
-         * the expensive direction: it pointed debugging at a correct field.
-         * 9PSB's own Postman collection ("WALLET AS A SERVICE - BUEZ Final",
-         * WALLET / wallet Upgrade) lists `channelType` in the request body
-         * alongside accountNumber, bvn, nin, accountName, phoneNumber, tier and
-         * email. See docs/9psb-waas.postman.json, which is that collection
-         * committed verbatim.
-         */
+        // `channelType` is part of the provider's contract. 9PSB's wallet Upgrade request
+        // lists it (docs/9psb-waas.postman.json).
         channelType: "WAAS",
         phoneNumber: params.phoneNumber,
         tier: params.tier,
@@ -564,53 +461,19 @@ export class PsbAdapter implements IPaymentProvider {
         placeOfBirth: d.placeOfBirth,
         proofOfAddressVerification: d.proofOfAddressVerification,
         /*
-         * `approvalStatus` — omitted unless explicitly configured, and refused outright
-         * in production. See ../../psb-upgrade-approval.ts for why.
-         *
-         * 9PSB list this field in their own collection with no documented vocabulary,
-         * and they have said Tier 2 can be completed automatically in the sandbox. This
-         * is the most plausible mechanism, so it is wired as configuration: the moment
-         * they name the value it can be set and tested without a code change.
-         *
-         * Spread rather than assigned, so an unset variable sends NO key at all. A
-         * literal `approvalStatus: undefined` would still serialise the property on some
-         * paths, and offering the provider an empty approval state is a different
-         * request from not mentioning approval.
+         * `approvalStatus` is sent only when configured and is refused in production
+         * (../../psb-upgrade-approval.ts). 9PSB document no values for it. Spread so an
+         * unset value sends no key at all.
          */
         ...(upgradeApprovalStatus() ? { approvalStatus: upgradeApprovalStatus() } : {}),
       });
 
       /*
-       * A submit response is an ACKNOWLEDGEMENT, not a completed upgrade.
-       *
-       * This previously mapped a top-level `status: "SUCCESS"` straight to SUCCESS,
-       * and the caller grants `kycTier: 2` on SUCCESS. Observed sandbox response to
-       * a valid tier 2 submission (2026-08-18, account 11000901xx):
-       *
-       *   HTTP 200
-       *   { "status": "SUCCESS",
-       *     "message": "Wallet Upgrade request Submitted!",
-       *     "data": { "message": "Your request is now under review",
-       *               "status": "Successful" } }
-       *
-       * and `POST /api/v1/upgrade_status` for the same account immediately after:
-       *
-       *   { "status": "SUCCESS", "message": "Status request successful",
-       *     "data": { "message": "Pending", "status": "Successful" } }
-       *
-       * So the provider's top-level SUCCESS means "we accepted your request"; the
-       * upgrade itself is PENDING. Mapping that to SUCCESS raised the customer to
-       * Tier 2 — higher transfer limits and USD card eligibility — on a KYC upgrade
-       * 9PSB had not approved. The comment that used to sit here stated the correct
-       * intent ("an accepted-but-unreviewed upgrade surfaces later via the §9b
-       * webhook") but the condition did not implement it, because acceptance and
-       * completion are both reported as SUCCESS.
-       *
-       * Tier is therefore granted ONLY on an explicit completion signal. Everything
-       * else is PENDING, and the §9b webhook (confirmed against `upgrade_status`)
-       * promotes it. Erring towards PENDING is the safe direction: a tier granted
-       * late is an inconvenience, a tier granted on an unapproved upgrade is a
-       * compliance failure.
+       * 9PSB return top-level SUCCESS when they accept the request
+       * ("Wallet Upgrade request Submitted!", data "Your request is now under review"); the upgrade
+       * is still pending. The caller grants the tier on SUCCESS, so return SUCCESS only on an
+       * explicit completion signal.
+       * Everything else is PENDING, and the §9b webhook (confirmed via `upgrade_status`) raises the tier.
        */
       const status = String(res?.status ?? "").toUpperCase();
       const detail = `${res?.data?.message ?? ""} ${res?.data?.status ?? ""}`.toLowerCase();
@@ -631,21 +494,10 @@ export class PsbAdapter implements IPaymentProvider {
   }
 
   /**
-   * §14/§15 — the DEDICATED tier-2 → tier-3 upgrade, `POST /walletUpgrade-tier3-base64`.
-   *
-   * 9PSB stated (15 Sep) that an already-tier-2 wallet moves up through a separate endpoint that
-   * takes only `{accountNumber, bvn, nin, proofOfAddressVerification}` — not the full §6a bundle.
-   * This is the standard path for a customer who completed tier 2 earlier; the combined
-   * `wallet_upgrade` with `tier:"3"` remains for a one-step tier-3 that also supplies the tier-2
-   * documents, and is left untouched.
-   *
-   * The same three guards `upgradeWalletTier` applies are applied here, and for the same reason —
-   * the provider answers a bad request with an opaque error that names no field:
-   *   · proof of address is mandatory and must be present;
-   *   · every base64 image is held to 9PSB's 100,000-character ceiling;
-   *   · a submit response is an ACKNOWLEDGEMENT, not a completed upgrade — SUCCESS is returned only
-   *     on an explicit completion signal, everything else is PENDING, and the tier is raised by the
-   *     §9b webhook once `upgrade_status` confirms it. Never grant tier 3 on the submit response.
+   * Upgrade a tier-2 wallet to tier 3 via §14/§15 `POST /walletUpgrade-tier3-base64`.
+   * It takes only accountNumber, bvn, nin and proofOfAddressVerification. Same guards as
+   * `upgradeWalletTier`: proof of address required, 100,000-character image cap, and a submit
+   * response is PENDING unless it signals completion. The §9b webhook raises the tier.
    */
   async upgradeWalletToTier3(params: {
     accountNumber: string;
@@ -687,11 +539,7 @@ export class PsbAdapter implements IPaymentProvider {
         proofOfAddressVerification: proof,
       });
 
-      /*
-       * Identical mapping to `upgradeWalletTier`: acceptance is PENDING, only an explicit
-       * completion is SUCCESS. Erring toward PENDING is the safe direction — a tier granted late is
-       * an inconvenience; a tier granted on an unapproved upgrade is a compliance failure.
-       */
+      // Same mapping as `upgradeWalletTier`: only an explicit completion is SUCCESS.
       const status = String(res?.status ?? "").toUpperCase();
       const detail = `${res?.data?.message ?? ""} ${res?.data?.status ?? ""}`.toLowerCase();
       const completed = /\b(completed|approved|upgraded)\b/.test(detail);
@@ -709,7 +557,6 @@ export class PsbAdapter implements IPaymentProvider {
     }
   }
 
-  // ── Banks ─────────────────────────────────────────────────────────────────
   async getBanks(forceRefresh?: boolean): Promise<BankDTO[]> {
     try {
       const banks = await psb.getBanks(forceRefresh);
@@ -721,9 +568,8 @@ export class PsbAdapter implements IPaymentProvider {
 
   async verifyBankAccount(accountNumber: string, bankCode: string): Promise<BankAccountDTO> {
     try {
-      // Routes 9PSB's own NUBANs (120001) to wallet_enquiry rather than over NIBSS.
-      // See resolveBankAccountName — the branch is deliberately in the provider module
-      // so this seam and psb-transfers.ts cannot disagree about it.
+      // 9PSB's own NUBANs (120001) go to wallet_enquiry, not NIBSS. The branch lives in
+      // resolveBankAccountName so this and psb-transfers.ts agree.
       const r = await psb.resolveBankAccountName(accountNumber, bankCode);
       return {
         accountNumber: r.accountNumber,
@@ -735,7 +581,6 @@ export class PsbAdapter implements IPaymentProvider {
     }
   }
 
-  // ── Disbursements ─────────────────────────────────────────────────────────
   async disburseFunds(params: {
     amount:                   number;
     reference:                string;
@@ -744,7 +589,7 @@ export class PsbAdapter implements IPaymentProvider {
     destinationAccountNumber: string;
     currency?:                string;
     sourceAccountNumber:      string;
-    /** Mandatory at 9PSB — see IPaymentProvider.disburseFunds and walletToOtherBank. */
+    /** Mandatory at 9PSB; see IPaymentProvider.disburseFunds and walletToOtherBank. */
     destinationAccountName:   string;
     idempotencyKey?:          string;
   }): Promise<DisbursementDTO> {
@@ -778,16 +623,8 @@ export class PsbAdapter implements IPaymentProvider {
   }
 
   /**
-   * Build the §8 TSQ body. All five fields are mandatory per the doc, so a
-   * missing one is a hard error here rather than an opaque 9PSB rejection.
-   */
-  /**
-   * Build the TSQ body.
-   *
-   * `transactionId` alone is a valid request (proven by the official Postman
-   * collection), so this never rejects a caller that only holds a reference.
-   * The PDF's additional §8 fields are attached opportunistically when the
-   * caller supplied them.
+   * Build the TSQ body. `transactionId` alone is valid (per the Postman collection);
+   * the other §8 fields are added when the caller has them.
    */
   private buildRequeryParams(
     reference: string,
@@ -817,7 +654,7 @@ export class PsbAdapter implements IPaymentProvider {
         reference,
         paymentReference: r.reference || reference,
         status:           psb.mapDisbursementStatus(r.responseCode),
-        // Echo back the amount we queried with — requery does not restate it.
+        // Echo the queried amount; requery does not return it.
         amount:           ctx?.amount ?? 0,
         fee:              0,
         narration:        r.responseMessage,
@@ -832,7 +669,6 @@ export class PsbAdapter implements IPaymentProvider {
     }
   }
 
-  // ── Transaction Verification ──────────────────────────────────────────────
   async verifyTransaction(
     transactionReference: string,
     ctx?: TransactionQueryContext,
@@ -855,7 +691,7 @@ export class PsbAdapter implements IPaymentProvider {
     }
   }
 
-  // ── Card Payments — UNSUPPORTED ───────────────────────────────────────────
+  // Card payments, virtual cards, customers and merchant tokens: unsupported by 9PSB.
   async initializeCardPayment(): Promise<CardPaymentInitDTO> {
     throw new UnsupportedOperationError(PROVIDER, "initializeCardPayment");
   }
@@ -863,7 +699,6 @@ export class PsbAdapter implements IPaymentProvider {
     throw new UnsupportedOperationError(PROVIDER, "verifyCardPayment");
   }
 
-  // ── Virtual Cards — UNSUPPORTED ───────────────────────────────────────────
   async createVirtualCard(): Promise<VirtualCardDTO> {
     throw new UnsupportedOperationError(PROVIDER, "createVirtualCard");
   }
@@ -892,7 +727,6 @@ export class PsbAdapter implements IPaymentProvider {
     throw new UnsupportedOperationError(PROVIDER, "getCardTransactions");
   }
 
-  // ── Customer Management — UNSUPPORTED ─────────────────────────────────────
   async createCustomer(): Promise<CustomerDTO> {
     throw new UnsupportedOperationError(PROVIDER, "createCustomer");
   }
@@ -904,9 +738,7 @@ export class PsbAdapter implements IPaymentProvider {
   }
 
   /**
-   * Not applicable: this provider issues no cards, so it holds no card customer
-   * to attach KYC to. Throwing rather than no-op'ing keeps the sync's "nothing to
-   * do here" distinct from "submitted successfully".
+   * Not applicable, since 9PSB issues no cards. Throws so the sync can tell this apart from success.
    */
   async submitCustomerKyc(_params: {
     customerId: string;
@@ -918,7 +750,6 @@ export class PsbAdapter implements IPaymentProvider {
     throw new UnsupportedOperationError(PROVIDER, "terminateCustomerCards");
   }
 
-  // ── Merchant Tokens — UNSUPPORTED ─────────────────────────────────────────
   async listMerchantTokens(): Promise<MerchantTokenDTO[]> {
     throw new UnsupportedOperationError(PROVIDER, "listMerchantTokens");
   }
@@ -926,12 +757,11 @@ export class PsbAdapter implements IPaymentProvider {
     throw new UnsupportedOperationError(PROVIDER, "revokeMerchantToken");
   }
 
-  // ── Webhooks — UNSUPPORTED (9PSB uses inbound notifications, not signed webhooks) ──
+  // Unsupported: 9PSB uses inbound notifications, not signed webhooks.
   async processWebhook(): Promise<WebhookEventDTO> {
     throw new UnsupportedOperationError(PROVIDER, "processWebhook");
   }
 
-  // ── Health ────────────────────────────────────────────────────────────────
   async checkProviderHealth(): Promise<HealthCheckDTO> {
     if (!psb.psbWaasEnabled) {
       return { provider: PROVIDER, healthy: false, latencyMs: 0, message: "9PSB WAAS not configured" };

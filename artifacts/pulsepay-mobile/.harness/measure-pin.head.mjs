@@ -1,23 +1,12 @@
 /**
  * Measure and screenshot the two PIN contexts in a real layout engine.
  *
- * ## Why the payload is inlined instead of read from disk
+ * The Playwright runner has no `node:fs` or dynamic import and cannot reach the sandbox over the
+ * network or `file://`, so the page is inlined as a gzipped base64 string and unpacked with
+ * `DecompressionStream`. `build-measure-pin.sh` joins this header, the payload line and the footer.
  *
- * The Playwright snippet runner has no `node:fs` and no dynamic import, and the browser process is
- * in a different network namespace from the sandbox — `127.0.0.1:PORT` is ERR_CONNECTION_REFUSED and
- * `file://` is blocked. So the page has to arrive as a STRING inside this file.
- *
- * The rendered comparison is ~40 kB, which is too long to be practical as a literal. Gzipped and
- * base64'd it is ~8.8 kB, and the browser can undo both with `DecompressionStream` — a platform API,
- * no library. `build-measure-pin.sh` concatenates this header, the payload line and the footer.
- *
- * ## What it measures
- *
- * The distance from the bottom of the `0` key to the bottom of the phone frame, in each context.
- * That single number is what four rounds of this complaint were really about: it was NEGATIVE in the
- * card gate (the key was under the floating tab bar, so a PIN containing a zero could not be typed),
- * and then ~106pt on the schedule screen, which has no tab bar — a band of dead space that lifted
- * the keypad away from the thumb and made the prompt read as a different design.
+ * The key figure is the gap from the bottom of the `0` key to the bottom of the phone frame. It
+ * must not be negative (key hidden under the tab bar) or leave a large dead band.
  */
 async (page) => {
   const payload = PAYLOAD_GOES_HERE;
@@ -47,12 +36,8 @@ async (page) => {
       const zero = keys.length ? keys[keys.length - 1].getBoundingClientRect() : null;
 
       /*
-       * The rounded panel: rounded at the TOP ONLY, which is what makes it a sheet.
-       *
-       * The first version of this took "top-left radius > 20" and silently matched the lock mark
-       * instead — a 56pt circle has a 28pt radius. It reported the gate's panel as 56pt tall, and
-       * that number looked plausible enough to quote. Requiring square bottom corners distinguishes
-       * a sheet from a circle.
+       * The sheet: rounded at the top only. Requiring square bottom corners stops it matching the
+       * 56pt lock circle, which also has a radius over 20.
        */
       const panel = [...frame.querySelectorAll('div')].find((e) => {
         const s = getComputedStyle(e);
@@ -71,9 +56,8 @@ async (page) => {
       });
 
       /*
-       * Scoped to THIS frame. Querying the document found the gate's bar while measuring the payment
-       * frame — the two frames sit side by side at the same vertical offset, so a coordinate test
-       * cannot tell them apart. It reported `hasTabBar: true` for a scene that has none.
+       * Scoped to this frame. The frames sit side by side at the same height, so a document-wide
+       * query or coordinate test would find the other frame's tab bar.
        */
       const ownBar = frame.querySelector('[data-harness="tab-bar"]');
       const barTop = ownBar ? ownBar.getBoundingClientRect().top : null;

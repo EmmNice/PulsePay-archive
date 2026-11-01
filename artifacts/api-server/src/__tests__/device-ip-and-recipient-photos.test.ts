@@ -1,6 +1,6 @@
 /*
  * (1) Sign-in alerts name the phone, not the app's HTTP library ("okhttp/4.12.0").
- * (2) The address is the visitor's, not the Cloudflare edge ("172.71.182.157") — and cannot be
+ * (2) The address is the visitor's, not the Cloudflare edge ("172.71.182.157"), and cannot be
  *     chosen by sending a header.
  * (3) Recipient photos go only to people who have already paid that recipient.
  */

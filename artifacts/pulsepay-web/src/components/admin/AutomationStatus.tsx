@@ -5,9 +5,8 @@ import { apiRequest } from "@/lib/queryClient";
 import { Skeleton } from "@/components/ui/skeleton";
 
 /*
- * Is the automation actually running? Read from scheduled_job_runs (api-server/src/cron-utils.ts):
- * every background job records its last success, outcome, error and run count there, and the claim
- * is a database lease, so this is the real schedule rather than a log line.
+ * Background job health, read from scheduled_job_runs (api-server/src/cron-utils.ts). Each job
+ * records its last success, outcome, error and run count there, and the claim is a database lease.
  */
 
 interface Job {

@@ -35,8 +35,7 @@ beforeAll(async () => {
     CREATE TABLE users (
       id text PRIMARY KEY, email text, first_name text, last_name text, middle_name text,
       phone text, address text, profile_image_url text, password_hash text,
-      -- The statement prints the account class in its metadata block, so
-      -- assembleStatement selects it and Drizzle names it in the SQL.
+      -- The statement prints the account class, so assembleStatement selects it.
       account_type text DEFAULT 'INDIVIDUAL',
       created_at timestamp DEFAULT now(), updated_at timestamp DEFAULT now(),
       postal_code                   varchar,
@@ -52,10 +51,9 @@ beforeAll(async () => {
       id serial PRIMARY KEY, user_id text NOT NULL, account_reference text,
       account_name text, account_number text, bank_name text, bank_code text,
       all_accounts text, contract_code text,
-      -- Mirrors the model: which integration opened the account, and whether the row is
-      -- live. The statement query filters on both, so a legacy or retired account cannot
-      -- be printed on an official document. Default 'legacy' matches production and
-      -- fails closed.
+      -- Which integration opened the account and whether the row is live. The statement
+      -- query filters on both, so legacy or retired accounts are never printed. Default
+      -- 'legacy' matches production and fails closed.
       provider text NOT NULL DEFAULT 'legacy',
       provider_tier text,
       provider_tier_checked_at timestamp,
@@ -90,9 +88,8 @@ beforeAll(async () => {
       wholesale_cost numeric(12,2), net_margin numeric(12,2),
       reference_id text, description text, created_at timestamp DEFAULT now()
     );
-    -- Read only to name the other party on a transfer line, which is why just the
-    -- recipient's name and bank appear here. The counterparty's account number is
-    -- deliberately absent: nothing in the statement path may select it.
+    -- Read only to name the other party on a transfer line. The counterparty's account
+    -- number is left out because the statement path must never select it.
     CREATE TABLE bank_transfers (
       id serial PRIMARY KEY, user_id text NOT NULL, wallet_id integer NOT NULL,
       amount numeric(10,2) NOT NULL,

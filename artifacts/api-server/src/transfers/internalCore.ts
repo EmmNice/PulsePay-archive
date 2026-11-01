@@ -6,19 +6,14 @@ import { addKobo, koboToNumber, runningBalance, toKobo } from "../money";
 import { applyP2PTransferFee, P2P_FEE_TRANSACTION_TYPE } from "../pricing";
 
 /**
- * The money movement of a PulsePay-to-PulsePay transfer, shared by the transfer route and the
- * scheduled-transfer runner so both apply exactly the same rules.
+ * Money movement for a PulsePay-to-PulsePay transfer, shared by the transfer route and the
+ * scheduled-transfer runner. Runs inside the caller's transaction.
  *
- * Runs inside the caller's transaction. In order:
- *  1. assertSpendWithinLimits: tier, daily, velocity, transfer hold, lock and PND checks, under the
- *     per-customer spend lock.
- *  2. The PulsePay transfer fee, decided after that lock so the free allowance cannot be raced.
- *  3. A conditional debit (balance must cover amount + fee), then the recipient credit, refused if
- *     it would take them past their balance cap.
- *  4. The ledger rows, and a fee row plus platform revenue when there is a fee.
+ * Limits are checked under the per-customer spend lock, and the fee is decided after that lock
+ * so the free allowance cannot be raced. The debit requires balance >= amount + fee, and the
+ * credit is refused past the recipient's balance cap.
  *
  * Throws LimitExceededError, an "Insufficient balance…" Error, or Error("RECIPIENT_CAP_EXCEEDED").
- * Callers map those to their own responses.
  */
 export interface InternalTransferInput {
   senderId: string;

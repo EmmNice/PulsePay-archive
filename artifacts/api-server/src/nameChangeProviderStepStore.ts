@@ -39,9 +39,8 @@ export async function stepsForRequest(requestId: number): Promise<ProviderStep[]
 /**
  * Create the rows a request needs, without disturbing any that already exist.
  *
- * Idempotent on purpose: the review packet is opened repeatedly, and re-opening it must not reset a
- * confirmation somebody has already recorded. `ON CONFLICT DO NOTHING` against the unique index is what
- * makes that true even with two admins looking at once.
+ * Idempotent, because the review packet is opened repeatedly and must not reset a recorded
+ * confirmation. `ON CONFLICT DO NOTHING` on the unique index keeps that true with two admins at once.
  */
 export async function ensureSteps(
   requestId: number,
@@ -76,11 +75,9 @@ export async function markStepSent(
 }
 
 /**
- * Record a partner's answer.
+ * Record a partner's answer, with who recorded it and when alongside the partner's reference.
  *
- * This is the artifact approval depends on, so it captures WHO recorded it and WHEN alongside the
- * partner's own reference. It accepts a step in any non-terminal state — a bank that confirms before we
- * have marked the request as sent is a bookkeeping gap, not a reason to refuse their confirmation.
+ * Accepts a step in any non-terminal state, since a bank may confirm before we mark the request sent.
  */
 export async function recordStepOutcome(
   requestId: number,
@@ -118,12 +115,9 @@ export async function recordStepOutcome(
 }
 
 /**
- * Record the bank's confirmation because a live name enquiry proved it, with no member of staff
- * involved.
+ * Record the bank's confirmation from a live name enquiry, with no member of staff involved.
  *
- * Only ever promotes a step that has not already been answered, and attributes it to the system rather
- * than to a person — an audit trail that credits an admin for a machine's observation is worse than one
- * that says nothing.
+ * Only promotes a step not yet answered, and attributes it to the system rather than to a person.
  */
 export async function confirmBankStepFromLiveEnquiry(
   requestId: number,

@@ -296,7 +296,7 @@ export function SupportChat() {
       pendingSend.current = null;
       if (draftVersion.current === submittedVersion) setInput("");
     } catch (error) {
-      // Deliberately keep the draft so the customer can retry without retyping it.
+      // Keep the draft so the customer can retry without retyping it.
       setSendError(messageOf(error, "Could not send your message."));
     } finally {
       setSending(false);

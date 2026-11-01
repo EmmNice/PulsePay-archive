@@ -2,19 +2,13 @@
 /**
  * PulsePay design-system ratchet.
  *
- * Counts design-system violations in the web app and compares them against a
- * committed baseline. The check fails if any count goes UP, so the transformation
- * can proceed screen by screen without regressing the screens already migrated,
- * and without needing a risky blind rewrite of every colour class at once.
+ * Counts design-system violations in the web app (raw hex colours instead of theme tokens,
+ * hard-coded pixel spacing, small tap targets, skipped heading levels) and fails if any count rises
+ * above the committed baseline, so screens can be migrated one at a time.
  *
  *   node scripts/design-lint.mjs            # verify against the baseline
  *   node scripts/design-lint.mjs --update   # re-baseline after reducing counts
  *   node scripts/design-lint.mjs --report   # per-file breakdown of what is left
- *
- * Every rule here came from a UI/UX audit of the web app: raw hex colours instead of
- * theme tokens, hard-coded pixel spacing, tap targets under the minimum, and headings
- * that skip a level. The baseline in this directory is the record of what was left, so
- * the counts themselves are now the source of truth rather than the audit write-up.
  */
 
 import { readdirSync, readFileSync, statSync, writeFileSync, existsSync } from "node:fs";

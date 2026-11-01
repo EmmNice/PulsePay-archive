@@ -115,8 +115,6 @@ export function validatePlan(plan: SalaryPlan, rules: readonly RuleInput[]): str
   return null;
 }
 
-/* ── Recognising a salary ─────────────────────────────────────────────────────────────────── */
-
 export interface IncomingCredit {
   transactionId: number;
   amount: number;

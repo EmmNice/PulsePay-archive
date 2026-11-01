@@ -4,9 +4,8 @@ import { SmileIdProvider, smileWebhookSignature } from "../providers/smileIdProv
 import { FacialProviderUnavailableError } from "../providers/types";
 
 /**
- * Smile ID adapter against a MOCKED HTTP layer. These tests pin PulsePay's side of the v3 contract
- * (headers, endpoints, status mapping, signature check). They do not reach Smile ID and say nothing
- * about Smile ID's own liveness detection; that needs the sandbox run described in
+ * Smile ID adapter against a mocked HTTP layer: PulsePay's side of the v3 contract (headers,
+ * endpoints, status mapping, signature check). Liveness itself needs the sandbox run in
  * docs/identity-vault.md.
  */
 

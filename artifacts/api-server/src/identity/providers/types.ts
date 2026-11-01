@@ -3,10 +3,8 @@ import type { IdentityEnvironment } from "../identityConfig";
 /**
  * A biometric provider that enrolls a face and later authenticates against the enrolled reference.
  *
- * The contract is shaped by one rule: PulsePay never decides a liveness or match result from
- * anything a client sent. Capture happens in the provider's own SDK, the job is submitted by that
- * SDK directly to the provider, and the only input to a decision is `getJobStatus`, a
- * server-to-server query authenticated with PulsePay's own credentials.
+ * PulsePay never decides liveness or match from client input. The provider's SDK captures and
+ * submits the job; the only input to a decision is the server-to-server `getJobStatus` query.
  */
 
 export type FacialJobProduct = "ENROLLMENT" | "AUTHENTICATION";
@@ -67,7 +65,7 @@ export interface FaceEnrollmentProvider {
   createCaptureToken(input: { subjectId: string; product: FacialJobProduct }): Promise<string>;
   /** Server-side source of truth for a job's result. */
   getJobStatus(input: { subjectId: string; jobRef: string }): Promise<ProviderJobStatus>;
-  /** Authenticates an inbound callback. A valid callback is a HINT to re-query, never a result. */
+  /** Authenticates an inbound callback. A valid callback is a hint to re-query, never a result. */
   verifyWebhook(headers: Record<string, string | string[] | undefined>, now?: Date): WebhookVerification;
   clientConfig(product: FacialJobProduct): CaptureClientConfig;
   isValidJobRef(jobRef: string): boolean;

@@ -26,7 +26,7 @@ export const ReceiptCard = forwardRef<View, { data: ReceiptData }>(function Rece
   const reference = shortReference(data.reference);
 
   /*
-   * Laid out like a paper receipt (the Stripe receipt the customer pointed at): a coral diagonal
+   * Laid out like a paper receipt: a coral diagonal
    * band with the PulsePay mark on a round badge, "Receipt from PulsePay" and its number, the
    * amount, then a Summary box and the details. The faint mark behind it all is the watermark.
    */

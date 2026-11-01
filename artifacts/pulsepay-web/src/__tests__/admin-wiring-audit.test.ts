@@ -85,13 +85,9 @@ const isReachable = (route: string): boolean => {
 const OPS_ONLY: Record<string, string> = {
 
   /*
-   * The manual balance adjustment workflow, API-first on purpose.
-   *
-   * The controls — four eyes, the Super Admin override, the test-actor block and the audit trail — are
-   * enforced and tested at the authorization, API and database levels. The review screen is a separate
-   * build, and shipping the server side first is deliberate: the old direct-mutation route is retired
-   * now rather than waiting for a UI, so there is no window where one administrator can still move money
-   * on their own say-so.
+   * The manual balance adjustment workflow. Its controls (four eyes, the Super Admin override, the
+   * test-actor block and the audit trail) are enforced and tested at the authorization, API and
+   * database levels. The review screen is built separately.
    */
   // POST/list/approve/reject balance-adjustment routes are wired into Account Controls and Approvals.
   "/api/admin/balance-adjustments/:id":

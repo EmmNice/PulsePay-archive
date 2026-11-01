@@ -1,13 +1,8 @@
 /*
- * What a person should read under "Device" in a sign-in alert.
- *
- * Reported: the alert said "Device / Browser: okhttp/4.12.0". That is the User-Agent of the HTTP
- * library inside the Android app, not a device — every PulsePay Android install sends it. The app
- * already tells the server what it is (X-Pulse-Client) and, on Android, what the phone calls itself
- * (X-Device-Model, e.g. "Samsung SM-A155F"); the alert simply never read them.
- *
- * iOS does not let an app read the model without an extra native module, so an iPhone shows as
- * "iPhone · PulsePay app". A browser is described as "Chrome on Windows", never as the raw string.
+ * What a person should read under "Device" in a sign-in alert. The Android app's User-Agent is its
+ * HTTP library (okhttp), so the app is identified by X-Pulse-Client and, on Android, X-Device-Model
+ * (e.g. "Samsung SM-A155F"). iOS cannot read the model without a native module, so an iPhone shows
+ * as "iPhone · PulsePay app". A browser shows as "Chrome on Windows", never the raw string.
  */
 import { deviceModelFromHeaders } from "./deviceModel.js";
 

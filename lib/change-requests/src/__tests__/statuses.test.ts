@@ -42,8 +42,8 @@ describe("the client knows every status the server can send", () => {
 
   it("treats exactly the server's in-flight statuses as pending", () => {
     /*
-     * The server sets PROCESSING while an administrator is acting on a request. Web's copy did not know
-     * it, so it treated that request as finished and offered the form to raise a second one.
+     * The server sets PROCESSING while an administrator acts on a request. It is not finished, so
+     * no form to raise a second request is offered.
      */
     const inFlight = listFrom("IN_FLIGHT_STATUSES");
     expect(inFlight).toContain("PROCESSING");

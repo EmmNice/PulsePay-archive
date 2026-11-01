@@ -1,33 +1,13 @@
 /**
  * Nigerian geography, shared by the API server and both clients.
  *
- * ## Why this is a package and not a constant in a page
- *
- * The only state list in the codebase was a 37-entry `NG_STATES` array declared
- * as a local `const` inside `pulsepay-web/src/pages/KYC.tsx` — not exported, so
- * the server could not validate against it and the mobile app could not render
- * it. There were no LGAs at all.
- *
- * A state or LGA the customer picks ends up on a KYC submission to 9PSB, so the
- * server has to be able to reject a value that is not real. That means the list
- * cannot live in a component.
+ * State and LGA values end up on 9PSB KYC submissions, so the server must be able to
+ * reject values that are not real; that is why the list is a package, not a component.
  */
 /*
- * Extensionless, deliberately — do not "fix" this back to `./lga-data.js`.
- *
- * Metro, which bundles the React Native app, does not map a `.js` specifier onto a
- * `.ts` file. Vite and tsc both do, so a `.js` specifier here typechecks, builds the web
- * app, passes every test, and then fails only when the MOBILE app imports this package:
- *
- *     Unable to resolve module ./lga-data.js from lib/nigeria/src/index.ts
- *
- * Which is exactly what happened. This package had been web- and server-only, so the
- * specifier was harmless until the airtime screen imported it for the network-prefix
- * table — and the failure surfaced as an EAS build erroring in the "Bundle JavaScript"
- * phase, a long way from the line that caused it.
- *
- * `moduleResolution: "bundler"` in tsconfig.base.json makes extensionless correct for
- * tsc, and it resolves in all three bundlers.
+ * Keep this specifier extensionless. Metro does not map `.js` onto `.ts`, so `./lga-data.js`
+ * typechecks and builds for web but fails the mobile bundle. `moduleResolution: "bundler"`
+ * makes extensionless correct for tsc.
  */
 import { NIGERIA_LGAS } from "./lga-data";
 
@@ -47,9 +27,7 @@ export function isNigerianState(value: unknown): value is string {
 /**
  * The LGAs of a state, or an empty array for an unknown state.
  *
- * Empty rather than throwing: the caller is usually populating a dependent
- * dropdown, where "no options yet" is the correct rendering for "no state chosen
- * yet" and an exception would be a crash on first paint.
+ * Returns empty rather than throwing, since callers usually populate a dependent dropdown.
  */
 export function lgasForState(state: string | null | undefined): readonly string[] {
   if (!state) return [];
@@ -57,16 +35,10 @@ export function lgasForState(state: string | null | undefined): readonly string[
 }
 
 /**
- * True when `lga` genuinely belongs to `state`.
+ * True when `lga` belongs to `state`.
  *
- * This is the check the server needs. A client can send any pair it likes, and
- * an LGA that exists but belongs to a different state is exactly what a
- * half-finished dependent dropdown produces — the user picks Lagos, chooses
- * Ikeja, then changes the state to Kano and submits Ikeja.
- *
- * Note that three LGA names legitimately appear in two states each (Surulere in
- * Lagos and Oyo; Ekiti in Ekiti and Kwara; Obi in Benue and Nasarawa), so
- * validating the LGA on its own would accept a mismatched pair.
+ * Clients can send a mismatched pair (pick Lagos, choose Ikeja, then switch to Kano). Some LGA
+ * names exist in two states (Surulere, Ekiti, Obi), so the LGA cannot be validated on its own.
  */
 export function isLgaOfState(state: unknown, lga: unknown): boolean {
   if (!isNigerianState(state) || typeof lga !== "string") return false;
@@ -76,10 +48,8 @@ export function isLgaOfState(state: unknown, lga: unknown): boolean {
 /**
  * Compose the single-line address 9PSB's `open_wallet` expects.
  *
- * The provider takes one `address` string, and `provisionPsbWallet` reads
- * `users.address` directly. Structured columns are what the customer fills in and
- * what we can validate; this is the one place they are flattened, so the
- * flattening is consistent rather than reimplemented per caller.
+ * The provider takes one `address` string and `provisionPsbWallet` reads `users.address`
+ * directly. This is the only place the structured columns are flattened.
  */
 export function formatNigerianAddress(parts: {
   street?: string | null;
@@ -94,14 +64,7 @@ export function formatNigerianAddress(parts: {
 }
 
 
-/*
- * Mobile numbers.
- *
- * Same reason the state/LGA data lives here: it is Nigeria-specific reference data
- * that the web app, the mobile app and the server all need, and the alternative is
- * the copy-per-page arrangement this replaced (two duplicated prefix tables on web,
- * none at all on mobile).
- */
+/* Mobile numbers. Shared because the web app, mobile app and server all need them. */
 export {
   KNOWN_PREFIXES,
   NETWORK_IDS,
@@ -114,13 +77,9 @@ export {
 } from "./phone";
 
 /*
- * Broadband providers — Smile and Spectranet.
- *
- * Exported from `./phone` but a separate concept from `NETWORK_IDS`, and the separation is the
- * point: a broadband customer types an account number, not a mobile line, so nothing that detects a
- * network from a prefix can ever produce one of these. See the block comment on
- * `BROADBAND_PROVIDER_IDS` for why folding them into `NetworkId` would have re-created the bug that
- * left broadband unreachable.
+ * Broadband providers (Smile and Spectranet). Kept separate from `NETWORK_IDS`: a broadband
+ * customer types an account number, not a mobile line, so prefix detection must never produce
+ * one. See `BROADBAND_PROVIDER_IDS`.
  */
 export {
   BROADBAND_PROVIDER_IDS,
@@ -133,13 +92,8 @@ export {
 
 
 /*
- * Electricity distribution companies.
- *
- * Same reason as the phone prefixes above: the list was duplicated per app and had
- * drifted until web and mobile shared NO id at all, which meant every web electricity
- * payment sent a provider product key that could not exist. See `./discos`.
- *
- * Extensionless for Metro, as with `./lga-data` — do not add `.js`.
+ * Electricity distribution companies, shared so web and mobile send the same provider ids.
+ * See `./discos`. Extensionless for Metro, as with `./lga-data`.
  */
 export {
   DISCOS,
@@ -153,19 +107,9 @@ export {
 
 
 /*
- * Bank display identity — the short tag and brand colour behind a bank tile.
- *
- * Shared for the same reason as the DISCO list, caught one step earlier. The tag was being
- * derived TWICE and differently: `pulsepay-mobile/lib/transferLogic.ts` had a tested regex
- * table producing "GTB", while `pulsepay-web/src/pages/Transfer.tsx` did an inline
- * `.replace(" Bank","").replace(" MFB","").replace(" Limited","")` producing "Guaranty Trust".
- * The same bank, labelled two different ways in the two apps, in the same transfer flow.
- *
- * Unlike `./discos`, the authoritative key here is the NAME rather than the provider code —
- * `./banks` explains why at length, and the short version is that the bank list is 9PSB's, not
- * ours, so a hardcoded NIP table would be unverifiable constants.
- *
- * Extensionless for Metro, as with `./lga-data` — do not add `.js`.
+ * Bank display identity: the short tag and brand colour behind a bank tile, shared so both apps
+ * label a bank the same way. The key is the bank name, not the code, because the bank list comes
+ * from 9PSB; see `./banks`. Extensionless for Metro, as with `./lga-data`.
  */
 export {
   BANK_BRANDS,
@@ -184,13 +128,8 @@ export {
 
 
 /*
- * Regulatory constants the server enforces and both clients explain.
- *
- * Same reason as everything above: the CBN device-change ceiling was one constant on the
- * server and three hand-typed copies on the clients, which is the copy-per-page arrangement
- * this package exists to replace.
- *
- * Extensionless for Metro, as with `./lga-data` — do not add `.js`.
+ * Regulatory constants the server enforces and both clients explain, such as the CBN
+ * device-change ceiling. Extensionless for Metro, as with `./lga-data`.
  */
 export {
   CBN_REACTIVATION_DAILY_LIMIT,

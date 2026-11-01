@@ -1,12 +1,7 @@
 /**
- * server/fees.ts
- * ─────────────────────────────────────────────────────────────────────────────
- * Module 1 — Dynamic Fee Engine (inbound funding + VAS + wholesale margin).
+ * Fee engine for inbound funding, VAS and wholesale margin.
  *
- * All monetary policy is read live from the `bank_controls` table via
- * server/controls.ts so admins can toggle/tune it without a redeploy.
- * Every helper here is safe-by-default: when a fee is disabled it returns 0,
- * so wiring these into money paths is a no-op until an admin turns it on.
+ * Policy is read live from `bank_controls` via controls.ts. A disabled fee returns 0.
  */
 import { getControl, getControlBool, getControlNumber } from "./controls";
 import { toKobo, koboToNumber, percentOfKobo } from "./money";
@@ -21,10 +16,7 @@ export async function computeInboundFee(amount: number): Promise<number> {
   const enabled = await getControlBool("inbound_fee_enabled");
   if (!enabled) return 0;
 
-  // Module 5A: all of this is integer kobo. The percentage branch previously did
-  // `(amount * pct) / 100` in floating point and then `.toFixed(2)`, which can
-  // round a half-kobo the wrong way — `(1.005).toFixed(2)` is "1.00", losing a
-  // kobo on every affected deposit.
+  // Work in integer kobo; float maths with toFixed(2) rounds half-kobo wrongly ((1.005).toFixed(2) is "1.00").
   const amountKobo = toKobo(amount);
   const type = (await getControl("inbound_fee_type")) || "flat";
   const capKobo = toKobo(await getControlNumber("inbound_cap"));
@@ -43,17 +35,9 @@ export async function computeInboundFee(amount: number): Promise<number> {
 }
 
 /**
- * Wholesale cost we pay 9PSB for a single outbound disbursement, tiered by
- * transfer size. Used to compute the true margin between the fee charged to the
- * user (dynamic, from admin_pricing_tiers) and our provider cost.
- *
- * These are 9PSB's wholesale tiers, NOT user-facing pricing:
- *   < ₦10,000            → ₦10
- *   ₦10,000 – ₦49,999    → ₦20
- *   ≥ ₦50,000            → ₦40
- *
- * Intentionally hardcoded: this is a negotiated provider rate card, not an
- * admin-tunable knob. The user-facing fee IS admin-tunable — see pricing.ts.
+ * Wholesale cost 9PSB charges us per outbound disbursement, used to compute margin.
+ * Not user-facing pricing (see pricing.ts). Hardcoded because it is a negotiated rate card:
+ * under ₦10,000 costs ₦10, up to ₦49,999 costs ₦20, and ₦50,000 or more costs ₦40.
  */
 export function psbDisbursementCost(amount: number): number {
   if (amount < 10000) return 10;
@@ -70,14 +54,8 @@ export type UtilityFeeTable = Partial<Record<FeeKind, Record<string, number>>>;
 /**
  * Parse `vas_convenience_fees`, tolerating anything malformed as "no fees".
  *
- * Malformed config must never *invent* a charge. A fee that appears because JSON was broken
- * is money taken from a customer that nobody configured, so every failure path here returns
- * an empty table rather than a default figure.
- *
- * Negatives are dropped rather than clamped to zero, and that distinction matters: a
- * negative would be a DISCOUNT, and the cable/electricity routes do not discount — that
- * confusion is precisely what the last pricing bug was. Zero IS kept, because "explicitly
- * free" is a legitimate thing for an operator to record.
+ * Malformed config must never create a charge, so every failure returns an empty table.
+ * Negatives are dropped (these routes do not discount); zero is kept as "explicitly free".
  */
 export function parseUtilityFees(raw: string | null | undefined): UtilityFeeTable {
   if (!raw) return {};
@@ -108,9 +86,8 @@ export function parseUtilityFees(raw: string | null | undefined): UtilityFeeTabl
 /**
  * Look a biller's fee up in a parsed table. Naira. Zero when there is no entry.
  *
- * Case-insensitive and separator-insensitive, because the same biller reaches this code as
- * `DSTV`, `dstv` and `Startimes` from three different directions — the same reason
- * `lookup` in billerDiscounts.ts normalises.
+ * Case- and separator-insensitive, since billers arrive as `DSTV`, `dstv` and so on, as in
+ * `lookup` in billerDiscounts.ts.
  */
 export function feeForBiller(
   table: UtilityFeeTable,
@@ -130,20 +107,8 @@ export function feeForBiller(
 /**
  * The convenience fee for one biller. Returns 0 when disabled or unconfigured.
  *
- * ## Why this takes arguments now
- *
- * It used to take none, and both the cable and the electricity route called it identically —
- * so the fee was all-or-nothing across both products. "Charge ₦200 on DSTV and nothing on
- * electricity" was not expressible at all, and per-provider amounts (₦200 DSTV, ₦100
- * Startimes) even less so.
- *
- * The rule is deliberately flat: the fee is whatever is recorded for that exact biller, and
- * no entry means no fee. No flat fallback, no per-kind default, no precedence between them.
- * A ladder would reproduce the last pricing bug — two settings with an implicit order that
- * an operator reads as one — in a new costume.
- *
- * `vas_convenience_fee_enabled` stays as the master switch, because one place to stop
- * charging during an incident is worth keeping.
+ * The fee is whatever is recorded for that exact biller; no entry means no fee, with no
+ * fallback or default. `vas_convenience_fee_enabled` is the master switch.
  */
 export async function computeUtilityConvenienceFee(
   kind: FeeKind,
@@ -154,8 +119,7 @@ export async function computeUtilityConvenienceFee(
 
   const table = parseUtilityFees(await getControl("vas_convenience_fees"));
   const fee = feeForBiller(table, kind, billerId);
-  // Normalise through kobo so an admin value like 100.005 cannot become a
-  // fractional-kobo fee that later rounds unpredictably.
+  // Normalise through kobo so a value like 100.005 cannot become a fractional-kobo fee.
   return koboToNumber(Math.max(0, toKobo(fee || 0)));
 }
 

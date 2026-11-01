@@ -1,21 +1,10 @@
-// Who may create money by hand, and who may approve it.
+// Who may adjust a balance by hand, and who may approve it.
 //
-// ## What this is defending
-//
-// Manual balance adjustment is the highest-risk action in the product: it creates or destroys customer
-// money with no provider on the other side to disagree. It used to be a single PATCH guarded only by
-// "is an admin", which meant one account could move money on its own say-so, and the dual-control policy
-// that existed for it was switched off because it had been made unusable.
-//
-// The rules are a pure function so every branch — especially the ones that must never fire — is asserted
-// directly rather than inferred from an HTTP status code.
-//
-// The properties, in the order they matter:
-//   1. Four eyes by default: the requester cannot approve their own request.
-//   2. Super Admin is the final financial authority, and an override is recorded AS an override.
-//   3. A test actor can rehearse the whole workflow but can never touch real money — and no role,
-//      including Super Admin, buys a way past that.
-//   4. An already-decided request cannot be decided again by anyone. That is arithmetic, not policy.
+// Manual adjustment creates or destroys customer money with no provider on the other side, so:
+//   1. The requester cannot approve their own request.
+//   2. Super Admin is the final financial authority, and an override is recorded as an override.
+//   3. A test actor can rehearse the workflow but never touch real money, whatever its role.
+//   4. An already-decided request cannot be decided again.
 
 import { describe, it, expect } from "vitest";
 import {
@@ -74,7 +63,7 @@ describe("who holds what authority", () => {
   it("lets Finance and Super take part, and nobody else", () => {
     expect(isAuthorisedForAdjustments(FINANCE_A)).toBe(true);
     expect(isAuthorisedForAdjustments(SUPER)).toBe(true);
-    // Being an admin is not enough. This is the gap that made the old endpoint dangerous.
+    // Being an admin is not enough.
     expect(isAuthorisedForAdjustments(SUPPORT)).toBe(false);
     expect(isAuthorisedForAdjustments({ id: "x", isAdmin: true })).toBe(false);
   });
@@ -105,7 +94,7 @@ describe("four eyes, by default", () => {
   });
 
   it("refuses the administrator who raised it", () => {
-    // The whole point of the control: one account cannot move money on its own say-so.
+    // One account cannot move money on its own say-so.
     expect(decideApproval(ctx({ actor: FINANCE_A }))).toEqual({ ok: false, reason: "SELF_APPROVAL" });
   });
 
@@ -128,7 +117,7 @@ describe("four eyes, by default", () => {
 
 describe("Super Admin has the final word", () => {
   it("can approve someone else's request as an ordinary approval, not an override", () => {
-    // Holding the role and not being the requester is simply a valid second pair of eyes.
+    // Holding the role and not being the requester is a valid second pair of eyes.
     expect(decideApproval(ctx({ actor: SUPER }))).toEqual({ ok: true, override: false, overrides: [] });
   });
 
@@ -161,7 +150,7 @@ describe("Super Admin has the final word", () => {
   });
 
   it("does not get to re-decide a request that is already decided", () => {
-    // Arithmetic, not policy: approving twice moves the money twice.
+    // Approving twice would move the money twice.
     for (const state of ["EXECUTED", "REJECTED", "EXPIRED"] as const) {
       expect(decideApproval(ctx({ request: request({ state }), actor: SUPER })), state).toEqual({
         ok: false,
@@ -194,9 +183,8 @@ describe("test actors rehearse, they never execute", () => {
 
   it("is not rescued by the Super Admin role", () => {
     /*
-     * The most important assertion in this file. A test account carrying super_admin is exactly what a
-     * seeding script gets wrong, and it must not become the most powerful account in the system. The
-     * test checks sit above the override for this reason.
+     * A test account carrying super_admin (a common seeding mistake) must not become the most powerful
+     * account in the system, so the test checks sit above the override.
      */
     const testSuper = actor({ id: "staff-test-super", isSuperAdmin: true, isTestActor: true });
     expect(
@@ -208,7 +196,7 @@ describe("test actors rehearse, they never execute", () => {
   });
 
   it("cannot reject a real customer's request either", () => {
-    // It moves no money, but it destroys a real finance decision, which is not a tester's to destroy.
+    // It moves no money, but it would destroy a real finance decision.
     expect(
       decideRejection(ctx({ actor: TESTER, customerIsTestAccount: false, production: false })),
     ).toEqual({ ok: false, reason: "TEST_ACTOR_REAL_CUSTOMER" });
@@ -243,7 +231,7 @@ describe("rejection", () => {
   });
 
   it("does not need an override for an expired request, because nothing is being created", () => {
-    // Asymmetric with approval on purpose: rejecting something stale is tidying up, not spending.
+    // Unlike approval: rejecting something stale is tidying up, not spending.
     const stale = request({ expiresAt: new Date(NOW.getTime() - HOUR) });
     expect(decideRejection(ctx({ request: stale }))).toEqual({ ok: true, override: false, overrides: [] });
   });

@@ -1,19 +1,5 @@
-// The Tier 2 safety net: webhook first, reconciliation only if the webhook was missed.
-//
-// ## The sequence being protected
-//
-// 9PSB approve an upgrade and tell us by webhook. If that delivery is lost the customer is stranded —
-// "Under review" forever, unable to retry, capped at Tier 1, no card, and invisible to the admin queue.
-// The reconciler polls 9PSB for the answer the webhook never brought.
-//
-// Two things must both hold, and they pull in opposite directions:
-//
-//   · it has to catch a genuinely lost webhook, and
-//   · it must never grant a tier the bank has not actually approved.
-//
-// The second is the one worth being strict about. An earlier version completed a pending upgrade itself
-// when the provider was unresponsive, which made PulsePay the verifier and left customers holding a tier
-// nobody had checked.
+// Tier 2 reconciliation: polls 9PSB for upgrade outcomes when the webhook was missed. It must catch
+// a lost webhook and must never grant a tier 9PSB has not approved.
 
 import { describe, it, expect, vi } from "vitest";
 
@@ -99,10 +85,7 @@ describe("an approval still in progress changes nothing", () => {
   });
 
   it("never reads the envelope's own success wording as an approval", async () => {
-    /*
-     * A real sandbox response for an unreviewed upgrade is `data.status: "Successful"` alongside
-     * `data.message: "Pending"`. Reading the wrong field granted a tier on an unreviewed upgrade once.
-     */
+    /* 9PSB returns `data.status: "Successful"` with `data.message: "Pending"` for an unreviewed upgrade. */
     const applied: any[] = [];
     const result = await reconcilePendingUpgrades({
       listCandidates: async () => [candidate()],
@@ -177,10 +160,8 @@ describe("a provider outage does not move customer state", () => {
 
   it("reports a pass that reached nobody as a FAILURE, not a quiet success", async () => {
     /*
-     * This is the fix. Errors are counted and swallowed per candidate so one unreachable account cannot
-     * abandon the rest — but when every call failed, returning normally told the scheduler the job had
-     * succeeded. It would record a success, wait a full hour, and show green having achieved nothing:
-     * the same silence that let a customer sit unapproved for a fortnight.
+     * Errors are counted per candidate so one account cannot abandon the rest, but if every call
+     * fails the pass must throw so the scheduler records a failure.
      */
     const thrown = await reconcilePendingUpgrades({
       listCandidates: async () => [candidate(), candidate({ userId: "u2", accountNumber: "2" })],
@@ -194,7 +175,7 @@ describe("a provider outage does not move customer state", () => {
   });
 
   it("does NOT fail the pass when only some calls failed", async () => {
-    // A partial outage must still bank the work it managed, or one bad account blocks everyone.
+    // A partial outage keeps the work it managed, so one bad account does not block everyone.
     let call = 0;
     const result = await reconcilePendingUpgrades({
       listCandidates: async () => [candidate(), candidate({ userId: "u2", accountNumber: "2" })],
@@ -224,9 +205,8 @@ describe("a provider outage does not move customer state", () => {
 describe("an already-processed customer is not processed again", () => {
   it("is simply absent from the candidate set", async () => {
     /*
-     * Idempotency here is structural rather than defensive: the webhook clears `identity_status` and
-     * `clearConcludedMarkers` tidies anything left, so a customer the webhook already promoted is not
-     * selected. There is no second code path to keep in step.
+     * The webhook clears `identity_status` and `clearConcludedMarkers` tidies the rest, so an
+     * already-promoted customer is never selected.
      */
     const applied: any[] = [];
     const result = await reconcilePendingUpgrades({
@@ -253,8 +233,7 @@ describe("an already-processed customer is not processed again", () => {
 
 describe("a status nobody taught us is escalated, not guessed at", () => {
   it("passes an unrecognised status through so the alarm fires", async () => {
-    // If 9PSB change their approval spelling, every upgraded customer is silently stuck on Tier 1. The
-    // only way we would learn is this alert, so the poll must raise it rather than treat it as pending.
+    // If 9PSB changes its status wording, this alert is the only signal, so it must not be treated as pending.
     const applied: any[] = [];
     const result = await reconcilePendingUpgrades({
       listCandidates: async () => [candidate()],
@@ -269,10 +248,8 @@ describe("a status nobody taught us is escalated, not guessed at", () => {
 
   it("does not fail the pass for it, because retrying will not teach us the word", async () => {
     /*
-     * The distinction the outage rule has to make. An unreachable provider should fail the pass so it
-     * retries within the minute; an unrecognised status is a reached provider giving a real answer that
-     * needs a human. It already raises a high-severity event per customer — failing the pass as well
-     * would re-raise it on every tick and turn an alert into noise.
+     * An unreachable provider fails the pass so it retries. An unrecognised status already raises a
+     * high-severity event per customer and needs a human, so failing the pass would only repeat it.
      */
     const result = await reconcilePendingUpgrades({
       listCandidates: async () => [candidate()],

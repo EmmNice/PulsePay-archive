@@ -45,11 +45,8 @@ export interface ServiceRow {
 }
 
 /**
- * The Services tab: every payment and money feature as a tile grid grouped by section, plus the
- * account shortcuts people look for most (help, limits, statements, security). The rest of the
- * account settings are on the More screen behind the profile photo, which the last tile opens.
- *
- * Home's quick actions are a shortcut subset of this list.
+ * The Services tab tiles, grouped by section, plus common account shortcuts. Other settings live on
+ * More, which the last tile opens. Home's quick actions are a subset of this list.
  */
 export const SERVICE_ROWS: ServiceRow[] = [
   { icon: 'smartphone', label: 'Airtime', section: 'Bills', route: '/airtime', keywords: ['recharge', 'top up', 'mtn', 'airtel', 'glo', '9mobile', 'call credit'] },

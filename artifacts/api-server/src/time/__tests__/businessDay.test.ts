@@ -1,20 +1,8 @@
 // Business days in Nigeria, against UTC instants.
 //
-// ## What this is defending
-//
-// Every timestamp in this system is stored as a UTC instant and that does not change. What changed is
-// which clock decides where one *business day* ends and the next begins. Anchored at 23:59 UTC, the
-// nightly close cut the Nigerian day at 00:59 WAT the following morning — so the report an operator
-// opened for Monday actually covered Monday 01:00 to Tuesday 01:00, and the first hour of every day was
-// counted against the day before it.
-//
-// The anchors used to come from `Date.prototype.setHours`, which means "whatever timezone this process
-// happens to be in". That made the intent invisible in the code and dependent on the host. The timezone
-// is now explicit and required.
-//
-// The tests that matter most are the ones either side of midnight, in both directions, because that is
-// the only place a UTC day and a Lagos day disagree — and it is a one-hour window that a test anchored
-// at noon would never notice.
+// Timestamps are stored as UTC instants. Business-day boundaries follow an explicit, required
+// timezone (Lagos, WAT) rather than UTC or the host's zone. The tests either side of midnight
+// matter most, since that one-hour window is the only place a UTC day and a Lagos day disagree.
 
 import { describe, it, expect } from "vitest";
 import {
@@ -36,8 +24,8 @@ describe("the business timezone is Nigeria, stated explicitly", () => {
   });
 
   it("is UTC+1, and says so from the zone database rather than a hardcoded offset", () => {
-    // Checked in January and July: Nigeria has never observed daylight saving, so both are +1. If this
-    // ever changes, the arithmetic below follows the zone database rather than needing to be found.
+    // Checked in January and July: Nigeria has no daylight saving, so both are +1. The arithmetic
+    // follows the zone database if that changes.
     expect(zoneOffsetMs(new Date("2026-01-15T12:00:00Z"), LAGOS)).toBe(HOUR);
     expect(zoneOffsetMs(new Date("2026-07-15T12:00:00Z"), LAGOS)).toBe(HOUR);
   });
@@ -50,8 +38,7 @@ describe("which business day an instant belongs to", () => {
   });
 
   it("puts a late-evening UTC instant on the NEXT Nigerian day", () => {
-    // 23:30 UTC on the 27th is 00:30 on the 28th in Lagos. Under the old UTC-anchored close this
-    // transaction was reported as the 27th's; to a Nigerian customer it happened on the 28th.
+    // 23:30 UTC on the 27th is 00:30 on the 28th in Lagos, so the transaction belongs to the 28th.
     expect(zonedDayString(new Date("2026-09-27T23:30:00Z"), LAGOS)).toBe("2026-09-28");
     expect(zonedDayString(new Date("2026-09-27T23:30:00Z"), "UTC")).toBe("2026-09-27");
   });
@@ -144,8 +131,7 @@ describe("the most recent occurrence of a daily anchor", () => {
   });
 
   it("after Nigerian midnight, still points at the day that just ended", () => {
-    // 00:30 WAT on the 29th. The close that is owed is the 28th's, and this is the case that used to
-    // produce a report dated the 29th containing thirty minutes of data.
+    // 00:30 WAT on the 29th. The close that is owed is the 28th's.
     const now = new Date("2026-09-28T23:30:00Z");
     const anchor = lastZonedOccurrence(close, now, LAGOS);
     expect(anchor.toISOString()).toBe("2026-09-28T22:59:00.000Z");
@@ -174,8 +160,7 @@ describe("the most recent occurrence of a daily anchor", () => {
 });
 
 describe("the arithmetic is general, not a hardcoded +1", () => {
-  // Lagos has no daylight saving, so these are the only cases that prove the offset is being read per
-  // instant rather than assumed. A zone that shifts is where a naive implementation quietly breaks.
+  // Lagos has no daylight saving, so only a shifting zone proves the offset is read per instant.
   it("tracks a zone across a daylight saving transition", () => {
     // London: BST (+1) in July, GMT (+0) in January.
     expect(zoneOffsetMs(new Date("2026-07-15T12:00:00Z"), "Europe/London")).toBe(HOUR);

@@ -632,13 +632,9 @@ export function kycApprovedEmailHtml(firstName: string): string {
 /**
  * Confirms an approved change of name or date of birth.
  *
- * `nameChanged` decides whether the card paragraph appears at all — it is meaningless for a date of
- * birth correction, and it must never be the old wording. That read "If you hold a PulsePay card, it
- * will be updated with your new name automatically", which is not true and cannot be made true: the
- * name is embossed when the card is made and the card provider has no rename operation, so an
- * existing card keeps the name it was made with until it is replaced. Telling a customer their card
- * will update, and then leaving the old name on it, is the kind of promise that arrives as a
- * complaint.
+ * `nameChanged` decides whether the card paragraph appears at all. The email must never say a card
+ * will update automatically: the name is embossed when the card is made and the card provider has no
+ * rename operation, so an existing card keeps its name until it is replaced.
  */
 export function profileChangeApprovedEmailHtml(
   firstName: string,
@@ -646,13 +642,11 @@ export function profileChangeApprovedEmailHtml(
   opts: {
     nameChanged?: boolean;
     /**
-     * What actually happened to the card, taken from the recorded outcome for this customer:
+     * What happened to the card, from the recorded outcome for this customer:
      *
-     *  - `NONE` — they hold no card, so the email says nothing about one.
-     *  - `UPDATED` — the issuer confirmed the card carries the new name.
-     *  - `REPLACEMENT_REQUIRED` — the name cannot be changed on the card they hold, and a replacement
-     *    is needed. Said plainly, because the alternative is a customer looking at the old name on their
-     *    card wondering whether the change worked.
+     *  - `NONE`: no card, so the email says nothing about one.
+     *  - `UPDATED`: the issuer confirmed the card carries the new name.
+     *  - `REPLACEMENT_REQUIRED`: the name cannot change on the current card and a replacement is needed.
      */
     card?: "NONE" | "UPDATED" | "REPLACEMENT_REQUIRED";
   } = {},
@@ -1230,13 +1224,7 @@ export function largeTxAlertEmailHtml(opts: { firstName: string; amount: number;
   const label = type === "debit" ? "Large Debit" : "Large Credit";
   return emailWrapper(`
   <tr><td class="pp-gutter" style="padding:40px 40px;">
-    <!--
-      Two emoji lived here as HTML ENTITIES — "&#x26A0;&#xFE0F;" in the pill and
-      "&#9888;&#65039;" in the heading — which is why the sweep that removed emoji from
-      these templates did not find them: a character-class scan over the source sees
-      ampersands and digits, not a warning sign. The pill's own amber and the word
-      "Large Transaction" already say what the glyph said.
-    -->
+    <!-- No emoji here, including as HTML entities, which a source scan for emoji does not catch. -->
     ${pillRow("Large transaction", "caution")}
     <h1 class="pp-h1" style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">Please confirm this transaction</h1>
     <p style="margin:0 0 24px;color:#667085;font-size:15px;">Hi ${firstName}, a large transaction occurred on your account. Please verify this was authorised by you.</p>${amountBadge(label, formatNaira(amount), solid, gradient)}

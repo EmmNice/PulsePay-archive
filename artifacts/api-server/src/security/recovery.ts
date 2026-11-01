@@ -11,22 +11,16 @@ import {
 import { logSecurityEvent } from "../securityTelemetry.js";
 
 /*
- * Recovery from a security restriction. The ONLY way the restriction is lifted; nothing expires it.
+ * Recovery from a security restriction. This is the only way a restriction is lifted; nothing
+ * expires it.
  *
- * SELF-SERVICE (Emergency Lock only). The signed-in customer proves, inside one 30-minute request:
- *   1. the code sent to their email,
- *   2. their account password,
- *   3. a face check against their BVN/NIN record (FacialVerificationService, purpose SECURITY_RECOVERY).
- * Then `completeSelfService` lifts the lock. Refused while any DURESS incident is active: someone
- * who forced the duress PIN may still be with the customer, so that ends only with support.
- *
- * SUPPORT-ASSISTED (any restriction). Staff open the request after speaking to the customer. The
- * customer still proves email and password in the app, and the face check; then one member of
- * staff reviews and a DIFFERENT one approves, and only that second approval lifts it.
- *
- * OVERRIDE of the face check (customer cannot pass it): super admin only (`security.manage`), with a
- * named procedure and written evidence; the overriding staff member cannot give either approval.
- * Email and password proofs are never overridden. Every step is on security_incident_events.
+ * Self-service (Emergency Lock only): within one 30-minute request the customer proves the email
+ * code, their password and a face check against their BVN/NIN record (SECURITY_RECOVERY). Refused
+ * while a duress incident is active, since the coercer may still be present.
+ * Support-assisted (any restriction): the customer gives the same proofs, then one staff member
+ * reviews and a different one approves. A super admin (`security.manage`) may override the face
+ * check with a named procedure and evidence, but cannot then approve. Email and password are never
+ * overridden. Every step is logged to security_incident_events.
  */
 
 export const SELF_SERVICE_TTL_MS = 30 * 60 * 1000;
@@ -454,7 +448,7 @@ export async function reviewAssistedRecovery(
   });
 }
 
-/** Second approval: a different staff member. This, and only this, lifts an assisted recovery. */
+/** Second approval by a different staff member. Only this lifts an assisted recovery. */
 export async function secondApproveAssistedRecovery(requestId: string, staff: StaffRef, ip: string | null) {
   const userId = await db.transaction(async (tx) => {
     const req = await lockRequestTx(tx, requestId);

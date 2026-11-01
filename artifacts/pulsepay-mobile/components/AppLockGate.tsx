@@ -57,9 +57,9 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
     disableBiometric,
   } = useAuth();
   /*
-   * Whether this phone has an app passcode. `null` means not read yet: the lock waits for the
-   * answer, because deciding with a stale `false` is what showed the password to passcode users.
-   * Passcode on: the keypad is the only way in. Off: biometrics (if on), then the password.
+   * Whether this phone has an app passcode. `null` means not read yet, and the lock waits rather
+   * than deciding on a stale `false`. Passcode on: the keypad is the only way in. Off: biometrics
+   * (if on), then the password.
    */
   const [hasPin, setHasPasscode] = useState<boolean | null>(null);
   const [pin, setPin] = useState('');
@@ -75,7 +75,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
     };
   }, [user?.id, locked]);
   const passcodeOnly = hasPin === true;
-  // A phone that already had both on (set before this rule existed) keeps only the passcode.
+  // A phone with both passcode and biometrics on keeps only the passcode.
   useEffect(() => {
     if (passcodeOnly && biometricEnabled) void disableBiometric();
   }, [passcodeOnly, biometricEnabled, disableBiometric]);
@@ -141,17 +141,16 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
   }, [signedIn, engageLock]);
 
   /*
-   * Whether this run of the app has seen the customer signed out. If it has, the next sign-in was
-   * just made with a password or biometrics, which IS the unlock, so the lock must not fire on top
-   * of it. A session restored at launch (never signed out in this run) is still checked.
+   * Whether this run of the app has seen the customer signed out. If so, the next sign-in (password
+   * or biometrics) is the unlock and the lock must not fire on top of it. A session restored at
+   * launch is still checked.
    */
   const sawSignedOut = useRef(false);
   useEffect(() => {
     if (isLoading) return;
     if (!signedIn) {
-      // A session check that could not reach the server is NOT a sign-out: the session is still
-      // stored, and when the connection comes back the customer is restored without typing a
-      // password. Counting it as one skipped the passcode after every slow launch.
+      // A session check that could not reach the server is not a sign-out: the session is still stored
+      // and is restored without a password when the connection returns.
       if (!sessionCheckFailed) sawSignedOut.current = true;
       setLocked(false);
       return;
@@ -174,7 +173,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
       appState.current = next;
       if (!signedIn) return;
 
-      // The camera or photo picker is open on purpose: that is not the customer leaving.
+      // An open camera or photo picker is not the customer leaving.
       if (isLockSuppressed() && next !== 'active') return;
 
       if (next === 'background') {
@@ -400,7 +399,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
             </Text>
             <Text style={[styles.lockWelcome, { color: colors.foreground }]}>{displayName}</Text>
 
-            {/* The passcode screen is just the name and the keypad, as Kuda shows it. */}
+            {/* The passcode screen shows only the name and the keypad. */}
             {maskedEmail && !passcodeOnly ? (
               <TouchableOpacity
                 style={[styles.emailChip, { backgroundColor: colors.muted }]}
@@ -545,7 +544,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
           <ActivityIndicator color={colors.primary} />
         </View>
       )}
-      {/* Checking the passcode or password: the line across the top says it is working. */}
+      {/* Shown while checking the passcode or password. */}
       <TopLoadingBar visible={locked && busy} testID="lock-loading-bar" />
     </View>
   );

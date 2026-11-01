@@ -56,8 +56,7 @@ async function seed(): Promise<void> {
        provider_operation, provider_outcome, sync_status)
       VALUES ('card-1', 'u1', 'FREEZE', 'CUSTOMER', 'u1', 'active', 'frozen',
               'POST /cards/card-1/block', 'SUCCESS', 'CONFIRMED');
-    -- The two admin trails. No DELETE first, unlike the rows above: these tables are
-    -- protected now, and a DELETE would be refused the moment they hold anything.
+    -- The two admin trails. No DELETE first, as these tables refuse deletes once they hold rows.
     INSERT INTO admin_audit_logs
       (admin_id, admin_email, admin_role, action, category, target_id, target_type, ip_address)
       VALUES ('admin1', 'ops@pulsepay.com.ng', 'SUPER_ADMIN',

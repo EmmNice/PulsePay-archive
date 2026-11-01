@@ -38,9 +38,8 @@ function getInlineAdminPortal(): string {
   .box{text-align:center;padding:2rem}
   h1{font-size:1.4rem;margin-bottom:.5rem}
   p{color:#888;font-size:.9rem}
-  /* Coral lightened for this dark panel — EMAIL_BRAND.coralOnDark in src/email.ts.
-     Literal rather than imported: a static file server should not pull in the email module
-     for a colour. email/__tests__/brand-consistency.test.ts is what catches drift here. */
+  /* EMAIL_BRAND.coralOnDark, as a literal so this server does not import the email module.
+     email/__tests__/brand-consistency.test.ts checks it for drift. */
   a{color:#F0A090;text-decoration:none}
 </style>
 </head>

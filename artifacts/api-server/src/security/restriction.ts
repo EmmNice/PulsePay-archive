@@ -11,20 +11,11 @@ import {
 } from "./policy.js";
 
 /*
- * The shared security-restriction engine behind the Duress PIN and the Emergency Lock.
+ * Security restriction engine behind the Duress PIN and the Emergency Lock.
  *
- * ## Races
- *
- * Activation takes `pg_advisory_xact_lock(hashtext('spend:' || user_id))`, the SAME lock every debit
- * already takes inside its own transaction (limits.lockUserSpend, via assertSpendWithinLimits and the
- * checks below). So for any debit there are only two orders: it committed before the restriction (it
- * was in flight before the PIN was entered), or it runs after and sees the restriction and refuses.
- * There is no window in which both commit.
- *
- * ## Removal
- *
- * `liftSecurityRestrictionTx` is the only code that clears the restriction, and only recovery calls
- * it, after verifying the recovery request inside the same transaction. Nothing expires it.
+ * Activation takes the same per-user spend lock as every debit (limits.lockUserSpend), so a debit
+ * either commits before the restriction or sees it and refuses.
+ * Only `liftSecurityRestrictionTx`, called by recovery, clears a restriction. Nothing expires it.
  */
 
 type Exec = { execute: (q: any) => Promise<any> };
@@ -62,8 +53,8 @@ export async function readSecurityRestriction(exec: Exec, userId: string): Promi
 }
 
 /**
- * BINDING check, inside a debit transaction. Takes the spend lock so it cannot interleave with an
- * activation, then reads. Keyed by user or by wallet (most debit sites only know the wallet).
+ * Binding check inside a debit transaction. Takes the spend lock so it cannot interleave with an
+ * activation. Keyed by user or by wallet, since most debit sites only know the wallet.
  */
 export async function securityRestrictionTx(
   tx: Exec,
@@ -169,10 +160,9 @@ export async function activateSecurityRestriction(
 }
 
 /*
- * After the restriction has committed (so money-out is already refused): freeze the cards at the
- * issuer, and for an Emergency Lock end every session. Card spending is authorised by the issuer
- * against the card's own balance and never reaches PulsePay's debit path (Swerv's card.authorization
- * webhook is informational), so the freeze is the only thing that stops a card being used.
+ * Runs after the restriction commits: freeze cards at the issuer and, for an Emergency Lock, end
+ * every session. Swerv authorises card spend against the card balance without our debit path (its
+ * card.authorization webhook is informational), so the issuer freeze is what stops card use.
  */
 async function afterActivation(
   userId: string,
@@ -217,8 +207,7 @@ async function afterActivation(
     details: { cardsFrozen: frozen, cardsFreezeUnconfirmed: unconfirmed, sessionsRevoked },
   });
 
-  // Internal record and the internal security alert channel only (securityTelemetry emails the
-  // internal alert address, never the customer).
+  // Internal alert only; securityTelemetry never emails the customer.
   await logSecurityEvent("security_restriction_activated", {
     userId,
     ipAddress: ctx.ip ?? null,
@@ -230,9 +219,8 @@ async function afterActivation(
 }
 
 /**
- * End every way in: sessions, refresh tokens, biometric sign-in and payment approval, passkeys,
- * request signing. Then put the account in PENDING_REACTIVATION, so ANY device (known or not) must
- * pass the new-device email code before it gets a session again (localAuth login → initiateReactivation).
+ * Revoke sessions, refresh tokens, biometrics, passkeys and request signing, then set
+ * PENDING_REACTIVATION so every device must pass the new-device email code to sign in again.
  */
 export async function revokeAllAccess(userId: string, ip: string | null): Promise<boolean> {
   let ok = true;
@@ -267,7 +255,7 @@ export async function revokeAllAccess(userId: string, ip: string | null): Promis
 }
 
 /**
- * Clear the restriction. ONLY for security/recovery.ts, which has already verified the recovery
+ * Clear the restriction. Only for security/recovery.ts, which has already verified the recovery
  * request (identity proofs and, for assisted recovery, two distinct approvers) inside this `tx`.
  */
 export async function liftSecurityRestrictionTx(
@@ -281,8 +269,7 @@ export async function liftSecurityRestrictionTx(
     RETURNING id, kind
   `);
   const incidents = rowsOf(recovered).map((r) => ({ id: Number(r.id), kind: parseRestriction(r.kind)! }));
-  // The PIN may be known to whoever caused the incident, so a new one must be set (with the account
-  // password) before money moves again; setting it starts the existing 12-hour transfer hold.
+  // The PIN may be compromised, so force a reset before money moves; that starts the 12-hour transfer hold.
   await tx.execute(sql`
     UPDATE users SET security_restriction = NULL, security_restricted_at = NULL,
            forces_pin_reset = CASE WHEN transfer_pin_hash IS NOT NULL THEN true ELSE forces_pin_reset END

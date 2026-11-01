@@ -3,9 +3,8 @@ import { toKobo } from "./kobo";
 /**
  * The total a customer pays for electricity or cable: the bill plus PulsePay's service fee.
  *
- * The fee comes from the server. When it has not loaded, or failed to, there is no honest total to
- * show — so `canQuoteTotal` gates every place that would display one, and `utilityTotal` returns null
- * rather than quietly treating an unknown fee as zero.
+ * The fee comes from the server. Until it loads there is no correct total, so `canQuoteTotal` gates
+ * every display of one and `utilityTotal` returns null instead of treating the fee as zero.
  */
 export interface UtilityCharge {
   base: number;
@@ -19,8 +18,8 @@ export function canQuoteTotal(fee: number | null | undefined): fee is number {
 }
 
 /**
- * Bill plus fee, in kobo. Call only once `canQuoteTotal(fee)` holds — an invalid fee is treated as
- * zero here, which is right for an itemised breakdown and wrong for a headline total.
+ * Bill plus fee, in kobo. Call only once `canQuoteTotal(fee)` holds: an invalid fee is treated as
+ * zero here, which suits an itemised breakdown but not a headline total.
  */
 export function utilityCharge(base: number, fee: number | null | undefined): UtilityCharge {
   const safeBase = Number.isFinite(base) && base > 0 ? base : 0;

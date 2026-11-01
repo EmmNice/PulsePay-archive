@@ -5,8 +5,8 @@ import { ART, LANDING, type ArtKey } from "./content";
 import { SmartLink } from "./Sections";
 
 /**
- * The landing page, section by section. Layout and graphics only — every word is in
- * content.ts (LANDING) and every colour, radius and size is a --mk-* token.
+ * The landing page: layout and graphics only. Copy lives in content.ts (LANDING) and every
+ * colour, radius and size is a --mk-* token.
  */
 
 type Tone = "hero" | "ink" | "soft" | "panel";
@@ -37,8 +37,6 @@ function TextLink({ href, children, className = "" }: { href: string; children: 
   );
 }
 
-/* ── 1. Hero ─────────────────────────────────────────────────────────────── */
-
 export function LandingHero() {
   const h = LANDING.hero;
   return (
@@ -58,8 +56,6 @@ export function LandingHero() {
     </section>
   );
 }
-
-/* ── 2. Two hero cards (the band continues behind their top half) ─────── */
 
 function Art({ name, className = "", eager = false }: { name: ArtKey; className?: string; eager?: boolean }) {
   const a = ART[name];
@@ -123,8 +119,6 @@ export function LandingHeroCards() {
   );
 }
 
-/* ── 4. Trust strip ───────────────────────────────────────────────────────── */
-
 export function LandingTrust() {
   const t = LANDING.trust;
   return (
@@ -145,8 +139,6 @@ export function LandingTrust() {
     </section>
   );
 }
-
-/* ── 5. Use cases ─────────────────────────────────────────────────────────── */
 
 function RingTile({ tone, art }: { tone: Tone; art: ArtKey }) {
   const t = TONE[tone];
@@ -194,8 +186,6 @@ export function LandingUseCases() {
   );
 }
 
-/* ── 6. Safe at every step ────────────────────────────────────────────────── */
-
 export function LandingSafety() {
   const s = LANDING.safety;
   return (
@@ -218,8 +208,6 @@ export function LandingSafety() {
     </section>
   );
 }
-
-/* ── 7. The app ───────────────────────────────────────────────────────────── */
 
 export function LandingApp() {
   const a = LANDING.app;
@@ -251,8 +239,6 @@ export function LandingApp() {
   );
 }
 
-/* ── 8. Mission ───────────────────────────────────────────────────────────── */
-
 export function LandingMission() {
   const m = LANDING.mission;
   return (
@@ -265,8 +251,6 @@ export function LandingMission() {
     </section>
   );
 }
-
-/* ── 9. Everywhere you go ─────────────────────────────────────────────────── */
 
 export function LandingEverywhere() {
   const e = LANDING.everywhere;

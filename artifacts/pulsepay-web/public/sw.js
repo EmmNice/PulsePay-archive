@@ -1,26 +1,11 @@
 /*
- * This service worker exists only to remove itself.
- *
- * It used to handle Web Push `push` and `notificationclick` events. That transport has
- * been replaced by Expo push for the mobile apps, and the server no longer sends Web
- * Push at all, so the handlers had nothing to receive.
- *
- * The file is not simply deleted because deleting it does not uninstall anything. A
- * service worker persists in the browser once registered, and a 404 on the script does
- * NOT unregister it — the browser keeps serving the last version it successfully
- * fetched. Every visitor who ever loaded the old app would keep a dead worker installed
- * indefinitely.
- *
- * Browsers re-check the worker script on navigation within its scope, so shipping this
- * stub is what actually clears it: the update is fetched, this replaces the old script,
- * and then it unregisters itself and releases the clients it controls.
- *
- * Once this has been deployed long enough for active browsers to have picked it up, the
- * file can be removed for real.
+ * Self-removing service worker. Web Push has been replaced by Expo push, so the old push handlers
+ * are gone. Deleting the file would not uninstall the worker (a 404 leaves the last version running),
+ * so this stub replaces it, clears caches and unregisters. Remove the file once active browsers have
+ * picked it up.
  */
 self.addEventListener("install", () => {
-  // Take over from the previous worker immediately rather than waiting for every tab
-  // holding the old one to close.
+  // Replace the old worker without waiting for its tabs to close.
   self.skipWaiting();
 });
 
@@ -32,13 +17,12 @@ self.addEventListener("activate", (event) => {
         const keys = await caches.keys();
         await Promise.all(keys.map((key) => caches.delete(key)));
       } catch {
-        // Cache API unavailable or already cleared. Unregistering still matters.
+        // Cache API unavailable or already cleared; still unregister.
       }
 
       await self.registration.unregister();
 
-      // Reload the pages this worker controls so they continue with no controller
-      // rather than being driven by a worker that has just unregistered.
+      // Reload controlled pages so they run without a controller.
       const clients = await self.clients.matchAll({ type: "window" });
       for (const client of clients) {
         client.navigate(client.url);

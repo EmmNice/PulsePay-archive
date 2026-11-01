@@ -113,8 +113,8 @@ const TOPICS: Record<PlanningIntent, KnowledgeTopic[]> = {
 };
 
 export function detectIntents(message: string): PlanningIntent[] {
-  // A decimal point inside a number ("₦1.2m") is not the end of a sentence; the patterns below
-  // treat "." as one, so it is neutralised here. This text is only used for intent matching.
+  // The patterns treat "." as a sentence end, so decimal points ("₦1.2m") are neutralised. Used only
+  // for intent matching.
   const text = ` ${String(message ?? "").toLowerCase().replace(/[’']/g, "'").replace(/(\d)\.(\d)/g, "$1_$2")} `;
   const found: PlanningIntent[] = [];
   for (const [intent, re] of [...INTENT_PATTERNS, ...PIDGIN_HINTS]) {
@@ -211,8 +211,6 @@ export function detectIntents(message: string): PlanningIntent[] {
   if (found.includes("salary_allocation") && found.includes("budget")) found.splice(found.indexOf("budget"), 1);
   return found;
 }
-
-// ── Helpers ─────────────────────────────────────────────────────────────────
 
 class BriefBuilder {
   brief: PlanningBrief;
@@ -380,10 +378,8 @@ export function parseDebtsFromMessage(message: string): DebtInput[] {
 /**
  * Income minus spending, when that difference means something.
  *
- * PulsePay only sees the money that passes through it. A customer whose rent, food and transport go
- * through another bank shows ₦11,000 of spending against ₦250,000 of income, and treating the
- * difference as spare cash would plan ₦240,000 a month of repayments they do not have. Below a
- * quarter of income, the visible spending is not taken as their real spending.
+ * PulsePay only sees money that passes through it, so spending paid from another bank is invisible.
+ * Visible spending below a quarter of income is not treated as real spending.
  */
 function reliableSurplus(profile: FinancialProfile): number | null {
   if (!profile.monthlyIncome || !profile.monthlySpending) return null;
@@ -391,8 +387,6 @@ function reliableSurplus(profile: FinancialProfile): number | null {
   const surplus = Math.round(profile.monthlyIncome.value - profile.monthlySpending.value);
   return surplus;
 }
-
-// ── The planner ─────────────────────────────────────────────────────────────
 
 export function planForMessage(message: string, profile: FinancialProfile, opts: { now?: Date } = {}): PlanningBrief {
   const now = opts.now ?? new Date(`${profile.asOf}T12:00:00Z`);
@@ -415,10 +409,9 @@ export function planForMessage(message: string, profile: FinancialProfile, opts:
         const debtMin = profile.debtMinimums;
         if (debtMin > 0) b.fact(`Minimum debt repayments you recorded: ${naira(debtMin)} a month`, "customer", debtMin);
         const plan = budgetPlan(income, essentials.value ?? 0, debtMin);
-        // With no idea what essentials cost, a "needs-first" split would show needs of ₦0, which is
-        // a made-up plan. Only the fixed yardstick is shown until the customer says.
-        // An estimate under a quarter of income is not a believable cost of rent, food and transport
-        // (most spending through other accounts is invisible here), so it is not planned on either.
+        // Without known essentials, a needs-first split would show needs of ₦0, so only the fixed
+        // yardstick is shown. An estimate under a quarter of income is treated the same way, since
+        // spending through other accounts is invisible here.
         const implausible = !essentials.known && essentials.value !== null && essentials.value < income * 0.25;
         if (implausible) {
           b.assume(`The spending PulsePay can see (${naira(essentials.value!)} a month) looks too low to be your full essentials, so no needs-first split is shown until you say what they cost.`);

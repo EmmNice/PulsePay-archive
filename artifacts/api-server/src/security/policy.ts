@@ -1,17 +1,14 @@
 /*
  * The customer security restriction: what it is and how a refusal looks.
  *
- * Two ways in, one restriction:
- *   - DURESS          the customer typed their duress PIN instead of their transaction PIN.
- *                     SILENT: nothing on any screen, in any response or any message may differ
- *                     from an ordinary refusal, because someone may be standing over them.
- *   - EMERGENCY_LOCK  the customer locked the account from Security settings. EXPLICIT: they asked
- *                     for it, and they need to know why money is not moving and how to recover.
+ *   - DURESS          the customer typed their duress PIN instead of their transaction PIN. Silent:
+ *                     nothing may differ from an ordinary refusal, as someone may be watching.
+ *   - EMERGENCY_LOCK  the customer locked the account from Security settings. Explicit: they need to
+ *                     know why money is not moving and how to recover.
  *
- * While either is set, every money-out and sensitive change is refused at the backend (the gate in
- * front of the routes, and again inside every debit transaction). Inbound money is untouched.
- *
- * No imports, on purpose: limits.ts imports this, and the engine imports limits.ts.
+ * While either is set, every money-out and sensitive change is refused at the backend (the route gate
+ * and again inside every debit transaction). Inbound money is untouched.
+ * No imports: limits.ts imports this, and the engine imports limits.ts.
  */
 
 export type RestrictionKind = "DURESS" | "EMERGENCY_LOCK";
@@ -26,10 +23,9 @@ export function isSilent(kind: RestrictionKind | null): boolean {
 }
 
 /*
- * The duress cover response is not invented for this feature: it is, byte for byte, the reply the
- * platform already gives when a service is switched off at the kill switch (routes.ts requireService).
- * Customers see that reply in normal operation, so seeing it again tells an onlooker nothing. The app
- * already shows it as a plain "currently unavailable" message (mobile lib/restrictions.ts BLOCKED).
+ * The duress cover response is the same reply the platform gives when a service is switched off at the
+ * kill switch (routes.ts requireService), so it tells an onlooker nothing. The app shows it as a plain
+ * "currently unavailable" message (mobile lib/restrictions.ts BLOCKED).
  */
 export const DURESS_COVER = {
   status: 503,

@@ -60,19 +60,15 @@ function SecurityCenterScreen() {
   const [biometricBusy, setBiometricBusy] = useState(false);
 
   /*
-   * Biometric approval of the TRANSACTION PIN — separate from "Biometric login"
-   * below it, which unlocks the APP. This one is a shortcut to the PIN itself,
-   * for transfers, card funding, card reveal and card termination. See
-   * lib/biometricPinAuth.ts and api-server/src/biometricPin.ts for why they are
-   * deliberately two different credentials.
+   * Biometric approval of the transaction PIN, a separate credential from biometric
+   * login (which unlocks the app). See lib/biometricPinAuth.ts and
+   * api-server/src/biometricPin.ts.
    */
   const [txnBioAvailable, setTxnBioAvailable] = useState(false);
   const [txnBioLabel, setTxnBioLabel] = useState('biometrics');
   const [txnBioEnrolledHere, setTxnBioEnrolledHere] = useState(false);
   const [txnBioBusy, setTxnBioBusy] = useState(false);
-  // Enrolling REQUIRES the current transaction PIN — shown inline rather than in
-  // a separate screen, since it is a one-off keypad and nothing else on this
-  // screen needs to be reachable while it is open.
+  // Enrolling requires the current transaction PIN, entered in a sheet on this screen.
   const [showTxnBioPinPad, setShowTxnBioPinPad] = useState(false);
   const [txnBioPinError, setTxnBioPinError] = useState('');
 
@@ -117,8 +113,7 @@ function SecurityCenterScreen() {
       );
       return;
     }
-    // Enrolling proves knowledge of the PIN — the server re-verifies it through
-    // the real lockout-and-attempts gate, so this is not a decorative check.
+    // The server verifies the PIN with its normal lockout and attempt limits.
     setTxnBioPinError('');
     setShowTxnBioPinPad(true);
   };
@@ -134,8 +129,7 @@ function SecurityCenterScreen() {
         return;
       }
       if (result.reason === 'refused' && result.code) {
-        // WRONG_PIN carries attempts remaining in `result.message` already —
-        // `enrollTxnBiometric` forwards the server's own copy verbatim.
+        // For WRONG_PIN, `result.message` is the server's text, including attempts remaining.
         setTxnBioPinError(result.message ?? 'Incorrect transaction PIN.');
         return;
       }
@@ -149,8 +143,7 @@ function SecurityCenterScreen() {
     }
   };
 
-  // The server's presence flag, not a hash it never sends. Reading
-  // `user.transferPinHash` here made this permanently false — see lib/types.ts.
+  // Use the server's `hasPin` flag; the PIN hash is never sent (see lib/types.ts).
   const hasPin = !!user?.hasPin;
   const kycTier = user?.kycTier ?? 0;
   const posture = securityPosture(hasPin, kycTier);
@@ -279,9 +272,8 @@ function SecurityCenterScreen() {
         ) : null}
 
         {/*
-          One flat list, as on Kuda's Security screen: no cards and no section headings.
-          Named "Transaction PIN", and it says what it does NOT cover: the card PIN, set per card,
-          is for ATM, POS and online card payments. Separate from your card PIN.
+          One flat list with no cards or section headings. The Transaction PIN approves payments.
+          Not your card PIN: that is set per card for ATM, POS and online card payments.
         */}
         <View style={styles.list}>
           <Row
@@ -334,9 +326,8 @@ function SecurityCenterScreen() {
             colors={colors}
           />
           {/*
-            Facial enrollment with the biometric provider — a third, different thing. It does not
-            unlock the app or approve payments; it links a live-checked face to the verified
-            identity, for account recovery. See app/face-enrollment.tsx.
+            Face enrollment links a live-checked face to the verified identity for account
+            recovery. It does not unlock the app or approve payments. See app/face-enrollment.tsx.
           */}
           <Row
             icon="user-check"
@@ -377,14 +368,7 @@ function SecurityCenterScreen() {
 
         </View>
 
-        {/*
-          A sheet over this screen, not a card wedged into it.
-          
-          This used to render `PinPad` inline in the ScrollView, so a numeric keypad
-          appeared between "Face unlock for payments" and "Where you're signed in",
-          with the sessions list still scrolling underneath and nothing indicating the
-          rest of the screen was inert. See components/PinSheet.
-        */}
+        {/* PIN entry as a sheet over the screen. See components/PinSheet. */}
         <PinSheet
           visible={showTxnBioPinPad}
           onDismiss={() => { setShowTxnBioPinPad(false); setTxnBioPinError(''); }}
@@ -432,11 +416,8 @@ function SecurityCenterScreen() {
                   <View style={{ flex: 1 }}>
                     <View style={styles.sessionTop}>
                       {/*
-                        `deviceModel` is absent from every response today, so this reads
-                        exactly as it did before. It is passed now so that the screen
-                        needs no change on the day the server starts sending one — see
-                        `sanitiseDeviceModel` in lib/securityLogic.ts for what is still
-                        blocking that, which is a native module AND a decision.
+                        The server does not send `deviceModel` yet; see `sanitiseDeviceModel`
+                        in lib/securityLogic.ts.
                       */}
                       <Text style={[styles.sessionName, { color: colors.foreground }]} numberOfLines={1}>
                         {deviceName(s.deviceInfo, s.deviceModel)}
@@ -518,15 +499,8 @@ function Row({
       style={[
         styles.row,
         /*
-         * The first row carries the card's own top radius.
-         *
-         * The card is `overflow: 'hidden'` with a 16pt radius, so it clips whatever
-         * renders inside it — including this row's pressed-state background, which
-         * arrives as a square and gets cut by the curve. On the top row of the card
-         * that reads as the corner briefly squaring off under a finger, and
-         * 'Transaction PIN' is the row it happens on because it is the row people
-         * press most. Matching the radius here means the row's own background follows
-         * the curve instead of being trimmed to it.
+         * First and last rows match the card radius so the pressed-state background
+         * follows the card's rounded corners.
          */
         first && { borderTopLeftRadius: CARD_RADIUS, borderTopRightRadius: CARD_RADIUS },
         last && { borderBottomLeftRadius: CARD_RADIUS, borderBottomRightRadius: CARD_RADIUS },
@@ -535,31 +509,13 @@ function Row({
       accessibilityRole={toggle === undefined ? 'button' : 'switch'}
       accessibilityState={toggle === undefined ? undefined : { checked: toggle }}
     >
-      {/*
-        Branded tile, not a grey one.
-
-        `colors.muted` made every icon on the screen the same neutral block, so the
-        card read as a list of identical rows and nothing carried the product's
-        colour. At 18/255 alpha the tint sits under the glyph without competing with
-        the row title, and it is the same treatment the Settings screen already uses —
-        two security-adjacent screens should not look like they came from different
-        apps.
-      */}
+      {/* Branded icon tile, the same as on the Settings screen. */}
       <MenuIcon name={icon} />
       <View style={{ flex: 1 }}>
         <Text style={[styles.rowTitle, { color: colors.foreground }]}>{title}</Text>
         <Text style={[styles.rowSub, { color: colors.mutedForeground }]}>{subtitle}</Text>
       </View>
-      {/*
-        The status pill and the chevron are one group, 8pt apart.
-
-        They were siblings of the row itself, so the row's 12pt gap applied between
-        them and the pill floated the same distance from the chevron as the icon tile
-        does from the title — reading as a third column rather than as a state
-        attached to this row. Grouping them fixes the relationship rather than the
-        spacing: the pill is now positioned relative to the chevron, so it stays 8pt
-        from it whatever the row gap becomes later.
-      */}
+      {/* The status pill and chevron are grouped, 8pt apart, independent of the row gap. */}
       <View style={styles.rowTrailing}>
         {badge && (
           <View style={[styles.rowBadge, { backgroundColor: `${badge.tone}18` }]}>
@@ -570,8 +526,8 @@ function Row({
           <ActivityIndicator size="small" color={colors.mutedForeground} />
         ) : toggle !== undefined ? (
           /*
-            Display only: the whole row is the touch target and its onPress flips the setting, so
-            the switch must not take the press itself (that would fire the change twice).
+            Display only: the row's onPress flips the setting, so the switch must not take the
+            press too or the change would fire twice.
           */
           <View pointerEvents="none">
             <Switch
@@ -593,16 +549,7 @@ const CARD_RADIUS = 16;
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  /*
-   * 16 on every edge, and 16 at the top rather than 4.
-   *
-   * The 4 put the posture card almost against the header, so the card's border read as
-   * a continuation of the header's bottom rule instead of as the edge of a card, and
-   * the whole screen started with no breathing room. Horizontal comes down from 20 to
-   * 16 to match the row padding below — a card inset 20 with rows padded 14 has two
-   * different left edges within 6pt of each other, which is the kind of near-miss that
-   * looks like a mistake rather than a decision.
-   */
+  // 16 on every edge, matching the row padding below.
   content: { paddingHorizontal: 16, paddingTop: 16, gap: 12 },
   posture: { flexDirection: 'row', gap: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 16 },
   postureIcon: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
@@ -612,15 +559,7 @@ const styles = StyleSheet.create({
   sectionHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: -6 },
   card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: CARD_RADIUS, overflow: 'hidden' },
   list: { marginHorizontal: -16 },
-  /*
-   * 16pt on all four sides, uniformly, and the same on `sessionRow` below.
-   *
-   * They were 14/14 here and 14/14 there while the Settings screen used 16/16, so three
-   * lists of the same kind of row had two different heights. 16 is the one that matches
-   * Settings, and matching is the whole point — these rows are the same control and a
-   * customer moving between the two screens should not be able to tell that two people
-   * wrote them.
-   */
+  // 16pt on all sides, matching `sessionRow` and the Settings screen rows.
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 16 },
   /** The pill-and-chevron group. 8pt between them, as opposed to the row's 12. */
   rowTrailing: { flexDirection: 'row', alignItems: 'center', gap: 8 },
@@ -649,15 +588,8 @@ const styles = StyleSheet.create({
 });
 
 /*
- * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
- *
- * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
- * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
- * with no leftover error, no half-filled form, no open sheet and no stale spinner.
- *
- * A remount rather than a reset function, because a reset function is a hand-maintained list of
- * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
- * hook's docblock for why the trigger is route departure and not blur.
+ * Keyed on `useScreenInstance`, so leaving the route and coming back mounts a fresh screen
+ * with no leftover state. See the hook's docblock for why it keys on route departure, not blur.
  */
 export default function SecurityCenterScreenRoute() {
   return <SecurityCenterScreen key={useScreenInstance('/security')} />;

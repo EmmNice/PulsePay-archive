@@ -81,8 +81,8 @@ export const ENVIRONMENTS: Record<EnvName, EnvConfig> = {
     alertEmails: ["alerts@pulsepay.com.ng"],
     apiDomains: ["pulsepay.com.ng", "www.pulsepay.com.ng"],
     adminDomains: ["staff.pulsepay.com.ng"],
-    // The old Vercel host is gone (DEPLOYMENT_NOT_FOUND). A credentialed CORS origin whose
-    // name someone else could claim must not stay trusted.
+    // No Vercel host: a credentialed CORS origin on a name someone else could claim must not be
+    // trusted.
     extraCorsOrigins: [],
     existingDocumentsBucket: "pulsepay-prod-documents-359469026543-use1",
   },

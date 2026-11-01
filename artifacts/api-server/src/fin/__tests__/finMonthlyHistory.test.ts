@@ -1,22 +1,9 @@
 // Fin over more than one month.
 //
-// ## The report
-//
-// "Fin should not just tie around monthly — he should actually behave like an expert that knows the
-// customer's finances for one month, two months, three months and more."
-//
-// It was a data limit, not a wording one. The ledger read started at the beginning of LAST month, so
-// Fin's entire view of a customer was about eight weeks. Every answer was anchored to "this month" or
-// "last month", and the questions an adviser would actually be asked — what does a normal month cost
-// me, is it going up, which month was worst — had no data behind them at all.
-//
-// Six months of totals now reach the prompt. They are aggregates rather than transactions, because
-// nobody needs March's individual airtime top-ups to know March cost more than April, and because
-// thousands of rows would crowd out the present.
-//
-// The arithmetic goes through `netMoneyFlow`, the same function behind every other figure Fin quotes.
-// That is deliberate: refund netting, the settled-status filter and the exclusion of internal
-// movements are decisions with history behind them, and a second implementation would drift.
+// Six months of totals reach the prompt so Fin can say what a normal month costs, whether spending
+// is rising and which month was worst. They are aggregates rather than transactions, so older rows
+// do not crowd out the present. The arithmetic goes through `netMoneyFlow`, the same function behind
+// every other figure Fin quotes (refund netting, settled-status filter, internal movements excluded).
 
 import { describe, it, expect } from "vitest";
 

@@ -123,8 +123,8 @@ export default function Transfer() {
 
   /*
    * The PulsePay-to-PulsePay fee, as the server quotes it under the admin-configured rule (free, or
-   * N free a day then a fee). Display only — the server charges what it decides. A server without
-   * PulsePay pricing answers with bank brackets, not marked `transferType: "pulsepay"`: that means free.
+   * N free a day then a fee). Display only; the server charges what it decides. An answer not marked
+   * `transferType: "pulsepay"` (bank brackets from a server without PulsePay pricing) means free.
    */
   const [p2pPreview, setP2pPreview] = useState<{ fee: number; summary: string | null } | null>(null);
   useEffect(() => {

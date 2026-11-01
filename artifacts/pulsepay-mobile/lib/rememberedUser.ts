@@ -2,15 +2,9 @@ import { SECURE_KEYS, secureStore } from '@/lib/secureStorage';
 import type { User } from '@/lib/types';
 
 /**
- * The profile of whoever is signed in on this phone, kept so a slow network does not lock them out.
- *
- * On 2G/3G the session check at launch can take longer than the customer will wait, and before this
- * the app showed "Unable to load account" even though the session was fine. With this copy the app
- * opens straight away and checks the session behind the scenes. A rejected session still signs the
- * customer out the moment the server answers, and the app lock still applies as usual.
- *
- * Kept in the phone's secure storage (Keychain / Keystore), and removed together with the session
- * itself in `clearSession`, so it never outlives a sign-out.
+ * The signed-in profile, kept so the app opens on slow networks while the session is checked in the
+ * background. A rejected session still signs out and the app lock still applies. Stored in secure
+ * storage (Keychain / Keystore) and removed with the session in `clearSession`.
  */
 export const REMEMBERED_USER_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 

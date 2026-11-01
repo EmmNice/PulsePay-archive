@@ -87,8 +87,6 @@ export function registerMoneyManagerRoutes(app: Express, deps: MoneyManagerRoute
     return Number.isInteger(id) && id > 0 ? id : null;
   };
 
-  /* ── Overview ── */
-
   app.get("/api/money-manager/overview", ...base, async (req: any, res: any) => {
     try {
       await ensureMoneyManagerSchema();
@@ -102,8 +100,6 @@ export function registerMoneyManagerRoutes(app: Express, deps: MoneyManagerRoute
       fail(res, e, "load Money Manager");
     }
   });
-
-  /* ── Analytics ── */
 
   /** `from`/`to` as YYYY-MM-DD (Lagos days, inclusive); this month when absent. */
   function readRange(query: any): { from: Date; until: Date } | string {
@@ -165,8 +161,6 @@ export function registerMoneyManagerRoutes(app: Express, deps: MoneyManagerRoute
     }
   });
 
-  /* ── Custom categories ── */
-
   app.get("/api/money-manager/categories", ...base, async (req: any, res: any) => {
     try {
       res.json({ categories: await listCategories(getUserId(req)) });
@@ -209,8 +203,6 @@ export function registerMoneyManagerRoutes(app: Express, deps: MoneyManagerRoute
       fail(res, e, "remove the category");
     }
   });
-
-  /* ── Bills ── */
 
   const readBill = (body: any) => {
     const problem = validateBill(body ?? {});
@@ -286,8 +278,6 @@ export function registerMoneyManagerRoutes(app: Express, deps: MoneyManagerRoute
       fail(res, e, "remove the bill");
     }
   });
-
-  /* ── Salary ── */
 
   const readPlan = (body: any) => {
     const plan = {
@@ -391,7 +381,7 @@ export function registerMoneyManagerRoutes(app: Express, deps: MoneyManagerRoute
     },
   );
 
-  /* ── Staff analytics: counts only, never a customer's figures ── */
+  // Staff analytics return counts only, never a customer's figures.
 
   app.get("/api/admin/money-manager/summary", ...deps.adminOnly, async (_req: any, res: any) => {
     try {

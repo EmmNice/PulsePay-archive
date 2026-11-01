@@ -1,6 +1,5 @@
 import { FIN_IDENTITY, buildFinVoiceStandard } from "./finVoice.js";
-// The Vault rules Fin states are rendered from the constants the product enforces, so a change to
-// the penalty rate or the hold window cannot leave Fin quoting last quarter's terms to a customer.
+// Vault terms in the prompt come from the enforced constants, so a rate or hold change updates Fin too.
 import {
   VAULT_EARLY_BREAK_PENALTY_LABEL,
   VAULT_EARLY_BREAK_PENALTY_RATE,
@@ -13,12 +12,8 @@ import {
 } from "../../subscriptions/billerTarget.js";
 
 /**
- * What PulsePay sells, in the customer's words, derived from the product's own lists.
- *
- * Fin had no idea what the catalogue was, so it filled the gap with what a fintech usually offers and
- * told a customer about Netflix. There is no Netflix. Generating this from
- * `SUBSCRIPTION_BILLER_KINDS` means the prompt cannot describe a product that does not exist, and
- * cannot miss one that gets added.
+ * What PulsePay sells, in the customer's words, derived from `SUBSCRIPTION_BILLER_KINDS` so the
+ * prompt never lists a product that does not exist (there is no Netflix) or misses a new one.
  */
 const PRODUCT_WORDS: Readonly<Record<string, string>> = {
   airtime: "airtime",
@@ -192,21 +187,12 @@ export interface FinancialContext {
   /** Per-day balance movement across the end-of-day snapshots. */
   dailyChanges?: DailyBalanceChange[];
 
-  /**
-   * Actions the customer confirmed recently, with what the backend reported.
-   *
-   * Without this Fin has no idea what it just helped them do. A customer deleted three goals, watched
-   * three buttons turn to Done, then asked "is my goal deleted?" and was told "neither is deleted" —
-   * true of the two that remained, and no answer at all to what they asked.
-   */
+  /** Actions the customer confirmed recently, with what the backend reported, so Fin knows what it just did. */
   completedActions?: Array<{ kind: string; message: string; at: string }>;
 
   /**
-   * Earlier conversations, so opening a new chat does not wipe Fin's memory.
-   *
-   * History is stored per conversation, so a customer who worked something out on Monday found Fin
-   * knew nothing about it on Tuesday. Each entry carries the subject and the last exchange — the
-   * question being resolved and the answer it reached.
+   * Earlier conversations, since history is stored per conversation.
+   * Each entry carries the subject and the last question and answer.
    */
   priorConversations?: Array<{
     title: string;
@@ -216,12 +202,8 @@ export interface FinancialContext {
   }>;
 
   /**
-   * Month-by-month totals going back further than the transaction window.
-   *
-   * Fin's ledger read starts at the beginning of last month, so its whole view was about eight weeks
-   * and every answer was anchored to "this month" or "last month". Anything an adviser would actually
-   * say — what a normal month costs, whether it is rising, whether one month was unusual — needs more
-   * than two data points.
+   * Month-by-month totals going back further than the transaction window, which starts at the
+   * beginning of last month. Needed for typical-month, trend and outlier answers.
    */
   monthlyHistory?: MonthlyHistory;
   /** Safe-to-spend, salary plan, tracked bills and insights from Money Manager. */
@@ -459,12 +441,8 @@ function formatPlanning(ctx: FinancialContext): string {
               ` most recent ones and that there are others.\n`
             : "") +
           /*
-           * The three facts a customer is actually asking for.
-           *
-           * "Find the receipt where I wrote food" is never a request for a row. It is "who did that
-           * money go to, at which bank, and when" — so the answer has to lead with those, and the
-           * model has to be told which of them it is holding. Listing a name and a time and then
-           * saying "check your transaction history for the details" is the failure this prevents.
+           * A customer searching for a payment wants who received it, at which bank, and when, so
+           * the answer leads with those instead of pointing to the transaction history.
            */
           `Each line above carries the date, the time of day in Lagos time, the amount, the` +
           ` status, and — where PulsePay recorded one — who was on the other side and their bank.\n` +
@@ -679,12 +657,9 @@ function formatPlanning(ctx: FinancialContext): string {
 }
 
 /**
- * Itemised fees.
- *
- * The total here is the same arithmetic as the Fees and charges category, so the two cannot
- * disagree. The block's real work is the `typeEstablished` distinction: a charge whose type the
- * ledger does not record must be given as an amount and a date with the type named as missing,
- * because a plausible-sounding reason for taking someone's money is worse than no reason.
+ * Itemised fees. The total uses the same arithmetic as the Fees and charges category.
+ * When `typeEstablished` is false, the charge is given as amount and date with the type stated as
+ * unknown, never a guessed reason.
  */
 function formatFees(ctx: FinancialContext): string {
   if (!ctx.fees) return "";
@@ -775,14 +750,8 @@ function formatFees(ctx: FinancialContext): string {
 }
 
 /**
- * Vaults the customer withdrew from a while ago, shown only because they asked.
- *
- * These are absent from every other turn. A vault emptied months ago holds nothing and its plan is
- * over, so listing it beside the live ones made every savings answer noisier and occasionally led Fin
- * to report a ₦0 balance on something the customer had finished with.
- *
- * The block is emphatic about what it is for, because the risk of showing it at all is that the model
- * folds it back into the general picture on the next question.
+ * Vaults withdrawn from a while ago, included only on turns where the customer asks about them.
+ * The text keeps them separate so they are not mixed into general savings answers.
  */
 function formatArchivedVaults(
   v: NonNullable<FinancialContext["vaults"]>,
@@ -814,11 +783,8 @@ function formatArchivedVaults(
 }
 
 /**
- * Vaults and Auto Fund.
- *
- * Split deliberately into what is CONFIGURED and what has HAPPENED, because the failure this
- * block exists to prevent is reading three Friday contributions as "your Auto Fund is every
- * Friday" after the customer moved it to Monday.
+ * Vaults and Auto Fund, split into current configuration and past contributions so past Friday
+ * contributions are not read as the schedule after it moved to Monday.
  */
 function formatVaults(ctx: FinancialContext): string {
   if (!ctx.vaults) return "";
@@ -969,10 +935,8 @@ function formatVaults(ctx: FinancialContext): string {
 }
 
 /**
- * Recurring payments, with the lifecycle state carried through.
- *
- * SCHEDULED PAYMENTS above is the 45-day collection horizon and feeds the cash-flow arithmetic.
- * This block is the register: everything, in whatever state, including the ones that have stopped.
+ * Every recurring payment in any lifecycle state, including stopped ones.
+ * SCHEDULED PAYMENTS is the separate 45-day horizon used for cash flow.
  */
 function formatRecurringPayments(ctx: FinancialContext): string {
   if (!ctx.recurringPayments) return "";
@@ -1039,12 +1003,7 @@ function formatRecurringPayments(ctx: FinancialContext): string {
   );
 }
 
-/**
- * Balance movement, reconciled.
- *
- * The residual is the point. An explanation that covers part of the change and says so is worth
- * more than a complete-sounding one that quietly absorbs the gap.
- */
+/** Balance movement, reconciled, with any unexplained residual stated rather than absorbed. */
 function formatBalanceChange(ctx: FinancialContext): string {
   const money = (n: number) => formatMoney(n, ctx.currency);
   const blocks: string[] = [];
@@ -1214,10 +1173,8 @@ function formatMoneyManager(ctx: FinancialContext): string {
 }
 
 /**
- * Month by month, so Fin can answer over a horizon longer than four weeks.
- *
- * Averages and extremes are computed from COMPLETE months only — including the month still running
- * would report a falling trend to anyone who asks on the 3rd.
+ * Month-by-month history. Averages and extremes use complete months only, since the running month
+ * would look like a fall early in the month.
  */
 function formatMonthlyHistory(ctx: FinancialContext): string {
   const h = ctx.monthlyHistory;
@@ -1289,21 +1246,8 @@ function planningSection(ctx: FinancialContext): string {
 }
 
 /**
- * How Pulse Vault actually works.
- *
- * ## Why this is in the prompt at all
- *
- * Fin could read a customer's Vault balances and schedules but knew nothing about the product's
- * TERMS, so questions like "what happens if I take it out early" or "how much do I lose" were either
- * refused or answered from whatever the model assumed a savings product charges. Both are bad: the
- * first is unhelpful about money the customer holds, and the second invents a fee.
- *
- * ## Why it is generated from the constants
- *
- * Every figure below is interpolated from the values the product enforces — `policy.ts` and
- * `payoutPolicy.ts` — rather than typed out. A hardcoded "2.5%" would keep being stated confidently
- * after somebody changed the rate, which is the worst failure available here: a specific, wrong
- * number about a penalty. If the rate changes, this text changes with it.
+ * Pulse Vault terms (early break, penalty, hold), so Fin can answer product questions without
+ * inventing fees. Every figure comes from `policy.ts` and `payoutPolicy.ts`, never hardcoded.
  */
 function vaultRules(): string {
   return `## HOW PULSE VAULT WORKS — the product's actual terms
