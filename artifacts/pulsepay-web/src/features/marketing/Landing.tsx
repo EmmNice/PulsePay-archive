@@ -3,6 +3,7 @@ import { ArrowRight, Check } from "lucide-react";
 import { lazy, Suspense } from "react";
 import { ART, LANDING, type ArtKey } from "./content";
 import { SmartLink } from "./Sections";
+import { ProductScreen } from "./PhoneScreens";
 
 /**
  * The landing page: layout and graphics only. Copy lives in content.ts (LANDING) and every
@@ -220,17 +221,9 @@ export function LandingApp() {
         </div>
         <div className="mk-scroll-x -mr-[var(--mk-gutter)] pr-[var(--mk-gutter)] pb-2">
           {a.screens.map((s, i) => (
-            <figure key={s.id} className={`mk-panel flex w-[19.5rem] flex-col items-center gap-5 px-6 pb-6 pt-8 ${i % 2 === 0 ? "bg-mk-hero" : "bg-mk-ink"}`}>
-              <div className="flex h-64 w-full items-center justify-center">
-                {s.art === "card" ? (
-                  <Suspense fallback={null}>
-                    <SingleCard network="VISA" />
-                  </Suspense>
-                ) : (
-                  <Art name={s.art} className="max-h-full w-auto max-w-full" />
-                )}
-              </div>
-              <figcaption className={`text-center text-body-strong ${i % 2 === 0 ? "text-mk-hero-ink" : "text-mk-on-ink"}`}>{s.caption}</figcaption>
+            <figure key={s.id} className={`mk-panel flex flex-col items-center gap-6 px-8 pb-7 pt-10 ${i % 2 === 0 ? "bg-mk-hero" : "bg-mk-ink"}`}>
+              <ProductScreen id={s.id} label={`${s.caption} \u2014 the PulsePay app`} />
+              <figcaption className={`max-w-[15rem] text-center text-body-strong ${i % 2 === 0 ? "text-mk-hero-ink" : "text-mk-on-ink"}`}>{s.caption}</figcaption>
             </figure>
           ))}
         </div>

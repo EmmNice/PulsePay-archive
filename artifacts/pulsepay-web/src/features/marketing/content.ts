@@ -10,19 +10,24 @@
  */
 import type { LucideIcon } from "lucide-react";
 import {
+  Activity,
   ArrowLeftRight,
   BadgeCheck,
   Bell,
+  CalendarClock,
   CreditCard,
   Fingerprint,
   KeyRound,
   Landmark,
   Lock,
   MessageCircle,
+  Mic,
+  PieChart,
   ReceiptText,
   ScanLine,
   ShieldCheck,
   Smartphone,
+  Target,
   Tv,
   Wallet,
   Zap,
@@ -106,17 +111,44 @@ export const MOCK = {
     note: "Rent balance",
   },
   card: { label: "Dollar card", last4: "4821", balance: "$184.20", network: "Virtual card" },
+  /* A short, illustrative Fin exchange for the phone mockup. Figures line up with the balance
+     and spending above. Fin only reads and explains money; it never moves it. */
+  fin: {
+    spent: 213_400,
+    trend: "\u2191 12%",
+    messages: [
+      { role: "user", text: "Where is my money going?" },
+      {
+        role: "assistant",
+        text: "You\u2019ve spent \u20A6213,400 this month. Most of it was transfers (\u20A696,000) and bills (\u20A661,400). Food is \u20A656,000, a little above last month.",
+      },
+      { role: "user", text: "Can I afford \u20A6100,000 right now?" },
+      {
+        role: "assistant",
+        text: "Yes, comfortably. You have \u20A6486,250.40, and \u20A6100,000 leaves \u20A6386,250.40 \u2014 still above the \u20A650,000 you keep aside for rent.",
+      },
+    ] as Array<{ role: "user" | "assistant"; text: string }>,
+  },
 } as const;
 
 export const SCREEN_LABELS = {
-  home: { greeting: "Good morning", balance: "Total balance", wallet: "NGN Wallet", add: "Add Money", send: "Send Money", recent: "Recent activity", seeAll: "See all", accountNumber: "Account number" },
+  home: {
+    search: "Search",
+    account: "PulsePay",
+    lastUpdated: "Last updated just now",
+    quickAccess: "Quick Access",
+    seeAll: "See all",
+    actions: ["Transfer", "Airtime", "Data", "Electricity"],
+    transactions: "Transactions",
+    viewAll: "View All",
+  },
   pay: { title: "Review transfer", to: "To", bank: "Bank", account: "Account", amount: "Amount", fee: "Fee", total: "Total", note: "Note", confirm: "Confirm with PIN" },
-  activity: { title: "Activity", filters: ["All", "Money in", "Money out", "Bills"] },
-  cards: { title: "Cards", freeze: "Freeze", details: "Details", topUp: "Top up" },
-  tabs: ["Home", "Pay", "Bills", "Cards", "More"],
+  activity: { title: "Transactions", filters: ["All", "Money in", "Money out", "Bills"] },
+  cards: { title: "Cards", available: "Available balance", actions: ["Add Money", "Details", "Settings", "More"], recent: "Recent transactions", seeAll: "See all" },
+  tabs: ["Home", "Money", "Fin", "Cards", "Services"],
 } as const;
 
-export type ScreenId = "home" | "pay" | "activity" | "cards";
+export type ScreenId = "home" | "pay" | "activity" | "cards" | "fin";
 
 export const PRODUCT_ROWS: Array<{
   id: string;
@@ -413,11 +445,11 @@ export const LANDING = {
     title: ["One app.", "Every payment."],
     lede: "Send money, pay bills, spend with a card and save, all from one app.",
     screens: [
-      { id: "home", caption: "Your balance and account number", art: "phone" },
-      { id: "pay", caption: "Fees shown before you confirm", art: "coins" },
-      { id: "cards", caption: "Naira and dollar virtual cards", art: "card" },
-      { id: "vault", caption: "Savings locked until your date", art: "vault" },
-    ] as Array<{ id: string; caption: string; art: ArtKey }>,
+      { id: "home", caption: "Your balance, account and quick actions" },
+      { id: "pay", caption: "Every fee shown before you confirm" },
+      { id: "fin", caption: "Ask Fin about your money, by voice or text" },
+      { id: "cards", caption: "Naira and dollar virtual cards" },
+    ] as Array<{ id: ScreenId; caption: string }>,
   },
   mission: {
     title: ["Your money,", "on your terms"],
@@ -431,3 +463,89 @@ export const LANDING = {
     secondary: { label: "Log in", href: "/login" },
   },
 } as const;
+
+/* ---------------------------------------------------------------------------
+ * Fin — PulsePay's in-app financial assistant.
+ *
+ * Every claim here is grounded in the real feature (api-server ai/prompts/finVoice.ts and the
+ * Fin screen in pulsepay-web/src/pages/MoneyAI.tsx):
+ *   - Fin READS and explains the customer's own transactions. It never moves money, pays bills
+ *     or changes settings, so nothing below promises an action Fin cannot take.
+ *   - Voice is real and two-way: you can speak to Fin and it answers aloud (web + mobile).
+ *   - Fin understands and replies in Nigerian English and Nigerian Pidgin, matching the message.
+ * The interactive demo runs entirely in the browser on the sample figures below; it never calls
+ * the API, so visitors can try it without an account.
+ * ------------------------------------------------------------------------- */
+export const LANDING_FIN = {
+  eyebrow: "Meet Fin",
+  headline: ["Meet Fin \u2014", "your money has a voice now"],
+  lede:
+    "Fin is PulsePay's financial assistant. Ask about your money in plain words \u2014 by voice or text, " +
+    "in English or Pidgin \u2014 and get a straight answer, read from your own transactions.",
+  capabilities: [
+    { icon: ReceiptText, title: "Explains your transactions", body: "Ask what a payment was, or why a figure looks off. Fin reads your real history and tells you plainly." },
+    { icon: Wallet, title: "Checks balance and spending", body: "Your balance, what you spent this month and how it compares to last \u2014 answered in one question." },
+    { icon: PieChart, title: "Shows where money goes", body: "A breakdown by category and by who you paid, including the spending that has jumped since last month." },
+    { icon: CalendarClock, title: "Plans around your salary", body: "Works out what is safe to spend before payday, once your bills and the money you set aside are accounted for." },
+    { icon: Target, title: "Helps you plan savings", body: "Set a goal and Fin works out what to put aside, and can open a Vault to keep it for you." },
+    { icon: Activity, title: "Gives a health check", body: "A read on how your money is doing this month. Not a credit score \u2014 just your money, explained." },
+  ] as Array<{ icon: LucideIcon; title: string; body: string }>,
+  voice: {
+    eyebrow: "Voice and text",
+    title: "Talk to Fin. Fin talks back.",
+    body:
+      "Tap the mic and ask out loud. Fin listens, reads your transactions and answers aloud, a sentence at a " +
+      "time as it writes. Prefer to type? That works just the same.",
+    points: [
+      { icon: Mic, text: "Voice or text, your choice" },
+      { icon: MessageCircle, text: "Understands Nigerian English and Pidgin" },
+      { icon: Activity, text: "Answers stream in as they are written" },
+    ] as Array<{ icon: LucideIcon; text: string }>,
+  },
+  demo: {
+    eyebrow: "Try it",
+    title: "See how Fin answers",
+    body: "Pick a question. Fin answers from the sample figures below, so you can try it before you open an account.",
+    disclaimer: "A demonstration on sample figures. In the app, Fin reads your own transactions.",
+    thinking: "Reading your transactions\u2026",
+    sample: {
+      customer: "Tolu",
+      balance: 486_250.4,
+      spent: 213_400,
+      lastMonthOut: 190_500,
+      paydayLabel: "30 November",
+      setAside: 50_000,
+      safeToSpend: 199_600,
+      perDay: 6_438.7,
+      affordCheck: 100_000,
+      categories: [
+        { label: "Transfers", amount: 96_000 },
+        { label: "Bills & utilities", amount: 61_400 },
+        { label: "Food & groceries", amount: 56_000 },
+      ],
+      bills: [
+        { label: "Electricity", amount: 15_000, due: "in 3 days" },
+        { label: "Cable TV", amount: 12_500, due: "on 28 Nov" },
+      ],
+    },
+    /* Questions are the real opener prompts from the Fin screen (plus one in Pidgin). The answers
+       are computed from `sample` in FinShowcase.tsx, not written out here, so they always match the
+       figures shown. */
+    prompts: [
+      { id: "spending", question: "Where is my money going?" },
+      { id: "afford", question: "Can I afford \u20A6100,000 right now?" },
+      { id: "bills", question: "What bills do I have coming up?" },
+      { id: "health", question: "How am I doing this month?" },
+      { id: "cutback", question: "What should I cut back on?" },
+      { id: "pidgin", question: "Abeg, how much I fit spend till my salary?", lang: "pidgin" },
+    ] as Array<{ id: string; question: string; lang?: "pidgin" }>,
+  },
+  cta: {
+    title: "Open an account and meet Fin.",
+    body: "Fin comes built in. Sign up with your phone number and BVN, and ask your first question in minutes.",
+    primary: { label: "Open a free account", href: "/signup" },
+    secondary: { label: "See how it works", href: "/how-it-works" },
+  },
+} as const;
+
+export type FinSample = typeof LANDING_FIN.demo.sample;

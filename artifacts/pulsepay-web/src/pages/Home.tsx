@@ -17,6 +17,7 @@ import {
   LandingTrust,
   LandingUseCases,
 } from "@/features/marketing/Landing";
+import { LandingFin } from "@/features/marketing/FinShowcase";
 
 /**
  * The public landing page. Sections and their copy live in features/marketing; this file owns
@@ -109,6 +110,7 @@ export default function Home() {
         <LandingUseCases />
         <LandingSafety />
         <LandingApp />
+        <LandingFin />
         <LandingMission />
         <SupportSection />
         <FaqSection />
