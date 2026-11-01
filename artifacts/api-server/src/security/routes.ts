@@ -10,6 +10,7 @@ import { PIN_COLLISION_MESSAGE, verifyTransferPin } from "../pin.js";
 import { pinContextOf } from "../pinGate.js";
 import { getClientIp } from "../securityTelemetry.js";
 import { staffActorOf } from "../staff/staffActor.js";
+import { LEGACY_SESSION_COOKIE, USER_SESSION_COOKIE } from "../integrations/auth/oidcAuth.js";
 import { DURESS_COVER, EMERGENCY_LOCK_MESSAGE, parseRestriction } from "./policy.js";
 import {
   cancelCustomerRecovery,
@@ -20,6 +21,7 @@ import {
   openAssistedRecovery,
   openRequestFor,
   overrideFaceCheck,
+  proofsComplete,
   RecoveryError,
   recordProof,
   recordProofFailure,
@@ -217,6 +219,14 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
         deviceId: ctx.deviceId,
         userAgent: ctx.userAgent,
       });
+      /*
+       * Every stored session was destroyed by the activation, but THIS request still holds its
+       * session in memory and express-session would write it back when the response ends. Destroy
+       * it here too, so the device that pressed the button is signed out like every other.
+       */
+      await new Promise<void>((resolve) => (req.session?.destroy ? req.session.destroy(() => resolve()) : resolve()));
+      res.clearCookie(USER_SESSION_COOKIE);
+      res.clearCookie(LEGACY_SESSION_COOKIE);
       res.json({
         locked: true,
         alreadyLocked: result.alreadyActive,
@@ -353,7 +363,11 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
       const r = await requireOpenRequest(req, res);
       if (!r) return;
       if (r.method !== "SELF_SERVICE") {
-        res.status(409).json({ code: "AWAITING_SUPPORT", message: "Your identity checks are done. PulsePay support will finish unlocking your account." });
+        res.status(409).json(
+          proofsComplete(r)
+            ? { code: "AWAITING_SUPPORT", message: "Your identity checks are done. PulsePay support will finish unlocking your account." }
+            : { code: "RECOVERY_INCOMPLETE", message: "Finish every verification step first. If the selfie check is not available, PulsePay support will confirm your identity with you." },
+        );
         return;
       }
       const out = await completeSelfService(r.userId, r.id, getClientIp(req));

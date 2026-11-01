@@ -210,6 +210,7 @@ export async function recordProof(
   proof: Proof,
   ctx: { ip: string | null; faceMethod?: string | null },
 ): Promise<RecoveryRequest> {
+  if (!/^[0-9a-f-]{36}$/i.test(requestId)) throw new RecoveryError("RECOVERY_NOT_OPEN", "This recovery has expired or finished. Please start again.", 409);
   const column =
     proof === "EMAIL" ? sql`email_verified_at` : proof === "PASSWORD" ? sql`password_verified_at` : sql`face_verified_at`;
   const r = rowsOf(await db.execute(sql`
@@ -261,6 +262,7 @@ export async function recordProofFailure(
 }
 
 async function lockRequestTx(tx: Exec, requestId: string): Promise<RecoveryRequest> {
+  if (!/^[0-9a-f-]{36}$/i.test(requestId)) throw new RecoveryError("RECOVERY_NOT_FOUND", "Recovery request not found.", 404);
   const r = rowsOf(await tx.execute(sql`SELECT * FROM security_recovery_requests WHERE id = ${requestId}::uuid FOR UPDATE`))[0];
   if (!r) throw new RecoveryError("RECOVERY_NOT_FOUND", "Recovery request not found.", 404);
   const req = shape(r);
@@ -480,6 +482,7 @@ export async function secondApproveAssistedRecovery(requestId: string, staff: St
 
 /** The customer cancels their own open self-service request. */
 export async function cancelCustomerRecovery(userId: string, requestId: string, ip: string | null): Promise<void> {
+  if (!/^[0-9a-f-]{36}$/i.test(requestId)) return;
   const r = rowsOf(await db.execute(sql`
     UPDATE security_recovery_requests SET status = 'CANCELLED'
      WHERE id = ${requestId}::uuid AND user_id = ${userId} AND method = 'SELF_SERVICE' AND status = 'OPEN'
