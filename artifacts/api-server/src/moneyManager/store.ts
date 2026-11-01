@@ -4,6 +4,7 @@ import { transactionOrigins, transactions, wallets } from "@workspace/db";
 import { db } from "../db.js";
 import { DatabaseStorage } from "../storage.js";
 import { ensureMoneyManagerSchema } from "./schema.js";
+import { MAX_BILLS, MAX_CUSTOM_CATEGORIES } from "./limits.js";
 import { parseMatchTerms, type CustomCategory, type LedgerRow } from "./analytics.js";
 import { type Bill, type BillFrequency } from "./bills.js";
 import { type SalaryRule, type SalaryPlan } from "./salary.js";
@@ -57,7 +58,7 @@ export async function loadLedgerRows(walletId: number, since: Date, limit = 3000
   return rows as LedgerRow[];
 }
 
-export const MAX_CUSTOM_CATEGORIES = 20;
+export { MAX_BILLS, MAX_CUSTOM_CATEGORIES };
 
 function toCategory(r: any): CustomCategory {
   return {
@@ -140,7 +141,6 @@ export async function deleteCategory(userId: string, id: number): Promise<boolea
   return (r.rows as any[]).length > 0;
 }
 
-export const MAX_BILLS = 40;
 
 function toBill(r: any): Bill {
   return {

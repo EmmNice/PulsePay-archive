@@ -1,7 +1,7 @@
 // Fin's records are current, and Fin must not claim otherwise.
 //
 // The context is read from the database when the customer presses send, so Fin must not say it
-// is "not updated in real time". There is no goals screen, so Fin must not send people to one.
+// is "not updated in real time". Goals are also on the Money Manager Savings goals screen, and Fin says so.
 // Recently executed actions are in the context, so Fin can confirm a deletion it just made.
 
 import { describe, it, expect } from "vitest";
@@ -156,14 +156,12 @@ describe("Fin stops sending customers to a screen that does not exist", () => {
     },
   ];
 
-  it("states that there is no goals screen", () => {
+  it("knows goals are also on the Money Manager Savings goals screen", () => {
+    // There is a goals screen (Money Manager → Savings goals). Fin used to deny it.
     const p = prompt({ goals });
-    expect(p).toContain("THERE IS NO GOALS SCREEN IN THE APP");
-    expect(p).toMatch(/never tell a customer to "check your goals screen"/i);
-  });
-
-  it("says Fin is the only place goals exist", () => {
-    expect(prompt({ goals })).toMatch(/You are the only place these exist/i);
+    expect(p).not.toContain("THERE IS NO GOALS SCREEN IN THE APP");
+    expect(p).toContain("GOALS ARE ALSO ON THE MONEY MANAGER SAVINGS GOALS SCREEN");
+    expect(p).toMatch(/A goal shows progress only when it is linked to a Vault/);
   });
 
   it("offers removal as the thing it can actually do instead", () => {

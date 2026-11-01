@@ -179,6 +179,13 @@ const CARD_MERCHANTS =
 const SALARY_PLAN_INTENT =
   /\b(?:salary|pay\s*day|payday|paycheck|pay\s+cheque)\b.*\b(?:split|allocat\w*|plan|share|divide|budget|save|saving|automatic(?:ally)?|set\s+aside|put\s+aside)\b|\b(?:split|allocat\w*|plan|divide|share)\b.*\b(?:salary|pay\s*day|payday)\b/i;
 
+/**
+ * Setting up Money Manager, or planning how income is shared between saving and spending. Kept to
+ * planning wording: "what percent did I spend on food" is a question about the past, not this.
+ */
+const MONEY_MANAGER_SETUP_INTENT =
+  /\bmoney\s*manager\b.*\b(?:set\s*(?:it\s*)?up|setup|start|use|using|plan|explain|work|works|configure)\b|\b(?:set\s*up|setup|start|use|plan|explain|configure)\b.*\bmoney\s*manager\b|\b(?:percent\w*|%|split|share|divide)\b.*\b(?:income|money|pay)\b.*\b(?:sav\w*)\b.*\bspend\w*\b|\b(?:percent\w*|%|split|share|divide)\b.*\bspend\w*\b.*\bsav\w*\b|\bsav\w*\b.*\bspend\w*\b.*\b(?:percent\w*|%)\b/i;
+
 export function salaryPlanDestination(): OfferedDestination {
   return {
     destination: "money_manager_salary",
@@ -189,7 +196,7 @@ export function salaryPlanDestination(): OfferedDestination {
 
 export function proposeDestinations(input: DestinationInput): OfferedDestination[] {
   const message = String(input.message ?? "");
-  if (SALARY_PLAN_INTENT.test(message)) return [salaryPlanDestination()];
+  if (SALARY_PLAN_INTENT.test(message) || MONEY_MANAGER_SETUP_INTENT.test(message)) return [salaryPlanDestination()];
   if (!message.trim()) return [];
 
   const wantsAutomatic = AUTOMATIC_SAVING_INTENT.test(message) && SAVING_CONTEXT.test(message);
