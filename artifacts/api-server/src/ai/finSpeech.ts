@@ -1,11 +1,9 @@
 import { PollyClient, SynthesizeSpeechCommand, type VoiceId } from "@aws-sdk/client-polly";
 
 /**
- * Fin's spoken voice: Amazon Polly's generative engine, the most human-sounding voices AWS
- * offers. The customer picks female or male in More > Settings.
- *
- * There is no Nigerian-accented voice in Polly (or in Nova Sonic) as of this writing, so these
- * are the two clearest English voices: they read naira amounts and Nigerian names well.
+ * Fin's spoken voice: Amazon Polly's generative engine, with female or male chosen in
+ * More > Settings. Polly has no Nigerian-accented voice, so these are the two clearest English
+ * voices for naira amounts and Nigerian names.
  */
 export const FIN_VOICES = {
   female: { id: "Ruth" as VoiceId, label: "Female" },
@@ -70,10 +68,8 @@ const SAMPLE_RATE: Record<FinSpeechQuality, string> = { standard: "24000", low: 
 export const POLLY_TIMEOUT_MS = 12_000;
 
 /**
- * Synthesise one clip and return Polly's audio stream as it arrives, so the download to the phone
- * overlaps the synthesis instead of waiting for the whole clip to be buffered on the server first.
- * Always the voice asked for: there is no fallback voice, so a clip is either in the chosen voice
- * or it fails.
+ * Synthesise one clip and stream Polly's audio as it arrives, so the download overlaps synthesis.
+ * There is no fallback voice: a clip is in the chosen voice or it fails.
  */
 export async function synthesizeFinSpeechStream(
   text: string,
@@ -81,8 +77,8 @@ export async function synthesizeFinSpeechStream(
   quality: FinSpeechQuality = "standard",
   signal?: AbortSignal,
 ): Promise<{ stream: AsyncIterable<Uint8Array>; voiceId: string; sampleRate: string }> {
-  // The timeout covers Polly starting to answer. Once audio flows, the download is paced by the
-  // customer's connection, and on 2G a clip can take longer than this to pass through; it must not be cut.
+  // The timeout covers only Polly starting to answer. After that the download is paced by the
+  // customer's connection, which on 2G can take longer, so it must not be cut.
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), POLLY_TIMEOUT_MS);
   const onAbort = () => controller.abort();

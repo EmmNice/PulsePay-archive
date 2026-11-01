@@ -3,8 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { API_BASE } from "@/lib/queryClient";
 
 /*
- * The fee arithmetic — whether a total can be quoted, and what it is — is `canQuoteTotal` and
- * `utilityTotal` in @workspace/money-rules, shared with mobile. This file is only how web fetches it.
+ * The fee arithmetic (`canQuoteTotal`, `utilityTotal`) lives in @workspace/money-rules, shared with
+ * mobile. This file only fetches it for web.
  */
 
 export interface UtilityFeeState {

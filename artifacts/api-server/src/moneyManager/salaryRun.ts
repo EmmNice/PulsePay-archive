@@ -10,24 +10,12 @@ import { getSalaryPlan, walletFor } from "./store.js";
 import { pickSalaryCredit, planSplits, type IncomingCredit } from "./salary.js";
 
 /**
- * Recognising salaries as they arrive and splitting them.
+ * Recognises salaries as they arrive and splits them.
  *
- * ## Money movement
- *
- * The only money this moves is from the customer's wallet into the customer's own Vault, written
- * exactly the way Auto Fund writes it (vault/autoFund.ts): a conditional wallet debit, a
- * `vault_deposit` transaction that the ledger trigger journals, and the Vault's saved amount, all in
- * one database transaction. Nothing ever leaves the customer's own accounts.
- *
- * It happens only when the customer turned automatic splitting on with their PIN (the plan's
- * `authorised_at`), or confirmed one salary by hand with their PIN.
- *
- * ## Running twice
- *
- * Each split is claimed by inserting its (event, rule) row first; the unique key means a second run
- * finds the row and does nothing. A split that could not be made (not enough money, Vault closed)
- * can be claimed again on a later try; a split that moved money never can. The claim, the debit and
- * the deposit commit together or not at all.
+ * Money only moves from the customer's wallet into their own Vault, written the same way as Auto
+ * Fund (vault/autoFund.ts), and only with PIN authorisation (the plan's `authorised_at` or a one-off
+ * confirmation). Each split claims its (event, rule) row first, so a rerun does nothing; splits that
+ * moved no money can be retried. Claim, debit and deposit commit in one transaction.
  */
 
 /** Transaction types that bring money into the wallet from outside (see fin/categorise.ts). */

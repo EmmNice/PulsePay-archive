@@ -91,8 +91,8 @@ const MAX_INLINE_CARD_RECONCILES = 3;
 import { upcomingCommitments, type Commitment } from "../fin/recurring";
 import { listBudgets, budgetProgress, setBudget, deleteBudget, BudgetInputError, suggestBudgets, type BudgetProgress, type BudgetSuggestion } from "../fin/budgets";
 import { proposeActions, buildActionInstruction, looksLikeMoneyMovement, affordabilityAmountForTurn, MONEY_MOVEMENT_REFUSAL } from "../fin/actions";
-// Screens Fin can offer to open, for the half of a savings plan it cannot arrange. Not actions:
-// nothing here executes, and nothing here is persisted — see fin/destinations.ts.
+// Screens Fin can offer to open for the part of a savings plan it cannot arrange. Nothing here
+// executes or is persisted; see fin/destinations.ts.
 import {
   proposeDestinations,
   buildDestinationInstruction,
@@ -104,8 +104,8 @@ import {
   escapeLikeTerm,
   MAX_NOTE_SEARCH_RESULTS,
 } from "../fin/transactionSearch";
-// The counterparty join, in one place. It used to be inline here and was applied to the recent-ledger
-// list only, which is why the narration search could never name a bank — see fin/counterparties.ts.
+// The counterparty join, shared by every ledger read so narration search can name a bank. See
+// fin/counterparties.ts.
 import { enrichCounterparties } from "../fin/counterparties";
 import { listGoals, createGoal, updateGoal, deleteGoal, goalProgress, vaultBalancesFor, GoalInputError, type GoalProgress } from "../fin/goals";
 import { getMemory, setMemory, forgetMemory, statedMonthlyIncome, MemoryInputError, MEMORY_KINDS, type MemoryEntry } from "../fin/memory";
@@ -119,9 +119,8 @@ import {
   SETTLED_TRANSACTION_STATUS_LIST,
 } from "../fin/categorise";
 import { categorySpikes } from "../fin/alertRules";
-// Fin's financial data is read exclusively through these accessors. Each one resolves its
-// ownership predicate from a FinScope, and a FinScope can only be built from a session user id —
-// see fin/dataAccess.ts for why the capability is shaped that way rather than left to convention.
+// Fin reads financial data only through these accessors. Each resolves its ownership predicate
+// from a FinScope, which can only be built from a session user id; see fin/dataAccess.ts.
 import {
   resolveFinScope,
   getCurrentBalance,
@@ -137,9 +136,8 @@ import {
   getRecurringPayments,
   getVaultClosures,
 } from "../fin/dataAccess";
-// Fin's action system. The executor is the ONLY thing that turns a confirmed action into a change,
-// and `actionSafety` is the allowlist it checks first — see fin/actionSafety.ts for why the
-// money-movement prohibition lives there rather than in the prompt.
+// Fin's action system. The executor is the only path from a confirmed action to a change, and
+// `actionSafety` is the allowlist it checks first, including the money-movement prohibition.
 import { executeFinAction, requiresPin } from "../fin/actionExecutor";
 import { isSafeFinAction, ForbiddenFinActionError } from "../fin/actionSafety";
 import {
@@ -171,8 +169,8 @@ import {
   staleClosedVaultNames,
   type VaultsContext,
 } from "../fin/vaultContext";
-// The history-preserving Auto Fund service. Both the Vault screen's routes and Fin's action
-// executor go through it, so an edit records what it replaced no matter where it came from.
+// The history-preserving Auto Fund service. Both the Vault routes and Fin's action executor use
+// it, so every edit records what it replaced.
 import {
   createAutoFundSchedule,
   updateAutoFundSchedule,
@@ -260,8 +258,7 @@ import {
   recordStepOutcome,
   stepsForRequest,
 } from "../nameChangeProviderStepStore";
-// Every place a customer's name appears, so an approval can report what landed and what did not
-// rather than returning a bare success for a half-applied rename.
+// Every place a customer's name appears, so an approval can report a half-applied rename.
 import { summariseNameSurfaces, type NameSurfaceOutcome } from "../nameSurfaces";
 import {
   compareTiers,
@@ -773,9 +770,8 @@ const isAuthenticated = async (req: any, res: any, next: any) => {
     }
   }
   /*
-   * No second door. A passport/OIDC identity used to be accepted here with `localUser = null`, which
-   * skipped the registration gate above and every check that reads the user row. PulsePay has no
-   * SSO, so only a PulsePay session counts.
+   * Only a PulsePay session counts. PulsePay has no SSO, and accepting a passport/OIDC identity
+   * would skip the registration gate and every check that reads the user row.
    */
   return respondUnauthorized(req, res);
 };
@@ -1108,8 +1104,7 @@ export async function registerRoutes(
   app.use(
     "/api/admin",
     adminAuditTrail(async (req: any) => {
-      // The staff member the console authenticated (staff/staffActor.ts). The old lookup searched the
-      // customer table by a staff account id and wrote every line as "unknown".
+      // The staff member the console authenticated (staff/staffActor.ts), not a customer lookup.
       const actor = staffActorOf(req);
       if (actor) return { id: actor.id, email: actor.email, role: actor.role, staffId: actor.staffId, name: actor.name };
       const userId = getUserId(req);
@@ -1560,9 +1555,9 @@ export async function registerRoutes(
       const input = api.transactions.airtime.input.parse(req.body);
       const amount = parseFloat(input.amount);
       /*
-       * Cashback, not a discount: the customer pays the FULL price. The reward is computed here
-       * from the admin's configured rate and paid only once the vend is confirmed. Nothing the
-       * app sends about cashback is trusted except the choice to spend the cashback balance.
+       * Cashback, not a discount: the customer pays the full price. The reward comes from the
+       * admin's configured rate and is paid only once the vend is confirmed. The only client input
+       * trusted here is the choice to spend the cashback balance.
        */
       const useCashback = req.body?.useCashback === true;
       const wallet = await getOrCreateWallet(userId);
@@ -1888,13 +1883,12 @@ export async function registerRoutes(
   });
 
   /*
-   * ── Scheduled transfers (PulsePay to PulsePay) ─────────────────────────────
+   * Scheduled transfers (PulsePay to PulsePay).
    *
-   * Creating one needs the transaction PIN (requirePinForDebit): that PIN entry is the customer's
-   * authority for every payment on the schedule, the same way a subscription mandate works. Each
-   * payment is then made by scheduledTransfers/runner.ts through the same transfer core as a
-   * transfer made by hand, so limits, holds and the fee all apply at the moment it runs.
-   * Pausing and cancelling move no money and need no PIN.
+   * Creating one needs the transaction PIN (requirePinForDebit), which authorises every payment on
+   * the schedule like a mandate. Each payment runs through scheduledTransfers/runner.ts and the
+   * normal transfer core, so limits, holds and the fee apply when it runs. Pause and cancel need
+   * no PIN.
    */
   const MAX_ACTIVE_SCHEDULES = 20;
   const isoOrNull = (v: unknown): string | null => {
@@ -2448,15 +2442,9 @@ export async function registerRoutes(
   });
 
   /*
-   * When each background job last actually ran.
-   *
-   * "Has the compliance sweep run this week?" previously had no answer: the only evidence was a log
-   * line, and a log line proves a process said something once — not that the schedule is being kept. A
-   * reconciler that silently stops is invisible by nature, which is how a customer's Tier 2 approval sat
-   * unapplied for a fortnight.
-   *
-   * `overdueMs` is the number worth reading: zero means on schedule, and a large value means the job is
-   * not running whatever the logs suggest.
+   * When each background job last ran. A log line does not prove a schedule is being kept.
+   * `overdueMs` is the field to read: zero means on schedule, a large value means the job is not
+   * running.
    */
   const jobsHealthHandler = async (_req: any, res: any) => {
     try {
@@ -2464,7 +2452,7 @@ export async function registerRoutes(
       const jobs = await jobHealth();
       res.json({
         jobs,
-        /* Surfaced separately so the answer to "is anything broken" does not require reading the list. */
+        /* Listed separately so "is anything broken" can be answered without reading every job. */
         overdue: jobs.filter((j) => j.overdueMs > j.intervalMs).map((j) => j.jobName),
         failing: jobs.filter((j) => j.consecutiveFailures > 0).map((j) => j.jobName),
       });
@@ -3625,11 +3613,8 @@ export async function registerRoutes(
         const reason = String(req.body?.reason ?? "").trim();
 
         /*
-         * The staff member has already confirmed their Staff ID and passkey / emailed code at the
-         * step-up gate (staff/stepUp.ts), which runs before this handler. This check is the second
-         * lock on the same door: if the gate were ever unmounted, this route refuses rather than
-         * reveals. (The old password check compared against the CUSTOMER table using the staff
-         * account's id, so it could never succeed for a real staff member.)
+         * The step-up gate (staff/stepUp.ts) has already confirmed the Staff ID and passkey or
+         * emailed code. This check refuses the reveal if that gate is ever unmounted.
          */
         if (req.stepUp?.action !== "pii.reveal") {
           res.status(428).json({ code: "STEP_UP_REQUIRED", action: "pii.reveal", message: "Confirm your Staff ID to continue." });
@@ -3780,16 +3765,11 @@ export async function registerRoutes(
   );
 
   /*
-   * ── MANUAL BALANCE ADJUSTMENT ────────────────────────────────────────────────
+   * Manual balance adjustment (retired).
    *
-   * Direct mutation is gone. This endpoint moved money in the same breath as asking for it, which made
-   * it the one place a single administrator could create money on their own say-so. It is retired
-   * rather than deleted so a client calling it gets told where the workflow went instead of a 404 it
-   * might interpret as a routing fault.
-   *
-   * The replacement is POST /api/admin/balance-adjustments: raise a request, have a different
-   * authorised administrator approve it, and only then does the balance move. See
-   * `admin/balanceAdjustment.ts` for the authorization rules and why they are ordered as they are.
+   * Direct mutation would let one administrator create money alone, so this endpoint now only
+   * points callers at POST /api/admin/balance-adjustments, where a different authorised
+   * administrator must approve before the balance moves. See `admin/balanceAdjustment.ts`.
    */
   app.patch("/api/admin/users/:userId/balance", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
     await auditLog(req, "BALANCE_DIRECT_ADJUST_REFUSED", "user", req.params.userId, {
@@ -3851,7 +3831,7 @@ export async function registerRoutes(
     }
   };
 
-  // Raise a request. Authorised = Finance Admin or Super Admin; NOT every admin.
+  // Raise a request. Finance Admin or Super Admin only, not every admin.
   app.post("/api/admin/balance-adjustments", isAdminMiddleware, isFinanceAdminMiddleware, idempotent("admin.balance-adjustment.request", fingerprintOf({ body: ["userId", "amount", "reason", "evidence", "sourceTransactionId"] })), async (req: any, res) => {
     try {
       const actor = adjustmentActor(req);
@@ -3867,9 +3847,8 @@ export async function registerRoutes(
         return;
       }
       /*
-       * Reason AND evidence, both required, both with a floor on length. "adjustment" is not a reason
-       * and "see email" is not evidence; a reviewer handed either of those is being asked to
-       * rubber-stamp, and the control becomes theatre.
+       * Reason and evidence are both required with a minimum length, so a reviewer is not asked
+       * to approve "adjustment" / "see email".
        */
       const statedReason = typeof reason === "string" ? reason.trim() : "";
       const statedEvidence = typeof evidence === "string" ? evidence.trim() : "";
@@ -3908,11 +3887,8 @@ export async function registerRoutes(
       if (!wallet) wallet = await storage.createWallet(userId);
 
       /*
-       * A malformed source id is refused, never silently dropped.
-       *
-       * Coercing it to null would leave the request looking unlinked, and the duplicate-refund check at
-       * approval keys off exactly this field — so a typo would quietly disable the control that stops a
-       * customer being refunded twice for one failed transaction.
+       * Refuse a malformed source id rather than coercing it to null; the duplicate-refund check at
+       * approval keys off this field.
        */
       let sourceId: number | null = null;
       if (sourceTransactionId != null && sourceTransactionId !== "") {
@@ -3959,7 +3935,6 @@ export async function registerRoutes(
     }
   });
 
-  // The review queue.
   app.get("/api/admin/balance-adjustments", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
     try {
       await expireStaleRequests();
@@ -3985,9 +3960,8 @@ export async function registerRoutes(
   });
 
   /*
-   * Approve — and, on approval, apply. There is deliberately no approved-but-unapplied state: a window
-   * in which an approval exists and the money has not moved is a window in which nobody can say whether
-   * the customer was paid.
+   * Approve and apply in one step. There is no approved-but-unapplied state, so nobody has to ask
+   * whether the customer was paid.
    */
   app.post("/api/admin/balance-adjustments/:id/approve", isAdminMiddleware, isFinanceAdminMiddleware, idempotent("admin.balance-adjustment.approve", fingerprintOf({ params: ["id"] })), serializeBalanceAdjustmentApproval, async (req: any, res) => {
     try {
@@ -4034,13 +4008,12 @@ export async function registerRoutes(
       const simulated = isSimulatedExecution({ actor, customerIsTestAccount });
       const magnitude = Number(request.amount);
 
-      // Re-checked at approval, not trusted from request time: the balance, the cap and the refund
-      // history have all had time to change while the request sat in the queue.
+      // Re-checked at approval: the balance, the cap and the refund history may have changed
+      // while the request was queued.
       if (!simulated && request.direction === "CREDIT" && request.sourceTransactionId != null) {
         const already = await findExistingRefund(request.sourceTransactionId);
         if (already) {
-          // Audited even though nothing moved: a refused refund is a decision someone may need to
-          // explain, and the absence of a record looks identical to the check never running.
+          // Audited even though nothing moved, so a refused refund leaves a record.
           await auditLog(req, "BALANCE_CREDIT_REFUSED_DUPLICATE_REFUND", "user", request.userId, {
             requestId: request.id,
             sourceTransactionId: request.sourceTransactionId,
@@ -4137,7 +4110,7 @@ export async function registerRoutes(
       );
 
       if (verdict.override) {
-        // Final financial authority being exercised. It is legitimate and it is worth a look later.
+        // Final financial authority exercised; legitimate, but worth reviewing later.
         await logSecurityEvent("admin_balance_override", {
           severity: "high",
           userId: request.userId,
@@ -5872,7 +5845,7 @@ export async function registerRoutes(
         }); return; }
       }
 
-      // 9PSB verified a DIFFERENT BVN from the one submitted: refused before any tier is granted.
+      // 9PSB verified a different BVN from the one submitted, so refuse before any tier is granted.
       if (identityNumberMismatch(pendingIdentity.bvn, result.identity?.type === "NIN" ? null : result.identity?.identityNo)) {
         await db.update(identityVerificationSessions).set({
           status: "FAILED",
@@ -5937,7 +5910,7 @@ export async function registerRoutes(
           ));
       });
 
-      // Identity Vault: 9PSB's verify-otp SUCCESS is the confirmation (no webhook exists for BVN).
+      // Identity Vault: 9PSB's verify-otp SUCCESS is the confirmation; BVN has no webhook.
       void recordConfirmedVerificationSafely({
         userId,
         kind: "BVN",
@@ -6072,10 +6045,9 @@ export async function registerRoutes(
       }
 
       /*
-       * Entered once, used everywhere. Registration already collected the date of birth and gender
-       * ("About you"), so the BVN screen no longer asks again; it sends them only when the customer
-       * has none on file. The BVN-linked phone is still asked for: 9PSB sends the code to the
-       * number on the BVN record, which is not necessarily the one they signed up with.
+       * Registration already collected date of birth and gender, so the BVN screen sends them only
+       * when none are on file. The BVN-linked phone is still asked for because 9PSB sends the code
+       * to the number on the BVN record, which may differ from the sign-up number.
        */
       if (!dateOfBirth) dateOfBirth = readDateOfBirth(user) ?? undefined;
       if (!requestedGender && user.gender) requestedGender = user.gender;
@@ -6089,7 +6061,7 @@ export async function registerRoutes(
       let completedAttemptVersion: number | null = null;
 
       let simulatedGrant = false;
-      // What 9PSB returned with its SUCCESS — retained in the Identity Vault, never the number.
+      // What 9PSB returned with its SUCCESS, kept in the Identity Vault. The number is never kept.
       let providerIdentity: { profile: Record<string, string | undefined>; identityNo?: string; ref?: string } | null = null;
       if (psbWaas.psbWaasEnabled) {
         const idRef = newIdentityRef();
@@ -6159,8 +6131,8 @@ export async function registerRoutes(
             }); return; }
           }
 
-          // 9PSB verified a DIFFERENT BVN from the one submitted: not a verification of this
-          // customer's identity. Refused here, before any tier is granted.
+          // 9PSB verified a different BVN from the one submitted, so this does not verify the
+          // customer. Refuse before any tier is granted.
           if (identityNumberMismatch(bvn, (result.meta as any)?.identityType === "NIN" ? null : (result.meta as any)?.identityNo)) {
             await db.update(identityVerificationSessions)
               .set({
@@ -6221,10 +6193,8 @@ export async function registerRoutes(
             String(e?.message ?? "").toLowerCase().includes("duplicate");
           if (isProviderDuplicate) {
             /*
-             * 9PSB has already accepted this reference (and therefore owns the
-             * OTP lifecycle). Retrying initiate only receives the same duplicate
-             * error forever, leaving the mobile button on a spinner. Continue at
-             * the OTP proof step using the reference we sent instead.
+             * 9PSB has already accepted this reference and owns the OTP lifecycle; retrying
+             * initiate only returns the duplicate error. Continue at the OTP step with our reference.
              */
             const session = await markIdentityPending(
               userId,
@@ -6347,8 +6317,8 @@ export async function registerRoutes(
 
       });
 
-      // Identity Vault: written only from 9PSB's own SUCCESS (a server-to-server response — BVN
-      // verification has no webhook). A sandbox test-mode grant creates no vault record.
+      // Identity Vault: written only from 9PSB's own server-to-server SUCCESS, since BVN
+      // verification has no webhook. A sandbox test-mode grant creates no vault record.
       if (!simulatedGrant && completedIdentityRef) {
         void recordConfirmedVerificationSafely({
           userId,
@@ -6498,10 +6468,9 @@ export async function registerRoutes(
         }); return; }
       }
 
-      // Identity Vault: snapshot exactly what goes to 9PSB for this attempt, BEFORE the call. The
-      // approval (synchronous, webhook or reconciler) is recorded against this, never against the
-      // account's NIN column, which a later resubmission can change under a pending decision.
-      // Best-effort: a snapshot failure must not block the customer's upgrade.
+      // Identity Vault: snapshot what goes to 9PSB for this attempt before the call. Approvals
+      // (synchronous, webhook or reconciler) are recorded against it, not the NIN column, which a
+      // resubmission can change. Best-effort: a snapshot failure must not block the upgrade.
       const upgradeAttemptAt = new Date();
       await recordSubmissionSnapshot({
         userId,
@@ -6618,7 +6587,7 @@ export async function registerRoutes(
       }
 
       console.log(`[KYC] NIN verified → Tier 2 for user ${userId}`);
-      // Identity Vault: wallet_upgrade answered SUCCESS synchronously — 9PSB's own confirmation.
+      // Identity Vault: wallet_upgrade answered SUCCESS synchronously, which is 9PSB's confirmation.
       // An alternative ID (licence, passport) is not a NIN, so the vault's NIN stays unverified.
       if (isNin) {
         void recordConfirmedVerificationSafely({
@@ -7621,11 +7590,9 @@ export async function registerRoutes(
         }
 
         /*
-         * The partner-side steps, created on first view and never reset by a later one.
-         *
-         * Built here rather than at submission because whether a card step is needed depends on what
-         * the customer holds, which can change between submitting and reviewing. `ensureSteps` is
-         * idempotent, so re-opening the packet cannot wipe a confirmation somebody has recorded.
+         * The partner-side steps, created on first view and never reset by a later one. Built here
+         * rather than at submission because the need for a card step depends on what the customer
+         * holds at review time. `ensureSteps` is idempotent, so reopening keeps recorded confirmations.
          */
         const packetChangesForSteps = safeParseChanges(row.changes);
         const nameIsChanging = affectsProviderIdentity(packetChangesForSteps);
@@ -7682,9 +7649,8 @@ export async function registerRoutes(
             : null,
           providerName,
           /*
-           * What each partner still owes us, and whether approving is available yet. `readiness.reason`
-           * is written for the member of staff reading the queue — approve is not a button to press
-           * hopefully, and the queue should say what it is waiting for.
+           * What each partner still owes and whether approval is available yet. `readiness.reason`
+           * tells staff what the queue is waiting for.
            */
           providerSteps: steps.map(viewOfStep),
           approval: readiness,
@@ -7884,21 +7850,13 @@ export async function registerRoutes(
         );
 
         /*
-         * ## The gate: the partners must have finished before PulsePay changes anything
+         * Approval requires every partner to have confirmed their part first; only then does
+         * PulsePay apply the change to everything it owns.
          *
-         * The order this enforces is: the customer asks, we send each partner what they need, each
-         * partner confirms they have done their part, and ONLY THEN may staff approve — at which point
-         * PulsePay applies the change to everything it owns.
-         *
-         * The authority is the RECORDED confirmation (`name_change_provider_steps`), not a live API
-         * call. That inversion matters. Asking the bank at the instant somebody presses approve made an
-         * unrelated outage — or a bank that confirms by email rather than over an API — into a reason a
-         * customer's request could not complete, and the only way through was a free-text "override"
-         * note. So "the bank has confirmed and our call just failed" and "nobody has confirmed anything"
-         * were told apart by how carefully somebody typed.
-         *
-         * The live enquiry still runs, as CORROBORATION. When it agrees it is recorded automatically and
-         * satisfies the bank step on its own. When it cannot be reached it decides nothing.
+         * The authority is the recorded confirmation (`name_change_provider_steps`), not a live API
+         * call, so an outage or an email-only bank cannot block a request. The live enquiry still
+         * runs as corroboration: when it agrees it satisfies the bank step, and when unreachable it
+         * decides nothing.
          */
         let providerCheck: ProviderNameCheck | null = null;
         let confirmedWalletName: string | null = null;
@@ -7925,8 +7883,8 @@ export async function registerRoutes(
               providerCheck = checkProviderHoldsName(live.accountName, intendedName);
             } catch (providerErr: any) {
               /*
-               * Unreachable is not "not done". It used to be treated as a refusal; now it is simply an
-               * absence of corroboration, and the recorded confirmation carries the decision.
+               * Unreachable is not "not done": it is only an absence of corroboration, and the
+               * recorded confirmation decides.
                */
               console.error(
                 `[ProfileChangeRequest] wallet_enquiry unavailable for request ${id} ` +
@@ -7938,9 +7896,9 @@ export async function registerRoutes(
             }
 
             if (providerCheck?.ok) {
-              // The bank's own string, verbatim — the most authoritative form of the new name.
+              // The bank's own string, verbatim, which is the most authoritative form of the new name.
               confirmedWalletName = providerCheck.heldName;
-              // Record it, so the trail shows the machine observed it rather than a person asserting it.
+              // Recorded so the trail shows the system observed it rather than a person asserting it.
               await confirmBankStepFromLiveEnquiry(id, providerCheck.heldName).catch(() => null);
             }
           }
@@ -7971,8 +7929,8 @@ export async function registerRoutes(
 
           if (!readiness.ready) {
             /*
-             * Back to PENDING, not rejected. Nothing is wrong with the request — the partners simply
-             * have not finished, and the customer's existing name is untouched.
+             * Back to PENDING, not rejected: the partners have not finished, and the customer's
+             * existing name is untouched.
              */
             await db
               .update(profileChangeRequests)
@@ -8001,28 +7959,17 @@ export async function registerRoutes(
         const usersPatch = { ...immediate, allowNameEdit: false };
 
         /*
-         * The wallet name to write, derived from the approved name — not typed out anywhere.
-         *
-         * Approval only happens once 9PSB have confirmed the rename, so the new name is already the
-         * name on the NUBAN by the time we get here. Two forms of it:
-         *   - when the live name enquiry succeeded, 9PSB's own string, exactly as they returned it;
-         *   - otherwise the same format rebuilt from the approved name (`PP / SURNAME FIRST MIDDLE`),
-         *     which is what opening a wallet produces and what 9PSB hold.
-         *
-         * Previously only the first case wrote anything, so an approval made with the enquiry
-         * unavailable left the wallet — and Add money, and every saved beneficiary — on the old name
-         * indefinitely, with no automatic path to the new one.
+         * The wallet name to write, derived from the approved name. Approval follows 9PSB's
+         * confirmation, so this is already the name on the NUBAN. Use 9PSB's string when the live
+         * enquiry succeeded, otherwise rebuild the opening format (`PP / SURNAME FIRST MIDDLE`).
          */
         const walletNameToWrite = nameWasRequested
           ? confirmedWalletName ?? walletAccountName(intendedName, user.email?.split("@")[0])
           : null;
 
         /*
-         * Every surface, and whether it now carries the new name.
-         *
-         * A rename was approved and landed in some places and not others, and the only record of the
-         * gap was a `console.error` nobody reads — so the admin saw "success" for a half-applied
-         * change. This is returned to them instead. See nameSurfaces.ts.
+         * Every surface and whether it now carries the new name, returned to the admin so a
+         * half-applied rename is visible. See nameSurfaces.ts.
          */
         let nameSurfaces: NameSurfaceOutcome[] = [];
         let beneficiariesMirrored: number | false | null = null;
@@ -8070,10 +8017,8 @@ export async function registerRoutes(
           changes: summariseChanges(changes),
           note: note || undefined,
           /*
-           * On what authority the partners were taken to have finished. "A live enquiry saw the new
-           * name" and "a named member of staff recorded their written confirmation" are different
-           * evidence, and an audit trail that cannot tell them apart cannot answer the only question
-           * that matters afterwards.
+           * On what authority the partners were taken to have finished: a live enquiry and a staff
+           * member's recorded written confirmation are different evidence.
            */
           confirmationBasis,
           providerSteps: providerSteps.map(
@@ -8090,12 +8035,10 @@ export async function registerRoutes(
         }).catch(() => {});
 
         /*
-         * What the customer is told about their card — the recorded outcome, not a guess.
-         *
-         * They never learn which institution issues the plastic or holds the NUBAN; that is PulsePay's
-         * business. They learn whether their card carries the new name, or that a replacement is needed
-         * to show it. Claiming the printed name changes when the issuer has no way to change it is the
-         * one thing this must never do.
+         * What the customer is told about their card, from the recorded outcome. They are not told
+         * which institution issues the card or holds the NUBAN, only whether the card carries the new
+         * name or needs a replacement. Never claim the printed name changes when the issuer cannot
+         * change it.
          */
         const cardOutcome: "NONE" | "UPDATED" | "REPLACEMENT_REQUIRED" = (() => {
           if (!nameWasRequested) return "NONE";
@@ -8156,17 +8099,16 @@ export async function registerRoutes(
                 providerSteps: providerSteps.map(viewOfStep),
                 cardReplacementRequired: readiness.cardReplacementRequired,
                 /*
-                 * Where the new name actually is now. `outstanding` is the list an admin has to act
-                 * on — a 9PSB amendment, or a card reissue — and `summary` is the one line to show
-                 * beside the approval so a half-applied rename cannot read as finished.
+                 * Where the new name is now. `outstanding` lists what an admin must act on (a 9PSB
+                 * amendment or a card reissue); `summary` is the line shown beside the approval.
                  */
                 nameSurfaces: {
                   summary: summariseNameSurfaces(nameSurfaces),
                   applied: nameSurfaces.filter((s) => s.carriesNewName).map((s) => s.label),
                   outstanding: nameSurfaces.filter((s) => !s.carriesNewName),
                   /*
-                   * How many other customers were looking at the old name in their beneficiary list
-                   * until this approval. Null when nobody has this customer saved.
+                   * How many other customers had the old name in their beneficiary list. Null when
+                   * nobody has this customer saved.
                    */
                   beneficiaryRowsRewritten: beneficiariesMirrored,
                 },
@@ -8178,15 +8120,9 @@ export async function registerRoutes(
   );
 
   /*
-   * The partner-side steps a name change waits on.
-   *
-   * A name change cannot be applied inside PulsePay until the bank has confirmed the account name and
-   * the card side has an answer. These two endpoints are how that progress is recorded: one marks that
-   * a partner has been sent what they need, the other records the answer they gave.
-   *
-   * The recorded confirmation is the authority the approval reads. That is the point of storing it —
-   * a bank that confirms by email, or an API that is unreachable at the moment somebody presses
-   * approve, must not be the difference between a customer's request completing and not.
+   * The partner-side steps a name change waits on. One endpoint marks that a partner has been sent
+   * what they need; the other records their answer. The recorded confirmation is what approval
+   * reads, so an email-only bank or an unreachable API cannot block a request.
    */
   const providerStepParam = (req: any, res: any): ProviderStepKind | null => {
     const raw = String(req.params.provider ?? "").toUpperCase();
@@ -8223,7 +8159,7 @@ export async function registerRoutes(
         });
 
         if (!updated) {
-          // Either there is no such step, or it has moved on already. Both are "nothing to do here".
+          // Either there is no such step or it has already moved on; nothing to do.
           res.status(409).json({
             code: "STEP_NOT_AWAITING_SEND",
             message: "That step is not waiting to be sent — reload the request to see where it stands.",
@@ -8276,9 +8212,8 @@ export async function registerRoutes(
         }
 
         /*
-         * A confirmation is an assertion by a member of staff that a partner has done something, and it
-         * is what lets the change be applied. It has to say where that assertion came from, or the audit
-         * trail records only that somebody clicked.
+         * A confirmation is a staff assertion that a partner has acted, and it lets the change be
+         * applied, so it must record where the assertion came from.
          */
         const reference = typeof req.body?.reference === "string" ? req.body.reference.trim() : "";
         const note = typeof req.body?.note === "string" ? req.body.note.trim() : "";
@@ -8390,25 +8325,11 @@ export async function registerRoutes(
   );
 
   /*
-   * Push the name PulsePay holds ONTO the wallet — the opposite direction to the refresh above.
-   *
-   * `wallet-name/refresh` PULLS from 9PSB, so it is useless while 9PSB still hold the old name: it
-   * would faithfully copy "PP / Base Fan" back over itself. This one rebuilds the provider's format
-   * from the name on the customer's profile and writes it to every surface that mirrors it — the
-   * wallet column, the allAccounts blob, the QR settlement name and every other customer's saved
-   * beneficiary.
-   *
-   * Two uses:
-   *   - REPAIR. A name change approved before the approval path derived the wallet name left the
-   *     account on the old name with nothing to bring it forward. This is that missing path, without
-   *     making the customer submit a second request.
-   *   - TESTING BEFORE LAUNCH, which is what it was added for. In the sandbox 9PSB never actually
-   *     rename, so the live check can never pass and the end-to-end result can never be seen. This
-   *     applies the same write an approval performs, so the whole chain — Add money, beneficiaries,
-   *     QR settlement — can be verified now.
-   *
-   * It does NOT touch `users`: the profile name is the input here, never the output. So it cannot be
-   * used to rename anybody, only to make the wallet agree with a name that was already approved.
+   * Push the name PulsePay holds onto the wallet, the opposite of `wallet-name/refresh`, which
+   * pulls from 9PSB. Rebuilds the provider format from the profile name and writes it to every
+   * mirroring surface: the wallet column, the allAccounts blob, the QR settlement name and other
+   * customers' saved beneficiaries. Used to repair a stale wallet name, and in the sandbox, where
+   * 9PSB never renames. It does not touch `users`, so it cannot rename anybody.
    */
   app.post(
     "/api/admin/users/:userId/wallet-name/push",
@@ -8439,7 +8360,7 @@ export async function registerRoutes(
           return;
         }
 
-        // Derived, never typed — the same formatter that names a wallet when it is opened.
+        // Derived with the same formatter that names a wallet when it is opened.
         const heldName = walletAccountName(customer, customer.email?.split("@")[0]);
         const before = stored.accountName;
 
@@ -9329,7 +9250,7 @@ export async function registerRoutes(
         res.status(409).json({
           code: "ACCOUNT_IS_INTERNAL",
           message:
-            // Not "and free": whether it is free is an admin setting now (p2p_pricing_mode).
+            // Do not say "and free": pricing is an admin setting (p2p_pricing_mode).
             "This account belongs to a PulsePay customer. Use a PulsePay transfer instead — it arrives instantly.",
           toUserId: ownAccount.user.id,
         });
@@ -9492,9 +9413,9 @@ export async function registerRoutes(
   function toSafeCard(rawCard: any) {
     if (!rawCard) return rawCard;
     /*
-     * A card frozen by a DURESS restriction is shown to the customer exactly as it was before
-     * (src/security/): someone watching the screen must not see it change. It is still frozen at
-     * the issuer, and every card action is refused (security/gate.ts). Shown honestly to staff.
+     * A card frozen by a duress restriction looks unchanged to the customer (src/security/), so an
+     * onlooker sees nothing. It is still frozen at the issuer and every card action is refused
+     * (security/gate.ts). Staff see the real state.
      */
     const card = rawCard.freezeReason === "SECURITY_DURESS" &&
       ["frozen", "freeze_pending"].includes(String(rawCard.status))
@@ -11289,8 +11210,8 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     return "••••••******••••";
   }
 
-  // See cards/adminCardView.ts: the old version stripped names that are not columns, so the
-  // encrypted PAN and the PIN hash went out on every admin card search.
+  // See cards/adminCardView.ts: the encrypted PAN and the PIN hash must never leave in an admin
+  // card search.
   function sanitizeCard(card: any): any {
     return adminCardView(card);
   }
@@ -11375,11 +11296,10 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   });
 
   /*
-   * Everything that happened on one card, for support: every charge, credit, fee and reversal with
-   * the merchant and provider identifiers; every DECLINE with the issuer's reason (these never
-   * reach card_transactions, which is why support could not see them); withdrawals back to the
-   * wallet; freezes/unfreezes with who did them; the issuance attempt; disputes and reversals.
-   * The card itself goes through adminCardView, so the PAN, CVV and PIN hash never leave.
+   * Everything that happened on one card, for support: charges, credits, fees and reversals with
+   * merchant and provider ids; declines with the issuer's reason (these never reach
+   * card_transactions); withdrawals; freezes with who did them; issuance; disputes. The card goes
+   * through adminCardView, so the PAN, CVV and PIN hash never leave.
    */
   app.get("/api/admin/card-support/cards/:cardId/activity", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
     try {
@@ -12052,9 +11972,8 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           return;
         }
 
-        // Delegated to the service so that the Vault screen and Fin take the SAME path: identical
-        // validation, identical constraints, and identical configuration history. A second
-        // implementation for Fin would drift, and the first thing to drift would be a validation rule.
+        // Delegated to the service so the Vault screen and Fin share one path: the same validation,
+        // constraints and configuration history.
         const wallet = await getOrCreateWallet(userId);
         const created = await createAutoFundSchedule({
           userId,
@@ -12110,8 +12029,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         const scheduleId = parseInt(String(req.params.id), 10);
         if (!Number.isFinite(scheduleId)) { res.status(400).json({ message: "Invalid schedule id" }); return; }
 
-        // Same service as the create path, for the same reason — and this is the call that makes an
-        // edit preserve what it replaced instead of overwriting it.
+        // Same service as the create path, so an edit preserves what it replaced.
         const updated = await updateAutoFundSchedule({
           userId,
           scheduleId,
@@ -12153,9 +12071,8 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           return;
         }
 
-        // Delegated so a pause, resume or cancel records a configuration version too. A status
-        // change alters no field a diff would reveal, so without a version written at the moment it
-        // happens, "when did I pause this" is unanswerable.
+        // Delegated so a pause, resume or cancel also records a configuration version; a status change
+        // alters no field a diff would show.
         const updated = await setAutoFundStatus({
           userId,
           scheduleId,
@@ -12409,7 +12326,6 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  /* ── Cashback ─────────────────────────────────────────────────────────── */
 
   /** The customer's cashback balance, what is still pending, and the movement history. */
   app.get("/api/cashback", isAuthenticated, async (req: any, res) => {
@@ -12584,7 +12500,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  // These rates now set airtime and data CASHBACK, so changing them is a finance decision.
+  // These rates set airtime and data cashback, so changing them is a finance decision.
   app.put("/api/admin/billers/discounts", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
     try {
       const requested = req.body?.rules ?? {};
@@ -12786,7 +12702,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  /* ── Home-screen content: "The Latest" carousel (content/homeContent.ts) ── */
+  /* Home-screen content: "The Latest" carousel (content/homeContent.ts). */
   {
     const { createHomeContentRepo, registerHomeContentRoutes } = await import("../content/homeContent.js");
     const { StorageService } = await import("../documentStorage/StorageService.js");
@@ -13460,23 +13376,15 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
 
     /*
-     * This charges the card maintenance fee and walks the NSF ladder toward termination, so it is money
-     * and it has to be known to have run.
-     *
-     * It was `setTimeout(untilNext2AM, () => { run(); setInterval(run, 24h) })`. Every restart destroyed
-     * that chain and silently re-armed it for the following 2 AM, and nothing recorded whether a run had
-     * ever happened — a deploy landing near the anchor could skip a day, or many, invisibly. On the
-     * scheduler the anchor is evaluated against the persisted last success instead, so a process that
-     * comes up at 04:00 having missed 02:00 runs it then rather than waiting another day.
-     *
-     * Safe to run late: `isCycleAlreadyCharged()` gates every card on its own billing cycle, so a
-     * catch-up pass cannot double-charge. And because a TIMEOUT holds the lease for the rest of the day,
-     * the failure mode is a skipped fee rather than a duplicated one.
+     * Charges the card maintenance fee and walks the NSF ladder toward termination. The scheduler
+     * evaluates the 02:00 anchor against the persisted last success, so a missed run executes on
+     * start-up. Running late is safe: `isCycleAlreadyCharged()` gates each card per billing cycle,
+     * and a timeout holds the lease for the day, so the failure mode is a skipped fee, not a double one.
      */
     scheduleJob(
       {
         name: "card-maintenance",
-        // 02:00 WAT, not 02:00 UTC. Off-peak means off-peak where the customers are.
+        // 02:00 WAT, not UTC, so it is off-peak for customers.
         dailyAt: { hour: 2, timezone: BUSINESS_TIMEZONE },
         intervalMs: 24 * 60 * 60 * 1000,
         bootDelayMs: 120_000,
@@ -14851,20 +14759,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
 
   /*
-   * ── Fin's rate limits ──────────────────────────────────────────────────────────────────────
+   * Fin's rate limits.
    *
-   * All three use `sharedRateLimitStore`, the Postgres-backed counter, NOT the default in-process
-   * memory store. `aiChatLimiter` used to use the default, which meant the "15 a minute" it
-   * advertised was 15 per PROCESS: running two instances silently made it 30, and the way to defeat
-   * it was to scale the service up. A limit that loosens as you add capacity is not a limit, and it
-   * is worse than none because it reads as protection in code review.
-   *
-   * Keyed by user id rather than IP. These routes are all behind `isAuthenticated`, the cost being
-   * bounded is per-account (model tokens, database reads, configuration writes), and an IP key
-   * would punish everyone sharing a mobile carrier NAT.
-   *
-   * The buckets are separate so one cannot exhaust another: a customer working through several
-   * budget edits should not lose the ability to ask Fin a question.
+   * All use `sharedRateLimitStore` (Postgres-backed), so the limit holds across instances; the
+   * in-memory store would multiply it by the process count. Keyed by user id because the routes are
+   * authenticated and an IP key would punish everyone behind a carrier NAT. Separate buckets so
+   * budget edits cannot use up the customer's questions.
    */
   const finLimitKey = (req: any) =>
     req.session?.userId ?? req.localUser?.id ?? req.user?.claims?.sub ?? "unauthenticated";
@@ -14887,8 +14787,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   const finSpeechLimiter = rateLimit({
     store: sharedRateLimitStore("fin-speech"),
     windowMs: 60 * 1000,
-    // Answers are now spoken in smaller clips (one sentence first, then up to 280 characters) and a
-    // failed clip is retried, so a long Live conversation makes more requests than before.
+    // Answers are spoken in small clips (one sentence first, then up to 280 characters) and failed
+    // clips are retried, so a long Live conversation makes many requests.
     max: 150,
     standardHeaders: true,
     legacyHeaders: false,
@@ -14897,11 +14797,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   /**
-   * Fin's planning CRUD — budgets, goals and memory. 30 a minute.
+   * Fin's planning CRUD (budgets, goals and memory): 30 a minute.
    *
-   * Higher than the chat limit because these are cheap writes a customer may legitimately make in
-   * a burst while tidying up budgets, and lower than the general API limit because each one is a
-   * write to their own configuration.
+   * Above the chat limit because these are cheap writes made in bursts, below the general API
+   * limit because each is a configuration write.
    */
   const finWriteLimiter = rateLimit({
     store: sharedRateLimitStore("fin-write"),
@@ -14914,11 +14813,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   /**
-   * Confirming a proposed action. 10 a minute — the same allowance as `financialLimiter`.
+   * Confirming a proposed action: 10 a minute, the same as `financialLimiter`.
    *
-   * Tighter than the write limiter on purpose: these are the requests that create mandates, and one
-   * of them carries a PIN. A tight bucket here also bounds PIN-guessing against this route,
-   * independently of the account lockout that the PIN gate applies.
+   * These requests create mandates and one carries a PIN, so the tight bucket also bounds PIN
+   * guessing independently of the PIN gate's lockout.
    */
   const finActionLimiter = rateLimit({
     store: sharedRateLimitStore("fin-action"),
@@ -15252,30 +15150,15 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   /*
-   * ── Confirming a Fin action ────────────────────────────────────────────────────────────────
+   * Confirming a Fin action.
    *
-   * This is what makes a Fin action real. Before it, Fin handed the CLIENT an endpoint, a method
-   * and a body; the client called it and rendered its own success message. Nothing on the server
-   * recorded that the action had been offered, and nothing ever told Fin whether it worked — so it
-   * could not confirm a success and could not report a failure.
+   * The request names only an action id. The server looks up what it offered, resolves the id
+   * against an allowlist, executes it through the product's own service, and writes the real
+   * outcome back into the conversation. A client-supplied endpoint is never accepted, so no route,
+   * least of all one that moves money, can be named.
    *
-   * The request now names only an ID. The server looks up what it offered, decides what that id
-   * means, executes it through the product's own service, and writes the real outcome back into the
-   * conversation. Fin says "done" because the backend said so, and says "that failed" otherwise.
-   *
-   * ## Why the body no longer carries an endpoint
-   *
-   * A client-supplied endpoint is a request to proxy an arbitrary call through Fin's confirmation
-   * UI. It happened to be safe because `proposeActions` only ever emitted three fixed paths, but
-   * that was a property of one function rather than of the design. An id whose meaning is resolved
-   * server-side against an allowlist cannot name a route at all — least of all one that moves money.
-   *
-   * ## PIN
-   *
-   * Actions that create a debit mandate (Auto Fund, a future-dated bill) pass through the product's
-   * existing PIN gate, unchanged, because that is what the Vault and subscription screens already
-   * require for the same records. Fin gets no relaxation. The PIN is read by the gate from the
-   * request body and is never written to `fin_pending_actions` or to the audit trail.
+   * Actions that create a debit mandate pass through the product's existing PIN gate. The PIN is
+   * read from the body and never written to `fin_pending_actions` or the audit trail.
    */
   app.post(
     "/api/fin/actions/:id/confirm",
@@ -15294,8 +15177,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         // with this id exists and belongs to somebody else.
         if (!existing) { res.status(404).json({ message: "That action is no longer available." }); return; }
 
-        // Replay: return what happened rather than doing it twice. A double tap on a slow
-        // connection must not create two budgets.
+        // Replay returns what happened rather than doing it twice, so a double tap cannot create two
+        // budgets.
         if (existing.status === "executed" && existing.result) {
           res.json({
             success: true,
@@ -15319,14 +15202,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           return;
         }
 
-        // The PIN gate runs BEFORE the row is claimed, so a wrong PIN leaves the action pending and
-        // retryable instead of consuming it.
-        //
-        // `PIN_REQUIRED_ACTIONS` is EMPTY now — nothing Fin can do needs a credential, because the one
-        // thing that did (setting up automatic saving) moved to the Vault screen. This gate stays
-        // anyway: the kind-based set is a FLOOR a proposal cannot lower, the stored flag can raise it,
-        // and keeping both means a future PIN-gated kind is gated the moment it is added rather than
-        // needing the gate rebuilt. A stored proposal from before the change can still carry the flag.
+        // The PIN gate runs before the row is claimed, so a wrong PIN leaves the action retryable.
+        // `PIN_REQUIRED_ACTIONS` is currently empty. The gate stays so the kind-based set remains a
+        // floor, a stored flag can raise it, and a future PIN-gated kind is covered when added.
         let pinVerified = false;
         if (requiresPin(existing.kind) || existing.requiresPin) {
           const outcome = await checkPinForDebit(userId, req.body?.pin, {
@@ -15339,8 +15217,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           pinVerified = true;
         }
 
-        // Claiming is the idempotency guarantee: an UPDATE ... WHERE status = 'pending' that two
-        // concurrent requests race for in the database, so exactly one proceeds.
+        // Claiming is the idempotency guarantee: an UPDATE ... WHERE status = 'pending' lets exactly
+        // one concurrent request proceed.
         const claimed = await claimForExecution(userId, actionId);
         if (!claimed) {
           const latest = await loadAction(userId, actionId);
@@ -15400,15 +15278,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           action: { id: claimed.id, kind: claimed.kind },
           record: outcome.record ?? null,
           /*
-           * The other half of the savings plan, offered the moment there is a Vault to attach it to.
-           *
-           * This is the answer to "Fin created it, now what?". Fin opens the Vault; the money going in
-           * by itself needs the customer's PIN and belongs to the Vault screen. Handing back the
-           * destination here means the customer taps once from the confirmation they are already
-           * looking at, instead of being told to go and find the Vaults section — which is what
-           * happened before this existed.
-           *
-           * Only for a Vault, and only when the executor actually returned its id.
+           * Offer the other half of the savings plan once a Vault exists. Fin opens the Vault; Auto
+           * Fund needs the customer's PIN on the Vault screen, so the destination is returned here.
+           * Only for a Vault, and only when the executor returned its id.
            */
           ...(() => {
             if (claimed.kind !== "create_vault") return {};
@@ -15430,7 +15302,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           res.status(400).json({ message: "Fin cannot perform that action." });
           return;
         }
-        // Release the claim so a transient fault does not strand the customer's button forever.
+        // Release the claim so a transient fault does not strand the customer's button.
         await releaseClaim(userId, actionId);
         console.error("[Fin] action confirm failed:", e?.message ?? e);
         res.status(500).json({ success: false, message: "That could not be completed. Please try again." });
@@ -15450,13 +15322,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       return;
     }
     /*
-     * The audio is passed through as Polly produces it rather than buffered first, so the download
-     * to the phone overlaps the synthesis (prod measured 1.5-5.7 s per request with buffering). The
-     * voice is exactly the one asked for and is echoed in `X-Fin-Voice`: there is no fallback voice,
-     * so a clip is in the customer's chosen voice or the request fails and the client retries.
-     *
-     * `quality: "low"` asks for 16 kHz instead of 24 kHz, which the client does by itself when it
-     * measures a connection too slow to keep ahead of real-time speech.
+     * Polly's audio is streamed through rather than buffered, so the download overlaps synthesis.
+     * The voice is the one requested, echoed in `X-Fin-Voice`; there is no fallback voice, so the
+     * request fails and the client retries. `quality: "low"` asks for 16 kHz instead of 24 kHz,
+     * which the client requests on slow connections.
      */
     const quality = isFinSpeechQuality(req.body?.quality) ? req.body.quality : "standard";
     const controller = new AbortController();
@@ -15490,12 +15359,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
   app.post("/api/ai/money-chat", isAuthenticated, aiChatLimiter, async (req: any, res) => {
     /*
-     * Two ways to receive the answer:
-     *   - plain JSON, as every app build before this one asks;
-     *   - `stream: true`: newline-delimited JSON events, with each checked sentence sent as soon as it
-     *     is written and a ping every few seconds, so a slow answer never looks like a dead
-     *     connection to CloudFront (60-second read timeout) or to the phone. See fin/chatRuns.ts for
-     *     how a retry with the same `requestId` resumes instead of asking twice.
+     * Two response modes: plain JSON for older builds, or `stream: true` for newline-delimited JSON
+     * events, with each checked sentence sent when ready and a ping every few seconds to stay inside
+     * CloudFront's 60-second read timeout. See fin/chatRuns.ts for how a retry with the same
+     * `requestId` resumes.
      */
     const streaming = req.body?.stream === true;
     const { run, existing } = runFor(getUserId(req), cleanRequestId(req.body?.requestId));
@@ -15523,9 +15390,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     res: FinChatResponder,
     opts: { streaming: boolean; onSentence?: (text: string) => void },
   ): Promise<void> {
-    // This watchdog covers account reads and conversation writes as well as the model. Database
-    // drivers cannot cancel every in-flight query, but the customer still receives a bounded,
-    // honest response instead of watching the handset time out silently.
+    // The watchdog covers account reads and conversation writes as well as the model. Drivers cannot
+    // cancel every query, but the customer still gets a bounded response.
     const responseTimer = setTimeout(() => {
       if (res.headersSent) return;
       res.json({
@@ -15533,8 +15399,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         degraded: true,
         reason: "TIMEOUT",
       });
-      // A plain request must be answered before CloudFront's 60-second read timeout, or the customer
-      // sees an edge error instead of this honest reply. A stream is kept alive by pings.
+      // A plain request must be answered before CloudFront's 60-second read timeout. A stream is kept
+      // alive by pings.
     }, opts.streaming ? FIN_RESPONSE_WATCHDOG_MS : FIN_PLAIN_RESPONSE_WATCHDOG_MS);
     responseTimer.unref?.();
 
@@ -15542,14 +15408,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const { message } = req.body;
       if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
 
-      // Fin has a dedicated 120-second client budget. Keep fifteen seconds for final persistence
-      // and HTTP transit while allowing account context plus complete primary/fallback attempts.
+      // The client allows Fin 120 seconds. Keep fifteen for final persistence and HTTP transit.
       const finDeadlineAt = Date.now() + (opts.streaming ? FIN_ROUTE_DEADLINE_MS : FIN_PLAIN_ROUTE_DEADLINE_MS);
       const userId = getUserId(req);
 
-      // Every financial read below goes through fin/dataAccess.ts, and this is the only place a
-      // scope is created. It is resolved from the SESSION user id — never from the body, a query
-      // parameter or a path segment — so no accessor can be aimed at another customer's money.
+      // Every financial read below goes through fin/dataAccess.ts, and this is the only place a scope
+      // is created. It comes from the session user id, never the body, query or path.
       const scope = await resolveFinScope(userId);
       if (!scope) { res.status(404).json({ reply: "Wallet not found." }); return; }
 
@@ -15578,14 +15442,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       let vaultBalance = 0;
       let vaultsContext: VaultsContext | undefined;
       /**
-       * Vaults that could take an Auto Fund, carrying the live schedule id where one exists.
+       * Vaults that could take an Auto Fund, with the live schedule id where one exists.
        *
-       * Built from the raw rows rather than from `vaultsContext`, which deliberately does not expose
-       * primary keys — the prompt has no use for an id, and putting one in the model's context so
-       * that a route could read it back out would be the wrong reason to widen it.
-       *
-       * Only vaults still saving qualify: a completed or broken vault cannot be funded, and offering
-       * to fund one would produce a confirmation that always fails.
+       * Built from raw rows because `vaultsContext` keeps primary keys out of the prompt. Only vaults
+       * still saving qualify; a completed or broken vault cannot be funded.
        */
       let eligibleVaults: Array<{ id: number; name: string; scheduleId: number | null }> = [];
       let recurringPayments: SubscriptionsContext | undefined;
@@ -15594,15 +15454,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       let memory: MemoryEntry[] | undefined;
       let budgetSuggestions: BudgetSuggestion[] = [];
 
-      // ── Three independent failure boundaries, not one ──────────────────────────────────
-      //
-      // These reads used to share a single try/catch, and sharing one is how a customer asking
-      // "how often is my Auto Fund?" gets told the schedule cannot be seen because an unrelated
-      // budget query failed. The Vault answer has nothing to do with the budgets table, so a
-      // fault in one must not take the other down.
-      //
-      // Each block therefore fails alone and logs its own cause. Fin answers with whatever
-      // survived, which is the same bargain every other optional block here makes.
+      // Three independent failure boundaries. Each block fails alone and logs its own cause, and Fin
+      // answers with whatever survived, so a budget query fault cannot hide the Vault answer.
 
       // 1. Recurring payments. Feeds both the 45-day commitment horizon that cash flow and
       //    affordability are built on, and the full register of every subscription state.
@@ -15620,29 +15473,23 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         recurringPayments = undefined;
       }
 
-      // 2. Vaults and Auto Fund. Isolated deliberately: this is the block that answers how much
-      //    is saved, how often the Auto Fund runs and when the next contribution falls, and it
-      //    must not be lost to a failure anywhere else in this handler.
+      // 2. Vaults and Auto Fund: how much is saved, how often Auto Fund runs and the next
+      //    contribution. Isolated from failures elsewhere in this handler.
       try {
         const vaultRows = await getVaults(scope);
         const [autoFundSchedules, autoFundOccurrences, configVersions, payouts] = await Promise.all([
           getAutoFundSchedules(scope),
           getAutoFundOccurrences(scope),
-          // The authoritative answer to "what was my Auto Fund before". Passed in so the prompt can
-          // read a recorded configuration instead of deducing one from past contributions.
+          // The recorded Auto Fund configuration history, so the prompt does not infer it from past
+          // contributions.
           listConfigHistory(userId),
-          // Dates for withdrawals. `vault_savings` records THAT a vault was broken and not when, so
-          // without this Fin cannot tell a vault emptied yesterday from one emptied in March.
+          // Withdrawal dates. `vault_savings` records that a vault was broken but not when.
           getVaultClosures(scope),
         ]);
 
         /*
-         * Attach each withdrawal's date, then decide whether the old ones belong in this turn.
-         *
-         * A vault withdrawn months ago is not part of the savings picture — the money is gone and the
-         * plan is finished — so it is left out by default and Fin stops volunteering it. The moment the
-         * customer's own words are about one, the same turn carries it: the gate reads their message,
-         * so there is no round trip where Fin would have to offer to go and look, which it cannot do.
+         * Attach each withdrawal's date. Old withdrawals are left out unless the customer's message is
+         * about one, in which case the same turn carries it, since Fin cannot go and look later.
          */
         const closures = resolveVaultClosures(payouts);
         const datedVaults = vaultRows.map((v) => ({
@@ -15664,15 +15511,14 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           includeClosed,
         });
 
-        // Deliberately NOT vaultsContext.totalSaved: the health indicator scores money the
-        // customer still has set aside, so a completed or broken vault must not count. Changing
-        // this would move every existing health score.
+        // Not vaultsContext.totalSaved: the health indicator scores money still set aside, so
+        // completed or broken vaults must not count. Changing this would move every health score.
         vaultBalance = vaultRows
           .filter((v) => !v.isCompleted && !v.isBroken)
           .reduce((sum, v) => sum + (Number(v.savedAmount) || 0), 0);
 
-        // A vault keeps at most one live schedule, so the first active-or-paused row is the one an
-        // edit would target. A cancelled row is ignored: the customer would be creating afresh.
+        // A vault keeps at most one live schedule, so the first active-or-paused row is the one an edit
+        // targets. Cancelled rows are ignored.
         const liveScheduleByVault = new Map<number, number>();
         for (const s of autoFundSchedules) {
           const status = String(s.status ?? "").trim().toLowerCase();
@@ -15682,9 +15528,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           }
         }
 
-        // Auto Fund is for locked vaults only. A Flexible vault is still eligible when it already has
-        // a live schedule from before that rule, so "change my auto fund" can reach it — but Fin never
-        // points somebody at a Flexible vault to START one, because the server would refuse it.
+        // Auto Fund is for locked vaults only. A Flexible vault with an existing live schedule is still
+        // eligible so it can be edited, but Fin never offers to start one on a Flexible vault.
         eligibleVaults = vaultRows
           .filter((v) => !v.isCompleted && !v.isBroken && typeof v.id === "number")
           .filter(
@@ -15699,8 +15544,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         console.error(`[Fin] vault data unavailable (${e?.message}) — answering without it.`);
         vaultsContext = undefined;
         vaultBalance = 0;
-        // Left empty so no Auto Fund is offered against vaults that could not be read. An offer
-        // built on a failed read would be a confirmation that cannot succeed.
+        // Left empty so no Auto Fund is offered on a failed read.
         eligibleVaults = [];
       }
 
@@ -15753,9 +15597,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         memory = undefined;
       }
 
-      // Fees, and the balance reconciliation, in their own failure boundary. Both are additive:
-      // if either read fails Fin answers with everything else rather than returning an error, which
-      // is the same bargain the planning block above makes.
+      // Fees and the balance reconciliation, in their own failure boundary. Both are additive.
       let fees: FeeContext | undefined;
       let balanceChange: BalanceReconciliation | undefined;
       let dailyChanges: DailyBalanceChange[] | undefined;
@@ -15776,8 +15618,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           }),
         );
 
-        // Transfer fees are read from bank_transfers because the margin is folded into the ledger
-        // amount and has no row of its own. Reported separately — see fin/fees.ts.
+        // Transfer fees come from bank_transfers because the margin is folded into the ledger amount
+        // and has no row of its own. See fin/fees.ts.
         const transferFeeWindows = [];
         for (const w of [windows.thisMonth, windows.lastMonth]) {
           const rows = await getTransferFees(scope, { from: w.from, to: w.to });
@@ -15793,9 +15635,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
         fees = { windows: feeWindows, transferFees: transferFeeWindows };
 
-        // "Why did my balance drop?" — reconciled from the most recent end-of-day close to the
-        // balance now. `dailyBalances` excludes today on purpose, so its first entry is the last
-        // completed day and the window below is exactly "today so far".
+        // "Why did my balance drop?": reconciled from the last end-of-day close to now.
+        // `dailyBalances` excludes today, so its first entry is the last completed day.
         if (dailyBalances?.length) {
           const lastClose = dailyBalances[0]!;
           const todayStart = startOfLagosDay(now);
@@ -15823,24 +15664,14 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       /*
-       * A row in the narration search result set.
-       *
-       * Built from `TransactionLike` rather than from the accessor's return type because the set is
-       * now a union of two searches: ledger rows, and transfers whose narration matched but whose
-       * ledger note did not. Typing it from one of the two would make the other unassignable, and
-       * `TransactionLike` is exactly the shape `buildFinancialContext` consumes.
+       * A row in the narration search results: a union of ledger rows and transfers whose narration
+       * matched, typed as the `TransactionLike` shape `buildFinancialContext` consumes.
        */
       type NarrationRow = TransactionLike & { gatewayTransactionReference?: string | null };
       /*
-       * What the customer has actually confirmed recently, with the words the backend reported.
-       *
-       * Without this Fin has no memory of what it helped them do. Somebody deleted three goals,
-       * watched three buttons turn to Done, asked "is my goal deleted?", and was told "neither is
-       * deleted" — true of the two that remained, and no answer to the question.
+       * What the customer has confirmed recently, with the outcome the backend reported, so Fin
+       * remembers what it helped them do. Thirty days because customers ask about these weeks later.
        */
-      // Thirty days, not six hours: "how they settled it" is exactly what a customer expects Fin to
-      // remember weeks later, and an Auto Fund set up last month is still the live answer to "did I
-      // sort that out?".
       const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
       let completedActions: Array<{ kind: string; message: string; at: string }> | undefined;
       try {
@@ -15857,10 +15688,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       /*
-       * Month-by-month totals, from a window that reaches well past the transaction list.
-       *
-       * Its own failure boundary: a customer losing six-month trends must not cost them the answer to
-       * "what did I spend yesterday". Rows are narrow and bucketed before anything reaches the prompt.
+       * Month-by-month totals from a window wider than the transaction list. Own failure boundary;
+       * rows are bucketed before reaching the prompt.
        */
       let monthlyHistory: MonthlyHistory | undefined;
       try {
@@ -15874,22 +15703,16 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       /*
-       * "Find the receipt where I wrote food stuff."
+       * Narration search ("find the receipt where I wrote food stuff").
        *
-       * Two columns hold that text. `transactions.note` is a sentence PulsePay composed around the
-       * customer's words; `bank_transfers.narration` is the words themselves, and it is the only one
-       * of the two that sits beside the recipient's name and bank. Both are searched, the transfer
-       * results are reduced to what the ledger search missed, and the union is enriched through the
-       * same counterparty join the recent-ledger list uses — which is the whole point: the answer to
-       * this question is a name, a bank and a time, and none of the three is on a ledger row.
-       *
-       * Its own failure boundary, like every other optional read: a customer who cannot be told who
-       * they paid must still be told their balance.
+       * `transactions.note` is a PulsePay sentence around the customer's words; `bank_transfers.narration`
+       * is the words themselves, beside the recipient's name and bank. Both are searched, transfer
+       * results are reduced to what the ledger search missed, and the union goes through the
+       * counterparty join. Own failure boundary.
        */
       let noteSearch: { term: string; rows: NarrationRow[]; truncated: boolean } | undefined;
       const searchTerms = searchTermCandidates(message);
-      // Merging two result sets means re-establishing "newest first", which each query guaranteed
-      // only within itself. A row with no usable timestamp sorts last rather than throwing.
+      // Merged results are re-sorted newest first. A row with no usable timestamp sorts last.
       const recordedAt = (value: Date | string | null | undefined): number => {
         if (!value) return 0;
         const at = value instanceof Date ? value : new Date(value);
@@ -15917,9 +15740,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
             counterparty: [t.name, t.bank].filter(Boolean).join(" · ") || null,
             counterpartyName: t.name ?? null,
             counterpartyBank: t.bank ?? null,
-            // Null on purpose, and not passed through `enrichCounterparties`: these are the transfers
-            // with NO matching ledger row, so there is no reference to join on and the name and bank
-            // above already came from the authoritative columns.
+            // Null and not enriched: these transfers have no matching ledger row, and the name and
+            // bank above already come from the authoritative columns.
             gatewayTransactionReference: null,
           }));
 
@@ -15935,9 +15757,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
             truncated: found.length > MAX_NOTE_SEARCH_RESULTS,
           };
 
-          // A narrower fallback term exists precisely for the case where the first one matched
-          // nothing. Stop as soon as something is found, so the widest term that hits is the one
-          // reported — "rent for August" in preference to every row containing "rent".
+          // The fallback terms are narrower; stop at the first that matches, so the widest matching
+          // term is the one reported.
           if (found.length > 0) break;
         } catch (e: any) {
           console.error(
@@ -16016,8 +15837,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         hasStatedIncome: memory ? statedMonthlyIncome(memory) !== null : false,
         now,
         eligibleVaults,
-        // So a goal that already exists is never offered again. Without this, asking the same thing
-        // twice produced two identical goals.
+        // So an existing goal is never offered again.
         existingGoals: (goalsWithProgress ?? [])
           .filter((g) => g.achievedAt === null)
           .map((g) => ({
@@ -16031,19 +15851,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       });
 
       /*
-       * Persist what was offered, so confirming it later is a lookup rather than a client-supplied
-       * instruction. Best-effort: if this write fails the customer still gets their answer, and the
-       * buttons simply will not confirm — which is the safe direction to fail in.
-       */
-      /*
-       * An action is only OFFERED if it was successfully recorded.
-       *
-       * This used to log a failure and carry on, which produced the worst outcome available: a
-       * button whose id does not exist server-side. Tapping it answers 404, and a customer who has
-       * just been told they can confirm something is told it is "no longer available".
-       *
-       * So a failed write withdraws the buttons instead. Fin's reply still arrives, the customer is
-       * simply not offered something that cannot happen, and they can ask again.
+       * Persist what was offered, so confirming is a lookup rather than a client instruction. An
+       * action is only offered if its write succeeded; on failure the buttons are withdrawn, since an
+       * unrecorded id would answer 404 when tapped. Fin's reply still arrives.
        */
       let offeredActions: typeof proposedActions = [];
       if (proposedActions.length) {
@@ -16071,36 +15881,24 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       /*
-       * The instruction is built from what was actually OFFERED, not from what was proposed.
-       *
-       * Built before persistence, it could describe a button the customer never received — Fin would
-       * say "you can confirm this" next to nothing. Telling a customer they can do something they
-       * cannot is the failure this ordering exists to prevent.
+       * The instruction is built from what was offered, not what was proposed, so Fin never mentions
+       * a button the customer did not receive.
        */
       /*
-       * A screen to offer, for the half of a savings plan Fin cannot arrange.
-       *
-       * Fin opens a Vault; the amount, day and time that money goes in by itself needs the customer's
-       * transaction PIN and happens on the Vault screen. Without this the removal of that capability
-       * would read to a customer as "I can't", which is the dead end the whole feature exists to
-       * remove — so the reply carries one thing to tap that lands them there.
-       *
-       * Deliberately NOT an element of `actions`: everything in that array is executable, is recorded
-       * in `fin_pending_actions`, and is POSTed by app builds already in customers' hands. See
-       * fin/destinations.ts.
+       * A screen to offer for the part of a savings plan Fin cannot arrange: Auto Fund needs the PIN
+       * on the Vault screen. Not part of `actions`, which are executable, recorded in
+       * `fin_pending_actions` and POSTed by released app builds. See fin/destinations.ts.
        */
       const offeredDestinations = proposeDestinations({
         message,
-        // Subscriptions are reachable too: a recurring TV or electricity bill needs the PIN plus the
-        // KYC, compliance and fraud checks that screen runs, so Fin points at it rather than
-        // reproducing them.
+        // Subscriptions too: a recurring bill needs the PIN plus the KYC, compliance and fraud checks
+        // that screen runs.
         vaults: eligibleVaults.map((v) => ({
           id: v.id,
           name: v.name,
           hasSchedule: Boolean(v.scheduleId),
         })),
-        // A Vault being offered this turn has nothing to open yet. The handoff comes back on the
-        // confirmation instead, which is when there is a real Vault to point at.
+        // A Vault offered this turn does not exist yet; the handoff comes back on the confirmation.
         offeringVaultCreation: offeredActions.some((a) => a.kind === "create_vault"),
       });
 
@@ -16113,9 +15911,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (looksLikeMoneyMovement(message) && !offeredBillTracking) turnInstructions.push(MONEY_MOVEMENT_REFUSAL);
 
       /*
-       * Financial intelligence for this message: the customer's profile, the deterministic
-       * calculations the question needs, what is still missing, and verified knowledge. Additive —
-       * if any of it fails, Fin answers exactly as before.
+       * Financial intelligence for this message: profile, deterministic calculations, missing data
+       * and verified knowledge. Additive; on failure Fin answers without it.
        */
       let finIntelligence: ReturnType<typeof prepareFinIntelligence> | null = null;
       try {
@@ -16140,11 +15937,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (turnInstructions.length) context.turnInstructions = turnInstructions;
 
       /*
-       * One audit line per turn naming the CATEGORIES read, never the figures.
-       *
-       * Fire-and-forget: an audit write must not delay or fail a customer's answer. Per turn rather
-       * than per query, because a dozen rows per question produces a table nobody inspects — which
-       * is the appearance of oversight rather than the substance of it.
+       * One audit line per turn naming the categories read, never the figures. Fire-and-forget so
+       * auditing cannot delay or fail an answer.
        */
       void auditFinDataAccess({
         userId,
@@ -16166,11 +15960,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       await titleIfUnset(userId, conversationId, String(message));
 
       /*
-       * What they discussed in earlier threads, so a new chat is not a blank slate.
-       *
-       * Read after the conversation id is known so the active thread — whose turns are supplied in
-       * full as history — is excluded rather than summarised twice. Best-effort: losing the digest
-       * costs continuity, and that must not cost them their answer.
+       * A digest of earlier threads, so a new chat is not a blank slate. The active thread is
+       * excluded because its turns are sent in full. Best-effort.
        */
       try {
         const prior = await priorConversations(userId, conversationId);
@@ -16209,8 +16000,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         // Only what was recorded. An id the confirm route cannot find is not an offer.
         ...(offeredActions.length ? { actions: offeredActions } : {}),
         /*
-         * Screens, not actions. Nothing here is executable and nothing here is persisted — a client
-         * that does not recognise the field ignores it, which is exactly what older app builds do.
+         * Screens, not actions. Nothing here is executable or persisted; older builds ignore the field.
          */
         ...(offeredDestinations.length ? { destinations: offeredDestinations } : {}),
       });
@@ -16619,7 +16409,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       const hasExistingPin = !!u?.transferPinHash;
       const isPinReset = !!u?.forcesPinReset;
-      // What must be proved, and whether transfers pause afterwards. See `pinSetRequirement` for why.
+      // What must be proved, and whether transfers pause afterwards. See `pinSetRequirement`.
       const requirement = pinSetRequirement({
         hasExistingPin,
         forcesPinReset: isPinReset,
@@ -16628,7 +16418,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (requirement.proof === "CURRENT_PIN") {
         if (!oldPin) { res.status(400).json({ code: "OLD_PIN_REQUIRED", message: "Your current PIN is required to change it." }); return; }
         const result = await verifyTransferPin(userId, oldPin, pinContextOf(req));
-        // Duress PIN typed as the "current PIN": the restriction is now active; answer as a disabled service.
+        // Duress PIN typed as the current PIN: the restriction is now active, so answer as a disabled service.
         if (result.duress) { res.status(DURESS_COVER.status).json({ ...DURESS_COVER.body }); return; }
         if (result.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Account locked. Too many failed attempts.", lockedUntil: result.lockedUntil }); return; }
         if (!result.valid) { res.status(401).json({ code: "WRONG_PIN", message: "Incorrect current PIN.", attemptsLeft: result.attemptsLeft }); return; }
@@ -16655,11 +16445,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           if (!smsOk.ok) { res.status(400).json({ code: "SMS_CODE_" + smsOk.code, message: `SMS code: ${smsOk.message}` }); return; }
         }
       } else {
-        // No current PIN to prove — a first PIN, or one cleared by a forced reset.
+        // No current PIN to prove: a first PIN, or one cleared by a forced reset.
         /*
-         * Every PulsePay account registers with a password; there is no SSO. A row without one is
-         * an anomaly, and the PulsePay way out of it is the normal one — "Forgot password" sets a
-         * password — never a PIN set on the session alone.
+         * Every PulsePay account has a password; there is no SSO. A row without one must use "Forgot
+         * password", never set a PIN on the session alone.
          */
         if (!u?.passwordHash) {
           res.status(403).json({
@@ -17658,8 +17447,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       const amount = parseFloat(String(req.query.amount || "0"));
       if (isNaN(amount) || amount <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
       /*
-       * `type=pulsepay` quotes the PulsePay-to-PulsePay rule; anything else (and no type, which is
-       * what every existing client sends) quotes the bank-transfer brackets exactly as before.
+       * `type=pulsepay` quotes the PulsePay-to-PulsePay rule; any other or missing type quotes the
+       * bank-transfer brackets.
        */
       if (String(req.query.type ?? "").toLowerCase() === "pulsepay") {
         const wallet = await getOrCreateWallet(userId);
@@ -17684,9 +17473,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
 
   /*
-   * The PulsePay-to-PulsePay rule as it stands, in words, for the admin panel's status line. Edited
-   * through the generic PATCH /api/admin/controls/:key (super admin, audit-logged) like every other
-   * control — this only reads.
+   * The PulsePay-to-PulsePay rule in words, for the admin panel's status line. Read-only; it is
+   * edited through PATCH /api/admin/controls/:key (super admin, audit-logged).
    */
   app.get("/api/admin/pricing/pulsepay", isAdminMiddleware, async (_req, res) => {
     try {
@@ -18659,10 +18447,10 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   /**
-   * One card's statement, emailed as a PDF to the address on the account, exactly as the account
-   * statement is (POST /api/transactions/statement). The app shows a "sent" confirmation from this.
+   * One card's statement, emailed as a PDF to the account's address, like the account statement
+   * (POST /api/transactions/statement).
    */
-  // Each request sends an email with a PDF: a few per quarter hour is plenty for a customer.
+  // Each request sends an email with a PDF, so a few per quarter hour is enough.
   const cardStatementEmailLimiter = rateLimit({
     store: sharedRateLimitStore("card-statement-email"),
     windowMs: 15 * 60 * 1000,
@@ -19054,12 +18842,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       }
     }
     /*
-     * On the durable scheduler, and it was the worst case of the four-hour variety.
-     *
-     * This was a bare `setInterval(checkProviderFloat, 4h)` with NO boot run, so the first check came
-     * four hours after start-up and every deploy pushed it four hours out again. A float alarm that
-     * only fires if the process survives four uninterrupted hours is not an alarm. Now the schedule
-     * lives in the database, so a restart cannot defer it and cannot double it either.
+     * On the durable scheduler so a restart can neither defer nor double the float check.
      */
     scheduleJob(
       {
@@ -19078,10 +18861,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     /**
      * The nightly close.
      *
-     * `ctx.dueAt` is the 23:59 anchor this pass is accountable for, NOT the current time, and the
-     * difference is the whole point. Derived from `new Date()`, a pass that recovered a missed close at
-     * 00:30 would file a report dated today containing thirty minutes of data and a clean bill of
-     * health. Anchored, it reports the day that actually ended.
+     * `ctx.dueAt` is the 23:59 anchor this pass is for, not the current time, so a close recovered
+     * at 00:30 reports the day that ended.
      */
     async function runReconciliation(ctx?: Partial<JobContext>) {
       const asOf = ctx?.dueAt ?? new Date();
@@ -19093,11 +18874,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       );
       try {
         /*
-         * Bounded at BOTH ends. These filtered on `>= periodStart` alone, which was harmless only
-         * because the job could not run except at 23:59 — an unbounded "today onwards" and "today" are
-         * the same window at that moment. They stop being the same the first time a pass runs after
-         * midnight, which is exactly what recovery does, and the report would then silently absorb the
-         * following day's rows.
+         * Bounded at both ends, so a pass run after midnight does not absorb the next day's rows.
          */
         const todayWebhooks = await db.select().from(webhookLogs)
           .where(and(eq(webhookLogs.provider, "flutterwave"), eq(webhookLogs.status, "processed"), gte(webhookLogs.processedAt, periodStart), lte(webhookLogs.processedAt, periodEnd)));
@@ -19139,12 +18916,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         };
 
         /*
-         * Upsert on the business day, matching the partial unique index.
-         *
-         * Re-running a close is legitimate — that is what catch-up after an outage is — and the right
-         * answer is to restate the day, not to insert a rival report or to throw. A plain insert gave
-         * two identical rows for 2026-09-27, both claiming to be that day's close; failing loudly
-         * instead would turn a recoverable re-run into a job that alarms every minute.
+         * Upsert on the business day, matching the partial unique index. A re-run (catch-up after an
+         * outage) restates the day rather than inserting a second report or throwing.
          */
         await db
           .insert(reconciliationReports)
@@ -19177,17 +18950,14 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     }
 
     /*
-     * Same broken pattern as card maintenance, and the consequence here is a compliance record rather
-     * than a fee: a missed 23:59 meant no reconciliation report existed for that day at all, and the
-     * gap was only visible afterwards by noticing a date absent from a table. On the scheduler the
-     * close runs on recovery, correctly dated, because `dueAt` carries the day it belongs to.
+     * On the scheduler so a missed 23:59 close runs on recovery, dated by `dueAt`. A missing day is a
+     * compliance gap.
      */
     scheduleJob(
       {
         name: "daily-reconciliation-report",
         /*
-         * 23:59 WAT. Anchored at 23:59 UTC this closed the Nigerian day at 00:59 the following morning,
-         * so an hour of every day was counted against the day before it.
+         * 23:59 WAT, so the close covers the Nigerian business day.
          */
         dailyAt: { hour: 23, minute: 59, timezone: BUSINESS_TIMEZONE },
         intervalMs: 24 * 60 * 60 * 1000,
@@ -19233,13 +19003,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       }
     }
     /*
-     * The recovery path for money that arrived and was not banked — on the durable scheduler.
-     *
-     * This replayer is what stands between "a webhook was refused or dropped" and "the customer never
-     * got their money or their tier". It is the single most important job in this file to be able to
-     * PROVE has been running, which a bare `setInterval` could never do. It is also the one that must
-     * not run twice at once: two replicas re-driving the same queued delivery is duplicate provider
-     * work on a path that writes customer state.
+     * Replays webhooks that were refused or dropped, so customers get their money or tier. On the
+     * durable scheduler so its runs are recorded and two replicas never re-drive the same delivery.
      */
     scheduleJob(
       {
@@ -19277,9 +19042,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       }
     }
     /*
-     * Parked payments, where a customer is blocked until somebody or something releases the binding.
-     * Critical for the same reason as the replayer: the failure mode is a customer waiting and no
-     * symptom anywhere.
+     * Parked payments, where a customer is blocked until the binding is released. Critical because
+     * the failure has no visible symptom.
      */
     scheduleJob(
       {
@@ -19369,16 +19133,9 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       );
 
     /*
-     * These four are on the durable scheduler because each one is about MONEY disagreeing with itself.
-     *
-     * Unlike the jobs fixed earlier, they were not starved — every one had a boot run, so a restart
-     * re-ran them rather than deferring them. Their problems were the other three: no persisted record
-     * of when a sweep last actually completed, no cross-instance lock (so two replicas duplicate every
-     * provider call and every finding), and a re-run on every single restart, which in a crash loop is a
-     * burst against the card issuer.
-     *
-     * `critical` on all four: a drift sweep that silently stops is the failure mode with no symptom —
-     * PulsePay and the issuer disagree about a balance and nothing says so.
+     * Money drift sweeps on the durable scheduler, for a persisted last-completed time, a
+     * cross-instance lock, and no burst against the card issuer during a crash loop. All `critical`,
+     * because a silently stopped drift sweep has no symptom.
      */
     scheduleJob(
       {
@@ -19468,9 +19225,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
     async function reconcilePendingTransfers() {
       /*
-       * Failures are counted and rethrown at the end. This used to swallow everything, so the job
-       * recorded SUCCESS while 9PSB was unreachable and the scheduled_job_failing alert never fired.
-       * Every transfer is still tried before the throw.
+       * Failures are counted and rethrown at the end, so the job does not record SUCCESS while 9PSB
+       * is unreachable. Every transfer is still tried first.
        */
       let requeryFailures = 0;
       let itemErrors = 0;
@@ -19576,12 +19332,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     }
 
     /*
-     * Raise a stuck transfer with the admins, once per transfer.
-     *
-     * The "once" used to be a `new Set<number>()` declared here. It was process-local, so a deploy
-     * or a crash emptied it and the next pass re-raised every still-pending transfer at severity
-     * `high` — including ones an admin was already working — and it could not deduplicate across
-     * two replicas at all. `stuck_escalated_at` on the row does both, and survives the restart.
+     * Raise a stuck transfer with the admins, once per transfer. `stuck_escalated_at` on the row
+     * deduplicates across restarts and replicas.
      */
     async function notifyAdminsOfStuckTransfer(t: any, ageMin: number, needsRefund = false) {
       if (needsRefund) return notifyAdminsTransferNeedsRefund(t);
@@ -19601,10 +19353,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         });
       } catch (err: any) {
         /*
-         * Give the claim back. Keeping it would mean this transfer is recorded as escalated while
-         * nobody was actually told — the claim would suppress every future attempt, and a customer
-         * whose money is in limbo would wait on an alert that no longer exists. A repeated alert is
-         * the acceptable failure here; a swallowed one is not.
+         * Give the claim back, otherwise the transfer is marked escalated with nobody told and
+         * future attempts are suppressed. A repeated alert is acceptable; a lost one is not.
          */
         await storage.releaseTransferStuckEscalation(t.id).catch(() => {});
         console.error(`[TransferRecon] Failed to raise stuck transfer ${t.id}, claim released:`, err?.message);
@@ -19613,13 +19363,9 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     }
 
     /*
-     * Customers who have been debited and are waiting for the provider to say what happened.
-     *
-     * This had NO boot run — a bare `setInterval`, so the first pass came five minutes after start-up
-     * and a restart inside that window pushed it out again. Five minutes is not the two weeks the Tier 2
-     * poll lost, but this is the money-out path: every pass either settles a transfer, returns money
-     * automatically on a confirmed failure, or escalates one that is stuck. It should not be the job
-     * that a deploy quietly delays.
+     * Customers who have been debited and are waiting for the provider's verdict. Each pass settles,
+     * auto-returns on a confirmed failure, or escalates a stuck transfer, so it runs on the scheduler
+     * with a boot run.
      */
     scheduleJob(
       {
@@ -20549,10 +20295,9 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       await setManualRiskRating({ userId: id, rating: riskRating, setBy: actor?.staffId ?? adminId });
 
       /*
-       * BLOCKED stops every money-out route through enforceComplianceLimits — but a card is
-       * authorised by the issuer against its own balance and never touches those routes. Without
-       * freezing the cards, a blocked customer could keep spending. Lifting the block does NOT
-       * unfreeze them: a card admin does that deliberately from Cards.
+       * BLOCKED stops money-out routes through enforceComplianceLimits, but the issuer authorises
+       * cards against their own balance, so the cards are frozen too. Lifting the block does not
+       * unfreeze them; a card admin does that from Cards.
        */
       let cardsFrozen = 0;
       let cardsAwaitingIssuer = 0;
@@ -22387,9 +22132,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       });
 
       /*
-       * What each action really does to the customer. RESTRICT used to set the rating to HIGH,
-       * which no money route reads — it changed a badge and nothing else. It now applies Post No
-       * Debit: money-out refused everywhere, cards frozen, lifted only under dual control.
+       * RESTRICT applies Post No Debit: money-out refused everywhere, cards frozen, lifted only under
+       * dual control. A risk rating alone is read by no money route.
        */
       const actor = staffActorOf(req);
       const setBy = actor?.staffId ?? adminId;
@@ -22714,8 +22458,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
 
 
-  // Per-instance liveness probe. It stays a plain timer on purpose: it checks the database the
-  // scheduler itself depends on, so it cannot be scheduled through that database.
+  // Per-instance liveness probe on a plain timer, because it checks the database the scheduler
+  // depends on.
   (() => {
     let failCount = 0;
     const CHECK_INTERVAL = 5 * 60 * 1000;

@@ -355,15 +355,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await clearQueryCacheForAuthChange();
       }
       /*
-       * A changed name invalidates more than this object.
-       *
-       * The wallet account name shown on Add money comes from `/api/virtual-account`, cached for ten
-       * minutes and also restored from the on-disk snapshot at launch. So after an approved rename the
-       * profile updated here while Add money kept showing the old account name — not because the
-       * server was wrong, but because nothing told that query it was out of date.
-       *
-       * Compared against a ref rather than inside a `setUser` updater: an updater must be pure, and
-       * firing an invalidation from inside one is a side effect React may run more than once.
+       * A name change must also invalidate `/api/virtual-account`, which is cached and restored from
+       * disk, or Add money keeps showing the old account name. Compared via a ref because a
+       * `setUser` updater must be pure and React may run it more than once.
        */
       const before = userRef.current;
       const nameChanged =
@@ -380,16 +374,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   /*
-   * Foreground: save nothing, re-read who the customer is.
-   *
-   * `user` was only ever fetched by `initAuth` on a cold launch, so anything changed server-side
-   * while the app sat in the background stayed invisible until the app was killed and relaunched —
-   * which on a phone can be days. The case that matters is a name change: an admin approves it, we
-   * send a push saying so, the customer opens the app from that very notification, and the old name
-   * is still on the home screen.
-   *
-   * Declared below `refreshUser` on purpose: naming it in the dependency array above its own `const`
-   * would be a use-before-initialisation error every render.
+   * Re-read the profile on foreground so server-side changes (such as an approved name change)
+   * show without a relaunch. Must stay below `refreshUser`, which it lists as a dependency.
    */
   useEffect(() => {
     const userId = user?.id;
@@ -407,9 +393,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [user?.id, refreshUser, resetFinThreadAfterAbsence]);
 
   /*
-   * `signedInEmail` retires a quick sign-in left by a DIFFERENT account on this handset, so
-   * the login screen stops offering Face ID for an account the customer has moved away from.
-   * Omitted by the biometric path, which has just rotated that very credential.
+   * `signedInEmail` removes a quick sign-in left by a different account on this handset.
+   * The biometric path omits it because it has just rotated that credential.
    */
   const settleAfterSignIn = useCallback((signedInEmail?: string | null) => {
     resetSessionExpiryLatch();
@@ -423,9 +408,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const deviceId = await getOrCreateDeviceId();
 
     /*
-     * Before anything is sent. A pair left by the previous account would ride along on this
-     * request and on every one after it, and the server trusts it over the cookie this
-     * sign-in is about to set — so the customer would land in the account they left.
+     * Clear the previous account's tokens before sending anything. The server trusts them over
+     * the new cookie, so the customer would otherwise land in the account they left.
      */
     const signInEpoch = beginAuthTransition();
     await forgetPreviousAccountTokens();
@@ -605,10 +589,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const verifyOtp = useCallback(
     async (email: string, code: string): Promise<VerifyEmailResult> => {
-      /*
-       * Verifying the email IS the new account's first sign-in. This is the path the
-       * account mix-up was reported on: create an account, verify, and land in the old one.
-       */
+      /* Verifying the email is the new account's first sign-in, so clear the previous account first. */
       const signInEpoch = beginAuthTransition();
       await forgetPreviousAccountTokens();
       await clearQueryCacheForAuthChange();

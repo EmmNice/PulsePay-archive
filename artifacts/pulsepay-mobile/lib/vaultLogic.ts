@@ -47,9 +47,9 @@ export function toVault(raw: RawVault): Vault {
 }
 
 /**
- * The vault's lock terms in one sentence — the same rule the server prices with (api-server
- * vault/policy.ts quoteVaultBreak): a penalty only while a vault is locked AND before its date.
- * Display only: the figure charged is always the server's withdraw-preview quote.
+ * The vault's lock terms in one sentence, using the server's rule (api-server vault/policy.ts
+ * quoteVaultBreak): a penalty only while a vault is locked and before its date. Display only; the
+ * figure charged is the server's withdraw-preview quote.
  */
 export function lockTermsLine(
   vault: { isLocked?: boolean; lockUntil?: string | null },
@@ -69,9 +69,9 @@ export function lockTermsLine(
 }
 
 /**
- * Automatic funding can be STARTED on locked vaults only — the server refuses it on a Flexible one
- * (409 `AUTOFUND_FLEXIBLE_VAULT`). A schedule that already exists on a Flexible vault, from before
- * that rule, is still shown and can still be paused, edited or cancelled.
+ * Automatic funding can only be started on locked vaults; the server refuses a Flexible one
+ * (409 `AUTOFUND_FLEXIBLE_VAULT`). An existing schedule on a Flexible vault is still shown and can
+ * be paused, edited or cancelled.
  */
 export function canStartAutoFund(vault: { isLocked?: boolean } | null | undefined): boolean {
   return vault?.isLocked === true;

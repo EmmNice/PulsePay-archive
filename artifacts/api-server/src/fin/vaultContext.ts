@@ -1,43 +1,14 @@
-// Pulse Vault and Auto Fund, as configuration rather than as a single number.
+// Pulse Vault and Auto Fund context for Fin: each vault with its current schedule and its history.
 //
-// Before this module, the whole of a customer's savings reached Fin as one scalar — the sum of
-// `saved_amount` across their live vaults — assembled inline in the money-chat route and used
-// only to score one dimension of the health indicator. Every other fact about a vault was
-// invisible: its name, its target, how far along it was, whether it was locked, and above all
-// whether anything was scheduled to fund it.
+// The schedule row is the current configuration; occurrence rows are what actually happened. They
+// can disagree after a change, so `autoFund` comes only from the schedule and `contributions` only
+// from occurrences. Amounts are stored in kobo and converted to naira here.
 //
-// So "how often did I set my Auto Fund?" got "your records don't show the frequency, open the
-// Vault" — while `vault_auto_fund_schedules` sat in the same database holding frequency,
-// amount, execution day, execution time, start date, end date, next run and last run.
+// The cadence is phrased in code (ISO days, 1 = Monday, matching the DB constraint) so the model
+// never has to interpret raw columns.
 //
-// ## Current configuration is not historical activity
-//
-// This is the distinction the module is built around. A schedule row IS the answer to "what is
-// my Auto Fund"; the occurrence rows are the answer to "what has it actually done". They can
-// disagree — a customer who moved from ₦5,000 every Friday to ₦10,000 every Monday has three
-// old Friday occurrences and one current Monday schedule — and inferring the cadence from the
-// occurrences would confidently report the arrangement the customer just replaced.
-//
-// `schedule` therefore comes only from the schedule row, `contributions` only from occurrence
-// rows, and they are rendered under separate headings that say which is which.
-//
-// ## Why the cadence is described and not computed
-//
-// `describeCadence` turns (frequency, executionDay, executionHour, executionMinute) into
-// "every Monday at 09:00" using the same ISO day numbering the DB check constraint enforces
-// (1 = Monday … 7 = Sunday, and 1–31 for monthly). Handing the model four numeric columns and
-// asking it to phrase them is how "every Monday" becomes "every month on the 1st".
-//
-// ## What is deliberately NOT here
-//
-// No interest rate, and no projection built from one. `vault_savings.interest_rate` exists and is
-// written as 0, but nothing in the product ever accrues or credits it — there is no accrual job, no
-// settlement path and no ledger entry for it anywhere. A Vault pays nothing; the Vault screen says so
-// in as many words ("no interest, no returns — the lock is the point").
-//
-// It used to be sent, and Fin quoted it: customers were told their Vault carried 7% a year and would
-// never have received a naira of it. A rate the product cannot pay must not reach the model at all,
-// because an instruction not to mention it is a weaker guarantee than not having it.
+// No interest rate is sent. `vault_savings.interest_rate` is always 0 and nothing accrues it, so a
+// rate the product cannot pay must not reach the model.
 
 import {
   AUTOFUND_ACTIVE,
@@ -102,9 +73,8 @@ function ordinal(n: number): string {
 /**
  * Phrase a cadence the way the customer set it up.
  *
- * Returns "" when the columns do not establish one — an unrecognised frequency, or a weekly
- * schedule with no day. An empty string makes the caller say the cadence is not established
- * rather than guessing at it.
+ * Returns "" when the columns do not establish one (an unrecognised frequency, or a weekly
+ * schedule with no day), so the caller says the cadence is unknown rather than guessing.
  */
 export function describeCadence(params: {
   frequency?: string | null;
@@ -175,30 +145,21 @@ export interface VaultRecord {
   createdAt?: Date | string | null;
   /**
    * When this vault was withdrawn, from its payout row. Null when it is still open.
-   *
-   * `vault_savings` has no `broken_at` column, so this is attached by the caller from
-   * `getVaultClosures`. Its absence on a withdrawn vault is meaningful — see `isStaleClosure`.
+   * `vault_savings` has no `broken_at` column, so the caller attaches this from `getVaultClosures`.
+   * See `isStaleClosure` for what a missing value on a withdrawn vault means.
    */
   closedAt?: Date | string | null;
 }
 
 /**
- * How long a withdrawn Vault stays worth mentioning.
- *
- * A customer emptied a vault and, weeks later, Fin was still listing it beside the ones they actually
- * had — reporting a ₦0 balance on a plan they had finished with and treating it as part of their
- * savings picture. It is not: the money is gone, the plan is over, and bringing it up unprompted makes
- * every answer about savings noisier than it needs to be.
- *
- * Seven days is the window where it is still live news — "did my withdrawal land?" is a real question
- * the day after, and a plausible one a week after. After that it is history, and history is only
- * interesting when somebody asks for it.
+ * How long a withdrawn Vault stays in Fin's context. After this it is only included when the
+ * customer asks about it.
  */
 export const VAULT_STALE_AFTER_DAYS = 7;
 
 const MS_PER_DAY = 86_400_000;
 
-/** Payout statuses that do NOT close a vault: the money went back and `is_broken` was cleared. */
+/** Payout statuses that do not close a vault: the money went back and `is_broken` was cleared. */
 const PAYOUT_REVERSED_STATUSES = new Set(["cancelled", "failed"]);
 
 export interface AutoFundContext {
@@ -214,7 +175,7 @@ export interface AutoFundContext {
   startedOn: string | null;
   endsOn: string | null;
   cancelledReason: string | null;
-  /** True only for an active schedule with a future run date — i.e. money really is coming. */
+  /** True only for an active schedule with a future run date. */
   willRun: boolean;
 }
 
@@ -242,7 +203,7 @@ export interface VaultContext {
   locked: boolean;
   lockedUntil: string | null;
   startedOn: string | null;
-  /** The CURRENT arrangement. Null means nothing is scheduled — not that nothing ever was. */
+  /** The current arrangement. Null means nothing is scheduled now, not that nothing ever was. */
   autoFund: AutoFundContext | null;
   /** What the schedule has actually done. History, never read as configuration. */
   contributions: VaultContribution[];
@@ -251,11 +212,8 @@ export interface VaultContext {
 }
 
 /**
- * A configuration this schedule used to have, from the authoritative version history.
- *
- * This is what makes "what was my Auto Fund before?" answerable without inference. Before the
- * history table existed the only available evidence was past occurrences, and reading a cadence out
- * of those cannot distinguish a setting that was changed from one that simply did not fire.
+ * A previous configuration of this schedule, from the version history table. Past occurrences
+ * cannot tell a changed setting from one that did not fire, so history comes only from here.
  */
 export interface AutoFundHistoryEntry {
   amount: number;
@@ -278,25 +236,18 @@ export interface VaultsContext {
   vaults: VaultContext[];
   totalSaved: number;
   /**
-   * Set when the customer has no vault OPEN, so the prompt can say so positively.
-   *
-   * "Open" rather than "at all": a vault withdrawn months ago is filtered out of `vaults`, and it would
-   * be wrong for the prompt to turn that into "you have never had a Vault". The prompt wording is
-   * scoped to match.
+   * Set when the customer has no open vault. Old withdrawn vaults are filtered out of `vaults`, so
+   * this does not mean they never had one.
    */
   none: boolean;
   /**
-   * Vaults withdrawn more than `VAULT_STALE_AFTER_DAYS` ago.
-   *
-   * Present ONLY on a turn where the customer's own message asked about a closed vault. Absent the rest
-   * of the time, and absent rather than empty — an empty array in the context is something a prompt can
-   * count and mention, and the point of this is that Fin says nothing about them unless asked.
+   * Vaults withdrawn more than `VAULT_STALE_AFTER_DAYS` ago. Present only when the customer asked
+   * about a closed vault; otherwise omitted rather than empty, so Fin has nothing to mention.
    */
   archived?: VaultContext[];
   /**
-   * Superseded configurations, newest first. Present but empty means the history table was read and
-   * holds nothing earlier — which is a different statement from "not available", and the prompt
-   * distinguishes them.
+   * Superseded configurations, newest first. Empty means the history was read and has nothing
+   * earlier; absent means it was not available.
    */
   autoFundHistory?: AutoFundHistoryEntry[];
 }
@@ -318,16 +269,9 @@ export interface VaultPayoutRecord {
 /**
  * The date each vault was withdrawn, from its payout rows.
  *
- * `credited_at` is preferred over `requested_at` because it is when the money actually reached the
- * wallet — the moment a customer would call the withdrawal done. `requested_at` is the fallback for a
- * payout still inside its cancellable hold, which is genuinely recent either way.
- *
- * Cancelled and failed payouts are skipped. A cancellation restores the principal and clears
- * `is_broken`, so treating one as a closure would date something that was undone — and would age out a
- * vault the customer still has.
- *
- * The NEWEST qualifying payout wins, because a vault can be broken, restored by a cancellation, and
- * broken again; only the last one describes its current state.
+ * Uses `credited_at`, falling back to `requested_at` for a payout still in its cancellable hold.
+ * Cancelled and failed payouts are skipped because a cancellation restores the vault. The newest
+ * qualifying payout wins, since a vault can be broken, restored and broken again.
  */
 export function resolveVaultClosures(
   payouts: readonly VaultPayoutRecord[],
@@ -335,8 +279,7 @@ export function resolveVaultClosures(
   const closures = new Map<number, Date>();
 
   for (const p of payouts) {
-    // `> 0` and not merely `isInteger`: `Number(null)` is 0, which is an integer, so a row with no
-    // vault id would otherwise be filed under vault 0 and could age out a real vault sharing that key.
+    // `Number(null)` is 0, so require a positive id or a row with no vault id lands under vault 0.
     const vaultId = Number(p.vaultId);
     if (!Number.isInteger(vaultId) || vaultId <= 0) continue;
 
@@ -354,16 +297,11 @@ export function resolveVaultClosures(
 }
 
 /**
- * Is this vault old news?
+ * Whether a withdrawn vault is old enough to leave out of the context.
  *
- * Only a WITHDRAWN vault can be. A completed one — target reached — still holds the customer's money
- * and is very much current; `storage.claimVault` sets `is_completed: false` when it pays out, so the
- * two states never overlap and "completed" is never aged out.
- *
- * An undated withdrawal counts as stale. Every vault broken through `claimVault` gets a payout row in
- * the same transaction, so a missing date means the closure predates that record keeping — which makes
- * it old by definition. The alternative, treating unknown as recent, would keep exactly the vaults
- * this exists to stop volunteering.
+ * Only withdrawn vaults age out; a completed vault still holds money. An undated withdrawal counts as
+ * stale, because `claimVault` writes a payout row in the same transaction, so a missing date means the
+ * closure predates that record keeping.
  */
 function isStaleClosure(v: VaultRecord, now: Date): boolean {
   if (!v.isBroken) return false;
@@ -389,18 +327,10 @@ const VAULT_SUBJECT = /\b(vault|vaults|saving|savings|plan|plans|pot|pots)\b/i;
 const MIN_MATCHABLE_NAME = 3;
 
 /**
- * Did the customer ask about a closed Vault?
+ * Whether the customer's message asks about a closed Vault, so the same turn can include it.
  *
- * This is the "unless they ask" half of the rule, and it is what makes the ageing safe to be strict
- * about. Closed vaults are absent from every other turn; the moment a message is about one, the very
- * same turn gets the data — so there is no round trip where Fin has to say "let me look that up",
- * which it cannot do.
- *
- * Three ways in, any of which is enough:
- *   - they named the vault. Most specific, and the one that matters most: "what happened to my House
- *     vault" should work whether or not they used the word "withdrew".
- *   - they used the words for taking money out, about a vault.
- *   - they asked about vaults in the past tense, or for all of them.
+ * True if the message names a closed vault, or mentions vaults together with withdrawal words or
+ * past-tense or "all" wording.
  */
 export function closedVaultQuestion(params: {
   message: string;
@@ -430,9 +360,7 @@ function buildAutoFund(
   const amount = koboToNaira(schedule.amountKobo);
   const frequency = String(schedule.frequency ?? "").trim().toLowerCase();
 
-  // A cancelled schedule has a stale nextRunAt — the worker stops reading it but nothing
-  // clears it. Presenting that date as an upcoming contribution would promise a debit that
-  // will never happen, so willRun requires the status as well as the date.
+  // A cancelled schedule keeps a stale nextRunAt that nothing clears, so willRun also checks status.
   const willRun = status === AUTOFUND_ACTIVE && next !== null && next.getTime() > now.getTime();
 
   return {
@@ -464,10 +392,8 @@ function buildAutoFund(
  * Assemble the customer's vaults, each with its current Auto Fund arrangement and its
  * contribution history.
  *
- * A vault keeps at most one live schedule (enforced by a partial unique index on
- * active-or-paused rows), so where several rows exist for one vault the live one is preferred
- * and a cancelled row is used only when it is all there is — that is still the honest answer
- * to "is anything scheduled?", and it carries the reason it stopped.
+ * A partial unique index allows one active or paused schedule per vault. Where several rows exist
+ * the live one is preferred, and a cancelled row is used only when it is the only one.
  */
 export interface AutoFundConfigVersionRecord {
   amountKobo: unknown;
@@ -485,9 +411,7 @@ export interface AutoFundConfigVersionRecord {
 /**
  * Turn version rows into superseded configurations.
  *
- * Only CLOSED versions are returned (`effectiveTo` set). The open one is the current configuration
- * and is already described by `autoFund` — including it here would give the model two descriptions
- * of the same arrangement, one of them labelled "before".
+ * Only closed versions (`effectiveTo` set) are returned. The open one is already described by `autoFund`.
  */
 export function buildAutoFundHistory(
   rows: readonly AutoFundConfigVersionRecord[],
@@ -525,11 +449,8 @@ export function buildVaultsContext(params: {
   now?: Date;
   maxContributions?: number;
   /**
-   * Include Vaults withdrawn more than `VAULT_STALE_AFTER_DAYS` ago.
-   *
-   * False by default, and that default is the feature: a closed vault is not part of the savings
-   * picture and mentioning it unprompted only adds noise. Set to true for a turn where the customer
-   * asked — `closedVaultQuestion` decides that from their own words.
+   * Include Vaults withdrawn more than `VAULT_STALE_AFTER_DAYS` ago. False by default; set it when
+   * `closedVaultQuestion` says the customer asked.
    */
   includeClosed?: boolean;
 }): VaultsContext {
@@ -570,9 +491,7 @@ export function buildVaultsContext(params: {
     const vaultId = Number(v.id);
     const saved = round2(Math.abs(Number(v.savedAmount) || 0));
     const target = round2(Math.abs(Number(v.targetAmount) || 0));
-    // A withdrawn vault holds nothing — `claimVault` zeroes it — so this is arithmetic that happens to
-    // be unaffected. Scoped to the live list anyway, so "total across all Vaults" cannot drift if a
-    // closed row ever kept a balance.
+    // `claimVault` zeroes a withdrawn vault, but count only live vaults in case a closed row keeps a balance.
     if (!stale) totalSaved += saved;
 
     const raw = occurrencesByVault.get(vaultId) ?? [];
@@ -636,8 +555,7 @@ export function buildVaultsContext(params: {
     vaults,
     totalSaved: round2(totalSaved),
     none: vaults.length === 0,
-    // Omitted entirely when they did not ask, and omitted when there are none — an empty array is
-    // something a prompt can count and mention.
+    // Omitted when not asked for or empty, so the prompt has nothing to mention.
     ...(params.includeClosed && archived.length ? { archived } : {}),
     ...(params.configVersions
       ? { autoFundHistory: buildAutoFundHistory(params.configVersions) }

@@ -1,8 +1,6 @@
 /*
- * "I stopped during registration, left, and was still able to open the app."
- *
- * Pins: where an unfinished customer is sent, in what order, from every way into the app; that
- * the screens resume rather than restart; and that typed-but-unsubmitted details survive.
+ * A customer who leaves registration unfinished cannot open the app. Covers where they are sent from
+ * every way in, that the screens resume rather than restart, and that unsubmitted details survive.
  */
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -169,7 +167,7 @@ describe('typed details survive a lost connection or a closed app', () => {
     expect(merged.dateOfBirth).toBe('2000-01-01');
     expect(merged.street).toBe('5 Allen Avenue');
     expect(merged.state).toBe('Lagos');
-    // Burutu is in Delta, not Lagos — it is dropped rather than paired with the wrong state.
+    // Burutu is in Delta, not Lagos, so it is dropped rather than paired with the wrong state.
     expect(merged.lga).toBeUndefined();
   });
 

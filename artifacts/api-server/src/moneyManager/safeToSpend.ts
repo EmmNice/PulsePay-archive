@@ -1,15 +1,9 @@
 import { lagosYmd } from "@workspace/statement-period";
 
 /**
- * Safe-to-spend: what is left of the wallet balance once everything already promised is put aside.
- *
- * Promised means, up to the next payday (or 30 days when there is no salary plan):
- *   - bills the customer tracks, every due date in the window;
- *   - recurring payments PulsePay will collect (subscriptions);
- *   - automatic Vault savings that will run;
- *   - money the salary plan keeps aside for this pay cycle.
- *
- * Nothing is reserved or moved by this calculation. It is a number to plan with.
+ * Safe-to-spend: the wallet balance minus everything already promised before the next payday (or
+ * 30 days without a salary plan): tracked bills, subscriptions, automatic Vault savings and the
+ * salary plan's set-aside for this cycle. Nothing is reserved or moved.
  */
 
 export interface Obligation {

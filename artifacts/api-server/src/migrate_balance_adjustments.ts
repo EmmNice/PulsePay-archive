@@ -5,20 +5,14 @@ import { db } from "./db";
 /**
  * The manual balance adjustment workflow, and the test-actor marker it depends on.
  *
- * Creating money by hand was a single PATCH that moved the money in the same breath as asking for it.
- * This installs the record of a reviewed decision instead: who asked, why, on what evidence, who
- * decided, whether a rule was overridden, and which ledger entry resulted.
- *
- * `users.is_test_actor` is here rather than in its own migration because the workflow is the only thing
- * that reads it, and installing the table without it would leave the test-actor guard silently
- * inoperative — a guard that cannot see its own input is worse than an absent one.
+ * Records a reviewed decision: who asked, why, on what evidence, who decided, whether a rule was
+ * overridden, and which ledger entry resulted. `users.is_test_actor` is added here because only this
+ * workflow reads it, and the test-actor guard does not work without it.
  */
 export const BALANCE_ADJUSTMENT_DDL: readonly string[] = [
   /*
-   * Two markers, because there are two identities. `staff_accounts` is the administrator taking the
-   * action; `users` is the customer whose balance would move. The workflow needs both — a test actor
-   * may only adjust a test customer — and conflating them would let a real admin be mistaken for a
-   * test one, or worse, the reverse.
+   * Two markers for two identities: `staff_accounts` is the administrator acting, `users` is the
+   * customer whose balance would move. A test actor may only adjust a test customer.
    */
   `ALTER TABLE staff_accounts ADD COLUMN IF NOT EXISTS is_test_actor boolean NOT NULL DEFAULT false`,
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_test_actor boolean NOT NULL DEFAULT false`,
@@ -50,9 +44,7 @@ export const BALANCE_ADJUSTMENT_DDL: readonly string[] = [
    )`,
 
   /*
-   * The amount is a magnitude and the direction carries the sign. A negative amount with a DEBIT
-   * direction would be a credit wearing a debit's name, and every report reading this table would
-   * disagree with the ledger.
+   * The amount is a magnitude and the direction carries the sign, so reports agree with the ledger.
    */
   `ALTER TABLE balance_adjustment_requests
      DROP CONSTRAINT IF EXISTS balance_adjustment_requests_amount_positive`,
@@ -73,11 +65,8 @@ export const BALANCE_ADJUSTMENT_DDL: readonly string[] = [
      CHECK (state IN ('PENDING','EXECUTED','REJECTED','EXPIRED'))`,
 
   /*
-   * An executed row has to say what it produced and when. Enforced in the database because the whole
-   * value of this table is answering "show me the ledger entry this approval caused" — and a row that
-   * claims EXECUTED with nothing to point at cannot answer it.
-   *
-   * A simulated run is exempt: it reached a terminal state precisely by moving no money.
+   * An executed row must name the ledger entry it produced and when. A simulated run is exempt
+   * because it moves no money.
    */
   `ALTER TABLE balance_adjustment_requests
      DROP CONSTRAINT IF EXISTS balance_adjustment_requests_executed_is_complete`,
@@ -89,7 +78,7 @@ export const BALANCE_ADJUSTMENT_DDL: readonly string[] = [
            AND (simulated = true OR executed_transaction_id IS NOT NULL))
      )`,
 
-  /* A rejection without a decider is unattributable, which defeats the point of recording it. */
+  /* A rejection must record who decided it. */
   `ALTER TABLE balance_adjustment_requests
      DROP CONSTRAINT IF EXISTS balance_adjustment_requests_rejected_is_attributed`,
   `ALTER TABLE balance_adjustment_requests
@@ -101,7 +90,7 @@ export const BALANCE_ADJUSTMENT_DDL: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS balance_adjustment_requests_user_idx
      ON balance_adjustment_requests (user_id, requested_at DESC)`,
 
-  /* One adjustment per produced ledger row: "the money moved twice for one approval" is unrepresentable. */
+  /* One adjustment per produced ledger row, so one approval cannot move money twice. */
   `CREATE UNIQUE INDEX IF NOT EXISTS balance_adjustment_requests_executed_txn_key
      ON balance_adjustment_requests (executed_transaction_id)
      WHERE executed_transaction_id IS NOT NULL`,

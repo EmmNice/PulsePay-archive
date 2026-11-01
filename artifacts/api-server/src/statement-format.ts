@@ -258,7 +258,7 @@ const LAGOS_DMY = new Intl.DateTimeFormat("en-GB", {
   year: "numeric",
 });
 
-/** "01-Sep-2026", in Lagos time — the bank-statement date form. "—" for a missing date. */
+/** "01-Sep-2026" in Lagos time, the bank-statement date form. "—" for a missing date. */
 export function statementDate(d: Date | null | undefined): string {
   if (!d || Number.isNaN(new Date(d).getTime())) return "—";
   const parts = Object.fromEntries(LAGOS_DMY.formatToParts(new Date(d)).map((p) => [p.type, p.value]));

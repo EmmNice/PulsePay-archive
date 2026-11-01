@@ -143,8 +143,8 @@ export interface ConfirmedVerificationInput {
   /** Identity number as 9PSB returned it, when it does. Must match what the customer submitted. */
   providerIdentityNumber?: string | null;
   /**
-   * The number PulsePay sent to 9PSB for THIS attempt (Tier 2: from identity_submission_snapshots).
-   * When given it is the number recorded — never the mutable account column. Required for NIN.
+   * The number PulsePay sent to 9PSB for this attempt (Tier 2: from identity_submission_snapshots).
+   * When given, it is the number recorded rather than the mutable account column. Required for NIN.
    */
   submittedNumber?: string | null;
   environment?: IdentityEnvironment;
@@ -156,18 +156,14 @@ export type ConfirmationResult =
   | { status: "REFUSED"; reason: "NOT_VERIFIED_ON_ACCOUNT" | "NO_NUMBER_ON_FILE" | "IDENTITY_NUMBER_MISMATCH" | "SIMULATED" | "UNKNOWN_USER" | "ERASED" };
 
 /**
- * Write a VERIFIED identity into the vault — the only function that may.
+ * Write a VERIFIED identity into the vault. This is the only function that may.
  *
- * Called solely from points where 9PSB itself has confirmed the identity (see ConfirmationSource).
- * A customer's submission never reaches here; it stays in the onboarding tables as PENDING.
- *
- * Defence in depth on top of the caller:
- *   - the account's own KYC columns must already say verified (the onboarding path writes those
- *     only after the same 9PSB answer) — so a stray call cannot mint a verified record;
- *   - if 9PSB returned an identity number, it must equal the one the customer submitted;
- *   - a sandbox test-mode grant (SIMULATED) is refused: it is not a verification;
- *   - the dedupe key makes a repeated webhook, a webhook + reconciler pair, or a retry a no-op,
- *     and the unique user_id index means one record per customer whatever the interleaving.
+ * Called only where 9PSB has confirmed the identity (see ConfirmationSource); customer submissions
+ * stay in the onboarding tables as PENDING. Checks on top of the caller:
+ *   - the account's own KYC columns must already say verified;
+ *   - an identity number returned by 9PSB must equal the one submitted;
+ *   - a sandbox test-mode grant (SIMULATED) is refused;
+ *   - the dedupe key and the unique user_id index make repeats and races a no-op.
  */
 export async function recordConfirmedVerification(
   input: ConfirmedVerificationInput,
@@ -192,15 +188,14 @@ export async function recordConfirmedVerification(
     const verifiedOnAccount = input.kind === "BVN" ? user.bvnVerified : user.ninVerified;
     if (!verifiedOnAccount) return { status: "REFUSED", reason: "NOT_VERIFIED_ON_ACCOUNT" } as const;
 
-    // BVN: the account's BVN is written in the same commit as 9PSB's SUCCESS, so it IS the number
+    // BVN: the account's BVN is written in the same commit as 9PSB's SUCCESS, so it is the number
     // 9PSB verified. NIN: only the per-attempt snapshot is trusted (see identitySubmissionSnapshots).
     const number =
       input.kind === "BVN"
         ? normaliseIdentityNumber(input.submittedNumber ?? safeDecrypt(user.bvnEncrypted))
         : normaliseIdentityNumber(input.submittedNumber);
-    // A verified record needs the number the customer submitted (to derive last-4 and the
-    // duplicate index). An approval with no number on file — e.g. Tier 2 via a passport — leaves
-    // the vault's NIN unverified rather than recording a NIN nobody gave us.
+    // A verified record needs the submitted number for last-4 and the duplicate index. An approval
+    // with no number on file (e.g. Tier 2 via a passport) leaves the vault's NIN unverified.
     if (!number) return { status: "REFUSED", reason: "NO_NUMBER_ON_FILE" } as const;
     const returned = normaliseIdentityNumber(input.providerIdentityNumber);
     const env = input.environment ?? psbEnvironment(user.identityStatus);
@@ -208,7 +203,7 @@ export async function recordConfirmedVerification(
       .select({ erasedAt: identityRecords.erasedAt })
       .from(identityRecords)
       .where(eq(identityRecords.userId, input.userId));
-    // Nothing — not even history — is written for a customer whose identity data was erased.
+    // Nothing, not even history, is written for a customer whose identity data was erased.
     if (prior?.erasedAt) return { status: "REFUSED", reason: "ERASED" } as const;
     if (returned && number && returned !== number) {
       await recordVerificationEvent(
@@ -325,7 +320,7 @@ function safeJson(ciphertext: string | null | undefined): ApprovedIdentityProfil
 }
 
 /**
- * Record what PulsePay is sending to 9PSB for a Tier 2 attempt, BEFORE the call. The webhook or
+ * Record what PulsePay is sending to 9PSB for a Tier 2 attempt, before the call. The webhook or
  * reconciler that later reports 9PSB's decision reads it back with `submissionSnapshot`.
  */
 export async function recordSubmissionSnapshot(
@@ -367,12 +362,10 @@ export async function submissionSnapshot(
 }
 
 /**
- * Durability for Tier 1. BVN has no webhook, so if the vault write after 9PSB's SUCCESS is lost
- * (a pool error, a restart between commit and write) nothing would ever repeat it. A VERIFIED
- * identity_verification_sessions row is durable evidence of that SUCCESS — it is written in the
- * same transaction as `users.bvn_verified` — so this replays the confirmation with the same
- * idempotency key the route uses. The returned profile is not recoverable this way (the session
- * row holds none); the record is otherwise identical.
+ * Durability for Tier 1. BVN has no webhook, so a vault write lost after 9PSB's SUCCESS would never
+ * be retried. A VERIFIED identity_verification_sessions row is written in the same transaction as
+ * `users.bvn_verified`, so this replays the confirmation with the route's idempotency key. The
+ * returned profile cannot be recovered this way.
  */
 export async function sweepMissingBvnConfirmations(dbh: Db = defaultDb, now = new Date()): Promise<number> {
   const quietFor = new Date(now.getTime() - 2 * 60_000);
@@ -388,8 +381,8 @@ export async function sweepMissingBvnConfirmations(dbh: Db = defaultDb, now = ne
         sql`${identityVerificationSessions.updatedAt} >= (SELECT value FROM identity_vault_meta WHERE key = 'installed_at')`,
         eq(users.bvnVerified, true),
         sql`coalesce(${users.identityStatus}, '') <> 'SIMULATED'`,
-        // Nothing at all recorded for THIS attempt — a PASSED, a mismatch FLAG, or a previous
-        // sweep refusal. Anything already decided about it is never re-decided here.
+        // Skip attempts with anything already recorded (a PASSED, a mismatch flag, or a previous
+        // sweep refusal), so nothing is re-decided here.
         sql`NOT EXISTS (SELECT 1 FROM identity_verification_events e
                          WHERE e.user_id = ${identityVerificationSessions.userId}
                            AND e.kind = 'BVN'
@@ -421,9 +414,8 @@ export async function sweepMissingBvnConfirmations(dbh: Db = defaultDb, now = ne
 }
 
 /**
- * 9PSB returned a full identity number that is not the one the customer submitted — it verified
- * somebody else's BVN/NIN. Only decides when both are complete 11-digit numbers (a masked or
- * absent value cannot be compared and is not treated as a mismatch).
+ * True when 9PSB returned a full identity number different from the one submitted. Only compares
+ * complete 11-digit numbers; a masked or absent value is not a mismatch.
  */
 export function identityNumberMismatch(submitted: string | null | undefined, returned: string | null | undefined): boolean {
   const a = normaliseIdentityNumber(submitted);
@@ -441,7 +433,7 @@ export function decryptVerifiedProfile(ciphertext: string | null | undefined): A
 }
 
 /**
- * Keep an EXISTING record's tier and KYC status current (a Tier 3 grant, a later decline). Never
+ * Keep an existing record's tier and KYC status current (a Tier 3 grant, a later decline). Never
  * creates a record: only `recordConfirmedVerification` does that.
  */
 export async function refreshIdentityRecord(userId: string, dbh: Db = defaultDb): Promise<void> {
@@ -483,7 +475,7 @@ async function flagDuplicates(
     .where(eq(identityRecords.userId, userId));
   if (self?.flagged) return;
 
-  // Only LIVE accounts count: a closed account keeps its record for KYC retention, and a customer
+  // Only active accounts count: a closed account keeps its record for KYC retention, and a customer
   // who closes and re-onboards with the same BVN is not a duplicate. A pair staff already reviewed
   // and cleared is not raised again.
   const others = await dbh
@@ -504,9 +496,9 @@ async function flagDuplicates(
 
   if (others.length === 0) return;
 
-  // EVERY holder is flagged: any of them may be the impostor, and an unflagged earlier holder could
-  // still enroll a face and use it for recovery. An earlier holder already flagged keeps its first
-  // pairing; one that staff cleared against THIS account is not re-flagged.
+  // Every holder is flagged, since any of them may be the impostor and could otherwise enroll a face
+  // for recovery. An earlier holder already flagged keeps its first pairing; one that staff cleared
+  // against this account is not re-flagged.
   const now = new Date();
   await dbh
     .update(identityRecords)
@@ -567,8 +559,6 @@ export function recordUnconfirmedOutcomeSafely(
     return false;
   });
 }
-
-// ── Customer view ──────────────────────────────────────────────────────────────
 
 export type SubmissionState = "NONE" | "PENDING" | "REJECTED" | "VERIFIED";
 
@@ -632,9 +622,8 @@ export async function getCustomerIdentityStatus(userId: string, dbh: Db = defaul
 }
 
 /**
- * Is there a 9PSB-confirmed identity this customer's face may be linked to? Used by facial
- * enrollment and by the recovery hooks. A vault record with a verified BVN or NIN, from 9PSB,
- * not erased and not flagged as a duplicate.
+ * Whether the customer has a 9PSB-confirmed identity a face may be linked to: a vault record with a
+ * verified BVN or NIN from 9PSB that is not erased. Used by facial enrollment and recovery hooks.
  */
 export async function hasConfirmedIdentity(userId: string, dbh: Db = defaultDb): Promise<{ ok: boolean; duplicate: boolean }> {
   const [rec] = await dbh.select().from(identityRecords).where(eq(identityRecords.userId, userId));
@@ -644,8 +633,6 @@ export async function hasConfirmedIdentity(userId: string, dbh: Db = defaultDb):
     (rec.ninStatus === "VERIFIED" && rec.ninProvider === "9psb");
   return { ok: verified, duplicate: !!rec.duplicateFlaggedAt };
 }
-
-// ── Staff view ─────────────────────────────────────────────────────────────────
 
 export interface StaffActor {
   id: string;
@@ -673,7 +660,7 @@ export async function recordIdentityAccess(
 
 /**
  * What staff see of the 9PSB-returned profile: the name (they need it to talk to the customer),
- * gender, birth YEAR only, and the last four digits of the phone. Address and email are not shown.
+ * gender, birth year only, and the last four digits of the phone. Address and email are not shown.
  */
 export function maskProfile(p: ApprovedIdentityProfile | null) {
   if (!p) return null;
@@ -747,8 +734,7 @@ export async function searchIdentityRecords(q: IdentitySearch, dbh: Db = default
   }
   if (q.email) {
     const email = q.email.trim().toLowerCase();
-    // Exact, case-insensitive equality — never LIKE/ILIKE, whose % and _ wildcards would let staff
-    // walk the customer base one pattern at a time.
+    // Exact, case-insensitive equality. LIKE/ILIKE wildcards would let staff enumerate customers.
     const matched = await dbh.select({ id: users.id }).from(users).where(eq(sql`lower(${users.email})`, email)).limit(5);
     if (matched.length === 0) return [];
     where.push(inArray(identityRecords.userId, matched.map((m) => m.id)));
@@ -768,7 +754,7 @@ export async function searchIdentityRecords(q: IdentitySearch, dbh: Db = default
 /**
  * Staff decision that a duplicate flag was reviewed and is not a problem (e.g. a legitimate second
  * profile 9PSB itself accepted). Remembers which account was reviewed so the same pair is not raised
- * again; a match against any OTHER account still flags.
+ * again; a match against any other account still flags.
  */
 export async function clearDuplicateFlag(userId: string, dbh: Db = defaultDb): Promise<boolean> {
   const rows = await dbh

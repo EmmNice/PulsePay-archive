@@ -1,8 +1,7 @@
 /**
  * What a customer can type into an amount field, and what it means.
  *
- * Shared because a field that accepts `1,500.567` on one platform and `1500.56` on the other is two
- * different products charging two different amounts for the same keystrokes.
+ * Shared so the same keystrokes give the same amount on every platform.
  */
 const MAX_DECIMALS = 2;
 
@@ -43,7 +42,7 @@ export function parseAmountInput(clean: string | null | undefined): number | nul
   return n;
 }
 
-/** `₦1,500.00` — the form an amount is read back to the customer in before they confirm it. */
+/** `₦1,500.00`, the form an amount is read back to the customer in before they confirm it. */
 export function canonicalAmountLabel(clean: string | null | undefined): string | null {
   const n = parseAmountInput(clean);
   if (n === null) return null;

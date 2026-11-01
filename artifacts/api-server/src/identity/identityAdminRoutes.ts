@@ -30,10 +30,9 @@ export interface IdentityAdminGates {
 /**
  * Staff identity console.
  *
- * Every response is masked: there is no route here that returns a full BVN, NIN or image, and no
- * "reveal" — the vault does not hold full numbers to reveal. Every route writes an
- * `identity_access_logs` row naming the staff member; opening a full record additionally requires
- * a stated reason. The generic admin audit middleware records the same requests independently.
+ * Every response is masked. No route returns a full BVN, NIN or image, and there is no "reveal"
+ * because the vault does not hold full numbers. Every route writes an `identity_access_logs` row
+ * naming the staff member, and opening a full record also requires a stated reason.
  */
 
 function actorOf(req: any): StaffActor {
@@ -70,9 +69,9 @@ export function registerIdentityAdminRoutes(app: Express, gates: IdentityAdminGa
   const { isAdminMiddleware, requirePermission, eraseDualControl } = gates;
 
   /**
-   * Search. POST so a typed BVN/NIN travels in the body — which the admin audit redacts — rather
-   * than in a query string that lands in access logs. Exact matches only: no prefix or partial
-   * search, so the endpoint cannot be used to walk the customer base.
+   * Search. POST so a typed BVN/NIN travels in the body, which the admin audit redacts, rather than
+   * in a query string that lands in access logs. Exact matches only, so the endpoint cannot be used
+   * to walk the customer base.
    */
   app.post(
     "/api/admin/identity/records/search",
@@ -94,7 +93,7 @@ export function registerIdentityAdminRoutes(app: Express, gates: IdentityAdminGa
         const results = await searchIdentityRecords({ userId, email, identityNumber, status, duplicatesOnly, limit: 25 });
         await recordIdentityAccess(actorOf(req), {
           action: "SEARCH",
-          // Which kinds of term were used — never the term itself.
+          // Which kinds of term were used, never the term itself.
           fields: [
             userId && "userId",
             email && "email",
@@ -328,8 +327,8 @@ export function registerIdentityAdminRoutes(app: Express, gates: IdentityAdminGa
   );
 
   /**
-   * Resolve a correction. Staff cannot overwrite a verified attribute — it came from 9PSB — so
-   * the outcomes are REVERIFY (customer re-runs verification) or REJECTED, each with a note.
+   * Resolve a correction. A verified attribute came from 9PSB and staff cannot overwrite it, so the
+   * outcomes are REVERIFY (customer re-runs verification) or REJECTED, each with a note.
    */
   app.post(
     "/api/admin/identity/corrections/:id/resolve",

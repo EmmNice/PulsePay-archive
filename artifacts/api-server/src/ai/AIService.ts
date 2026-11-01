@@ -420,11 +420,9 @@ export const AIService = {
       let replacedWithAnalysis = false;
       if (!firstDraft.ok && !groundedAffordability) {
         const remaining = providerDeadlineAt - Date.now();
-        // A rewrite costs a second model call. It is spent where the check is reliable: a planning
-        // reply whose figures were all prepared, or any claim that something was done. An ordinary
-        // reply that adds up its own records (a total for a week, say) is kept and logged instead.
-        // A knowledge answer counts too: a model quoting NDIC cover as "₦500,000" (the old limit) when
-        // the verified entry says otherwise was measured in the live evaluation.
+        // A rewrite costs a second model call, so it is only spent where the check is reliable: a
+        // planning or knowledge reply whose figures were prepared, or any claim that something was
+        // done. An ordinary reply that totals its own records is kept and logged instead.
         const worthRewriting =
           firstDraft.falseSuccessClaims.length > 0 ||
           Boolean(brief && (brief.calculations.length || brief.blocking || brief.knowledge.length));

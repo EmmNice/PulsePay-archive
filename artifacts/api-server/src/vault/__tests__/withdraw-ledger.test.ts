@@ -96,15 +96,9 @@ postal_code                   varchar
     CREATE UNIQUE INDEX vault_payouts_one_pending_per_vault_idx
       ON vault_payouts (vault_id) WHERE status = 'pending';
     /*
-     * Auto-fund tables, because withdrawFromVault and cancelVaultPayout now touch them in the same
-     * transaction as the vault claim — closing a vault must stop its funding schedule, and
-     * cancelling the withdrawal must give it back.
-     *
-     * Present here even though nothing in this file schedules anything: without them every test in
-     * this suite failed on relation "vault_auto_fund_schedules" does not exist, which is how the
-     * omission was found. Mirrors the drizzle model, per the convention this file already follows.
-     *
-     * No backticks in this comment: it sits inside a template literal, so one would end the string.
+     * Auto-fund tables. withdrawFromVault and cancelVaultPayout touch them in the vault claim
+     * transaction: closing a vault stops its funding schedule and cancelling the withdrawal
+     * restores it. Mirrors the drizzle model. No backticks here, as one would end the template.
      */
     CREATE TABLE vault_auto_fund_schedules (
       id serial PRIMARY KEY,
@@ -143,7 +137,7 @@ postal_code                   varchar
       wallet_balance_kobo integer,
       created_at timestamp NOT NULL DEFAULT now()
     );
-    /* THE once-only constraint - see migrate_vault_autofund.ts. */
+    /* The once-only constraint, see migrate_vault_autofund.ts. */
     CREATE UNIQUE INDEX vault_autofund_occurrence_once
       ON vault_auto_fund_occurrences (schedule_id, occurrence_key);
     CREATE TABLE platform_revenue (

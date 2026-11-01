@@ -28,12 +28,8 @@ export const CODE_TTL_MS = 10 * 60 * 1000;
 export const MAX_ATTEMPTS = 5;
 
 /**
- * Phone verification is required only when a code can actually reach the customer: an SMS
- * provider is configured, or the sandbox code is active outside production.
- *
- * With neither (no Termii yet, and production refuses the sandbox code) every sign-up stopped at
- * the phone step with a code that was never sent. The step is skipped until SMS is set up, and
- * comes back by itself the moment it is, with no code change.
+ * Phone verification is required only when a code can reach the customer: an SMS provider (Termii)
+ * is configured, or the sandbox code is active outside production. Otherwise the step is skipped.
  */
 export function phoneVerificationEnforced(): boolean {
   return smsDeliverable() || sandboxPhoneCode() !== null;
@@ -214,8 +210,7 @@ export async function verifyCode(opts: {
     return { ok: true };
   }
 
-  // Take the attempt before comparing. Checking first and counting after let parallel guesses
-  // all pass the check, so far more than MAX_ATTEMPTS could be tried against one code.
+  // Count the attempt before comparing, so parallel guesses cannot exceed MAX_ATTEMPTS.
   const [claimed] = await db
     .update(contactVerifications)
     .set({ attempts: sql`${contactVerifications.attempts} + 1` })

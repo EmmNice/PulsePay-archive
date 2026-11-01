@@ -1,16 +1,13 @@
 /*
- * Fin's voice in the browser: the same pipeline as the phone (lib/fin-voice), with the browser's
- * own pieces underneath.
+ * Fin's voice in the browser, using the shared pipeline in lib/fin-voice.
  *
- *   listening   the Web Speech API (Chrome, Edge, Safari). Where the browser has none, the mic is
- *               simply not offered; typing works as before.
+ *   listening   the Web Speech API (Chrome, Edge, Safari). Without it the mic is not offered.
  *   asking      a streamed POST /api/ai/money-chat with retries and resume (askFin).
  *   speaking    Fin's server voice (Amazon Polly) clip by clip through a SpeechSession. There is no
- *               browser-voice fallback at all, so the chosen voice is the only voice ever heard.
+ *               browser-voice fallback.
  *
- * Browsers only let audio play after the person has interacted with the page, and Safari applies
- * that to each audio element separately. `unlockAudio()` is called from the mic click itself and
- * primes a small pool of elements, which the clips then reuse.
+ * Browsers only play audio after a user interaction, and Safari applies that per audio element.
+ * `unlockAudio()` runs from the mic click and primes a small pool of elements that clips reuse.
  */
 
 import {
@@ -53,8 +50,6 @@ export function writeWebFinVoice(v: FinVoice): void {
     globalThis.localStorage?.setItem(VOICE_KEY, v);
   } catch {}
 }
-
-/* ── Listening ──────────────────────────────────────────────────────────────────────────────── */
 
 type Recognition = {
   lang: string;
@@ -155,8 +150,6 @@ export function listenInBrowser(
   };
 }
 
-/* ── Asking ─────────────────────────────────────────────────────────────────────────────────── */
-
 async function* chunksOf(res: Response): AsyncGenerator<string> {
   const reader = res.body?.getReader();
   if (!reader) {
@@ -204,14 +197,12 @@ export function askFinInBrowser(
   );
 }
 
-/* ── Speaking ───────────────────────────────────────────────────────────────────────────────── */
-
 interface Clip {
   url: string;
 }
 
 const POOL_SIZE = 3;
-/** 50 ms of silence as a valid WAV, built here rather than pasted in, for priming audio elements. */
+/** 50 ms of silence as a valid WAV, for priming audio elements. */
 function silentWav(): string {
   const samples = 400; // 50 ms at 8 kHz, 8-bit mono
   const bytes = new Uint8Array(44 + samples);

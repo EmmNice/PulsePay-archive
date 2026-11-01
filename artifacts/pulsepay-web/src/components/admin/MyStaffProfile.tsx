@@ -18,10 +18,9 @@ interface StaffMe {
   authority: { roles: string[]; permissions: string[] };
 }
 
-/** Resize to a 256px square JPEG in the browser, so the upload is small. */
 /**
  * Read the file as a data: URL. The console's Content-Security-Policy allows data: images but not
- * blob:, so an object URL is refused and every photo looked unreadable.
+ * blob:, so object URLs are refused.
  */
 function readAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -32,6 +31,7 @@ function readAsDataUrl(file: File): Promise<string> {
   });
 }
 
+/** Resize to a 256px square JPEG in the browser, so the upload is small. */
 async function toSquareJpeg(file: File, size = 256): Promise<string> {
   if (file.type && !file.type.startsWith("image/")) throw new Error("Choose a photo (JPG or PNG).");
   if (/heic|heif/i.test(file.type) || /\.(heic|heif)$/i.test(file.name)) {

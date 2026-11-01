@@ -23,8 +23,8 @@ vi.mock("../../db", () => ({
 }));
 // Daily-limit checks are covered elsewhere; here they only need to allow the purchase.
 vi.mock("../../limits", async (orig) => ({ ...(await orig<any>()), assertSpendWithinLimits: async () => {} }));
-// The recovery-debt pre-check deliberately runs on a separate connection (see debitWallet); PGlite
-// has one connection, so inside a purchase transaction it would wait on itself. Covered elsewhere.
+// The recovery-debt pre-check runs on a separate connection (see debitWallet); PGlite has one
+// connection, so inside a purchase transaction it would wait on itself. Covered elsewhere.
 vi.mock("../../cards/obligations", async (orig) => ({
   ...(await orig<any>()),
   assertNotUnderRecoveryRestriction: async () => {},

@@ -1,9 +1,7 @@
 /*
- * The PulsePay-to-PulsePay fee, as the SERVER quotes it (GET /api/pricing/fee-preview?type=pulsepay).
- *
- * The rule — unlimited free, or N free a day and then a fee — is configured by admins and decided on
- * the server (api-server pricing.ts). The app only shows what it is told: it never counts transfers
- * or computes a fee.
+ * The PulsePay-to-PulsePay fee as the server quotes it (GET /api/pricing/fee-preview?type=pulsepay).
+ * Admins configure the rule and the server applies it (api-server pricing.ts); the app never counts
+ * transfers or computes a fee.
  */
 export interface P2PQuoteResponse {
   transferType?: string;
@@ -21,9 +19,8 @@ export interface P2PQuote {
 }
 
 /**
- * Normalise the quote. A server that predates PulsePay pricing ignores `type=pulsepay` and answers
- * with the BANK-transfer brackets — which do not apply here, and such a server charges nothing for a
- * PulsePay transfer. So anything not marked `transferType: "pulsepay"` means free.
+ * Normalise the quote. An older server ignores `type=pulsepay`, returns bank-transfer brackets and
+ * charges nothing for a PulsePay transfer, so anything not marked `transferType: "pulsepay"` is free.
  */
 export function readP2PQuote(response: P2PQuoteResponse | null | undefined, amount: number): P2PQuote {
   if (!response || response.transferType !== 'pulsepay') {

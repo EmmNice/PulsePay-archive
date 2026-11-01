@@ -1,19 +1,12 @@
 /*
- * Fin's financial calculators.
- *
- * The language model never does arithmetic that a customer will act on. Every figure in a plan comes
- * from one of these functions, which are deterministic, run in whole kobo, and say exactly which of
- * their inputs were assumed. The model's job is to explain the result, not to produce it.
- *
- * Each calculator returns plain numbers in naira. `planner.ts` turns them into labelled results
- * with their provenance, and `truth.ts` checks that every figure in Fin's reply is one of them.
+ * Fin's financial calculators. The model never does arithmetic a customer will act on; every figure
+ * in a plan comes from these deterministic functions, which compute in whole kobo and return naira.
+ * `planner.ts` labels the results and `truth.ts` checks every figure in Fin's reply against them.
  */
 
 import { fromKobo, splitByWeights, toKobo, type Kobo } from "./money.js";
 
 const MAX_MONTHS = 600;
-
-// ── Debt ────────────────────────────────────────────────────────────────────
 
 export interface DebtInput {
   name: string;
@@ -123,7 +116,7 @@ export function debtPayoff(debts: readonly DebtInput[], monthlyBudget: number, s
         payoffMonthByDebt: payoffMonth,
       };
     }
-    // Interest is outgrowing the payments: this never ends.
+    // Interest is outgrowing the payments, so the debt never clears.
     if (month >= 12 && interestThisMonth >= budget) break;
   }
   return {
@@ -136,8 +129,6 @@ export function debtPayoff(debts: readonly DebtInput[], monthlyBudget: number, s
     payoffMonthByDebt: payoffMonth,
   };
 }
-
-// ── Loans ───────────────────────────────────────────────────────────────────
 
 export interface FlatLoanInput {
   principal: number;
@@ -179,8 +170,6 @@ export function amortisedPayment(principal: number, annualRatePct: number, month
   const pay = (principal * r) / (1 - Math.pow(1 + r, -months));
   return Math.ceil(pay * 100) / 100;
 }
-
-// ── Saving ──────────────────────────────────────────────────────────────────
 
 export interface SavingsProjection {
   months: number;
@@ -232,8 +221,6 @@ export function requiredMonthly(target: number, start: number, months: number, a
   return Math.ceil(pay);
 }
 
-// ── Emergency fund ──────────────────────────────────────────────────────────
-
 export interface EmergencyFundResult {
   monthlyEssentials: number;
   targets: Array<{ months: number; amount: number; gap: number; monthsToReach: number | null }>;
@@ -251,8 +238,6 @@ export function emergencyFund(monthlyEssentials: number, current: number, monthl
     }),
   };
 }
-
-// ── Budget ──────────────────────────────────────────────────────────────────
 
 export interface BudgetSplit {
   name: string;
@@ -309,8 +294,6 @@ export function budgetPlan(netIncome: number, essentials: number, debtPayments =
   };
 }
 
-// ── Cash flow ───────────────────────────────────────────────────────────────
-
 export interface CashFlowForecast {
   projectedEndBalance: number;
   expectedSpend: number;
@@ -340,8 +323,6 @@ export function cashFlowForecast(input: {
   };
 }
 
-// ── Affordability of a purchase ─────────────────────────────────────────────
-
 export interface PurchaseAffordability {
   price: number;
   availableNow: number;
@@ -362,8 +343,6 @@ export function purchaseAffordability(price: number, availableNow: number, month
     monthlySurplus,
   };
 }
-
-// ── Salary allocation ───────────────────────────────────────────────────────
 
 export interface SalaryAllocation {
   net: number;
@@ -399,7 +378,7 @@ export function salaryAllocation(input: {
   return { net: input.net, lines, leftToSpend: fromKobo(left), shortfall: fromKobo(shortfall) };
 }
 
-// ── Personal income tax (Nigeria Tax Act 2025, effective 1 January 2026) ─────
+// Personal income tax under the Nigeria Tax Act 2025, effective 1 January 2026.
 
 /** Annual bands: [upper limit of band in naira, rate]. Verified in knowledge entry `tax-nta-2025-bands`. */
 export const NTA_2025_BANDS: ReadonlyArray<readonly [number, number]> = [

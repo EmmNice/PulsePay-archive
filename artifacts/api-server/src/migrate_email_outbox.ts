@@ -20,20 +20,11 @@ export const CREATE_EMAIL_OUTBOX_SQL = `
     sent_at             timestamp,
     claimed_at          timestamp,
     /*
-     * The email_sends row this delivers, for a campaign. NULL for ordinary transactional mail.
-     *
-     * This column is what lets ONE queue serve both. When it is set, the worker re-checks consent and
-     * suppression at delivery time, attaches the per-recipient unsubscribe token, and counts the
-     * outcome against the campaign. A second queue for campaigns was the alternative and is the
-     * mistake this project has already been bitten by: two schedulers competing for the same provider quota, two
-     * retry policies to keep in step, and two places to get the suppression check right.
-     *
-     * No REFERENCES clause, deliberately. A foreign key to email_sends would make this table's
-     * creation depend on the Email module's migration having run first, and this migration guards
-     * transactional mail — it must not become unable to run because a broadcast feature is missing.
-     *
-     * (No backticks in this comment: it sits inside a template literal, and a backtick would end the
-     * string. That is not hypothetical — it broke the build once already.)
+     * The email_sends row this delivers, for a campaign. NULL for transactional mail.
+     * When set, the worker re-checks consent and suppression at delivery, adds the unsubscribe
+     * token and counts the outcome against the campaign, so one queue serves both.
+     * No REFERENCES clause, so this migration does not depend on the Email module's migration.
+     * No backticks in this comment: it is inside a template literal.
      */
     campaign_send_id    integer,
     created_at          timestamp NOT NULL DEFAULT now()

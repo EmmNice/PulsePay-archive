@@ -267,22 +267,14 @@ export async function applyTransferFee(userId: string, amount: number, tx: any):
   };
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// PULSEPAY-TO-PULSEPAY PRICING
-// ─────────────────────────────────────────────────────────────────────────────
+// PulsePay-to-PulsePay pricing.
 //
-// Its own transfer type with its own rule, set by admins in `bank_controls` (controls.ts:
-// p2p_pricing_mode, p2p_free_daily_allowance, p2p_fee_after_allowance, p2p_allowance_reset). The
-// bank-transfer brackets above are not consulted and not changed.
-//
-// So "every PulsePay transfer is free", "5 free a day, then ₦10" and "nothing free, ₦10 each" are
-// all configuration, not code: the 9PSB arrangement can change without a release.
-//
-// The fee is charged to the SENDER, on top of the amount; the recipient always receives the full
-// amount. Counted per customer, per window, from the ledger itself (their completed `transfer_out`
-// rows), inside the transfer's transaction and after the per-customer spend lock — so two transfers
-// sent at the same moment cannot both take the last free slot, and an idempotent replay (which
-// inserts nothing) never uses one up.
+// A separate transfer type, configured by admins in `bank_controls` (controls.ts: p2p_pricing_mode,
+// p2p_free_daily_allowance, p2p_fee_after_allowance, p2p_allowance_reset), so the 9PSB arrangement can
+// change without a release. The bank-transfer brackets above are not used.
+// The fee is charged to the sender on top of the amount. Usage is counted from the sender's completed
+// `transfer_out` rows inside the transfer's transaction, after the spend lock, so two simultaneous
+// transfers cannot both take the last free slot and an idempotent replay never uses one.
 
 export type P2PPricingMode = "free" | "allowance";
 export type P2PAllowanceReset = "lagos_day" | "rolling_24h";
@@ -300,7 +292,7 @@ export interface P2PFeeQuote {
   feeType: "free_unlimited" | "free_allowance" | "after_allowance";
   /** null when unlimited. */
   freePerDay: number | null;
-  /** Free transfers left in the current window AFTER this one; null when unlimited. */
+  /** Free transfers left in the current window after this one; null when unlimited. */
   freeRemaining: number | null;
   /** Transfers already sent in the current window, before this one. */
   usedInWindow: number;

@@ -13,9 +13,8 @@ import {
 } from '@workspace/money-rules';
 
 /*
- * What a transaction IS — its label, category, direction, and whether it is a move between the
- * customer's own balances — is decided once, in @workspace/money-rules, and shared with web. This file
- * adds only what is mobile's own: Feather icon names, and the screen-level helpers built on top.
+ * A transaction's label, category, direction and own-balance status come from @workspace/money-rules,
+ * shared with web. This file adds Feather icon names and screen-level helpers.
  */
 export {
   CARD_TX_TYPES,
@@ -228,16 +227,13 @@ export interface MonthlySummary {
   inflow: number;
   outflow: number;
   net: number;
-  /** Every row in the list, settled or not — it is the list's length, not the totals' basis. */
+  /** Every row in the list, settled or not. Not the basis for the totals. */
   count: number;
 }
 
 /**
- * Spent / Received / Net for the history screen.
- *
- * This used to total every row in the list: a failed transfer counted as money spent, a pending one as
- * money gone, and moving savings into a vault or onto a card as spending. It now uses the shared
- * `historyTotals`, which counts only settled money that actually left or reached the customer.
+ * Spent / Received / Net for the history screen, from the shared `historyTotals`: only settled money
+ * that left or reached the customer, excluding failed, pending and own-balance moves.
  */
 export function monthlySummary(txs: RawTransaction[], myWalletId?: number | null): MonthlySummary {
   const totals = historyTotals(txs, myWalletId);
@@ -274,11 +270,8 @@ export function filterTransactions<T extends RawTransaction>(txs: T[], filter: T
 }
 
 /**
- * Whether a transaction matches what the customer typed.
- *
- * Searches what the customer can SEE on the row (the title, e.g. "Transfer to Dan Ola", the
- * counterparty name, the category and the amount) as well as notes and references. It used to
- * search only the type, notes and references, so typing a recipient's name found nothing.
+ * Whether a transaction matches the search text: the visible title, counterparty name, category
+ * and amount, plus notes and references.
  */
 export function matchesTransactionSearch(t: RawTransaction, query: string, myWalletId?: number | null): boolean {
   const q = query.trim().toLowerCase();

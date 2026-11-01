@@ -8,14 +8,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 /**
  * 9PSB approval → Identity Vault, end to end over a real socket.
  *
- * The real webhook pipeline (Basic-auth check, receipt log, idempotency mutex, upgrade_status
- * re-confirmation, applyAccountUpgrade) runs against PGlite with the real identity DDL. Only 9PSB's
- * upgrade_status HTTP call is stubbed — that is 9PSB's answer, which a test has to choose.
- *
- * What is proven: a vault record exists ONLY after an authenticated, re-confirmed 9PSB approval;
- * submissions, pending, declines, unauthenticated posts and replays never create one; repeated
- * deliveries and webhook + reconciler overlap create exactly one record and one history row; a
- * declined customer can resubmit and is then approved cleanly.
+ * The real webhook pipeline runs against PGlite with the real identity DDL; only 9PSB's
+ * upgrade_status HTTP call is stubbed. A vault record exists only after an authenticated,
+ * re-confirmed approval. Submissions, pending, declines, unauthenticated posts and replays create
+ * none; repeats and webhook/reconciler overlap create exactly one; a declined customer can resubmit.
  */
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
@@ -135,7 +131,7 @@ beforeEach(async () => {
     DELETE FROM virtual_accounts; DELETE FROM users;
     DELETE FROM identity_records; DELETE FROM identity_verification_events; DELETE FROM identity_submission_snapshots;
   `);
-  // The customer's SUBMISSION: Tier 1 done, Tier 2 (NIN) submitted and PENDING at 9PSB.
+  // The customer's submission: Tier 1 done, Tier 2 (NIN) submitted and PENDING at 9PSB.
   await client.query(
     `INSERT INTO users (id, email, first_name, last_name, kyc_tier, bvn_verified, bvn_encrypted,
                         nin_encrypted, identity_status, identity_pending_since, risk_rating)

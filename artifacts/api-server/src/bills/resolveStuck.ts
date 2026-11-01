@@ -1,17 +1,10 @@
 /**
- * Closing a bill the provider never gave a verdict on.
+ * Admin resolution of a bill the provider never gave a verdict on.
  *
- * The 9PSB reconciler deliberately never refunds an unresolved vend: the airtime may have landed.
- * After its SLA it flags the row `reconciliation_status = REQUIRED` and leaves `status = processing`.
- * Until now nothing could move such a row on, so the customer saw "processing" indefinitely.
- *
- * This is the human step. An admin who has confirmed the outcome with the provider records it:
- *   delivered  the service landed. Status becomes `completed`; no money moves.
- *   refund     it did not land. Status becomes `refunded` and the wallet is credited once
- *              (`REFUND-<id>` is unique, so a repeat cannot pay twice).
- *
- * The provider is asked one more time first. A definitive answer that contradicts the admin's
- * choice is refused, so a stale decision cannot refund a delivered vend or close a failed one.
+ * The 9PSB reconciler never refunds an unresolved vend (it may have landed); after its SLA it sets
+ * `reconciliation_status = REQUIRED` and leaves `status = processing`. An admin records `delivered`
+ * (completed, no money moves) or `refund` (refunded, credited once via unique `REFUND-<id>`).
+ * The provider is queried first, and a definitive answer that contradicts the admin is refused.
  */
 import { and, eq } from "drizzle-orm";
 import { transactions } from "@workspace/db";

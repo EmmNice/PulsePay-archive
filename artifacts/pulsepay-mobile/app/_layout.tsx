@@ -213,9 +213,8 @@ function LaunchDiagnosticsComplete() {
 }
 
 /**
- * System bars follow the app theme. Status-bar icons must contrast with the screen behind them:
- * the native default (app.json `light-content`) drew WHITE clock, signal and battery icons on the
- * light canvas, so they were invisible. Screens with a dark header (Cards) push their own style.
+ * System bars follow the app theme. The native default (app.json `light-content`) draws white icons,
+ * which are invisible on the light canvas. Screens with a dark header (Cards) push their own style.
  */
 function SystemChrome() {
   const { effective } = useThemePreference();

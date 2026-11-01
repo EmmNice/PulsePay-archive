@@ -1,10 +1,7 @@
 /**
- * Training documents for the support knowledge base.
- *
- * An admin drops a PDF, Word (.docx), Markdown or text file. Its text is extracted, split into
- * sections of a few paragraphs, and each section becomes an ordinary knowledge-base entry with
- * keywords taken from its own words. The assistant then finds and quotes those sections exactly as
- * it does hand-written answers, so a policy manual or FAQ sheet trains it without retyping.
+ * Training documents for the support knowledge base. An uploaded PDF, .docx, Markdown or text file
+ * is split into sections of a few paragraphs, and each becomes an ordinary knowledge-base entry with
+ * keywords from its own words.
  */
 import { tokenise } from "./knowledgeBase.js";
 
@@ -126,9 +123,8 @@ const GENERIC = new Set([
 ]);
 
 /**
- * Keywords for a section: its heading's words, plus the words and two-word phrases it uses most.
- * Matching a keyword is what lets the assistant pick a section, so these are the section's own
- * vocabulary rather than anything invented.
+ * Keywords for a section: its heading's words plus the words and two-word phrases it uses most.
+ * Keywords decide which section is picked, so they come only from the section's own text.
  */
 export function keywordsFor(chunk: KbChunk, documentTitle: string, max = 14): string {
   const tokens = tokenise(chunk.text).filter((t) => t.length >= 3 && !GENERIC.has(t) && !/^\d+$/.test(t));

@@ -84,16 +84,10 @@ export async function postOpeningResidual(
     `
     WITH wallet_acc AS (
       /*
-       * allow_negative = true, matching the live poster exactly. This argument was false,
-       * and the disagreement was not cosmetic: ledger_account_id returns the existing row
-       * for a code that is already present, so whichever of the two creates the account wins
-       * PERMANENTLY and the poster's true is ignored from then on. The accounts the backfill
-       * creates are precisely those of wallets whose history produced no postable rows — the
-       * ones most likely to drift — and on those, a later posted debit that took the DERIVED
-       * balance below zero made ledger_assert_not_negative raise check_violation INSIDE
-       * the customer's money transaction. A real payment failed because the accounting mirror
-       * had a gap in its own history, which is the one thing the poster's long comment says
-       * must never happen. Reproduced on 2026-09-14; see ledger-adversarial-gaps.test.ts.
+       * allow_negative = true, matching the live poster. ledger_account_id keeps whichever
+       * flag created the account first, so false here would make a later debit below the
+       * derived balance raise check_violation inside the customer's payment.
+       * See ledger-adversarial-gaps.test.ts.
        */
       SELECT ledger_account_id(
         'liability:wallet:' || $1::text, 'LIABILITY', 'NGN', 'CUSTOMER', $1::text, true

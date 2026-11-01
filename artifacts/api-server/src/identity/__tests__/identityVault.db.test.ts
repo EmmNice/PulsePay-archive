@@ -140,7 +140,7 @@ describe("duplicate identity detection", () => {
     const { rows } = await client.query<any>(`SELECT user_id, duplicate_of_user_id FROM identity_records ORDER BY user_id`);
     const second = rows.find((r) => r.user_id === "second");
     const first = rows.find((r) => r.user_id === "first");
-    // BOTH holders are flagged — either could be the impostor.
+    // Both holders are flagged, since either could be the impostor.
     expect(second.duplicate_of_user_id).toBe("first");
     expect(first.duplicate_of_user_id).toBe("second");
     expect(securityEvents.map((e) => e.type)).toContain("identity_duplicate_detected");
@@ -179,7 +179,7 @@ describe("duplicate identity detection", () => {
 
     await verifiedUser("third", BVN_A);
     await confirm("third");
-    // The cleared account is re-flagged by a NEW match (third), not by the reviewed pair (first).
+    // The cleared account is re-flagged by a new match (third), not by the reviewed pair (first).
     ({ rows } = await client.query<any>(`SELECT duplicate_of_user_id FROM identity_records WHERE user_id = 'second'`));
     expect(rows[0].duplicate_of_user_id).toBe("third");
     ({ rows } = await client.query<any>(`SELECT duplicate_flagged_at FROM identity_records WHERE user_id = 'third'`));

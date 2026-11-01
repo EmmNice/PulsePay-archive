@@ -271,8 +271,7 @@ export default function MoneyAI() {
           ts: Date.now(),
           degraded: Boolean(result.degraded),
           actions: Array.isArray(data.actions) && result.ok ? (data.actions as FinAction[]) : undefined,
-          // Filtered here rather than at render, so an id this build cannot open never becomes a row
-          // that does nothing when clicked.
+          // Filtered here so an id this build cannot open never becomes a dead row.
           destinations: Array.isArray(data.destinations) && result.ok
             ? (data.destinations as FinDestination[]).filter(isRenderableFinDestination)
             : undefined,
@@ -404,9 +403,8 @@ export default function MoneyAI() {
       const result: any = await apiRequest(action.method, action.endpoint, action.body);
 
       /*
-       * "Done" requires the server to have SAID it is done — `success: true`, or `alreadyExecuted`
-       * for a replayed tap. A request that merely resolved is not a confirmation, and marking the
-       * button done on one tells a customer their money is arranged when it may not be.
+       * "Done" needs the server to say so (`success: true`, or `alreadyExecuted` for a replay). A request
+       * that merely resolved does not mean the money is arranged.
        */
       const confirmed = result?.success === true || result?.alreadyExecuted === true;
       if (!confirmed) {
@@ -424,11 +422,8 @@ export default function MoneyAI() {
         status: "done",
         error: undefined,
         /*
-         * Where to go next, when the server offered somewhere.
-         *
-         * A Vault Fin opens is empty and unscheduled: the money going in automatically needs the
-         * transaction PIN and belongs to the Vault screen. The card grows a link there rather than the
-         * customer being told to go and find it.
+         * Where to go next, when the server offered somewhere, such as the new Vault's screen, where
+         * Auto Fund needs the transaction PIN.
          */
         destination:
           result?.destination && isRenderableFinDestination(result.destination)

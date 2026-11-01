@@ -100,16 +100,13 @@ export interface ApplyNameNowResult {
   applied: boolean;
   wallet: MirrorWalletNameResult;
   /**
-   * How many other customers' saved beneficiary rows were rewritten to the new name. Null when
-   * nobody has this customer saved, which is not the same as having failed to update them, which is
-   * `false`.
+   * Number of other customers' saved beneficiary rows rewritten to the new name. Null when nobody
+   * has this customer saved; `false` when the update failed.
    */
   beneficiariesMirrored: number | false | null;
   /**
-   * Whether the QR settlement account name was mirrored. Null when the customer has no QR merchant.
-   *
-   * Null rather than false on purpose: "there is nothing to update" and "there was something and it
-   * did not update" are different facts, and reporting the first as a failure would bury the second.
+   * Whether the QR settlement account name was mirrored. Null when the customer has no QR merchant,
+   * so "nothing to update" is not reported as a failure.
    */
   qrSettlementMirrored: boolean | null;
   /** Every surface, and whether it now carries the new name. See nameSurfaces.ts. */
@@ -119,12 +116,9 @@ export interface ApplyNameNowResult {
 /**
  * Put the wallet's new name on the QR merchant's settlement record.
  *
- * `qr_merchants.account_no` is the same 9PSB wallet as `virtual_accounts`, so its `account_name` is
- * the same name and was drifting for no reason — a customer who renamed kept the old name on their QR
- * settlement record indefinitely, because nothing updated it.
- *
- * `qr_merchants.name` is deliberately NOT touched: that is the name 9PSB recorded when the merchant
- * was registered, and the schema says to keep it so a mismatch stays visible.
+ * `qr_merchants.account_no` is the same 9PSB wallet as `virtual_accounts`, so `account_name` must
+ * match it. `qr_merchants.name` is left alone: it is the name 9PSB recorded at merchant
+ * registration, and the schema keeps it so a mismatch stays visible.
  */
 export async function mirrorQrSettlementName(
   input: { userId: string; accountNumber: string; heldName: string; db?: Database },
@@ -150,21 +144,13 @@ export async function mirrorQrSettlementName(
 }
 
 /**
- * Put the customer's new name into every OTHER customer's saved beneficiary list.
+ * Put the customer's new name into every other customer's saved beneficiary list.
  *
- * `saved_beneficiaries.account_name` is a cached name-enquiry result, not a historical record: it is
- * there so somebody can recognise who they are paying. Once 9PSB have renamed the account, a fresh
- * enquiry returns the new name, so every stored copy is simply out of date — and a payer looking at a
- * name the bank no longer returns has every reason to think they have the wrong account.
+ * `saved_beneficiaries.account_name` is a cached name-enquiry result, so once 9PSB rename the
+ * account every stored copy is out of date. The transfer-completion refresh only runs after money
+ * moves and stores `firstName` alone, so it cannot be relied on.
  *
- * It was previously left to heal itself "the next time they resolve the account". It does not:
- *   - for an internal beneficiary the refresh happens in the transfer-completion handler, so the
- *     stale name is on screen throughout the flow where they pick the person and confirm, and only
- *     corrects AFTER the money has moved;
- *   - and that write stores `firstName` alone, so a surname change never propagates at all.
- *
- * Scoped to this account number at this bank. A ten-digit NUBAN is not globally unique across banks,
- * and renaming a stranger's beneficiary at another bank would be far worse than a stale one.
+ * Scoped to this account number at this bank, because a NUBAN is not unique across banks.
  */
 export async function mirrorBeneficiaryName(
   input: { accountNumber: string; heldName: string; bankCode?: string | null; db?: Database },
@@ -227,12 +213,9 @@ export async function applyNameChangeNow(
   let beneficiariesMirrored: number | false | null = null;
 
   /*
-   * Does this customer have a wallet at all, and which bank is it at?
-   *
-   * Asked rather than inferred from `input.accountNumber`, which the caller only supplies for a
-   * current-provider account. Without this, a customer with no wallet was told their wallet name
-   * still showed the old name — an outstanding item pointing at nothing, which is how a report full of
-   * noise stops being read. A failed lookup falls back to the conservative answer.
+   * Look up whether the customer has a wallet and at which bank. `input.accountNumber` is only
+   * supplied for a current-provider account, so it cannot answer this. A failed lookup falls back to
+   * the conservative answer.
    */
   let hasWallet = !!input.accountNumber;
   let walletBankCode: string | null = null;
@@ -256,9 +239,8 @@ export async function applyNameChangeNow(
         db,
       });
       /*
-       * Mirrored means the stored copy now equals what the provider holds — which includes the case
-       * where it already did and nothing was written. `columnUpdated: false` is not a failure; it
-       * means there was nothing to change.
+       * Mirrored means the stored copy now equals the provider's, including when nothing needed
+       * writing. `columnUpdated: false` is not a failure.
        */
       walletMirrored = true;
     } catch {
@@ -287,7 +269,7 @@ export async function applyNameChangeNow(
           db,
         });
       } catch {
-        // `false`, not 0 — "the rewrite failed" must never read as "nothing needed rewriting".
+        // `false`, not 0, so a failed rewrite never reads as "nothing needed rewriting".
         beneficiariesMirrored = false;
         deps.onStaleSurface?.({ userId: input.userId, surface: "saved_beneficiaries.account_name" });
       }
@@ -296,17 +278,13 @@ export async function applyNameChangeNow(
     // No wallet, so no wallet name. Not an outstanding item.
     walletMirrored = null;
   } else {
-    // There is a wallet and the bank has not renamed it, so there is nothing truthful to mirror.
-    // Reported rather than forced — see nameSurfaces.ts.
+    // The bank has not renamed the wallet, so report it as stale rather than mirror. See nameSurfaces.ts.
     deps.onStaleSurface?.({ userId: input.userId, surface: "virtual_accounts.account_name" });
   }
 
   /*
-   * Does this customer hold a card whose face keeps the old name?
-   *
-   * Asked rather than assumed, so the report does not list a card reissue as outstanding work for
-   * somebody who has no card. Best-effort: a failed read makes the report slightly conservative,
-   * which is the safe direction.
+   * Only report a card reissue as outstanding if the customer holds a card. Best-effort; a failed
+   * read omits it.
    */
   let hasCard = false;
   try {

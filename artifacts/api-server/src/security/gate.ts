@@ -5,18 +5,12 @@ import { db } from "../db.js";
 /*
  * The pre-flight half of the security restriction (Duress PIN / Emergency Lock).
  *
- * One middleware in front of every customer route, mounted right after the session is installed and
- * before any route, so a route cannot be registered ahead of it. If the signed-in customer is
- * restricted and the request is listed below, it is answered here and never reaches the route.
- *
- * This is the list the customer feels; it is not the only control. Every wallet debit also checks
- * the restriction inside its own transaction (storage.debitWallet, limits.assertSpendWithinLimits and
- * the direct debit sites), so a route missing from this list still cannot move money out.
- *
- * Deliberately NOT listed (they keep working): signing in and out, sessions, balances, history,
- * statements, receiving money and its funding links, support and Fin chat, the security settings and
- * the recovery flow. (Vault withdraw is not listed because it moves money back INTO the wallet; it
- * asks for the PIN, and the PIN gate refuses every PIN-approved action once restricted.)
+ * Mounted after the session and before every customer route. A restricted customer's request that
+ * matches the list below is answered here. Every wallet debit also checks the restriction inside its
+ * own transaction, so a route missing from this list still cannot move money out.
+ * Not listed, so still working: sign-in and out, sessions, balances, history, statements, receiving
+ * money, support and Fin chat, security settings and recovery. Vault withdraw moves money into the
+ * wallet and asks for the PIN, which the PIN gate refuses once restricted.
  */
 
 type Method = "POST" | "PUT" | "PATCH" | "DELETE";

@@ -57,8 +57,6 @@ export async function loadLedgerRows(walletId: number, since: Date, limit = 3000
   return rows as LedgerRow[];
 }
 
-/* ── Custom categories ────────────────────────────────────────────────────────────────────── */
-
 export const MAX_CUSTOM_CATEGORIES = 20;
 
 function toCategory(r: any): CustomCategory {
@@ -141,8 +139,6 @@ export async function deleteCategory(userId: string, id: number): Promise<boolea
   const r = await db.execute(sql`DELETE FROM mm_categories WHERE id = ${id} AND user_id = ${userId} RETURNING id`);
   return (r.rows as any[]).length > 0;
 }
-
-/* ── Bills ────────────────────────────────────────────────────────────────────────────────── */
 
 export const MAX_BILLS = 40;
 
@@ -231,8 +227,6 @@ export async function deleteBill(userId: string, id: number): Promise<boolean> {
   const r = await db.execute(sql`DELETE FROM mm_bills WHERE id = ${id} AND user_id = ${userId} RETURNING id`);
   return (r.rows as any[]).length > 0;
 }
-
-/* ── Salary plan ──────────────────────────────────────────────────────────────────────────── */
 
 export interface StoredSalaryPlan extends SalaryPlan {
   id: number;

@@ -223,12 +223,9 @@ function AddMoneyScreen() {
                     </View>
                     <View style={{ flex: 1, minWidth: 0 }}>
                       {/*
-                        The bank and the account name EXACTLY as 9PSB return them.
-                        Nothing is substituted here, and nothing is reformatted. This is the account a
-                        sender at another bank will look up, so the name shown must be the name their
-                        bank returns on a name enquiry — if these two disagree, the sender is looking at
-                        what reads as the wrong account and abandons the transfer.
-                        `accountName` is the provider's own string, in the provider's own format.
+                        The bank and account name exactly as 9PSB return them, unformatted. A sender at
+                        another bank sees this name on a name enquiry, so it must match or they will
+                        think it is the wrong account.
                       */}
                       <Text style={[styles.acctBank, { color: colors.foreground }]} numberOfLines={1}>
                         {account.bankName ?? ''}

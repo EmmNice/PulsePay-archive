@@ -1,18 +1,10 @@
 /**
- * Print the system prompt Fin actually receives, so it can be READ.
- *
- * The statement of account taught this lesson expensively: the defects that mattered were
- * invisible in the code and obvious the moment the artefact was rendered and looked at. A
- * prompt is the same kind of artefact. Every test in `src/fin/__tests__` asserts that a
- * particular sentence is present; none of them can tell you the assembled result is
- * coherent, or that two sections contradict each other, or that the figures a customer
- * would ask about are buried under ones they would not.
+ * Print the assembled system prompt Fin receives, so it can be read for coherence and
+ * contradictions, which the sentence-level tests in `src/fin/__tests__` cannot catch.
  *
  *   pnpm --filter @workspace/api-server run preview:fin-prompt
  *
- * The data is invented and no database is read. It is shaped to look like a real Nigerian
- * customer's month — a salary in, rent out, airtime to MTN, a DStv renewal, a DStv
- * standing order — so that what comes out is comparable with what a customer would see.
+ * The data is invented and no database is read. It models a typical Nigerian customer's month.
  */
 process.env.DATABASE_URL ??= 'postgres://unused:unused@127.0.0.1:5432/unused';
 
@@ -58,11 +50,11 @@ const transactions = [
   debit(11, 9500, 'cable', 'DSTV (Compact Plus) for IUC: 7012345678'),
   debit(6, 150, 'utility_convenience_fee', 'Convenience fee'),
 
-  // Money sent to a person, irregularly — must NOT become a recurring bill.
+  // Irregular money sent to a person, which must not become a recurring bill.
   debit(3, 5000, 'transfer_out', 'Transfer to user', 'FATAI GANIU'),
   debit(19, 45000, 'transfer_out', 'lunch and taxi', 'FATAI GANIU'),
 
-  // Internal movements: must never be counted as spending.
+  // Internal movements, which must never count as spending.
   debit(8, 50000, 'card_funding', 'Card funding'),
   debit(15, 100000, 'vault_deposit', 'Deposit to vault: Rent 2027'),
 
@@ -82,11 +74,8 @@ const commitments = upcomingCommitments(
 // Most recent first, exactly as the route's `orderBy(desc(createdAt))` delivers them.
 transactions.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 
-/*
- * Budgets, goals and remembered details are passed as already-computed progress, exactly as
- * the route passes them: the shapes come from the fin modules, but computing them needs a
- * database and this preview deliberately has none.
- */
+// Budgets, goals and memory are passed as computed progress, as the route does, because computing
+// them needs a database.
 const budgets = [
   { id: 1, category: 'transfers', label: 'Transfers', limit: 500000, spent: 620000, remaining: -120000, share: 1.24, state: 'over', daysLeftInMonth: 3 },
   { id: 2, category: 'airtime', label: 'Airtime', limit: 10000, spent: 9000, remaining: 1000, share: 0.9, state: 'approaching', daysLeftInMonth: 3 },
@@ -113,14 +102,9 @@ const memory = [
 ];
 
 /*
- * The read-only financial context added by the Fin data-access work: itemised fees, the current
- * Vault and Auto Fund configuration, the full subscription register, and a reconciled balance
- * movement. Built through the same services the route uses, so what is rendered below is what a
- * customer's turn would really carry.
- *
- * The Auto Fund fixture is deliberately awkward: the schedule says ₦10,000 every Monday while the
- * occurrence history shows ₦5,000 on Fridays, because the customer changed it. Reading the
- * rendered prompt should make it obvious which of those Fin is supposed to quote.
+ * Fees, Vault and Auto Fund configuration, subscriptions and balance reconciliation, built with the
+ * same services the route uses. The Auto Fund schedule (₦10,000 on Mondays) differs from its
+ * history (₦5,000 on Fridays), so the prompt should make clear which one Fin quotes.
  */
 const { buildFeeWindow, buildTransferFeeWindow } = await import('./src/fin/fees.ts');
 const { buildVaultsContext } = await import('./src/fin/vaultContext.ts');
@@ -167,7 +151,7 @@ const vaults = buildVaultsContext({
     // A vault with no schedule at all is the other case worth reading.
   ],
   occurrences: [
-    // History from BEFORE the change: ₦5,000, on Fridays.
+    // History from before the change: ₦5,000, on Fridays.
     { vaultId: 7, scheduledFor: ago(9), amountKobo: 500_000, status: 'funded' },
     { vaultId: 7, scheduledFor: ago(16), amountKobo: 500_000, status: 'funded' },
     { vaultId: 7, scheduledFor: ago(23), amountKobo: 500_000, status: 'insufficient_funds' },
@@ -195,7 +179,7 @@ const dailyBalances = [
   { date: lagosDateString(ago(3)), closing: 288000 },
 ];
 
-// Deliberately leaves part of the fall unexplained, so the honest-remainder wording is visible.
+// Leaves part of the fall unexplained, to show the unexplained-remainder wording.
 const balanceChange = buildBalanceReconciliation({
   fromLabel: `at the end of ${dailyBalances[0].date}`,
   fromBalance: dailyBalances[0].closing,

@@ -48,12 +48,9 @@ beforeAll(async () => {
       is_verified           boolean NOT NULL DEFAULT false,
       kyc_tier              integer NOT NULL DEFAULT 0,
       /*
-       * NOT NULL DEFAULT 'ACTIVE', exactly as the model declares it -- and the reason the literal
-       * DDL convention exists. This was declared nullable at first, and every unfiltered test
-       * returned zero recipients: resolveAudience filters with NOT (deletion_state IN
-       * ('ELIGIBLE_FOR_ERASURE')), and for a NULL that evaluates to NULL rather than true, so every
-       * row was excluded. Against the real column it is correct; against a wrong local DDL it
-       * looked like a broken audience query.
+       * NOT NULL DEFAULT 'ACTIVE', as in the model. resolveAudience filters with
+       * NOT (deletion_state IN (...)), which is NULL for a NULL value, so a nullable
+       * column here would exclude every row.
        */
       deletion_state        varchar NOT NULL DEFAULT 'ACTIVE',
       broadcast_opt_out_at  timestamp,
@@ -89,16 +86,10 @@ beforeAll(async () => {
       completed_at          timestamp
     );
     /*
-     * ── THE TWO CONSENT TABLES THE LEGACY BROADCASTER NOW CONSULTS ──────────────
-     *
-     * Added because 'resolveAudience''s 'mailableOnly' predicate gained anti-joins against both. Until
-     * then the legacy broadcaster honoured ONLY the global 'users.broadcast_opt_out_at', so a customer
-     * who switched off 'promotions' or 'newsletter' through the per-category API kept receiving every
-     * legacy broadcast, and a hard-bounced address kept being mailed.
-     *
-     * Both mirror the drizzle models column for column, including the CHECK that keeps
-     * 'email_preferences' to the four OPTIONAL categories — the constraint is what makes "there is no
-     * row for a required category" a database fact rather than a convention.
+     * Consent tables. The mailableOnly predicate in resolveAudience anti-joins both, so
+     * per-category opt-outs and hard bounces are honoured as well as broadcast_opt_out_at.
+     * Both mirror the drizzle models, including the CHECK that limits email_preferences
+     * to the four optional categories.
      */
     CREATE TABLE email_preferences (
       id         serial PRIMARY KEY,
@@ -138,9 +129,9 @@ beforeAll(async () => {
       sent_at             timestamp,
       claimed_at          timestamp,
       /*
-       * Nullable, exactly as the model declares it. A campaign recipient carries the email_sends row
-       * it delivers here, and a broadcast carries NULL — the two share this queue deliberately, so
-       * that there is one drain, one retry policy and one place the suppression check happens.
+       * Nullable, as in the model. A campaign recipient carries its email_sends row and a
+       * broadcast carries NULL. Both share this queue so there is one drain, retry policy
+       * and suppression check.
        */
       campaign_send_id    integer,
       created_at          timestamp NOT NULL DEFAULT now()

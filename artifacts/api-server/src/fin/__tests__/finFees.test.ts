@@ -26,8 +26,8 @@ const WINDOW = { label: "this month", from: "2026-09-01", to: "2026-09-27" };
 const build = (transactions: any[]) => buildFeeWindow({ ...WINDOW, transactions });
 
 describe("the fee total cannot disagree with the category total", () => {
-  // This is the whole reason the arithmetic is duplicated rather than re-derived: a customer who
-  // asks "how much in fees" and then "what were they for" must not get two different totals.
+  // The arithmetic is duplicated, not re-derived, so "how much in fees" and "what were they for"
+  // always give the same total.
   it("matches the Fees and charges figure netMoneyFlow produces", () => {
     const txs = [
       fee({ amount: "1000.00", type: "card_maintenance_fee" }),
@@ -107,17 +107,15 @@ describe("a fee type is either on record or openly missing", () => {
   });
 
   it("does not treat an unrecognised transaction type as a fee at all", () => {
-    // The boundary, stated so it is not mistaken for the unestablished-type path below: an
-    // unknown type does not classify into the fee category, so it can never be presented as a
-    // charge of unknown kind. It is simply not a fee.
+    // Unlike the unestablished-type path below, an unknown type is not in the fee category, so it is
+    // never shown as a charge of unknown kind.
     const w = build([fee({ type: "mystery_charge", amount: "500.00" })]);
     expect(w.chargeCount).toBe(0);
     expect(w.total).toBe(0);
   });
 
   it("has wording for every fee type the classifier knows about", () => {
-    // Adding a fee type without wording would silently degrade every fee answer to
-    // "type not recorded". Fail here instead.
+    // A fee type without wording would turn every fee answer into "type not recorded".
     for (const type of FEE_TYPES) {
       expect(FEE_LABELS[type], `${type} needs wording in FEE_LABELS`).toBeTruthy();
     }
@@ -141,7 +139,7 @@ describe("a charge is only linked to a transaction when the data links it", () =
   });
 
   it("is NOT linked when there is neither a narration nor a reference", () => {
-    // The real case from the brief: the amount and the date are known, the cause is not.
+    // The amount and the date are known, the cause is not.
     const [charge] = build([fee({ amount: "500.00", note: null })]).charges;
     expect(charge!.typeEstablished).toBe(true);
     expect(charge!.linkEstablished).toBe(false);
@@ -172,7 +170,7 @@ describe("the itemised list", () => {
     const w = build(many);
     expect(w.charges).toHaveLength(MAX_FEE_CHARGES);
     expect(w.truncated).toBe(true);
-    // The TOTAL still covers every charge, capped list or not.
+    // The total still covers every charge, even when the list is capped.
     expect(w.chargeCount).toBe(MAX_FEE_CHARGES + 5);
   });
 

@@ -39,35 +39,15 @@ export default function Subscriptions() {
           <div>
             <h1 className="text-3xl font-display font-bold">Subscriptions</h1>
             <p className="text-muted-foreground">Manage your recurring payments.</p>
-            {/*
-              Says where they are created, because the "Add New" button is gone from this header.
-              A missing button with no explanation reads as a broken page — and the explanation is
-              a real one: a recurring bill needs the provider, package and account-number flow the
-              bill screens have, which this app does not have a counterpart for yet.
-            */}
+            {/* Explains where to create subscriptions, since this page has no create button. */}
             <p className="text-sm text-muted-foreground mt-1">
               Set one up in the PulsePay app — switch on auto-renew when you pay for airtime, data,
               cable TV or electricity. You can pause or cancel any of them here.
             </p>
           </div>
           {/*
-            ── NO CREATE FORM HERE ANY MORE ──────────────────────────────────────
-            There was one, and every subscription it made was unpayable.
-
-            It collected a free-text name ("Netflix, Spotify, etc."), an amount, a frequency and a
-            date, and it posted no biller fields at all. A subscription with no biller is charged by
-            the engine with `toWalletId: null` and vends nothing — PulsePay cannot pay Netflix, and
-            does not pay anybody's landlord. So the form debited the customer on a schedule and
-            bought nothing with the money. `billerKind` is now required by the shared contract,
-            which this form could not satisfy.
-
-            Creating a recurring bill needs the flow the bill screens already have: provider,
-            package, account number, then the schedule. Those screens exist on mobile and carry the
-            live catalogue, the authoritative price, the meter and smartcard name lookups and the
-            PIN step-up. They have no counterpart here yet, so web is honest about that rather than
-            offering a button that 400s.
-
-            This page keeps what it can do correctly: list them, and stop them.
+            No create form: a recurring bill needs a biller (provider, package, account number,
+            PIN step-up), which only the mobile bill screens support. `billerKind` is required.
           */}
         </div>
 
@@ -89,9 +69,7 @@ export default function Subscriptions() {
                   <div className="flex justify-between items-start">
                     <div>
                       {/*
-                        `displayTitle` is the server's read-time cleaning of `name` — a cable row
-                        reached here as "DStv DStv Padi". Sent only when it differs from `name`, so
-                        the fallback is the normal path and a rolled-back server still renders.
+                        `displayTitle` is the server's cleaned `name`, sent only when it differs.
                         See subscriptions/displaySerialiser.ts.
                       */}
                       <CardTitle className="text-xl font-display">
@@ -117,18 +95,8 @@ export default function Subscriptions() {
                   <div className="mt-4 flex items-end justify-between">
                     <div>
                       {/*
-                        ── THE CHARGE, NOT THE STORED PACKAGE PRICE ──────────────────
-                        This rendered `sub.amount` — ₦4,400.00 — while the billing history for the
-                        same subscription read ₦4,600.00. Both were real: the stored amount is the
-                        PACKAGE price and the charge adds the convenience fee.
-
-                        The two are deliberately not reconciled into one figure — that would either
-                        hide a fee the customer paid or misstate what the package costs. Each is
-                        named instead: the total leads and the caption states the breakdown.
-
-                        Falls back to exactly the previous rendering when the server sends no fee
-                        fields (an older server, or no fee), with no caption rather than an empty
-                        one. See `lib/subscriptionCharge.ts`.
+                        Show the charge (package price plus convenience fee), not `sub.amount`, with
+                        the breakdown in the caption. See `lib/subscriptionCharge.ts`.
                       */}
                       <p className="text-3xl font-bold">{charge.headline}</p>
                       {charge.caption && (

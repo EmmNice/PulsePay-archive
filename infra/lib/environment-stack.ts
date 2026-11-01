@@ -55,7 +55,6 @@ export class EnvironmentStack extends Stack {
     Tags.of(this).add("project", "pulsepay");
     Tags.of(this).add("environment", cfg.name);
 
-    // ── Network ───────────────────────────────────────────────────────────────
     const vpc = new ec2.Vpc(this, "Vpc", {
       vpcName: prefix,
       ipAddresses: ec2.IpAddresses.cidr(cfg.vpcCidr),
@@ -79,7 +78,6 @@ export class EnvironmentStack extends Stack {
     });
     vpc.addGatewayEndpoint("S3Endpoint", { service: ec2.GatewayVpcEndpointAwsService.S3 });
 
-    // ── Database ──────────────────────────────────────────────────────────────
     const dbSecurityGroup = new ec2.SecurityGroup(this, "DbSecurityGroup", {
       vpc,
       securityGroupName: `${prefix}-db`,
@@ -123,7 +121,6 @@ export class EnvironmentStack extends Stack {
       publiclyAccessible: false,
     });
 
-    // ── Documents (KYC) ───────────────────────────────────────────────────────
     // Prod keeps the bucket that already holds customers' KYC documents; dev gets its own.
     const documents: s3.IBucket = cfg.existingDocumentsBucket
       ? s3.Bucket.fromBucketName(this, "Documents", cfg.existingDocumentsBucket)
@@ -137,7 +134,6 @@ export class EnvironmentStack extends Stack {
           removalPolicy: RemovalPolicy.RETAIN,
         });
 
-    // ── API service ───────────────────────────────────────────────────────────
     const appSecret = secretsmanager.Secret.fromSecretNameV2(this, "AppSecret", `pulsepay/${cfg.name}/app`);
 
     const cluster = new ecs.Cluster(this, "Cluster", {
@@ -146,7 +142,6 @@ export class EnvironmentStack extends Stack {
       containerInsightsV2: ecs.ContainerInsights.ENABLED,
     });
 
-    // ── Edge: internal ALB behind CloudFront ─────────────────────────────────
     const albSecurityGroup = new ec2.SecurityGroup(this, "AlbSecurityGroup", {
       vpc,
       securityGroupName: `${prefix}-alb`,
@@ -248,7 +243,6 @@ export class EnvironmentStack extends Stack {
       "CloudFront VPC origin",
     );
 
-    // ── Admin console (static) ────────────────────────────────────────────────
     const adminBucket = new s3.Bucket(this, "AdminSite", {
       bucketName: `${prefix}-admin-${this.account}`,
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
@@ -548,7 +542,6 @@ export class EnvironmentStack extends Stack {
     taskDefinition.addToExecutionRolePolicy(guardDutyAgentPull);
     migrationTask.addToExecutionRolePolicy(guardDutyAgentPull);
 
-    // ── Alarms ────────────────────────────────────────────────────────────────
     // One topic per environment; each alarm notifies on breach and on recovery.
     const alerts = new sns.Topic(this, "Alerts", { topicName: `${prefix}-alarms`, enforceSSL: true });
     for (const email of cfg.alertEmails) alerts.addSubscription(new subs.EmailSubscription(email));

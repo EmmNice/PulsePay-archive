@@ -1,8 +1,7 @@
 /**
- * Money Manager on the phone: the shapes the server returns, and the small calculations the screens
- * need for charts and labels. Every figure shown comes from the server; nothing here invents data.
- *
- * Kept free of React Native imports so it can be unit-tested.
+ * Money Manager on the phone: the server's response shapes and the small calculations the screens
+ * need for charts and labels. Every figure comes from the server. Free of React Native imports so
+ * it can be unit-tested.
  */
 import { currentLagosMonth, formatYmd, lagosMonthWindow, lagosToday, lagosYmd, shiftMonth } from '@workspace/statement-period';
 
@@ -164,8 +163,6 @@ export interface DrillRow {
   payee: string | null;
 }
 
-/* ── Date ranges for the analytics screen ─────────────────────────────────────────────────── */
-
 export type RangeId = 'this_month' | 'last_month' | 'three_months' | 'six_months';
 
 export const RANGES: ReadonlyArray<{ id: RangeId; label: string }> = [
@@ -195,8 +192,6 @@ export function rangeDates(id: RangeId, now: Date = new Date()): { from: string;
 function ym(k: { year: number; month: number }): [number, number] {
   return [k.year, k.month];
 }
-
-/* ── Charts ───────────────────────────────────────────────────────────────────────────────── */
 
 /** A round top for a chart axis: 37,400 → 40,000; 1,240,000 → 1,500,000. */
 export function niceMax(value: number): number {

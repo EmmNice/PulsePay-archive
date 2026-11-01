@@ -1,43 +1,11 @@
 /**
- * The electricity distribution companies PulsePay can actually vend to.
+ * The electricity distribution companies PulsePay can vend to, shared by mobile, web and server.
  *
- * ─────────────────────────────────────────────────────────────────────────────
- * WHY THIS IS SHARED CODE AND NOT A LIST IN EACH APP
- * ─────────────────────────────────────────────────────────────────────────────
- * It was a list in each app, and they had drifted to the point of having **no id in
- * common**:
+ * `POST /api/electricity/pay` builds its schema from this list, so an unknown id fails validation
+ * before the wallet is debited. The route looks up `${disco}:${type}` in `bills_product_map_9psb`.
  *
- *   mobile / server / biller_brands :  IKEJA, EKO, AEDC, PHED, KANO, ENUGU, IBEDC, BEDC
- *   web (pages/Electricity.tsx)     :  "IKEDC (Ikeja)", "EKEDC (Eko)", "AEDC (Abuja)",
- *                                      "KEDCO (Kano)", "PHED (Port Harcourt)", "JED (Jos)",
- *                                      "EEDC (Enugu)", "IBEDC (Ibadan)", "KAEDCO (Kaduna)"
- *
- * Zero overlap. Not one string matched.
- *
- * That was not cosmetic. `POST /api/electricity/pay` builds its provider product key
- * as `` `${disco}:${type}` `` and looks it up in the `bills_product_map_9psb` map,
- * whose keys are the eight ids on the first line. A web payment therefore asked for
- * `"IKEDC (Ikeja):prepaid"`, which cannot be in that map — and because the route's
- * schema had `disco: z.string()`, nothing rejected it. The customer's wallet was
- * **debited first** and the impossibility was discovered afterwards.
- *
- * Web also offered Jos and Kaduna, which PulsePay cannot vend at all, and omitted
- * Benin, which it can.
- *
- * So the list lives here, in a package all three already depend on, and the route's
- * schema is built from it — which makes an unknown id a validation error before any
- * money moves, instead of a mystery afterwards.
- *
- * ─────────────────────────────────────────────────────────────────────────────
- * CHANGING THIS LIST
- * ─────────────────────────────────────────────────────────────────────────────
- * `id` is sent to the payment provider. It is NOT a display string and must never be
- * "tidied" — renaming one is a silent vending failure that a customer only discovers
- * after typing a meter number and an amount. The customer-facing string is `label`.
- *
- * Adding a DISCO here is not enough to make it work: `bills_product_map_9psb` must
- * also carry `<id>:prepaid` and `<id>:postpaid`. A tile for a DISCO with no mapping
- * is the bug this file exists to prevent, pointed the other way.
+ * `id` is sent to the provider and must never be renamed; the customer-facing string is `label`.
+ * A new DISCO also needs `<id>:prepaid` and `<id>:postpaid` entries in `bills_product_map_9psb`.
  */
 
 export interface Disco {
@@ -49,12 +17,7 @@ export interface Disco {
   hint: string;
 }
 
-/**
- * The eight, in the order they should appear.
- *
- * Order matches `biller_brands.sort_order` so the tiles do not reshuffle between the
- * two apps for no reason.
- */
+/** Display order, matching `biller_brands.sort_order` so both apps show the same order. */
 export const DISCOS: readonly Disco[] = [
   { id: "IKEJA", label: "Ikeja Electric",         hint: "Lagos mainland — Ikeja, Shomolu, Oshodi" },
   { id: "EKO",   label: "Eko Electric",           hint: "Lagos island — Lekki, Ajah, Victoria Island" },

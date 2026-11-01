@@ -79,10 +79,9 @@ const USERS_DDL = `
     is_verified           boolean NOT NULL DEFAULT false,
     kyc_tier              integer NOT NULL DEFAULT 0,
     /*
-     * NOT NULL DEFAULT false, exactly as the model declares it. Suspension is its own exclusion bucket
-     * -- reversible, unlike a closure -- so the audience predicate reads this column, and a nullable
-     * local copy would make every unfiltered query return zero rows for the same reason a nullable
-     * deletion_state once did: NOT (NULL = true) is NULL, which excludes.
+     * NOT NULL DEFAULT false, as in the model. The audience predicate reads it because
+     * suspension, unlike closure, is reversible. NOT (NULL = true) is NULL, so a nullable
+     * copy here would exclude every row.
      */
     is_suspended          boolean NOT NULL DEFAULT false,
     deletion_state        varchar NOT NULL DEFAULT 'ACTIVE',

@@ -64,10 +64,10 @@ beforeAll(async () => {
       created_at timestamp DEFAULT now()
     );
     /*
-     * The reconciliation queue, because the settled-without-id branch now writes its evidence
-     * here in the same transaction as the ledger observation. Mirrors the shape in
-     * lib/db/src/schema/schema.ts: amount_ngn is NULLABLE (a card refund has no naira leg) and
-     * operation_kind defaults to CUSTOMER_FUNDING so a refund row has to say what it is.
+     * Reconciliation queue. The settled-without-id branch writes its evidence here in the
+     * same transaction as the ledger observation. Mirrors lib/db/src/schema/schema.ts:
+     * amount_ngn is nullable (a card refund has no naira leg) and operation_kind defaults
+     * to CUSTOMER_FUNDING, so a refund row must set it.
      */
     CREATE TABLE card_funding_reconciliation (
       id serial PRIMARY KEY,
@@ -103,8 +103,8 @@ beforeAll(async () => {
       resolution_note text
     );
     /*
-     * One row per issuer transaction id, partial so the several rows that legitimately have none
-     * can coexist — which is the whole case under test here.
+     * One row per issuer transaction id. Partial, so several rows without an id can coexist,
+     * which is the case under test.
      */
     CREATE UNIQUE INDEX card_funding_recon_provider_txn_idx
       ON card_funding_reconciliation (provider_transaction_id)

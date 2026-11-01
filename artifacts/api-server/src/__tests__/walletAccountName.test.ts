@@ -1,12 +1,5 @@
-// The wallet name 9PSB hold, and the fact that an approval rebuilds it automatically.
-//
-// The customer's report: after an approved name change the profile read "Godson Chukwuemeka" but the
-// account still read "PP / Base Fan" on Add money. The format `PP / SURNAME FIRST MIDDLE` existed only
-// inline at wallet-opening, so nothing rebuilt it on a rename — and the mirror only ran when a live
-// 9PSB name enquiry happened to succeed, which meant the new name could never land on its own.
-//
-// Approval happens only after 9PSB confirm the rename, so by then the new name IS the name on the
-// NUBAN; deriving it is correct, and it is derived rather than written out.
+// The wallet name 9PSB hold (`PP / SURNAME FIRST MIDDLE`), rebuilt automatically on an approved
+// rename. Approval follows 9PSB's confirmation, so the derived name matches the NUBAN.
 
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -40,8 +33,7 @@ describe("the provider's account-name format", () => {
   });
 
   it("collapses the gaps a missing part would otherwise leave", () => {
-    // Without this a cleared middle name produced "PP / Base  Fan" — a double space 9PSB would hold
-    // verbatim, and which would then never compare equal to the name we expect.
+    // A cleared middle name must not leave a double space; 9PSB store it verbatim.
     expect(walletAccountName({ firstName: "Fan", middleName: "", lastName: "Base" })).toBe(
       "PP / Base Fan",
     );

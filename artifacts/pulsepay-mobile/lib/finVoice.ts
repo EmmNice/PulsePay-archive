@@ -17,12 +17,10 @@ import { apiFetchWithRefresh } from '@/lib/api';
 import { PREFERENCE_KEYS, preferenceStore } from '@/lib/secureStorage';
 
 /**
- * Voice for Fin: the phone listens (speech to text) and speaks (text to speech).
- *
- * Both libraries are native. An over-the-air update can reach a phone whose installed build does
- * not include them, and importing them there throws at load time and takes the app down. So the
- * native modules are probed first and the libraries are only required when both are present.
- * Without them, `voiceAvailable()` is false and the Fin screen simply shows no mic.
+ * Voice for Fin: speech to text and text to speech.
+ * Both libraries are native and an OTA update can reach a build without them, where importing
+ * them throws at load. So the native modules are probed first; without them `voiceAvailable()`
+ * is false and no mic is shown.
  */
 const recognizerNative = requireOptionalNativeModule('ExpoSpeechRecognition');
 const speechNative = requireOptionalNativeModule('ExpoSpeech');
@@ -62,9 +60,8 @@ export const FIN_VOICE_OPTIONS: { value: FinVoiceChoice; label: string; hint: st
 ];
 
 /**
- * The choice, held in memory once known. Reading storage can fail transiently (the keystore is
- * briefly locked, the app is resuming); that used to fall back to 'female', which switched a
- * customer who had chosen the male voice. Now a failed read keeps the last known choice.
+ * The voice choice, held in memory once known. A failed storage read (keystore briefly locked,
+ * app resuming) keeps the last known choice rather than defaulting to 'female'.
  */
 let cachedVoice: FinVoiceChoice | null = null;
 
@@ -122,9 +119,8 @@ export const MIC_HANDOFF_MS = 250;
 
 /**
  * Get the audio session ready for the mic. Fin's voice plays with recording off (on iPhones a
- * recording-ready session sends sound to the quiet earpiece), and the mic was being opened while
- * that was still the case, and while the player was still letting go of the speaker. That is what
- * made the mic miss words, report itself busy or stop straight away.
+ * recording-ready session routes sound to the earpiece), so switch modes and let the player
+ * release the speaker first, or the mic misses words, reports busy or stops at once.
  */
 async function readyMicrophone(): Promise<void> {
   try {
@@ -135,12 +131,9 @@ async function readyMicrophone(): Promise<void> {
 }
 
 /**
- * Android's speech recogniser plays a beep every time it starts and stops. In Live that beep came
- * on every turn and on every quiet restart, an on-off-on sound that made it seem nothing was
- * happening. On Android 13 and later, continuous recognition reads the microphone through a
- * different audio source and makes no sound, so it is used there: the first final result ends the
- * turn, and the recogniser is then aborted (silently) instead of being left to time out.
- * Older Android keeps the default mode, which has the beep; iPhones never beep.
+ * Android's recogniser beeps on every start and stop. On Android 13+ continuous recognition is
+ * silent, so it is used there: the first final result ends the turn and the recogniser is aborted.
+ * Older Android keeps the default beeping mode; iPhones never beep.
  */
 let silentOverride: boolean | null = null;
 export function setSilentRecognitionForTesting(v: boolean | null): void {
@@ -240,7 +233,7 @@ export function listen(handlers: ListenHandlers, lang: string = VOICE_LANGUAGE, 
         maxAlternatives: 1,
         addsPunctuation: true,
         ...(onDevice ? { requiresOnDeviceRecognition: true } : {}),
-        // Android ends a sentence after very short pauses by default, which cut people off mid-thought.
+        // Android ends a sentence after very short pauses by default, cutting people off mid-thought.
         androidIntentOptions: {
           EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 1600,
           EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: 1600,
@@ -291,18 +284,12 @@ export function describeRecognitionError(code: string): string {
   }
 }
 
-/* ── Fin speaking ─────────────────────────────────────────────────────────────────────────────
- *
- * One answer is one `FinUtterance`: sentences go in as the server streams them, and a SpeechSession
- * (lib/fin-voice) turns them into continuous speech. The rules that matter, each with a test:
- *
- *   - The voice is read once, when the utterance starts, and every clip uses it. If Fin's voice fails
- *     after its retries, Fin stops speaking: the rest is NOT read by the phone's own voice. That
- *     hand-over was what turned a chosen male voice female in the middle of an answer.
- *   - The phone's voice is used only on a build that has no audio player at all, and then for whole
- *     answers, never mixed with Fin's.
- *   - Clips are fetched in order while the previous one plays, and the next player is loaded before
- *     the current one ends, with fast status updates so the hand-over is not delayed.
+/*
+ * Fin speaking. One answer is one `FinUtterance`: sentences are pushed as the server streams them
+ * and a SpeechSession (lib/fin-voice) speaks them continuously.
+ * The voice is read once per utterance. If Fin's voice fails after retries, Fin stops rather than
+ * switching to the phone's voice mid-answer. The phone's voice is used only on builds with no
+ * audio player, for whole answers. Clips are fetched and preloaded while the previous one plays.
  */
 
 /** Old name kept for the tests and for one-shot speech: the parts a whole reply is spoken in. */

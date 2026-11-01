@@ -55,10 +55,8 @@ describe("the guard checks all three routes money can already have gone back by"
 });
 
 /*
- * These controls used to live in `PATCH /api/admin/users/:userId/balance`, which applied a balance change
- * immediately. That route is retired; the adjustment is now a request that a second administrator
- * approves, and the money moves in the approve handler. Every control below had to move with it — the
- * point of this suite is that none of them was lost in the move.
+ * A balance adjustment is a request that a second administrator approves, and the money moves in the
+ * approve handler. These tests check every refund control is applied there.
  */
 describe("the balance adjustment approval consults it", () => {
   const approveHandler = (): string => {

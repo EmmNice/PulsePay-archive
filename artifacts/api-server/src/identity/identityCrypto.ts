@@ -4,15 +4,10 @@ import { isProduction } from "../env";
 import { PRODUCT_SCOPE } from "./identityConfig";
 
 /**
- * Keyed blind index for identity numbers.
- *
- * HMAC-SHA256 over `<product>:<type>:<digits>` with `IDENTITY_INDEX_KEY`. Deterministic, so two
- * accounts holding the same BVN produce the same index and the duplicate is found with an equality
- * lookup; keyed, so the 11-digit space (which is small enough to brute-force a plain hash) cannot be
- * enumerated by someone who only has a database dump.
- *
- * The key is deliberately NOT `KYC_ENCRYPTION_KEY`: one key per purpose, so rotating or leaking one
- * does not compromise the other.
+ * Keyed blind index for identity numbers: HMAC-SHA256 over `<product>:<type>:<digits>` with
+ * `IDENTITY_INDEX_KEY`. Deterministic, so duplicate BVNs match on equality; keyed, so the small
+ * 11-digit space cannot be brute-forced from a database dump. Uses its own key, separate from
+ * `KYC_ENCRYPTION_KEY`, so rotating or leaking one does not affect the other.
  */
 
 export type IdentityNumberType = "BVN" | "NIN";

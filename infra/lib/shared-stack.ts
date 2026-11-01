@@ -81,7 +81,6 @@ export class SharedStack extends Stack {
     });
     this.repository.grantPullPush(this.build);
 
-    // ── Email (SES) ───────────────────────────────────────────────────────────
     // pulsepay.com.ng is signed with Easy DKIM (aligned for the domain's DMARC p=reject) and
     // bounces go to a MAIL FROM subdomain, so the Zoho mailboxes on the apex are untouched.
     this.emailEvents = new sns.Topic(this, "EmailEvents", {

@@ -79,10 +79,8 @@ function VaultDetailScreen() {
   const { verifyPin } = useAuth();
   const queryClient = useQueryClient();
   /**
-   * `mode` is set by the link Fin offers. See the effect below `startAutoFund`.
-   *
-   * Only `auto-fund` is acted on — an unrecognised value leaves the screen on its normal detail view
-   * rather than trying to interpret it.
+   * `mode` is set by the link Fin offers; see the effect below `startAutoFund`. Only `auto-fund`
+   * is acted on.
    */
   const params = useLocalSearchParams<{ id: string; mode?: string }>();
 
@@ -125,9 +123,8 @@ function VaultDetailScreen() {
     ? withPendingPayouts([vaultQ.data], payouts)[0]
     : undefined;
   /*
-   * Emptied: withdrawn (money on its way, or already in the wallet). `withPendingPayouts` relabels a
-   * withdrawn vault as 'withdrawing', so this reads the server's own state, not the relabelled one —
-   * otherwise a withdrawn vault was offered "Set up automatic funding" and a red "Remaining" figure.
+   * Emptied means withdrawn, paid out or pending. Read the server's status, because
+   * `withPendingPayouts` relabels a withdrawn vault as 'withdrawing'.
    */
   const emptied = vaultQ.data?.status === 'broken' || !!pending;
   /** Locked vaults only. A Flexible vault keeps a schedule it already had, but cannot start one. */
@@ -237,19 +234,9 @@ function VaultDetailScreen() {
   };
 
   /*
-   * Open the Auto Fund step directly when the customer was sent here for it.
-   *
-   * Fin can open a Vault with a target but cannot set up the money going in automatically — that is a
-   * standing instruction to take money and it needs the transaction PIN, so it happens on this screen.
-   * The link Fin offers carries `mode=auto-fund`, so the customer arrives at the step they were
-   * promised rather than on the detail view hunting for the right card.
-   *
-   * Waits for the schedule read to settle, because `startAutoFund` seeds the form from an existing
-   * schedule: firing early would show an empty form to somebody who already saves automatically, and
-   * they would reasonably think theirs had been lost.
-   *
-   * Once only. Re-running it would yank the customer back to this step every time the screen
-   * re-rendered, including after they deliberately backed out of it.
+   * Open the Auto Fund step when Fin's link carries `mode=auto-fund` (Auto Fund needs the PIN, so
+   * Fin cannot set it up). Waits for the schedule read, since `startAutoFund` seeds the form from
+   * an existing schedule. Runs once so backing out of the step is not undone on re-render.
    */
   const wantsAutoFundStep = params.mode === 'auto-fund';
   const autoFundStepOpened = useRef(false);
@@ -258,12 +245,10 @@ function VaultDetailScreen() {
     if (!wantsAutoFundStep || autoFundStepOpened.current) return;
     if (!autoFundQ.isSuccess || !vaultQ.isSuccess) return;
     autoFundStepOpened.current = true;
-    // A Flexible vault with no schedule cannot start one, so it stays on the detail view, where the
-    // Automatic funding card says why, instead of opening a form the server would refuse.
+    // A Flexible vault with no schedule cannot start one; the detail view explains why.
     if (!schedule && !autoFundAllowed) return;
     startAutoFund();
-    // `startAutoFund` is stable for this purpose and re-running on its identity would defeat the
-    // once-only guard above.
+    // Re-running on `startAutoFund`'s identity would defeat the once-only guard.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wantsAutoFundStep, autoFundQ.isSuccess, vaultQ.isSuccess]);
 
@@ -542,27 +527,11 @@ function VaultDetailScreen() {
             ) : null}
 
             {/*
-              Stacked rows, not three columns.
-
-              Three columns gave each amount about a third of the card — roughly 90dp on a normal
-              phone — and "₦500,000.00" does not fit in that at a legible size. It wrapped mid-number
-              into "₦500,000.0" and a lone "0" on the next line, which is not a slightly-off layout:
-              a figure broken across lines can be misread, and this screen is where somebody decides
-              whether to withdraw.
-
-              Narrowing the font was not a fix either. It buys a few characters and then fails again
-              at ₦1,000,000.00, and every Naira balance grows. `adjustsFontSizeToFit` — which the
-              transactions summary leans on for the same problem — is iOS-only in React Native, so on
-              Android it does nothing and `numberOfLines={1}` alone would truncate the amount, which
-              is worse than wrapping it.
-
-              A row per figure gives each one the full width of the card. It cannot wrap, it cannot
-              truncate, it holds any amount the product can produce, and it still works when the
-              customer has OS font scaling turned up.
+              One row per figure so each amount has the full card width. In three columns a figure
+              like ₦500,000.00 wrapped mid-number, and `adjustsFontSizeToFit` is iOS-only.
             */}
             {/*
-              The lock terms, always visible. Without this a customer could not tell a flexible
-              vault (no penalty, by design) from a locked one, and read "no 2.5% taken" as a bug.
+              Lock terms are always shown so a flexible vault (no penalty) is not mistaken for a locked one.
             */}
             {!emptied ? (
               <View style={styles.lockTerms} testID="vault-lock-terms">
@@ -575,7 +544,7 @@ function VaultDetailScreen() {
               </View>
             ) : null}
 
-            {/* Not on an emptied vault: "₦0 saved, ₦20,000 remaining" in red says nothing true about it. */}
+            {/* Hidden on an emptied vault, where saved and remaining figures would be misleading. */}
             {!emptied ? (
             <View style={[styles.statsCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
               {[
@@ -596,9 +565,8 @@ function VaultDetailScreen() {
                 >
                   <Text style={[styles.statLabel, { color: colors.mutedForeground }]}>{row.label}</Text>
                   {/*
-                    `numberOfLines={1}` is safe here only because the value has the width to fit.
-                    `adjustsFontSizeToFit` is the iOS-only backstop for an absurd amount; on Android
-                    the width is what does the work.
+                    `numberOfLines={1}` is safe because the value has the full width.
+                    `adjustsFontSizeToFit` is an iOS-only backstop.
                   */}
                   <Text
                     style={[styles.statValue, { color: row.tint }]}
@@ -1047,11 +1015,9 @@ function VaultDetailScreen() {
 }
 
 /**
- * Automatic funding on a vault that has been emptied: one line saying what happened, and the funding
- * history as a short list — no "Set up" button on a vault that is being, or has been, withdrawn.
- *
- * While the withdrawal is still pending the schedule is only paused: cancelling the withdrawal
- * reinstates it (api-server vault/autoFund.ts reinstateSchedulesForVault), so the copy says so.
+ * Automatic funding on an emptied vault: a status line and the funding history, with no "Set up"
+ * button. While a withdrawal is pending the schedule is only paused, and cancelling the withdrawal
+ * reinstates it (api-server vault/autoFund.ts reinstateSchedulesForVault).
  */
 function EmptiedVaultFunding({
   pending,
@@ -1132,8 +1098,7 @@ const styles = StyleSheet.create({
     paddingVertical: 13,
   },
   statLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
-  // `flexShrink: 1` so a long amount takes space from the label rather than overflowing the card,
-  // and right-aligned so the figures line up down the column and can be compared at a glance.
+  // Shrinks into the label's space rather than overflowing; right-aligned so figures line up.
   statValue: {
     fontFamily: 'PlusJakartaSans_600SemiBold',
     fontSize: 15,

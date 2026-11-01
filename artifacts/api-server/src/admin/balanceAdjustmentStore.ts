@@ -93,12 +93,11 @@ export interface RecordExecutionInput {
 }
 
 /**
- * Mark the request executed, and refuse to do so twice.
+ * Mark the request executed, at most once.
  *
- * The `state = 'PENDING'` predicate is what makes this safe to call from a handler that may be retried:
- * the second attempt updates nothing and returns null, rather than stamping a second decision over the
- * first. Callers executing real money pass the same database transaction in `tx`, so the wallet and
- * ledger mutation cannot commit unless this request reaches EXECUTED in that transaction.
+ * The `state = 'PENDING'` predicate makes retries update nothing and return null. Callers moving
+ * real money pass their transaction in `tx`, so the wallet and ledger change commits only if this
+ * request reaches EXECUTED in it.
  */
 export async function recordExecution(
   input: RecordExecutionInput,
@@ -148,12 +147,7 @@ export async function recordRejection(input: {
   return row ?? null;
 }
 
-/**
- * Expire stale pending requests.
- *
- * Without this a request sits PENDING for ever and the queue stops being a queue. Expiry is a state
- * change rather than a delete so the fact that somebody asked, and nobody answered, survives.
- */
+/** Expire stale pending requests. Expiry is a state change, not a delete, so the request stays on record. */
 export async function expireStaleRequests(now: Date = new Date()): Promise<number> {
   const rows = await db
     .update(balanceAdjustmentRequests)

@@ -106,11 +106,9 @@ const CONTRACTED_CURRENCIES: readonly string[] = ["USD", "NGN"];
 /**
  * Swerv KYC tiers, as their API names them.
  *
- * ONE takes BVN, date of birth, phone and residential address, and is approved synchronously for
- * a Nigerian BVN. It is enough for the naira (Verve) card. FULL additionally needs the ID document
- * and a passport photograph as image URLs; without them Swerv answers 500 "Field validation for
- * 'Document' failed", which used to leave every customer at "card profile needs attention".
- * FULL is sent only when PulsePay can supply both images.
+ * ONE takes BVN, date of birth, phone and address, is approved synchronously for a Nigerian BVN,
+ * and is enough for the naira (Verve) card. FULL also needs ID document and passport photo URLs,
+ * or Swerv returns 500 "Field validation for 'Document' failed", so it is sent only when both exist.
  */
 const SWERV_KYC_TIER_BASIC = "ONE";
 const SWERV_KYC_TIER = "FULL";
@@ -479,10 +477,9 @@ export class SwervAdapter implements IPaymentProvider {
   }): Promise<CustomerDTO> {
     const op = "createCustomer";
     /*
-     * Everything Swerv's tier ONE KYC needs is checked before the customer record is created.
-     * Tested against the Swerv sandbox: tier "1" is rejected ("Invalid kyc tier: 1"), and tier
-     * "ONE" also requires address, city, state and postal_code. Creating the record and then
-     * failing the KYC left customers registered as PENDING with no identity on file.
+     * Check everything tier ONE KYC needs before creating the customer, or a failed KYC leaves them
+     * PENDING with no identity. Swerv rejects tier "1" ("Invalid kyc tier: 1") and tier "ONE" also
+     * requires address, city, state and postal_code.
      */
     const missing: string[] = [];
     if (!params.firstName?.trim()) missing.push("firstName");
@@ -617,9 +614,8 @@ export class SwervAdapter implements IPaymentProvider {
   }
 
   /**
-   * Searches the authenticated business's customer records only to recover from a definitive
-   * duplicate-identity collision. This intentionally exposes no candidate list: anything except
-   * one exact, non-blacklisted identity match is indistinguishable from no match.
+   * Searches this business's customer records only to recover from a definite duplicate-identity
+   * collision. Exposes no candidate list: anything but one exact, non-blacklisted match is no match.
    */
   async findCustomerByExactMatch(params: CustomerExactMatchLookup): Promise<CustomerDTO | null> {
     const expected = normaliseExactIdentity(params);
@@ -638,8 +634,7 @@ export class SwervAdapter implements IPaymentProvider {
 
       return matches.length === 1 ? this.toCustomerDTO(matches[0]!) : null;
     } catch {
-      // Provider error text can echo query/profile fields. Fail closed and intentionally do not
-      // log it from this privacy-sensitive read-only recovery path.
+      // Provider error text can echo profile fields, so fail closed and do not log it.
       return null;
     }
   }
@@ -958,10 +953,9 @@ export class SwervAdapter implements IPaymentProvider {
       );
     }
 
-    // A customer-selected network must resolve to that network's valid retail product.
-    // The legacy global type setting belongs only to requests from older clients that did
-    // not choose a network; applying it to both Visa and Mastercard can create an invalid
-    // Mastercard/DEFAULT or Mastercard/COOPERATE pairing.
+    // A chosen network must map to that network's retail product. The legacy global type setting
+    // applies only to older clients that send no network, or it can pair Mastercard with DEFAULT
+    // or COOPERATE, which is invalid.
     const configured = asked
       ? null
       : (paymentConfig.swerv.usdCardType as SwervCardType | null);

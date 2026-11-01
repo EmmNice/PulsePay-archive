@@ -1,16 +1,6 @@
-// Setting a transaction PIN needs proof the session alone does not give.
-//
-// ## What this is defending
-//
-// The PIN is the second factor on every money-out route: `checkPinForDebit` refuses any debit from an
-// account with no PIN (PIN_SETUP_REQUIRED). That held. The gap was beside it. `/api/user/pin/set` asked
-// for the current PIN only when one existed, so for an account WITHOUT a PIN — every new customer who
-// skipped setup — a valid session was enough to choose the PIN. Anyone who got hold of that session (an
-// unlocked phone, a copied cookie) could set their own PIN and then pass the gate that was meant to stop
-// them.
-//
-// The same was true after a forced reset. An admin clearing a PIN after a lockout, or a reported device
-// compromise, left the account on the "first PIN" path: no proof, and no transfer pause either.
+// Setting a transaction PIN needs proof beyond the session, including for accounts with no PIN yet
+// and after an admin reset. Otherwise anyone holding the session could choose the PIN that guards
+// every debit (`checkPinForDebit`).
 
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -48,8 +38,8 @@ describe("what must be proved to set a PIN", () => {
   });
 
   it("a PIN cleared by a forced reset needs the password AND pauses transfers", () => {
-    // An admin reset clears the hash, so this used to look exactly like a first PIN: no proof, no pause.
-    // The pause is a CHANGE pause — proven in this session, so this session survives and others end.
+    // An admin reset clears the hash but is not a first PIN. It gets the change pause: this proven
+    // session survives and others end.
     expect(pinSetRequirement({ hasExistingPin: false, forcesPinReset: true })).toEqual({
       proof: "PASSWORD",
       holdReason: "PIN_CHANGED",

@@ -265,12 +265,11 @@ function useAppLock() {
     }
 
     /*
-     * `returningFromHide` says whether the tab was hidden in THIS page's lifetime.
+     * `returningFromHide` says whether the tab was hidden in this page's lifetime.
      *
-     * The shared rule fails closed when the hidden-at time is missing: if we know the customer left
-     * but not for how long, we ask for the PIN. On a fresh page load or a lock-mode change nothing was
-     * hidden, so a missing time means "never left", not "lost" — those checks only act on a time that
-     * was actually recorded (a previous session's hide still counts, since it is kept in storage).
+     * The shared rule fails closed and asks for the PIN when the hidden-at time is missing. On a
+     * fresh page load or a lock-mode change a missing time means the customer never left, so those
+     * checks only act on a recorded time (a previous session's hide is kept in storage and counts).
      */
     function evaluate(returningFromHide: boolean) {
       const backgroundedAt = readBackgroundedAt();

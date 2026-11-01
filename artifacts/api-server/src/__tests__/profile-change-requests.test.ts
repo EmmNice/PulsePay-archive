@@ -433,9 +433,8 @@ describe("the endpoints", () => {
 
     it("refuses to apply a name the partners have not confirmed", () => {
       /*
-       * The gate is the RECORDED confirmation now, not the live call. The live enquiry still runs and
-       * still corroborates — it can satisfy the bank step on its own — but it is no longer what decides,
-       * because an outage at the instant somebody presses approve is not evidence about the bank.
+       * The gate is the recorded confirmation. The live enquiry still runs and can satisfy the bank
+       * step on its own, but an outage at approval time is not evidence about the bank.
        */
       expect(handler).toContain("PaymentService.getVirtualAccount(");
       expect(handler).toContain("checkProviderHoldsName(");
@@ -449,10 +448,8 @@ describe("the endpoints", () => {
 
     it("records which evidence the approval rested on, and has no free-text override", () => {
       /*
-       * There used to be an `overrideProviderCheck` flag plus a note, which made "the bank confirmed and
-       * our API call failed" indistinguishable from "nobody confirmed anything" — the difference was how
-       * carefully somebody typed. A confirmation is now a record with an author, and the approval audit
-       * says whether it rested on that record or on a live enquiry.
+       * A confirmation is a record with an author, and the approval audit says whether it rested on
+       * that record or on a live enquiry. There is no free-text override.
        */
       expect(handler).toContain("confirmationBasis");
       expect(handler).toContain('"PROFILE_CHANGE_PROVIDER_NOT_READY"');
@@ -463,14 +460,9 @@ describe("the endpoints", () => {
 
     it("derives the wallet name from the approved name rather than leaving it stale", () => {
       /*
-       * An approval must land on the wallet automatically. It used to write the wallet name ONLY when
-       * a live 9PSB name enquiry succeeded, so an approval made while that call was unavailable left
-       * the account on the old name for good — the customer's profile read "Godson Chukwuemeka" while
-       * Add money still read "PP / Base Fan", with nothing to bring it forward.
-       *
-       * Nothing is hand-written: the name is rebuilt by `walletAccountName`, the same formatter that
-       * names a wallet when it is opened, so the two cannot drift. 9PSB's own string still wins when
-       * the enquiry returned one, because their exact bytes beat our reconstruction of the same name.
+       * Approval updates the wallet name even when the live 9PSB name enquiry is unavailable. The name
+       * comes from `walletAccountName`, the formatter used when a wallet is opened, so the two cannot
+       * drift. 9PSB's own string wins when the enquiry returned one.
        */
       expect(handler).toMatch(/confirmedWalletName = providerCheck\.heldName/);
       expect(handler).toMatch(/confirmedWalletName \?\? walletAccountName\(intendedName/);
@@ -478,9 +470,8 @@ describe("the endpoints", () => {
     });
 
     it("still refuses to write a name no partner has confirmed", () => {
-      // The protection the old "does not invent a name" rule existed for. Deriving the name is safe
-      // BECAUSE approval cannot happen until the partners have confirmed their side — either a recorded
-      // confirmation says so, or a live enquiry demonstrates it.
+      // Deriving the name is safe because approval needs the partners' confirmation first, either
+      // recorded or shown by a live enquiry.
       expect(handler).toContain("PROVIDER_STEPS_INCOMPLETE");
       expect(handler).toContain("readiness.ready");
       expect(handler).toContain("confirmBankStepFromLiveEnquiry");

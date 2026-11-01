@@ -20,21 +20,15 @@ export interface FinAction {
   status?: "running" | "done" | "failed";
   error?: string;
   /**
-   * A screen offered by the CONFIRMATION, once the action has run.
-   *
-   * Creating a Vault is the case: Fin opens it, and the money going in automatically needs the
-   * transaction PIN and so belongs to the Vault screen. Set from the confirm response, never present
-   * on the initial proposal.
+   * A screen offered by the confirmation once the action has run, such as the new Vault's screen,
+   * where Auto Fund needs the transaction PIN. Set from the confirm response, never on the proposal.
    */
   destination?: FinDestination;
 }
 
 /**
- * A link that opens a screen. Deliberately not styled as a confirm button.
- *
- * Tapping it issues no request and changes nothing. The outlined treatment and the chevron are the
- * difference between "this will do something to your money" and "this takes you somewhere", and a
- * customer who cannot tell them apart clicks the wrong one.
+ * A link that opens a screen. It sends no request, and is outlined with a chevron so it cannot be
+ * mistaken for a confirm button that moves money.
  */
 export function FinDestinationLink({ destination }: { destination: FinDestination }) {
   const href = resolveFinDestination(destination);
@@ -54,10 +48,8 @@ export function FinDestinationLink({ destination }: { destination: FinDestinatio
 }
 
 /**
- * Screens offered alongside the reply itself, for a request Fin cannot carry out.
- *
- * Rendered apart from the action cards on purpose. An action card is a thing that HAPPENS when
- * confirmed and reports back; these only move the customer to another screen.
+ * Screens offered alongside the reply, for a request Fin cannot carry out. Kept apart from the
+ * action cards, which do something when confirmed.
  */
 export function FinDestinations({
   destinations,
@@ -137,10 +129,7 @@ export function FinActions({
               {done ? "Done" : running ? "Saving…" : failed ? "Try again" : action.label}
             </button>
 
-            {/*
-              Where to go next, shown only once the action has actually run — before the click there
-              is no Vault to open.
-            */}
+            {/* Shown only once the action has run; before that there is no Vault to open. */}
             {done && action.destination && (
               <FinDestinationLink destination={action.destination} />
             )}

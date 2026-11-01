@@ -1,9 +1,5 @@
-// What the prompt actually tells Fin about the new financial context.
-//
-// Organised around the questions from the brief, because the point of the whole change is that a
-// customer asking one of these gets an answer instead of being sent to a screen. Each block
-// asserts both halves: the figure is present, AND the instruction that stops Fin overstating it
-// is present too.
+// What the prompt tells Fin about the customer's financial context. Each block checks that the
+// figure is present and that the instruction stopping Fin overstating it is present too.
 
 import { describe, it, expect } from "vitest";
 
@@ -75,8 +71,8 @@ describe("'what are my fees and charges this month?'", () => {
     expect(p).toContain("By type:");
     expect(p).toMatch(/Card maintenance fee ₦1,000\.00/);
 
-    // Scoped to the fee block: the base prompt names an internal type once, deliberately, as
-    // the example of what NOT to say back to a customer.
+    // Scoped to the fee block: the base prompt names an internal type once, as the example of what
+    // not to say to a customer.
     const at = p.indexOf("## FEES AND CHARGES");
     const block = p.slice(at, p.indexOf("\n## ", at + 1));
     expect(block).not.toContain("kyc_lookup_fee");
@@ -198,14 +194,8 @@ describe("'how often did I set my Auto Fund?'", () => {
     expect(p).toMatch(/never send them to the Vault screen for a figure written above/i);
   });
 
-  // The observed production reply, quoted from a customer's screen:
-  //
-  //   "That setting isn't something I can see — I only have the transactions that have gone
-  //    through, not the schedule configuration. Open the Vault in the app to view or change
-  //    your auto-fund frequency."
-  //
-  // Every clause of that was false once the schedule is in the context, and the rationalisation
-  // is specific enough to be worth rebutting by name rather than in general terms.
+  // Fin must not claim it cannot see the Auto Fund schedule ("I only have the transactions...")
+  // when the schedule is in the context.
   it("rebuts the transactions-only rationalisation the live reply used", () => {
     const p = prompt({ vaults });
     expect(p).toMatch(/You are NOT limited to contributions that have already gone through/i);
@@ -214,8 +204,7 @@ describe("'how often did I set my Auto Fund?'", () => {
   });
 
   it("covers the customer's own phrasing, including 'how many weeks'", () => {
-    // Asked as "My vault Auto fund is how many week do I set?" — the instruction has to reach
-    // that wording, not only a tidy "what is my Auto Fund frequency".
+    // The instruction must cover loose wording such as "My vault Auto fund is how many week do I set?".
     expect(prompt({ vaults })).toMatch(
       /If they ask how many weeks, how often, which day, what amount or when the next one is/i,
     );
@@ -233,8 +222,8 @@ describe("'how often did I set my Auto Fund?'", () => {
   });
 
   it("puts no interest rate in front of the model", () => {
-    // A rate the product cannot pay must not reach the model at all. An instruction not to mention a
-    // figure is a weaker guarantee than not having the figure.
+    // A rate the product cannot pay must not reach the model at all; an instruction not to mention it
+    // is weaker than leaving it out.
     expect(prompt({ vaults })).not.toMatch(/7\.00|7%/);
   });
 });
@@ -509,8 +498,7 @@ describe("day by day movement", () => {
 });
 
 describe("the new blocks are absent when the data is absent", () => {
-  // A failed read must not leave a heading with nothing under it, which would invite Fin to
-  // describe an empty section as a finding.
+  // A failed read must not leave an empty heading, which Fin could describe as a finding.
   it("omits every new heading from a bare context", () => {
     const p = prompt();
     for (const heading of [

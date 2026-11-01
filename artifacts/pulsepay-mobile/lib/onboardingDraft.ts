@@ -1,17 +1,11 @@
 /*
- * The "About you" form, kept on the handset until it is submitted.
+ * The "About you" form, kept on the handset until it is submitted, so a lost signal or killed app
+ * does not empty it. Submitted data lives on the server (`/api/onboarding/status`).
  *
- * Everything a customer has SUBMITTED lives on the server and is read back from there
- * (`/api/onboarding/status`), so it survives anything. This covers the gap before submission:
- * a customer who fills in half the form and loses signal, or whose phone kills the app while
- * they look for their postcode, used to come back to an empty form.
- *
- * Kept in the hardware-backed secure store, not AsyncStorage, because it is a date of birth and
- * a home address. Bound to the account it was typed for: it is never offered to anyone else on
- * the same phone, it is deleted as soon as a different account opens the form, and it is
- * deleted on submit. It deliberately survives sign-out, because "sign out and finish later" is
- * exactly when it is needed. A draft can never sign anyone in or mark anything complete: the
- * server decides that, from what it was actually sent.
+ * Stored in the hardware-backed secure store because it holds a date of birth and home address.
+ * Bound to one account: deleted when another account opens the form and on submit, but kept
+ * through sign-out so the customer can finish later. A draft never signs anyone in or marks
+ * anything complete; the server decides that.
  */
 import { Platform } from 'react-native';
 import { secureStore } from './secureStorage';
@@ -64,10 +58,7 @@ export function readDraft(
   }
 }
 
-/**
- * What the form opens with: the server's value wherever it has one, the draft only to fill
- * gaps. The server is the record; a draft must never overwrite something already submitted.
- */
+/** Initial form values: the server's value wherever it has one, the draft only to fill gaps. */
 export function mergeDraft(server: ProfileDraft, draft: ProfileDraft | null): ProfileDraft {
   const merged: ProfileDraft = { ...server };
   if (!draft) return merged;

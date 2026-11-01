@@ -1,18 +1,10 @@
 /*
- * Profile photos of the PulsePay customers someone has already sent money to.
+ * Profile photos of PulsePay customers the caller has already paid, shown on the send screen.
  *
- * Shown on the send screen so a repeat recipient is recognised at a glance, the way other Nigerian
- * banking apps do it. Deliberately narrow:
- *
- *  - Only for recipients in the caller's OWN saved PulsePay beneficiaries — people they have
- *    actually paid. Typing an account number for the first time reveals a name (as before), never
- *    a face.
- *  - The photo is looked up by the recipient's CURRENT active wallet, so a removed or changed photo
- *    is reflected immediately, and an account number that no longer maps to exactly one active
- *    customer shows nothing.
- *  - Only an uploaded image (data:image/jpeg|png|webp) or a generated PulsePay avatar (dicebear)
- *    is ever returned — never an arbitrary URL — and oversized images are skipped, so this cannot
- *    be used to make a phone fetch something, or to send it megabytes.
+ * Only for the caller's own saved PulsePay beneficiaries; a first-time account number reveals a
+ * name, never a face. Looked up by the recipient's current active wallet, so changes show at once
+ * and an ambiguous account number shows nothing. Only uploaded images (data:image/jpeg|png|webp) or
+ * PulsePay dicebear avatars are returned, never an arbitrary URL, and oversized images are skipped.
  */
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { savedBeneficiaries, users, virtualAccounts } from "@workspace/db";

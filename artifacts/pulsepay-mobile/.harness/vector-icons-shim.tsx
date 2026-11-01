@@ -3,30 +3,11 @@ import React from "react";
 /**
  * A harness-only stand-in for `@expo/vector-icons`.
  *
- * ## Why a shim is necessary here
- *
- * `@expo/vector-icons` pulls in `expo-font`, which pulls in `expo-modules-core`,
- * which does `import { TurboModuleRegistry } from 'react-native'`. That export does
- * not exist in `react-native-web` — it is the native module bridge — so the real
- * package cannot load in a browser at all. Nothing about that is fixable from here;
- * it is a genuine native dependency.
- *
- * ## Why substituting it does not undermine the check
- *
- * The icons on the card are small and decorative: the contactless arcs, and the
- * frozen/activating state glyph. What the harness exists to verify is the artwork
- * and the layout — whether the EMV chip reads as a chip, whether a 16-digit PAN
- * fits on one line, whether the four-column bottom row collides at phone width,
- * whether the gradient reads as brushed metal. None of that depends on the exact
- * bezier of a Feather glyph.
- *
- * The paths below ARE Feather's, at the same 24x24 viewBox and 2px stroke, so the
- * icons occupy the right space and read correctly. Anything not listed renders a
- * visible placeholder square rather than nothing, so a missing icon shows up in the
- * screenshot instead of silently collapsing the layout it was holding open.
- *
- * IMPORTANT: this file must never be imported by the app. It exists only for the
- * Vite alias in `.harness/vite.config.ts`.
+ * The real package pulls in `expo-modules-core`, which imports `TurboModuleRegistry` from
+ * 'react-native'; `react-native-web` has no such export, so it cannot load in a browser. The paths
+ * below are Feather's, at the same 24x24 viewBox and 2px stroke. Unlisted icons render a visible
+ * placeholder square so a missing icon shows in the screenshot.
+ * Never import this from the app. It exists only for the Vite alias in `.harness/vite.config.ts`.
  */
 
 const PATHS: Record<string, React.ReactNode> = {
@@ -65,7 +46,7 @@ function Icon({
 }) {
   const path = PATHS[name];
   if (!path) {
-    // Loud, not silent — a missing glyph must be visible in the screenshot.
+    // Visible on purpose, so a missing glyph shows in the screenshot.
     return (
       <span
         style={{

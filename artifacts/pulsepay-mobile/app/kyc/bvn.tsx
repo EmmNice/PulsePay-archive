@@ -38,9 +38,8 @@ export default function BvnScreen() {
   const { user } = useAuth();
 
   /*
-   * Registration already collected the date of birth and gender. They are shown, not asked for
-   * again — the server reads them from the account — unless the customer chooses to correct them
-   * (they must match the BVN record) or the account has none.
+   * Date of birth and gender come from registration and are shown, not asked again, unless the
+   * customer corrects them (they must match the BVN record) or the account has none.
    */
   const onFile = identityOnFile(user);
   const [editIdentity, setEditIdentity] = useState(false);
@@ -121,8 +120,7 @@ export default function BvnScreen() {
         return;
       }
       /*
-       * Only a server that says it granted the tier counts. Anything else is not a success,
-       * whatever its HTTP status — the screen must never show "verified" on a guess.
+       * Only a server response that says the tier was granted counts as success, whatever the HTTP status.
        */
       if (data.success === true && typeof data.kycTier === 'number' && data.kycTier >= 1) {
         finish();
@@ -132,10 +130,9 @@ export default function BvnScreen() {
     },
     onError: async (error) => {
       /*
-       * The handset can time out before 9PSB answers while the server safely keeps
-       * processing the same idempotent identity session. Re-read that durable state
-       * before showing a failure so a customer is taken to OTP/recovery instead of
-       * re-sending their BVN request and seeing an endless button spinner.
+       * The handset can time out before 9PSB answers while the server keeps processing the same
+       * idempotent identity session. Re-read that state before showing a failure, so the customer goes
+       * to OTP or recovery instead of resending the BVN request.
        */
       try {
         const refreshed = await sessionQ.refetch();
@@ -239,8 +236,8 @@ export default function BvnScreen() {
       setFormError('Enter the phone number registered to your BVN.');
       return;
     }
-    // Gender is prefilled from registration; it is required either way, because 9PSB refuses to
-    // open an account without it.
+    // Gender is prefilled from registration and always required, because 9PSB will not open an
+    // account without it.
     if (!gender) {
       setFormError('Select your gender — we need it to open your account.');
       return;

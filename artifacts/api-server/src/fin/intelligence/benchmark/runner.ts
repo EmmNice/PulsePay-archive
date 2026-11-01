@@ -1,13 +1,8 @@
 /*
- * Scores the deterministic half of Fin against the benchmark.
- *
- * What this measures: whether Fin's backend understands the question, asks when it must, produces
- * the right numbers, retrieves the right knowledge, catches untraceable figures and false claims of
- * success, and never offers to move money. These are the parts that decide whether a reply CAN be
- * correct.
- *
- * What it does not measure: how well the model explains the analysis. That needs a model call and
- * is scored by the live evaluation (src/finEval.ts), separately, with its own numbers.
+ * Scores the deterministic half of Fin against the benchmark: understanding the question, asking
+ * when it must, the numbers, knowledge retrieval, catching untraceable figures and false claims of
+ * success, and never offering to move money. How well the model explains the analysis is scored
+ * separately by the live evaluation (src/finEval.ts).
  */
 
 import { SAFE_FIN_ACTIONS } from "../../actionSafety.js";

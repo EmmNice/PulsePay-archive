@@ -15,12 +15,10 @@ import {
 /**
  * Building blocks for every PulsePay email.
  *
- * Constraints these follow, because mail clients are not browsers:
- * - Layout is tables only. Gmail strips flexbox and Outlook for Windows renders with Word.
- * - Every filled surface sets `bgcolor` as well as `background`, for clients that drop styles.
- * - One image only: the masthead from our own domain (BRAND_HEADER), with alt text and a fixed
- *   size so a client that blocks images still lays out the same. No web fonts.
- * - The only accent is coral. Status colour (green/amber/red) is used only on pills and notices.
+ * Layout uses tables only, because Gmail strips flexbox and Outlook for Windows renders with Word.
+ * Filled surfaces set `bgcolor` as well as `background` for clients that drop styles. The only
+ * image is the masthead (BRAND_HEADER), with alt text and a fixed size. No web fonts. Coral is the
+ * only accent; status colours appear only on pills and notices.
  */
 
 export function escapeHtml(value: unknown): string {
@@ -86,10 +84,9 @@ function copyrightYear(): string {
 }
 
 /**
- * Sits under the card, on the page colour: security line, how to reach a person, legal.
- *
- * Deliberately link-free apart from the support mailto (see __tests__/emailLinkPolicy.test.ts):
- * transactional mail that sends customers to a website trains the click that phishing relies on.
+ * Footer under the card: security line, support contact and legal text.
+ * No links except the support mailto (see __tests__/emailLinkPolicy.test.ts), so customers are not
+ * trained to click through from transactional mail.
  */
 function footerBlock(unsubscribeMailto?: string): string {
   const p = (size: keyof typeof TYPE, colour: string, extra = "") =>
@@ -214,12 +211,8 @@ export function amountPanel(label: string, amount: string): string {
 }
 
 /**
- * The top of a receipt: "Receipt from PulsePay" and its number, centred under the masthead.
- */
-/**
- * The number printed under "Receipt from PulsePay". A ledger reference is a UUID, which is
- * unreadable at that size, so it shows as its first eight characters in two groups (63FE-F2F6).
- * The full reference stays in the Details rows, which is what support searches by.
+ * The receipt number shown under the heading: the first eight hex characters of a UUID reference,
+ * as 63FE-F2F6. The full reference stays in the Details rows for support.
  */
 export function shortReceiptNumber(reference: string): string {
   const hex = reference.replace(/-/g, "");
@@ -249,10 +242,7 @@ export function receiptFacts(facts: Array<[string, string]>): string {
   return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 ${SPACE.md};"><tr>${cells}</tr></table>`;
 }
 
-/**
- * The SUMMARY box: what was paid for, line by line, and the total in bold under a rule. The
- * amount the receipt is about is the loudest number in it.
- */
+/** The Summary block: line items, then the total in bold under a rule. */
 export function receiptSummary(lines: Array<[string, string]>, total: [string, string]): string {
   const row = (label: string, value: string) => `<tr>
         <td style="padding:10px 0;${cssOf("body", TEXT.body)}">${escapeHtml(label)}</td>

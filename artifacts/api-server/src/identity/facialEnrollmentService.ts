@@ -31,14 +31,10 @@ type EnrollmentRow = typeof facialEnrollments.$inferSelect;
 /**
  * Facial enrollment and selfie verification.
  *
- * ## The trust model, in one paragraph
- *
- * The client never reports a result. It reports, at most, WHICH provider job it ran — and even that
- * is optional, because the provider's callback carries the same job id. A session is decided only by
- * `settleSession`, which asks the provider over an authenticated server-to-server call and then checks
- * three things before believing the answer: the job belongs to this session's provider subject, the
- * job was created after the session was opened, and the job has not already decided another session
- * (a unique index). Anything a client sends that looks like a verdict is ignored.
+ * The client reports at most which provider job it ran, never a result. `settleSession` asks the
+ * provider server to server and accepts the answer only if the job belongs to this session's
+ * provider subject, was created after the session opened, and has not decided another session
+ * (unique index). Anything from the client that looks like a verdict is ignored.
  */
 
 export type FacialErrorCode =
@@ -97,11 +93,10 @@ function isUniqueViolation(err: any): boolean {
   return err?.code === "23505" || err?.cause?.code === "23505";
 }
 
-// ── Eligibility ────────────────────────────────────────────────────────────────
 
 /**
- * Facial enrollment is only offered to a customer whose identity 9PSB has actually verified.
- * `SIMULATED` (the old sandbox auto-grant) is refused: a face must be linked to a real KYC result.
+ * Facial enrollment is only offered to a customer whose identity 9PSB has verified.
+ * `SIMULATED` (sandbox auto-grant) is refused, since a face must be linked to a real KYC result.
  */
 async function assertIdentityEligible(userId: string, dbh: Db): Promise<void> {
   const [user] = await dbh
@@ -112,8 +107,7 @@ async function assertIdentityEligible(userId: string, dbh: Db): Promise<void> {
   if (user.isSuspended || (user.deletionState && user.deletionState !== "ACTIVE")) {
     throw new FacialFlowError("ACCOUNT_RESTRICTED", 403, "Face enrollment isn't available on this account.");
   }
-  // The face is linked to an identity 9PSB confirmed — a vault record — not to a submission, a
-  // sandbox test-mode grant, or the account's KYC flags alone.
+  // Link the face to a 9PSB-confirmed vault record, not a submission, test grant or KYC flags.
   const confirmed = await hasConfirmedIdentity(userId, dbh);
   if (!confirmed.ok) {
     throw new FacialFlowError(
@@ -175,7 +169,6 @@ async function assertAttemptBudget(userId: string, dbh: Db, now: Date): Promise<
   }
 }
 
-// ── Consent ────────────────────────────────────────────────────────────────────
 
 export async function activeConsent(userId: string, dbh: Db = defaultDb) {
   const [row] = await dbh
@@ -243,8 +236,8 @@ async function revokeEnrollmentInternal(userId: string, reason: string, dbh: Db)
       status: "REVOKED",
       revokedAt: now,
       revokedReason: reason,
-      // The provider may hold a reference image once ANY capture was submitted, not only after a
-      // pass — so deletion there is pending whenever a job exists.
+      // The provider may hold an image once any capture was submitted, so deletion is pending
+      // whenever a job exists.
       providerDeletionStatus: providerDeletionCase(),
       updatedAt: now,
     })
@@ -278,7 +271,6 @@ export async function revokeEnrollment(userId: string, reason: string, dbh: Db =
   return n;
 }
 
-// ── Sessions ───────────────────────────────────────────────────────────────────
 
 export interface OpenedSession {
   sessionId: string;
@@ -297,8 +289,7 @@ async function openSession(
 ): Promise<OpenedSession> {
   const captureToken = crypto.randomBytes(32).toString("base64url");
   const expiresAt = new Date(now.getTime() + identityLimits().sessionTtlMinutes * 60_000);
-  // Any earlier open session for this customer is superseded — including one already submitted —
-  // so only the newest capture can ever count.
+  // Supersede any earlier open session, even a submitted one, so only the newest capture counts.
   await dbh
     .update(facialVerificationSessions)
     .set({ status: "EXPIRED", resultCode: "SUPERSEDED", decidedAt: now, captureTokenHash: null })
@@ -477,8 +468,8 @@ async function loadOwnedSession(sessionId: string, userId: string, dbh: Db): Pro
  */
 async function attachJob(session: SessionRow, jobRef: string, provider: FaceEnrollmentProvider, dbh: Db, now: Date) {
   if (!provider.isValidJobRef(jobRef)) throw new FacialFlowError("JOB_INVALID", 400, "That capture could not be found.");
-  // A job can only come from a capture this session started: its token must have been redeemed
-  // (that is when the capture page got a provider token), and the session must still be live.
+  // The session's token must have been redeemed (so the capture page had a provider token)
+  // and the session must still be live.
   if (!session.captureTokenRedeemedAt) {
     throw new FacialFlowError("JOB_INVALID", 400, "That capture can't be used for this check.");
   }
@@ -588,14 +579,13 @@ export async function settleSession(sessionId: string, dbh: Db = defaultDb, now 
         userId: session.userId,
         details: "A facial session referenced a provider job that does not exist for its subject.",
       }).catch(() => {});
-      // ERROR, not FAILED: a bogus job pointer must not count toward the customer's lockout, or
-      // anyone able to inject one could lock another customer out.
+      // ERROR, not FAILED, so an injected job pointer cannot count toward another customer's lockout.
       return decide(session, "ERROR", "JOB_NOT_FOUND_FOR_SUBJECT", dbh, now);
     }
     return view(session);
   }
 
-  // The provider confirmed the job — now confirm it is THIS session's job.
+  // The provider confirmed the job; now check it belongs to this session.
   if (status.subjectId && status.subjectId !== enrollment.providerSubjectId) {
     logSecurityEvent("facial_job_replay_attempt", {
       userId: session.userId,
@@ -603,8 +593,8 @@ export async function settleSession(sessionId: string, dbh: Db = defaultDb, now 
     }).catch(() => {});
     return decide(session, "FAILED", "JOB_SUBJECT_MISMATCH", dbh, now);
   }
-  // The job must have been created after THIS session's capture page received its provider token.
-  // Without a creation time the binding cannot be checked, so a pass is not accepted.
+  // The job must be newer than this session's provider token. Without a creation time a pass
+  // is not accepted.
   const boundAt = session.captureTokenRedeemedAt ?? session.createdAt;
   if (!status.createdAt || !boundAt) {
     return decide(session, status.state === "CLEAR" ? "REVIEW" : "ERROR", "JOB_TIME_UNVERIFIABLE", dbh, now);
@@ -640,9 +630,8 @@ async function stillEligibleToEnroll(userId: string, tx: Db): Promise<boolean> {
 }
 
 /**
- * Write a decision and its consequences in ONE transaction, so a revoke or a failed event insert
- * cannot leave a PASSED session beside a PENDING enrollment, or the vault saying ENROLLED beside a
- * revoked enrollment.
+ * Write a decision and its consequences in one transaction, so session, enrollment and vault
+ * state cannot disagree.
  */
 async function decide(
   session: SessionRow,
@@ -656,8 +645,7 @@ async function decide(
   const outcome = await dbh.transaction(async (tx) => {
     let status = requested;
     let resultCode = requestedCode;
-    // Eligibility can change during a capture (suspension, duplicate flag, closure). A pass is only
-    // turned into an enrollment if the customer is still eligible at the moment of decision.
+    // Eligibility can change during a capture, so re-check it before turning a pass into an enrollment.
     if (status === "PASSED" && session.kind === "ENROLLMENT" && !(await stillEligibleToEnroll(session.userId, tx as any))) {
       status = "REVIEW";
       resultCode = "ELIGIBILITY_CHANGED";
@@ -684,7 +672,7 @@ async function decide(
           .where(and(eq(facialEnrollments.id, session.enrollmentId), eq(facialEnrollments.status, "PENDING")))
           .returning({ id: facialEnrollments.id });
         if (moved.length === 0) {
-          // The enrollment was revoked while the capture was in flight: the pass does not stand.
+          // The enrollment was revoked during the capture, so the pass does not stand.
           status = "ERROR";
           resultCode = "ENROLLMENT_NO_LONGER_PENDING";
           const [again] = await tx
@@ -741,9 +729,8 @@ async function decide(
 }
 
 /**
- * Tell the customer, out of band, that a face was enrolled on their account. A face enrolled from
- * a hijacked session is the attack recovery must not trust, so the real owner is told at once —
- * and the enrollment cannot be used for recovery until the cooling-off period has passed.
+ * Tell the customer out of band that a face was enrolled, in case the session was hijacked.
+ * The enrollment cannot be used for recovery until the cooling-off period has passed.
  */
 async function notifyFaceEnrolled(userId: string, sessionId: string, dbh: Db): Promise<void> {
   logSecurityEvent("facial_enrollment_completed", {
@@ -795,8 +782,8 @@ export async function getSessionForUser(userId: string, sessionId: string, dbh: 
 }
 
 /**
- * A provider callback. Authenticated first; then used only to locate the session, which is decided
- * by re-querying the provider exactly as a client poll would.
+ * A provider callback. After authentication it is used only to find the session, which is then
+ * decided by re-querying the provider as a client poll would.
  */
 export async function handleProviderWebhook(
   headers: Record<string, string | string[] | undefined>,
@@ -831,8 +818,7 @@ export async function handleProviderWebhook(
             eq(facialVerificationSessions.enrollmentId, enrollment.id),
             eq(facialVerificationSessions.status, "CREATED"),
             isNull(facialVerificationSessions.providerJobRef),
-            // Only a session whose capture page actually received a provider token can have
-            // produced this job, and only while it is live.
+            // Only a live session whose capture page received a provider token can own this job.
             sql`${facialVerificationSessions.captureTokenRedeemedAt} IS NOT NULL`,
             gte(facialVerificationSessions.expiresAt, now),
           ),

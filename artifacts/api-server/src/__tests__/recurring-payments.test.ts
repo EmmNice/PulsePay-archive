@@ -78,14 +78,12 @@ postal_code                   varchar
       last_charged_at timestamp,
       last_failure_reason text,
       current_cycle_key text,
-      -- Delivery target, added with migrate_subscription_delivery.ts. Present here
-      -- because drizzle selects every column the schema declares, so a table without
-      -- them fails the claiming SELECT before any charge is even attempted.
+      -- Delivery target from migrate_subscription_delivery.ts. Drizzle selects every
+      -- declared column, so without these the claiming SELECT fails.
       biller_kind text,
       biller_params jsonb,
-      -- Customer pause, plus the MANDATE (evidence of authorisation and the ceiling it may not
-      -- exceed) and the pre-debit sweep's per-cycle warning key. Same reason as above: drizzle
-      -- selects every declared column, so omitting them fails the claiming SELECT.
+      -- Customer pause, the mandate (authorisation evidence and its ceiling) and the
+      -- pre-debit sweep's per-cycle warning key. Needed for the same reason.
       paused_at timestamp,
       authorised_at timestamp,
       authorisation_method text,
@@ -104,13 +102,13 @@ postal_code                   varchar
       balance_at_attempt numeric(12,2),
       transaction_id integer,
       detail text,
-      -- Delivery outcome, added with migrate_subscription_delivery.ts. Same reason.
+      -- Delivery outcome from migrate_subscription_delivery.ts. Same reason.
       delivery_status text,
       delivery_ref text,
       delivery_detail text,
       created_at timestamp NOT NULL DEFAULT now()
     );
-    -- The real guarantee, created exactly as migrate_subscription_dunning does.
+    -- The real guarantee, as created by migrate_subscription_dunning.
     CREATE UNIQUE INDEX subscription_billing_attempts_charged_cycle_idx
       ON subscription_billing_attempts (subscription_id, cycle_key)
       WHERE outcome = 'CHARGED';

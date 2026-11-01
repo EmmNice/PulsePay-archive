@@ -16,23 +16,15 @@ export interface FinConversation {
 }
 
 /**
- * How many turns of the CURRENT conversation the model sees.
- *
- * Was 12, which is about five exchanges — short enough that a customer who explained their situation
- * near the top of a conversation found Fin had forgotten it by the bottom, and had to repeat
- * themselves. 40 covers a long sitting without the prompt growing without bound.
- *
- * The turn count is not the only limit: `historyForModel` also applies a character budget, because 40
- * turns of short acknowledgements and 40 turns of long explanations are very different amounts of
- * prompt, and only one of them fits comfortably.
+ * How many turns of the current conversation the model sees. `historyForModel` also applies a
+ * character budget, since turn length varies widely.
  */
 export const MODEL_HISTORY_TURNS = 40;
 
 /**
  * Characters of history carried at most, oldest dropped first.
  *
- * A budget rather than a turn count, because that is what actually costs money and latency. Roughly
- * 6,000 tokens, which leaves ample room alongside the financial context in every model this runs on.
+ * Roughly 6,000 tokens, leaving room for the financial context in every model this runs on.
  */
 export const MODEL_HISTORY_CHARS = 24_000;
 
@@ -48,9 +40,8 @@ export async function ensureFinSchema(): Promise<void> {
           id            SERIAL PRIMARY KEY,
           user_id       VARCHAR NOT NULL,
           title         TEXT,
-          -- Set when the customer starts a new conversation. The old one is kept
-          -- rather than deleted: "I have moved on from this thread" is not the same
-          -- instruction as "destroy this".
+          -- Set when the customer starts a new conversation. The old one is kept, not
+          -- deleted: moving on from a thread is not a request to destroy it.
           closed_at     TIMESTAMPTZ,
           created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
           updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -205,27 +196,9 @@ export async function appendUserTurnWithHistory(
 /**
  * Write the real outcome of a confirmed action into the conversation.
  *
- * ## Why this exists
- *
- * The model is forbidden from claiming an action happened, because when it is composing a reply
- * nothing has happened yet. That rule was complete but one-sided: nothing ever told Fin when an
- * action DID happen, so on the next turn it knew only that a button had been offered. A customer who
- * tapped it and then asked "so is my budget set?" was talking to an assistant with no knowledge of
- * the thing it had just helped them do.
- *
- * The outcome is therefore persisted as an assistant turn, carrying the words the backend produced.
- * That makes it true in the only place that matters: it is in the history the model reads, so Fin
- * cannot contradict it, and it is in the transcript the customer can scroll back through.
- *
- * ## Why failures are written too
- *
- * A failure that is not recorded is a failure the model will later assume did not happen, and the
- * next best guess is that it succeeded. Recording it is what makes "that didn't go through" a
- * statement Fin can still make a minute later.
- *
- * Never throws. A conversation note is bookkeeping, and losing it must not turn a successful action
- * into an error response for the customer — the action really did happen, and reporting it as failed
- * would be the worse lie.
+ * Stored as an assistant turn with the backend's wording, so on later turns Fin knows whether the
+ * action succeeded or failed. Failures are recorded too, so Fin does not assume success.
+ * Never throws: losing the note must not turn a completed action into an error response.
  */
 export async function noteActionOutcome(
   userId: string,
@@ -277,9 +250,7 @@ export async function startNewConversation(userId: string): Promise<void> {
 
 export function historyForModel(turns: FinTurn[]): { role: "user" | "assistant"; text: string }[] {
   /*
-   * Newest-first accumulation, then reversed — so when the budget runs out it is the OLDEST turns
-   * that are dropped, never the most recent. Truncating from the wrong end would leave Fin holding
-   * the opening of a conversation and missing what the customer just said.
+   * Accumulate newest first, then reverse, so the oldest turns are dropped when the budget runs out.
    */
   const candidates = turns.slice(-MODEL_HISTORY_TURNS);
   const kept: { role: "user" | "assistant"; text: string }[] = [];
@@ -288,8 +259,7 @@ export function historyForModel(turns: FinTurn[]): { role: "user" | "assistant";
   for (let i = candidates.length - 1; i >= 0; i -= 1) {
     const turn = candidates[i]!;
     const cost = turn.text.length;
-    // Always keep at least the latest turn, whatever its size: a conversation with no last message
-    // is worse than one that is slightly over budget.
+    // Always keep the latest turn, even if it goes over budget.
     if (kept.length > 0 && cost > budget) break;
     budget -= cost;
     kept.push({ role: turn.role, text: turn.text });
@@ -308,24 +278,9 @@ export interface PriorConversation {
 }
 
 /**
- * What the customer discussed in their EARLIER conversations.
- *
- * ## Why this exists
- *
- * Opening a new chat wiped Fin's memory completely: history is per-conversation, so a customer who
- * had worked something out on Monday found Fin knew nothing about it on Tuesday and made them explain
- * it again. "He should remember what they discussed and how they settled it" is the requirement, and
- * a per-thread window cannot meet it however wide it is.
- *
- * ## Why a digest and not the whole transcript
- *
- * Carrying every past message would blow the prompt budget and bury the current question. What
- * actually carries over is the SUBJECT and the OUTCOME, so each earlier thread contributes its title
- * plus the last exchange in it — the question that was being resolved and the answer it reached. That
- * is enough for Fin to say "we went through this on Monday" and pick the thread back up, and it is
- * capped hard so a heavy user's history cannot crowd out their present one.
- *
- * Excludes the active conversation, whose turns are already supplied in full.
+ * A capped digest of the customer's earlier conversations: each thread's title and its last
+ * exchange, so Fin can recall what was discussed without carrying whole transcripts.
+ * Excludes the active conversation, whose turns are supplied in full.
  */
 export async function priorConversations(
   userId: string,

@@ -4,15 +4,9 @@
  *
  *   node scripts/update-rds-ca-bundle.mjs
  *
- * Run this when AWS rotates the RDS certificate authorities. They do rotate — the
- * previous generation expired in 2024 — and the bundle is vendored rather than fetched
- * at boot, so refreshing it is a deliberate, reviewable commit rather than a network
- * dependency in the startup path.
- *
- * The GLOBAL bundle is used rather than a regional one on purpose. The regional file is
- * smaller, but installing the wrong region produces a verification failure that reads
- * like a broken certificate instead of the wrong file, and moving the database between
- * regions is exactly the kind of change that would not think to update this.
+ * Run it when AWS rotates the RDS certificate authorities. The bundle is vendored so a refresh is a
+ * reviewable commit, not a network call at boot. The global bundle is used because a wrong regional
+ * file fails like a broken certificate, and a region move would not think to update it.
  */
 import { writeFileSync } from "node:fs";
 import path from "node:path";

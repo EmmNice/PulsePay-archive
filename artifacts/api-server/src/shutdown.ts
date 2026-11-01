@@ -4,28 +4,15 @@ import { pool } from "./db";
 import { logger } from "./lib/logger";
 
 /*
- * ── Graceful shutdown ─────────────────────────────────────────────────────────
- *
- * ECS sends SIGTERM to the old task when a new one is healthy, then SIGKILL after the
- * container stop timeout (40s in infra/lib/environment-stack.ts). Without a
- * handler Node exits on SIGTERM immediately, which drops in-flight requests — including a
- * transfer between its debit and the provider call, or between the provider's answer and
- * the status write — and cuts running cron passes mid-batch.
- *
- * On a signal this:
- *   1. reports 503 on /api/health so nothing new is routed here;
- *   2. stops cron jobs from starting new passes;
- *   3. stops accepting connections and closes idle keep-alive sockets, letting in-flight
- *      requests finish;
- *   4. waits for running cron passes, up to the grace period;
- *   5. closes the database pool and exits 0.
- *
- * SHUTDOWN_GRACE_MS must stay below the stop timeout, or SIGKILL lands first and the
- * work this exists to protect is cut anyway.
+ * Graceful shutdown. ECS sends SIGTERM, then SIGKILL after the stop timeout (40s in
+ * infra/lib/environment-stack.ts). Exiting at once would cut a transfer between its debit and the
+ * provider call, or a cron pass mid-batch. On a signal: report 503 on /api/health, stop new cron
+ * passes, stop accepting connections, wait for in-flight work up to the grace period, close the pool.
+ * SHUTDOWN_GRACE_MS must stay below the stop timeout.
  */
 const SHUTDOWN_GRACE_MS = Number(process.env.SHUTDOWN_GRACE_MS ?? 25_000);
 const POLL_MS = 250;
-/** Bounded: a client that is never released (a held advisory lock, a stuck query) must not stall exit. */
+/** Bounded so a client that is never released (held advisory lock, stuck query) cannot stall exit. */
 const POOL_END_TIMEOUT_MS = 3_000;
 
 let shuttingDown = false;
@@ -58,9 +45,8 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
     httpClosed = true;
   });
 
-  // A load balancer holds keep-alive sockets open. Each becomes idle once its in-flight request
-  // finishes, so idle sockets are closed repeatedly rather than once, or close() waits for the
-  // balancer's own idle timeout.
+  // Idle keep-alive sockets from the load balancer are closed repeatedly, as each request finishes,
+  // or close() waits for the balancer's own idle timeout.
   while ((!httpClosed || cronPassesRunningHere() > 0) && Date.now() < deadline) {
     httpServer.closeIdleConnections();
     await sleep(POLL_MS);

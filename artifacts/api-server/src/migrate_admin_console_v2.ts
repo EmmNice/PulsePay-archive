@@ -3,14 +3,10 @@ import { stepUpTableCommands } from "./staff/stepUp.js";
 import { homeContentTableCommands } from "./content/homeContent.js";
 
 /*
- * Columns for the admin console changes of 31 October 2026. Every statement is idempotent.
- *
- *   - audit lines carry the staff member's NAME and STAFF ID (they recorded neither);
- *   - a risk rating set by a person is marked as such, so the automatic recalculation stops
- *     silently replacing it;
- *   - home-screen content ("The Latest" cards) gets its own ordered, scheduled table, with images
- *     stored in S3 rather than as base64 inside a row;
- *   - step-up confirmation grants and codes for sensitive console actions.
+ * Admin console v2 columns and tables. Every statement is idempotent. Adds the staff name and staff
+ * ID to audit lines, marks manually set risk ratings so the automatic recalculation leaves them
+ * alone, adds the home-screen content table ("The Latest" cards, images in S3) and the step-up
+ * grant and code tables.
  */
 export function adminConsoleV2Commands(): string[] {
   return [

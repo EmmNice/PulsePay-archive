@@ -59,10 +59,9 @@ function stripProtocol(domain) {
 /**
  * The host the finished static build will be served from.
  *
- * This is not cosmetic: the domain is baked into the bundle and asset URLs
- * inside the Expo manifests, so a build made for the wrong host produces an app
- * that cannot load its own JavaScript. There is deliberately no default —
- * guessing would hand back a build that looks fine and fails on the device.
+ * The domain is baked into the bundle and asset URLs in the Expo manifests, so a
+ * build for the wrong host cannot load its own JavaScript. There is no default,
+ * because a guessed host gives a build that looks fine and fails on the device.
  */
 function getDeploymentDomain() {
   const configured =
@@ -281,8 +280,8 @@ async function downloadBundlesAndManifests(timestamp) {
   console.log('This may take several minutes for production builds...');
 
   try {
-    // Bundles are sequential — Metro can't handle both platforms simultaneously
-    // without stalling. Manifests are cheap and run in parallel after.
+    // Bundles run one at a time because Metro stalls on both platforms at once.
+    // Manifests are cheap and run in parallel afterwards.
     await downloadBundle('ios', timestamp);
     await downloadBundle('android', timestamp);
 

@@ -177,8 +177,8 @@ export async function applyComplianceRisk(userId: string): Promise<void> {
 
     if (!user) return;
     if (user.riskRating === "BLOCKED") return;
-    // A rating a compliance officer set by hand is a decision, not a cache: the automatic
-    // recalculation must not quietly replace it. It is released by setting it again by hand.
+    // The automatic recalculation never replaces a rating a compliance officer set by hand. Only
+    // another manual rating changes it.
     if (await ratingIsManual(userId)) return;
 
     let risk: RiskRating = "LOW";
@@ -223,9 +223,8 @@ export const enforceComplianceLimits = async (
 
     next();
   } catch (e) {
-    // Fail CLOSED. This guard sits on money-out routes; if we cannot read whether the account is
-    // blocked, we do not let the money go. (It used to call next() here, so a database blip
-    // silently switched compliance blocking off.)
+    // Fail closed: this guard is on money-out routes, so if the block status cannot be read the
+    // money does not go.
     console.error("[Compliance] enforceComplianceLimits error (fail-closed):", e);
     res.status(503).json({
       code: "COMPLIANCE_CHECK_UNAVAILABLE",

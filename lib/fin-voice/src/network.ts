@@ -1,8 +1,6 @@
 /*
- * What went wrong with a request, in terms that decide what to do next.
- *
- * The old rule was "anything that is not an HTTP error is a connection problem", which told
- * customers on a working but slow connection to check their internet. These kinds separate:
+ * What went wrong with a request, in terms that decide what to do next. A slow connection is not
+ * reported as offline.
  *   offline      the phone cannot reach PulsePay at all (confirmed by a health check);
  *   stalled      a connection opened but stopped delivering bytes;
  *   timeout      the request ran out of time overall;
@@ -69,7 +67,7 @@ export function isRetryable(kind: FailureKind): boolean {
 }
 
 /**
- * Wait before attempt `attempt` (1-based retry number): exponential with full jitter, so many phones
+ * Wait before attempt `attempt` (1-based retry number): exponential with jitter, so phones
  * recovering from the same outage do not retry in lockstep.
  */
 export function backoffMs(attempt: number, opts: { baseMs?: number; maxMs?: number; random?: () => number } = {}): number {
@@ -80,7 +78,7 @@ export function backoffMs(attempt: number, opts: { baseMs?: number; maxMs?: numb
   return Math.round(ceiling / 2 + random() * (ceiling / 2));
 }
 
-/** What the customer is told when Fin could not answer, by kind. Honest about whose side it is. */
+/** What the customer is told when Fin could not answer, by kind, saying whose side the fault is on. */
 export function finFailureMessage(kind: FailureKind, serverReply?: string | null): string {
   if (serverReply && serverReply.trim()) return serverReply;
   switch (kind) {

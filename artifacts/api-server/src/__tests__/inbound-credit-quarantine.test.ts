@@ -106,16 +106,14 @@ beforeAll(async () => {
       last_name text,
       kyc_tier integer DEFAULT 2,
       account_type text DEFAULT 'individual',
-      -- The Premium VIP (Ultimate) grant. The inbound-credit path resolves the balance cap via
-      -- balanceCapForWallet, which selects these, so their absence fails the query rather than the
-      -- behaviour under test. Mirrors lib/db users + migrate_limit_upgrade.ts.
+      -- Premium VIP (Ultimate) grant, selected by balanceCapForWallet on the inbound-credit
+      -- path. Mirrors lib/db users and migrate_limit_upgrade.ts.
       premium_vip_daily_ngn numeric(14,2),
       premium_vip_per_txn_ngn numeric(14,2),
       premium_vip_balance_uncapped boolean NOT NULL DEFAULT false,
       onboarding_step text DEFAULT 'COMPLETE',
-      -- Post No Debit. Mirrors migrate_pnd.ts. Present because the inbound credit path now
-      -- reads it to decide whether to bank the money or hold it in escrow, so its absence
-      -- fails the query rather than the behaviour under test.
+      -- Post No Debit, from migrate_pnd.ts. The inbound credit path reads it to decide
+      -- whether to bank the money or hold it in escrow.
       pnd_restricted_at timestamp,
       postal_code                   varchar
     );
@@ -125,9 +123,8 @@ beforeAll(async () => {
       balance numeric(10,2) NOT NULL DEFAULT '0.00',
       currency text NOT NULL DEFAULT 'NGN'
     );
-    -- Matches the model. wallet_transaction_reference is a defaultRandom() uuid in
-    -- Drizzle, so a default is needed here too. pgcrypto is unavailable in PGlite, but
-    -- gen_random_uuid() is built in from PG13 onwards, which is what this runs.
+    -- wallet_transaction_reference is a defaultRandom() uuid in Drizzle. PGlite lacks
+    -- pgcrypto, but gen_random_uuid() is built in from PG13.
     CREATE TABLE transactions (
       id serial PRIMARY KEY,
       wallet_transaction_reference uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),

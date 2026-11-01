@@ -46,8 +46,7 @@ interface QueueCounts {
 }
 
 /*
- * One list of views, like a helpdesk sidebar: the two work views first (nobody has it / I have
- * it), then the queue by state. Each shows its count, so there is no second set of summary cards.
+ * Sidebar views: unassigned and mine first, then the queue by state. Each shows its own count.
  */
 const VIEWS: { key: QueueFilter; label: string; count: (c: QueueCounts) => number | undefined }[] = [
   { key: "unassigned", label: "Unassigned", count: (c) => c.unassigned },

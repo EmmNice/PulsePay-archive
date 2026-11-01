@@ -1,15 +1,8 @@
 /*
- * Fin's financial intelligence, assembled for one message.
- *
- *   profile.ts    who the customer is financially, with the source of every figure
- *   planner.ts    what the question needs; deterministic calculations; what is missing
- *   knowledge/    curated, sourced, dated financial knowledge
- *   brief.ts      the analysis as a prompt section, a fallback reply, and a provenance note
- *   truth.ts      the reply check: no untraceable figures, no false claims of success
- *   routing.ts    which model answers
- *
- * Everything here is pure except for the inputs the route already reads, so it runs the same in
- * the chat route, the tests and the benchmark.
+ * Fin's financial intelligence, assembled for one message: profile.ts (sourced figures), planner.ts
+ * (calculations and gaps), knowledge/ (curated facts), brief.ts (prompt section and fallback),
+ * truth.ts (reply check) and routing.ts (model choice). All pure apart from the route's inputs, so it
+ * runs the same in the chat route, the tests and the benchmark.
  */
 
 import type { FinancialContext } from "../../ai/prompts/fin.js";

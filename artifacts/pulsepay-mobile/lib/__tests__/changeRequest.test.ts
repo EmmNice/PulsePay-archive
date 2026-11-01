@@ -110,9 +110,8 @@ describe('the mirror has not drifted', () => {
 
   it('has one rule set, and both apps take it from the shared package', () => {
     /*
-     * The two copies had drifted: web did not know PROCESSING, the status the server sets while an
-     * administrator applies a request, so it treated an in-flight request as finished. The rules now
-     * live once, in @workspace/change-requests. Each app keeps only its own upload code.
+     * The change-request rules live once, in @workspace/change-requests, so web and mobile agree on
+     * statuses such as PROCESSING. Each app keeps only its own upload code.
      */
     const web = read('artifacts/pulsepay-web/src/features/profile/changeRequestLogic.ts');
     const mobile = read('artifacts/pulsepay-mobile/lib/changeRequestLogic.ts');

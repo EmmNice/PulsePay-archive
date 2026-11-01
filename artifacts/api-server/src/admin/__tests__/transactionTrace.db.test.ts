@@ -76,16 +76,14 @@ beforeAll(async () => {
       gateway_reference text,
       refund_status text,
       refund_reason text,
-      -- Mirrors the model: drizzle SELECTs every column, so a column in the schema and
-      -- absent here fails every query in this file with "column does not exist".
+      -- Mirrors the model, as drizzle selects every declared column.
       refund_requested_by varchar,
       refund_requested_at timestamp,
       refund_actioned_by varchar,
       refund_actioned_at timestamp,
       stuck_escalated_at timestamp,
-      -- Mirrors the model: drizzle SELECTs every declared column, so a short table fails reads
-      -- as well as writes. public_reference is the customer-facing reference and
-      -- refund_transaction_id links a refund credit to the transfer that caused it.
+      -- Mirrors the model. public_reference is the customer-facing reference and
+      -- refund_transaction_id links a refund credit to its transfer.
       public_reference text,
       refund_transaction_id integer,
       created_at timestamp DEFAULT now()
@@ -138,8 +136,7 @@ beforeAll(async () => {
       state text,
       response_status integer,
       response_body text,
-      -- Mirrors the model: drizzle SELECTs every declared column, so a column present in
-      -- the schema and absent here fails reads as well as writes.
+      -- Mirrors the model, as drizzle selects every declared column.
       money_ref text,
       created_at timestamp DEFAULT now(),
       settled_at timestamp
@@ -218,14 +215,10 @@ beforeAll(async () => {
       processed_at timestamp
     );
     /*
-     * Where a bill's wholesale cost actually lives. There is no provider-cost table: recordProviderCost
-     * books the provider's own figure here as type bill_provider_cost, with reference_id holding the
-     * transaction id as text.
-     *
-     * This table has to be real in this suite rather than absent, because the bill panel's queries are
-     * individually guarded so the whole trace cannot be lost to one failed lookup. A missing table would
-     * therefore be swallowed and the panel would report "no cost recorded" - indistinguishable from a
-     * genuine absence, and the same silent-empty-result bug the detector queries already had once.
+     * A bill's wholesale cost lives here: recordProviderCost books it as type
+     * bill_provider_cost with reference_id holding the transaction id as text.
+     * The bill panel swallows lookup errors, so without this table it would
+     * silently report no cost recorded.
      */
     CREATE TABLE platform_revenue (
       id             serial PRIMARY KEY,
@@ -471,12 +464,9 @@ describe("the actions offered match the transfer's actual state", () => {
 
   it("points force-reconcile at the approval workflow, and still names the right customer", async () => {
     /*
-     * The endpoint changed but the property did not: correcting a discrepancy must go through a second
-     * pair of eyes, and it must land on the customer who actually owns the wallet this row moved.
-     *
-     * The direct PATCH is retired — it applied the change immediately. The customer now travels in the
-     * request body, so `ownerUserId` has to be on the trace: a console left to infer it from whichever
-     * side of a transfer happens to be populated could raise the adjustment against the wrong person.
+     * Correcting a discrepancy needs a second approver and must land on the wallet owner. The customer
+     * is sent in the request body, so the trace must carry `ownerUserId`; guessing from one side of a
+     * transfer could charge the wrong person.
      */
     await seedTransferWithReleasedWebhook();
     const trace = (await traceTransaction(5001))!;

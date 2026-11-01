@@ -36,9 +36,9 @@ export interface BankControlDefaults {
   kyc_lookup_fee: number;
   outbound_fee_flat_rate: number;
   /*
-   * PulsePay-to-PulsePay pricing — its own transfer type, priced apart from bank transfers
-   * (admin_pricing_tiers / outbound_fee_flat_rate are untouched by these). See pricing.ts
-   * `quoteP2PTransferFee`. Defaults keep today's behaviour: every PulsePay transfer is free.
+   * PulsePay-to-PulsePay pricing, priced apart from bank transfers (admin_pricing_tiers and
+   * outbound_fee_flat_rate do not apply). See pricing.ts `quoteP2PTransferFee`. By default every
+   * PulsePay transfer is free.
    *   p2p_pricing_mode          "free" (unlimited, no fee ever) | "allowance"
    *   p2p_free_daily_allowance  free PulsePay transfers per customer per day, in "allowance" mode
    *   p2p_fee_after_allowance   naira charged per transfer once the day's allowance is used

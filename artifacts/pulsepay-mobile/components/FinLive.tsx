@@ -12,10 +12,8 @@ import { finStatusLine } from '@/lib/finAsk';
 type Phase = 'listening' | 'thinking' | 'speaking' | 'paused' | 'error';
 
 /**
- * Live ends by itself after this long with SILENCE: nothing heard from the customer. It is not a
- * limit on how long anyone may talk; every word heard restarts it. Voice assistants use the same
- * pattern: a no-input timeout of several seconds, and a short pause (here 1.6 s, set in
- * finVoice) to tell that a sentence has ended.
+ * Live ends after this long with nothing heard. Every word heard restarts it. The end-of-sentence
+ * pause (1.6 s) is set in finVoice.
  */
 export const LIVE_SILENCE_LIMIT_MS = 10_000;
 
@@ -65,9 +63,8 @@ export function FinLive({
   const stopRef = useRef<() => void>(() => {});
   const pulse = useRef(new Animated.Value(0)).current;
   /*
-   * The parent passes a new `ask` on every render (each message re-renders the Fin screen). Held
-   * in a ref so the listening loop is not torn down and restarted each time, which is what made
-   * Live start and stop on its own.
+   * The parent passes a new `ask` on every render. Held in a ref so the listening loop is not torn
+   * down and restarted each time.
    */
   const askRef = useRef(ask);
   askRef.current = ask;
@@ -121,7 +118,7 @@ export function FinLive({
     const myTurn = fresh ? ++turn.current : turn.current;
     stopSpeaking();
     setError(null);
-    // Ten seconds of silence ends Live. Re-armed by every word heard, so talking never runs it out.
+    // Re-armed by every word heard.
     const armSilence = () => {
       clearSilence();
       waitingSince.current = Date.now();
@@ -162,8 +159,8 @@ export function FinLive({
             setPhase('paused');
             return;
           }
-          // The phone's recogniser gives up after a few quiet seconds. Keep listening until there
-          // have been 10 seconds of silence, so the customer has time to answer Fin.
+          // The phone's recogniser stops after a few quiet seconds, so restart it until
+          // LIVE_SILENCE_LIMIT_MS has passed.
           if (Date.now() - waitingSince.current < LIVE_SILENCE_LIMIT_MS) {
             startListening(false);
             return;
@@ -225,8 +222,7 @@ export function FinLive({
       stopRef.current();
       return;
     }
-    // Tapping while Fin is still working stops that question and listens again (startListening stops
-    // Fin, which also cancels the request on its way).
+    // Tapping while Fin is working cancels the request and listens again (startListening stops Fin).
     startListening();
   };
 

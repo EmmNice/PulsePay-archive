@@ -100,7 +100,7 @@ describe("a savings target", () => {
 
   it("creates the goal ATTACHED to that Vault when a deadline was given", () => {
     // A goal's progress and its "fully funded" alert both read the linked Vault. Unlinked, it does
-    // neither — which is why four unlinked goals sat inert and undeletable.
+    // neither.
     const actions = proposeActions({ message: "help me save 500k in 6 months", now: NOW });
     const goal = actions[0]!.payload.goal as { targetDate: string } | undefined;
     expect(goal).toBeTruthy();
@@ -319,8 +319,8 @@ describe("nothing that moves money is ever proposable", () => {
     ];
     for (const message of messages) {
       for (const a of proposeActions({ message, now: NOW })) {
-        // The ONLY endpoint a proposal can carry. There is no parameter through which a
-        // money-moving path could be supplied — the value is written in one place in actions.ts.
+        // The only endpoint a proposal can carry. No parameter can supply a money-moving path; the
+        // value is written in one place in actions.ts.
         expect(a.endpoint).toBe(`/api/fin/actions/${a.id}/confirm`);
         expect(SAFE_FIN_ACTIONS as readonly string[]).toContain(a.kind);
       }
@@ -345,9 +345,8 @@ describe("the instruction given to Fin about a proposal", () => {
   });
 
   it("also tells Fin not to contradict an outcome that really happened", () => {
-    // The other half of the rule. Actions now execute for real and the outcome is written into the
-    // conversation, so an instruction that only ever said "never claim it happened" would make Fin
-    // deny something it had just helped the customer do.
+    // Actions execute and their outcome is written into the conversation, so Fin must not deny an
+    // action it has just helped the customer complete.
     const instruction = buildActionInstruction(
       proposeActions({ message: "set my airtime budget to 8000", now: NOW }),
     );

@@ -1,23 +1,10 @@
 /**
- * Ask the DATABASE whether one account number can still belong to two customers.
+ * Check that the production database enforces one customer per active account number.
  *
- * WHY A SEPARATE SCRIPT AND NOT JUST A TEST
- * ─────────────────────────────────────────────────────────────────────────────
- * The tests prove the constraint works. They cannot prove it EXISTS in production,
- * because they run against a throwaway Postgres they created themselves. The first
- * attempt at this constraint shipped inside a migration that was allowed to warn and
- * continue when duplicates blocked it — so on every database that actually had the
- * defect, the index was never created, the boot log said so once, and nobody saw it.
- *
- * This script asks the real database three questions and exits non-zero on any of them,
- * so it can gate a release rather than decorate a log:
- *
- *   1. Does the unique index on active account numbers exist?
- *   2. Does the unique index on active accounts-per-customer exist?
- *   3. Are there any active duplicates right now?
- *
- * Read-only. It changes nothing and resolves nothing — `runAccountUniquenessMigration`
- * does the resolving, at boot. This only reports.
+ * Tests run against a throwaway Postgres, so they cannot show the constraint exists in production,
+ * where the boot migration only warns if duplicates block the index. This exits non-zero if either
+ * unique index is missing or any active duplicates exist, so it can gate a release.
+ * Read-only; `runAccountUniquenessMigration` does the resolving at boot.
  *
  * Usage:
  *   pnpm --filter @workspace/api-server run verify:account-uniqueness
@@ -35,7 +22,7 @@ interface Row {
 async function main(): Promise<number> {
   const failures: string[] = [];
 
-  // ── 1 & 2. The indexes, as the database reports them ──────────────────────
+  // The indexes, as the database reports them.
   const { rows: indexes } = await pool.query<Row>(
     `SELECT indexname, indexdef FROM pg_indexes
       WHERE tablename = 'virtual_accounts' AND indexname = ANY($1::text[]);`,
@@ -50,11 +37,8 @@ async function main(): Promise<number> {
       continue;
     }
     /*
-     * Existing is not sufficient: a non-unique index of the same name would satisfy a
-     * naive presence check while enforcing nothing at all. And it must be PARTIAL on
-     * `is_active`, because a total unique index would be a different (and wrong)
-     * constraint — retired rows are kept as financial evidence and must be allowed to
-     * duplicate a number that has since been reissued.
+     * The index must be unique and partial on `is_active`. Retired rows are kept as financial
+     * evidence and may share a number that has since been reissued.
      */
     if (!/CREATE UNIQUE INDEX/i.test(def)) {
       failures.push(`${name} exists but is NOT UNIQUE — it enforces nothing. Definition: ${def}`);
@@ -68,7 +52,7 @@ async function main(): Promise<number> {
     console.log(`✓ ${name}: ${def}`);
   }
 
-  // ── 3. The data itself ────────────────────────────────────────────────────
+  // Active duplicates in the data.
   const { rows: dupNumbers } = await pool.query<Row>(`
     SELECT account_number,
            COUNT(*)                AS active_rows,
@@ -128,9 +112,6 @@ main()
   .catch(async (err) => {
     console.error("[verify:account-uniqueness] failed to run:", err?.message ?? err);
     await pool.end().catch(() => {});
-    /*
-     * Exit 1 on an error too. "I could not check" is not "it is fine" — a release gate
-     * that passes when it cannot reach the database is not a gate.
-     */
+    // Fail the gate when the check itself could not run.
     process.exit(1);
   });

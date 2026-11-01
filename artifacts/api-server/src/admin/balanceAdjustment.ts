@@ -1,40 +1,18 @@
 /**
  * Who may request a manual balance adjustment, and who may approve one.
  *
- * ## Why this is a separate, pure module
- *
- * Creating money by hand is the highest-risk action in the product. The rules below are the whole
- * control, so they are written as pure functions over plain data: no database, no Express, no clock.
- * That means every branch — including the ones that must never fire — can be asserted directly instead
- * of being inferred from an HTTP response.
- *
- * ## The rules
- *
- * **Four eyes by default.** A request is raised by one authorised administrator and approved by a
- * different one. The requester cannot approve their own request, which is the entire point: it stops a
- * single compromised or dishonest account from moving money on its own say-so.
- *
- * **Super Admin is the final financial authority.** A Super Admin may approve their own request, and may
- * act on any pending request regardless of the normal flow. When that happens it is recorded as an
- * override, naming the rule that was bypassed — an override that is not visibly an override is worse
- * than no control at all, because it looks like a normal approval in the audit trail.
- *
- * **Test actors can rehearse but never execute.** Developers and testers need to walk the whole
- * workflow. They may do so against customers that are themselves test accounts. They may never approve
- * an adjustment against a real customer, and in production they may not approve at all. These two checks
- * sit ABOVE the Super Admin override on purpose: a Super Admin flag on a test account does not buy a way
- * through, because otherwise the safest-sounding account in a sandbox becomes the most dangerous one.
- *
- * **Already-decided is not overridable.** Re-approving an executed adjustment would move the money
- * twice. That is arithmetic, not policy, so no role can override it.
+ * Pure functions with no database, Express or clock, so every branch can be tested directly.
+ * Approval needs a second administrator. A Super Admin may self-approve or approve an expired
+ * request, recorded as an override naming the bypassed rule. Test actors may only act on test
+ * customers and never in production, and this is checked before any override. A request that is
+ * no longer pending cannot be approved by anyone.
  */
 
 export type AdjustmentDirection = "CREDIT" | "DEBIT";
 
 /**
- * `EXECUTED` means approved AND applied, in one transaction. There is deliberately no APPROVED-but-not-
- * applied state: a window in which an approval exists and the money has not moved is a window in which
- * nobody can say whether the customer was paid.
+ * `EXECUTED` means approved and applied in one transaction. There is no approved-but-unapplied
+ * state, so it is always clear whether the customer was paid.
  */
 export type AdjustmentState = "PENDING" | "EXECUTED" | "REJECTED" | "EXPIRED";
 
@@ -81,10 +59,7 @@ export type DecisionVerdict =
   | { ok: false; reason: DecisionRefusal };
 
 /**
- * Final financial authority. Only Super Admin holds it.
- *
- * Kept as its own predicate rather than inlined so that "who can override" has exactly one definition.
- * Finance Admins move money through the normal flow; they do not get to skip the second pair of eyes.
+ * Final financial authority, held only by Super Admin. The single definition of who can override.
  */
 export function hasFinalFinancialAuthority(actor: AdjustmentActor): boolean {
   return !!actor.isSuperAdmin;
@@ -119,8 +94,7 @@ function expired(request: AdjustmentRequestView, now: Date): boolean {
 /**
  * May this actor approve and execute this request, and is it an override?
  *
- * Check order is the security design, not tidiness. The absolute prohibitions come first so that no
- * later allowance can reach past them.
+ * Check order matters: absolute prohibitions come first so no later allowance can bypass them.
  */
 export function decideApproval(ctx: DecisionContext): DecisionVerdict {
   const { request, actor, customerIsTestAccount, production } = ctx;
@@ -130,16 +104,14 @@ export function decideApproval(ctx: DecisionContext): DecisionVerdict {
   if (!isAuthorisedForAdjustments(actor)) return { ok: false, reason: "INSUFFICIENT_ROLE" };
 
   /*
-   * Above the override on purpose. A test actor holding the Super Admin flag is exactly the account an
-   * attacker — or an honest mistake in a seeding script — would reach for, so the test rules are not
-   * something any role can buy past.
+   * Checked before the override so a test account with the Super Admin flag cannot bypass it.
    */
   if (actor.isTestActor && production) return { ok: false, reason: "TEST_ACTOR_IN_PRODUCTION" };
   if (actor.isTestActor && !customerIsTestAccount) {
     return { ok: false, reason: "TEST_ACTOR_REAL_CUSTOMER" };
   }
 
-  // Not policy but arithmetic: approving twice would move the money twice. No role overrides this.
+  // Approving twice would move the money twice, so no role overrides this.
   if (request.state !== "PENDING") return { ok: false, reason: "NOT_PENDING" };
 
   const overrides: OverrideKind[] = [];
@@ -162,12 +134,8 @@ export function decideApproval(ctx: DecisionContext): DecisionVerdict {
 /**
  * May this actor reject the request?
  *
- * Deliberately more permissive than approval in one respect: the requester may reject their own request.
- * That is a withdrawal, it moves no money, and forbidding it would leave stale requests that nobody is
- * able to clear. It is still recorded, and it still requires the role.
- *
- * Test-actor limits still apply. A tester rejecting a real customer's pending adjustment moves no money
- * either, but it does destroy a real finance decision, and that is not theirs to destroy.
+ * Unlike approval, the requester may reject their own request, since that moves no money. The role
+ * and test-actor limits still apply.
  */
 export function decideRejection(ctx: DecisionContext): DecisionVerdict {
   const { request, actor, customerIsTestAccount, production } = ctx;

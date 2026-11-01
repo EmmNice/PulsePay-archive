@@ -48,8 +48,8 @@ describe("the balance effect of a row comes from the row", () => {
   });
 
   it("captures an internal movement, which spending figures deliberately exclude", () => {
-    // A vault deposit is not spending, but it absolutely moves the wallet balance. Reusing the
-    // spending rules here would under-account by every such transfer.
+    // A vault deposit is not spending but does move the wallet balance, so the spending rules
+    // would under-account by every such transfer.
     const deposit = tx({
       type: "vault_deposit",
       availableBalanceBefore: "8500.00",
@@ -122,8 +122,8 @@ describe("a change that is fully explained is reported as such", () => {
 
 describe("a change that is NOT fully explained says so, and does not close the gap", () => {
   it("reports the remainder rather than absorbing it", () => {
-    // The brief's case: ₦2,000 of movements against a ₦2,750 fall. The missing ₦750 must be
-    // stated, not attributed to something plausible.
+    // ₦2,000 of movements against a ₦2,750 fall: the missing ₦750 must be stated, not attributed
+    // to something plausible.
     const partial = tx({
       amount: "2000.00",
       availableBalanceBefore: "10000.00",

@@ -61,9 +61,8 @@ export default function OnboardingProfileScreen() {
   const editing = statusQ.data?.complete === true;
 
   /*
-   * Not past the contact codes yet? Then this is the wrong screen. The server would refuse the
-   * form ("Verify your email address and phone number before continuing") after the customer had
-   * filled it all in — send them to the code they still owe instead.
+   * Customers who have not finished the contact codes go to the code they still owe; the server
+   * would refuse this form until then.
    */
   const step = statusQ.data?.step;
   const contactsPending = !editing && (step === 'ACCOUNT' || step === 'VERIFY');
@@ -163,9 +162,8 @@ export default function OnboardingProfileScreen() {
         return;
       }
       /*
-       * Registration ends here. BVN is not part of creating an account: it is the tier upgrade a
-       * customer does after signing in, from the Verify screen. So this goes to the app — whose
-       * first stop is still the PIN setup if there is no PIN yet — never into a BVN step.
+       * Registration ends here. BVN is a later tier upgrade from the Verify screen, so this goes to
+       * the app (PIN setup first if needed), never a BVN step.
        */
       void data;
       router.replace('/(tabs)');

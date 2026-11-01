@@ -8,51 +8,17 @@ const require = createRequire(import.meta.url);
 const MOBILE = path.resolve(__dirname, "..");
 
 /**
- * A throwaway harness for LOOKING at the mobile components in a browser.
+ * Development harness that renders mobile components in a browser via react-native-web.
  *
- * ## Why this exists
- *
- * I had been telling the customer "there is no React Native renderer here" and
- * shipping card artwork verified only by type-checking. That is true of a device
- * build and false of the components themselves: `react-native-web` is already a
- * dependency of this app, and every native module the card visuals touch —
- * `expo-linear-gradient`, `react-native-svg`, `@expo/vector-icons` — ships a web
- * implementation. The pixels were reachable all along, so claiming otherwise was a
- * failure of effort rather than a limitation of the environment.
- *
- * ## What it does and does NOT prove
- *
- * `react-native-web` compiles StyleSheet to CSS, so it is not Yoga on real
- * hardware. Shadows, `aspectRatio` rounding, and font metrics can all differ.
- *
- * What it DOES verify is exactly what was at risk on this card: whether the EMV
- * chip reads as a chip, whether the 16-digit PAN fits on one line at
- * `letterSpacing: 2.4`, whether the four-column bottom row (holder / expiry / CVV
- * / network mark) collides at phone width, and whether the gradient reads as
- * brushed metal or as flat colour. Those are layout and composition questions, and
- * CSS answers them well enough to catch a mistake.
- *
- * It must NOT be presented to the customer as "tested on a device".
- *
- * ## Why it lives inside the mobile package
- *
- * pnpm gives each package an isolated `node_modules`. A harness in the repo root
- * cannot resolve `react`, `react-dom` or `react-native-web` at all; from here they
- * resolve normally.
- *
- * Gitignored. This is a development tool, not part of the app.
+ * It checks layout and composition only. react-native-web compiles StyleSheet to CSS, not Yoga,
+ * so shadows, `aspectRatio` rounding and font metrics can differ from a device; it is not a device test.
+ * It lives in the mobile package because pnpm isolates `node_modules` per package. Gitignored.
  */
 /**
- * Transform JSX that lives inside `.js` files in node_modules.
+ * Transform JSX inside `.js` files in node_modules (for example `expo-linear-gradient`).
  *
- * Several Expo and RN packages ship JSX in files named `.js` — `expo-linear-gradient`
- * renders `<NativeLinearGradient/>` from `LinearGradient.js`, for example. esbuild can
- * be told to treat `.js` as JSX (see `optimizeDeps.esbuildOptions`), but that only
- * applies to PRE-BUNDLED dependencies, and these are deliberately excluded from
- * pre-bundling so the aliases apply. During `vite build` they therefore reach Rollup
- * raw, which parses `.js` as plain JavaScript and fails on the first `<`.
- *
- * Metro does not hit this because it runs Babel over node_modules by default.
+ * `optimizeDeps.esbuildOptions` only covers pre-bundled dependencies, and these are excluded from
+ * pre-bundling so the aliases apply, so without this Rollup fails on the first `<`.
  */
 function jsxInNodeModules(): Plugin {
   return {
@@ -61,9 +27,9 @@ function jsxInNodeModules(): Plugin {
     async transform(code, id) {
       if (!id.includes("node_modules")) return null;
       if (!/\.js($|\?)/.test(id)) return null;
-      // Cheap guard: only pay for the transform on files that actually contain JSX.
+      // Skip files without JSX.
       if (!/<[A-Za-z]/.test(code)) return null;
-      // Signature is (code, filename, options) — the filename is positional.
+      // The filename is the second positional argument.
       const result = await esbuildTransform(code, id, {
         loader: "jsx",
         jsx: "automatic",
@@ -77,31 +43,17 @@ export default defineConfig({
   root: __dirname,
   plugins: [jsxInNodeModules(), react()],
   /*
-   * `__DEV__`, which Metro injects and Vite does not.
-   *
-   * Several Expo packages read it at module scope — `expo-modules-core` does
-   * `if (__DEV__ && typeof process.env.EXPO_OS === "undefined")` — so the SSR bundle threw
-   * `ReferenceError: __DEV__ is not defined` on import as soon as the harness rendered a component
-   * whose graph reached one. The card scenes never did, which is why this only surfaced when the PIN
-   * scene pulled in the biometric hook.
-   *
-   * `false`, because a render harness is checking production layout. `true` would additionally enable
-   * dev-only warnings and prop validation, which is noise here and can change nothing about geometry.
+   * Metro injects `__DEV__` and Vite does not; Expo packages such as `expo-modules-core` read it at
+   * module scope. `false` because the harness checks production layout.
    */
   define: { __DEV__: "false" },
   resolve: {
     alias: [
-      // The whole point: RN primitives resolve to their DOM implementations.
+      // RN primitives resolve to their DOM implementations.
       { find: /^react-native$/, replacement: "react-native-web" },
       /*
-       * react-native-svg, pinned to its WEB build.
-       *
-       * Its package `main` points at the native implementation, which imports
-       * `react-native` — Flow-typed source esbuild cannot parse. The package ships
-       * a `ReactNativeSVG.web.js` beside it that renders real `<svg>` elements
-       * instead, but nothing selects it here: `extensions` ordering only applies to
-       * extensionless imports, and this is a bare package specifier. Metro picks it
-       * via its own platform resolution; Vite has to be told.
+       * Pin react-native-svg to its web build. Its `main` imports Flow-typed `react-native`, and
+       * `extensions` ordering does not apply to a bare package specifier.
        */
       {
         find: /^react-native-svg$/,
@@ -110,62 +62,28 @@ export default defineConfig({
         }),
       },
       /*
-       * `@expo/vector-icons`, shimmed.
-       *
-       * It pulls in expo-font -> expo-modules-core, which does
-       * `import { TurboModuleRegistry } from 'react-native'`. That export is the
-       * native module bridge and does not exist in react-native-web, so the real
-       * package genuinely cannot load in a browser.
-       *
-       * The shim uses Feather's own path data at the same viewBox and stroke width,
-       * so icons occupy the correct space. See the file for why substituting them
-       * does not weaken what this harness is checking.
+       * `@expo/vector-icons` needs `TurboModuleRegistry`, which react-native-web lacks. The shim
+       * draws Feather's path data at the same viewBox and stroke width.
        */
       { find: /^@expo\/vector-icons$/, replacement: path.resolve(__dirname, "vector-icons-shim.tsx") },
       /*
-       * `expo-router`, shimmed to inert navigation.
-       *
-       * It is published as CommonJS and defines `exports` at module scope, which in this ESM
-       * bundle throws `exports is not defined in ES module scope` — and because there is ONE
-       * bundle, that failure takes down every scene rather than just the one that imported it.
-       *
-       * Any component with a "View subscriptions" or "Done" button reaches it. Navigation is the
-       * one thing this harness can never exercise anyway: no navigator is mounted and there is
-       * nowhere to go. See the shim for why substituting it verifies nothing less.
+       * `expo-router` is CommonJS and throws `exports is not defined` in this ESM bundle, which
+       * breaks every scene. The harness mounts no navigator, so an inert shim loses nothing.
        */
       { find: /^expo-router$/, replacement: path.resolve(__dirname, "expo-router-shim.ts") },
       /*
-       * `lib/secureStorage`, shimmed to an in-memory Map.
-       *
-       * It reaches for expo-secure-store (Keychain / Keystore), which lands back on
-       * expo-modules-core and TurboModuleRegistry. Every call is behind a dynamic
-       * `import()`, but esbuild's dependency scan follows those too, so the whole
-       * graph fails to build.
-       *
-       * `ThemeContext` reads the appearance preference through it and `useColors`
-       * reads ThemeContext — so without this, nothing that calls `useColors` renders
-       * at all, which is every component worth looking at. Storage is not what this
-       * harness verifies.
-       *
-       * MUST come before the general `@/` rule below: Vite applies aliases in order.
+       * `lib/secureStorage` uses expo-secure-store, which needs TurboModuleRegistry; ThemeContext and
+       * therefore `useColors` depend on it, so it is replaced with an in-memory Map.
+       * Must come before the general `@/` rule: Vite applies aliases in order.
        */
       {
         find: /^@\/lib\/secureStorage$/,
         replacement: path.resolve(__dirname, "secure-storage-shim.ts"),
       },
       /*
-       * `useScreenLayout`, pinned to Android.
-       *
-       * `computeScreenLayout` branches on the platform and the `web` branch carries different numbers
-       * — `tabBarClearance` is 34 there against 106 on Android. Under react-native-web `Platform.OS`
-       * is `'web'`, so without this every measurement of native edge spacing is taken from a code
-       * path no handset runs.
-       *
-       * This is not cosmetic for the harness: the first measurement of the card-gate PIN sheet
-       * reported the 0 key 56px behind the tab bar WITH the fix applied, because the panel had
-       * reserved the web value. Broken and fixed measure identically on that branch.
-       *
-       * MUST come before the general `@/` rule below: Vite applies aliases in order.
+       * Pin `useScreenLayout` to Android. Under react-native-web `Platform.OS` is `'web'`, whose
+       * branch uses different values (`tabBarClearance` 34 instead of 106 on Android).
+       * Must come before the general `@/` rule: Vite applies aliases in order.
        */
       {
         find: /^@\/hooks\/useScreenLayout$/,
@@ -175,13 +93,8 @@ export default defineConfig({
       { find: /^@\//, replacement: `${MOBILE}/` },
     ],
     /*
-     * `.web.*` FIRST, which is the whole mechanism react-native-web relies on.
-     *
-     * Packages like react-native-svg ship both a native implementation (which
-     * imports `react-native` — Flow-typed source no plain bundler can parse) and a
-     * `.web.js` sibling that imports `react-native-web` instead. Without `.web.js`
-     * ahead of `.js` here, the native file wins and esbuild dies on the Flow
-     * syntax. This is the same resolution order Metro applies for the web target.
+     * `.web.*` first, as Metro does for the web target, so packages pick their react-native-web
+     * sibling instead of the Flow-typed native file.
      */
     extensions: [
       ".web.tsx",
@@ -196,43 +109,26 @@ export default defineConfig({
     ],
   },
   /*
-   * Bundle every dependency into the SSR output instead of externalising it.
-   *
-   * Vite leaves node_modules external for SSR by default, so node would load
-   * `expo-linear-gradient/build/LinearGradient.js` directly — raw JSX in a `.js`
-   * file, which node cannot parse. Inlining them routes each one through the
-   * `jsxInNodeModules` transform above, and through the react-native → react-native-web
-   * alias, which is the entire point of this harness.
+   * Bundle every dependency into the SSR output so each goes through `jsxInNodeModules` and the
+   * react-native-web alias; node cannot parse the raw JSX in their `.js` files.
    */
   ssr: { noExternal: true },
   optimizeDeps: {
     include: ["react", "react-dom", "react-dom/client", "react-native-web"],
     /*
-     * RN-ecosystem packages are deliberately NOT pre-bundled.
-     *
-     * esbuild's pre-bundle pass does its own module resolution and does not honour
-     * the aliases above, so including them here made it follow each package's
-     * native entry point straight back into Flow-typed `react-native` source and
-     * die. Excluding them routes each import through Vite's normal transform
-     * pipeline, where the aliases apply.
+     * Not pre-bundled: esbuild's pre-bundle pass ignores the aliases above and follows native
+     * entry points into Flow-typed `react-native` source.
      */
     exclude: ["react-native-svg", "@expo/vector-icons", "expo-linear-gradient"],
-    // Expo packages ship JSX inside .js files, which esbuild will not parse as JSX
-    // unless told to.
+    // Expo packages ship JSX inside .js files.
     esbuildOptions: { loader: { ".js": "jsx" } },
   },
   server: { port: 5199, strictPort: true },
   /*
-   * A SINGLE self-contained HTML file.
-   *
-   * Each sandbox command runs in its own PID and network namespace and the browser
-   * automation runs outside the sandbox entirely, so a dev server on localhost is
-   * unreachable from it. Inlining every asset means the built page can be handed to
-   * the browser directly as a string, with no server and no file access involved.
+   * Inline every asset into one self-contained file so the output can be loaded without a server.
    */
   build: {
-    // SSR: a node-runnable bundle that emits render.html. See ssr.tsx for why the
-    // check is done by server-rendering rather than by loading a browser bundle.
+    // Node-runnable SSR bundle that emits render.html; see ssr.tsx.
     ssr: path.resolve(__dirname, "ssr.tsx"),
     target: "node22",
     outDir: path.resolve(__dirname, "dist"),

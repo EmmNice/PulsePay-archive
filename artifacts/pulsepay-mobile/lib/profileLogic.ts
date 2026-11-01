@@ -33,9 +33,9 @@ export const AVATAR_SEEDS = [
 ];
 
 /**
- * The preset avatar look: the same people as before, but calm. A plain smile and open eyes, natural
- * skin and hair colours, no novelty accessories. The library's defaults include winks, shouting
- * mouths, yellow skin and neon hair, which read as a joke on a bank account.
+ * The preset avatar look: a plain smile, open eyes, natural skin and hair colours and no novelty
+ * accessories. The library's defaults (winks, yellow skin, neon hair) look out of place on a bank
+ * account.
  */
 export const AVATAR_STYLE_PARAMS = [
   'backgroundColor=b6e3f4,c0aede,d1d4f9,ffd5dc,ffdfbf',
@@ -54,9 +54,8 @@ export function dicebearAvatarUrl(seed: string): string {
 }
 
 /**
- * Shows an avatar picked under the old look in the new one, without touching stored data: any
- * preset (dicebear avataaars) URL is rebuilt from its seed. Uploaded photos and anything else pass
- * through unchanged.
+ * Rebuilds any preset (dicebear avataaars) URL from its seed so it uses the current look, without
+ * touching stored data. Uploaded photos and anything else pass through unchanged.
  */
 export function standardAvatarUrl(url: string | null | undefined): string | null | undefined {
   if (!url || !url.startsWith('https://api.dicebear.com/') || !url.includes('/avataaars/')) return url;

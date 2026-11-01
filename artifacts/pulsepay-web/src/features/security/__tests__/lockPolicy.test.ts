@@ -110,8 +110,8 @@ describe("elapsed background time decides the lock", () => {
   });
 
   it("LOCKS when the tab was hidden but the hidden-at time was lost", () => {
-    // This copy used to fail open. Not knowing how long the customer was away is a reason to ask
-    // again. A page that was never hidden is kept unlocked by CustomerApp, which does not ask.
+    // Fail closed: not knowing how long the customer was away is a reason to ask again. A page
+    // that was never hidden is kept unlocked by CustomerApp, which does not ask.
     expect(
       shouldLockAfterBackground({ mode: "1min", backgroundedAt: null, now }),
     ).toBe(true);

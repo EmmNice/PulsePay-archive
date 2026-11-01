@@ -1,13 +1,9 @@
-// The shape of Fin's data-access surface, asserted against its source.
+// Source assertions on the shape of Fin's data-access surface.
 //
-// finDataAccessIsolation.integration.test.ts proves the ownership predicates work. This file
-// proves the surface cannot grow in the wrong direction: that no accessor can write, that none
-// of them accepts a caller-supplied selector instead of a scope, that no table outside the
-// customer's own financial records is reachable, and that the money-chat handler reads through
-// this module rather than around it.
-//
-// Source assertions are the right tool here because the property being defended is the ABSENCE of
-// code. A runtime test can only exercise what exists; it cannot show that nobody added an UPDATE.
+// finDataAccessIsolation.integration.test.ts checks the ownership predicates. This file checks
+// that no accessor writes, none takes a caller-supplied selector instead of a scope, no table
+// outside the customer's own records is reachable, and the money-chat handler reads through this
+// module. Source checks are used because the property is the absence of code.
 
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
@@ -56,8 +52,7 @@ describe("the accessors Fin's context is built from all exist", () => {
 });
 
 describe("the surface is read-only", () => {
-  // Fin cannot move money or change a setting because the capability is absent, not because a
-  // prompt asks it not to. This is the assertion that keeps it absent.
+  // Fin cannot move money or change a setting because the code to do so does not exist.
   it.each(["insert", "update", "delete"])("contains no %s call", (verb) => {
     expect(code.toLowerCase()).not.toContain(`db.${verb}(`);
     expect(code.toLowerCase()).not.toContain(`.${verb}(`.replace(verb, verb));
@@ -201,8 +196,8 @@ describe("nothing outside the customer's own financial records is reachable", ()
   });
 
   it("reads only dates from a vault payout, never the amounts", () => {
-    // The payout row is read to DATE a withdrawal, so a closed vault can be aged out of Fin's context.
-    // The principal, the penalty and the net are not needed for that and stay out.
+    // The payout row is read only to date a withdrawal so a closed vault can age out of Fin's context.
+    // Principal, penalty and net are not needed and stay out.
     const block = blockFor("getVaultClosures");
     expect(block).toContain("requestedAt");
     expect(block).toContain("creditedAt");
@@ -253,14 +248,9 @@ describe("the money-chat handler reads through this module, not around it", () =
     expect(handler).not.toMatch(/req\.(params|query)\.(userId|walletId)/);
   });
 
-  // The counterparty join was written inline here and applied to the recent-ledger list only. The
-  // narration search results went into the prompt with no counterparty at all, so "find the transfer
-  // I described as food and tell me who got it" could name a person only because a regex scraped the
-  // name back out of the composed note — and could never name the bank, which is not in that note.
-  //
-  // Both lists must go through the same join, and the assertion is a count rather than a presence
-  // check because "it is called somewhere in this handler" is exactly what was true while the bug
-  // was live.
+  // Both transaction lists (recent ledger and narration search) must go through the same
+  // counterparty join, or search results reach the prompt without a counterparty or bank.
+  // The assertion counts calls, because a single call in the handler is not enough.
   describe("both lists of transactions get the same counterparty treatment", () => {
     it("enriches the recent ledger and the search results", () => {
       const calls = (handler.match(/enrichCounterparties\(/g) ?? []).length;
@@ -277,7 +267,7 @@ describe("the money-chat handler reads through this module, not around it", () =
     });
 
     it("does the counterparty join through the shared module, not inline again", () => {
-      // The symptom of a re-inlined join: the handler reconstructing the transfer reference itself.
+      // A handler rebuilding the transfer reference itself means the join was inlined again.
       expect(handler).not.toContain("PP-XFER-(\\d+)");
     });
   });
@@ -291,19 +281,14 @@ describe("the money-chat handler reads through this module, not around it", () =
     expect(handler).not.toContain("res.status(403)");
   });
 
-  // A customer asked how often their Auto Fund runs and was told the schedule could not be seen.
-  // One cause of that shape of answer is a shared failure boundary: the Vault read sitting in the
-  // same try/catch as an unrelated query, so a fault in the other one silently removes the Vault
-  // from the context and Fin truthfully reports that it cannot see a schedule.
-  //
-  // The reads are therefore isolated, and this asserts they stay isolated.
+  // Each optional read has its own try/catch, so a failure in one (for example budgets) does not
+  // drop the Vaults from the context and make Fin say it cannot see an Auto Fund schedule.
   describe("the optional reads fail independently", () => {
     it("reads vaults in a boundary of their own", () => {
       const at = handler.indexOf("const vaultRows = await getVaults(scope)");
       expect(at, "the vault read should exist in the handler").toBeGreaterThan(-1);
 
-      // Nothing unrelated may share the vault block: walking back to the enclosing try and
-      // forward to its catch must not cross a budget, goal or memory read.
+      // The enclosing try/catch of the vault read must not also contain a budget, goal or memory read.
       const tryAt = handler.lastIndexOf("try {", at);
       const catchAt = handler.indexOf("} catch", at);
       const block = handler.slice(tryAt, catchAt);
@@ -330,7 +315,7 @@ describe("the money-chat handler reads through this module, not around it", () =
       expect(at).toBeGreaterThan(-1);
       const recovery = handler.slice(at, at + 260);
       expect(recovery).toContain("budgetsWithProgress = undefined");
-      // This is the regression: a budgets failure must not clear the Vault.
+      // A budgets failure must not clear the Vault.
       expect(recovery).not.toContain("vaultsContext = undefined");
       expect(recovery).not.toContain("commitments = undefined");
     });

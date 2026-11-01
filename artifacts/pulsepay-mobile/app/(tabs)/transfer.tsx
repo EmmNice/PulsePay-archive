@@ -36,8 +36,7 @@ interface PayGroup {
 
 const PAYMENT_GROUPS: PayGroup[] = [
   {
-    // 'move' is what the recents strip below keys on. It was 'move-money', which matched nothing,
-    // so recent recipients never appeared.
+    // The recents strip below keys on 'move'; any other id hides recent recipients.
     id: 'move',
     title: 'Move money',
     items: [

@@ -40,10 +40,8 @@ export default function TabLayout() {
   const { tabBarHeight, tabBarFloat } = useScreenLayout();
   const { user } = useAuth();
 
-  /*
-   * Registration ends after verified contact details and the About You profile. Transaction-PIN
-   * setup is deliberately deferred until the customer first confirms a transaction.
-   */
+  // Registration ends after verified contact details and the About You profile. The transaction
+  // PIN is set up later, when the customer first confirms a transaction.
   const stop = registrationStop(user);
   if (!user) return <Redirect href="/(auth)/login" />;
   if (stop) return <Redirect href={registrationHref(stop, user.email)} />;
@@ -55,13 +53,8 @@ export default function TabLayout() {
         sceneStyle: { backgroundColor: colors.background },
         tabBarActiveTintColor: colors.foreground,
         tabBarInactiveTintColor: colors.mutedForeground,
-        /*
-         * A floating pill, inset from the screen edges and lifted off the bottom.
-         *
-         * The bar itself is transparent and only positions the items; the visible pill is drawn by
-         * tabBarBackground. The selected tab gets its own darker pill (tabBarActiveBackgroundColor,
-         * clipped round by tabBarItemStyle), so the current tab reads at a glance in both themes.
-         */
+        // A floating pill, inset from the screen edges. The bar is transparent; tabBarBackground
+        // draws the pill, and the selected tab gets a darker pill clipped by tabBarItemStyle.
         tabBarActiveBackgroundColor: colors.background,
         tabBarStyle: {
           position: 'absolute',

@@ -1,23 +1,10 @@
-// A screen Fin can offer to open, and why it is not an action.
+// A destination is a screen Fin can offer to open. It is not an action.
 //
-// ## What this replaces
-//
-// Fin used to set up automatic saving itself, and a recurring TV or electricity bill. Both needed the
-// transaction PIN, which made Fin the one place in the app raising a credential prompt inside a chat.
-// Both are off its surface now.
-//
-// Removing a capability normally leaves the customer at a wall, and "go and find the Vaults section"
-// is precisely the dead end this whole feature was built to remove — it is what Fin actually said
-// before any of this existed. So a removed capability is replaced by a HANDOFF: one thing to tap that
-// opens the screen where the rest is finished.
-//
-// ## The property that matters most here
-//
-// A destination is NOT executable. It has no endpoint, no method, no body, no payload and no id; it is
-// never written to `fin_pending_actions`; and it never reaches `executeFinAction`. That is not a
-// stylistic choice — app builds already on customers' phones POST `action.endpoint` for every element
-// of the `actions` array, so a navigation suggestion smuggled in there would render as a confirm
-// button and fire a request. The separation is the safety property, and the first describe pins it.
+// Fin no longer sets up automatic saving or recurring bills itself, because both need the
+// transaction PIN. It hands the customer to the screen that finishes the job instead.
+// A destination has no endpoint, method, body or id, is never stored in `fin_pending_actions`
+// and never reaches `executeFinAction`. Older app builds POST `action.endpoint` for every
+// element of `actions`, so a destination must never appear there.
 
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
@@ -78,8 +65,7 @@ describe("a destination cannot do anything", () => {
   });
 
   it("is unknown to the persistence layer, so it cannot become a pending action", () => {
-    // The real invariant: `fin_pending_actions` has no concept of a destination at all. A destination
-    // that cannot be stored cannot be confirmed, whatever a future route does.
+    // `fin_pending_actions` has no concept of a destination, so one can never be confirmed.
     const pending = read("fin/pendingActions.ts");
     expect(pending.toLowerCase()).not.toContain("destination");
   });
@@ -128,8 +114,7 @@ describe("automatic saving on a Vault", () => {
   });
 
   it("says change when one already exists", () => {
-    // Telling somebody who already saves automatically to "set one up" reads as though theirs had
-    // been lost.
+    // Telling someone who already saves automatically to "set one up" reads as if theirs was lost.
     const d = autoFundDestination(RENT_SCHEDULED);
     expect(d.label).toBe("Change automatic saving");
     expect(d.summary).toMatch(/change how much/i);
@@ -150,8 +135,7 @@ describe("automatic saving on a Vault", () => {
   });
 
   it("is NOT offered for a question that merely mentions saving", () => {
-    // Offering "go to the Vault screen" to somebody asking what they had saved is the same unhelpful
-    // redirection in a new costume.
+    // Offering the Vault screen to someone asking what they saved is unhelpful redirection.
     for (const message of [
       "how much have I saved",
       "what is in my vault",
@@ -169,8 +153,8 @@ describe("automatic saving on a Vault", () => {
   });
 
   it("sends them to open a locked Vault when none can take automatic funding", () => {
-    // `vaults` holds only Vaults that can take Auto Fund. Empty means none, or only Flexible ones —
-    // and Auto Fund is for locked Vaults, whose lock is chosen on the create screen.
+    // `vaults` holds only Vaults that can take Auto Fund. Empty means none, or only Flexible ones,
+    // since Auto Fund is for locked Vaults and the lock is chosen on the create screen.
     const [d] = proposeDestinations({ message: "I want to save automatically", vaults: [] });
     expect(d!.destination).toBe("vault_create");
     expect(d!.vaultId).toBeUndefined();
@@ -194,8 +178,7 @@ describe("automatic saving on a Vault", () => {
   });
 
   it("stands aside while a Vault is still being offered", () => {
-    // The Vault does not exist yet, so there is nothing to open. The handoff comes back on the
-    // confirmation instead.
+    // The Vault does not exist yet, so there is nothing to open. The handoff comes on the confirmation.
     expect(
       proposeDestinations({
         message: "I want to save automatically",
@@ -248,7 +231,7 @@ describe("a recurring bill goes to Subscriptions", () => {
   });
 
   it("does not point at Subscriptions for airtime or data", () => {
-    // Those are one-off purchases in this product. There is no screen to send them to.
+    // Those are one-off purchases here, with no screen to send them to.
     for (const message of [
       "set up my airtime to renew every week",
       "schedule my data bundle monthly",
@@ -285,8 +268,7 @@ describe("what the model is told about it", () => {
   });
 
   it("forbids the questions Fin cannot act on", () => {
-    // The reported failure: Fin asked "how often should the ₦2,000 run — weekly, monthly, or another
-    // frequency?", the customer answered, and nothing was ever scheduled.
+    // Fin must not ask how often a payment should run when it cannot schedule it.
     const text = buildDestinationInstruction([autoFundDestination(RENT)])!;
     expect(text).toMatch(/do NOT ask them how often/i);
     expect(text).toMatch(/do NOT ask which day/i);

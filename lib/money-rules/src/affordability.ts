@@ -1,25 +1,17 @@
 import { toKobo, toMoneyNumber } from "./kobo";
 
 /**
- * Whether the customer can afford a payment before they are asked to confirm it.
+ * Whether the customer can afford a payment, checked before they confirm.
  *
- * This is a courtesy, not the control — the server refuses an overspend under a row lock regardless.
- * It exists so a customer is told "you are ₦150 short" on the review screen rather than after entering
- * their PIN.
- *
- * Accepts strings because the API sends balances as strings: `wallets.balance` is a `numeric` column.
- * The mobile copy of this rule accepted only numbers, so every real balance read as UNKNOWN — and
- * UNKNOWN is deliberately treated as affordable, so mobile never warned anyone about anything.
+ * A courtesy only; the server refuses overspends under a row lock. Accepts strings because the API
+ * sends `wallets.balance` (numeric) as a string; rejecting strings would make every balance unknown.
  */
 export type Affordability =
   | { known: false; affordable: true; shortfall: 0 }
   | { known: true; affordable: true; shortfall: 0 }
   | { known: true; affordable: false; shortfall: number };
 
-/**
- * Unknown is affordable on purpose. Refusing to show the confirm button because a balance failed to
- * load would block a payment the customer can make; the server is the one that decides.
- */
+/** Unknown counts as affordable so a failed balance load does not block payment; the server decides. */
 const UNKNOWN: Affordability = { known: false, affordable: true, shortfall: 0 };
 const AFFORDABLE: Affordability = { known: true, affordable: true, shortfall: 0 };
 

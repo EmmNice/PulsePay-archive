@@ -1,16 +1,8 @@
 // "Can you find the receipt where I wrote food?"
 //
-// A customer sends money and types a note on it. Weeks later the note is the only thing they still
-// remember — not the amount, not the date, and often not the person's name, because they were paying
-// an account number somebody sent them on WhatsApp. So the question is "find the one I described as
-// food", and the answer they want is: who got it, at which bank, and when.
-//
-// Before this, Fin could find the row and could not answer any of the three. The name only appeared
-// because a regex scraped it back out of the sentence PulsePay composed for the ledger note, the bank
-// was nowhere in that sentence at all, and the date was a bare `YYYY-MM-DD` with no time of day.
-//
-// These tests pin all three, plus the two things that make the answer wrong in a worse way: naming a
-// bank that was never recorded, and listing the same payment twice because it matched in two columns.
+// Customers often remember only the note they typed on a transfer. Fin must answer who got it, at
+// which bank, and when (with time of day), without naming a bank that was never recorded or listing
+// a payment twice because it matched in two columns.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
@@ -26,8 +18,7 @@ import { lagosTimeOfDay } from "../../ai/finPeriods.js";
 
 const NOW = new Date("2026-09-27T12:00:00Z");
 
-// 09:30 UTC is 10:30 in Lagos. Chosen so a wrong answer is visibly wrong rather than coincidentally
-// right, which a UTC-equals-local time would hide.
+// 09:30 UTC is 10:30 in Lagos, so a wrong timezone shows up as a wrong answer.
 const SENT_AT = new Date("2026-09-11T09:30:00Z");
 
 function transferRow(over: Record<string, unknown> = {}) {
@@ -56,8 +47,7 @@ function contextWith(rows: any[], term = "food") {
 }
 
 describe("the words a customer uses for the note they typed", () => {
-  // The phrasing that failed: "with the description" put the connector INTO the search term, so the
-  // query looked for "%with the description food%" and matched nothing.
+  // "with the description" must not end up inside the search term, or nothing matches.
   it.each([
     ["find any receipt with the description food", "food"],
     ["find any receipt with the description or note with food", "food"],
@@ -75,8 +65,7 @@ describe("the words a customer uses for the note they typed", () => {
   });
 
   it("recognises 'receipt' as the thing being searched, not the thing to search for", () => {
-    // "receipt" is a stopword AND a record noun. Without the second, the term became
-    // "receipt with food in it" and nothing matched.
+    // "receipt" is both a stopword and a record noun, so it must be stripped as either.
     const term = searchTermInQuestion("find any receipt with food in it");
     expect(term).toBe("food");
   });
@@ -103,8 +92,8 @@ describe("the words a customer uses for the note they typed", () => {
 
 describe("a second, narrower term for when the first one was too greedy", () => {
   it("offers the leading words when the sentence ran on past the note", () => {
-    // The capture is greedy to the first clause-ending punctuation, so a chatty question drags the
-    // rest of the sentence in. Widest first, then the part that is actually the note.
+    // The capture is greedy to the first clause-ending punctuation, so a chatty question drags in the
+    // rest of the sentence. Widest first, then the part that is the note.
     const candidates = searchTermCandidates("find the receipt with description food for my sister");
     expect(candidates[0]).toBe("food for my sister");
     expect(candidates[1]).toBe("food");
@@ -136,8 +125,8 @@ describe("a payment that matched in both columns is one payment", () => {
   });
 
   it("keeps a transfer whose narration matched but whose ledger note did not", () => {
-    // `storage.createBankTransfer` writes the transfer row without composing a ledger note, so
-    // these exist. Dropping them would lose the receipt the customer is asking for.
+    // `storage.createBankTransfer` writes the transfer row without a ledger note, so these exist and
+    // must not be dropped.
     expect(transfersMissingFromLedger([], [{ id: 7 }])).toEqual([{ id: 7 }]);
   });
 
@@ -283,14 +272,13 @@ describe("Lagos time of day", () => {
   });
 
   it("rolls past midnight correctly", () => {
-    // 23:30 UTC is 00:30 the next day in Lagos — the case a UTC-only date gets wrong.
+    // 23:30 UTC is 00:30 the next day in Lagos, which a UTC-only date gets wrong.
     expect(lagosTimeOfDay(new Date("2026-09-11T23:30:00Z"))).toBe("00:30 (WAT)");
   });
 });
 
-// The join that produces the name and the bank. Mocked at the accessor boundary: what is under test
-// is the mapping from ledger rows to counterparties, not the SQL — that is covered against a real
-// database in finDataAccessIsolation.integration.test.ts.
+// The join that produces the name and the bank, mocked at the accessor boundary. The SQL is covered
+// in finDataAccessIsolation.integration.test.ts.
 describe("the counterparty join, applied to whichever list asks for it", () => {
   const getTransferRecords = vi.fn();
   const getCounterpartyNames = vi.fn();
@@ -332,8 +320,7 @@ describe("the counterparty join, applied to whichever list asks for it", () => {
     ]);
 
     expect(row!.counterpartyName).toBe("Adaeze Okonkwo");
-    // There is no second bank in a wallet-to-wallet transfer. Saying "PulsePay" would be a fact we
-    // made up, and Fin would repeat it as though we had looked it up.
+    // A wallet-to-wallet transfer has no second bank. Saying "PulsePay" would be a made-up fact.
     expect(row!.counterpartyBank).toBeNull();
   });
 

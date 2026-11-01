@@ -1,25 +1,8 @@
-// Daily jobs, anchored to a wall-clock time in Nigeria, executed against a real table.
-//
-// ## What this is defending
-//
-// Two jobs were scheduled as `setTimeout(untilNextAnchor, () => { run(); setInterval(run, 24h) })`:
-// card maintenance at 02:00, which charges a fee, and the reconciliation close at 23:59, which writes a
-// compliance record. That chain is destroyed by every restart and silently re-armed for the following
-// day, and nothing anywhere recorded whether a run had ever happened. A service redeployed near its
-// anchor can therefore skip the run indefinitely while looking perfectly healthy — the same failure that
-// left a customer's Tier 2 approval unapplied for a fortnight, with a 24-hour window instead of an hour.
-//
-// A plain interval is not the fix. `intervalMs: 24h` measured from the last success drifts by the
-// duration of each pass, so a nightly close creeps into the afternoon, and after an outage it runs at
-// whatever time it recovered. These jobs care *when* they run.
-//
-// And *whose* clock. The anchors came from `setHours`, which is the server's timezone — UTC on this
-// host — so the close cut the Nigerian day at 00:59 WAT and counted the first hour of each day against
-// the previous one. The anchors are now explicit `Africa/Lagos`, and all the instants below are UTC, one
-// hour behind the Nigerian wall clock they represent.
-//
-// Properties: the anchor decides due-ness, a missed anchor is caught up rather than waited out, and it
-// still cannot run twice for the same business day.
+// Daily jobs anchored to Africa/Lagos wall-clock time, run against a real table: card maintenance
+// at 02:00 (charges a fee) and the reconciliation close at 23:59 (a compliance record).
+// The anchor decides due-ness, a missed anchor is caught up after a restart, and a job never runs
+// twice for one business day. A plain 24h interval would drift by each pass's duration.
+// All instants below are UTC, one hour behind Lagos.
 
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
@@ -47,7 +30,7 @@ const JOB = "nightly-close";
 
 /** 23:59 in Lagos. In UTC that is 22:59 the same date. */
 const CLOSE = { hour: 23, minute: 59, timezone: BUSINESS_TIMEZONE };
-/** 02:00 in Lagos — 01:00 UTC the same date. */
+/** 02:00 in Lagos, 01:00 UTC the same date. */
 const MAINTENANCE = { hour: 2, timezone: BUSINESS_TIMEZONE };
 
 beforeAll(async () => {
@@ -91,7 +74,7 @@ describe("the anchor is Nigerian time, not the server's", () => {
   });
 
   it("would already have run by the time a UTC-anchored schedule fired", async () => {
-    // The old behaviour fired at 23:59 UTC. By then the Nigerian close is an hour old and done.
+    // A UTC-anchored schedule would fire at 23:59 UTC, an hour after the Lagos close.
     await seedLastSuccess(new Date("2026-09-28T22:59:05Z"));
     await releaseLease();
 
@@ -160,7 +143,7 @@ describe("a daily job's due-ness comes from its anchor", () => {
 
 describe("catch-up after a restart", () => {
   it("recovers a missed anchor instead of waiting another day", async () => {
-    // Down across the 27th's 23:59 WAT; back at 00:30 WAT on the 29th — i.e. 23:30 UTC on the 28th.
+    // Down across the 27th's 23:59 WAT; back at 00:30 WAT on the 29th (23:30 UTC on the 28th).
     // The last close that ran was the 26th's, so the 28th's is outstanding.
     await seedLastSuccess(new Date("2026-09-26T22:59:05Z"));
 
@@ -180,8 +163,8 @@ describe("catch-up after a restart", () => {
   });
 
   it("does not re-run a close that already happened, after a restart minutes later", async () => {
-    // The mirror of the case above, and the reason catch-up is anchored rather than just "run at boot":
-    // the 28th's close succeeded at 23:59:02 WAT, then the process restarted. Nothing is owed.
+    // Catch-up is anchored, not "run at boot": the 28th's close succeeded at 23:59:02 WAT, then the
+    // process restarted, so nothing is owed.
     await seedLastSuccess(new Date("2026-09-28T22:59:02Z"));
     await releaseLease();
 
@@ -192,17 +175,15 @@ describe("catch-up after a restart", () => {
   });
 
   it("runs once, not once per restart, when a process cycles repeatedly before the anchor", async () => {
-    // Boot loops used to mean a boot-run job fired on every crash. Due-ness is persisted, so the
-    // schedule is unaffected by how many times the process came up.
+    // Due-ness is persisted, so restarts do not cause extra runs.
     await seedLastSuccess(new Date("2026-09-27T22:59:00Z"));
 
     const first = await claimDaily(new Date("2026-09-28T22:59:05Z"));
     expect(first.claimed).toBe(true);
     await finishJob(JOB, { outcome: "SUCCESS", durationMs: 12 });
 
-    // `finishJob` stamps `last_success_at` from the database's own clock, which a test cannot move.
-    // Re-stamp it at the simulated instant so the restarts below are measured against the same
-    // simulated timeline as the anchor. The lease was already cleared by the SUCCESS above.
+    // `finishJob` stamps `last_success_at` with the database clock, so re-stamp it at the simulated
+    // instant. The SUCCESS above already cleared the lease.
     await seedLastSuccess(new Date("2026-09-28T22:59:06Z"));
 
     for (const at of ["2026-09-28T22:59:30Z", "2026-09-28T23:10:00Z", "2026-09-29T05:00:00Z"]) {
@@ -241,7 +222,7 @@ describe("the close reports on the business day its anchor belongs to", () => {
     const anchor = lastDailyOccurrence(CLOSE, new Date("2026-09-28T22:59:00Z"));
     const { periodStart, periodEnd } = dailyReportingPeriod(anchor);
 
-    // 00:05 WAT on the 29th — inside the old unbounded window, outside this one.
+    // 00:05 WAT on the 29th falls outside the period.
     expect(new Date("2026-09-28T23:05:00Z").getTime()).toBeGreaterThan(periodEnd.getTime());
     expect(periodEnd.getTime() - periodStart.getTime()).toBe(DAY - 1);
   });

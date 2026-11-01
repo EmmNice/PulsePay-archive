@@ -268,8 +268,8 @@ describe('the build carries the speech modules', () => {
     const plugin = app.plugins.find((p: unknown) => Array.isArray(p) && p[0] === 'expo-speech-recognition');
     expect(plugin?.[1]?.microphonePermission).toMatch(/talk to Fin/);
     expect(app.android.permissions).toContain('android.permission.RECORD_AUDIO');
-    // It was blocked when nothing used the microphone; a blocked permission is stripped from the
-    // manifest even when requested, and the mic would then be refused on every phone.
+    // A blocked permission is stripped from the manifest even when requested, so the mic would
+    // be refused on every phone.
     expect(app.android.blockedPermissions ?? []).not.toContain('android.permission.RECORD_AUDIO');
   });
 });

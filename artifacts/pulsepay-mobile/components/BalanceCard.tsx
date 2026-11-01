@@ -78,7 +78,7 @@ export const BalanceCard = React.memo(function BalanceCard({
   const colors = useColors();
   const { masked: hidden, preference, toggle } = useBalanceVisibility();
   const [copied, setCopied] = useState(false);
-  // Re-render twice a minute so "Last updated …" keeps telling the truth.
+  // Re-render twice a minute so "Last updated …" stays accurate.
   const [, setTick] = useState(0);
   useEffect(() => {
     const t = setInterval(() => setTick((n) => n + 1), 30_000);
@@ -96,9 +96,8 @@ export const BalanceCard = React.memo(function BalanceCard({
     <View style={styles.card}>
 
       {/*
-        Laid out like the reference: the account line on top, the balance centred and large, and the
-        "last updated" note under it, straight on the screen background. No buttons under it, as on
-        Kuda: Transfer is the first Quick Access tile and Add Money is on the Send screen.
+        Account line on top, balance centred, "last updated" under it, on the screen background.
+        No buttons: Transfer is the first Quick Access tile and Add Money is on the Send screen.
       */}
       {accountNumber ? (
         <TouchableOpacity
@@ -109,9 +108,8 @@ export const BalanceCard = React.memo(function BalanceCard({
           accessibilityLabel={`Your PulsePay account number ${accountNumber?.split('').join(' ')}. Double tap to copy.`}
         >
           {/*
-            Always PulsePay. The account is a PulsePay account as far as the customer is concerned;
-            which licensed bank holds the number is our plumbing, and it only matters at the one
-            point where somebody outside has to pick a bank from a list — see the Add money screen.
+            Always PulsePay. The partner bank holding the number is shown only where an outside
+            payer must pick a bank (the Add money screen).
           */}
           <Text style={styles.acctLine} numberOfLines={1}>
             <Text style={[styles.acctBank, { color: colors.mutedForeground }]}>PulsePay · </Text>
@@ -206,7 +204,7 @@ export const BalanceCard = React.memo(function BalanceCard({
         </Text>
       ) : null}
 
-      {/* Cashback sits under the balance like Kuda's overdraft line, and opens its own screen. */}
+      {/* Cashback sits under the balance and opens its own screen. */}
       {typeof cashback === 'number' ? (
         <TouchableOpacity
           onPress={onOpenCashback}

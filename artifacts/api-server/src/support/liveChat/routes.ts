@@ -222,8 +222,8 @@ export function registerLiveChatRoutes(app: Express, deps: Deps): void {
         const claimId = crypto.randomUUID();
         let claimed = await store.claimCustomerTurn(turn.id, claimId);
         if (!claimed) {
-          // A concurrent request owns this logical turn. Wait briefly for its durable result rather
-          // than launching a second assistant/escalation path.
+          // Another request owns this turn. Wait for its stored result instead of starting a second
+          // assistant or escalation path.
           for (let attempt = 0; attempt < 100; attempt += 1) {
             await new Promise((resolve) => setTimeout(resolve, 25));
             const observed = await store.customerTurnById(turn.id);
@@ -294,12 +294,8 @@ export function registerLiveChatRoutes(app: Express, deps: Deps): void {
     },
   );
 
-  /*
-   * The "talk to a person" form. When the customer asks for a human, the app shows a short form
-   * (email, account number, what happened, optional reference). Submitting it fills the dossier
-   * the queue needs in one step and places the chat in the professional support queue, instead of
-   * walking the customer through five questions.
-   */
+  // "Talk to a person" form (email, account number, what happened, optional reference). One
+  // submission fills the queue dossier and places the chat in the support queue.
   app.post("/api/support/chat/sessions/:id/handover-form", isAuthenticated, supportChatLimiter, async (req: any, res) => {
     const session = await ownedSession(req, res);
     if (!session) return;
@@ -455,7 +451,7 @@ export function registerLiveChatRoutes(app: Express, deps: Deps): void {
   };
 
   app.post("/api/admin/support/live/:id/takeover", isSupportAdmin, takeover);
-  // Temporary compatibility for the existing admin build. Semantics are identical and explicit.
+  // Alias for the current admin build; same behaviour as takeover.
   app.post("/api/admin/support/live/:id/claim", isSupportAdmin, takeover);
 
   app.post("/api/admin/support/live/:id/messages", isSupportAdmin, async (req: any, res) => {
@@ -533,10 +529,8 @@ export function registerLiveChatRoutes(app: Express, deps: Deps): void {
     res.json({ ticket, audience: "support_queue", expiresInMs: 30_000 });
   });
 
-  /*
-   * Pass a live chat to a person or a department, like a case. Only the agent in the chat can do it
-   * (or a super admin), and the person must work the department the chat ends up in.
-   */
+  // Transfer a live chat to a person or department. Only the agent in the chat (or a super admin)
+  // can do it, and the recipient must work the destination department.
   app.post("/api/admin/support/live/:id/transfer", isSupportAdmin, async (req: any, res) => {
     try {
       const id = Number.parseInt(String(req.params.id), 10);

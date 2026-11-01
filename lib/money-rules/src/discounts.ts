@@ -3,9 +3,8 @@ import { fromKobo, toKobo } from "./kobo";
 /**
  * What a bill costs after any discount the operator has configured.
  *
- * The badge that ADVERTISES a discount is deliberately not here. Its wording is product copy and is
- * allowed to differ per platform ("Save 2%" on mobile, "2% off" on web). The amount the customer pays
- * is not copy, and must never differ.
+ * The discount badge is not here: its wording may differ per platform ("Save 2%" on mobile, "2% off"
+ * on web). The amount the customer pays must not.
  */
 export type BillKind = "airtime" | "data" | "cable" | "electricity";
 

@@ -1,73 +1,25 @@
 /**
- * Typed date entry — YYYY/MM/DD, with the slashes inserted as the customer types.
+ * Typed date entry as YYYY/MM/DD, with the slashes inserted as the customer types.
  *
- * ## What was wrong
- *
- * The Tier 2 "Issue date" and "Expiry date" fields, and the BVN "Date of birth"
- * field, were bare text inputs: `placeholder="YYYY-MM-DD"`, `maxLength={10}`,
- * `onChangeText` writing the raw string through untouched. Nothing stopped the
- * customer typing `2000000`, and that is exactly what a screenshot of the live
- * screen showed sitting in "Issue date". The value then travelled to the server,
- * where `toPsbIdDate` rejects it — so the customer completed five steps, pressed
- * submit, and got an opaque failure for a field they were never guided on.
- *
- * ## Why year-first
- *
- * Year, then month, then day: the order PulsePay already asks for and the order the
- * API stores. Keeping the display order the same as the wire order means the only
- * difference between what the customer sees and what we send is the separator, so
- * there is no month/day ambiguity to get wrong — unlike a `type="date"` picker,
- * whose display order follows the BROWSER's locale and silently shows `mm/dd/yyyy`
- * to anyone whose Chrome is set to en-US.
- *
- * ## The approach
- *
- * `formatDateInput` is a pure, idempotent projection of "whatever is in the box
- * now" onto YYYY/MM/DD. It never emits a TRAILING separator: `2` → `2`, `2020` →
- * `2020`, `20200` → `2020/0`. That single rule is what makes backspace work. Had it
- * emitted `2020/` after four digits, deleting the `/` would re-add it on the next
- * keystroke and the caret would be stuck at the slash forever — the classic bug in
- * hand-rolled date masks. Because there is no trailing separator, deleting always
- * removes exactly one digit.
- *
- * Being stateless also means it is safe to run on restored drafts and on paste — and
- * because the order matches ISO, pasting `2020-01-15` yields `2020/01/15` rather
- * than a scrambled value.
- *
- * ## Why this is a shared package
- *
- * Both clients ask for the same three dates — Tier 2 issue and expiry, and the BVN
- * date of birth — and `@workspace/kyc-tier2` exists because the last time the two
- * apps each owned their own copy of a KYC field list, they drifted and the web app
- * shipped a bundle the provider rejected. A date mask has exactly the same failure
- * mode: two implementations means one of them eventually accepts what the other
- * rejects. So there is one copy, and both apps import it.
- *
- * The wire format stays `YYYY-MM-DD` via `parseDateInput().iso`. The server accepts
- * both that and `dd/MM/yyyy` (see `toPsbIdDate` / `toPsbDateOfBirth`), but sending
- * one canonical shape means the display format can change without touching the API.
- *
- * Tests live in the two app suites (`pulsepay-mobile/lib/__tests__/dateInput.test.ts`
- * and `pulsepay-web/src/__tests__/date-input.test.ts`) rather than beside this file,
- * because no suite globs test files under `lib/` — the one in `lib/nigeria` sits
- * there unrun, and a test that never executes is worse than no test at all.
+ * Year-first matches the wire order, so only the separator differs and there is no month/day
+ * ambiguity (unlike `type="date"`, which follows the browser locale). `formatDateInput` never
+ * emits a trailing separator, which keeps backspace working. The wire format is `YYYY-MM-DD` via
+ * `parseDateInput().iso`. Shared so both apps validate the same way. Tests live in
+ * `pulsepay-mobile/lib/__tests__/dateInput.test.ts` and `pulsepay-web/src/__tests__/date-input.test.ts`
+ * because no suite runs tests under `lib/`.
  */
 
 /** `YYYY/MM/DD`. */
 export const DATE_INPUT_PLACEHOLDER = 'YYYY/MM/DD';
 
-/** Length of a complete `YYYY/MM/DD` string — the `maxLength` for the field. */
+/** Length of a complete `YYYY/MM/DD` string, the `maxLength` for the field. */
 export const DATE_INPUT_MAX_LENGTH = 10;
 
 const DIGITS_IN_A_DATE = 8;
 
 /**
  * Project raw field text onto `YYYY/MM/DD`, inserting separators as digits arrive.
- *
- * Idempotent and total: any input produces a valid prefix of the mask, so this can
- * be called on every keystroke, on a paste, or on a value restored from storage.
- *
- * Never returns a trailing `/` — see the module comment for why that matters.
+ * Idempotent and total, so safe on every keystroke, paste or restored value. Never returns a trailing `/`.
  */
 export function formatDateInput(raw: string): string {
   const digits = (raw ?? '').replace(/\D/g, '').slice(0, DIGITS_IN_A_DATE);
@@ -81,15 +33,8 @@ export function isCompleteDateInput(display: string): boolean {
 }
 
 /**
- * Turn a stored `YYYY-MM-DD` into the `YYYY/MM/DD` the field displays.
- *
- * Needed because a value can arrive from somewhere other than the keyboard: a
- * resumed Tier 2 draft, or a profile loaded after first render. Without this the
- * customer would see the ISO dashes they never typed, and the next keystroke would
- * reformat the whole field under them.
- *
- * Anything that is not a full ISO date is passed through `formatDateInput`, so a
- * half-typed display value survives a round trip unchanged.
+ * Turn a stored `YYYY-MM-DD` (a resumed draft or loaded profile) into the `YYYY/MM/DD` display.
+ * Anything else goes through `formatDateInput`, so a half-typed value round-trips unchanged.
  */
 export function toDateInputDisplay(stored: string | null | undefined): string {
   const raw = (stored ?? '').trim();
@@ -145,12 +90,7 @@ function completedYears(
 
 /**
  * Validate a typed `YYYY/MM/DD` value and convert it to `YYYY-MM-DD`.
- *
- * Errors are returned rather than thrown so a screen can render them under the
- * field; they are written for the customer, naming the field and saying what to do.
- *
- * `now` is injected so the future/past and age rules are testable against a fixed
- * date instead of whatever day CI happens to run on.
+ * Returns customer-facing errors rather than throwing. `now` is injectable for tests.
  */
 export function parseDateInput(
   display: string,
@@ -171,8 +111,7 @@ export function parseDateInput(
   const month = Number(monthText);
   const day = Number(dayText);
 
-  // Month before day: "2020/13/13" should complain about the month the customer can
-  // actually see is wrong, and a day check needs a known month length anyway.
+// Check the month before the day; the day check needs the month length.
   if (month < 1 || month > 12) {
     return { ok: false, error: 'The month must be between 01 and 12.' };
   }

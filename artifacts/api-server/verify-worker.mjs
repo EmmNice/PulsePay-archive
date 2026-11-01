@@ -1,11 +1,7 @@
 /**
- * Prove two things about the bundled statement worker:
- *   1. it returns a real PDF
- *   2. the MAIN thread stays responsive while it does
- *
- * (2) is the whole point of the change, so it is measured rather than assumed: a timer
- * ticks every 10ms during the render and the ticks are counted. A blocked event loop
- * cannot fire timers, so a low count means the work is still on the main thread.
+ * Checks that the bundled statement worker returns a real PDF and that the main thread
+ * stays responsive while it renders. A 10ms timer counts ticks during the render; a
+ * blocked event loop cannot fire timers, so a low count means the work is on the main thread.
  */
 import { Worker } from 'node:worker_threads';
 import { Writable } from 'node:stream';
@@ -43,7 +39,7 @@ const data = (n) => ({
   truncated: false,
 });
 
-/** Count 10ms timer ticks while `fn` runs — a proxy for event-loop availability. */
+/** Count 10ms timer ticks while `fn` runs, as a measure of event-loop availability. */
 async function withLoopProbe(fn) {
   let ticks = 0;
   const iv = setInterval(() => { ticks += 1; }, 10);

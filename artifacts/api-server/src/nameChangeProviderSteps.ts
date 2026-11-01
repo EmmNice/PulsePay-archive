@@ -1,38 +1,10 @@
 /**
- * The provider-side work a name change depends on, and whether it is actually done.
+ * The provider-side work a name change depends on, and whether it is done.
  *
- * ## The model
- *
- * A customer's name lives in three places that PulsePay does not own: the name the BANK holds on the
- * NUBAN (which every other bank returns on a name enquiry), and the name embossed on any CARD. Both
- * have to be dealt with by the partner before PulsePay's own records may change, or PulsePay ends up
- * asserting a name nothing else agrees with.
- *
- * The order is:
- *
- *   1. the customer submits the request and we collect the documents;
- *   2. we send what each partner needs;
- *   3. we wait for each partner to confirm they have done their part;
- *   4. and ONLY THEN does a member of staff approve in PulsePay, which applies everything internally.
- *
- * ## Why the confirmation is recorded rather than looked up
- *
- * The previous design asked the bank, live, at the instant the admin pressed approve, and blocked if
- * that one call did not come back with the new name. That made an unrelated outage — or a bank that
- * confirms by email rather than over an API — into a reason the customer's request could not be
- * completed. It also meant the only way through was a free-text "override" note, so the difference
- * between "the bank has confirmed and our API call just failed" and "nobody has confirmed anything"
- * came down to how carefully somebody typed.
- *
- * A confirmation is now a record: who took it, when, the partner's own reference, and an optional note.
- * Approval reads that record. The live enquiry still runs, but as CORROBORATION — when it agrees it is
- * recorded automatically, and when it cannot be reached it no longer decides anything.
- *
- * ## The customer never sees any of this
- *
- * `provider` is `BANK` and `CARD`, not the partners' names. Which institution issues the NUBAN or the
- * plastic is PulsePay's business, it changes over time, and an audit trail that hard-codes a vendor
- * name reads as a lie the day the vendor changes. The customer is told their request was processed.
+ * The bank's NUBAN name and any card's embossed name must be changed by the partner before staff
+ * approve the change in PulsePay. Each partner's confirmation is a stored record (who, when, their
+ * reference, a note). A live bank name enquiry can confirm the bank step, but its failure blocks
+ * nothing. Steps are named `BANK` and `CARD`, not by vendor, because vendors change.
  */
 
 /** The partner-side work, named by what it is rather than by who does it. */
@@ -41,15 +13,9 @@ export type ProviderStepKind = "BANK" | "CARD";
 /**
  * Where a step has got to.
  *
- * `REQUIRED` and `SENT` are in-flight. The other three are terminal — an answer exists, so approval is
- * no longer waiting on this partner:
- *
- *  - `CONFIRMED` — the partner has done it.
- *  - `REPLACEMENT_REQUIRED` — the partner cannot change it in place, and a new item is needed. This is
- *    the honest outcome for a card: the name is embossed when the card is made and the issuer has no
- *    rename operation, so the existing card keeps its name until it is replaced. It is a RESULT, not a
- *    failure — the customer is told plainly, which is why it does not block approval.
- *  - `NOT_APPLICABLE` — there is nothing to do, e.g. the customer holds no card.
+ * `REQUIRED` and `SENT` are in flight; the rest are terminal and do not block approval.
+ * `REPLACEMENT_REQUIRED` is the normal card outcome: the issuer cannot rename an embossed card,
+ * so the customer is told a replacement is needed.
  */
 export type ProviderStepState =
   | "REQUIRED"
@@ -90,7 +56,7 @@ export interface ProviderStep {
   /** When the partner's confirmation was recorded, and which member of staff recorded it. */
   confirmedAt?: Date | null;
   confirmedBy?: string | null;
-  /** The partner's own reference — a ticket number, a case id, an email subject. */
+  /** The partner's own reference, such as a ticket number, case id or email subject. */
   reference?: string | null;
   /** Optional stored evidence (their written confirmation), as a storage key. Never a public URL. */
   evidenceKey?: string | null;
@@ -122,11 +88,7 @@ export function providerStepLabel(kind: ProviderStepKind): string {
 }
 
 /**
- * Which steps a given request actually needs.
- *
- * A date-of-birth correction needs neither — no partner holds a name that changes. A customer with no
- * card needs no card step. Asking for a confirmation that cannot exist is how a queue becomes noise
- * that staff learn to click past.
+ * Which steps a request needs. None unless the name changes, and no card step without a card.
  */
 export function requiredStepsFor(input: {
   nameIsChanging: boolean;
@@ -176,7 +138,7 @@ export function viewOfStep(step: ProviderStep): ProviderStepView {
 
 export interface ApprovalReadiness {
   ready: boolean;
-  /** The steps still waiting on a partner, by label — what the admin has to chase. */
+  /** Labels of the steps still waiting on a partner. */
   waitingOn: string[];
   /** True when the bank has confirmed, by a recorded confirmation or a live enquiry. */
   bankConfirmed: boolean;
@@ -187,12 +149,8 @@ export interface ApprovalReadiness {
 }
 
 /**
- * May staff approve yet?
- *
- * Only when every step the request needs has an answer. `liveBankConfirmation` is the corroborating
- * enquiry: it can SATISFY the bank step on its own (the bank plainly holds the new name, so there is
- * nothing to wait for), but its absence proves nothing and must not block — which is the whole point of
- * recording confirmations.
+ * Whether staff may approve: every required step must have an answer.
+ * `liveBankConfirmation` can satisfy the bank step on its own, but its absence never blocks.
  */
 export function approvalReadiness(input: {
   required: readonly ProviderStepKind[];
@@ -209,8 +167,7 @@ export function approvalReadiness(input: {
     const state = step?.state ?? "REQUIRED";
 
     if (kind === "BANK") {
-      // A live enquiry that agrees is as good as a recorded confirmation — the bank demonstrably holds
-      // the new name. The reverse is not true.
+      // A live enquiry showing the new name counts as confirmation; a failed one proves nothing.
       if (state === "CONFIRMED" || input.liveBankConfirmation === true) {
         bankConfirmed = true;
         continue;

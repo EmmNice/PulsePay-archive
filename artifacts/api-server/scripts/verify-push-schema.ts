@@ -1,28 +1,15 @@
 /**
- * Report whether the push migration has actually landed on a database.
+ * Report whether the push migration has landed on a database.
  *
- * READ ONLY. Every statement is a SELECT against catalog views, so this is safe to point
- * at staging or production. It creates nothing, drops nothing and writes nothing.
+ * Read only: every statement is a SELECT against catalog views, so it is safe on staging or
+ * production.
  *
  *   DATABASE_URL=... pnpm run verify:push-schema
  *
- * ## Why this exists rather than a checklist of psql commands
- *
- * `runPushDevicesMigration` is deliberately NOT fatal: push is not a money path, so a
- * failure logs and the server keeps serving. That is the right call and it has a cost —
- * the failure is quiet. Something has to be able to answer "did it actually work?"
- * without reading boot logs that may already have rotated.
- *
- * It also checks the two constraints the application's correctness depends on, not just
- * that the tables exist. A `push_devices` without a UNIQUE index on `token` alone looks
- * completely healthy and silently breaks the shared-handset case: `savePushDevice` would
- * insert a second row instead of reassigning, and the previous customer's transaction
- * alerts would keep arriving on a handset somebody else is now using. That is a data
- * leak that no amount of "the table is there" would catch.
- *
- * Connection handling is borrowed from the app's own `dbConfig`, so TLS against RDS
- * resolves the same way here as it does in the server. A verifier that could not reach
- * the database the app reaches would be worse than nothing.
+ * `runPushDevicesMigration` is not fatal at boot, so its failures are quiet. This also checks the
+ * constraints correctness depends on: without a UNIQUE index on `push_devices(token)` alone, a shared
+ * handset keeps the previous customer's row and receives their transaction alerts. Connection and
+ * TLS settings come from the app's `dbConfig`.
  */
 import pg from "pg";
 import {
@@ -53,11 +40,7 @@ function record(name: string, matters: string, ok: boolean, detail: string): voi
 }
 
 async function main(): Promise<void> {
-  /*
-   * Read-only, so this one CAN take a differently-named variable without any risk — but it
-   * still says which it used, because a verdict about the wrong database is worse than no
-   * verdict.
-   */
+  /* Read-only, so a differently named variable is acceptable, but say which one was used. */
   if (!process.env.DATABASE_URL && !process.env.PRIMARY_DATABASE_URL) {
     const alt = Object.keys(process.env).find(
       (k) => /DATABASE_URL|POSTGRES_URL|PG_URL/i.test(k) && process.env[k],
@@ -91,11 +74,10 @@ async function main(): Promise<void> {
 
 /**
  * Every check. Catalog queries only, so none of them throws on a database where the
- * tables are absent — that case has to produce a checklist, not an exception.
+ * tables are absent; that case must produce a checklist, not an exception.
  */
 async function gather(pool: pg.Pool): Promise<void> {
   {
-    // ── tables ───────────────────────────────────────────────────────────────
     for (const table of [DEVICES_TABLE, OUTBOX_TABLE, RECEIPTS_TABLE]) {
       const { rows } = await pool.query<{ reg: string | null }>(
         "SELECT to_regclass($1)::text AS reg",
@@ -120,7 +102,6 @@ async function gather(pool: pg.Pool): Promise<void> {
       legacy.rows[0].reg === null ? "gone" : "still present",
     );
 
-    // ── the two constraints that matter ──────────────────────────────────────
     const { rows: indexes } = await pool.query<{ indexname: string; indexdef: string }>(
       `SELECT indexname, indexdef FROM pg_indexes
        WHERE schemaname = 'public' AND tablename = ANY($1)`,
@@ -131,9 +112,8 @@ async function gather(pool: pg.Pool): Promise<void> {
     const tokenIdx = byName.get(`idx_${DEVICES_TABLE}_token`);
     const tokenUnique = !!tokenIdx && /UNIQUE/i.test(tokenIdx);
     /*
-     * On the token ALONE. Keyed per user instead, savePushDevice's ON CONFLICT (token)
-     * would fail to reassign and the previous customer's row would survive — so their
-     * transaction alerts would go to a handset now used by somebody else.
+     * On the token alone. Keyed per user, savePushDevice's ON CONFLICT (token) would not
+     * reassign the row, and the previous customer's alerts would reach the new user's handset.
      */
     const tokenAlone = !!tokenIdx && /\(\s*token\s*\)/i.test(tokenIdx);
     record(
@@ -164,7 +144,6 @@ async function gather(pool: pg.Pool): Promise<void> {
       byName.get(`idx_${RECEIPTS_TABLE}_created`) ?? "absent",
     );
 
-    // ── foreign keys ─────────────────────────────────────────────────────────
     const { rows: fks } = await pool.query<{
       table_name: string;
       column_name: string;
@@ -201,7 +180,6 @@ async function gather(pool: pg.Pool): Promise<void> {
       );
     }
 
-    // ── column types ─────────────────────────────────────────────────────────
     const { rows: cols } = await pool.query<{
       table_name: string;
       column_name: string;
@@ -231,12 +209,8 @@ async function gather(pool: pg.Pool): Promise<void> {
     );
 
     /*
-     * ── state, informational ─────────────────────────────────────────────────
-     *
-     * Guarded on the tables existing. Without the guard these queries throw on an
-     * unmigrated database and the checklist never prints — so the one database you most
-     * want a diagnosis of gives a single cryptic line about a missing relation instead of
-     * a list of what is missing and why it matters.
+     * Informational state. Guarded on the tables existing, so an unmigrated database still
+     * gets the checklist instead of a missing-relation error.
      */
     const tablesPresent = checks
       .filter((c) => c.name.startsWith("table "))
@@ -275,11 +249,7 @@ async function gather(pool: pg.Pool): Promise<void> {
     );
     console.log(`  open receipts  : ${receipts.rows[0].n}`);
 
-    /*
-     * An abandoned row is a notification a customer never received. Surfaced because it
-     * is the number somebody will ask about after a complaint, and nothing else reports
-     * it.
-     */
+    /* An abandoned row is a notification a customer never received; nothing else reports it. */
     const abandoned = await pool.query<{ n: string }>(
       `SELECT count(*) AS n FROM ${OUTBOX_TABLE} WHERE status = 'abandoned'`,
     );

@@ -12,11 +12,7 @@ import { computeScreenLayout } from "@/lib/layout";
 import type { Card, CardReveal } from "@/lib/types";
 
 /**
- * The fixtures, chosen so each visually distinct state is on screen at once.
- *
- * Every one of these could be wrong independently: the two colourways use different
- * gradients AND different chip metals, the revealed state replaces three fields at
- * once, and the overlays sit on top of everything.
+ * Fixtures chosen so each visually distinct card state is on screen at once.
  */
 
 const base: Card = {
@@ -41,7 +37,7 @@ const revealed: CardReveal = {
 };
 
 function Label({ children }: { children: React.ReactNode }) {
-  // A plain DOM node, not a Text — it is harness chrome, not part of the component.
+  // Plain DOM node: harness chrome, not part of the component.
   return <div className="harness-label">{children}</div>;
 }
 
@@ -50,27 +46,17 @@ function Row({ children }: { children: React.ReactNode }) {
 }
 
 /**
- * ── SCENE: the card-gate PIN sheet over a floating tab bar ────────────────────
+ * Card-gate PIN sheet under a floating tab bar, in a full 390x844 phone frame.
  *
- * The reason this scene exists is that the same complaint was filed four times, and the fourth was a
- * LOCKOUT rather than a cosmetic clip: the panel carried a fixed `paddingBottom`, the tab bar is
- * `position: 'absolute'` and therefore floats over the panel, and the row it covered is
- * `['', '0', 'del']`. A PIN containing a zero could not be typed and a mistyped digit could not be
- * deleted, so the Cards tab could not be opened at all.
- *
- * Type-checking cannot see that and neither can a source-reading test beyond asserting which constant
- * is used. What settles it is looking at whether the last keypad row clears the bar in a real layout
- * engine, which is what this scene is for — render it and screenshot it per `.harness/README.md`.
- *
- * The frame is a real phone size with a real inset pair, because the bug only appears at the bottom
- * edge of a full-height screen — a 390-wide strip of arbitrary height would not reproduce it.
+ * The tab bar is absolutely positioned over the panel, so the bottom keypad row (`'', '0', 'del'`)
+ * must clear it or a PIN containing 0 cannot be entered. See `.harness/README.md` for screenshots.
  */
 const PHONE = { width: 390, height: 844 };
 const INSETS = { top: 47, bottom: 34, left: 0, right: 0 };
 const FRAME = { insets: INSETS, frame: { x: 0, y: 0, ...PHONE } };
 
 function PinGateScene() {
-  // Android's 56dp row plus the gesture inset — the worst case for the row that was hidden.
+  // Android's 56dp row plus the gesture inset, the tallest tab bar.
   const { tabBarHeight } = computeScreenLayout('android', INSETS);
 
   return (
@@ -81,7 +67,7 @@ function PinGateScene() {
           dataSet={{ harness: 'phone-frame' }}
           style={{ width: PHONE.width, height: PHONE.height, position: 'relative', overflow: 'hidden' }}
         >
-          {/* Exactly what `SectionPinGate` renders once it decides to ask. */}
+          {/* What `SectionPinGate` renders when it asks for the PIN. */}
           <View style={{ flex: 1 }}>
             <PinStepUp
               title="Your cards are protected"
@@ -92,9 +78,7 @@ function PinGateScene() {
           </View>
 
           {/*
-            The tab bar, declared as `app/(tabs)/_layout.tsx` declares it — absolutely positioned, so
-            it OVERLAYS the screen rather than sitting beneath it. Reproducing that here is the point;
-            a bar laid out in flow would leave the bug invisible.
+            Absolutely positioned like the bar in `app/(tabs)/_layout.tsx`, so it overlays the screen.
           */}
           <View
             dataSet={{ harness: 'tab-bar' }}
@@ -117,22 +101,11 @@ function PinGateScene() {
 }
 
 /**
- * ── SCENE: the card-detail PIN step, inside its ScrollView ────────────────────
+ * Card-detail PIN step inside its ScrollView.
  *
- * The one scene that reproduces the SIXTH filing of the PIN complaint: "use the one thats on
- * transfer for all pin on the platform". All six PIN prompts in `app/card-detail.tsx` were the
- * top-aligned layout, because it was `PinStepUp`'s DEFAULT and the five previous fixes each moved
- * one caller instead of the default.
- *
- * Removing the default is only half the fix, and this scene exists for the other half. `card-detail`
- * renders inside a `ScrollView`, and a ScrollView's content container has no height of its own — it
- * collapses to its children. A bottom sheet that anchors itself with `flexGrow` therefore does
- * NOTHING in there: the panel sits directly beneath the summary, mid-screen, which is visually the
- * very layout being removed. `contentContainerStyle: { flexGrow: 1 }` is what fixes it.
- *
- * That is a claim about a layout engine, not about source text, so it is rendered and measured
- * rather than asserted. The scene mirrors card-detail exactly: a real header, the real ScrollView,
- * and `pinStepContent` applied on top of the page padding the way the screen applies it.
+ * A ScrollView content container collapses to its children, so the bottom sheet only anchors to the
+ * bottom with `contentContainerStyle: { flexGrow: 1 }`. Mirrors card-detail's header, ScrollView
+ * and `pinStepContent` styling.
  */
 function CardPinStepScene() {
   return (
@@ -140,8 +113,7 @@ function CardPinStepScene() {
       <ThemeProvider>
         <Label>Card withdraw PIN · inside card-detail&apos;s ScrollView · the sixth report</Label>
         {/*
-          The body is a separate component because `useColors` reads `ThemeContext`, so it has to be
-          called BELOW the provider rather than in the scene that renders it.
+          Separate component because `useColors` must be called below ThemeProvider.
         */}
         <CardPinStepBody />
       </ThemeProvider>
@@ -157,7 +129,7 @@ function CardPinStepBody() {
           style={{ width: PHONE.width, height: PHONE.height, position: 'relative', overflow: 'hidden' }}
         >
           <View style={{ flex: 1, backgroundColor: colors.background }}>
-            {/* card-detail's header, so the space the sheet has to fill is the real one. */}
+            {/* card-detail's header. */}
             <View
               style={{
                 flexDirection: 'row',
@@ -178,9 +150,8 @@ function CardPinStepBody() {
             </View>
 
             {/*
-              `styles.content` then `styles.pinStepContent`, in the order card-detail composes them.
-              Written out rather than imported because a screen's StyleSheet is private to it; the
-              VALUES are what matter and they are copied verbatim.
+              card-detail's `styles.content` then `styles.pinStepContent`, values copied because the
+              screen's StyleSheet is private.
             */}
             <ScrollView
               contentContainerStyle={[
@@ -189,7 +160,7 @@ function CardPinStepBody() {
               ]}
               showsVerticalScrollIndicator={false}
             >
-              {/* `onBack` mirrors card-detail's `goBack`, which every one of its six sites passes. */}
+              {/* Mirrors card-detail's `goBack`. */}
               <PinStepUp
                 summary="Move $1.00 from your card ending 6637 to your wallet — ₦1,379.00."
                 onComplete={() => {}}
@@ -203,17 +174,8 @@ function CardPinStepBody() {
 }
 
 /**
- * ── SCENE: the same PIN prompt in a PAYMENT context ───────────────────────────
- *
- * The fifth filing of the same complaint — "cant my payment keyboard just be consistent" — was about
- * this prompt looking like a third design next to the checkout PIN. It was, in two ways, and both
- * were things the gate scene above needs and this one does not: the circled padlock above the panel,
- * and ~106pt of tab-bar clearance under a keypad with no tab bar anywhere near it.
- *
- * Rendered in a frame with NO tab bar, because that is what `app/cable.tsx` and `app/electricity.tsx`
- * are — pushed routes. Put next to the gate scene, the difference between the two is now exactly the
- * difference that is justified, and nothing else. A source-reading test can say which constant is
- * referenced; only a render says whether the two prompts read as one object.
+ * The PIN prompt in a payment context: a pushed route with no tab bar, as in `app/cable.tsx`
+ * and `app/electricity.tsx`. No padlock and no tab-bar clearance, unlike the gate scene.
  */
 function PinPaymentScene() {
   return (
@@ -226,11 +188,7 @@ function PinPaymentScene() {
         >
           <View style={{ flex: 1 }}>
             {/*
-              Exactly the props app/cable.tsx passes at `scheduleStep === 'pin'` — including
-              `onBack`, which it now does. The scene omitted it while the screen omitted it too, so
-              the render showed a header with no arrow and that looked like the intended design. It
-              is the reported defect, and a scene that quietly disagrees with its screen is how a
-              render stops being evidence.
+              The props app/cable.tsx passes at `scheduleStep === 'pin'`, including `onBack`.
             */}
             <PinStepUp
               summary="Repeat DStv DStv Padi every 2 weeks"
@@ -246,24 +204,14 @@ function PinPaymentScene() {
 }
 
 /**
- * ── SCENE: the auto-renew toggle and the schedule confirmation ────────────────
- *
- * These two are what a customer sees when they set up a subscription WITHOUT paying today, which is
- * the flow the whole "it doesn't work, instead I pay immediately" report was asking for. Both are
- * pure copy-and-layout surfaces: their entire job is to state, unambiguously, whether money is about
- * to move. That is precisely the kind of thing a passing test can be blind to — the previous copy
- * ("We'll debit ₦X every month") was perfectly valid code that misled people.
- *
- * Rendered in both start modes side by side, because the point is that they read differently.
+ * Auto-renew toggle and schedule confirmation, which must state clearly whether money moves today.
+ * Rendered in both start modes side by side.
  */
 /**
  * The automate banner, copied from app/cable.tsx.
  *
- * Duplicated rather than imported because it is inline JSX inside a screen that pulls in the whole
- * bill stack — the catalogue query, the fee hook, CheckoutSheet. Extracting it into a component
- * purely so a harness could render it would be the harness dictating the shape of the app. The
- * strings and the styles are what is under inspection and they are copied verbatim; if the screen's
- * copy changes and this does not, the screen is still the one that ships.
+ * Copied because it is inline JSX in a screen that pulls in the whole bill stack. If the screen's
+ * copy changes, the screen is the source of truth.
  */
 function AutomateBannerPreview() {
   const colors = useColors();
@@ -358,15 +306,11 @@ function ScheduleScene() {
 export function Harness() {
   if (process.env.HARNESS_SCENE === 'schedule') return <ScheduleScene />;
   /*
-   * The confirmation on its own. Kept separate because the combined scene renders to ~33KB of
-   * markup, and a `data:` URL that long is truncated by the browser — which silently drops
-   * whatever is last on the page. See .harness/README.md.
+   * The confirmation on its own: the combined scene is about 33KB of markup, and browsers truncate
+   * `data:` URLs that long. See .harness/README.md.
    */
   /*
-   * The "you came here to automate a bill" banner, on its own.
-   *
-   * Pure copy and layout, which is exactly the category a passing test cannot vouch for — and this
-   * one exists because a customer could not tell what the screen was for.
+   * The "automate a bill" banner on its own.
    */
   if (process.env.HARNESS_SCENE === 'automate-banner') {
     return (
@@ -400,15 +344,12 @@ export function Harness() {
     );
   }
   /*
-   * Scene selection, so adding this one did not remove the card scenes the harness was built for.
-   * Defaults to `cards`, which keeps the existing invocation in the README behaving as documented.
+   * Scene selection; the default is the card scenes, as documented in the README.
    */
   if (process.env.HARNESS_SCENE === 'pin-gate') return <PinGateScene />;
   if (process.env.HARNESS_SCENE === 'pin-payment') return <PinPaymentScene />;
   /*
-   * Both PIN contexts on one page, because the complaint is a COMPARISON — "why is bill payment
-   * different this one different and card different". Looking at either scene alone is how three
-   * near-copies of the same prompt got signed off individually.
+   * Both PIN contexts side by side, so they can be compared.
    */
   if (process.env.HARNESS_SCENE === 'pin-compare') {
     return (
@@ -419,9 +360,8 @@ export function Harness() {
     );
   }
   /*
-   * The card PIN inside its ScrollView, next to the pushed-route payment PIN it must now match.
-   * If the ScrollView fix is wrong, the left frame's panel sits mid-screen and the right one does
-   * not — which is the entire complaint, visible in one image.
+   * The card PIN in its ScrollView next to the payment PIN. If the ScrollView fix is wrong, the left
+   * panel sits mid-screen.
    */
   if (process.env.HARNESS_SCENE === 'pin-scrollview') {
     return (
@@ -435,16 +375,8 @@ export function Harness() {
   return (
     <ThemeProvider>
       {/*
-        ── LABELLED BY SCHEME, NOT CURRENCY ──────────────────────────────────────
-        
-        These read "USD · graphite" and "NGN · coral" and were wrong: the face stopped being
-        currency-derived when each scheme got its own, so both of those fixtures are Mastercard and
-        both render coral. A label that names a colour the scene does not show is worse than none —
-        it was read as evidence the Verve face had been checked when no scene rendered one visibly.
-        
-        The three scheme faces are now adjacent and first, because the argument for them is a
-        LIGHTNESS LADDER (coral bright, oxblood mid, obsidian dark) and a ladder can only be judged
-        side by side.
+        Labelled by card scheme, which sets the card face, not by currency. The three scheme faces come
+        first and adjacent so their lightness (coral, oxblood, obsidian) can be compared.
       */}
       <View style={{ paddingBottom: 40 }}>
         <Label>Mastercard · coral — the dashboard ramp</Label>

@@ -8,9 +8,8 @@ import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 
 /**
- * Identity console. Everything shown here is masked by the server — there is no unmask, because
- * the vault holds no full BVN/NIN and no image. Opening a record asks for a reason, which the
- * server stores in the identity access log alongside the staff member's name.
+ * Identity console. The server masks everything and the vault holds no full BVN/NIN or image, so
+ * there is no unmask. Opening a record requires a reason, stored in the identity access log.
  */
 
 interface MaskedNumber {
@@ -81,7 +80,7 @@ const OUTCOME_STYLE: Record<string, string> = {
   ERROR: "bg-muted text-muted-foreground",
 };
 
-/** How 9PSB's approval reached PulsePay — shown so nobody mistakes a backfill for a live confirmation. */
+/** How 9PSB's approval reached PulsePay, so a backfill is not mistaken for a live confirmation. */
 export function confirmationLabel(source: string | null | undefined): string {
   switch (source) {
     case "PROVIDER_RESPONSE":

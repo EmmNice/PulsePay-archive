@@ -152,9 +152,8 @@ describe("both screens actually act on it", () => {
 
 
 describe("returning to the app is enough to see an approved name", () => {
-  // The screen-level refresh above only fires on the name-change screen. An approval the customer
-  // never went looking for — they just tapped the push notification — has to land too, and `user` was
-  // fetched exactly once per cold launch.
+  // The screen-level refresh only runs on the name-change screen, so an approval reached from a push
+  // notification relies on the foreground refetch in AuthContext.
   const authContext = async () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
@@ -172,9 +171,7 @@ describe("returning to the app is enough to see an approved name", () => {
   });
 
   it("declares refreshUser before the listener that depends on it", async () => {
-    // Naming `refreshUser` in the dependency array above its own `const` is a
-    // use-before-initialisation error on EVERY render, which would take the whole app down rather
-    // than fail quietly. Pinned so a tidy-up cannot reintroduce it.
+    // Using `refreshUser` in a dependency array above its `const` throws on every render and crashes the app.
     const src = await authContext();
     expect(src.indexOf("const refreshUser")).toBeGreaterThan(-1);
     expect(src.indexOf("const refreshUser")).toBeLessThan(src.indexOf("AppState.addEventListener"));

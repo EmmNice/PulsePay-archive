@@ -24,9 +24,8 @@ const codeOnly = (text: string) =>
 const ENGINE = codeOnly(read("vault/autoFund.ts"));
 const MIGRATION = read("migrate_vault_autofund.ts");
 const ROUTES = codeOnly(read("routes/routes.ts"));
-// The create/edit/status logic moved out of the route handlers into this service, so that the
-// Vault screen and Fin take one path with one set of rules — and so that every change records the
-// configuration it replaced. The assertions below follow it there.
+// Create/edit/status logic lives in this service so the Vault screen and Fin share one set of rules
+// and every change records the configuration it replaced.
 const CONFIG = codeOnly(read("vault/autoFundConfig.ts"));
 const STORAGE = codeOnly(read("storage.ts"));
 
@@ -545,8 +544,8 @@ describe("the customer can see and change it, without rewriting history", () => 
   it("scopes every read and write to the owner in the WHERE clause", () => {
     const get = ROUTES.slice(ROUTES.indexOf('app.get("/api/vault/:id/auto-fund"'));
     expect(get.slice(0, 1400)).toContain("eq(vaultAutoFundSchedules.userId, userId)");
-    // Every service entry point filters on the owner as well as the id, so no caller — route or
-    // Fin — can reach a schedule belonging to somebody else.
+    // Every service entry point filters on the owner as well as the id, so no caller (route or Fin)
+    // can reach a schedule belonging to somebody else.
     for (const fn of [
       "updateAutoFundSchedule",
       "setAutoFundStatus",
@@ -571,8 +570,7 @@ describe("the customer can see and change it, without rewriting history", () => 
   });
 
   it("records a configuration version on every change, so an edit cannot erase the old one", () => {
-    // The defect this closes: the edit path was an UPDATE in place, so the configuration a customer
-    // replaced stopped existing and "what was it before" could only be guessed from occurrences.
+    // An in-place UPDATE would lose the configuration the customer replaced, so each change writes a version.
     for (const fn of ["createAutoFundSchedule", "updateAutoFundSchedule", "setAutoFundStatus"]) {
       const block = CONFIG.slice(CONFIG.indexOf(`export async function ${fn}`));
       expect(block.slice(0, 3000), fn).toContain("writeConfigVersion");

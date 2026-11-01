@@ -50,8 +50,8 @@ beforeAll(async () => {
       street_address text,
       state text,
       lga text,
-      -- The retired provider's reference column, renamed by migrate_provider_rename.ts
-      -- from monnify_account_reference. Every customer of that era has it populated.
+      -- Retired provider's reference, renamed from monnify_account_reference by
+      -- migrate_provider_rename.ts. Populated for every customer of that era.
       wallet_account_reference text,
       wallet_provisioning_error text,
       postal_code                   varchar
@@ -86,13 +86,8 @@ beforeEach(async () => {
   await client.exec(`
     DELETE FROM virtual_accounts; DELETE FROM users;
     /*
-     * Date of birth and gender are populated because a tier-1 customer always has both —
-     * identity verification writes them — and buildOnboardingStatus now checks whether a
-     * customer can actually be provisioned before offering them an account.
-     *
-     * Without them these fixtures described someone who cannot be provisioned at all, so
-     * the status correctly answered COMPLETE_ONBOARDING rather than GENERATE_ACCOUNT and
-     * these tests failed. The assertions were right; the fixture was not a real customer.
+     * Identity verification always writes date of birth and gender for a tier-1 customer.
+     * buildOnboardingStatus needs them to offer GENERATE_ACCOUNT rather than COMPLETE_ONBOARDING.
      */
     INSERT INTO users (id, email, first_name, last_name, kyc_tier, wallet_account_reference, date_of_birth, gender) VALUES
       ('${MIGRATED_USER}',    'migrated@example.com', 'Ada',   'Obi',    1, '${LEGACY_COLLECTION_ACCOUNT}', '1990-05-12', 'female'),

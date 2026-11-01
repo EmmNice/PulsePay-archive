@@ -7,13 +7,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { createIdentityTestDb, truncateIdentity } from "../identity/__tests__/pgliteHarness";
 
 /*
- * Emergency Lock / Duress recovery (src/security/) joined to the Identity system (src/identity/).
- *
- * End to end over a real socket and a real Postgres engine (PGlite) with BOTH real schemas:
- *   lock → recovery start → email code → password → LIVENESS selfie (identity/recoveryHooks) →
- *   lift; and every way that chain must refuse. The face provider is the SIMULATED one, so the
- *   biometric verdict is seeded, but the session, the one-time proof and its binding to the
- *   recovery request are the real code.
+ * Emergency Lock / Duress recovery (src/security/) joined to identity (src/identity/), end to end
+ * over a real socket and PGlite with both real schemas: lock → recovery start → email code →
+ * password → liveness selfie (identity/recoveryHooks) → lift, plus every refusal. The face provider
+ * is simulated, so the verdict is seeded; the session, one-time proof and its binding are real.
  */
 
 const { client, db: testDb } = await createIdentityTestDb();

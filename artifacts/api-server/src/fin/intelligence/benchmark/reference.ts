@@ -1,13 +1,9 @@
 /*
- * Reference answers for the benchmark, written independently of calculators.ts.
+ * Reference answers for the benchmark, independent of calculators.ts.
  *
- * These use the textbook closed-form formulas in plain floating point (calculators.ts works in kobo
- * and iterates), so an error in either shows up as a disagreement. Where a closed form does not
- * exist (debt payoff), the simulation here is written separately and differently: per-debt
- * balances in an array, interest applied as a factor, no shared helpers.
- *
- * A handful of results are also pinned as HAND-CHECKED literals in benchmark.test.ts, worked out
- * on paper, so the reference itself is anchored.
+ * Closed-form formulas in plain floating point (calculators.ts iterates in kobo), so an error in
+ * either shows as a disagreement. Debt payoff has no closed form, so it uses a separate simulation
+ * with no shared helpers. Some results are also pinned as hand-checked literals in benchmark.test.ts.
  */
 
 /** Nigeria Tax Act 2025 personal income tax, as band widths. Source: NTA 2025, Fourth Schedule. */

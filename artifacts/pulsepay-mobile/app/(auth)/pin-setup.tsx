@@ -40,10 +40,9 @@ export default function PinSetupScreen() {
   const isRequired = params.required === '1';
 
   /*
-   * Setting a PIN with no current PIN to prove — a first PIN, or after a forced reset — needs the
-   * account password. The PIN authorises every payment, so a signed-in session alone must not be able
-   * to choose it. The password is asked for FIRST so a wrong one cannot cost the customer a PIN they
-   * have just typed twice.
+   * Setting a PIN with no current PIN (first PIN, or after a forced reset) needs the account password,
+   * because the PIN authorises every payment and a signed-in session alone must not choose it. The
+   * password comes first so a wrong one does not waste a PIN the customer has just typed twice.
    */
   const firstStep: Step = isChange ? 'current' : 'password';
 

@@ -1,46 +1,12 @@
 /**
- * Find funding accounts that are shared between customers, or issued by a retired
- * provider, and optionally retire them.
+ * Find funding accounts shared between customers or issued by a retired provider, and optionally
+ * retire them.
  *
- * ## What went wrong
- *
- * Two live customers were observed with the SAME account number on their home screen,
- * shown as "Wema Bank (Dev)". The cause is history:
- *
- *   - The previous provider issued accounts through Wema, and used **collection**
- *     accounts — shared across customers by design, with the payer identified by a
- *     transaction reference rather than by the account number. That is why the old DTO
- *     carried a `banks[]` array for one reference.
- *   - That provider was removed on 2026-08-12. The rows were not.
- *   - `virtual_accounts.account_number` has **no unique constraint** — only
- *     `account_reference` does — so nothing in the schema objected.
- *
- * The consequences were all live at once. Two customers were each told to receive money
- * at the same number. Money sent there reaches an account this platform no longer
- * collects from. And attribution of an inbound credit took the first matching row, so a
- * deposit could have been credited to the wrong wallet.
- *
- * The code no longer guesses: attribution refuses when a number is ambiguous, and a
- * non-9PSB account is not presented as a funding account at all. This script is how the
- * data gets cleaned up behind those guards.
- *
- * ## Safety
- *
- *   - **Report-only by default.** Nothing is written without `--deactivate`.
- *   - Rows are **deactivated, never deleted** (`is_active = false`). The row is the
- *     evidence of what a customer was shown and where any money went; support,
- *     reconciliation, dispute handling and any regulatory enquiry need it.
- *     `getVirtualAccount` filters on both `is_active` and `provider`, so a legacy row is
- *     already unreachable by the application — deactivating it is belt-and-braces and
- *     makes the intent explicit in the data.
- *   - It never deactivates a 9PSB account. Provider is read from the explicit
- *     `virtual_accounts.provider` column — not inferred from the bank name — so the
- *     decision cannot be fooled by a display string.
- *   - A number shared between customers where NONE of the rows is 9PSB is reported and
- *     left alone, because choosing a winner is a decision for a human with the ledger
- *     in front of them.
- *
- * ## Usage
+ * The previous provider issued shared Wema collection accounts, and
+ * `virtual_accounts.account_number` has no unique constraint (only `account_reference` does).
+ * Report-only unless `--deactivate`. Rows are deactivated, never deleted, because they are evidence
+ * for support, reconciliation and regulatory enquiries. 9PSB rows, identified by the `provider`
+ * column, are never deactivated, and a shared number with no 9PSB row is left for a human.
  *
  *     pnpm --filter @workspace/api-server exec tsx scripts/audit-virtual-accounts.ts
  *     ... --deactivate      # retire legacy and safely-resolvable duplicate rows
@@ -74,8 +40,7 @@ async function main() {
       accountNumber: virtualAccounts.accountNumber,
       bankName: virtualAccounts.bankName,
       bankCode: virtualAccounts.bankCode,
-      // The authoritative discriminator. Selected explicitly because this script is
-      // deliberately one of the few readers that must SEE legacy rows.
+      // The authoritative discriminator; this script must see legacy rows.
       provider: virtualAccounts.provider,
       contractCode: virtualAccounts.contractCode,
       isActive: virtualAccounts.isActive,
@@ -86,8 +51,7 @@ async function main() {
 
   const active = rows.filter((r) => r.isActive);
 
-  // Numbers held by more than one ACTIVE row. This is the security finding: two
-  // customers told to receive money at one number.
+  // Numbers held by more than one active row: two customers told to receive money at one number.
   const byNumber = new Map<string, Row[]>();
   for (const r of active) {
     const list = byNumber.get(r.accountNumber) ?? [];
@@ -96,10 +60,9 @@ async function main() {
   }
   const shared = [...byNumber.entries()].filter(([, list]) => list.length > 1);
 
-  // Active rows not issued by the current provider — dead numbers on screen.
+  // Active rows not issued by the current provider, which cannot be funded.
   const legacy = active.filter((r) => !isCurrentProviderAccount(r));
 
-  // Customers holding more than one active row at all.
   const byUser = new Map<string, Row[]>();
   for (const r of active) {
     const list = byUser.get(r.userId) ?? [];
@@ -138,14 +101,8 @@ async function main() {
   }
 
   /*
-   * What is safe to retire automatically:
-   *
-   *   - any active row not issued by the current provider. It cannot be funded, so
-   *     leaving it on screen is strictly worse than removing it.
-   *
-   * What is NOT retired automatically: a shared number where no row is a 9PSB account.
-   * Every holder is equally (un)entitled to it, money may already have moved through
-   * it, and picking a winner is a human decision with the ledger to hand.
+   * Active rows from a retired provider are safe to retire. A shared number with no 9PSB row is
+   * not: money may have moved through it, so it needs a human with the ledger.
    */
   const retirable = legacy.map((r) => r.id);
   const needsHuman = shared.filter(([, list]) => !list.some((r) => isCurrentProviderAccount(r)));

@@ -3,9 +3,9 @@ import { pool } from "./db.js";
 /**
  * Scheduled transfers (PulsePay to PulsePay), and one row per attempt to pay an occurrence.
  *
- * The runs table's unique key (schedule, occurrence, attempt) is what makes a payment impossible
- * to send twice: the runner inserts the run row in the same transaction as the money, so a second
- * worker, a retry or a restart collides on the key instead of paying again.
+ * The runs table's unique key (schedule, occurrence, attempt) stops a double payment: the runner
+ * inserts the run row in the same transaction as the money, so a second worker, a retry or a
+ * restart collides on the key instead of paying again.
  */
 export const CREATE_SCHEDULED_TRANSFERS_SQL = `
   CREATE TABLE IF NOT EXISTS scheduled_transfers (
@@ -55,8 +55,8 @@ export const CREATE_SCHEDULED_TRANSFER_RUNS_SQL = `
 `;
 
 /**
- * Bank transfers, yearly schedules and a chosen minute, added after the first release. Written as
- * ALTERs so they apply to the tables already in production as well as to a fresh database.
+ * Bank transfers, yearly schedules and a chosen minute. Written as ALTERs so they apply to existing
+ * tables as well as to a fresh database.
  */
 export const SCHEDULED_TRANSFER_UPGRADE_SQL = [
   `ALTER TABLE scheduled_transfers ADD COLUMN IF NOT EXISTS bank_code TEXT`,

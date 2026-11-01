@@ -229,8 +229,8 @@ describe("copy helpers", () => {
 });
 
 /*
- * "Web and mobile stay in step" is now structural: both import the referral rules from
- * @workspace/money-rules, so there is one module rather than two to compare.
+ * Web and mobile both import the referral rules from @workspace/money-rules, so there is one
+ * module rather than two to compare.
  */
 describe("web and mobile share one referral module", () => {
   const REPO = join(SRC, "..", "..", "..");

@@ -1,13 +1,7 @@
 /*
- * Fin's reply check.
- *
- * Before a reply leaves the server it is read for two things that must never reach a customer:
- *   - a naira figure that is not in anything Fin was given (their records, the calculated analysis,
- *     the verified knowledge, or their own message);
- *   - a claim that something was done ("I've created your budget") when nothing was.
- *
- * The check is deliberately mechanical. It does not judge whether advice is good; the benchmark
- * does that. It only guarantees that the numbers and the claims of success are traceable.
+ * Fin's reply check. Before a reply leaves the server it is rejected if it contains a naira figure
+ * not found in anything Fin was given (records, analysis, verified knowledge, the customer's message),
+ * or claims an action was done when none was. It is mechanical: it does not judge the advice.
  */
 
 import { extractAmounts } from "./extract.js";

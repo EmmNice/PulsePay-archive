@@ -2,30 +2,13 @@ import { sql } from "drizzle-orm";
 import { check, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/pg-core";
 
 /**
- * Identity Vault — PulsePay's per-customer identity record.
+ * Identity Vault: one reference row per customer summarising what was verified, by whom and when.
  *
- * ## What this table is, and what it deliberately is not
- *
- * One row per PulsePay customer summarising what has been verified about them, by whom, and when.
- * It is a REFERENCE record, not a second copy of the customer's identity:
- *
- *   - The authoritative KYC flags stay on `users` (`bvn_verified`, `nin_verified`, `kyc_tier`,
- *     `identity_status`). 9PSB is the only party that verifies BVN/NIN today and the existing
- *     onboarding writes those columns. The vault mirrors them (see `identityVault.ts`
- *     `syncIdentityRecordFromUser`) so an outage or bug in the vault can never block onboarding.
- *   - Full BVN and NIN numbers are NOT stored here. They already live encrypted in
- *     `users.bvn_encrypted` / `users.nin_encrypted`, because 9PSB's wallet-upgrade call needs them
- *     back. Copying them would double the exposure for no gain. The vault keeps only:
- *       • the last four digits, for staff to confirm a customer on a call; and
- *       • a keyed blind index (HMAC-SHA256 with `IDENTITY_INDEX_KEY`, scoped to the product) so a
- *         BVN reused across two PulsePay accounts can be detected without decrypting anything.
- *   - No provider-returned photo exists to store: 9PSB's identity API returns none.
- *
- * ## Product isolation
- *
+ * The authoritative KYC flags stay on `users`; this row mirrors them via `syncIdentityRecordFromUser`
+ * so a vault fault never blocks onboarding. Full BVN/NIN stay encrypted on `users` only (9PSB's
+ * wallet upgrade needs them). Here we keep the last four digits and an HMAC-SHA256 blind index
+ * (`IDENTITY_INDEX_KEY`, product name in the input) to detect a BVN reused across accounts.
  * `product_scope` is fixed to 'pulsepay' by a CHECK constraint (see `migrate_identity_vault.ts`).
- * The blind index is also derived with the product name in the HMAC input, so even if another ENICE
- * product used the same key its indexes would not be comparable with these.
  */
 export const identityRecords = pgTable(
   "identity_records",
@@ -34,7 +17,7 @@ export const identityRecords = pgTable(
     userId: varchar("user_id").notNull(),
     productScope: varchar("product_scope").notNull().default("pulsepay"),
     kycTier: integer("kyc_tier").notNull().default(0),
-    /** NONE | PENDING | VERIFIED | FAILED | SIMULATED — mirrors users.identity_status. */
+    /** NONE | PENDING | VERIFIED | FAILED | SIMULATED, mirrors users.identity_status. */
     kycStatus: varchar("kyc_status").notNull().default("NONE"),
     /** NONE | VERIFIED */
     bvnStatus: varchar("bvn_status").notNull().default("NONE"),
@@ -57,14 +40,14 @@ export const identityRecords = pgTable(
      * BVN: names, date of birth, gender, phone, email, address. Never the identity number itself.
      */
     verifiedProfileEncrypted: text("verified_profile_encrypted"),
-    /** NONE | PENDING | ENROLLED | FAILED | REVOKED — mirrors the active facial enrollment. */
+    /** NONE | PENDING | ENROLLED | FAILED | REVOKED, mirrors the active facial enrollment. */
     facialStatus: varchar("facial_status").notNull().default("NONE"),
     /** Set when another PulsePay account holds the same BVN/NIN index. Blocks facial enrollment. */
     duplicateFlaggedAt: timestamp("duplicate_flagged_at"),
     duplicateOfUserId: varchar("duplicate_of_user_id"),
     /** The account staff last reviewed and cleared as not-a-duplicate; that pair is not re-flagged. */
     duplicateReviewedUserId: varchar("duplicate_reviewed_user_id"),
-    /** Erasure lifecycle — set by the account-closure path. */
+    /** Erasure lifecycle, set by the account-closure path. */
     erasedAt: timestamp("erased_at"),
     lastSyncedAt: timestamp("last_synced_at").defaultNow(),
     createdAt: timestamp("created_at").defaultNow(),
@@ -82,7 +65,7 @@ export const identityRecords = pgTable(
 /**
  * Append-only history of identity verifications (BVN, NIN, facial enrollment, facial verification).
  *
- * Holds outcomes and provider references only — never the identity number, image or provider
+ * Holds outcomes and provider references only, never the identity number, image or provider
  * payload. `reason_code` is a scrubbed internal code (e.g. LIVENESS_FAILED), not provider text.
  */
 export const identityVerificationEvents = pgTable(
@@ -98,13 +81,12 @@ export const identityVerificationEvents = pgTable(
     /** PASSED | FAILED | PENDING | REVIEW | ERROR | FLAGGED */
     outcome: varchar("outcome").notNull(),
     reasonCode: varchar("reason_code"),
-    /** SANDBOX | LIVE | SIMULATED — which environment produced this result. */
+    /** SANDBOX | LIVE | SIMULATED: which environment produced this result. */
     environment: varchar("environment").notNull(),
     confirmationSource: varchar("confirmation_source"),
     /**
-     * Idempotency key: one row per (kind, outcome, provider reference / submission attempt). A
-     * webhook delivered twice, or a webhook and a reconciler pass reporting the same approval,
-     * insert once.
+     * Idempotency key: one row per (kind, outcome, provider reference / submission attempt), so
+     * duplicate webhooks or a webhook plus a reconciler pass insert once.
      */
     dedupeKey: varchar("dedupe_key"),
     createdAt: timestamp("created_at").defaultNow(),
@@ -127,7 +109,7 @@ export const biometricConsents = pgTable(
     id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
     userId: varchar("user_id").notNull(),
     productScope: varchar("product_scope").notNull().default("pulsepay"),
-    /** FACIAL_ENROLLMENT — the only purpose a consent here covers. */
+    /** FACIAL_ENROLLMENT, the only purpose a consent here covers. */
     purpose: varchar("purpose").notNull(),
     noticeVersion: varchar("notice_version").notNull(),
     grantedAt: timestamp("granted_at").notNull().defaultNow(),
@@ -142,11 +124,9 @@ export const biometricConsents = pgTable(
 );
 
 /**
- * One customer's facial enrollment with the biometric provider.
- *
- * The provider holds the enrolled reference image. PulsePay keeps only the opaque provider user id
- * (`provider_subject_id`, random — never the PulsePay user id, so the provider cannot correlate
- * across ENICE products) and the job reference that produced the enrollment.
+ * One customer's facial enrollment. The provider holds the reference image; we keep only a random
+ * `provider_subject_id` (never our user id, so the provider cannot correlate across ENICE products)
+ * and the enrollment job reference.
  */
 export const facialEnrollments = pgTable(
   "facial_enrollments",
@@ -164,7 +144,7 @@ export const facialEnrollments = pgTable(
     enrolledAt: timestamp("enrolled_at"),
     revokedAt: timestamp("revoked_at"),
     revokedReason: varchar("revoked_reason"),
-    /** NOT_REQUIRED | PENDING | DONE — deletion of the reference image at the provider. */
+    /** NOT_REQUIRED | PENDING | DONE: deletion of the reference image at the provider. */
     providerDeletionStatus: varchar("provider_deletion_status").notNull().default("NOT_REQUIRED"),
     createdAt: timestamp("created_at").defaultNow(),
     updatedAt: timestamp("updated_at").defaultNow(),
@@ -172,7 +152,7 @@ export const facialEnrollments = pgTable(
   (t) => [
     index("facial_enrollments_user_idx").on(t.userId),
     uniqueIndex("facial_enrollments_subject_idx").on(t.provider, t.providerSubjectId),
-    // At most one live enrollment per customer — the database guard behind concurrent starts.
+    // At most one live enrollment per customer, which guards concurrent starts.
     uniqueIndex("facial_enrollments_one_live_per_user_idx")
       .on(t.userId)
       .where(sql`${t.status} IN ('PENDING', 'ENROLLED')`),
@@ -181,8 +161,7 @@ export const facialEnrollments = pgTable(
 );
 
 /**
- * A single capture attempt: either an enrollment or a later selfie verification.
- *
+ * A single capture attempt: an enrollment or a later selfie verification.
  * The decision columns (`status`, `result_code`, `decided_at`) are only ever written from the
  * provider's server-side job status, never from anything the client sends.
  */
@@ -203,9 +182,8 @@ export const facialVerificationSessions = pgTable(
     resultCode: varchar("result_code"),
     environment: varchar("environment").notNull(),
     /**
-     * SHA-256 of the single-use capture token handed to the capture page. The page holds no
-     * customer session (on mobile it runs in the system browser), so this token is the only thing
-     * that lets it obtain a provider token for THIS session. Stored hashed; cleared once redeemed.
+     * SHA-256 of the single-use capture token. The capture page has no customer session (on mobile
+     * it runs in the system browser), so this token is how it gets a provider token for this session.
      */
     captureTokenHash: varchar("capture_token_hash"),
     captureTokenRedeemedAt: timestamp("capture_token_redeemed_at"),
@@ -229,13 +207,10 @@ export const facialVerificationSessions = pgTable(
 );
 
 /**
- * What PulsePay actually sent to 9PSB for one Tier 2 submission attempt.
- *
- * The NIN in `users.nin_encrypted` is account state and can change under a pending decision (a
- * corrected resubmission, an alternative-ID resubmission). 9PSB's approval webhook carries no
- * submission id, so the vault records the number from THIS row — the one sent for the attempt
- * 9PSB is answering — never from the account. `attempt_at` equals
- * `virtual_accounts.provider_upgrade_requested_at` for that attempt.
+ * The number PulsePay sent to 9PSB for one Tier 2 submission attempt.
+ * `users.nin_encrypted` can change while a decision is pending and 9PSB's approval webhook has no
+ * submission id, so the vault records the number from this row, not the account.
+ * `attempt_at` equals `virtual_accounts.provider_upgrade_requested_at` for that attempt.
  */
 export const identitySubmissionSnapshots = pgTable(
   "identity_submission_snapshots",
@@ -253,11 +228,9 @@ export const identitySubmissionSnapshots = pgTable(
 );
 
 /**
- * Who looked at, or changed, an identity record — and why.
- *
- * Separate from `admin_audit_logs` (which the admin audit middleware still writes for every
- * request) because this one is written by the identity handlers themselves, carries the stated
- * reason and the exact fields disclosed, and is what the Identity → Audit screen reads.
+ * Who viewed or changed an identity record, and why. Written by the identity handlers with the
+ * stated reason and fields disclosed; read by the Identity → Audit screen. Separate from
+ * `admin_audit_logs`.
  */
 export const identityAccessLogs = pgTable(
   "identity_access_logs",
@@ -281,10 +254,7 @@ export const identityAccessLogs = pgTable(
 
 /**
  * Customer data-correction requests (NDPA right to rectification) for identity data.
- *
- * Verified identity attributes cannot simply be overwritten by staff: they came from 9PSB. A
- * correction is therefore resolved either as REVERIFY (the customer re-runs verification with the
- * provider) or REJECTED with a note — never by an admin editing the verified value.
+ * Verified values came from 9PSB, so staff resolve a request as REVERIFY or REJECTED, never by editing.
  */
 export const identityCorrectionRequests = pgTable(
   "identity_correction_requests",

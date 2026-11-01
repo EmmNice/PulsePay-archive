@@ -1,12 +1,9 @@
 /**
- * PulsePay's money rules, written once for every client.
+ * PulsePay's money rules, shared by every client.
  *
- * Anything that decides an amount, a total or whether a payment can proceed lives here, so the mobile
- * app and the web app cannot disagree about money. Copies of these rules used to live in both apps and
- * had already drifted: mobile could not read the string balances the API sends, so its affordability
- * check approved everything, and both history screens counted failed transfers as spending.
- *
- * Presentation — icons, colours, badge wording — stays in each app.
+ * Anything that decides an amount, a total or whether a payment can proceed lives here, so the
+ * mobile and web apps cannot disagree about money. Presentation (icons, colours, badge wording)
+ * stays in each app.
  */
 export { toKobo, fromKobo, toMoneyNumber } from "./kobo";
 export {

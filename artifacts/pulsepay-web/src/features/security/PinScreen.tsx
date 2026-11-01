@@ -119,8 +119,8 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
   const forceReset = !!(user?.forcesPinReset);
 
   /*
-   * With no current PIN to prove — a first PIN, or after a forced reset — the server asks for the
-   * account password: the PIN authorises every payment, so a session alone must not choose it.
+   * With no current PIN (first PIN or forced reset) the server asks for the account password,
+   * because the PIN authorises every payment and a session alone must not choose it.
    */
   const proveWithPassword = forceReset || !hasPin;
   const [phase, setPhase] = useState<PinPhase>(proveWithPassword ? "enter-password" : "enter-old");

@@ -96,10 +96,7 @@ function SendExternalScreen() {
   const resolveRequestToken = useRef<string>('');
 
   /*
-   * Read only while the form is on screen.
-   *
-   * `step === 'form'` keeps the clipboard untouched during review and PIN entry — there is nothing to
-   * offer there, and an iOS paste banner appearing over a PIN screen would be alarming for no reason.
+   * Read only while the form is on screen, so no iOS paste banner appears over review or PIN entry.
    */
   const ownAccount = useAccountNumber();
   const clipboardAccount = useClipboardAccountSuggestion({
@@ -542,12 +539,8 @@ function SendExternalScreen() {
               </View>
 
               {/*
-                The number already on the clipboard, offered rather than filled in.
-
-                Account numbers arrive in messages and get retyped digit by digit, which is the
-                slowest step here and the only one where a typo pays a stranger. Tapping this fills
-                the field and the name lookup then confirms the owner, exactly as if it had been
-                typed — nothing is skipped.
+                The account number on the clipboard, offered rather than filled in. Tapping it
+                fills the field and the name lookup still confirms the owner.
               */}
               {clipboardAccount.suggestion ? (
                 <View style={[styles.pasteRow, { borderTopColor: colors.border }]}>
@@ -1146,11 +1139,8 @@ const styles = StyleSheet.create({
 
   smartBar: { borderWidth: 1.5, padding: 14, gap: 12 },
   /*
-   * The clipboard offer, inside the account card and below the input.
-   *
-   * A hairline above it rather than a filled panel: this is a shortcut, not a result, and it must not
-   * compete with the resolved recipient name — which is the one thing on this screen the customer
-   * genuinely has to read before sending.
+   * The clipboard offer, below the input. A hairline rather than a filled panel, so it does not
+   * compete with the resolved recipient name.
    */
   pasteRow: {
     flexDirection: 'row',

@@ -1,18 +1,9 @@
-// One reconciliation report per business day, enforced by the database.
+// One reconciliation report per business day, enforced by the database. A renamed job with no
+// recorded history can legitimately catch up a day already closed, so the table must refuse the
+// duplicate. These tests run the real migration against a real table.
 //
-// ## What this is defending
-//
-// `reconciliation_reports` had a primary key and no other constraint. On 2026-09-27 the close ran at its
-// anchor and filed a report; the job was then renamed as part of moving it onto the durable scheduler, so
-// it had no recorded history, concluded it had never run, and correctly caught up the most recent
-// anchor — filing a second identical report for a day already closed. Two rows, same period, each
-// claiming to be the close for the 27th.
-//
-// The catch-up was right. The table should have refused the duplicate. These tests install the real
-// migration against a real table and assert it does.
-//
-// Duplicates are retired, never deleted: this is a compliance record, and a duplicate is evidence of how
-// it arose. `superseded_at` removes a row from the uniqueness rule while leaving it readable.
+// Duplicates are retired, never deleted, because this is a compliance record. `superseded_at`
+// removes a row from the uniqueness rule while leaving it readable.
 
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
@@ -75,7 +66,7 @@ afterAll(async () => {
 
 describe("migrating the real duplicate", () => {
   beforeEach(async () => {
-    // Exactly production: id 80 filed at the 27th's anchor, id 81 by the catch-up the next afternoon.
+    // Id 80 filed at the 27th's anchor, id 81 by the catch-up the next afternoon.
     await insertLegacy(79, "2026-09-26", "2026-09-26T23:59:00.094Z");
     await insertLegacy(80, "2026-09-27", "2026-09-27T23:58:59.997Z");
     await insertLegacy(81, "2026-09-27", "2026-09-28T17:04:07.504Z");
@@ -157,7 +148,7 @@ describe("the rule, once installed", () => {
   });
 
   it("lets a re-run restate the day instead of failing or duplicating", async () => {
-    // What the job now does: upsert on the business day. A catch-up refreshes the figures.
+    // The job upserts on the business day, so a catch-up refreshes the figures.
     await client.query(
       `INSERT INTO reconciliation_reports (reporting_day, status, total_db_transactions, notes)
        VALUES ('2026-09-28', 'ok', 4, 'first pass')`,

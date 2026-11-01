@@ -3,16 +3,12 @@ import crypto from "crypto";
 import type { Express, NextFunction, Request, Response } from "express";
 
 /*
- * "The Latest": the swipeable cards under the home screen's promo banner (the Kuda pattern: an
- * image, a headline, one line, a tap-through). Posted from the staff console.
+ * "The Latest": the swipeable cards under the home screen's promo banner, posted from the staff
+ * console. Kept separate from `app_banners`: a banner is one active promo card, while The Latest is
+ * an ordered, scheduled list.
  *
- * Separate from `app_banners` on purpose. A banner is ONE promo card at a time ("activate" switches
- * the others off); The Latest is an ordered, scheduled list. Folding both into one table would mean
- * every banner query learning to ignore half its rows.
- *
- * Images are stored in the document bucket under `marketing/` and served by
- * GET /api/content/images/:id with a long public cache, instead of base64 inside the row (which made
- * every home-screen load carry the full image bytes in JSON).
+ * Images live in the document bucket under `marketing/` and are served by
+ * GET /api/content/images/:id with a long public cache, not as base64 in the row.
  */
 
 export const CONTENT_IMAGE_MAX_BYTES = 2_500_000;
@@ -80,8 +76,6 @@ export function homeContentTableCommands(): string[] {
     `CREATE INDEX IF NOT EXISTS home_content_items_live_idx ON home_content_items (kind, is_active, sort_order);`,
   ];
 }
-
-// ── validation ───────────────────────────────────────────────────────────────
 
 const HEX_COLOUR = /^#[0-9a-fA-F]{6}$/;
 
@@ -170,7 +164,7 @@ export function readContentInput(
   };
 }
 
-/** What the image bytes really are, from their first bytes — never from the name or the claimed type. */
+/** The image type, detected from the first bytes, never from the name or the claimed type. */
 export function sniffImage(buf: Buffer): "image/jpeg" | "image/png" | "image/webp" | null {
   if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
   if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
@@ -197,8 +191,6 @@ export function isLive(item: Pick<LatestItem, "isActive" | "startsAt" | "endsAt"
   if (item.endsAt && new Date(item.endsAt) <= now) return false;
   return true;
 }
-
-// ── persistence ──────────────────────────────────────────────────────────────
 
 export interface ContentDb {
   query(text: string, params?: unknown[]): Promise<{ rows: any[] }>;
@@ -305,8 +297,6 @@ export function createHomeContentRepo(db: ContentDb) {
 }
 
 export type HomeContentRepo = ReturnType<typeof createHomeContentRepo>;
-
-// ── routes ───────────────────────────────────────────────────────────────────
 
 type Mw = (req: any, res: any, next: NextFunction) => unknown;
 

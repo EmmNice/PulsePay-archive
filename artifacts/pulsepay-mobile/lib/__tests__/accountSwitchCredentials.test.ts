@@ -1,11 +1,7 @@
 /*
- * "I created an account and when I log in, my session goes into my old account."
- *
- * The app sends the bearer token alongside the cookie and the server prefers the bearer
- * token. Nothing discarded the previous account's pair before a sign-in, and
- * `enrolBearerTokens` returned early because "a live pair is already held" — so the new
- * account's cookie was overridden on every request and every refresh rebuilt the old
- * account's session. These tests pin each piece of the fix.
+ * The server prefers the bearer token over the cookie, so the previous account's token
+ * pair must be discarded before a sign-in and must not be restored by an in-flight
+ * refresh. Otherwise the new account's cookie is overridden on every request.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';

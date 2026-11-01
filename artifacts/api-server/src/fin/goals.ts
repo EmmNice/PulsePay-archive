@@ -91,19 +91,9 @@ export async function createGoal(
   }
 
   /*
-   * Refuse an exact duplicate.
-   *
-   * A customer asked Fin to help them save ₦500,000 on four separate occasions and ended up with
-   * four identical ₦500,000 goals, none of them linked to anything. Each "create" was a different
-   * action id, so the once-only guarantee on a pending action did not apply — that stops the same
-   * button being tapped twice, not the same goal being requested again next week.
-   *
-   * The guard belongs here rather than in the proposer, because the proposer is advice and this is
-   * the record. A stale app build, a retried request or a future caller all reach this function, and
-   * none of them should be able to add a second goal identical to one already open.
-   *
-   * Same target and same date is the test. A different date is a different plan, and a goal that has
-   * been achieved is history rather than a duplicate — both are allowed through.
+   * Refuse an exact duplicate: an open goal with the same target and date. The pending-action
+   * once-only guard does not cover a fresh request, and every caller reaches this function.
+   * A different date, or an achieved goal, is not a duplicate.
    */
   const duplicate = await db.execute<{ id: number }>(sql`
     SELECT id FROM fin_goals

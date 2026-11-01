@@ -42,13 +42,9 @@ export interface FinAction {
   /** What the backend reported. Shown instead of a generic success line. */
   result?: string;
   /**
-   * A screen offered by the CONFIRMATION, once the action has run.
-   *
-   * Creating a Vault is the case this exists for: Fin opens it, and the automatic saving on it needs
-   * the transaction PIN and so belongs to the Vault screen. The confirm response hands back the
-   * Vault's id, and the customer taps through from the card they are already looking at.
-   *
-   * Set by the client from the response, never present on the initial proposal.
+   * A screen offered by the confirmation once the action has run, such as the new Vault where
+   * automatic saving (which needs the transaction PIN) is set up. Set by the client from the confirm
+   * response, never present on the initial proposal.
    */
   destination?: FinDestination;
 }
@@ -61,12 +57,8 @@ export function queryKeyForFinAction(endpoint: string): string | null {
 }
 
 /**
- * Which cached list to refresh after an action, resolved from its KIND.
- *
- * The endpoint used to name the record type, so it could be read from the URL. It no longer can:
- * every action now confirms against `/api/fin/actions/<id>/confirm`, which is the whole point —
- * the client does not choose what an action does. The kind is what remains, and it is the more
- * honest thing to switch on anyway.
+ * Which cached list to refresh after an action, resolved from its kind. Every action confirms
+ * against `/api/fin/actions/<id>/confirm`, so the endpoint no longer names the record type.
  */
 export function queryKeyForFinActionKind(kind: string): string | null {
   switch (kind) {
@@ -77,13 +69,8 @@ export function queryKeyForFinActionKind(kind: string): string | null {
     case 'remember_income':
       return '/api/fin/memory';
     /*
-     * `create_vault` refreshes the Vault list, and `create_auto_fund`/`update_auto_fund` are kept
-     * here deliberately even though Fin can no longer propose them.
-     *
-     * Setting up automatic saving needs the transaction PIN, so it moved to the Vault screen and
-     * those kinds are off the server's allowlist. But a proposal recorded before that change can
-     * still be sitting in a customer's open chat, and tapping it must still invalidate the right
-     * cache rather than silently leaving a stale list on screen.
+     * `create_auto_fund`/`update_auto_fund` are no longer on the server's allowlist, but a proposal
+     * made before that can still sit in an open chat and must invalidate the right cache when tapped.
      */
     case 'create_vault':
     case 'create_auto_fund':
@@ -105,10 +92,8 @@ export interface FinMessageModel {
   failed?: boolean;
   actions?: FinAction[];
   /**
-   * Screens offered alongside this reply. Separate from `actions` because nothing here executes.
-   *
-   * Every element of `actions` is confirmed by POSTing its endpoint. These are navigation only — no
-   * endpoint, no request, no server state changed by tapping one.
+   * Screens offered alongside this reply. Kept apart from `actions`, whose endpoints are POSTed on
+   * confirm. These are navigation only and change no server state.
    */
   destinations?: FinDestination[];
 }

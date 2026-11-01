@@ -113,7 +113,7 @@ export function describeCadence(
 
 /**
  * A timestamp as a Date, accepting ISO and the "2026-10-29 12:00:00+00" form Postgres prints.
- * Android's JS engine rejects the latter, which is what showed "Next: Invalid Date".
+ * Android's JS engine rejects the latter and returns Invalid Date.
  */
 export function parseTimestamp(raw: string | null | undefined): Date | null {
   if (!raw) return null;

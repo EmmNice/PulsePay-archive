@@ -7,24 +7,14 @@ import rateLimit from "express-rate-limit";
 /*
  * Step-up confirmation for sensitive staff console actions.
  *
- * Signing in to the console is not enough to change a price, move money, lock a customer, change a
- * staff member's roles or reveal contact details. Each of those requests is refused with 428
- * STEP_UP_REQUIRED until the staff member types their Staff ID (PPxxxx), and it must be the Staff
- * ID of the signed-in account.
+ * Each listed request is refused with 428 STEP_UP_REQUIRED until the staff member types the Staff
+ * ID (PPxxxx) of the signed-in account. This is a business decision (31 Oct 2026): no emailed code
+ * or passkey. The Staff ID is not a secret, so this is a "confirm it's you" pause, not a second
+ * factor; sign-in, role checks and dual control remain the real protection.
  *
- * Staff ID only, by decision of the business (31 Oct 2026): no emailed code, no passkey prompt.
- * Be clear about what that buys. The Staff ID is not a secret (it is shown in the console header
- * and on every audit line), so this is a deliberate "confirm it's you" pause that puts the person's
- * name and ID on the action. It does not stop someone already holding a signed-in session who can
- * read the ID off the screen. What still protects the console is the sign-in itself (password plus
- * a second factor), the role checks on every route, and dual control on the riskiest actions.
- *
- * A confirmation yields a one-time grant bound to the staff account AND to the exact request
- * (method + path). It lives five minutes, is used once, and is handed back only if the action failed
- * (4xx/5xx), so a typo in a form does not force a second confirmation. Wrong Staff IDs are recorded.
- *
- * Grants are stored in Postgres, not memory: the API runs on more than one ECS task and the retry
- * can land on a different one.
+ * A grant is bound to the staff account and the exact method + path, lives five minutes, is used
+ * once, and is returned only if the action failed (4xx/5xx). Wrong Staff IDs are recorded. Grants
+ * live in Postgres because the API runs on several ECS tasks.
  */
 
 export const STEP_UP_HEADER = "x-staff-step-up";
@@ -65,10 +55,8 @@ interface Rule {
 const ALL: Method[] = ["POST", "PUT", "PATCH", "DELETE"];
 
 /*
- * Every sensitive mutation in the console. Anything not listed here is deliberately left out:
- * support chat replies, ticket notes, previews, test sends, diagnostics and sign-in itself are
- * day-to-day work, and asking for a passkey on every chat message would train staff to approve
- * prompts without reading them.
+ * Every sensitive console mutation. Chat replies, ticket notes, previews, test sends, diagnostics
+ * and sign-in are left out so staff are not trained to confirm prompts without reading them.
  */
 export const STEP_UP_RULES: Rule[] = [
   // prices, fees, discounts
@@ -207,7 +195,7 @@ export function stepUpActionFor(method: string, path: string): StepUpAction | nu
   return null;
 }
 
-/** "POST /api/admin/users/abc/pnd" — what a grant is bound to. */
+/** "POST /api/admin/users/abc/pnd", the request a grant is bound to. */
 export function stepUpTarget(method: string, path: string): string {
   return `${String(method || "").toUpperCase()} ${String(path || "").split("?")[0].replace(/\/+$/, "")}`;
 }
@@ -231,8 +219,6 @@ export function staffIdMatches(typed: unknown, actual: string | null | undefined
 function sha256(value: string): string {
   return crypto.createHash("sha256").update(value).digest("hex");
 }
-
-// ── storage ──────────────────────────────────────────────────────────────────
 
 export interface StepUpStore {
   saveGrant(g: { tokenHash: string; staffAccountId: string; target: string; action: string; factor: string; expiresAt: Date }): Promise<void>;
@@ -309,8 +295,6 @@ export function dbStepUpStore(db: { execute: (q: any) => Promise<any> }): StepUp
     },
   };
 }
-
-// ── service ──────────────────────────────────────────────────────────────────
 
 export interface StepUpStaff {
   id: string;

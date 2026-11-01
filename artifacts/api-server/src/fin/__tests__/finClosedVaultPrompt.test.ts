@@ -1,8 +1,5 @@
-// What Fin is actually told about a Vault the customer closed.
-//
-// The filtering is tested in finClosedVaults.test.ts. This is the other half: that the rendered prompt
-// says nothing about a closed Vault on an ordinary turn, and that when one IS shown it is framed as
-// finished rather than folded back into the customer's savings.
+// What Fin's rendered prompt says about a closed Vault (the filtering is in finClosedVaults.test.ts):
+// nothing on an ordinary turn, and when one is shown, it is framed as finished, not as savings.
 
 import { describe, it, expect } from "vitest";
 

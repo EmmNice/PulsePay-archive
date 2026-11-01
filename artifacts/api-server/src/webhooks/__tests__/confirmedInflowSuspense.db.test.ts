@@ -174,11 +174,8 @@ beforeAll(async () => {
       acknowledged_at timestamp, acknowledged_by varchar, acknowledged_note text,
       created_at timestamp DEFAULT now()
     );
-    -- Mirrors the model exactly. An earlier draft of this file used source/reference,
-    -- which do not exist, so every recordRevenue call failed the insert — and the fee
-    -- guard under test caught it, kept the customer credited and raised the alert. The
-    -- guard behaving correctly against a real unexpected failure is how the wrong DDL
-    -- was found, but a test must fail for the reason it claims.
+    -- Mirrors the model exactly. The fee guard swallows recordRevenue insert failures,
+    -- so wrong DDL here would let tests pass for the wrong reason.
     CREATE TABLE platform_revenue (
       id serial PRIMARY KEY, type text NOT NULL, amount numeric(14,2) NOT NULL,
       wholesale_cost numeric(14,2), net_margin numeric(14,2),

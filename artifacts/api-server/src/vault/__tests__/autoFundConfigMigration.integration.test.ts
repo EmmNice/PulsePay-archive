@@ -1,15 +1,7 @@
-// The migration DDL, executed.
-//
-// `migrate_vault_autofund.ts` is idempotent by construction and ends with a post-condition check, but
-// none of that is worth anything unless the SQL parses and the constraints do what they claim. This
-// runs the configuration-history half of it against a real engine and then tries to violate each
-// guarantee.
-//
-// The backfill is the part most worth proving. Schedules created before history keeping existed have
-// no version row, and the migration writes them an opening one dated from the schedule's own
-// `created_at` — not from the moment of migration, because claiming that the current settings began
-// today would be a false statement about when they took effect, and that statement gets read back to
-// a customer.
+// Runs the configuration-history DDL from `migrate_vault_autofund.ts` against a real engine and
+// tries to violate each constraint. The backfill gives schedules with no version row an opening
+// one dated from the schedule's own `created_at`, not the migration time, because that date is
+// shown to the customer.
 
 import { PGlite } from "@electric-sql/pglite";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -150,8 +142,7 @@ describe("the backfill dates a version from the schedule, not from the migration
     expect(r[0].change_reason).toBe("created");
     expect(r[0].changed_by).toBe("system:backfill");
     expect(r[0].effective_to).toBeNull();
-    // Dated from the schedule's own created_at. Using the migration's clock would assert that the
-    // customer's current settings began today, which is false and would be read back to them.
+    // Dated from the schedule's created_at; the migration's clock would claim the settings began today.
     expect(new Date(r[0].effective_from).toISOString()).toBe(
       new Date(OLD_CREATED_AT).toISOString(),
     );
@@ -179,7 +170,7 @@ describe("the constraints refuse what they claim to refuse", () => {
   `;
 
   it("refuses a second open version for one schedule", async () => {
-    // Without this, "what is my Auto Fund now" would have two answers.
+    // Otherwise "what is my Auto Fund now" would have two answers.
     await expect(
       client.exec(`
         INSERT INTO vault_auto_fund_config_versions (${base})

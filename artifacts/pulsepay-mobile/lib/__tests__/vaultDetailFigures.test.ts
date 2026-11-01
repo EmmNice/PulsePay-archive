@@ -1,24 +1,6 @@
-// A money figure on the Vault screen must not be broken across lines, and must not be truncated.
-//
-// ## The reported defect
-//
-// Saved, Target and Remaining were laid out as three columns inside one card. That gave each amount
-// about a third of the card — roughly 90dp on a normal phone — and "₦500,000.00" does not fit in that
-// at a legible size. It wrapped mid-number, so the screen showed "₦500,000.0" with a lone "0"
-// underneath, and the Remaining column visually ran into Target.
-//
-// This is not a cosmetic issue. A figure broken across lines can be misread, and this is the screen
-// where somebody decides whether to withdraw their savings.
-//
-// ## Why the fix is the layout and not the font
-//
-// Shrinking the font buys a few characters and fails again at ₦1,000,000.00, and every Naira balance
-// grows. `adjustsFontSizeToFit` is iOS-only in React Native — the transactions summary relies on it for
-// the same problem, so on Android that one silently truncates — which means `numberOfLines={1}` without
-// real width available would cut the amount off, and a truncated amount is worse than a wrapped one.
-//
-// One row per figure gives each the full width of the card. It cannot wrap and cannot truncate at any
-// amount the product can produce, and it survives OS font scaling.
+// Money figures on the Vault screen must not wrap or truncate. Each figure gets its own full-width
+// row, because three columns are too narrow for amounts like ₦500,000.00, and `adjustsFontSizeToFit`
+// is iOS-only, so `numberOfLines={1}` on a narrow column would truncate on Android.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -46,8 +28,7 @@ describe("the figures are stacked, not squeezed into columns", () => {
   });
 
   it("no longer divides the card into three columns", () => {
-    // The old shape: `stat: { flex: 1, alignItems: 'center' }` three times, separated by a vertical
-    // hairline. Each of those is what made the amount too narrow to render.
+    // Three `flex: 1` columns with hairline dividers left each amount too narrow.
     expect(STYLES).not.toMatch(/\bstat:\s*\{[^}]*flex:\s*1/);
     expect(STYLES).not.toMatch(/\bdivider:\s*\{[^}]*width:\s*StyleSheet\.hairlineWidth/);
     expect(SCREEN).not.toContain("styles.divider");
@@ -62,10 +43,8 @@ describe("the figures are stacked, not squeezed into columns", () => {
 
 describe("the amounts themselves", () => {
   /**
-   * The rendered stats card, from its opening tag to the end of the mapped rows.
-   *
-   * Bounded at `))}` — the close of the `.map` — rather than by a character count, so the slice cannot
-   * quietly grow into the next section and start asserting about someone else's markup.
+   * The rendered stats card, bounded at `))}` (the close of the `.map`) so the slice cannot grow
+   * into the next section.
    */
   const card = (() => {
     const at = SCREEN.indexOf("styles.statsCard");
@@ -87,9 +66,7 @@ describe("the amounts themselves", () => {
   });
 
   it("holds each figure to a single line", () => {
-    // One occurrence in source because the three rows are rendered from a `.map`. Safe only because
-    // the row gives the value the full width of the card — pinning to one line in the old
-    // three-column layout would have truncated the amount on Android instead of wrapping it.
+    // One occurrence because the rows come from a `.map`. Safe only because each row is full width.
     expect((card.match(/numberOfLines=\{1\}/g) ?? []).length).toBe(1);
     expect(card).toContain("adjustsFontSizeToFit");
   });
@@ -109,9 +86,8 @@ describe("the shared vault card cannot break a figure either", () => {
   const ITEM = fs.readFileSync(path.join(MOBILE, "components", "VaultItem.tsx"), "utf8");
 
   it("gives the balance-of-target line room to wrap at the space between the two figures", () => {
-    // "₦10,000,000.00 of ₦50,000,000.00" is wider than the line at the largest realistic amounts, and
-    // wrapping there is fine — it breaks between the figures, never inside one. What must NOT happen is
-    // the text being pinned to one line, which on Android would truncate it.
+    // Large amounts may wrap between the two figures, which is fine. Pinning to one line would
+    // truncate on Android.
     const sub = ITEM.slice(ITEM.indexOf("styles.sub"), ITEM.indexOf("styles.sub") + 220);
     expect(sub).not.toContain("numberOfLines={1}");
   });

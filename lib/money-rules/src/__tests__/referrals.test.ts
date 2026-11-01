@@ -183,10 +183,8 @@ describe('referralShareLink', () => {
 
   it('falls back to the public sign-up page, never the API host the app was built against', () => {
     /*
-     * Mobile used to build the fallback from its API base URL. That equals the public site only when
-     * EXPO_PUBLIC_API_URL is unset — which is why this test used to pass — and on a staging or
-     * development build it handed customers a link to an API host. It now matches the link the server
-     * itself sends.
+     * The fallback is the public site the server's own link uses, never the API base URL, which on
+     * staging or development builds points at an API host.
      */
     expect(PUBLIC_SIGNUP_URL).toBe('https://pulsepay.com.ng/signup');
     expect(referralShareLink(null, 'X')).toBe(`${PUBLIC_SIGNUP_URL}?ref=X`);

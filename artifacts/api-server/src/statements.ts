@@ -376,10 +376,9 @@ export async function assembleStatement(params: {
   }
 
   /*
-   * Who each inbound credit came from, as recorded when it arrived (transactions/inboundOrigin.ts).
-   * A bank-rail credit the server proved was from another PulsePay customer reads "Ada Obi ·
-   * PulsePay" — the same name history shows. Scoped to this customer's own rows. Labels only:
-   * nothing here changes an amount, a balance or a total.
+   * Sender of each inbound credit, as recorded on arrival (transactions/inboundOrigin.ts). A
+   * bank-rail credit proven to be from another PulsePay customer reads "Ada Obi · PulsePay", as in
+   * history. Labels only; no amount, balance or total changes.
    */
   const originLabelByTx = new Map<number, string>();
   if (page.length > 0) {
@@ -408,10 +407,9 @@ export async function assembleStatement(params: {
   }
 
   /*
-   * The reference printed on each row is the one on the customer's receipt for that transaction,
-   * produced by the same function the transaction list and receipt use (withCounterparties →
-   * customerReference): the bank transfer's public reference, the provider's own reference for a
-   * bill or card funding, or the PP reference derived from the row's wallet UUID. Never shortened.
+   * Each row prints the same reference as the customer's receipt, via withCounterparties →
+   * customerReference: the transfer's public reference, the provider's reference for a bill or card
+   * funding, or the PP reference derived from the wallet UUID. Never shortened.
    */
   const receiptReferenceById = new Map<number, string>();
   try {
@@ -444,9 +442,8 @@ export async function assembleStatement(params: {
     }
     if (fee == null && FEE_TRANSACTION_TYPES.has(r.type)) fee = amount;
     /*
-     * Totals count only money that actually moved. A failed or reversed purchase that never
-     * left the wallet would otherwise inflate "Total money out" while the balances say nothing
-     * happened. Balance snapshots are the evidence when present; otherwise the status is.
+     * Totals count only money that actually moved, so a failed or reversed purchase does not
+     * inflate "Total money out". Balance snapshots decide when present; otherwise the status does.
      */
     const before = r.availableBalanceBefore != null ? Number(r.availableBalanceBefore) : null;
     const after = r.availableBalanceAfter != null ? Number(r.availableBalanceAfter) : null;
@@ -525,18 +522,10 @@ export async function assembleStatement(params: {
 }
 
 /*
- * ── LAYOUT ─────────────────────────────────────────────────────────────────────
- *
- * Modelled on a Nigerian bank statement the owner asked us to match (ALAT by Wema, Sep 2026):
- * a white page with the logo top-left, "Account Statement", the account name in the brand colour,
- * three columns of account facts beside a rounded panel (ours holds the verification QR), a tinted
- * Summary box, and a table of Date | Reference Number | Transaction Details | Credit | Debit |
- * Balance with no rules or stripes. It closes with a brand-coloured "Need help?" bar and the
- * website, and a stamp at the foot of every page. PulsePay's own name, colours and details are
- * used throughout; nothing of the model bank's identity is reproduced.
- *
- * No signature is drawn. A statement printed by a machine carries no one's signature, and an
- * invented one would be a forgery of a person who does not exist.
+ * Layout follows a standard Nigerian bank statement (ALAT by Wema) using only PulsePay's own
+ * branding: logo, account name, account facts beside the verification QR, a Summary box, and a
+ * Date | Reference Number | Transaction Details | Credit | Debit | Balance table, with a stamp on
+ * every page. No signature is drawn, since a machine-printed statement has no signatory.
  */
 
 export const PAGE_MARGIN = { top: 26, bottom: 26, left: 24, right: 24 };
@@ -610,13 +599,11 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     doc.fillOpacity(1);
   };
 
-  // ── Logo, both corners ─────────────────────────────────────────────────────
   mark(left, 18, 34, BRAND);
   doc.font(fonts.bold).fontSize(15).fillColor(BRAND).text(ISSUER.name, left + 40, 22, { lineBreak: false });
   doc.font(fonts.body).fontSize(6).fillColor(MUTED).text("by ENICE Group", left + 41, 40, { lineBreak: false });
   mark(right - 30, 18, 32, BRAND_ACCENT);
 
-  // ── Title and account name ─────────────────────────────────────────────────
   let y = 74;
   doc.font(fonts.bold).fontSize(17).fillColor(INK)
     .text(data.card ? "Card Statement" : "Account Statement", left, y, { lineBreak: false });
@@ -627,7 +614,6 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     .text(data.account.accountName && !data.card ? titleCaseAccountName(data.account.accountName, data.customer.name) : data.customer.name, left, y, { width: width - 130 });
   y = doc.y + 14;
 
-  // ── Account facts: three columns beside the verification panel ─────────────
   const settled = data.rows.filter((r) => r.status !== "Failed" && r.status !== "Reversed");
   const creditCount = data.totals.creditCount ?? settled.filter((r) => r.credit != null).length;
   const debitCount = data.totals.debitCount ?? settled.filter((r) => r.debit != null).length;
@@ -681,7 +667,6 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
   }
   y = Math.max(factsBottom, factsTop + panel) + 14;
 
-  // ── Summary box ────────────────────────────────────────────────────────────
   doc.font(fonts.bold).fontSize(HEAD_PT).fillColor(BRAND).text("Summary", left, y, { lineBreak: false });
   y += 24;
   const summary: Array<[string, string]> = [
@@ -723,7 +708,6 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
   }
   if (notes.length) y += 4;
 
-  // ── Transactions ───────────────────────────────────────────────────────────
   const headerLabel = (c: typeof COLS[number]) => {
     if (data.card && c.key === "balance") return "Status";
     if (c.key === "credit" || c.key === "debit" || c.key === "balance") return `${c.label}(${sym})`;
@@ -761,9 +745,8 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
       (r.fee != null && r.debit != null && Math.abs(r.fee - r.debit) > 0.004 ? ` (incl. ${amount(r.fee)} fee)` : "") +
       (r.status !== "Successful" && !data.card ? ` — ${r.status.toUpperCase()}` : "");
     doc.font(fonts.body).fontSize(BODY_PT);
-    // Measured the way they will be drawn, so a wrapped description or a long reference never runs
-    // into the next row. The reference is printed in full, exactly as on the receipt; a long one
-    // wraps inside its column rather than being cut.
+    // Measure as drawn so wrapped text never overlaps the next row. A long reference wraps in its
+    // column rather than being cut.
     const descH = Math.min(DESC_MAX_LINES * (LINE_H + 1), doc.heightOfString(details, { width: descW, lineGap: 2 }));
     const refText = breakableReference(statementReference(r.reference));
     const refH = doc.heightOfString(refText, { width: refW, lineGap: 2 });
@@ -777,7 +760,7 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     let x = left;
     const ink = isVoid ? VOID_INK : INK;
 
-    // "01-Sep-" over "2026": the date breaks where the model statement breaks it.
+    // The date is printed as "01-Sep-" over "2026".
     const d = statementDate(r.date);
     const cut = d.lastIndexOf("-");
     doc.font(fonts.body).fontSize(BODY_PT).fillColor(ink);
@@ -814,7 +797,6 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     y += 34;
   }
 
-  // ── Close: the column header once more, then help and the website ──────────
   if (y + 120 > contentBottom()) {
     doc.addPage();
     y = doc.page.margins.top;
@@ -842,7 +824,6 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     left, y, { width: width - 200, lineGap: 1 },
   );
 
-  // ── Every page: the stamp and the page line ────────────────────────────────
   const range = doc.bufferedPageRange();
   const total = range.count;
   for (let i = range.start; i < range.start + total; i++) {

@@ -1,6 +1,4 @@
 /*
- * "I skipped the selfie, tapped Verify, and landed on the dashboard with an account number."
- *
  * Drives PsbAdapter.verifyBvn against a stubbed 9PSB client: whatever 9PSB answers, a request
  * without a selfie must come back PENDING (enter the code) and never `verified`.
  */

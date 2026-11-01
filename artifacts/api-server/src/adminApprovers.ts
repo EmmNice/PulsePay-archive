@@ -28,9 +28,8 @@ type Database = Pick<typeof db, "select">;
 /**
  * Active staff accounts, other than the actor, who could approve an action needing `approverRole`.
  *
- * Staff live in `staff_accounts`. This used to count admin flags on the customer `users` table,
- * which no longer reflects who can sign in to the console, so dual control could report "no other
- * approver" and offer the single-person emergency override.
+ * Reads `staff_accounts`, not admin flags on `users`, which do not reflect who can sign in to the
+ * console.
  */
 export async function countOtherActiveAdmins(
   actorId: string,

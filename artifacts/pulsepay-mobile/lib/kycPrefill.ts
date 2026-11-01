@@ -1,11 +1,9 @@
 /*
  * Enter once, reuse everywhere.
  *
- * Registration ("About you") collects the date of birth, gender and home address. The BVN screen
- * and the Tier 2 upgrade used to ask for all of it again, typed from scratch. These helpers turn
- * what the account already holds into the shape each later form needs, so the customer is asked
- * only for what is genuinely new: the BVN itself and the phone on the BVN record (Tier 1); the
- * NIN, ID document, photo, nearest landmark and utility bill (Tier 2).
+ * Turns what the account already holds from registration ("About you") into the shape the BVN and
+ * Tier 2 forms need, so the customer is only asked for what is new: the BVN and its phone (Tier 1);
+ * the NIN, ID document, photo, nearest landmark and utility bill (Tier 2).
  *
  * Pure; no React Native imports.
  */

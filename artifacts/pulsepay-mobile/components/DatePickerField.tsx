@@ -28,16 +28,9 @@ import {
 const ROW_HEIGHT = 44;
 
 /**
- * A date field that is chosen, not typed.
- *
- * The date of birth used to be a free-text box with a "YYYY-MM-DD" placeholder. Customers
- * typed "2003-12-2", "2002/12/22" and similar; the server's strict format check then refused
- * it, or the Save button stayed disabled with no explanation. Picking from day, month and
- * year columns cannot produce a malformed or impossible date, and the bounds stop it offering
- * one the server would refuse (a minor, or 1890).
- *
- * Pure JavaScript on purpose: a native date-picker module would only reach customers in a new
- * store build, while this ships in an over-the-air update. Values are ISO `YYYY-MM-DD`.
+ * A date field picked from day, month and year columns, so it cannot produce a malformed date; the
+ * bounds exclude dates the server would refuse. Pure JavaScript so it ships over the air without a
+ * store build. Values are ISO `YYYY-MM-DD`.
  */
 export function DatePickerField({
   label,

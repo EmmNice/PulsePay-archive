@@ -1,10 +1,9 @@
 /*
- * Held-out set D: the SEALED set for the third round of planner work.
+ * Held-out set D: sealed set for the third round of planner work.
  *
- * Written on 31 October 2026 together with set C, before any planner change in that round. It is
- * NOT studied while fixing; it is scored once, at the end of the round, and that first score is the
- * estimate reported for wording the planner was not tuned on. Do not edit these scenarios to make
- * them pass. If one is wrong, correct it, say so in RESULTS.md, and keep the original score.
+ * Do not study it while fixing. It is scored once at the end of the round, and that first score is
+ * the reported estimate. Do not edit scenarios to make them pass; if one is wrong, correct it, note
+ * it in RESULTS.md and keep the original score.
  */
 
 import { refEmergency, refFiftyThirtyTwenty, refFlatLoan, refPaye, refProjection, refRequiredMonthly } from "./reference";

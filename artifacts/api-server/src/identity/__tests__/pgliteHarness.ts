@@ -5,7 +5,7 @@ import { IDENTITY_VAULT_DDL } from "../../migrate_identity_vault";
 
 /**
  * Shared PGlite (in-process Postgres) harness for the identity suites. Creates the real identity
- * DDL — including the partial unique index and the append-only trigger — plus the subset of `users`
+ * DDL, including the partial unique index and the append-only trigger, plus the subset of `users`
  * the identity code reads.
  */
 export async function createIdentityTestDb() {
@@ -76,7 +76,7 @@ export async function truncateIdentity(client: PGlite): Promise<void> {
   `);
 }
 
-/** Every value stored in every identity table, as one string — for "is this number anywhere?" checks. */
+/** Every value stored in every identity table, as one string, for checking whether a number appears anywhere. */
 export async function dumpIdentityTables(client: PGlite): Promise<string> {
   const parts: string[] = [];
   for (const t of [...IDENTITY_TABLES, "identity_access_logs"]) {

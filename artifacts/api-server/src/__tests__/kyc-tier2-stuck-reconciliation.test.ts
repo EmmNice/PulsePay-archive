@@ -179,11 +179,8 @@ describe("the polling schedule respects the provider's SLA and rate limit", () =
 
   it("attempts on boot, so a deploy cannot defer the poll by another hour", () => {
     /*
-     * It used to be registered with `runOnBoot: false` on a bare `setInterval`, which made the schedule
-     * a property of process uptime: the hour restarted with the process, so the job only ran if the
-     * server stayed up for a full uninterrupted hour. It did not, and a customer 9PSB had already
-     * approved stayed on "Under review" for a fortnight. The schedule is now persisted, so a restart can
-     * neither defer the pass nor repeat one that has just run.
+     * The schedule is persisted, so a restart neither defers the pass nor repeats one that just ran.
+     * An in-memory interval only fires if the process stays up a full hour.
      */
     const src = readFileSync(join(API, "app.ts"), "utf8");
     const at = src.indexOf('name: "kyc-upgrade-reconcile"');
@@ -194,8 +191,7 @@ describe("the polling schedule respects the provider's SLA and rate limit", () =
   });
 
   it("allows a pass long enough for 25 sequential provider calls", () => {
-    // At the scheduler's 60-second default this job would have been recorded as TIMEOUT on almost
-    // every run, because one pass is up to 25 calls against a provider that can take tens of seconds.
+    // One pass is up to 25 provider calls of tens of seconds each, far over the 60-second default.
     const src = readFileSync(join(API, "app.ts"), "utf8");
     const at = src.indexOf('name: "kyc-upgrade-reconcile"');
     expect(src.slice(at, at + 400)).toMatch(/timeoutMs:\s*10\s*\*\s*60_000/);
@@ -229,11 +225,9 @@ describe("one bad account cannot abandon the batch", () => {
 
   it("does not act on a failed envelope", async () => {
     /*
-     * Two properties, and the second changed. Nothing is applied — an envelope failure is not an answer
-     * about the customer. And because this pass had ONE candidate and could not reach the provider about
-     * it, the pass itself now fails: it achieved nothing, so recording a success would advance the
-     * schedule and wait out a full hour while looking green. Nothing is lost by failing, since no state
-     * was touched.
+     * An envelope failure is not an answer about the customer, so nothing is applied. With its only
+     * candidate unreachable the pass fails, so the schedule does not advance a full hour on a pass
+     * that did nothing.
      */
     const applyOutcome = vi.fn().mockResolvedValue(undefined);
     const thrown = await reconcilePendingUpgrades({
@@ -248,8 +242,7 @@ describe("one bad account cannot abandon the batch", () => {
   });
 
   it("banks the accounts it could reach when only some failed", async () => {
-    // The actual "one bad account cannot abandon the batch" guarantee, which needs more than one
-    // account to mean anything.
+    // One bad account must not abandon the rest of the batch.
     const applyOutcome = vi.fn().mockResolvedValue(undefined);
     let call = 0;
     const r = await reconcilePendingUpgrades({

@@ -103,12 +103,7 @@ export default function MoneyAIScreen() {
   const [netStatus, setNetStatus] = useState<FinChatStatus | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
-  /**
-   * Which action is waiting on a PIN, if any.
-   *
-   * Held here rather than on the action itself so the sheet is a single instance: two actions in one
-   * reply must not be able to raise two PIN prompts at once.
-   */
+  /** Which action is waiting on a PIN, if any. Held here so only one PIN sheet can be open. */
   const [pinFor, setPinFor] = useState<
     { messageIndex: number; actionIndex: number; label: string } | null
   >(null);
@@ -219,8 +214,7 @@ export default function MoneyAIScreen() {
           ts: Date.now(),
           degraded: Boolean(result.degraded),
           actions: Array.isArray(data.actions) && result.ok ? (data.actions as FinAction[]) : undefined,
-          // Filtered here rather than at render: an id this build does not know how to open must not
-          // become a row that does nothing when tapped.
+          // Drop ids this build cannot open, so no row does nothing when tapped.
           destinations: result.ok && Array.isArray(data.destinations)
             ? (data.destinations as FinDestination[]).filter(isRenderableFinDestination)
             : undefined,
@@ -273,7 +267,6 @@ export default function MoneyAIScreen() {
     return answer;
   };
 
-  // ── Voice ────────────────────────────────────────────────────────────────────────────────
   // Tap the mic to say one question; Fin answers aloud and in the chat. "Live" is a hands-free
   // conversation. Both need a build with the speech modules; without them neither button shows.
   const canVoice = voiceAvailable();
@@ -332,16 +325,8 @@ export default function MoneyAIScreen() {
       );
 
     /*
-     * Nothing Fin offers needs a PIN any more.
-     *
-     * Setting up automatic saving was the one thing that did, and it moved to the Vault screen for
-     * exactly that reason — a standing instruction to take money every week should not be confirmed
-     * from a chat bubble. The server's `PIN_REQUIRED_ACTIONS` is empty as a result.
-     *
-     * This branch stays because a proposal recorded before that change can still be sitting in a
-     * customer's open chat with `requiresPin` on it, and the server still checks the stored flag. If
-     * one is tapped, the sheet must appear rather than the confirmation failing with a 401 the
-     * customer cannot act on.
+     * No current Fin action needs a PIN (`PIN_REQUIRED_ACTIONS` is empty on the server), but an
+     * older proposal in an open chat may still carry `requiresPin` and the server checks it.
      */
     if (action.requiresPin) {
       setPinFor({ messageIndex, actionIndex, label: action.label });
@@ -352,11 +337,8 @@ export default function MoneyAIScreen() {
   };
 
   /**
-   * Send the confirmation and report what the backend actually did.
-   *
-   * `done` is set only on a 2xx, which the server returns only after the write succeeded. A failure
-   * carries the server's own message so the customer is told the real reason rather than a generic
-   * one — and never told it worked when it did not.
+   * Send the confirmation and report what the backend did.
+   * A failure carries the server's message so the customer sees the real reason.
    */
   const runAction = async (
     messageIndex: number,
@@ -376,18 +358,7 @@ export default function MoneyAIScreen() {
           ? await api.put(action.endpoint, body)
           : await api.post(action.endpoint, body);
 
-      /*
-       * "Done" requires the server to have SAID it is done.
-       *
-       * A resolved request is not the same thing. This used to mark the button done on any 2xx,
-       * which meant anything that answered without throwing — a changed response shape, a proxy
-       * page, a future endpoint that accepts and queues — would read as success. A customer told
-       * their money is arranged when it is not has been lied to, and they will not find out until
-       * the contribution does not happen.
-       *
-       * So the confirmation is explicit: `success: true`, or `alreadyExecuted` for a replayed tap.
-       * Anything else is a failure, and says so.
-       */
+      // Only `success: true`, or `alreadyExecuted` for a replayed tap, counts as done. Any other 2xx is a failure.
       const confirmed = result?.success === true || result?.alreadyExecuted === true;
       if (!confirmed) {
         setPinFor(null);
@@ -406,13 +377,7 @@ export default function MoneyAIScreen() {
         error: undefined,
         // The server's own words, so the button reflects what was really recorded.
         result: typeof result?.message === 'string' ? result.message : undefined,
-        /*
-         * Where to go next, when the server offered somewhere.
-         *
-         * Creating a Vault is the case: Fin opens it, and the automatic saving on it needs the PIN and
-         * so belongs to the Vault screen. Rather than the customer being told to go and find it, the
-         * card they just tapped grows a link straight to it.
-         */
+        // Where to go next, when the server offers it (e.g. the new Vault, where automatic saving is set).
         destination:
           result?.destination && isRenderableFinDestination(result.destination)
             ? (result.destination as FinDestination)
@@ -423,8 +388,7 @@ export default function MoneyAIScreen() {
 
       const key = queryKeyForFinActionKind(action.kind) ?? queryKeyForFinAction(action.endpoint);
       if (key) qc.invalidateQueries({ queryKey: [key] });
-      // The outcome is appended to the thread server-side, so refresh it rather than inventing a
-      // local message that could disagree with what Fin now knows.
+      // The server appends the outcome to the thread, so refresh rather than add a local message.
       qc.invalidateQueries({ queryKey: CONVERSATION_KEY });
     } catch (e) {
       const message =
@@ -687,10 +651,8 @@ export default function MoneyAIScreen() {
       />
 
       {/*
-        The same PIN sheet the Vault and Subscription screens use, for the same reason: an action
-        that authorises future debits is a mandate, and Fin does not get a weaker gate than the rest
-        of the app. The PIN goes straight out with the confirmation — it is never typed into the
-        conversation, never stored with the action, and never logged.
+        Same PIN sheet as the Vault and Subscription screens. The PIN goes out with the confirmation
+        and is never put in the conversation, stored with the action, or logged.
       */}
       <PinSheet
         visible={pinFor !== null}
@@ -909,12 +871,8 @@ function FinBubble({
                   </TouchableOpacity>
 
                   {/*
-                    Where to go next, shown only once the action has actually run.
-
-                    A Vault Fin opens is empty and has no schedule — the automatic part needs the
-                    transaction PIN and is set on the Vault screen. This is the link there, and it
-                    appears on `done` rather than up front because before the tap there is no Vault
-                    to open.
+                    Link to the next screen, shown once the action has run (e.g. the new Vault,
+                    where the PIN-protected automatic saving is set).
                   */}
                   {done && action.destination ? (
                     <DestinationLink destination={action.destination} colors={colors} />
@@ -925,11 +883,8 @@ function FinBubble({
           : null}
 
         {/*
-          Screens offered alongside the reply itself, for a request Fin cannot carry out.
-
-          Rendered apart from the action cards on purpose. An action card is a thing that HAPPENS
-          when tapped and reports back; this only moves the customer to another screen. Making it
-          look like a confirm button would promise the first and deliver the second.
+          Screens offered with the reply for a request Fin cannot carry out. Rendered apart from
+          action cards because they only navigate.
         */}
         {!isUser && message.destinations?.length
           ? message.destinations.map((destination, index) => (
@@ -953,11 +908,7 @@ function FinBubble({
 }
 
 /**
- * A row that opens a screen. Deliberately not styled as a confirm button.
- *
- * Tapping it performs no request and changes nothing — the chevron and the outlined, unfilled
- * treatment are the visual difference between "this will do something to your money" and "this takes
- * you somewhere". A customer who cannot tell those apart taps the wrong one.
+ * A row that opens a screen. Outlined with a chevron so it does not look like a confirm button.
  */
 function DestinationLink({
   destination,
@@ -1206,10 +1157,7 @@ const styles = StyleSheet.create({
     minHeight: 44,
   },
   actionButtonText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
-  /*
-   * Outlined, not filled. A filled button in this chat means "confirm and something happens to your
-   * money"; this only opens a screen, and the two must not look alike.
-   */
+  // Outlined, not filled: a filled button in this chat means "confirm and move money".
   destinationLink: {
     marginTop: 10,
     flexDirection: 'row',

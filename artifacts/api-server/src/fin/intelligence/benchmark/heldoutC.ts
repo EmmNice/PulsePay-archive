@@ -1,11 +1,8 @@
 /*
- * Held-out set C: the DEVELOPMENT set for the third round of planner work.
- *
- * Written on 31 October 2026 before any planner change in that round, and scored once before
- * changes (first-run score recorded in RESULTS.md). Failures here may be studied and fixed, but only
- * with general rules (a construction, a unit, a phrasing family), never by matching one of these
- * sentences. Set D (heldoutD.ts) is the sealed set: it was written at the same time, is not looked at
- * while fixing, and is scored once at the end of the round.
+ * Held-out set C, the development set for the third round of planner work (first-run score in
+ * RESULTS.md). Failures may be fixed only with general rules, never by matching one of these
+ * sentences. Set D (heldoutD.ts) is the sealed set, not looked at while fixing and scored once at
+ * the end of the round.
  */
 
 import { refEmergency, refFiftyThirtyTwenty, refFlatLoan, refPaye, refProjection, refRequiredMonthly } from "./reference";

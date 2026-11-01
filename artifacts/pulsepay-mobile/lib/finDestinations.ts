@@ -1,21 +1,10 @@
 /**
- * Screens Fin may offer to open, and the routes they mean.
+ * Screens Fin may offer to open, and the routes they map to.
  *
- * ## Why the server does not just send a path
- *
- * It sends `vault_auto_fund` and this file decides that means `/vault-detail`. The same shape as
- * `bannerDestinations.ts` and `NOTIFICATION_ROUTES`, and for the same reason: a server that hands the
- * client a path to follow is a server that can be made to hand it any path. Fin's actions were
- * reshaped to remove exactly that — the client no longer chooses what an action does — and a
- * navigation payload must not reintroduce it through the back door.
- *
- * Default-deny. An id not in this map resolves to null and nothing is rendered.
- *
- * ## Why this exists at all
- *
- * Fin opens a Vault with a name and a target. It cannot set up the money going in automatically —
- * that needs the transaction PIN, so it lives on the Vault screen. Rather than telling a customer to
- * go and find that screen, the reply carries one thing to tap that lands them on it.
+ * The server sends an id such as `vault_auto_fund`, never a path, so it cannot steer the client to an
+ * arbitrary route (as with `bannerDestinations.ts` and `NOTIFICATION_ROUTES`). Unknown ids resolve to
+ * null and nothing is rendered. Fin cannot set up Auto Fund, which needs the PIN, so it links to the
+ * Vault screen instead.
  */
 import type { Href } from 'expo-router';
 
@@ -27,10 +16,7 @@ export type FinDestinationId =
   | 'money_manager_salary';
 
 /**
- * What the server sends alongside a Fin reply, or on an action confirmation.
- *
- * Note what is absent: no endpoint, no method, no body. Tapping this performs no request — it changes
- * which screen the customer is looking at.
+ * Sent with a Fin reply or action confirmation. It has no endpoint or body; tapping it only navigates.
  */
 export interface FinDestination {
   destination: string;
@@ -51,11 +37,8 @@ const SIMPLE_ROUTES: Readonly<Record<string, Href>> = {
 
 /**
  * Turn a server-offered destination into something `router.push` accepts, or null.
- *
- * `vault_auto_fund` carries `mode: 'auto-fund'`, which `vault-detail` reads to open the automatic
- * saving step directly instead of landing the customer on the detail view to find it themselves.
- * Without a usable `vaultId` it degrades to the Vault list rather than pushing a detail screen with
- * no id — a modal that opens onto an error is worse than one extra tap.
+ * `vault_auto_fund` passes `mode: 'auto-fund'` so `vault-detail` opens the Auto Fund step. Without a
+ * valid `vaultId` it falls back to the Vault list.
  */
 export function resolveFinDestination(destination: FinDestination | null | undefined): Href | null {
   if (!destination) return null;

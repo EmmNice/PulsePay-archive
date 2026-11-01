@@ -41,9 +41,8 @@ beforeAll(async () => {
       state           text NOT NULL DEFAULT 'in_progress',
       response_status integer,
       response_body   text,
-      -- Mirrors the model and migrate_idempotency.ts. Drizzle SELECTs and INSERTs every
-      -- declared column, so a column in the schema and absent here fails every query in
-      -- this file rather than only the tests that care about it.
+      -- Mirrors the model and migrate_idempotency.ts. Drizzle selects and inserts every
+      -- declared column.
       money_ref       text,
       created_at      timestamp NOT NULL DEFAULT now(),
       settled_at      timestamp

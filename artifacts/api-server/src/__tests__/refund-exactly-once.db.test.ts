@@ -29,8 +29,7 @@ beforeAll(async () => {
     );
     CREATE TABLE transactions (
       id                            serial PRIMARY KEY,
-      -- NOT NULL uuid in the real schema, with a DB-side default so inserts that do not
-      -- name it (the production code paths do not) still satisfy the constraint.
+      -- NOT NULL in the real schema. The DB default covers inserts that omit it, as production does.
       wallet_transaction_reference  uuid NOT NULL DEFAULT gen_random_uuid(),
       gateway_transaction_reference text,
       from_wallet_id                integer,
@@ -58,15 +57,10 @@ beforeAll(async () => {
       ON transactions (gateway_transaction_reference)
       WHERE gateway_transaction_reference LIKE 'REFUND-%';
 
-    -- ── The bank-transfer refund path ────────────────────────────────────────
-    -- Mirrors bank_transfers as far as approveTransferRefund touches it, plus the two
-    -- guarantees that path rests on: the UNIQUE refund_transaction_id (one credit cannot be
-    -- claimed by two transfers) and uniq_transfer_refund_ref (one transfer cannot produce two
-    -- credits). The second is the one added by this pass, and it is why these tests exist:
-    -- a source assertion can confirm the reference string is written, but only Postgres can
-    -- confirm the index actually refuses the second insert.
-    -- NOTE: SQL comments, not JS block comments — a backticked identifier inside this
-    -- template literal would terminate the string. That has broken this repo's build twice.
+    -- bank_transfers as far as approveTransferRefund uses it. UNIQUE refund_transaction_id
+    -- stops two transfers claiming one credit, and uniq_transfer_refund_ref stops one
+    -- transfer producing two credits. Only Postgres can show the index refuses the second insert.
+    -- No backticks in these comments, as one would end the template literal.
     CREATE TABLE bank_transfers (
       id                      serial PRIMARY KEY,
       user_id                 text NOT NULL,
@@ -85,10 +79,8 @@ beforeAll(async () => {
       refund_status           text,
       refund_reason           text,
       -- refund_requested_by / _at are the four-eyes counterpart to refund_actioned_by.
-      -- They MUST be here even though this file asserts nothing about them: drizzle SELECTs
-      -- every column in the model, so a column present in the schema and absent from this DDL
-      -- fails every query in this file with "column does not exist". That is what happened when
-      -- they were added, and it is why the repo convention is that test DDL mirrors the model.
+      -- Drizzle selects every model column, so test DDL must mirror the model even for
+      -- columns this file never asserts on.
       refund_requested_by     varchar,
       refund_requested_at     timestamp,
       refund_actioned_by      varchar,

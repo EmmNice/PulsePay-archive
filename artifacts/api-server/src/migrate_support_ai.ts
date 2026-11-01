@@ -50,7 +50,7 @@ export const SUPPORT_AI_MIGRATION_MARKER =
 /**
  * Additive, rerunnable support schema evolution. The session status is the only mutable workflow
  * state; support_chat_escalations stores the durable handover dossier and assignment/resolution
- * metadata, but intentionally has no competing status column.
+ * metadata, but has no competing status column.
  */
 export function supportAiCommands(): string[] {
   return [
@@ -200,7 +200,7 @@ export function supportAiCommands(): string[] {
        ON support_chat_escalations (priority, escalated_at)`,
 
     // Backfill a minimal dossier for rows deployed in the old waiting/assigned states. This is
-    // deterministic and idempotent; richer AI triage data can subsequently fill the nullable fields.
+    // deterministic and idempotent; later triage data can fill the nullable fields.
     `INSERT INTO support_chat_escalations
        (session_id, category, reference_available, issue_description, reason, priority,
         created_at, escalated_at, assigned_staff_id, assigned_staff_name, assigned_at,

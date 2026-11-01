@@ -1,6 +1,5 @@
 /*
- * The cases web added: the API's string balances, and the fee-inclusive comparison the bill
- * screens make. Kept as their own file so the two original suites stay legible.
+ * Web cases: the API's string balances and the fee-inclusive comparison the bill screens make.
  */
 import { describe, it, expect } from "vitest";
 import { checkAffordability } from "../affordability";

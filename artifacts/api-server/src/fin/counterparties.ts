@@ -1,33 +1,11 @@
 // Who was on the other side of a transaction.
 //
-// ## Why this is a module and not four lines in the handler
-//
-// A ledger row records that money left a wallet. It does not record who received it: `transactions`
-// carries `from_wallet_id`, `to_wallet_id` and a gateway reference, and nothing else about the other
-// party. The name and the bank live one table over, in `bank_transfers`, reachable only by parsing
-// the transfer id back out of `gateway_transaction_reference`.
-//
-// That join used to be written inline in the money-chat handler, and it was applied to exactly one
-// of the two lists of transactions Fin reads. The recent-ledger list got names; the narration search
-// results did not. So a customer who asked "find the transfer I described as food stuff" was answered
-// from rows that had no counterparty at all, and the only reason Fin could name anyone was
-// `extractMerchant` scraping the name back out of the composed note with a regex — which cannot
-// recover the bank, because the bank was never written into the note.
-//
-// Enriching one list and not the other is not a bug you fix once. It is a bug you fix once per list,
-// forever, unless the join has a single home. This is that home.
-//
-// ## Name and bank are separate fields
-//
-// `counterparty` stays a single "NAME · BANK" label because that is what the prompt's transaction
-// lines already render and what the existing tests pin. But a caller that wants to say "GTBank"
-// cannot get there by splitting a string on a separator that may also appear in a company name, so
-// the parts are carried alongside it. Nothing here re-derives one field from another.
-//
-// ## What it deliberately does not return
-//
-// No account number, no email, no phone, no balance — `getTransferRecords` and
-// `getCounterpartyNames` do not select them, so they are absent rather than filtered.
+// `transactions` does not record the other party. External transfers are joined to `bank_transfers`
+// via the id in `gateway_transaction_reference`; internal ones via the other wallet's owner. Every
+// list Fin reads must go through this one join.
+// `counterparty` stays a "NAME · BANK" label for the prompt, with name and bank also carried
+// separately because a company name may contain the separator. No account number, email, phone or
+// balance is selected.
 
 import {
   getCounterpartyNames,
@@ -50,18 +28,13 @@ export interface CounterpartyLabels {
   counterparty: string | null;
   /** The name on its own, so a caller can say it without parsing the label. */
   counterpartyName: string | null;
-  /** The bank on its own. Null for internal transfers — there is no other bank involved. */
+  /** The bank on its own. Null for internal transfers. */
   counterpartyBank: string | null;
 }
 
 /**
- * Attach the other party's name and bank to every row that has one.
- *
- * External transfers resolve through `bank_transfers`; wallet-to-wallet movements resolve through
- * the counterparty's first and last name. A row that is neither — airtime, a bill, a card funding —
- * comes back with nulls, which is the honest answer: there is no counterparty to name.
- *
- * One round trip per source regardless of how many rows are passed in.
+ * Attach the other party's name and bank to every row that has one. Rows with no counterparty
+ * (airtime, bills, card funding) get nulls. One query per source regardless of row count.
  */
 export async function enrichCounterparties<T extends CounterpartyJoinable>(
   scope: FinScope,
@@ -115,8 +88,7 @@ export async function enrichCounterparties<T extends CounterpartyJoinable>(
       ...row,
       counterparty: internal ?? null,
       counterpartyName: internal ?? null,
-      // An internal transfer has no second bank. Saying "PulsePay" here would invent a fact the
-      // ledger does not record, and Fin would repeat it as though we had looked it up.
+      // Not "PulsePay": the ledger does not record a bank for internal transfers, and Fin would repeat it.
       counterpartyBank: null,
     };
   });

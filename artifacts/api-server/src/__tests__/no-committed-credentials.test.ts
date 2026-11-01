@@ -28,17 +28,11 @@ const PATTERNS: Array<{ name: string; re: RegExp }> = [
     re: /-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----/,
   },
   /*
-   * A UUID sitting in a credential position.
+   * A UUID in a credential position.
    *
-   * Several hosting and infrastructure platforms issue API keys that are bare UUIDs. Nothing above
-   * would have caught one: a UUID has no prefix to key off, which is exactly what makes it
-   * dangerous to commit and easy to miss in review.
-   *
-   * Deliberately NOT a blanket ban on UUIDs, because most UUIDs in this repository are legitimate
-   * identifiers and banning the shape would force exemptions for all of them: the Expo `projectId`
-   * in `app.json` is a public identifier that EAS requires, the vendor Postman collections are full
-   * of their own request ids, and two source comments quote a UUID to explain a layout bug. What
-   * separates a secret from an identifier is not the shape, it is the name it is assigned to.
+   * Several platforms issue API keys that are bare UUIDs, which have no prefix to match on. UUIDs in
+   * general are not banned, because most here are legitimate identifiers (the Expo `projectId`, vendor
+   * Postman request ids). What marks a secret is the name it is assigned to.
    */
   {
     name: "UUID in a credential position",
@@ -49,10 +43,9 @@ const PATTERNS: Array<{ name: string; re: RegExp }> = [
     re: /Bearer\s+[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/,
   },
   /*
-   * Flutterwave LIVE secret key. The trailing length requirement matters: `flutterwave.ts` and
-   * `PaymentConfig.ts` both compare against the bare literal `"FLWSECK-"` to decide whether a key
-   * is live, and a pattern that matched the prefix alone would fail on that check rather than on a
-   * leak. `FLWSECK_TEST-` uses an underscore and is not matched.
+   * Flutterwave live secret key. The trailing length requirement is needed because `flutterwave.ts`
+   * and `PaymentConfig.ts` compare against the bare literal `"FLWSECK-"`, which the prefix alone would
+   * match. `FLWSECK_TEST-` uses an underscore and is not matched.
    */
   {
     name: "Flutterwave live secret key",
@@ -160,14 +153,9 @@ describe("no committed credentials", () => {
   });
 
   /*
-   * A scanner that matches nothing passes for two different reasons — the tree is clean, or the
-   * pattern is broken — and only one of those is good news. These build a synthetic secret for each
-   * pattern and assert it is caught.
-   *
-   * Every fixture is ASSEMBLED AT RUNTIME from fragments rather than written as a literal, because
-   * a literal would be a credential-shaped string in a tracked file and the scan above would find
-   * it. The test would then need an exemption, and an exemption on this file is precisely the hole
-   * someone later hides a real key in.
+   * A scanner that matches nothing passes whether the tree is clean or the pattern is broken, so each
+   * pattern is checked against a synthetic secret. Fixtures are assembled at runtime from fragments,
+   * so this file never holds a credential-shaped literal and needs no exemption from the scan.
    */
   describe("each pattern actually detects what it claims", () => {
     const uuid = [
@@ -202,7 +190,7 @@ describe("no committed credentials", () => {
     }
 
     it("does not flag the public Expo projectId or a plain identifier UUID", () => {
-      // The reason the UUID rule is scoped to credential names: these must stay legal.
+      // These must stay legal, which is why the UUID rule is scoped to credential names.
       const legitimate = [`"projectId": "${uuid}"`, `https://u.expo.dev/${uuid}`, `reference ${uuid}`];
       const uuidRules = PATTERNS.filter((p) => p.name === "UUID in a credential position" || p.name === "bearer UUID");
       for (const text of legitimate) {

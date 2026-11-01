@@ -4,8 +4,7 @@ import path from "path";
 import { describe, expect, it, vi } from "vitest";
 
 /*
- * "I did override and lock and nothing happened." These pin that each compliance action now
- * changes what the customer can do, not only a badge in the console.
+ * Each compliance action changes what the customer can do, not only a badge in the console.
  */
 
 const read = (rel: string) => fs.readFileSync(path.resolve(__dirname, "..", rel), "utf8");

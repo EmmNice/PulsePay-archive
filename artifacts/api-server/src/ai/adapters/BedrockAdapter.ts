@@ -155,7 +155,7 @@ export class BedrockAdapter implements IAIProvider {
    * Streamed generation for Fin's spoken replies: the first sentence can be checked and spoken while
    * the rest is still being written.
    *
-   * The fallback model is used only if the primary fails BEFORE any text has been delivered. Once a
+   * The fallback model is used only if the primary fails before any text has been delivered. Once a
    * delta has gone out, switching models would splice two different answers together, so the error
    * is raised instead and the caller decides.
    */

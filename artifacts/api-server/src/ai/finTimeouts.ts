@@ -11,11 +11,9 @@ export const FIN_ROUTE_DEADLINE_MS = 95_000;
 export const FIN_RESPONSE_WATCHDOG_MS = 105_000;
 
 /**
- * A plain (non-streaming) request goes through CloudFront, whose origin read timeout is 60 seconds
- * (infra/lib/environment-stack.ts). An answer later than that never reaches the phone: CloudFront
- * returns its own 504 page, which the app used to report as "check your connection". So a plain
- * request is answered within 55 seconds, with the honest "taking longer than expected" reply if
- * needed. Streaming requests are kept alive by pings and keep the longer budget above.
+ * Plain (non-streaming) requests pass CloudFront, whose origin read timeout is 60 seconds
+ * (infra/lib/environment-stack.ts), so they answer within 55 seconds, with a "taking longer than
+ * expected" reply if needed. Streaming requests are kept alive by pings and use the longer budget.
  */
 export const CLOUDFRONT_ORIGIN_READ_TIMEOUT_MS = 60_000;
 export const FIN_PLAIN_ROUTE_DEADLINE_MS = 48_000;

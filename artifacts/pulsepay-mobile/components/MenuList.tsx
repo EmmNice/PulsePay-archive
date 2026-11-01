@@ -7,13 +7,8 @@ import { AppIcon } from '@/components/AppIcon';
 
 /**
  * List primitives for the menu-style screens (Services, Account details, Help, Security, Limits).
- *
- * Two layouts, both flat (no shadows):
- * - Rows inside a <MenuGroup> sit on one rounded card, padded to its edges, with hairlines between
- *   them. Used where a screen groups related links, like Services.
- * - Rows outside a group sit straight on the screen background, the way a settings list does.
- *
- * Rows read whether they are inside a group from context, so a screen only says "group these".
+ * Rows inside a <MenuGroup> share one rounded card with hairlines between them; rows outside sit
+ * on the screen background. Rows read from context whether they are grouped. No shadows.
  */
 
 const InGroup = createContext(false);
@@ -48,7 +43,7 @@ export function MenuIcon({
 }) {
   const colors = useColors();
   const destructive = tone === 'destructive';
-  // Solid pastel tile with a dark filled glyph, as the reference app draws its menu icons.
+  // Solid pastel tile with a dark filled glyph.
   const ground = destructive
     ? `${colors.destructive}1F`
     : look === 'tile'
@@ -128,10 +123,7 @@ export function MenuRow({
   );
 }
 
-/**
- * A stacked value-over-label row, as on an account details page: the value is what the customer
- * came to read, so it leads; the label underneath says what it is.
- */
+/** A stacked row with the value above its label, as on an account details page. */
 export function InfoRow({
   label,
   value,
@@ -173,7 +165,7 @@ export function InfoRow({
   );
 }
 
-/** A boxed value with a COPY action, for the numbers people read out or paste elsewhere. */
+/** A boxed value with a copy action, for the numbers people read out or paste elsewhere. */
 export function CopyField({ label, value, testID }: { label: string; value: string; testID?: string }) {
   const colors = useColors();
   const [copied, setCopied] = useState(false);

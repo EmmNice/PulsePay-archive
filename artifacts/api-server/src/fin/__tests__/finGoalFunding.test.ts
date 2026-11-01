@@ -1,22 +1,5 @@
-// A goal that tracks nothing gets a button, not an explanation.
-//
-// ## The report
-//
-// Asked about their goals, Fin answered correctly — two goals, no Vault linked, nothing tracking
-// progress — and finished with:
-//
-//   "to actually move money toward either, you would need a Vault set up with an automatic
-//    contribution."
-//
-// Every word of that is true, and it is a thing Fin can now do in one tap. No button appeared.
-//
-// The cause: the Vault proposal required an AMOUNT and a CADENCE parsed from the customer's message.
-// "Do I have any goal?" has neither, so nothing was offered — even though the amount was sitting in
-// the goal itself the whole time. Telling somebody what they need while holding the button is the
-// same dead end as sending them to another screen, just more politely worded.
-//
-// The amount now comes from the goal. No cadence is invented, so no Auto Fund is attached and no PIN
-// is required: an empty Vault moves nothing, and the customer funds it when they choose.
+// A goal with nothing tracking it gets a Vault button, with the amount taken from the goal. No
+// cadence is invented, so no Auto Fund is attached and no PIN is needed: an empty Vault moves nothing.
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
@@ -35,7 +18,7 @@ interface TestGoal {
   vaultId: number | null;
 }
 
-/** The customer from the report: two goals, neither linked to anything. */
+/** Two goals, neither linked to anything. */
 const TWO_UNLINKED: TestGoal[] = [
   { id: 11, name: "Savings goal", target: 5_000, targetDate: null, vaultId: null },
   { id: 12, name: "Savings goal", target: 500_000, targetDate: null, vaultId: null },
@@ -46,7 +29,7 @@ const propose = (message: string, existingGoals: TestGoal[] = TWO_UNLINKED) =>
 
 describe("asking about goals that track nothing offers a way to fix them", () => {
   it("offers a Vault even when the message carries no amount", () => {
-    // This is the exact question from the report. It has no figure and no frequency in it.
+    // The question has no figure and no frequency in it.
     const actions = propose("Do I have any goal?");
     expect(actions.map((a) => a.kind)).toContain("create_vault");
   });
@@ -118,16 +101,15 @@ describe("it stays quiet when there is nothing to fix", () => {
   });
 
   it("stands aside when the customer asked to REMOVE goals", () => {
-    // Offering to fund something they are trying to delete is noise — and worse, the three-action
-    // cap meant the Vault offers crowded out the delete buttons they actually asked for.
+    // No funding offers for a goal being deleted; the three-action cap would crowd out the delete buttons.
     const actions = propose("delete my goals");
     expect(actions.map((a) => a.kind)).not.toContain("create_vault");
     expect(actions.filter((a) => a.kind === "delete_goal").length).toBeGreaterThan(1);
   });
 
   it("offers no Flexible Vault for a stated amount and cadence, even with goals to fund", () => {
-    // A stated cadence asks for automatic saving, which only a locked Vault can take. Every Vault Fin
-    // opens is Flexible, so none is offered as the answer — the create screen is, via destinations.
+    // A stated cadence needs a locked Vault, and Fin only opens Flexible ones, so the create screen is
+    // offered through destinations instead.
     const actions = propose("save 5000 every week");
     expect(actions.filter((a) => a.kind === "create_vault")).toHaveLength(0);
   });

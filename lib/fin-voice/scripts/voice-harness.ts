@@ -1,12 +1,10 @@
 /*
  * Live test of Fin's voice pipeline against the dev environment, through a simulated mobile network.
  *
- * Real server, real model, real Polly. The network between this script and CloudFront is shaped in
- * process: a fixed round-trip latency before the first byte, the response body released at the
- * profile's bandwidth, and (for the unstable profiles) connections dropped part-way or a period with
- * no connectivity at all. The client code under test is the shared pipeline both apps use
- * (lib/fin-voice): askFin for the question and SpeechSession for the voice. Playback is simulated by
- * waiting for each clip's real duration, read from its MP3 frames.
+ * Real server, model and Polly. The network is shaped in process: fixed round-trip latency, body
+ * released at the profile's bandwidth, and for unstable profiles dropped connections or outages.
+ * The client under test is lib/fin-voice (askFin and SpeechSession). Playback waits for each clip's
+ * real duration, read from its MP3 frames.
  *
  *   FIN_COOKIE_JAR=<curl cookie jar of a signed-in dev customer> npx tsx lib/fin-voice/scripts/voice-harness.ts <scenario> [--json out.json]
  */
@@ -242,8 +240,8 @@ export async function askAndSpeak(profile: NetProfile, question: string, voice: 
       },
       random,
     },
-    // A fresh id per question: the seeded random above would repeat ids across runs, and the server
-    // would (correctly) replay the earlier run's stored answer.
+    // A fresh id per question; the seeded random would repeat ids across runs and the server would
+    // replay the earlier stored answer.
     { message: question, voice: true, requestId: `fr_h${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}` },
     {
       onSentence: (s) => {
@@ -281,7 +279,7 @@ export async function askAndSpeak(profile: NetProfile, question: string, voice: 
   };
 }
 
-/** The pipeline as it was: whole JSON answer, then parts of 160 then 600 characters, one prefetched, buffered audio. */
+/** The previous pipeline, as a baseline: whole JSON answer, then 160- then 600-character parts, one prefetched, buffered audio. */
 export async function oldPipeline(profile: NetProfile, question: string, voice: FinVoice) {
   const started = Date.now();
   const res = await shapedFetch(profile, `${BASE}/api/ai/money-chat`, {
@@ -291,7 +289,7 @@ export async function oldPipeline(profile: NetProfile, question: string, voice: 
   });
   const data = (await res.json()) as { reply?: string };
   const replyMs = Date.now() - started;
-  // speechParts() as it was in lib/finVoice.ts before this change.
+  // The previous speechParts() from lib/finVoice.ts.
   const clean = speakable(String(data.reply ?? "")).slice(0, 1500);
   const sentences = splitSentences(clean);
   const parts: string[] = [];
@@ -328,8 +326,6 @@ export async function oldPipeline(profile: NetProfile, question: string, voice: 
   }
   return { profile: profile.name, question, replyMs, firstAudioMs, gapsMs: gaps, parts: parts.length };
 }
-
-/* ── Scenarios ──────────────────────────────────────────────────────────────────────────────── */
 
 const QUESTIONS = [
   "How much can I spend until my next salary?",

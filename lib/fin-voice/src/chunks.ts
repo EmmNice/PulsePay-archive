@@ -1,18 +1,8 @@
 /*
- * Grouping sentences into clips.
- *
- * Every clip boundary is a moment where one recording ends and the next must already be loaded, and
- * that is where the long pauses at full stops came from: the old player split a reply into a short
- * first part and then 600-character parts that took several seconds to make and download on a mobile
- * connection, so the next part was rarely ready when the previous one ended.
- *
- * The rule now:
- *   - the FIRST clip is the first sentence (two if the first is a fragment like "Yes."), so Fin starts
- *     talking as soon as one sentence exists;
- *   - every later clip takes whatever sentences have arrived, up to `nextMaxChars`. Text arrives far
- *     faster than speech, so later clips are naturally fuller and boundaries fewer, but each stays
- *     small enough to be made and downloaded while the previous one plays, even on 3G;
- *   - a single very long sentence is cut at a comma or semicolon, never mid-word.
+ * Groups sentences into clips. Each clip boundary needs the next clip already downloaded, so the
+ * first clip is one sentence (two if the first is a fragment like "Yes.") and later clips take
+ * whatever has arrived, up to `nextMaxChars`, small enough to fetch on 3G while the previous plays.
+ * A very long sentence is cut at a comma or semicolon, never mid-word.
  */
 
 /** A first sentence shorter than this ("Yes.", "Sure.") waits briefly to be joined by the next. */
@@ -39,11 +29,8 @@ function cutLong(sentence: string, max: number): string[] {
 }
 
 /**
- * Take the next clip's text from the queue of sentences waiting to be spoken. Mutates `queue`.
- * Returns null when nothing should be taken yet.
- *
- * `ended` says no more sentences will arrive. Before that, a lone first fragment shorter than
- * FIRST_MIN_CHARS waits briefly for its companion (the caller decides how briefly).
+ * Takes the next clip's text from the sentence queue (mutates `queue`), or null if nothing is ready.
+ * Until `ended`, a lone first fragment under FIRST_MIN_CHARS waits for the next sentence.
  */
 export function takeClip(
   queue: string[],

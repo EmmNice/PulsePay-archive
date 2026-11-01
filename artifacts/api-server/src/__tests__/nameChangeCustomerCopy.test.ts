@@ -1,15 +1,8 @@
 // Everything a customer receives about a name change, and what it must never say.
 //
-// ## Why this is separate from the UI sweep
-//
-// `pulsepay-web/src/__tests__/no-vendor-names-in-ui.test.ts` walks the web and mobile source and fails
-// on a vendor name. It cannot see any of this: emails and push notifications are composed on the SERVER,
-// so the most detailed customer-facing writing in the whole flow — the message explaining what happened
-// to their name and their card — sat outside every guard.
-//
-// The rule: a customer sees PulsePay's process. Which institution holds the account number or issues the
-// plastic is PulsePay's business, it changes over time, and naming a partner in customer copy is a
-// sentence that becomes false the day the partner does.
+// Emails and push notifications are composed on the server, outside the reach of
+// `pulsepay-web/src/__tests__/no-vendor-names-in-ui.test.ts`. Customer copy describes PulsePay's
+// process and never names the partner that holds the account number or issues the card.
 
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -34,9 +27,8 @@ const VENDORS = [
 ];
 
 /**
- * Euphemisms are barred too. "Our banking partner cannot change it" tells the customer there is a third
- * party between them and their money without telling them anything useful, and invites the question the
- * sentence was trying to avoid.
+ * Euphemisms are barred too. "Our banking partner cannot change it" tells the customer there is a
+ * third party involved without telling them anything useful.
  */
 const EUPHEMISMS = [/banking partner/i, /partner bank/i, /our provider/i, /third[- ]party/i];
 
@@ -65,7 +57,7 @@ describe("the emails a customer receives", () => {
   });
 
   it("names no partner when the change is refused", () => {
-    // The tempting place to explain a refusal by pointing at somebody else.
+    // Explaining a refusal is where a partner is most likely to be named.
     assertNoVendor(
       profileChangeRejectedEmailHtml(
         "Godson",
@@ -96,14 +88,14 @@ describe("the push notification", () => {
   });
 
   it("tells them about a replacement card in the notification, not only in the email", () => {
-    // An email may go unread. The notification is what a customer actually sees, and a card that
-    // silently keeps the old name is the thing they would otherwise report as a bug.
+    // An email may go unread. The notification is what the customer sees, and a card that keeps the old
+    // name would otherwise be reported as a bug.
     expect(approvalBlock).toMatch(/replacement card/i);
   });
 
   it("composes the sentence in English, not by printing a state name", () => {
-    // Asserted on the prose the customer receives rather than on the source, which legitimately names
-    // the state in its condition — `cardOutcome === "REPLACEMENT_REQUIRED" ? …`.
+    // Asserted on the prose the customer receives, since the source names the state in its condition
+    // (`cardOutcome === "REPLACEMENT_REQUIRED" ? …`).
     const sentence = approvalBlock.slice(approvalBlock.indexOf("? `"), approvalBlock.indexOf("` \n"));
     expect(sentence).toMatch(/you'll need a replacement card to show your new name/i);
     expect(sentence).not.toMatch(/REPLACEMENT_REQUIRED|NOT_APPLICABLE|CONFIRMED/);
@@ -131,7 +123,7 @@ describe("what the customer is told is PulsePay's own process", () => {
       card: "REPLACEMENT_REQUIRED",
     });
     expect(email).toMatch(/Your request has been processed/i);
-    // And the card sentence explains the consequence without explaining our supply chain.
+    // The card sentence explains the consequence without naming our suppliers.
     expect(email).toMatch(/cannot be changed on the one you have now/i);
     expect(email).not.toMatch(/issuer/i);
   });

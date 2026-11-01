@@ -3,20 +3,11 @@ import { sql } from "drizzle-orm";
 import { db } from "./db";
 
 /**
- * `bank_transfers.stuck_escalated_at` — when the reconciler raised this transfer as stuck.
+ * `bank_transfers.stuck_escalated_at`: when the reconciler raised this transfer as stuck.
  *
- * The dedupe for the `transfer_stuck_pending` alert used to be a `new Set<number>()` living in the
- * reconciler's closure. Process-local state cannot do this job: every deploy and every crash
- * emptied it, so the following pass re-raised a `high` severity event for every transfer still
- * pending — including ones an admin was already working — and two replicas could not coordinate
- * with each other at all.
- *
- * A nullable timestamp, deliberately, rather than a boolean: "when did we first notice" is the
- * question an operator asks when a customer's money is in limbo, and NULL is an honest "never
- * escalated" rather than a default that drifts.
- *
- * The partial index is what the reconciler actually reads — it only ever asks for rows it has NOT
- * yet raised, so indexing the escalated ones would be dead weight on the hot path.
+ * Dedupes the `transfer_stuck_pending` alert in the database, so restarts and multiple replicas do
+ * not re-raise it. A timestamp rather than a boolean records when it was first noticed; NULL means
+ * never escalated. The partial index covers the not-yet-raised rows the reconciler reads.
  */
 export const TRANSFER_ESCALATION_DDL: readonly string[] = [
   `ALTER TABLE bank_transfers ADD COLUMN IF NOT EXISTS stuck_escalated_at timestamp`,

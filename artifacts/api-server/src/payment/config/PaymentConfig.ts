@@ -1,57 +1,22 @@
 import { resolveProviderHost } from "./providerEnvironment";
 
 /**
- * Centralized Payment Configuration
+ * Payment configuration, read from environment variables. No credentials in code.
+ * Properties are lazy getters so process.env changes (e.g. in tests) apply at call time.
  *
- * Single source of truth for all payment-related environment variables.
- * No hardcoded credentials anywhere — all values flow from env vars.
- *
- * All properties are lazy getters so that changes to process.env
- * (e.g. in tests) are always reflected at call time, not module load time.
- *
- * ─────────────────────────────────────────────────────────────────────────────
- * REQUIRED ENVIRONMENT VARIABLES FOR 9PSB BVN/KYC VERIFICATION
- * ─────────────────────────────────────────────────────────────────────────────
- *
- * The following environment variables MUST be set for BVN verification
- * (identity/initiate) and wallet operations to work:
- *
- *   PSB_WAAS_USERNAME      - 9PSB WAAS API username (provided by 9PSB)
- *   PSB_WAAS_PASSWORD      - 9PSB WAAS API password (provided by 9PSB)
- *   PSB_WAAS_CLIENT_ID     - 9PSB WAAS OAuth client ID (provided by 9PSB)
- *   PSB_WAAS_CLIENT_SECRET - 9PSB WAAS OAuth client secret (provided by 9PSB)
- *   PSB_BASE_URL           - 9PSB API base URL (e.g. http://102.216.128.75:9090
- *                            for sandbox, production URL provided at go-live)
- *
- * When ANY of the first four are missing, `psbWaasEnabled` evaluates to false
- * and BVN verification falls back to dev-mode auto-approve. This is safe for
- * local development but must NEVER happen in production.
- *
- * Additional optional env vars:
- *   PAYMENT_REQUEST_TIMEOUT_MS - Timeout for all 9PSB requests in ms (default: 30000)
- *   PAYMENT_MAX_RETRIES        - Max retry attempts for retryable errors (default: 3)
- *
- * To verify configuration status at runtime, hit:
- *   GET /api/diag/kyc-provider  (returns boolean presence, no secrets)
- *   GET /api/diag/psb           (includes auth connectivity test)
- *
- * ─────────────────────────────────────────────────────────────────────────────
- *
- * Usage:
- *   import { paymentConfig } from "../config/PaymentConfig.js";
- *   const key = paymentConfig.flutterwave.secretKey;
+ * 9PSB BVN verification and wallet operations need PSB_WAAS_USERNAME, PSB_WAAS_PASSWORD,
+ * PSB_WAAS_CLIENT_ID, PSB_WAAS_CLIENT_SECRET and PSB_BASE_URL. If any of the first four is
+ * missing, BVN verification falls back to dev-mode auto-approve, which must not happen in production.
+ * Optional: PAYMENT_REQUEST_TIMEOUT_MS (default 30000), PAYMENT_MAX_RETRIES (default 3).
+ * Runtime checks: GET /api/diag/kyc-provider and GET /api/diag/psb.
  */
 
 import { isProduction, testModeAllowed } from "../../env";
-/*
- * The Swerv amount-unit rule lives in ONE place and this file asks it rather than
- * re-deriving it — see the note in `logPaymentProviderStatus`. `amounts.ts` has no imports
- * of its own, so there is no cycle here.
- */
+// The Swerv amount-unit rule lives only in amounts.ts (no imports, so no cycle).
 import { describeAmountUnit, swervAmountUnit } from "../adapters/swerv/amounts";
 
 export const paymentConfig = Object.freeze({
-  // ── 9PSB WAAS (PRIMARY banking provider) ───────────────────────────────────
+  // 9PSB WAAS, the primary banking provider.
   psb: {
     get username()     { return process.env.PSB_WAAS_USERNAME ?? ""; },
     get password()     { return process.env.PSB_WAAS_PASSWORD ?? ""; },
@@ -63,9 +28,8 @@ export const paymentConfig = Object.freeze({
     },
   },
 
-  // ── Flutterwave (FALLBACK — card/ATM funding + bills ONLY) ─────────────────
-  // Deliberately scoped. Flutterwave must NOT be used for virtual accounts,
-  // identity verification, or outbound transfers — 9PSB owns those.
+  // Flutterwave: card funding and bills only. Virtual accounts, identity and outbound
+  // transfers belong to 9PSB.
   flutterwave: {
     get secretKey()  { return process.env.FLW_SECRET_KEY ?? ""; },
     get publicKey()  { return process.env.FLW_PUBLIC_KEY ?? ""; },
@@ -81,44 +45,23 @@ export const paymentConfig = Object.freeze({
   },
 
   /*
-   * ── Gift-card vouchers ─────────────────────────────────────────────────────
-   *
-   * Scoped to voucher issuance and voucher lookup, and nothing else. The provider's API also sells
-   * airtime and bill payments, and this integration deliberately refuses all of it: 9PSB and Flutterwave
-   * own that traffic here, and widening a voucher provider into bill payment by accident is the scope
-   * creep the ProviderName doc warns about — the same line the Swerv block draws against payouts.
-   *
-   * ## Credentials are Basic auth, and the pair is not interchangeable
-   *
-   * The provider takes `Authorization: Basic base64(PUBLIC_KEY:SECRET)` — the public key is the
-   * username and the secret is the password. Both are required for EVERY call, unlike providers where
-   * the credential is chosen by verb, so `enabled` demands the pair rather than either half.
-   *
-   * ## There is a third requirement that is not a credential
-   *
-   * The provider enforces an IP allowlist: requests from an unlisted egress IP are refused no matter
-   * how correct the keys are. That cannot be represented as an env var, so it cannot be checked here
-   * — but it IS the most likely reason a correctly-configured deployment gets 401/403 on every call,
-   * which is why `suregifts.ts` says so in the error it raises rather than leaving somebody to guess.
+   * Suregifts gift-card vouchers: issuance and lookup only, not its airtime or bills.
+   * Auth is `Basic base64(PUBLIC_KEY:SECRET)` on every call, so both keys are required.
+   * Suregifts also enforces an IP allowlist, the usual cause of 401/403 with correct keys.
    */
   suregifts: {
     /** Basic auth username. */
     get publicKey() { return process.env.SUREGIFTS_PUBLIC_KEY ?? ""; },
     /** Basic auth password. Never logged, never returned by a diagnostic. */
     get secretKey() { return process.env.SUREGIFTS_SECRET_KEY ?? ""; },
-    /*
-     * Resolved from the DECLARED provider environment rather than a bare sandbox fallback, so going
-     * live is a key swap and not a code change.
-     */
+    // Resolved from the declared provider environment, so going live needs no code change.
     get baseUrl() {
       return resolveProviderHost("suregifts").url;
     },
     get enabled() { return !!(this.publicKey && this.secretKey); },
     /**
-     * Live is the bare `onlinebusiness.suregifts.com` host. The staging host differs by a
-     * `staging-` prefix only, so this compares the WHOLE hostname — a `startsWith`/`endsWith` test
-     * would read staging as live, and a provider environment that reports itself wrongly is worse
-     * than one that is simply unset.
+     * Live is exactly `onlinebusiness.suregifts.com`. Staging differs only by a `staging-` prefix,
+     * so compare the whole hostname.
      */
     get isLive() {
       try {
@@ -131,92 +74,47 @@ export const paymentConfig = Object.freeze({
       }
     },
     /**
-     * Vouchers are PREPAID: every order draws down a float we top up in advance, and an
-     * exhausted float takes the whole product down without warning. Surfaced so readiness and the
-     * float sweep can alarm on it before customers meet an order that cannot be filled.
+     * Float level (naira) below which readiness and the float sweep alarm. Vouchers draw on a
+     * prepaid float, and an empty float stops all orders.
      */
     get lowBalanceThreshold() {
       const raw = Number.parseFloat(process.env.SUREGIFTS_LOW_BALANCE_NGN ?? "");
       return Number.isFinite(raw) && raw >= 0 ? raw : 50_000;
     },
     /**
-     * The webhook signing secret — a FOURTH credential, and a separate one.
-     *
-     * It is not the API secret key and not derivable from it: the provider mints one secret per
-     * webhook URL, so two configured endpoints have two different secrets. Kept distinct here so
-     * nobody reaches for `secretKey` when verifying an inbound signature, which would fail every
-     * delivery while looking entirely reasonable in review.
-     *
-     * Empty means inbound webhooks cannot be verified, and an unverifiable webhook must be REFUSED
-     * rather than trusted — a forged `ORDER_UPDATED` carrying an attacker's chosen payload is a way
-     * to mark orders issued that were never bought.
+     * Webhook signing secret, separate from `secretKey`. Suregifts issues one per webhook URL.
+     * When empty, inbound webhooks must be refused, since a forged `ORDER_UPDATED` could mark
+     * unpaid orders as issued.
      */
     get webhookSecret() { return process.env.SUREGIFTS_WEBHOOK_SECRET ?? ""; },
     get webhooksVerifiable() { return !!this.webhookSecret; },
   },
 
   /*
-   * ── Virtual cards, issuer-independent ──────────────────────────────────────
-   *
-   * These settings belong to the card PRODUCT, not to whoever issues it. They used
-   * to live in a vendor-named block, which read as "this vendor's mock switch" and
-   * was in fact the platform-wide one: `CARDS_ARE_FABRICATED` in
-   * `card_provider_adapter.ts` is derived from it and gates issuance for every
-   * issuer. When that vendor was retired the flag would have been deleted with it,
-   * silently turning fabrication back on by removing the thing that reported it.
+   * Virtual-card product settings, independent of issuer. `CARDS_ARE_FABRICATED` in
+   * `card_provider_adapter.ts` derives from this and gates issuance for every issuer.
    */
   cards: {
     /**
-     * Mock card issuance — EXPLICIT OPT-IN ONLY.
-     *
-     * This used to be `!enabled || !isLive`, so ANY sandbox or test issuer key
-     * silently switched the whole virtual-card product into fabrication: a
-     * generated PAN, a generated CVV, and a `MOCK-` card id, all persisted and
-     * shown to the customer as real credentials. The issuer diagnostic reported
-     * `authOk: true` throughout, because the API key authenticated fine — the
-     * cards simply were never created at the issuer. That is precisely the class of
-     * hidden mock data that must not exist on a platform heading for production,
-     * and production still carries four `MOCK-` cards from that era.
-     *
-     * Now it requires ALLOW_MOCK_CARDS=true. Absent that, an unconfigured or
-     * failing issuer produces an error, not an invented card.
-     *
-     * AND a non-production environment. The flag alone is not enough: the
-     * production deployment was found running with the sibling ALLOW_TEST_MODE
-     * flag set, which is exactly how a fabrication switch reaches production. A
-     * mocked card in production would hand a real customer a real-looking PAN for
-     * a card that does not exist at the issuer and can never transact — so the
-     * environment has to agree, not just the flag.
+     * Mock card issuance (generated PAN, CVV and `MOCK-` id). Requires ALLOW_MOCK_CARDS=true
+     * and a non-production environment; otherwise a failing issuer returns an error.
+     * Production still holds four legacy `MOCK-` cards.
      */
     get mockCardsAllowed() {
       return (process.env.ALLOW_MOCK_CARDS ?? "false") === "true" && !isProduction;
     },
   },
 
-  // ── Swerv / Swervpay (USD virtual cards) ───────────────────────────────────
-  //
-  // Scoped to card issuance and card management. Swerv's API also offers
-  // payouts, wallets, collections, bills and BVN lookup, and the adapter
-  // deliberately refuses all of them: 9PSB owns banking in this platform, and
-  // widening a card provider into money movement by accident is exactly the kind
-  // of scope creep the ProviderName doc warns about.
+  // Swerv (USD virtual cards): card issuance and management only. The adapter refuses
+  // Swerv's payouts, wallets, collections, bills and BVN lookup; 9PSB owns banking.
   swerv: {
     get businessId() { return process.env.SWERV_BUSINESS_ID ?? ""; },
     get secretKey()  { return process.env.SWERV_SECRET_KEY ?? ""; },
     /**
-     * API base URL, including the `/api/v1` prefix Swerv's spec declares.
-     *
-     * Defaults to the SANDBOX host. That direction is deliberate: an incomplete
-     * configuration should reach the sandbox and fail visibly, never issue a real
-     * card against production credentials. Production must be set explicitly.
+     * API base URL, including Swerv's `/api/v1` prefix.
+     * Resolved from the declared provider environment: sandbox host under `sandbox`, live host under `live`.
      */
     get baseUrl() {
-      /*
-       * Was `process.env.SWERV_BASE_URL ?? "https://sandbox.swervpay.co/api/v1"` — a bare fallback
-       * that never reached `resolveProviderBaseUrl`'s production guard, so an unset variable pointed
-       * production at the sandbox for the whole life of the deployment. Now resolved from the declared
-       * environment: unchanged under `sandbox`, and the live host under `live`.
-       */
       return resolveProviderHost("swerv").url;
     },
     /** True once the base URL points at the production host. */
@@ -225,61 +123,28 @@ export const paymentConfig = Object.freeze({
     },
     get enabled() { return !!(this.businessId && this.secretKey); },
 
-    /**
-     * Shared secret compared against the `X-SWERV-SECRET` header on standard
-     * webhook deliveries. Generated when the webhook is created in Swerv's
-     * dashboard.
-     */
+    /** Shared secret compared with the `X-SWERV-SECRET` header on standard webhooks. */
     get webhookSecret() { return process.env.SWERV_WEBHOOK_SECRET ?? ""; },
-    /**
-     * HMAC signing key for the one confidential event
-     * (`card.contactless.activation`), which is signed rather than
-     * shared-secret authenticated. Separate variable because it is a different
-     * key with a different verification procedure.
-     */
+    /** HMAC key for `card.contactless.activation`, the one event that is signed rather than shared-secret. */
     get webhookSigningKey() { return process.env.SWERV_WEBHOOK_SIGNING_KEY ?? ""; },
     /** True when webhooks cannot be authenticated and must therefore be rejected. */
     get webhookUnverifiable() { return !this.webhookSecret; },
 
     /**
-     * Scheme and product tier used for new USD cards.
-     *
-     * Swerv's Create Card page constrains the combinations:
-     *   USD + VISA       → DEFAULT | LITE | COOPERATE
-     *   USD + MASTERCARD → LITE only
-     * VISA/DEFAULT is the default because it is the only USD combination that
-     * needs no extra identity payload (LITE additionally requires a phone number
-     * and a document; COOPERATE requires company data PulsePay does not hold for
-     * individual customers). `SwervAdapter` validates the pairing before sending.
+     * Scheme for new USD cards. Swerv allows USD + VISA with DEFAULT, LITE or COOPERATE, and
+     * USD + MASTERCARD with LITE only. `SwervAdapter` validates the pairing before sending.
      */
     /**
-     * MASTERCARD, because that is the card programme PulsePay contracted.
-     *
-     * This defaulted to VISA, on the reasoning that VISA/DEFAULT is the only USD combination needing
-     * no extra identity payload. That is true of Swerv's API and false of our agreement: PulsePay's
-     * USD product is a Mastercard, so the default was quietly requesting a brand we do not sell.
-     *
-     * `SWERV_USD_CARD_ISSUER=VISA` still overrides it, so this is a default and not a lock.
+     * Defaults to MASTERCARD, the card programme PulsePay contracted.
+     * `SWERV_USD_CARD_ISSUER=VISA` overrides it.
      */
     get usdCardIssuer() {
       const v = (process.env.SWERV_USD_CARD_ISSUER ?? "MASTERCARD").toUpperCase();
       return v === "VISA" ? "VISA" : "MASTERCARD";
     },
     /**
-     * `null` means "derive it from the issuer", and that is the point.
-     *
-     * This used to default to `"DEFAULT"` independently of the issuer, which made an illegal pairing
-     * reachable by setting one variable: Swerv's USD Mastercard supports LITE and nothing else, so
-     * `SWERV_USD_CARD_ISSUER=MASTERCARD` on its own produced
-     *
-     *     Swerv does not support USD/MASTERCARD/DEFAULT
-     *
-     * from our own adapter — an operator switching to the brand we actually sell would have broken
-     * card issuance and been told it was a support problem.
-     *
-     * Two independent variables that must agree is a configuration trap. When an issuer has exactly
-     * one legal type there is nothing to configure, so `resolveCardProduct` fills it in; an explicit
-     * value is still honoured and still validated, so a genuine choice (VISA has three) is unaffected.
+     * `null` means derive the type from the issuer in `resolveCardProduct` (MASTERCARD allows only LITE).
+     * An explicit value is still honoured and validated.
      */
     get usdCardType(): string | null {
       const raw = (process.env.SWERV_USD_CARD_TYPE ?? "").trim().toUpperCase();
@@ -288,24 +153,9 @@ export const paymentConfig = Object.freeze({
     },
 
     /**
-     * Whether the adapter may call Swerv's fund/withdraw endpoints.
-     *
-     * **Now defaults ON.** The gate existed because PulsePay's ledger, FX and fee
-     * rules for a Swerv card were undefined, and moving customer money under
-     * unapproved assumptions was the wrong risk to take. Those rules arrived on
-     * 2026-09-01: $3 issuance, $2.00 monthly maintenance, top-up and withdrawal fees
-     * from the existing configuration, and all NGN↔USD conversion through the central
-     * admin-configured FX system in `cards/fx.ts`. With the rules defined and
-     * implemented, refusing to fund a card is no longer the safe option — it is just
-     * a broken card.
-     *
-     * The flag stays so money movement can be switched off without a deploy: pointing
-     * a currency at a new issuer, or an FX misconfiguration, are both situations where
-     * an operator wants funding stopped in seconds.
-     *
-     * Note what this does NOT control: the FX calculation. That lives entirely in
-     * `cards/fx.ts` and reads the admin panel, so this flag cannot change a rate or a
-     * fee — only whether the issuer is called at all.
+     * Whether the adapter may call Swerv's fund/withdraw endpoints. Defaults on.
+     * Set SWERV_ALLOW_MONEY_MOVEMENT=false to stop funding without a deploy. It does not affect
+     * FX rates or fees, which come from the admin-configured system in `cards/fx.ts`.
      */
     get moneyMovementAllowed() {
       return (process.env.SWERV_ALLOW_MONEY_MOVEMENT ?? "true") !== "false";
@@ -320,21 +170,11 @@ export const paymentConfig = Object.freeze({
     },
   },
 
-  // ── Shared ─────────────────────────────────────────────────────────────────
   shared: {
     /**
      * Session secret used for HMAC signing (doc tokens, etc.).
-     *
-     * The literal `"dev_session_secret"` fallback is gone. This value signs
-     * tokens that ARE the authorisation for what they unlock, so a predictable
-     * key means anybody who has read this open-source repository can mint a valid
-     * one. `kyc.ts` removed the identical fallback from its own copy of this
-     * getter and explains why; the module doc at the top of this file claims "no
-     * hardcoded credentials anywhere", and this line was the exception to it.
-     *
-     * Production refuses rather than degrades. Outside production a development
-     * key is still returned, so a local checkout runs without configuration — but
-     * a deployment cannot silently sign with a value from source control.
+     * Production throws if it is missing or short, since a known key lets anyone mint tokens.
+     * Outside production a development key is returned.
      */
     get sessionSecret() {
       const secret = process.env.SESSION_SECRET;
@@ -350,7 +190,7 @@ export const paymentConfig = Object.freeze({
     /**
      * Allow test-mode card funding (no real payment provider configured).
      * Credits a wallet with no payment behind it, so it is environment-gated as
-     * well as flag-gated — see testModeAllowed in ../../env.
+     * well as flag-gated (see testModeAllowed in ../../env).
      */
     get allowTestMode() { return testModeAllowed; },
     /** Abort timeout per provider request, ms */
@@ -380,15 +220,7 @@ export function logPaymentProviderStatus(): void {
       "[PaymentConfig] ⚠ FLW_SECRET_HASH is not set — Flutterwave webhooks will be REJECTED.",
     );
   }
-  /*
-   * Fabrication is reported on its own line, and only when it is ON.
-   *
-   * It used to be a parenthetical on a vendor's status line, which is the wrong place
-   * for it twice over: it is a property of the card product rather than of one issuer,
-   * and it was printed on every boot as `effectiveMock=false` — a line an operator
-   * learns to skip. Cards that cannot transact being handed to customers deserves a
-   * warning that only appears when it is true.
-   */
+  // Warn only when card fabrication is on.
   if (cards.mockCardsAllowed) {
     console.warn(
       "[PaymentConfig] ⚠ ALLOW_MOCK_CARDS=true — virtual cards are FABRICATED locally. " +
@@ -396,19 +228,9 @@ export function logPaymentProviderStatus(): void {
     );
   }
   /*
-   * The amount unit is read from `swervAmountUnit()`, NOT re-derived here.
-   *
-   * This line used to compute it independently as
-   * `process.env.SWERV_AMOUNT_UNIT === "minor" ? "minor" : "major"`, which is the exact
-   * inverse of the real default. `amounts.ts` sends MINOR units unless explicitly
-   * overridden — Swerv confirmed the smallest-currency-unit convention — so with the
-   * variable unset, as it is in every environment, the startup log announced "major" while
-   * the adapter multiplied by 100.
-   *
-   * That is the worst possible field to be wrong about in a log. A wrong unit is a
-   * hundred-fold money error, this line is the thing an operator reads to check it, and it
-   * confidently stated the opposite of the truth. Two copies of one rule is how that
-   * happens; there is now one copy and the log asks it.
+   * Read the unit from `swervAmountUnit()` rather than re-deriving it. Swerv takes minor units
+   * by default, so `process.env.SWERV_AMOUNT_UNIT === "minor" ? "minor" : "major"` gets the unset
+   * case wrong, and a wrong unit is a hundred-fold money error.
    */
   const swervUnit = swervAmountUnit();
   console.log(
@@ -418,10 +240,8 @@ export function logPaymentProviderStatus(): void {
   );
   if (swerv.enabled && swervUnit === "major") {
     /*
-     * Only reachable by setting SWERV_AMOUNT_UNIT=major explicitly, which contradicts what
-     * Swerv have confirmed. It exists as a no-deploy escape hatch in case they change or
-     * were wrong, so it must not be silent — every amount on the wire is then 100× smaller
-     * than the conversion Swerv expect.
+     * SWERV_AMOUNT_UNIT=major is an escape hatch that contradicts Swerv's confirmed convention,
+     * so warn: every amount sent is then 100x smaller than Swerv expect.
      */
     console.warn(`[PaymentConfig] ⚠ Swerv amounts: ${describeAmountUnit()}`);
   }
@@ -437,14 +257,9 @@ export function logPaymentProviderStatus(): void {
     );
   }
   /*
-   * Swerv is issuing cards that cannot be funded.
-   *
-   * Issuance is deliberately NOT gated on money movement — the whole point of this
-   * integration is that card infrastructure can be exercised before the ledger rules
-   * exist. But that combination charges a customer an issuance fee for a card with no
-   * way to put money on it, which is fine in sandbox and not fine in production. Warned
-   * loudly rather than blocked, because blocking it would defeat the sandbox work; the
-   * rollout order in docs/swerv-card-integration.md is what keeps it out of production.
+   * Issuance is not gated on money movement, so Swerv can issue (and charge for) cards that
+   * cannot be funded. Warned rather than blocked so sandbox testing works; see
+   * docs/swerv-card-integration.md for the rollout order.
    */
   const usdCardsAtSwerv = (process.env.PROVIDER_CARD_ISSUING_USD ?? "")
     .split(",")

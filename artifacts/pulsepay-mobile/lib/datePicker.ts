@@ -1,10 +1,8 @@
 /*
  * Pure date arithmetic for the in-app date picker (components/DatePickerField.tsx).
  *
- * Dates travel as ISO `YYYY-MM-DD` strings — the exact shape the server validates — so the
- * picker can only ever produce a value the server accepts. Calendar dates, not instants: no
- * time zone is involved anywhere, which is what stops a date of birth shifting by a day for a
- * customer whose phone is set to a zone behind UTC.
+ * Dates are ISO `YYYY-MM-DD` calendar dates, the shape the server validates. No time zone is
+ * involved, so a date of birth cannot shift by a day on a phone set behind UTC.
  */
 
 export const MONTH_NAMES = [
@@ -56,12 +54,7 @@ function compare(a: CalendarDate, b: CalendarDate): number {
   return a.year - b.year || a.month - b.month || a.day - b.day;
 }
 
-/**
- * Snap a date into `[min, max]` and onto a real day of its month.
- *
- * Changing the month from 31 January to February must give 28/29 February, not 3 March; and a
- * year change must not leave the selection outside the allowed range.
- */
+/** Snaps a date into `[min, max]` and onto a real day of its month (31 Jan to Feb gives 28/29 Feb). */
 export function clampDate(date: CalendarDate, min: CalendarDate, max: CalendarDate): CalendarDate {
   const fitted = { ...date, day: Math.min(date.day, daysInMonth(date.year, date.month)) };
   if (compare(fitted, min) < 0) return { ...min };
@@ -69,7 +62,7 @@ export function clampDate(date: CalendarDate, min: CalendarDate, max: CalendarDa
   return fitted;
 }
 
-/** Years to offer, newest first — a date of birth is nearer the top than 1906. */
+/** Years to offer, newest first. */
 export function yearOptions(min: CalendarDate, max: CalendarDate): number[] {
   const years: number[] = [];
   for (let y = max.year; y >= min.year; y -= 1) years.push(y);
@@ -101,11 +94,7 @@ export function formatLongDate(value: string | null | undefined): string {
   return `${date.day} ${MONTH_NAMES[date.month - 1]} ${date.year}`;
 }
 
-/**
- * Where the picker opens when nothing is chosen yet. For a date of birth that is the latest
- * allowed date with the day and month reset to the 1st of January — near where most adults'
- * years are, without pretending to know the customer's birthday.
- */
+/** Where the picker opens when nothing is chosen: 1 January of the latest allowed year, unless a fallback is given. */
 export function initialPickerDate(
   value: string | null | undefined,
   min: CalendarDate,

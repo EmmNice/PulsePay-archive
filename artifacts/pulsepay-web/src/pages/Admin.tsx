@@ -4785,7 +4785,7 @@ export default function Admin() {
         {tab === "customer-360" && (
           <CustomerProfile onOpenCase={() => navigateToTab("support")} onOpenTrace={navigateToTrace} />
         )}
-        {/* "support-ai" was the old second support tab. Links to it now open the desk on live chat. */}
+        {/* Legacy "support-ai" links open the support desk on live chat. */}
         {(tab === "support" || tab === "support-ai") && (
           <SupportDesk
             key={tab}
@@ -5927,9 +5927,8 @@ export default function Admin() {
             <div className="space-y-6">
               <PsbIntegrationPanel />
               {/*
-                Wallet funding that reached 9PSB with no matching ledger row. It is about the wallet
-                (9PSB is the wallet bank, Swerv issues the cards), so it lives here. Under Cards it made
-                9PSB look like the card provider.
+                Wallet funding that reached 9PSB with no matching ledger row. It lives here because
+                9PSB is the wallet bank; Swerv issues the cards.
               */}
               <InboundFundingReconciliation active={tab === "psb-integration"} />
             </div>

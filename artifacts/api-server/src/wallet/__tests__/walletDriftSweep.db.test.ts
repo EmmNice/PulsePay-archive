@@ -55,7 +55,7 @@ describe("attribution: an internal transfer's snapshot goes to the right wallet"
   it("gives the sender the DEBIT trajectory and the recipient the CREDIT one", async () => {
     await client.exec(`
       INSERT INTO wallets (id, user_id, balance) VALUES (1, 'sender', '5000.00'), (2, 'recipient', '3000.00');
-      -- One internal transfer of 2000, written as TWO rows each carrying BOTH ids.
+      -- One internal transfer of 2000, written as two rows that each carry both ids.
       INSERT INTO transactions (id, from_wallet_id, to_wallet_id, amount, direction, status, available_balance_before, available_balance_after) VALUES
         (1, 1, 2, '2000.00', 'DEBIT',  'completed', '7000.00', '5000.00'),
         (2, 1, 2, '2000.00', 'CREDIT', 'completed', '1000.00', '3000.00');

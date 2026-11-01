@@ -78,15 +78,8 @@ describe("money movement requires the finance role", () => {
     expect(moneyRoutes.length).toBeGreaterThanOrEqual(8);
   });
 
-  /*
-   * No exemptions. Every money route carries the finance role.
-   *
-   * There used to be one: the balance-adjustment PATCH, guarded only by `isAdminMiddleware`, because
-   * dual control on it had been made unusable. It now carries the role like everything else and no
-   * longer moves money at all — it points at the four-eyes approval workflow. The exemption branch that
-   * used to live here has been removed rather than left with an empty set behind it, because a branch
-   * that can no longer run is a branch the next reader has to prove is dead.
-   */
+  // Every money route carries the finance role, with no exemptions. The balance-adjustment PATCH
+  // no longer moves money; it points at the four-eyes approval workflow.
   for (const r of moneyRoutes) {
     it(`${r.verb.toUpperCase()} ${r.path} requires the finance role`, () => {
       expect(r.line).toContain("isFinanceAdminMiddleware");

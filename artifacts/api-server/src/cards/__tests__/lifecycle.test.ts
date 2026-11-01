@@ -76,16 +76,14 @@ beforeAll(async () => {
     CREATE TABLE users (id text PRIMARY KEY, updated_at timestamp,
 postal_code                   varchar
 );
-    -- Every column the drizzle model selects. A partial table here does not
-    -- degrade gracefully: drizzle selects all columns explicitly, so a missing one
-    -- fails the whole query. The sync_* / freeze_* columns are deliberately absent
-    -- because the real migration adds them, which is what the run below exercises.
+    -- Drizzle selects every model column, so a missing one fails the whole query.
+    -- The sync_* and freeze_* columns are left out because the migration under test adds them.
     CREATE TABLE virtual_cards (
       id serial PRIMARY KEY,
       user_id varchar NOT NULL,
       card_id text NOT NULL UNIQUE,
-      -- The consecutive-decline streak and its review escalation. Mirrors migrate_swerv.ts;
-      -- NOT NULL DEFAULT 0 so the increment cannot evaluate to NULL and stall the streak.
+      -- Decline streak and review escalation, as in migrate_swerv.ts. NOT NULL DEFAULT 0
+      -- so the increment never yields NULL.
       consecutive_declines integer NOT NULL DEFAULT 0,
       decline_review_required_at timestamp,
       masked_number text,
@@ -111,9 +109,9 @@ postal_code                   varchar
       archived_at timestamp,
       provider_status text,
       status_synced_at timestamp,
-      -- See the note in swervWebhook.test.ts: the event time of the stored balance.
+      -- Event time of the stored balance (see swervWebhook.test.ts).
       balance_synced_at timestamp,
-      -- virtual_cards.provider: the issuer that holds this card.
+      -- The issuer that holds this card.
       provider text,
       updated_at timestamp DEFAULT now()
     );
