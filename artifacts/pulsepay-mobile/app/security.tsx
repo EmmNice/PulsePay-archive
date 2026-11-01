@@ -13,6 +13,7 @@ import { Feather } from '@expo/vector-icons';
 import { MenuIcon } from '@/components/MenuList';
 import { useColors } from '@/hooks/useColors';
 import { useBalanceVisibility } from '@/hooks/useBalanceVisibility';
+import { useScreenshotBlocking } from '@/lib/secureScreen';
 import { hasAppPasscode, removeAppPasscode } from '@/lib/appPasscode';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
@@ -49,6 +50,7 @@ function SecurityCenterScreen() {
   const { bottomPad } = useScreenLayout();
   const { user, biometricEnabled, enableBiometric, disableBiometric } = useAuth();
   const balance = useBalanceVisibility();
+  const screenshots = useScreenshotBlocking();
   const [passcodeOn, setPasscodeOn] = useState(false);
   useFocusEffect(
     useCallback(() => {
@@ -316,6 +318,18 @@ function SecurityCenterScreen() {
             subtitle="Hide your balance on screen"
             toggle={balance.masked}
             onPress={balance.toggle}
+            colors={colors}
+          />
+          <Row
+            icon="camera-off"
+            title="Block screenshots"
+            subtitle={
+              screenshots.enabled
+                ? 'On. PIN pads, card details and receipts can\'t be captured'
+                : 'Off. Screenshots and screen recording are allowed'
+            }
+            toggle={screenshots.enabled}
+            onPress={screenshots.toggle}
             colors={colors}
           />
           <Row

@@ -21,6 +21,30 @@ describe('screenshots and screen recording are blocked where secrets are shown',
   it('each mount holds its own key, so closing a sheet cannot unprotect the screen under it', () => {
     const src = read('lib/secureScreen.ts');
     expect(src).toContain('useId()');
-    expect(src).toMatch(/usePreventScreenCapture\(`pulsepay:\$\{label\}:\$\{id\}`\)/);
+    expect(src).toContain('const key = `pulsepay:${label}:${id}`');
+    expect(src).toContain('preventScreenCaptureAsync(key)');
+    expect(src).toContain('allowScreenCaptureAsync(key)');
+  });
+
+  it('only blocks while the customer has the switch on', () => {
+    const src = read('lib/secureScreen.ts');
+    expect(src).toMatch(/if \(!enabled\) return;\s*void preventScreenCaptureAsync\(key\)/);
+  });
+
+  it('the customer can turn it off and on in Security', () => {
+    const src = read('app/security.tsx');
+    expect(src).toContain('title="Block screenshots"');
+    expect(src).toContain('toggle={screenshots.enabled}');
+    expect(src).toContain('onPress={screenshots.toggle}');
+  });
+});
+
+describe('the stored preference', () => {
+  it('is on unless the customer turned it off', async () => {
+    const { parseBlockScreenshots } = await import('../secureScreenPreference');
+    expect(parseBlockScreenshots(null)).toBe(true);
+    expect(parseBlockScreenshots(undefined)).toBe(true);
+    expect(parseBlockScreenshots('1')).toBe(true);
+    expect(parseBlockScreenshots('0')).toBe(false);
   });
 });

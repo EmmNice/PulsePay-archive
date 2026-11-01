@@ -19,6 +19,8 @@ export const PREFERENCE_KEYS = {
   hideBalance: "@pulsepay_hide_balance",
   activeCardIssuance: "@pulsepay_active_card_issuance_v1",
   finVoice: "@pulsepay_fin_voice",
+  /** "0" = the customer turned screenshot blocking off. Anything else (or unset) = on. */
+  blockScreenshots: "@pulsepay_block_screenshots",
 } as const;
 
 export class InsecureStorageError extends Error {
