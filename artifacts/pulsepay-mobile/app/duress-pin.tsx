@@ -8,7 +8,7 @@ import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { Button } from '@/components/Button';
 import { toUserMessage } from '@/lib/errors';
-import { appAlert } from '@/lib/appDialog';
+import { appAlert, showAppDialog } from '@/lib/appDialog';
 import { PROTECTION_KEY, duressPinProblem, securityApi } from '@/lib/securityProtection';
 import { useSecureScreen } from '@/lib/secureScreen';
 
@@ -57,12 +57,27 @@ export default function DuressPinScreen() {
 
   const remove = async () => {
     setError('');
+    const sure = await showAppDialog({
+      title: 'Remove your duress PIN?',
+      message: 'It will stop working straight away. If it was used, your account goes back to normal.',
+      tone: 'warning',
+      actions: [{ label: 'Remove', destructive: true }, { label: 'Cancel', quiet: true }],
+    });
+    if (sure !== 0) return;
     setBusy(true);
     try {
-      await securityApi.removeDuressPin({ currentPin, password });
+      const res = await securityApi.removeDuressPin({ currentPin, password });
       await qc.invalidateQueries({ queryKey: PROTECTION_KEY });
+      // Cards duress froze are unfrozen, so everything that shows them is refreshed too.
+      void qc.invalidateQueries();
       reset();
       setMode('view');
+      void showAppDialog({
+        title: 'Duress PIN removed',
+        message: res.message ?? 'Your duress PIN no longer works.',
+        tone: 'success',
+        actions: [{ label: 'OK' }],
+      });
     } catch (e) {
       setError(toUserMessage(e, 'auth'));
     } finally {

@@ -272,29 +272,41 @@ export async function revokeAllAccess(userId: string, ip: string | null): Promis
  */
 export async function liftSecurityRestrictionTx(
   tx: Exec,
-  args: { userId: string; recoveryRequestId: string; actor: IncidentActor; ip?: string | null },
+  args:
+    | { userId: string; recoveryRequestId: string; actor: IncidentActor; ip?: string | null; ownerEndsDuress?: false }
+    /**
+     * The account holder removes their duress PIN with the REAL transaction PIN and the password
+     * (security/routes.ts): duress mode ends with it. Only a DURESS restriction is lifted this way,
+     * never an Emergency Lock, and the transaction PIN stays valid (whoever forced the duress PIN
+     * was given the duress PIN, not the real one).
+     */
+    | { userId: string; recoveryRequestId?: null; actor: IncidentActor; ip?: string | null; ownerEndsDuress: true },
 ): Promise<{ incidents: Array<{ id: number; kind: RestrictionKind }> }> {
   await lockUserSpend(tx, args.userId);
+  const owner = args.ownerEndsDuress === true;
+  if (owner && (await securityRestrictionTx(tx, { userId: args.userId })) !== "DURESS") return { incidents: [] };
+  const requestId = owner ? null : args.recoveryRequestId;
   const recovered = await tx.execute(sql`
-    UPDATE security_incidents SET status = 'RECOVERED', recovered_at = now(), recovery_request_id = ${args.recoveryRequestId}::uuid
-     WHERE user_id = ${args.userId} AND status = 'ACTIVE'
+    UPDATE security_incidents SET status = 'RECOVERED', recovered_at = now(), recovery_request_id = ${requestId}::uuid
+     WHERE user_id = ${args.userId} AND status = 'ACTIVE' ${owner ? sql`AND kind = 'DURESS'` : sql``}
     RETURNING id, kind
   `);
   const incidents = rowsOf(recovered).map((r) => ({ id: Number(r.id), kind: parseRestriction(r.kind)! }));
-  // The PIN may be known to whoever caused the incident, so a new one must be set (with the account
-  // password) before money moves again; setting it starts the existing 12-hour transfer hold.
+  // After recovery the PIN may be known to whoever caused the incident, so a new one must be set
+  // (with the account password) before money moves again; setting it starts the 12-hour transfer
+  // hold. Not when the owner ends duress themselves with the real PIN (see above).
   await tx.execute(sql`
     UPDATE users SET security_restriction = NULL, security_restricted_at = NULL,
-           forces_pin_reset = CASE WHEN transfer_pin_hash IS NOT NULL THEN true ELSE forces_pin_reset END
+           forces_pin_reset = CASE WHEN ${owner} = false AND transfer_pin_hash IS NOT NULL THEN true ELSE forces_pin_reset END
      WHERE id = ${args.userId}
   `);
   await recordIncidentEvent(tx, {
     userId: args.userId,
-    recoveryRequestId: args.recoveryRequestId,
+    recoveryRequestId: requestId,
     event: "RESTRICTION_LIFTED",
     actor: args.actor,
     ip: args.ip,
-    details: { incidents },
+    details: { incidents, ...(owner ? { via: "duress-pin:remove" } : {}) },
   });
   return { incidents };
 }

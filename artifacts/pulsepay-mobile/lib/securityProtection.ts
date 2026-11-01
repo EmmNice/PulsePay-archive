@@ -40,7 +40,7 @@ export const securityApi = {
   setDuressPin: (body: { pin: string; currentPin: string; password: string }) =>
     api.post<{ success: boolean }>('/api/security/duress-pin', body),
   removeDuressPin: (body: { currentPin: string; password: string }) =>
-    api.delete<{ success: boolean }>('/api/security/duress-pin', body),
+    api.delete<{ success: boolean; duressEnded?: boolean; message?: string }>('/api/security/duress-pin', body),
   emergencyLock: () => api.post<{ locked: boolean; message: string }>('/api/security/emergency-lock', { confirm: true }),
   startRecovery: () =>
     api.post<{ recovery: RecoveryView; emailMasked?: string; emailSent?: boolean }>('/api/security/recovery/start', {}),

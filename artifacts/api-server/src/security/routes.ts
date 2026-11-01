@@ -32,7 +32,7 @@ import {
   type RecoveryRequest,
   type StaffRef,
 } from "./recovery.js";
-import { activateSecurityRestriction, readSecurityRestriction, recordIncidentEvent } from "./restriction.js";
+import { activateSecurityRestriction, liftSecurityRestrictionTx, readSecurityRestriction, recordIncidentEvent, unfreezeSecurityFrozenCards } from "./restriction.js";
 import { captureUrl } from "../identity/identityRoutes.js";
 import { completeSession, FacialFlowError } from "../identity/facialEnrollmentService.js";
 import { BytidError, isBytidConfigured } from "../identity/providers/bytid.js";
@@ -237,9 +237,24 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
         res.status(401).json({ code: "WRONG_PASSWORD", message: "That password is not right." });
         return;
       }
-      await db.execute(sql`UPDATE users SET duress_pin_hash = NULL, duress_pin_set_at = NULL WHERE id = ${userId}`);
-      await recordIncidentEvent(db, { userId, event: "DURESS_PIN_REMOVED", actor: { type: "CUSTOMER", id: userId }, ip: getClientIp(req) });
-      res.json({ success: true, duressPin: { set: false } });
+      const ip = getClientIp(req);
+      const actor = { type: "CUSTOMER" as const, id: userId };
+      // Removing it also ends duress mode, if it is on: the real PIN and the password were just proven.
+      const endedDuress = await db.transaction(async (tx: any) => {
+        await tx.execute(sql`UPDATE users SET duress_pin_hash = NULL, duress_pin_set_at = NULL WHERE id = ${userId}`);
+        await recordIncidentEvent(tx, { userId, event: "DURESS_PIN_REMOVED", actor, ip });
+        if ((await readSecurityRestriction(tx, userId)) !== "DURESS") return false;
+        await liftSecurityRestrictionTx(tx, { userId, actor, ip, ownerEndsDuress: true });
+        return true;
+      });
+      const cards = endedDuress ? await unfreezeSecurityFrozenCards(userId).catch(() => ({ unfrozen: 0, failed: 0 })) : null;
+      res.json({
+        success: true,
+        duressPin: { set: false },
+        ...(endedDuress
+          ? { duressEnded: true, cardsUnfrozen: cards?.unfrozen ?? 0, message: "Duress PIN removed. Your account is back to normal." }
+          : {}),
+      });
     } catch (e: any) { sendError(res, e, "Could not remove your duress PIN."); }
   });
 

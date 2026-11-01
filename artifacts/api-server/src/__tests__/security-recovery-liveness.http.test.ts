@@ -259,3 +259,56 @@ describe("emergency-lock recovery with the identity system's liveness check", ()
     expect((await call("POST", "/api/identity/facial/enrollment/initiate", { consent: true })).body.code).toBe("EMERGENCY_LOCK_ACTIVE");
   });
 });
+
+describe("removing the duress PIN after using it: no face check, just the real PIN and password", () => {
+  const PIN = "4826";
+  const DURESS = "1212"; // a repeating pattern is accepted
+
+  it("set → used (duress on, cover answers) → removed with the real PIN + password → account normal", async () => {
+    const set = await call("POST", "/api/security/duress-pin", { pin: DURESS, currentPin: PIN, password: PASSWORD });
+    expect(set.status).toBe(200);
+    // The duress PIN is typed somewhere: duress mode switches on silently.
+    const { verifyTransferPin } = await import("../pin");
+    expect((await verifyTransferPin(USER, DURESS)).duress).toBe(true);
+    expect(await restrictionOf()).toBe("DURESS");
+    await client.query(`INSERT INTO virtual_cards (user_id, card_id, status, freeze_reason) VALUES ($1, 'card_1', 'frozen', 'SECURITY_DURESS')`, [USER]);
+
+    // Typing the duress PIN again to remove it only gets the cover, and nothing changes.
+    const withDuress = await call("DELETE", "/api/security/duress-pin", { currentPin: DURESS, password: PASSWORD });
+    expect(withDuress.status).toBe(503);
+    expect(await restrictionOf()).toBe("DURESS");
+    // A wrong password changes nothing either.
+    expect((await call("DELETE", "/api/security/duress-pin", { currentPin: PIN, password: "nope" })).status).toBe(401);
+    expect(await restrictionOf()).toBe("DURESS");
+
+    // The real PIN and password: removed, duress mode ended, the account is back to normal.
+    const removed = await call("DELETE", "/api/security/duress-pin", { currentPin: PIN, password: PASSWORD });
+    expect(removed.status).toBe(200);
+    expect(removed.body).toMatchObject({ success: true, duressPin: { set: false }, duressEnded: true });
+    expect(await restrictionOf()).toBeNull();
+    const row = (await client.query<any>(`SELECT duress_pin_hash FROM users WHERE id = $1`, [USER])).rows[0];
+    expect(row.duress_pin_hash).toBeNull();
+    const inc = (await client.query<any>(`SELECT status FROM security_incidents WHERE user_id = $1 AND kind = 'DURESS'`, [USER])).rows;
+    expect(inc.map((r) => r.status)).toEqual(["RECOVERED"]);
+    const ev = (await client.query<any>(`SELECT event FROM security_incident_events WHERE user_id = $1 ORDER BY id`, [USER])).rows.map((r) => r.event);
+    expect(ev).toEqual(expect.arrayContaining(["DURESS_PIN_REMOVED", "RESTRICTION_LIFTED"]));
+    // Security settings show it off.
+    expect((await call("GET", "/api/security/protection")).body.duressPin.set).toBe(false);
+  });
+
+  it("removing it without duress mode on: just removed", async () => {
+    expect((await call("POST", "/api/security/duress-pin", { pin: "1111", currentPin: PIN, password: PASSWORD })).status).toBe(200);
+    const removed = await call("DELETE", "/api/security/duress-pin", { currentPin: PIN, password: PASSWORD });
+    expect(removed.status).toBe(200);
+    expect(removed.body.duressEnded).toBeUndefined();
+    expect(await restrictionOf()).toBeNull();
+  });
+
+  it("under an Emergency Lock, removal waits for recovery", async () => {
+    expect((await call("POST", "/api/security/duress-pin", { pin: "2222", currentPin: PIN, password: PASSWORD })).status).toBe(200);
+    await restriction.activateSecurityRestriction(USER, "EMERGENCY_LOCK", { via: "test", actor: { type: "CUSTOMER", id: USER } });
+    const r = await call("DELETE", "/api/security/duress-pin", { currentPin: PIN, password: PASSWORD });
+    expect(r.body.code).toBe("EMERGENCY_LOCK_ACTIVE");
+    expect(await restrictionOf()).toBe("EMERGENCY_LOCK");
+  });
+});

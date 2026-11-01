@@ -62,7 +62,6 @@ const MONEY_OUT: Array<[string, string]> = [
   ["POST", "/api/pin/change-codes"],
   ["DELETE", "/api/auth/account"],
   ["POST", "/api/security/duress-pin"],
-  ["DELETE", "/api/security/duress-pin"],
   // identity system: a new face would vouch for a later recovery
   ["POST", "/api/identity/facial/enrollment/initiate"],
   ["POST", "/api/identity/facial/consent/withdraw"],
@@ -111,6 +110,14 @@ describe("which requests the gate refuses", () => {
       expect(gateRefuses("DURESS", securityGateRuleFor("POST", p))).toBe(true);
     }
     expect(gateRefuses("DURESS", securityGateRuleFor("post", "/api/transfers/internal"))).toBe(true);
+  });
+
+  it("removing the duress PIN works under duress (the route asks for the real PIN and password), waits under a lock", () => {
+    const rule = securityGateRuleFor("DELETE", "/api/security/duress-pin");
+    expect(gateRefuses("DURESS", rule)).toBe(false);
+    expect(gateRefuses("EMERGENCY_LOCK", rule)).toBe(true);
+    // Setting or changing one is still refused under either.
+    expect(gateRefuses("DURESS", securityGateRuleFor("POST", "/api/security/duress-pin"))).toBe(true);
   });
 
   it("card freeze: refused under duress (cards must look untouched), allowed under an explicit lock", () => {

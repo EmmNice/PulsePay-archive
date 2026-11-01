@@ -20,7 +20,7 @@ import { db } from "../db.js";
  */
 
 type Method = "POST" | "PUT" | "PATCH" | "DELETE";
-type Applies = "ALL" | "DURESS_ONLY";
+type Applies = "ALL" | "DURESS_ONLY" | "LOCK_ONLY";
 interface Rule {
   methods: Method[];
   path: string;
@@ -88,7 +88,11 @@ export const SECURITY_GATE_RULES: Rule[] = [
   { methods: POST, path: "/api/pin/reset-verify" },
   { methods: POST, path: "/api/pin/change-codes" },
   { methods: ["DELETE"], path: "/api/auth/account" },
-  { methods: ANY, path: "/api/security/duress-pin" },
+  { methods: ["POST", "PUT", "PATCH"], path: "/api/security/duress-pin" },
+  // Removing the duress PIN works under duress (owner's rule): the route itself demands the REAL
+  // transaction PIN and the account password, and the duress PIN still gets the cover answer.
+  // It also ends the duress incident. Under an explicit Emergency Lock it waits for recovery.
+  { methods: ["DELETE"], path: "/api/security/duress-pin", applies: "LOCK_ONLY" },
   // Identity system: enrolling a face (which later vouches for recovery), withdrawing it, or
   // correcting identity details are account changes. Refused while restricted, so someone holding
   // the phone cannot enrol their own face to unlock the account later.
@@ -124,7 +128,9 @@ export function securityGateRuleFor(method: string, path: string): { applies: Ap
 
 export function gateRefuses(kind: RestrictionKind | null, rule: { applies: Applies } | null): boolean {
   if (!kind || !rule) return false;
-  return rule.applies === "ALL" || (rule.applies === "DURESS_ONLY" && kind === "DURESS");
+  return rule.applies === "ALL"
+    || (rule.applies === "DURESS_ONLY" && kind === "DURESS")
+    || (rule.applies === "LOCK_ONLY" && kind === "EMERGENCY_LOCK");
 }
 
 type Reader = (userId: string) => Promise<RestrictionKind | null>;
