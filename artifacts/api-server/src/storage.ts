@@ -373,10 +373,11 @@ export const SYSTEM_REVERSAL_ACTOR = "system:auto-reversal";
  *      an approved refund, it sits beside the reversal credit as though the money had
  *      gone out and come back and also still be in flight.
  *
- *   2. `dailySpendScope` in limits.ts counts only `status = 'completed'`. A transfer
+ *   2. `dailySpendScope` in limits.ts counted only `status = 'completed'`. A transfer
  *      that really did leave, but was confirmed by the reconciler instead of by the
  *      original request, therefore never counted towards the customer's KYC daily
- *      limit. The money moved and the limit did not notice.
+ *      limit. The money moved and the limit did not notice. (It now also counts
+ *      pending and processing rows; settling a row `failed` here releases it.)
  *
  * ## Why it is guarded on `pending`
  *
@@ -666,7 +667,8 @@ export class DatabaseStorage implements IStorage {
    * Callers with no transaction of their own pass nothing and behave as before.
    */
   async creditWallet(walletId: number, amount: number, note: string, type = "credit", opts?: { gatewayReference?: string; capLimit?: number; tx?: DbTransaction }): Promise<{ wallet: Wallet; transaction: Transaction }> {
-    if (amount <= 0) throw new Error("Credit amount must be greater than zero");
+    // NaN and Infinity pass `<= 0`, and Postgres accepts both as numeric.
+    if (!Number.isFinite(amount) || amount <= 0) throw new Error("Credit amount must be greater than zero");
     const run = async (tx: DbTransaction): Promise<{ wallet: Wallet; transaction: Transaction }> => {
       // Lock the row to prevent concurrent credit races
       await tx.execute(sql`SELECT id FROM wallets WHERE id = ${walletId} FOR UPDATE`);
