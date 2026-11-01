@@ -166,6 +166,22 @@ export const identityVerificationLimiter = rateLimit({
   },
 });
 
+/**
+ * Emergency Lock face check on the login screen (security/routes.ts /api/auth/locked/face/*):
+ * 60 calls / 10 minutes per network, in its own bucket. There is no signed-in user yet, so it is
+ * keyed by IP; the app polls the confirm call while bytID decides. Tries are limited elsewhere
+ * (3 face checks per sign-in).
+ */
+export const lockedSignInLimiter = rateLimit({
+  store: sharedRateLimitStore("locked-sign-in"),
+  windowMs: 10 * 60_000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) => ipKeyGenerator(String(req.ip ?? "unknown")),
+  message: { message: "Too many attempts. Please wait a few minutes and try again." },
+});
+
 /** Auth endpoint guard — 10 attempts per 15 minutes per IP */
 export const authLimiter = rateLimit({
   store: sharedRateLimitStore("auth"),

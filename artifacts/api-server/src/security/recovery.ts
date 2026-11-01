@@ -312,6 +312,106 @@ export async function completeSelfService(userId: string, requestId: string, ip:
   return finishLift(userId, requestId, { type: "CUSTOMER", id: userId }, ip);
 }
 
+/*
+ * ── Unlocking an Emergency Lock from the login screen ────────────────────────────────────────────
+ *
+ * The customer signs in with their password (any device); because the account is locked, the login
+ * route opens (or resumes) a recovery request here with the password already proven, and asks for a
+ * live face check against the photo on their verified BVN/NIN record. A pass lifts the lock and the
+ * sign-in completes. Password alone never lifts it, and nothing lifts it by time.
+ */
+export const LOGIN_FACE_ATTEMPTS = 3;
+
+export type LockedSignIn =
+  | { kind: "FACE"; request: RecoveryRequest; attemptsLeft: number }
+  | { kind: "SUPPORT"; reason: "duress" | "no_face_reference" | "assisted_open"; request: RecoveryRequest | null };
+
+/** Failed face checks on this request (each one is on the incident trail). */
+export async function faceFailuresFor(exec: Exec, requestId: string): Promise<number> {
+  const r = rowsOf(await exec.execute(sql`
+    SELECT count(*)::int AS n FROM security_incident_events
+     WHERE recovery_request_id = ${requestId}::uuid AND event = 'PROOF_FACE_FAILED'
+  `))[0];
+  return Number(r?.n ?? 0);
+}
+
+export async function beginLockedSignIn(
+  userId: string,
+  ip: string | null,
+  opts: { faceAvailable: boolean },
+): Promise<LockedSignIn> {
+  const actor = { type: "CUSTOMER" as const, id: userId };
+  if (await hasActiveDuressIncident(db, userId)) {
+    await recordIncidentEvent(db, { userId, event: "LOGIN_SUPPORT_RECOVERY_REQUIRED", actor, ip, details: { reason: "duress" } });
+    return { kind: "SUPPORT", reason: "duress", request: null };
+  }
+  const existing = await openRequestFor(userId);
+  if (existing?.method === "SUPPORT_ASSISTED") {
+    // Support is already verifying them; the password they just entered is part of that proof.
+    const updated = existing.passwordVerifiedAt ? existing : await recordProof(userId, existing.id, "PASSWORD", { ip }).catch(() => existing);
+    await recordIncidentEvent(db, { userId, recoveryRequestId: existing.id, event: "LOGIN_SUPPORT_RECOVERY_REQUIRED", actor, ip, details: { reason: "assisted_open" } });
+    return { kind: "SUPPORT", reason: "assisted_open", request: updated };
+  }
+  if (!opts.faceAvailable) {
+    await recordIncidentEvent(db, { userId, event: "LOGIN_SUPPORT_RECOVERY_REQUIRED", actor, ip, details: { reason: "no_face_reference" } });
+    return { kind: "SUPPORT", reason: "no_face_reference", request: null };
+  }
+  let request = existing;
+  if (!request) {
+    const r = rowsOf(await db.execute(sql`
+      INSERT INTO security_recovery_requests (user_id, method, expires_at)
+      VALUES (${userId}, 'SELF_SERVICE', now() + (interval '1 millisecond' * ${SELF_SERVICE_TTL_MS}))
+      RETURNING *
+    `))[0];
+    request = shape(r);
+    await recordIncidentEvent(db, { userId, recoveryRequestId: request.id, event: "RECOVERY_STARTED", actor, ip, details: { method: "SELF_SERVICE", via: "login" } });
+  }
+  request = await recordProof(userId, request.id, "PASSWORD", { ip });
+  await recordIncidentEvent(db, { userId, recoveryRequestId: request.id, event: "LOGIN_FACE_CHECK_REQUIRED", actor, ip });
+  const attemptsLeft = Math.max(0, LOGIN_FACE_ATTEMPTS - (await faceFailuresFor(db, request.id)));
+  return { kind: "FACE", request, attemptsLeft };
+}
+
+/** After a failed face check: the request closes once every try is used (the account stays locked). */
+export async function closeAfterFaceFailures(userId: string, requestId: string, ip: string | null): Promise<{ attemptsLeft: number; closed: boolean }> {
+  const failures = await faceFailuresFor(db, requestId);
+  const attemptsLeft = Math.max(0, LOGIN_FACE_ATTEMPTS - failures);
+  if (attemptsLeft > 0) return { attemptsLeft, closed: false };
+  const r = rowsOf(await db.execute(sql`
+    UPDATE security_recovery_requests SET status = 'CANCELLED'
+     WHERE id = ${requestId}::uuid AND user_id = ${userId} AND status = 'OPEN'
+    RETURNING id
+  `));
+  if (r.length) {
+    await recordIncidentEvent(db, {
+      userId, recoveryRequestId: requestId, event: "RECOVERY_CANCELLED",
+      actor: { type: "SYSTEM", id: "security-recovery" }, ip, details: { reason: "face check failed too many times" },
+    });
+  }
+  return { attemptsLeft: 0, closed: true };
+}
+
+/** Password (at sign-in) + a passed face check: lift the Emergency Lock. */
+export async function completeLockedSignIn(userId: string, requestId: string, ip: string | null) {
+  await db.transaction(async (tx) => {
+    const req = await lockRequestTx(tx, requestId);
+    if (req.userId !== userId || req.method !== "SELF_SERVICE") {
+      throw new RecoveryError("RECOVERY_NOT_FOUND", "Recovery request not found.", 404);
+    }
+    if (req.status !== "OPEN") throw new RecoveryError("RECOVERY_NOT_OPEN", "This check has finished. Sign in again.", 409);
+    if (!req.passwordVerifiedAt || !req.faceVerifiedAt) {
+      throw new RecoveryError("RECOVERY_INCOMPLETE", "Finish the face check first.", 409);
+    }
+    if (await hasActiveDuressIncident(tx, userId)) {
+      throw new RecoveryError("SUPPORT_RECOVERY_REQUIRED", "For your safety, this account can only be unlocked with PulsePay support.", 409);
+    }
+    await liftSecurityRestrictionTx(tx, { userId, recoveryRequestId: requestId, actor: { type: "CUSTOMER", id: userId }, ip });
+    await tx.execute(sql`UPDATE security_recovery_requests SET status = 'COMPLETED', completed_at = now() WHERE id = ${requestId}::uuid`);
+    await recordIncidentEvent(tx, { userId, recoveryRequestId: requestId, event: "UNLOCKED_AT_SIGN_IN", actor: { type: "CUSTOMER", id: userId }, ip });
+  });
+  return finishLift(userId, requestId, { type: "CUSTOMER", id: userId }, ip);
+}
+
 export interface StaffRef {
   id: string;
   name: string | null;

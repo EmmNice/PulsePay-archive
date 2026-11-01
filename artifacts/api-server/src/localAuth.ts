@@ -39,6 +39,8 @@ import {
 import { checkPinForDebit, pinContextOf } from "./pinGate";
 import { recognitionDeviceId } from "./deviceCookie";
 import { flagSessionForVerification } from "./identity/verificationRoutes";
+import { livenessAvailable } from "./identity/verification";
+import { beginLockedSignIn } from "./security/recovery";
 import {
   beginRegistration,
   completeRegistration,
@@ -953,6 +955,50 @@ export function registerLocalAuthRoutes(app: Express) {
         }); return; }
       }
 
+      /*
+       * EMERGENCY LOCK. The right password is not enough: on this same screen, any device, the
+       * customer passes a live face check against their verified BVN/NIN photo, and that lifts the
+       * lock (security/routes.ts /api/auth/locked/face/*). Nothing else signs a locked account in,
+       * and the lock never lifts by time. With no face to check against (or a duress incident),
+       * PulsePay support verifies them instead. Every attempt is on the incident trail.
+       */
+      const lockUnlocked = (req.session as any)?.lockUnlocked as { userId?: string; deviceId?: string | null; at?: number } | undefined;
+      // `justUnlocked`: the face check just lifted the lock on THIS device, which is stronger than the
+      // email code, so the new-device step below is skipped and the device is bound with the CBN limit.
+      const justUnlocked =
+        !!lockUnlocked && lockUnlocked.userId === user.id && typeof lockUnlocked.at === "number" &&
+        Date.now() - lockUnlocked.at < 10 * 60 * 1000 && (lockUnlocked.deviceId ?? null) === ((req.body.deviceId as string | undefined) || null);
+      if ((user as any).securityRestriction === "EMERGENCY_LOCK") {
+        const locked = await beginLockedSignIn(user.id, getClientIp(req), { faceAvailable: await livenessAvailable(user.id) });
+        if (locked.kind === "SUPPORT") {
+          res.status(403).json({
+            code: "EMERGENCY_LOCK_SUPPORT_REQUIRED",
+            message:
+              locked.reason === "assisted_open"
+                ? "Your account is locked. PulsePay support is already confirming your identity and will unlock it once that is done."
+                : "Your account is locked. For your safety, PulsePay support needs to confirm it's you before it can be unlocked. " +
+                  "Contact support@pulsepay.com.ng from the email on your account.",
+          });
+          return;
+        }
+        req.session.pendingLockedSignIn = {
+          userId: user.id,
+          requestId: locked.request.id,
+          deviceId: (req.body.deviceId as string | undefined) || null,
+          startedAt: Date.now(),
+        };
+        if ((await saveSession(req)) !== "ok") {
+          res.status(503).json({ message: "Verification service temporarily unavailable. Please try again in a moment." });
+          return;
+        }
+        res.status(202).json({
+          code: "EMERGENCY_LOCK_FACE_REQUIRED",
+          attemptsLeft: locked.attemptsLeft,
+          message: "Your account is locked. Take a quick live selfie to confirm it's you, and we'll unlock it and sign you in.",
+        });
+        return;
+      }
+
       // CBN one-account-one-device: a login from a new device, or an account in PENDING_REACTIVATION,
       // must verify by email code before the device is bound. On success the old device's session
       // is ended and the 24-hour ₦20,000 CBN limit applies.
@@ -1020,7 +1066,7 @@ export function registerLocalAuthRoutes(app: Express) {
        */
       const cbnCeilingApplies = accountState === "PENDING_REACTIVATION" || bindingStepUp;
 
-      if (accountState === "PENDING_REACTIVATION" || bindingStepUp || recognitionStepUp) {
+      if (!justUnlocked && (accountState === "PENDING_REACTIVATION" || bindingStepUp || recognitionStepUp)) {
         await initiateReactivation(
           user.id,
           user.email!,
@@ -1125,6 +1171,22 @@ export function registerLocalAuthRoutes(app: Express) {
       }
 
       await retireForeignBearerFamily(req, user.id, "/api/auth/login");
+
+      if (justUnlocked) {
+        // The device the face check was done on becomes the account's device; CBN ₦20,000 / 24 h applies.
+        await db.execute(sql`
+          UPDATE users SET account_state = 'ACTIVE',
+                 reactivation_limit_until = GREATEST(COALESCE(reactivation_limit_until, now()), now() + interval '24 hours'),
+                 restricted_limit_reason = 'NEW_DEVICE'
+           WHERE id = ${user.id}
+        `);
+        logSecurityEvent("session_revoked", {
+          userId: user.id,
+          ipAddress: getClientIp(req),
+          details: "Signed in after unlocking Emergency Lock with a face check — device bound, CBN 24h ₦20k limit applied",
+          endpoint: "/api/auth/login",
+        }).catch(() => {});
+      }
 
       // CBN: bind the device and end all other sessions before responding, to avoid a race with a
       // concurrent login. Also issues this device's HMAC request-signing secret (see
@@ -1318,7 +1380,7 @@ export function registerLocalAuthRoutes(app: Express) {
        * Re-run every post-password check an ordinary login performs, so an old token cannot carry
        * a customer past a later suspension or facial requirement. On failure the token is revoked.
        */
-      if (user.isSuspended || user.isLoginBlocked || user.requiresFacialVerification || !user.isVerified) {
+      if (user.isSuspended || user.isLoginBlocked || user.requiresFacialVerification || !user.isVerified || (user as any).securityRestriction === "EMERGENCY_LOCK") {
         await revokeBiometricToken(user.id);
         res.status(403).json({
           code: "BIOMETRIC_UNAVAILABLE",

@@ -6,6 +6,7 @@ import { db } from "../db.js";
 import { FacialVerificationService } from "../biometrics/index.js";
 import { issueCode, maskEmail, verifyCode } from "../contactVerification.js";
 import { smsDeliverable } from "../sms.js";
+import { lockedSignInLimiter } from "../security.js";
 import { PIN_COLLISION_MESSAGE, verifyTransferPin } from "../pin.js";
 import { pinContextOf } from "../pinGate.js";
 import { getClientIp } from "../securityTelemetry.js";
@@ -14,6 +15,8 @@ import { LEGACY_SESSION_COOKIE, USER_SESSION_COOKIE } from "../integrations/auth
 import { DURESS_COVER, EMERGENCY_LOCK_MESSAGE, parseRestriction } from "./policy.js";
 import {
   cancelCustomerRecovery,
+  closeAfterFaceFailures,
+  completeLockedSignIn,
   completeSelfService,
   getRequest,
   hasActiveDuressIncident,
@@ -37,7 +40,7 @@ import { activateSecurityRestriction, liftSecurityRestrictionTx, readSecurityRes
 import { captureUrl } from "../identity/identityRoutes.js";
 import { completeSession, FacialFlowError } from "../identity/facialEnrollmentService.js";
 import { BytidError, isBytidConfigured } from "../identity/providers/bytid.js";
-import { checkLivenessAndFace, openLivenessSession, registryIdFor as centralRegistryIdFor } from "../identity/verification.js";
+import { checkLivenessAndFace, livenessAvailable, openLivenessSession, registryIdFor as centralRegistryIdFor } from "../identity/verification.js";
 import {
   consumeRecoveryProof,
   getRecoveryReadiness,
@@ -488,6 +491,113 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
       sendError(res, e, "Could not check your selfie.");
     }
   };
+
+  /*
+   * ── Emergency Lock: the face check on the login screen (no session yet) ─────────────────────
+   *
+   * POST /api/auth/login answered 202 EMERGENCY_LOCK_FACE_REQUIRED after the right password and
+   * stored `pendingLockedSignIn` in this session. These two routes read the customer ONLY from that
+   * marker (never the body), so the face check cannot be started for someone else's account.
+   * On a pass the lock is lifted and `lockUnlocked` lets the client's repeated sign-in through on
+   * the same device. Each attempt and outcome goes on the incident trail.
+   */
+  const LOCKED_SIGN_IN_TTL_MS = 30 * 60 * 1000;
+  const lockedSubject = async (req: any, res: any): Promise<{ userId: string; requestId: string; deviceId: string | null; r: RecoveryRequest } | null> => {
+    const p = req.session?.pendingLockedSignIn;
+    const ok = p && typeof p.userId === "string" && typeof p.requestId === "string" && typeof p.startedAt === "number"
+      && Date.now() - p.startedAt < LOCKED_SIGN_IN_TTL_MS && p.startedAt <= Date.now();
+    const r = ok ? await getRequest(p.requestId) : null;
+    if (!ok || !r || r.userId !== p.userId) {
+      res.status(401).json({ code: "SIGN_IN_AGAIN", message: "Please sign in again to continue." });
+      return null;
+    }
+    if (r.status !== "OPEN" || new Date(r.expiresAt).getTime() <= Date.now()) {
+      res.status(409).json({ code: "SIGN_IN_AGAIN", message: "This check has finished. Sign in again to start a new one." });
+      return null;
+    }
+    return { userId: p.userId, requestId: p.requestId, deviceId: p.deviceId ?? null, r };
+  };
+
+  app.post("/api/auth/locked/face/start", lockedSignInLimiter, async (req: any, res) => {
+    try {
+      const s = await lockedSubject(req, res);
+      if (!s) return;
+      if (!s.r.passwordVerifiedAt) { res.status(401).json({ code: "SIGN_IN_AGAIN", message: "Please sign in again to continue." }); return; }
+      if (!(await livenessAvailable(s.userId))) {
+        res.status(409).json({ code: "EMERGENCY_LOCK_SUPPORT_REQUIRED", message: "The live selfie check isn't available for this account. PulsePay support will confirm it's you." });
+        return;
+      }
+      const origin = deps.publicOrigin ? deps.publicOrigin() : (process.env.APP_URL || "https://pulsepay.com.ng").trim();
+      const session = await openLivenessSession(`pplock_${s.requestId.replace(/-/g, "").slice(0, 12)}_${Date.now()}`, origin);
+      if (!(await setLivenessSession(s.userId, s.requestId, "bytid", session.sessionId))) {
+        res.status(409).json({ code: "SIGN_IN_AGAIN", message: "This check has finished. Sign in again to start a new one." });
+        return;
+      }
+      await recordIncidentEvent(db, {
+        userId: s.userId, recoveryRequestId: s.requestId, event: "LIVENESS_CHECK_STARTED",
+        actor: { type: "CUSTOMER", id: s.userId }, ip: getClientIp(req), details: { provider: "bytid", via: "login" },
+      });
+      res.status(201).json({ captureUrl: session.url, expiresAt: session.expiresAt });
+    } catch (e: any) {
+      if (e instanceof BytidError) {
+        console.error(`[LockedSignIn] bytID start failed: ${e.code} ${e.message}`);
+        res.status(503).json({ code: "LIVENESS_CHECK_UNAVAILABLE", message: "The selfie check is unavailable right now. Please try again shortly." });
+        return;
+      }
+      sendError(res, e, "Could not start the face check.");
+    }
+  });
+
+  app.post("/api/auth/locked/face/confirm", lockedSignInLimiter, async (req: any, res) => {
+    const s = await lockedSubject(req, res);
+    if (!s) return;
+    const ip = getClientIp(req);
+    const sessionId = s.r.livenessSessionId;
+    if (s.r.livenessProvider !== "bytid" || !sessionId) {
+      res.status(409).json({ code: "FACE_CHECK_NOT_STARTED", message: "Start the selfie check first." });
+      return;
+    }
+    const fail = async (detail: string) => {
+      await setLivenessSession(s.userId, s.requestId, null, null);
+      await recordProofFailure(s.userId, s.requestId, "FACE", { ip, detail });
+      const after = await closeAfterFaceFailures(s.userId, s.requestId, ip);
+      res.status(401).json({
+        code: after.closed ? "FACE_CHECK_FAILED_FINAL" : "FACE_CHECK_FAILED",
+        attemptsLeft: after.attemptsLeft,
+        message: after.closed
+          ? "We couldn't confirm it was you, so your account stays locked. You can sign in again later to try once more."
+          : `We couldn't confirm it was you, so your account stays locked. ${after.attemptsLeft} ${after.attemptsLeft === 1 ? "try" : "tries"} left. Use good light and face the camera.`,
+      });
+    };
+    try {
+      const out = await checkLivenessAndFace(s.userId, sessionId, `pplockfm_${sessionId}`);
+      if (out.state === "PENDING") {
+        res.status(202).json({ code: "FACE_CHECK_PENDING", message: "Still checking your selfie." });
+        return;
+      }
+      await recordIncidentEvent(db, {
+        userId: s.userId, recoveryRequestId: s.requestId, event: "LIVENESS_FACE_MATCH",
+        actor: { type: "SYSTEM", id: "bytid" }, ip,
+        details: { via: "login", verificationId: out.verificationId ?? null, result: out.detail, score: out.score ?? null, registry: out.registry ?? null },
+      });
+      if (out.state !== "PASSED") { await fail(`bytid:${out.detail}`); return; }
+      await setLivenessSession(s.userId, s.requestId, null, null);
+      await recordProof(s.userId, s.requestId, "FACE", { ip, faceMethod: `bytid:LIVENESS+${out.registry!.toUpperCase()}_PHOTO` });
+      await completeLockedSignIn(s.userId, s.requestId, ip);
+      delete req.session.pendingLockedSignIn;
+      req.session.lockUnlocked = { userId: s.userId, deviceId: s.deviceId, at: Date.now() };
+      await new Promise<void>((resolve) => (typeof req.session?.save === "function" ? req.session.save(() => resolve()) : resolve()));
+      res.json({ unlocked: true, message: "It's you. Your account is unlocked; signing you in now." });
+    } catch (e: any) {
+      if (e instanceof BytidError) {
+        if (e.code === "liveness_not_usable" || e.code === "duplicate_reference") { await fail(`bytid:${e.code}`); return; }
+        console.error(`[LockedSignIn] bytID confirm failed: ${e.code} ${e.message}`);
+        res.status(503).json({ code: "LIVENESS_CHECK_UNAVAILABLE", message: "The selfie check is unavailable right now. Please try again shortly." });
+        return;
+      }
+      sendError(res, e, "Could not check your selfie.");
+    }
+  });
 
   /**
    * Liveness face check (Identity system). Opens an ACCOUNT_RECOVERY session bound to this recovery

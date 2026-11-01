@@ -10,7 +10,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
@@ -21,6 +21,7 @@ import { LaunchEmergence } from '@/components/LaunchEmergence';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { toUserMessage } from '@/lib/errors';
+import { holdLockedSignIn } from '@/lib/lockedSignIn';
 import { isPlausibleEmail } from '@/lib/signupValidation';
 import { checkBiometricAvailability } from '@/lib/appLock';
 import {
@@ -41,6 +42,11 @@ export default function LoginScreen() {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  // A message handed back by the Emergency Lock face-check screen (unlock-face.tsx).
+  const { notice } = useLocalSearchParams<{ notice?: string }>();
+  useEffect(() => {
+    if (typeof notice === 'string' && notice) setError(notice);
+  }, [notice]);
   const [fieldErrors, setFieldErrors] = useState<{ email?: string; password?: string }>({});
   const passwordRef = useRef<TextInput>(null);
 
@@ -178,6 +184,12 @@ export default function LoginScreen() {
           pathname: '/(auth)/otp',
           params: { email: normalised, channel: 'email' },
         });
+      } else if (result.type === 'lock_face_required') {
+        // Kept in memory only, so the app can sign them in the moment the face check passes.
+        holdLockedSignIn(email.trim().toLowerCase(), password);
+        router.push({ pathname: '/(auth)/unlock-face', params: { attemptsLeft: String(result.attemptsLeft) } });
+      } else if (result.type === 'lock_support_required') {
+        setError(result.message || 'Your account is locked. PulsePay support needs to confirm it\'s you before it can be unlocked.');
       } else if (result.type === 'facial_required') {
         router.push({
           pathname: '/(auth)/facial-unlock',

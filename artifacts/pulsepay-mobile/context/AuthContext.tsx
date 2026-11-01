@@ -101,7 +101,11 @@ export type LoginResult =
   | { type: 'otp_required' }
   | { type: 'device_conflict'; userId: string; maskedEmail?: string; cbnCeiling: boolean }
   | { type: 'email_unverified' }
-  | { type: 'facial_required'; userId: string; maskedEmail?: string };
+  | { type: 'facial_required'; userId: string; maskedEmail?: string }
+  /** Emergency Lock: a live face check on the login screen unlocks it (app/(auth)/unlock-face.tsx). */
+  | { type: 'lock_face_required'; attemptsLeft: number; message: string }
+  /** Emergency Lock with no face to check against, or after duress: PulsePay support unlocks it. */
+  | { type: 'lock_support_required'; message: string };
 
 import {
   normaliseOnboardingStep,
@@ -425,6 +429,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       body = await response.json();
     } catch {}
 
+    if (response.status === 202 && body?.code === 'EMERGENCY_LOCK_FACE_REQUIRED') {
+      return {
+        type: 'lock_face_required',
+        attemptsLeft: typeof body.attemptsLeft === 'number' ? body.attemptsLeft : 3,
+        message: String(body.message ?? ''),
+      };
+    }
+
     if (response.status === 202) {
       if (body?.code === 'REQUIRES_REACTIVATION') {
         return {
@@ -447,6 +459,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       if (response.status === 403 && body?.code === 'EMAIL_NOT_VERIFIED') {
         return { type: 'email_unverified' };
+      }
+      if (response.status === 403 && body?.code === 'EMERGENCY_LOCK_SUPPORT_REQUIRED') {
+        return { type: 'lock_support_required', message: String(body.message ?? '') };
       }
       if (response.status === 403 && body?.code === 'FACIAL_VERIFICATION_REQUIRED') {
         return {

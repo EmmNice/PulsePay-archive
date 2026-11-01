@@ -58,6 +58,10 @@ async function accountMayHoldCredential(
   if ((user as { isLoginBlocked?: boolean }).isLoginBlocked) {
     return { ok: false, message: "Sign-in is blocked for this account." };
   }
+  // An Emergency Lock is lifted only by the face check at sign-in; no token is issued meanwhile.
+  if ((user as { securityRestriction?: string | null }).securityRestriction === "EMERGENCY_LOCK") {
+    return { ok: false, message: "This account is locked. Sign in with your password to unlock it." };
+  }
   return { ok: true };
 }
 

@@ -5,6 +5,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
+import { API_BASE } from "@/lib/apiBase";
 import { announceAuthTransition } from "@/lib/authEpoch";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -185,6 +186,13 @@ export default function Login() {
   const [otpExpired, setOtpExpired] = useState(false);
 
   const [deviceId] = useState<string>(() => getOrCreateDeviceId());
+  /*
+   * Emergency Lock: after the right password the server asks for a live selfie (bytID, in a new
+   * tab) compared with the BVN/NIN photo. A pass unlocks the account and we sign in again with the
+   * details still in the form. No face reference: PulsePay support confirms identity instead.
+   */
+  const [lockFace, setLockFace] = useState<{ attemptsLeft: number; waiting: boolean; error: string | null } | null>(null);
+  const [lockSupport, setLockSupport] = useState<string | null>(null);
 
   const form = useForm<LoginForm>({
     resolver: zodResolver(loginSchema),
@@ -221,6 +229,11 @@ export default function Login() {
       return res.json();
     },
     onSuccess: (data) => {
+      if (data?.code === "EMERGENCY_LOCK_FACE_REQUIRED") {
+        setLockSupport(null);
+        setLockFace({ attemptsLeft: typeof data.attemptsLeft === "number" ? data.attemptsLeft : 3, waiting: false, error: null });
+        return;
+      }
       if (data?.code === "REQUIRES_REACTIVATION") {
         setReactivation({
           userId: data.userId,
@@ -260,6 +273,12 @@ export default function Login() {
             typeof data.retryAfterSeconds === "number" ? data.retryAfterSeconds : null,
           recovery: data.recovery === "support" ? "support" : "password_reset",
         });
+        return;
+      }
+
+      if (code === "EMERGENCY_LOCK_SUPPORT_REQUIRED") {
+        setLockFace(null);
+        setLockSupport(message);
         return;
       }
 
@@ -394,6 +413,80 @@ export default function Login() {
   });
 
   // Screen: facial verification to restore access after a lockout.
+  async function lockedPost(path: string): Promise<{ status: number; body: any }> {
+    const r = await fetch(`${API_BASE}${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", credentials: "include" });
+    return { status: r.status, body: await r.json().catch(() => ({})) };
+  }
+
+  async function startLockFace() {
+    if (!lockFace) return;
+    const tab = window.open("about:blank", "_blank");
+    setLockFace({ ...lockFace, waiting: true, error: null });
+    const start = await lockedPost("/api/auth/locked/face/start").catch(() => ({ status: 0, body: {} as any }));
+    if (start.status !== 201 || typeof start.body.captureUrl !== "string") {
+      tab?.close();
+      if (start.body?.code === "SIGN_IN_AGAIN") { setLockFace(null); toast({ title: "Sign in again", description: start.body.message }); return; }
+      setLockFace((f) => f && { ...f, waiting: false, error: start.body?.message ?? "The selfie check is unavailable right now. Please try again shortly." });
+      return;
+    }
+    if (tab) tab.location.href = start.body.captureUrl; else window.open(start.body.captureUrl, "_blank");
+    for (let i = 0; i < 100; i++) {
+      await new Promise((r) => setTimeout(r, 3000));
+      const c = await lockedPost("/api/auth/locked/face/confirm").catch(() => ({ status: 0, body: {} as any }));
+      if (c.status === 202 || c.status === 0) continue;
+      if (c.status === 200 && c.body.unlocked) {
+        setLockFace(null);
+        loginMutation.mutate(form.getValues());
+        return;
+      }
+      if (c.body?.code === "FACE_CHECK_FAILED_FINAL" || c.body?.code === "SIGN_IN_AGAIN") {
+        setLockFace(null);
+        toast({ title: "Account still locked", description: c.body.message, variant: "destructive" });
+        return;
+      }
+      setLockFace((f) => f && { attemptsLeft: typeof c.body.attemptsLeft === "number" ? c.body.attemptsLeft : f.attemptsLeft, waiting: false, error: c.body?.message ?? "We couldn't confirm it was you." });
+      return;
+    }
+    setLockFace((f) => f && { ...f, waiting: false, error: "We didn't get a result. Try the selfie again." });
+  }
+
+  if (lockFace) {
+    return (
+      <div className="min-h-screen flex flex-col lg:flex-row">
+        <BrandPanel />
+        <div className="flex-1 flex items-center justify-center bg-background px-4 py-12">
+          <div className="w-full max-w-md space-y-5" data-testid="panel-lock-face">
+            <div className="text-center space-y-2">
+              <Lock className="w-10 h-10 text-primary mx-auto" aria-hidden="true" />
+              <h1 className="text-2xl font-display font-bold text-foreground">Your account is locked</h1>
+              <p className="text-sm text-muted-foreground">
+                Take a quick live selfie. We compare it with the photo on your BVN/NIN record, then unlock your account and sign you in.
+              </p>
+            </div>
+            <div className="bg-card border border-border/50 rounded-2xl p-6 shadow-e1 space-y-4">
+              <p className="text-xs text-muted-foreground">
+                The selfie opens in a new tab. {lockFace.attemptsLeft} {lockFace.attemptsLeft === 1 ? "try" : "tries"} left for this sign-in.
+                After unlocking, a {CBN_REACTIVATION_DAILY_LIMIT_LABEL} limit applies for {CBN_REACTIVATION_HOURS} hours and you'll set a new transaction PIN.
+              </p>
+              {lockFace.error && (
+                <div className="rounded-lg bg-destructive-surface border border-destructive/20 px-4 py-3" role="alert">
+                  <p className="text-sm text-destructive" data-testid="text-lock-face-error">{lockFace.error}</p>
+                </div>
+              )}
+              <Button className="w-full h-12 rounded-lg font-semibold" disabled={lockFace.waiting || loginMutation.isPending} onClick={() => void startLockFace()} data-testid="button-lock-face-start">
+                <ScanFace className="w-4 h-4 mr-2" />
+                {lockFace.waiting ? "Finish the selfie in the new tab…" : "Start face check"}
+              </Button>
+              <button onClick={() => setLockFace(null)} className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mx-auto" data-testid="button-lock-face-back">
+                <ArrowLeft className="w-3.5 h-3.5" /> Back to login
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (facialUnlock) {
     return (
       <div className="min-h-screen flex flex-col lg:flex-row">
@@ -621,6 +714,12 @@ export default function Login() {
               {/*
                 Lock banner, with one action per recovery path and the time remaining.
               */}
+              {lockSupport && (
+                <div className="mb-5 p-4 rounded-lg bg-warning-surface border border-warning/30" role="alert" data-testid="banner-lock-support">
+                  <p className="text-sm font-semibold text-warning mb-1">Account locked</p>
+                  <p className="text-xs text-warning/80">{lockSupport}</p>
+                </div>
+              )}
               {loginBlock && (
                 <div className="mb-5 p-4 rounded-lg bg-warning-surface border border-warning/30" role="alert">
                   <p className="text-sm font-semibold text-warning mb-1">Sign-in locked</p>

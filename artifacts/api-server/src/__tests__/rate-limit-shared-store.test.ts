@@ -149,8 +149,9 @@ describe("every limiter uses it", () => {
     const path = require("path") as typeof import("path");
     const src = fs.readFileSync(path.resolve(__dirname, "../security.ts"), "utf8");
     const prefixes = [...src.matchAll(/sharedRateLimitStore\("([^"]+)"\)/g)].map((m) => m[1]);
-    expect(prefixes.length).toBe(16);
-    expect(new Set(prefixes).size).toBe(16);
+    expect(prefixes.length).toBe(17);
+    expect(new Set(prefixes).size).toBe(17);
+    expect(prefixes).toContain("locked-sign-in");
     expect(prefixes).toContain("identity-verification");
     expect(prefixes).toContain("admin-export");
     expect(prefixes).toContain("client-error");
