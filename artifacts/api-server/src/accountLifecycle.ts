@@ -1,6 +1,7 @@
 import { and, eq, isNotNull, lte, or, sql } from "drizzle-orm";
 import { db } from "./db";
 import { users, wallets, bankTransfers, activeSessions } from "@workspace/db";
+import { eraseBiometricsForClosure } from "./identity/identityRetention";
 
 export type DeletionState =
   | "ACTIVE"
@@ -46,7 +47,8 @@ export function retentionPolicy(): RetentionCategory[] {
       label: "Identity and KYC evidence",
       covers:
         "users.bvn_encrypted, users.nin_encrypted, users.date_of_birth_encrypted, " +
-        "identity_status, kyc_doc_path",
+        "identity_status, kyc_doc_path, identity_records, identity_verification_events, " +
+        "identity_correction_requests",
       basis: "Anti-money-laundering and know-your-customer obligations.",
       envVar: "RETENTION_KYC_MONTHS",
       months: months("RETENTION_KYC_MONTHS"),
@@ -64,11 +66,25 @@ export function retentionPolicy(): RetentionCategory[] {
     {
       id: "security_audit",
       label: "Security and admin audit trail",
-      covers: "security_events, admin_audit_trails",
+      covers: "security_events, admin_audit_trails, identity_access_logs (purged after IDENTITY_ACCESS_LOG_RETENTION_DAYS)",
       basis: "Detecting and investigating unauthorised access, including retrospectively.",
       envVar: "RETENTION_SECURITY_AUDIT_MONTHS",
       months: months("RETENTION_SECURITY_AUDIT_MONTHS"),
       erasedAtRestriction: false,
+    },
+    {
+      id: "biometric",
+      label: "Biometric data",
+      covers:
+        "facial_enrollments (provider reference image marked for deletion at the provider), " +
+        "open facial_verification_sessions, biometric consent (withdrawn, record kept), " +
+        "users.face_template_*",
+      basis:
+        "none after closure — biometric data is held on the customer's consent to secure a live " +
+        "account. Erased when access is withdrawn. Consent records themselves are kept as evidence.",
+      envVar: null,
+      months: 0,
+      erasedAtRestriction: true,
     },
     {
       id: "contact_profile",
@@ -243,6 +259,9 @@ export async function applyRestriction(userId: string): Promise<void> {
 
     await tx.execute(sql`DELETE FROM saved_beneficiaries WHERE user_id = ${userId}`);
     await tx.execute(sql`DELETE FROM password_reset_tokens WHERE user_id = ${userId}`);
+
+    // Biometric data is held on consent; with the account closed there is no basis to keep it.
+    await eraseBiometricsForClosure(tx as any, userId, now);
   });
 }
 

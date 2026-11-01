@@ -29,6 +29,13 @@ const ENV = [
   "BEDROCK_GENERAL_AI_MODEL",
   "AWS_BEDROCK_MODEL_ID",
   "FIN_AI_MAX_TOKENS",
+  "AWS_PROFILE",
+  // Ambient-role variables the credential check also reads. A host that runs the suite with a
+  // container or web-identity role (ECS, CodeBuild, this sandbox) would otherwise make every
+  // "nothing is configured" assertion see a configured Bedrock.
+  "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+  "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+  "AWS_WEB_IDENTITY_TOKEN_FILE",
 ];
 let saved: Record<string, string | undefined> = {};
 

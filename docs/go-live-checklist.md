@@ -4,6 +4,20 @@ Things deliberately relaxed, defaulted or left pointing at a sandbox so the prod
 before launch. Each one is a real control or a real endpoint that must be put back or pointed at
 production. Nothing here is a nice-to-have.
 
+## Facial enrollment (Identity Vault) — off until proven in sandbox
+
+`FACIAL_ENROLLMENT_PROVIDER` is unset, so every facial endpoint answers 503 and nothing is sent to any
+provider. Before turning it on in production:
+
+1. Complete the Smile ID **sandbox** device checklist in `docs/identity-vault.md` §6. No real Smile ID
+   call or real face check has been made yet; every biometric test so far uses a simulated provider or
+   mocked HTTP.
+2. Get legal sign-off: an NDPA DPIA, consent wording, a Privacy Policy update naming Smile ID, and the Smile ID DPA.
+3. Set `IDENTITY_INDEX_KEY` (64 hex). Without it, duplicate-identity detection is off in production.
+4. Set `SMILE_ID_BASE_URL=https://api.smileidentity.com`, live `SMILE_ID_PARTNER_ID`/`SMILE_ID_API_KEY`,
+   and `SMILE_ID_CALLBACK_URL`, and allowlist the callback domain with Smile ID.
+5. Agree how revoked enrollments (`provider_deletion_status = PENDING`) are deleted at Smile ID.
+
 ## Controls switched off for testing — restore before launch
 
 ### Manual balance adjustment — DONE, and no longer a direct mutation

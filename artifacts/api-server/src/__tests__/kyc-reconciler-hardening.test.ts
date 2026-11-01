@@ -117,6 +117,8 @@ describe("an upgrade that concludes stops being polled", () => {
     expect(block).not.toMatch(/autocompleteTier2InSandbox\(/);
     expect(block).not.toMatch(/simulated: true/);
     expect(block).toMatch(/kycTier: user\.kycTier/);
-    expect(routes).toMatch(/recordUpgradeRequest\(\{ accountNumber: upgradeVa\.accountNumber, tier: "2" \}\)/);
+    // `now` is the attempt timestamp also written into the identity submission snapshot, so the
+    // later decision can be matched to exactly what was sent.
+    expect(routes).toMatch(/recordUpgradeRequest\(\{ accountNumber: upgradeVa\.accountNumber, tier: "2", now: upgradeAttemptAt \}\)/);
   });
 });

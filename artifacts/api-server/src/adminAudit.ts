@@ -35,6 +35,7 @@ const AUDITED_READ_PATTERNS: readonly RegExp[] = [
   /^\/business\/verifications/,
   /^\/audit-log/,
   /^\/security\/audit/,
+  /^\/identity\//,
 ];
 
 const EXCLUDED_PATTERNS: readonly RegExp[] = [/^\/otp\/(send|verify)$/, /^\/audit-log\/client$/];
@@ -56,6 +57,8 @@ const REDACTED_KEYS = [
   "pan",
   "bvn",
   "nin",
+  "identitynumber",
+  "capturetoken",
   "challengetoken",
   "signature",
 ];
@@ -140,6 +143,7 @@ export function categoryForPath(relativePath: string): AuditCategory {
     case "card-support":
       return "CARDS";
     case "kyc":
+    case "identity":
       return "KYC";
     case "compliance":
     case "business":

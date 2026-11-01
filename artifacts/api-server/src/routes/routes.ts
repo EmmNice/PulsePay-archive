@@ -482,6 +482,9 @@ import {
 } from "../idempotency";
 import rateLimit from "express-rate-limit";
 import { sharedRateLimitStore } from "../rateLimitStore";
+import { registerIdentityRoutes } from "../identity/identityRoutes";
+import { registerIdentityAdminRoutes } from "../identity/identityAdminRoutes";
+import { identityNumberMismatch, recordConfirmedVerificationSafely, recordSubmissionSnapshot, recordUnconfirmedOutcomeSafely, upgradeDedupeKey } from "../identity/identityVault";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { adminAuditTrail } from "../adminAudit";
 import { adminIpAllowlist } from "../adminIpAllowlist";
@@ -2339,6 +2342,19 @@ export async function registerRoutes(
       const record = await storage.getUserById(actorId);
       return { id: actorId, email: record?.email ?? null };
     },
+  });
+
+  registerIdentityAdminRoutes(app, {
+    isAdminMiddleware,
+    requirePermission: (permission) => requirePermission(permission),
+    eraseDualControl: dualControl(DUAL_CONTROL_ACTIONS.IDENTITY_ERASE),
+  });
+
+  registerIdentityRoutes(app, {
+    isAuthenticated,
+    checkSuspension,
+    getUserId,
+    publicOrigin: () => (process.env.APP_URL || "https://pulsepay.com.ng").trim(),
   });
 
   logEmailProviderStatus();
@@ -5487,6 +5503,37 @@ export async function registerRoutes(
         }); return; }
       }
 
+      // 9PSB verified a DIFFERENT BVN from the one submitted: refused before any tier is granted.
+      if (identityNumberMismatch(pendingIdentity.bvn, result.identity?.type === "NIN" ? null : result.identity?.identityNo)) {
+        await db.update(identityVerificationSessions).set({
+          status: "FAILED",
+          bvnEncrypted: null,
+          dateOfBirthEncrypted: null,
+          phoneEncrypted: null,
+          lastErrorCode: "IDENTITY_NUMBER_MISMATCH",
+          updatedAt: new Date(),
+        }).where(and(
+          eq(identityVerificationSessions.userId, userId),
+          otpReferenceMatches,
+          eq(identityVerificationSessions.status, "VERIFYING_OTP"),
+        ));
+        await db.update(users).set({ identityStatus: "FAILED", updatedAt: new Date() }).where(eq(users.id, userId));
+        void recordUnconfirmedOutcomeSafely({
+          userId, kind: "BVN", providerRef: String(transactionRef), outcome: "FLAGGED", reasonCode: "PROVIDER_NUMBER_MISMATCH",
+          dedupeKey: `BVN:PASSED:${claimed.transactionRef}:mismatch`,
+        });
+        logSecurityEvent("identity_number_mismatch", {
+          userId,
+          ipAddress: getClientIp(req),
+          endpoint: "/api/kyc/verify-otp",
+          details: "9PSB verified a BVN different from the one submitted. Tier 1 refused.",
+        }).catch(() => {});
+        { res.status(400).json({
+          message: "We couldn't verify these details. Please start BVN verification again.",
+          code: "IDENTITY_VALIDATION_FAILED",
+        }); return; }
+      }
+
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) { res.status(404).json({ message: "User not found" }); return; }
 
@@ -5519,6 +5566,32 @@ export async function registerRoutes(
             otpReferenceMatches,
             eq(identityVerificationSessions.status, "VERIFYING_OTP"),
           ));
+      });
+
+      // Identity Vault: 9PSB's verify-otp SUCCESS is the confirmation (no webhook exists for BVN).
+      void recordConfirmedVerificationSafely({
+        userId,
+        kind: "BVN",
+        source: "PROVIDER_RESPONSE",
+        providerRef: String(transactionRef),
+        // Keyed on PulsePay's own attempt reference (the session row), whichever reference the
+        // client echoed, so the confirmation sweeper replays the same key.
+        dedupeKey: `BVN:PASSED:${claimed.transactionRef}`,
+        // Compared unless 9PSB says the number is a NIN (a missing type is treated as BVN, as on
+        // the initiate path).
+        providerIdentityNumber: result.identity?.type === "NIN" ? null : result.identity?.identityNo,
+        profile: result.identity
+          ? {
+              firstName: result.identity.firstName,
+              middleName: result.identity.middleName,
+              lastName: result.identity.lastName,
+              dateOfBirth: result.identity.dateOfBirth,
+              gender: result.identity.gender,
+              phoneNumber: result.identity.phoneNumber,
+              email: result.identity.email,
+              address: result.identity.address,
+            }
+          : null,
       });
 
       cardKycSync.enqueueCardKycSync({
@@ -5647,6 +5720,8 @@ export async function registerRoutes(
       let completedAttemptVersion: number | null = null;
 
       let simulatedGrant = false;
+      // What 9PSB returned with its SUCCESS — retained in the Identity Vault, never the number.
+      let providerIdentity: { profile: Record<string, string | undefined>; identityNo?: string; ref?: string } | null = null;
       if (psbWaas.psbWaasEnabled) {
         const idRef = newIdentityRef();
         const acquisition = await acquireInitiatingIdentitySession({
@@ -5705,12 +5780,62 @@ export async function registerRoutes(
             await db.update(users)
               .set({ identityStatus: "FAILED", updatedAt: new Date() })
               .where(eq(users.id, userId));
+            // Rejected by 9PSB: history only, no vault record. The customer corrects and resubmits.
+            void recordUnconfirmedOutcomeSafely({
+              userId, kind: "BVN", providerRef: idRef, outcome: "FAILED", reasonCode: "NOT_VERIFIED",
+              dedupeKey: `BVN:FAILED:${idRef}`,
+            });
             { res.status(400).json({
               message: result.message || "BVN verification failed. Please check your details.",
             }); return; }
           }
 
+          // 9PSB verified a DIFFERENT BVN from the one submitted: not a verification of this
+          // customer's identity. Refused here, before any tier is granted.
+          if (identityNumberMismatch(bvn, (result.meta as any)?.identityType === "NIN" ? null : (result.meta as any)?.identityNo)) {
+            await db.update(identityVerificationSessions)
+              .set({
+                status: "FAILED",
+                bvnEncrypted: null,
+                dateOfBirthEncrypted: null,
+                phoneEncrypted: null,
+                lastErrorCode: "IDENTITY_NUMBER_MISMATCH",
+                updatedAt: new Date(),
+              })
+              .where(and(
+                eq(identityVerificationSessions.userId, userId),
+                eq(identityVerificationSessions.transactionRef, idRef),
+                eq(identityVerificationSessions.attemptVersion, attemptVersion),
+                inArray(identityVerificationSessions.status, ["INITIATING", "RECOVERING"]),
+              ));
+            await db.update(users)
+              .set({ identityStatus: "FAILED", updatedAt: new Date() })
+              .where(eq(users.id, userId));
+            void recordUnconfirmedOutcomeSafely({
+              userId, kind: "BVN", providerRef: idRef, outcome: "FLAGGED", reasonCode: "PROVIDER_NUMBER_MISMATCH",
+              dedupeKey: `BVN:PASSED:${idRef}:mismatch`,
+            });
+            logSecurityEvent("identity_number_mismatch", {
+              userId,
+              ipAddress: getClientIp(req),
+              endpoint: "/api/kyc/tier1",
+              details: "9PSB verified a BVN different from the one submitted. Tier 1 refused.",
+            }).catch(() => {});
+            { res.status(400).json({
+              message: "We couldn't verify these details. Check your BVN and try again.",
+              code: "IDENTITY_VALIDATION_FAILED",
+            }); return; }
+          }
+
           resolvedGender = normalizeGenderLabel((result.meta as any)?.gender) ?? resolvedGender;
+          providerIdentity = {
+            // Only what 9PSB returned (no fallback to what the customer typed).
+            profile: ((result.meta as any)?.providerProfile ?? {}) as Record<string, string | undefined>,
+            identityNo: (result.meta as any)?.identityType === "BVN" || !(result.meta as any)?.identityType
+              ? (result.meta as any)?.identityNo
+              : undefined,
+            ref: (result.meta as any)?.transactionRef ?? idRef,
+          };
 
           if (typeof req.body?.image === "string" && req.body.image) {
             await FacialVerificationService.captureBaseline({
@@ -5774,6 +5899,10 @@ export async function registerRoutes(
           await db.update(users)
             .set({ identityStatus: "FAILED", updatedAt: new Date() })
             .where(eq(users.id, userId));
+          void recordUnconfirmedOutcomeSafely({
+            userId, kind: "BVN", providerRef: idRef, outcome: "FAILED", reasonCode: "VALIDATION_FAILED",
+            dedupeKey: `BVN:FAILED:${idRef}`,
+          });
           { res.status(mapped.status).json({ message: mapped.message, code: "IDENTITY_VALIDATION_FAILED" }); return; }
         }
       } else if (KYC_MAY_BE_SIMULATED) {
@@ -5848,6 +5977,25 @@ export async function registerRoutes(
         }
 
       });
+
+      // Identity Vault: written only from 9PSB's own SUCCESS (a server-to-server response — BVN
+      // verification has no webhook). A sandbox test-mode grant creates no vault record.
+      if (!simulatedGrant && completedIdentityRef) {
+        void recordConfirmedVerificationSafely({
+          userId,
+          kind: "BVN",
+          source: "PROVIDER_RESPONSE",
+          providerRef: providerIdentity?.ref ?? completedIdentityRef,
+          dedupeKey: `BVN:PASSED:${completedIdentityRef}`,
+          profile: providerIdentity?.profile ?? null,
+          providerIdentityNumber: providerIdentity?.identityNo ?? null,
+        });
+      } else if (simulatedGrant) {
+        void recordUnconfirmedOutcomeSafely({
+          userId, kind: "BVN", provider: "simulated", outcome: "REVIEW", reasonCode: "SIMULATED_NOT_VERIFIED",
+          environment: "SIMULATED",
+        });
+      }
 
       cardKycSync.enqueueCardKycSync({
         userId,
@@ -5981,6 +6129,20 @@ export async function registerRoutes(
         }); return; }
       }
 
+      // Identity Vault: snapshot exactly what goes to 9PSB for this attempt, BEFORE the call. The
+      // approval (synchronous, webhook or reconciler) is recorded against this, never against the
+      // account's NIN column, which a later resubmission can change under a pending decision.
+      // Best-effort: a snapshot failure must not block the customer's upgrade.
+      const upgradeAttemptAt = new Date();
+      await recordSubmissionSnapshot({
+        userId,
+        kind: "NIN",
+        accountNumber: upgradeVa.accountNumber,
+        attemptAt: upgradeAttemptAt,
+        number: ninForUpgrade,
+        idType: idTypeCode,
+      }).catch((e: any) => console.error(`[IdentityVault] snapshot failed for ${userId} (code ${e?.cause?.code ?? e?.code ?? "unknown"})`));
+
       const upgradeResult = await PaymentService.upgradeWalletTier({
         accountNumber: upgradeVa.accountNumber,
         bvn: upgradeBvn,
@@ -6007,13 +6169,19 @@ export async function registerRoutes(
       }).where(eq(users.id, userId));
 
       if (upgradeResult.status === "FAILED") {
+        // History for this attempt, so its snapshot is not mistaken for a still-pending submission.
+        void recordUnconfirmedOutcomeSafely({
+          userId, kind: "NIN", outcome: "FAILED", reasonCode: "DECLINED_BY_9PSB", confirmationSource: "PROVIDER_RESPONSE",
+          providerRef: `upgrade:${upgradeVa.accountNumber}:${upgradeAttemptAt.getTime()}`,
+          dedupeKey: upgradeDedupeKey("FAILED", upgradeVa.accountNumber, upgradeAttemptAt),
+        });
         { res.status(400).json({
           message: upgradeResult.message || "Tier 2 upgrade was declined.",
           missing: (upgradeResult.meta as any)?.missing,
         }); return; }
       }
 
-      await recordUpgradeRequest({ accountNumber: upgradeVa.accountNumber, tier: "2" }).catch(
+      await recordUpgradeRequest({ accountNumber: upgradeVa.accountNumber, tier: "2", now: upgradeAttemptAt }).catch(
         (e) => console.error(`[KYC Tier2] could not record the upgrade request:`, e?.message),
       );
 
@@ -6081,6 +6249,20 @@ export async function registerRoutes(
       }
 
       console.log(`[KYC] NIN verified → Tier 2 for user ${userId}`);
+      // Identity Vault: wallet_upgrade answered SUCCESS synchronously — 9PSB's own confirmation.
+      // An alternative ID (licence, passport) is not a NIN, so the vault's NIN stays unverified.
+      if (isNin) {
+        void recordConfirmedVerificationSafely({
+          userId,
+          kind: "NIN",
+          source: "PROVIDER_RESPONSE",
+          providerRef: `upgrade:${upgradeVa.accountNumber}:${upgradeAttemptAt.getTime()}`,
+          // Same key a webhook for this attempt produces, so a sync SUCCESS followed by 9PSB's
+          // webhook records once.
+          dedupeKey: upgradeDedupeKey("PASSED", upgradeVa.accountNumber, upgradeAttemptAt),
+          submittedNumber: ninForUpgrade,
+        });
+      }
       if (user.email) {
         sendEmail({ to: user.email, subject: "NIN Verified — Tier 2 Unlocked", html: ninVerifiedEmailHtml(user.firstName || "there") }).catch(() => {});
       }

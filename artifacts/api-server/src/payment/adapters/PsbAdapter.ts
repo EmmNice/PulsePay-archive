@@ -270,6 +270,17 @@ export class PsbAdapter implements IPaymentProvider {
           identityType:   d?.type,
           gender:         d?.gender,
           address:        d?.address,
+          // For the Identity Vault: the number 9PSB says it verified (checked against the one the
+          // customer submitted) and the rest of the returned profile.
+          identityNo:     d?.identityNo,
+          middleName:     d?.middleName,
+          email:          d?.email,
+          // Exactly what 9PSB returned — `phoneNumber` above falls back to the submitted number,
+          // which must never be recorded as provider-verified.
+          providerProfile: d
+            ? { firstName: d.firstName, lastName: d.lastName, middleName: d.middleName, dateOfBirth: d.dateOfBirth,
+                gender: d.gender, phoneNumber: d.phoneNumber, email: d.email, address: d.address }
+            : null,
         },
       };
     } catch (err) {

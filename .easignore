@@ -236,3 +236,10 @@ artifacts/api-server/statement-preview.pdf
 # Rendered email gallery, written by `pnpm run email:gallery` for visual review.
 .email-gallery/
 **/.email-gallery/
+
+# Postman environment/globals exports routinely contain live provider variables.
+# Mirrors .gitignore: without these, a local export would be uploaded in the EAS build archive.
+*.postman_environment.json
+*.postman_environment.*.json
+*.postman_globals.json
+*.postman_globals.*.json

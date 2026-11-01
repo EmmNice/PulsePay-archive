@@ -80,6 +80,10 @@ import { runPerBillerFeesMigration } from "./migrate_per_biller_fees";
 import { runSubscriptionDunningMigration } from "./migrate_subscription_dunning";
 import { runLimitUpgradeMigration } from "./migrate_limit_upgrade";
 import { runAccountSecurityMigration } from "./migrate_account_security";
+import { runIdentityVaultMigration } from "./migrate_identity_vault";
+import { reconcileFacialSessions } from "./identity/facialEnrollmentService";
+import { purgeExpiredIdentityData } from "./identity/identityRetention";
+import { sweepMissingBvnConfirmations } from "./identity/identityVault";
 import { runReferralCashMigration } from "./migrate_referral_cash";
 import { runBiometricLoginMigration } from "./migrate_biometric_login";
 import { runTxnBiometricMigration } from "./migrate_txn_biometric";
@@ -1188,6 +1192,14 @@ app.use("/api/", generalApiLimiter);
     throw e;
   }
   try {
+    // Identity Vault + facial enrollment. NOT fatal: no money or login control reads these tables,
+    // and onboarding writes to them best-effort. Without them the identity endpoints error and
+    // facial enrollment cannot start; onboarding and payments are unaffected.
+    await runIdentityVaultMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Identity vault migration FAILED — identity vault and facial enrollment unavailable");
+  }
+  try {
     /*
      * Referral cash-reward columns and their operator controls.
      *
@@ -1883,6 +1895,20 @@ app.use("/api/", generalApiLimiter);
   });
   scheduleJob({ name: "push-outbox-drain", intervalMs: 60_000, bootDelayMs: 5_000, jitterMs: 5_000 }, async () => {
     await drainOutbox();
+  });
+  /*
+   * Facial sessions whose provider callback never arrived are decided here, by the same
+   * server-side status query a client poll uses; abandoned ones expire. Retention purge daily.
+   */
+  scheduleJob({ name: "facial-session-reconcile", intervalMs: 2 * 60_000, bootDelayMs: 30_000, jitterMs: 10_000 }, async () => {
+    await reconcileFacialSessions();
+  });
+  // Tier 1 has no webhook: replay any 9PSB BVN SUCCESS whose vault write was lost.
+  scheduleJob({ name: "identity-vault-bvn-sweep", intervalMs: 10 * 60_000, bootDelayMs: 45_000, jitterMs: 20_000 }, async () => {
+    await sweepMissingBvnConfirmations();
+  });
+  scheduleJob({ name: "identity-retention-purge", intervalMs: 24 * 60 * 60_000, bootDelayMs: 60_000, jitterMs: 60_000 }, async () => {
+    await purgeExpiredIdentityData();
   });
   /*
    * Was `runOnBoot: false`, which meant a deploy inside any 30-minute window pushed the next receipt

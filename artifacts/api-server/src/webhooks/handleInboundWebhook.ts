@@ -1879,6 +1879,110 @@ async function userIdForAccount(accountNumber: string): Promise<string | null> {
  * `ninVerified`, the compliance re-rating, and the security event for an
  * unrecognised status — and a poller with its own UPDATE would have none of it.
  */
+/**
+ * Identity Vault: the NIN record is created ONLY here (and on a synchronous wallet_upgrade
+ * SUCCESS), i.e. once 9PSB itself has approved the submission — via this authenticated webhook,
+ * re-confirmed with upgrade_status, or the reconciler's own upgrade_status query.
+ *
+ * The number recorded is the one PulsePay SENT for the attempt being answered (its
+ * identity_submission_snapshots row), never `users.nin_encrypted`, which a resubmission can change
+ * under a pending decision. 9PSB's notification carries no submission id, so if the customer made
+ * more than one submission with different numbers since the last decision, which one 9PSB approved
+ * is genuinely unknown: the vault then records a REVIEW event for staff and writes no record.
+ *
+ * Idempotent per attempt (`upgradeDedupeKey`). `attemptAt` is captured BEFORE the tier change
+ * commits, so a resubmission racing this delivery cannot re-label it. Never throws.
+ */
+async function recordUpgradeInIdentityVault(
+  evt: NormalizedInboundEvent,
+  userId: string,
+  approved: boolean,
+  attemptAt: Date | null,
+): Promise<void> {
+  try {
+    const vault = await import("../identity/identityVault");
+    const source = (evt as any)?.raw?.source === "kycUpgradeReconciler" ? "PROVIDER_REQUERY" : "WEBHOOK";
+    const account = evt.accountNumber!;
+    const providerRef = `upgrade:${account}:${attemptAt ? attemptAt.getTime() : "unknown"}`;
+
+    if (!approved) {
+      await vault.recordUnconfirmedOutcome({
+        userId,
+        kind: "NIN",
+        providerRef,
+        outcome: "FAILED",
+        reasonCode: "DECLINED_BY_9PSB",
+        confirmationSource: source,
+        dedupeKey: vault.upgradeDedupeKey("FAILED", account, attemptAt),
+      });
+      await vault.refreshIdentityRecord(userId);
+      return;
+    }
+
+    const snapshot = await vault.submissionSnapshot({ userId, kind: "NIN", attemptAt });
+    // Same rule as the synchronous path: only a NIN-type submission verifies a NIN. A passport or
+    // licence approval raises the tier (above) but records no NIN in the vault.
+    if (snapshot && snapshot.idType && snapshot.idType !== "1") {
+      await vault.refreshIdentityRecord(userId);
+      return;
+    }
+    const ambiguous = await overlappingNinSubmissions(userId);
+    if (!snapshot?.number || ambiguous) {
+      await vault.recordUnconfirmedOutcome({
+        userId,
+        kind: "NIN",
+        providerRef,
+        outcome: "REVIEW",
+        reasonCode: ambiguous ? "AMBIGUOUS_ATTEMPT" : "NO_SUBMISSION_SNAPSHOT",
+        confirmationSource: source,
+        dedupeKey: `${vault.upgradeDedupeKey("PASSED", account, attemptAt)}:review`,
+      });
+      await vault.refreshIdentityRecord(userId);
+      return;
+    }
+
+    await vault.recordConfirmedVerification({
+      userId,
+      kind: "NIN",
+      source,
+      providerRef,
+      dedupeKey: vault.upgradeDedupeKey("PASSED", account, attemptAt),
+      submittedNumber: snapshot.number,
+    });
+    await vault.refreshIdentityRecord(userId);
+  } catch (err: any) {
+    console.error(`[IdentityVault] upgrade outcome not recorded for ${userId} (code ${err?.cause?.code ?? err?.code ?? "unknown"})`);
+  }
+}
+
+/** More than one distinct NIN submitted since the last recorded Tier 2 decision for this customer. */
+async function overlappingNinSubmissions(userId: string): Promise<boolean> {
+  const res: any = await db.execute(sql`
+    SELECT count(DISTINCT s.number_encrypted) AS attempts, array_agg(s.number_encrypted) AS numbers
+      FROM identity_submission_snapshots s
+     WHERE s.user_id = ${userId}
+       AND s.kind = 'NIN'
+       AND s.created_at > COALESCE((
+             SELECT max(e.created_at) FROM identity_verification_events e
+              WHERE e.user_id = ${userId} AND e.kind = 'NIN' AND e.outcome IN ('PASSED', 'FAILED')
+           ), 'epoch'::timestamp)
+  `);
+  const rows = res?.rows ?? res ?? [];
+  const numbers: string[] = (rows[0]?.numbers ?? []).filter(Boolean);
+  if (numbers.length <= 1) return false;
+  // Ciphertexts differ per write (random IV), so compare plaintexts.
+  const { decryptPii } = await import("../piiCrypto");
+  const distinct = new Set<string>();
+  for (const n of numbers) {
+    try {
+      distinct.add(decryptPii(n));
+    } catch {
+      distinct.add(n);
+    }
+  }
+  return distinct.size > 1;
+}
+
 export async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: string): Promise<void> {
   if (!evt.accountNumber) return;
 
@@ -1980,6 +2084,20 @@ export async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: stri
    * a delayed Tier 2 approval must not undo a completed Tier 3 review.
    */
   const promotionUserId = va.userId;
+  // Which submission attempt this decision answers — read BEFORE the tier change commits, so a
+  // resubmission arriving meanwhile cannot re-label it. Owner-scoped (strict resolver above).
+  // Identity-vault bookkeeping only: it must NEVER be able to stop the tier change below, so any
+  // failure here degrades to "attempt unknown" (the vault then records a REVIEW, not a record).
+  let upgradeAttemptAt: Date | null = null;
+  try {
+    const [upgradeRequest] = await db
+      .select({ requestedAt: virtualAccounts.providerUpgradeRequestedAt })
+      .from(virtualAccounts)
+      .where(and(eq(virtualAccounts.userId, promotionUserId), eq(virtualAccounts.accountNumber, evt.accountNumber)));
+    upgradeAttemptAt = upgradeRequest?.requestedAt ?? null;
+  } catch (err: any) {
+    console.error(`${tag} upgrade attempt not read for the identity vault (code ${err?.cause?.code ?? err?.code ?? "unknown"}) — tier change continues`);
+  }
   const cardKyc = approved ? await import("../cards/kycSync") : null;
   const updated = await db.transaction(async (tx) => {
     const [promoted] = await tx
@@ -2014,6 +2132,8 @@ export async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: stri
           }), kycTier now ${updated?.kycTier ?? "?"}`
         : ` — ${evt.upgradeMessage ?? ""}`),
   );
+
+  await recordUpgradeInIdentityVault(evt, va.userId, approved, upgradeAttemptAt);
 
   if (approved) {
     // Re-derive the compliance risk rating from the new tier. Without this a

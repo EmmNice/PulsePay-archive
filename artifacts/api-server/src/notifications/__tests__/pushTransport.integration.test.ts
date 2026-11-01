@@ -90,6 +90,17 @@ describe.runIf(ENABLED)("Expo push transport against real PostgreSQL", () => {
         body text NOT NULL,
         type text NOT NULL DEFAULT 'info',
         is_read boolean NOT NULL DEFAULT false,
+        -- The rich-broadcast columns (lib/db schema.ts). Drizzle names every model column in its
+        -- INSERT, so a fixture without them makes the in-app write fail — silently, because
+        -- notifyUser deliberately never throws.
+        category varchar(16),
+        icon_type varchar(24),
+        short_summary text,
+        image_url text,
+        action_type varchar(16),
+        action_target text,
+        action_label varchar(48),
+        broadcast_id varchar(64),
         created_at timestamp NOT NULL DEFAULT now()
       );
     `);

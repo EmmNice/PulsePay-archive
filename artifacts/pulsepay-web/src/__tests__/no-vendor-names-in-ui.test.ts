@@ -41,6 +41,8 @@ const ADMIN_ONLY_FILES = [
   "components/admin/SupportCenter.tsx",
   "components/admin/billCatalogue/BillCatalogue.tsx",
   "components/admin/InboundFundingReconciliation.tsx",
+  // Staff Identity console: shows which provider (9PSB) confirmed an identity and how.
+  "components/admin/IdentityVaultPanel.tsx",
 ];
 
 function isAdminOnly(file: string): boolean {
