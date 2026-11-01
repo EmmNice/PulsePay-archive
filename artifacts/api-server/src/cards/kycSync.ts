@@ -10,6 +10,8 @@ import type { ProviderName } from "../payment/types/IPaymentProvider";
 import type { CustomerDTO, VerifiedKycProfile } from "../payment/types/dtos";
 import { UnsupportedOperationError } from "../payment/types/errors";
 import { assertProviderUsable } from "../payment/config/providerEnvironment.js";
+import { parseSwervTier } from "../payment/adapters/SwervAdapter.js";
+import { usdDocumentLinks, usdDocumentsFor } from "./usdDocuments.js";
 
 const KYC_SYNC_CURRENCY: CardCurrency = "USD";
 
@@ -24,7 +26,7 @@ export const KYC_VERDICT_REVIEW_AFTER_MS = 24 * 60 * 60_000;
 
 // Keep a pass shorter than the scheduler lease even when every Swerv request reaches its
 // timeout (including the one allowed auth retry). This queue creates external identities, so
-// overlapping passes are not an acceptable way to increase throughput.
+// passes must never overlap.
 const BATCH_SIZE = 5;
 
 function nextAttemptAt(attempts: number): Date {
@@ -62,8 +64,8 @@ export async function enqueueCardKycSync(args: {
     if (!SYNCABLE_TIERS.includes(args.tier)) return;
     const provider = args.provider ?? cardIssuerName(KYC_SYNC_CURRENCY);
     const configured = cardIssuingConfigured(KYC_SYNC_CURRENCY);
-    // Best-effort callers retain the old insert-only behavior: they must never pull a failed
-    // worker row ahead of its persisted backoff. Promotion call sites use the strict helper.
+    // Best-effort callers only insert, so they never pull a failed row ahead of its backoff.
+    // Promotion call sites use the strict helper.
     await db.execute(sql`
       INSERT INTO card_kyc_sync (user_id, provider, tier, status, next_attempt_at, operation, created_at, updated_at)
       VALUES (${args.userId},${provider},${args.tier},${configured ? "pending" : "skipped"},now(),${args.reason ?? null},now(),now())
@@ -97,6 +99,39 @@ export async function enqueueAllApprovedTiers(userId: string, reason?: string): 
   }
 }
 
+/*
+ * Requeue customers whose KYC was sent as tier "1", which Swerv rejects ("Invalid kyc tier: 1"),
+ * but whose sync row was marked synced. They sit at Swerv as PENDING with no identity. This
+ * resubmits KYC on the existing record, never a second create. Safe to run on every start.
+ */
+export async function requeueRejectedBasicKyc(): Promise<number> {
+  const result = await db.execute(sql`
+    WITH stuck AS (
+      UPDATE provider_customers
+         SET synced_kyc_tier = 0, updated_at = now()
+       WHERE provider = 'swerv'
+         AND upper(coalesce(status, '')) = 'PENDING'
+         AND coalesce(tier, '') = ''
+         AND synced_kyc_tier = 1
+         AND EXISTS (SELECT 1 FROM card_kyc_sync s
+                      WHERE s.user_id = provider_customers.user_id AND s.provider = 'swerv'
+                        AND s.tier = 1 AND s.status = 'synced' AND s.operation = 'create_customer')
+      RETURNING user_id
+    )
+    UPDATE card_kyc_sync
+       SET status = 'pending', attempts = 0, next_attempt_at = now(), synced_at = NULL,
+           operation = 'requeue_rejected_basic_kyc',
+           last_error = 'requeued: registration KYC was rejected by the issuer (tier "1")',
+           updated_at = now()
+     WHERE provider = 'swerv' AND tier = 1 AND status = 'synced'
+       AND user_id IN (SELECT user_id FROM stuck)
+    RETURNING user_id
+  `);
+  const n = ((result as any)?.rows ?? []).length;
+  if (n > 0) console.warn(`[CardKycSync] requeued ${n} customer(s) whose registration KYC the issuer had rejected`);
+  return n;
+}
+
 export async function retryCardKycNow(userId: string, reason?: string): Promise<void> {
   try {
     const result = await db.execute(sql`
@@ -121,6 +156,25 @@ export async function retryCardKycNow(userId: string, reason?: string): Promise<
     );
   }
   await reviveSkippedCardKycSync(userId, reason);
+}
+
+/**
+ * Send FULL KYC again after the customer adds the USD documents. The tier-2 row may already be
+ * synced from the naira card's tier ONE, so it is reset to pending and resubmitted.
+ */
+export async function resubmitFullKycForUsd(userId: string): Promise<void> {
+  const provider = cardIssuerName(KYC_SYNC_CURRENCY);
+  const result = await db.execute(sql`
+    UPDATE card_kyc_sync
+       SET status = 'pending', attempts = 0, next_attempt_at = now(), operation = 'usd_documents_submitted',
+           provider_call_started_at = NULL, provider_accepted_at = NULL, review_after = NULL,
+           last_error = NULL, claim_token = NULL, lease_expires_at = NULL, updated_at = now()
+     WHERE user_id = ${userId} AND provider = ${provider} AND tier = ${FULL_KYC_TIER}
+       AND status <> 'processing'
+  `);
+  const moved = (result as unknown as { rowCount?: number }).rowCount ?? 0;
+  if (moved === 0) await enqueueCardKycSync({ userId, tier: FULL_KYC_TIER, reason: "usd_documents_submitted" });
+  console.log(`[CardKycSync] FULL KYC requeued for user ${userId} after USD documents were added`);
 }
 
 const REVIVABLE_REFUSALS: readonly ProfileRefusal[] = [
@@ -203,10 +257,9 @@ export async function reviveAbandonedAuthenticationFailures(
     }
     assertProviderUsable(provider as Parameters<typeof assertProviderUsable>[0]);
 
-    // Authentication failures happen before Swerv accepts POST /customers, but an error can
-    // mention credentials and still contain a timeout/5xx/collision/validation signal. Those
-    // mixed outcomes remain terminal. The operation marker makes this a one-shot recovery, and
-    // durable call fences exclude every request that may have reached customer creation.
+    // Auth failures happen before Swerv accepts POST /customers. An error that also carries a
+    // timeout/5xx/collision/validation signal stays terminal. The operation marker makes this
+    // one-shot, and call fences exclude any request that may have reached customer creation.
     const candidateResult = await db.execute(sql`
       SELECT q.id
         FROM card_kyc_sync q
@@ -226,8 +279,8 @@ export async function reviveAbandonedAuthenticationFailures(
     `);
     if (normaliseRows(candidateResult).length === 0) return 0;
 
-    // Presence of credential strings is not proof they recovered. Require a real, read-only
-    // authentication handshake in this process before resetting the durable retry budget.
+    // Require a real read-only auth handshake before resetting the retry budget; credentials
+    // being present does not prove they work.
     const issuer = cardIssuerFor(KYC_SYNC_CURRENCY) as ReturnType<typeof cardIssuerFor> & {
       verifyAuthentication?: () => Promise<void>;
     };
@@ -392,10 +445,15 @@ export async function buildVerifiedProfile(
     }
     profile.documentNumber = idNumber;
     profile.documentType = mapIdType(user.kycIdType, user.ninVerified);
+    // With the ID photo and passport photograph on file, Swerv gets FULL KYC (needed for USD).
+    const usdDocs = await usdDocumentsFor(userId);
+    if (usdDocs) Object.assign(profile, usdDocumentLinks(userId, usdDocs));
   }
 
   const street = user.streetAddress?.trim();
-  const city = user.city?.trim();
+  // The local government area stands in for a city the customer left blank: it is required and
+  // validated at onboarding, and Swerv rejects KYC without a city.
+  const city = user.city?.trim() || user.lga?.trim();
   const state = user.state?.trim();
   const postalCode = user.postalCode?.trim();
   if (street && city && state) {
@@ -573,8 +631,8 @@ export async function drainCardKycSync(): Promise<SyncStats> {
             RETURNING id
           `));
           if (accepted.length === 0) {
-            // The call may have succeeded, so this is deliberately handled as ambiguity by
-            // the outer worker; never submit it again merely because the claim moved.
+            // The call may have succeeded, so the outer worker treats this as ambiguous. Never
+            // resubmit just because the claim moved.
             throw new Error("STALE_KYC_CLAIM_AFTER_PROVIDER_ACCEPTANCE");
           }
         },
@@ -661,8 +719,16 @@ async function syncOne(
   if (!cardIssuingConfigured(KYC_SYNC_CURRENCY)) return { kind: "skipped", detail: `${provider} is not configured` };
   const built = await buildVerifiedProfile(userId, tier);
   if (!built.ok) return { kind: "skipped", detail: `${built.refusal}: ${built.detail}` };
-  if (tier >= FULL_KYC_TIER && !built.profile.address?.postalCode) {
-    return { kind: "skipped", detail: "missing_address: FULL KYC requires street, city, state and postalCode" };
+  // Swerv's lowest tier needs the full address too, so nothing is registered without it. The
+  // refusal is revived when the customer adds the missing detail (retryCardKycNow).
+  if (!built.profile.address?.postalCode) {
+    return { kind: "skipped", detail: "missing_address: Swerv KYC requires street, city, state and postalCode" };
+  }
+  if (!/^\d{11}$/.test(built.profile.bvn ?? "")) {
+    return { kind: "skipped", detail: "identity_not_verified: no readable BVN on file to send to the card issuer" };
+  }
+  if (!built.profile.email) {
+    return { kind: "skipped", detail: "missing_name: no email on file to register with the card issuer" };
   }
 
   const issuer = cardIssuerFor(KYC_SYNC_CURRENCY);
@@ -676,9 +742,30 @@ async function syncOne(
         firstName: built.profile.firstName, lastName: built.profile.lastName,
         email: built.profile.email, bvn: built.profile.bvn ?? "",
         dateOfBirth: built.profile.dateOfBirth ?? "", phone: built.profile.phone,
+        address: {
+          street: built.profile.address.street,
+          city: built.profile.address.city,
+          state: built.profile.address.state,
+          postalCode: built.profile.address.postalCode,
+        },
       });
-      await saveProviderCustomer({ userId, provider, customerId: customer.customerId, syncedKycTier: 1, status: customer.status, tier: customer.providerTier ?? null, cardEligible: customer.cardEligible ?? null });
+      // The record exists either way. Only a KYC Swerv accepted counts as tier 1 delivered.
+      await saveProviderCustomer({ userId, provider, customerId: customer.customerId, syncedKycTier: customer.kycError ? 0 : 1, status: customer.status, tier: customer.providerTier ?? null, cardEligible: customer.cardEligible ?? null });
       await markCustomerMappingAccepted?.();
+      if (customer.kycError) {
+        // Another Swerv customer already holds this BVN or phone. Retrying cannot fix that, so it
+        // waits for an operator, the same as a collision on create.
+        if (isDefinitiveIdentityCollision(customer.kycError)) {
+          return {
+            kind: "skipped",
+            detail:
+              `identity_collision: customer created but KYC was rejected (${customer.kycError}); ` +
+              "an operator must free or merge the issuer customer before retrying",
+          };
+        }
+        // Retried as a KYC submission on the existing customer, never a second create.
+        return { kind: "failed", detail: `customer created but KYC was rejected: ${customer.kycError}` };
+      }
       if (tier > 1) return { kind: "advanced", operation: "create_customer", detail: `customer created; tier ${tier} FULL KYC is queued for the next claimed pass` };
       return { kind: "synced", operation: "create_customer" };
     }
@@ -713,9 +800,8 @@ async function syncOne(
         requireDurableCollision: false,
       });
       if (adopted) {
-        // The create-call fence remains an immutable record that a POST was attempted, while this
-        // marker records that a durable mapping now exists. A subsequent pass therefore performs
-        // normal FULL KYC and never retries POST /customers.
+        // The fence records that a POST was attempted; this marker records that a mapping exists,
+        // so later passes do FULL KYC and never retry POST /customers.
         await markCustomerMappingAccepted?.();
         if (tier > 1) {
           return {
@@ -824,6 +910,7 @@ export async function missingCardDetails(userId: string): Promise<string[]> {
     .select({
       streetAddress: users.streetAddress,
       city: users.city,
+      lga: users.lga,
       state: users.state,
       postalCode: users.postalCode,
     })
@@ -833,18 +920,16 @@ export async function missingCardDetails(userId: string): Promise<string[]> {
   if (!u) return [];
   const missing: string[] = [];
   if (!u.streetAddress?.trim()) missing.push("street");
-  if (!u.city?.trim()) missing.push("city");
+  if (!u.city?.trim() && !u.lga?.trim()) missing.push("city");
   if (!u.state?.trim()) missing.push("state");
   if (!u.postalCode?.trim()) missing.push("postalCode");
   return missing;
 }
 
 function issuerHasReachedVerdict(status: string | null | undefined): boolean {
-  // "APPROVED" describes the customer record, not a negative card-KYC verdict. Swerv's
-  // sandbox can return APPROVED/ONE for a short period after accepting FULL KYC. Treating every
-  // non-PENDING word as terminal poisoned that legitimate transition into needs_review.
-  // Only explicit negative outcomes stop polling; unknown/transitional states remain bounded by
-  // the worker's existing attempt and 24-hour review limits.
+  // "APPROVED" describes the customer record, not a card-KYC verdict, and Swerv's sandbox can
+  // return APPROVED/ONE briefly after accepting FULL KYC. Only explicit negative outcomes stop
+  // polling; other states are bounded by the worker's attempt and 24-hour review limits.
   const normalized = (status ?? "").trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_");
   return new Set([
     "FAILED",
@@ -872,6 +957,7 @@ export type CardEligibilityCode =
   | "ISSUER_CUSTOMER_MISSING"
   | "ISSUER_KYC_PENDING"
   | "ISSUER_KYC_ACTION_REQUIRED"
+  | "ISSUER_USD_DOCUMENTS_REQUIRED"
   | "ISSUER_KYC_REJECTED"
   | "ISSUER_NOT_CONFIGURED"
   | "CARD_DETAILS_REQUIRED";
@@ -896,9 +982,8 @@ function safeIssuerDiagnosticValue(value: string | null): string {
 
 function safeQueueRefusalCategory(value: string | null | undefined): string {
   const message = value ?? "";
-  // Classify the complete error before falling back to its operation prefix. A persisted Swerv
-  // error commonly begins "createCustomer:", which previously hid whether the exhaustion came
-  // from authentication, validation, an identity collision, or an ambiguous outage.
+  // Classify the full error before its operation prefix. Swerv errors often start with
+  // "createCustomer:", which says nothing about the cause.
   if (/timeout|timed out|aborted|outcome unknown/i.test(message)) return "ambiguous_timeout";
   if (/rate limit|(^|[^0-9])429([^0-9]|$)/i.test(message)) return "rate_limit";
   if (/already exist|duplicate|used by another|(^|[^0-9])409([^0-9]|$)/i.test(message)) return "identity_collision";
@@ -956,8 +1041,8 @@ async function collisionQueueRowsFor(
 
 /**
  * Reconciles only a definitive identity collision with an adapter-proved unique customer.
- * It is deliberately not a generic retry/recovery path: no match, unsupported adapter, missing
- * verified profile, ambiguous provider error, or an already-owned provider ID changes no queue row.
+ * Not a generic retry path: no match, unsupported adapter, missing verified profile, ambiguous
+ * provider error, or an already-owned provider ID changes no queue row.
  */
 export async function reconcileExistingProviderCustomerCollision(args: {
   userId: string;
@@ -1002,8 +1087,8 @@ export async function reconcileExistingProviderCustomerCollision(args: {
   if (!customer?.customerId || customer.status === "FAILED") return null;
   if (!(await isProviderCustomerAvailableForAdoption(userId, provider, customer.customerId))) return null;
 
-  // A provider's current tier/eligibility observation is recorded, but never treated as proof that
-  // this local profile's FULL KYC was delivered. The normal durable worker must still submit/poll.
+  // The provider's tier is recorded but is not proof this profile's FULL KYC was delivered.
+  // The worker must still submit and poll.
   await saveProviderCustomer({
     userId,
     provider,
@@ -1121,10 +1206,8 @@ export async function cardEligibilityFor(
   let record = await getProviderCustomer(userId, provider);
 
   if (!record?.customerId) {
-    // Self-healing must finish before we describe this as temporary. Previously these were
-    // fire-and-forget calls, then the route returned ISSUER_CUSTOMER_MISSING even when the only
-    // durable row was already skipped/abandoned/needs_review. The app consequently showed an
-    // endless spinner while the worker correctly had no due work.
+    // Await self-healing before reporting a temporary state. If the only row is already
+    // skipped/abandoned/needs_review, ISSUER_CUSTOMER_MISSING would leave the app spinning forever.
     await enqueueAllApprovedTiers(userId, "eligibility_check_self_heal");
     await reviveSkippedCardKycSync(userId, "eligibility_check_self_heal");
     await reviveAbandonedAuthenticationFailures(userId, provider);
@@ -1170,6 +1253,30 @@ export async function cardEligibilityFor(
   const withSynced = { ...base, syncedKycTier: record.syncedKycTier };
   const tierDelivered = (record.syncedKycTier ?? 0) >= requiredTier;
   if (record.cardEligible === true && tierDelivered) {
+    // Swerv's tier ONE (BVN, DOB, phone, address) is enough for a naira card. A USD card needs
+    // tier TWO, which requires an ID document image and passport photograph PulsePay does not
+    // collect yet, so say so plainly instead of taking an issuance fee Swerv would refuse.
+    if (currency === "USD" && (parseSwervTier(record.tier) ?? 0) < 2) {
+      const docs = await usdDocumentsFor(userId);
+      if (docs) {
+        return {
+          ...withSynced,
+          eligible: false,
+          code: "ISSUER_KYC_PENDING",
+          terminal: false,
+          retryable: true,
+          message: "We are checking your ID for the USD card. This usually takes a few minutes.",
+        };
+      }
+      return {
+        ...withSynced,
+        eligible: false,
+        code: "ISSUER_USD_DOCUMENTS_REQUIRED",
+        terminal: true,
+        retryable: false,
+        message: "A USD card needs a photo of your ID and a passport photograph. Add them to continue.",
+      };
+    }
     return { ...withSynced, eligible: true, code: "ELIGIBLE", message: "Eligible." };
   }
 

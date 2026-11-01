@@ -60,10 +60,8 @@ export default function OtpScreen() {
 
   const secondsLeft = secondsRemaining(issuedAt, now);
 
-  /*
-   * Coming back to an unfinished registration (a relaunch, or signing in again) lands here with
-   * no code in flight, so one is sent — once per visit, not on every render.
-   */
+  // Resuming an unfinished registration (a relaunch or a new sign-in) lands here with no code in
+  // flight, so one is sent once per visit.
   const resumeSent = useRef(false);
   useEffect(() => {
     if (params.resume !== '1' || resumeSent.current || !email) return;
@@ -72,11 +70,8 @@ export default function OtpScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.resume, email]);
 
-  /*
-   * Signed in but not finished (the phone step): "back" has nowhere safe to go — the app is closed
-   * to them until this is done. Offer to finish later instead, which signs out; their progress is
-   * on the server and they resume here at the next sign-in.
-   */
+  // Signed in but not finished (the phone step): "back" has nowhere safe to go, so offer to finish
+  // later instead. That signs out; progress is on the server and resumes here at the next sign-in.
   const [leaving, setLeaving] = useState(false);
   const goBack = () => {
     if (user) {
@@ -337,7 +332,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  title: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
+  title: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 26, letterSpacing: 0 },
   subtitle: {
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 15,

@@ -41,7 +41,7 @@ describe("wallet_upgrade request body matches the provider collection", () => {
 
   it("includes channelType — it is NOT our invention", () => {
     expect(bodyKeys).toContain("channelType");
-    expect(adapter).toMatch(/channelType.{0,80}IS part of the provider's contract/s);
+    expect(adapter).toMatch(/channelType.{0,80}IS part of the provider's contract/is);
   });
 
   it("every field the adapter sends exists in the provider's body", () => {

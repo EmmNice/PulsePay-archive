@@ -40,8 +40,9 @@ export function isAwsCertUrl(rawUrl: string): boolean {
     return false;
   }
   if (url.protocol !== "https:") return false;
-  const host = url.hostname.toLowerCase();
-  return host === "amazonaws.com" || host.endsWith(".amazonaws.com");
+  // Only SNS's own hosts. Any *.amazonaws.com would include S3 buckets anyone can create,
+  // so a forged message could point at a certificate the sender controls.
+  return /^sns\.[a-z0-9-]+\.amazonaws\.com(\.cn)?$/.test(url.hostname.toLowerCase());
 }
 
 async function fetchCertificate(url: string): Promise<string | null> {

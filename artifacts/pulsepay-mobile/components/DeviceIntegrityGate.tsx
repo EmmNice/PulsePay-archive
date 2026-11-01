@@ -60,6 +60,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 32,
   },
   icon: { width: 72, height: 72, borderRadius: 24, alignItems: 'center', justifyContent: 'center', marginBottom: 6 },
-  title: { fontFamily: 'Outfit_700Bold', fontSize: 22, textAlign: 'center' },
+  title: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 22, textAlign: 'center' },
   body: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14.5, textAlign: 'center', lineHeight: 21 },
 });

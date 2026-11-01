@@ -27,7 +27,7 @@ import type {
 
 export type { HealthCheckDTO };
 
-export type ProviderName = "psb" | "swerv" | "flutterwave" | "vtpass" | "mock";
+export type ProviderName = "psb" | "swerv" | "flutterwave" | "mock";
 
 export interface IPaymentProvider {
   readonly providerName: ProviderName;
@@ -171,6 +171,8 @@ export interface IPaymentProvider {
     bvn: string;
     dateOfBirth: string;
     phone: string;
+    /** Swerv's lowest KYC tier (ONE) requires the full address, postcode included. */
+    address?: { street: string; city: string; state: string; postalCode: string };
   }): Promise<CustomerDTO>;
 
   verifyCustomerAddress(params: {

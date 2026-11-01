@@ -313,7 +313,7 @@ export default function AdminLogin() {
                   <Lock className="w-3 h-3 text-white" />
                 </div>
               </div>
-              <h1 className="text-white text-xl font-bold tracking-tight font-[var(--font-display)]">Admin Command Center</h1>
+              <h1 className="text-white text-xl font-bold font-[var(--font-display)]">Admin Command Center</h1>
               <p className="text-slate-500 text-sm mt-1.5">Restricted access - authorized personnel only</p>
             </div>
 
@@ -415,7 +415,7 @@ export default function AdminLogin() {
                   <Fingerprint className="w-8 h-8 text-white" />
                 </div>
               </div>
-              <h1 className="text-white text-xl font-bold tracking-tight">Confirm with your security key</h1>
+              <h1 className="text-white text-xl font-bold">Confirm with your security key</h1>
               <p className="text-slate-500 text-sm mt-2 text-center leading-relaxed">
                 Touch your security key or use this device's screen lock to finish signing in as<br />
                 <span className="text-slate-300 font-medium">{email}</span>
@@ -473,7 +473,7 @@ export default function AdminLogin() {
                   <ShieldCheck className="w-8 h-8 text-white" />
                 </div>
               </div>
-              <h1 className="text-white text-xl font-bold tracking-tight">Two-Factor Verification</h1>
+              <h1 className="text-white text-xl font-bold">Two-Factor Verification</h1>
               <p className="text-slate-500 text-sm mt-2 text-center leading-relaxed">
                 A 6-digit security code was sent to<br />
                 <span className="text-slate-300 font-medium">{email}</span>
@@ -569,7 +569,7 @@ export default function AdminLogin() {
                   <KeyRound className="w-8 h-8 text-white" />
                 </div>
               </div>
-              <h1 className="text-white text-xl font-bold tracking-tight">Reset Password</h1>
+              <h1 className="text-white text-xl font-bold">Reset Password</h1>
               <p className="text-slate-500 text-sm mt-1 text-center">Enter your admin email and we will send a reset link</p>
             </div>
 
@@ -625,7 +625,7 @@ export default function AdminLogin() {
                   <MailCheck className="w-8 h-8 text-white" />
                 </div>
               </div>
-              <h1 className="text-white text-xl font-bold tracking-tight">Check your inbox</h1>
+              <h1 className="text-white text-xl font-bold">Check your inbox</h1>
               <p className="text-slate-500 text-sm mt-2 text-center leading-relaxed">
                 If <span className="text-slate-300">{forgotEmail}</span> is registered, a password reset link has been sent.
               </p>

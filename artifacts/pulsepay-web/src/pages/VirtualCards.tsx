@@ -37,7 +37,7 @@ import {
 import { describePinWeakness } from "@workspace/pin-policy";
 import { PulsePayMark } from "@/components/brand/PulsePayMark";
 
-interface VirtualCard {
+export interface VirtualCard {
   id: number;
   cardId: string;
   maskedNumber?: string;
@@ -50,10 +50,10 @@ interface VirtualCard {
   nameOnCard?: string;
   status: string;
   /**
-   * The customer-facing state, derived by the server from status + freezeReason + nsfDay.
+   * The customer-facing state, derived by the server from status, freezeReason and nsfDay.
    *
-   * ACTIVE | FROZEN_BY_CUSTOMER | MAINTENANCE_DUE | FROZEN_BY_PULSEPAY | TERMINATED.
-   * Prefer this over `status` for anything a customer reads — see `StatusBadge`.
+   * ACTIVE | FROZEN_BY_CUSTOMER | MAINTENANCE_DUE | FROZEN_BY_PULSEPAY | TERMINATED. Prefer this
+   * over `status` for anything a customer reads. See `StatusBadge`.
    */
   state?: "ACTIVE" | "FROZEN_BY_CUSTOMER" | "MAINTENANCE_DUE" | "FROZEN_BY_PULSEPAY" | "TERMINATED";
   /** Short label for the badge. One wording, shared with mobile. */
@@ -64,35 +64,26 @@ interface VirtualCard {
   freezeMessage?: string | null;
   alertsEnabled: boolean;
   createdAt?: string;
-  // Card security controls
-  /**
-   * Whether a card PIN is set. Derived by `toSafeCard`, which deletes the hash.
-   *
-   * Was declared as `cardPinHash` — a field the server strips before responding —
-   * so every screen asking "does this card have a PIN?" was told no, permanently.
-   */
+  /** Whether a card PIN is set. Derived by `toSafeCard`, which strips the hash itself. */
   hasCardPin?: boolean;
   /**
-   * Whether the card's ISSUER holds a PIN — i.e. whether a terminal would ever ask for one.
+   * Whether the card's issuer holds a PIN, i.e. whether a terminal would ever ask for one.
    *
-   * Derived by the server in `toSafeCard`. False for USD cards: Swerv have confirmed there is
-   * no PIN-management API for USD Visa/Mastercard virtual cards and that they are intended
-   * for online, card-not-present use.
+   * Derived in `toSafeCard`. False for USD cards: Swerv has no PIN-management API for USD
+   * Visa/Mastercard virtual cards, which are for online, card-not-present use.
    */
   issuerHoldsPin?: boolean;
   /**
    * Whether this card's issuer can list and revoke merchant billing access.
    *
-   * False for a Swerv-issued card — Swerv has no merchant-token API — so the Connected
-   * Subscriptions row is hidden rather than opening a screen that can only error. Read as
-   * `=== false`, never truthily: an older server omits the field.
+   * False for Swerv cards, which have no merchant-token API, so the Connected Subscriptions row is
+   * hidden. Read as `=== false`, never truthily: an older server omits the field.
    */
   supportsMerchantTokens?: boolean;
   /**
-   * Whether this card may be added to Apple Pay / Google Pay. Server-derived in `toSafeCard`:
-   * true only for USD Visa/Mastercard, which the issuer has confirmed are network-tokenised;
-   * NGN Verve is not. Adding a card to a phone wallet is a phone action, so on web this only
-   * drives a pointer to the mobile app — the guidance itself lives in the app.
+   * Whether this card may be added to Apple Pay / Google Pay. Server-derived in `toSafeCard`: true
+   * only for network-tokenised USD Visa/Mastercard, not NGN Verve. On web this only drives a
+   * pointer to the mobile app.
    */
   tapToPayEligible?: boolean;
   onlinePaymentsEnabled?: boolean;
@@ -117,13 +108,10 @@ function CurrencyBadge({ currency }: { currency: string }) {
 /**
  * The card's state badge.
  *
- * Reads the SERVER's derived `state` and `stateLabel`, not the raw `status`. `status` cannot
- * distinguish a freeze the customer applied from one PulsePay imposed for unpaid fees or
- * suspected fraud, and it renders storage vocabulary — a card mid-transition displayed the
- * literal string `freeze_pending`. The mapping lives in `api-server/src/cards/status.ts` so
- * that web and mobile cannot drift into disagreeing about what a frozen card means.
- *
- * `status` is still accepted as a fallback for a card cached before the fields existed.
+ * Reads the server's derived `state` and `stateLabel`, not the raw `status`, which cannot tell a
+ * customer freeze from a PulsePay hold and exposes values like `freeze_pending`. The mapping lives
+ * in `api-server/src/cards/status.ts` so web and mobile agree. `status` is a fallback for a card
+ * cached before those fields existed.
  */
 function StatusBadge({ card }: { card: { status: string; state?: string; stateLabel?: string } }) {
   const map: Record<string, string> = {
@@ -143,24 +131,11 @@ function StatusBadge({ card }: { card: { status: string; state?: string; stateLa
 }
 
 /**
- * The Mastercard symbol: two interlocking circles.
+ * The Mastercard symbol: two opaque interlocking circles with the intersection drawn on top in
+ * `#FF5F00`.
  *
- * ## What was wrong, and it is the same defect the mobile card had
- *
- * The previous version drew both circles at 95% opacity and let them overlap, so the
- * intersection was a translucent blend whose colour depended on the gradient behind
- * it — and on a card whose background is a gradient, that means the mark changed
- * colour across its own width.
- *
- * In the real symbol the intersection is its OWN shape in a third colour, `#FF5F00`,
- * and the interlock is what makes the mark read as Mastercard rather than as two
- * coincidental discs. Both circles are now fully opaque with the lens drawn on top.
- *
- * The spacing was also wrong. Centres were `size - 0.28·size = 0.72·size` apart,
- * which gives a 1.72:1 mark and a lens only 28% of a diameter wide. Rendered side by
- * side in a browser against 0.62 and 0.55, only **0.55** — the official 1.55:1
- * proportion, 45% lens — reads as the real thing. Identical geometry to
- * `CardItem.tsx` on mobile, so the two apps cannot drift.
+ * Centres are 0.55·size apart, the official 1.55:1 proportion. Geometry is identical to
+ * `CardItem.tsx` on mobile.
  */
 function MastercardLogo({ size = 30 }: { size?: number }) {
   const r = size / 2;
@@ -171,8 +146,10 @@ function MastercardLogo({ size = 30 }: { size?: number }) {
     <div className="flex flex-col items-center">
       <svg width={width} height={size} viewBox={`0 0 ${width} ${size}`} aria-hidden="true">
         <defs>
-          {/* The lens is the left circle clipped by the right one, so it is the exact
-              intersection at any size rather than a hand-drawn approximation. */}
+          {/*
+            The lens is the left circle clipped by the right one, so it is the exact intersection at
+            any size.
+          */}
           <clipPath id={lensId}>
             <circle cx={r + gap} cy={r} r={r} />
           </clipPath>
@@ -183,8 +160,7 @@ function MastercardLogo({ size = 30 }: { size?: number }) {
       </svg>
       <span
         className="text-white/85 font-semibold"
-        // Floored at 6px: at size·0.2 a 30px symbol gave a ~6px wordmark, and below
-        // that it renders as a grey smudge rather than a word, which is worse than
+        // Floored at 6px; below that the wordmark renders as a grey smudge, which is worse than
         // omitting it.
         style={{ fontSize: Math.max(6, size * 0.22), letterSpacing: "0.01em", marginTop: 2 }}
       >
@@ -195,47 +171,11 @@ function MastercardLogo({ size = 30 }: { size?: number }) {
 }
 
 /**
- * The Visa wordmark.
- *
- * ## Why this did not exist
- *
- * `NetworkLogo` handled exactly one network — Mastercard — and rendered everything
- * else as the literal string in `card_type`. Since `virtual_cards.card_type`
- * **defaults to `'VISA'`**, that was the common case: the majority of cards showed
- * the word "VISA" set in the app's UI font, in the corner where the network's mark
- * belongs.
- *
- * Vector paths on a 132×44 grid, obliqued the way the logotype is, with the two
- * features that make it read as Visa rather than as italic text: the `A` has **no
- * crossbar**, and terminals are cut square. `fillRule="evenodd"` on the `A` so its
- * counter is punched out — under the default nonzero rule the hole only appears if
- * the inner contour happens to wind the opposite way, which is a silent dependency
- * on the order the points were typed.
- *
- * The viewBox is cropped to `8 3 124 40` rather than left at `0 0 132 44`: the ink
- * starts at x=10 and ends at x=132, so the untrimmed box carries blank space on the
- * left and none on the right, which pushed the mark visibly off-centre in its slot.
- *
- * Byte-identical geometry to `CardItem.tsx`, and rendered in a browser to check the
- * letterforms rather than committed on faith.
- *
- * NOTE ON ARTWORK: a faithful vector reconstruction, not the licensed file. Visa
- * distribute approved SVGs through their brand portal and those should replace this
- * before a store release; the geometry is right, only provenance differs.
- */
-/**
  * The Visa wordmark, as a single filled path.
  *
- * Source: `aaronfagan/svg-credit-card-payment-icons`, `flat/visa.svg`, Apache-2.0 — the
- * white wordmark path from its 780×500 plate, so the caller supplies the colour.
- *
- * This replaces four paths I plotted by hand on a 132×44 grid. Rendered next to the
- * Mastercard symbol that reconstruction was visibly the weaker mark — the `S` thinned
- * through its lower bowl and the `A`'s counter was the wrong shape — which is what
- * "look how clean Mastercard is" was pointing at. Real artwork instead of my beziers.
- *
- * Kept byte-identical to the mobile copy in `components/CardItem.tsx`; `cardParity`
- * exists precisely so the two apps cannot drift on the card face.
+ * Source: `aaronfagan/svg-credit-card-payment-icons`, `flat/visa.svg`, Apache-2.0, the white
+ * wordmark path from its 780×500 plate, so the caller supplies the colour. Kept byte-identical to
+ * `components/CardItem.tsx` on mobile; `cardParity` checks the two.
  */
 const VISA_WORDMARK_PATH =
   "M489.823 143.111C442.988 143.111 401.134 167.393 401.134 212.256C401.134 263.706 " +
@@ -254,20 +194,17 @@ const VISA_WORDMARK_PATH =
 
 function VisaLogo({ width = 48, color = "#FFFFFF" }: { width?: number; color?: string }) {
   /*
-   * `color` because this mark appears on two opposite backgrounds. On a card face it sits on
-   * graphite or coral, so white stays the default; on the create picker it sits on a dark
+   * `color` because the mark sits on a card face (white default) and on the dark create-picker
    * swatch. Visa's guidance permits a single-colour reversed or positive treatment.
    *
-   * `viewBox="60 143 660 214"` crops the source plate to the ink — the wordmark occupies
-   * x 60.2→719.8, y 143.1→356.9 — so the mark is not rendered tiny inside mostly-background.
+   * `viewBox="60 143 660 214"` crops the source plate to the ink.
    */
   const height = (width * 214) / 660;
   return (
     <svg width={width} height={height} viewBox="60 143 660 214" fill="none" aria-hidden="true">
       {/*
-        evenodd: the `A`'s counter is a subpath of the same `d`, and under the default
-        nonzero rule the hole only appears if it happens to wind the opposite way to the
-        outer contour. That is a silent dependency on the source's point order.
+        evenodd: the `A`'s counter is a subpath of the same `d`, and under nonzero the hole only
+        appears if it winds opposite to the outer contour.
       */}
       <path d={VISA_WORDMARK_PATH} fill={color} fillRule="evenodd" />
     </svg>
@@ -277,25 +214,12 @@ function VisaLogo({ width = 48, color = "#FFFFFF" }: { width?: number; color?: s
 /**
  * The Verve lockup: navy panel, red disc, white "Verve".
  *
- * Every naira card is a Verve card, and until now every one of them showed the word
- * VERVE set in the app's UI font where a customer looks for a scheme mark — the text
- * fallback in `NetworkLogo`, which was described as a fallback but was in practice the
- * branch the default product always took.
+ * Proportions and colours were measured from the reference artwork: panel 2.564:1, navy `#00425F`,
+ * disc `#EE312A` centred at 22.8% width and 47.8% height with radius 36.7% of height, wordmark from
+ * 11.5% width. Expressed as fractions of `height`. The wordmark is type, not paths.
  *
- * Proportions and colours were measured off the reference artwork on Verve
- * International's Wikipedia article by decoding the PNG and reading the actual pixel
- * bounds: panel 2038×795 (2.564:1), navy `#00425F`, disc `#EE312A` centred at 22.8% of
- * the width and 47.8% of the height with radius 36.7% of the height, wordmark starting
- * at 11.5% of the width. Expressed as fractions of `height` so one number scales it.
- *
- * The wordmark is TYPE rather than paths, for the reason the Visa mark above just
- * learned: hand-plotting glyphs gets the silhouette and misses the fit. The distinctive
- * part of this lockup is the navy-panel-and-red-disc construction, not the shape of the
- * `e`.
- *
- * NOTE ON ARTWORK: a faithful reconstruction with exact brand colours, not Interswitch's
- * licensed file — swap that in before a store release. The reference is CC BY-SA and is
- * deliberately not bundled; it was a ruler, not an asset.
+ * A reconstruction, not Interswitch's licensed file; swap that in before a store release. The CC
+ * BY-SA reference is not bundled.
  */
 function VerveLogo({ height = 26 }: { height?: number }) {
   const width = height * 2.564;
@@ -334,14 +258,8 @@ function VerveLogo({ height = 26 }: { height?: number }) {
 }
 
 /**
- * EMV chip — deepened for the premium redesign.
- *
- * The previous version was a single flat gradient with two contact lines. A
- * physical chip catches light from more than one angle, so this adds a highlight
- * stop on both ends of the sweep (light → mid → deep → light → mid), an inset
- * shadow on both the light AND dark side (real metal has both), a third contact
- * line, and a shadowed centre pad so it reads as a die seated in a socket rather
- * than a flat rounded rectangle.
+ * EMV chip, with highlights at both ends of the sweep, inset shadows on both sides and a shadowed
+ * centre pad so it reads as metal seated in a socket.
  */
 function EMVChip({ variant = "gold" }: { variant?: "gold" | "silver" }) {
   const isGold = variant === "gold";
@@ -373,7 +291,7 @@ function EMVChip({ variant = "gold" }: { variant?: "gold" | "silver" }) {
         className="absolute"
         style={{ top: "15%", bottom: "15%", left: "50%", width: 1, backgroundColor: lineColor }}
       />
-      {/* Center contact pad, shadowed rather than a flat fill — reads as recessed */}
+      {/* Centre contact pad, shadowed so it reads as recessed. */}
       <div
         className="absolute rounded-[2px]"
         style={{ top: "26%", left: "30%", right: "30%", bottom: "26%", background: padBg }}
@@ -383,24 +301,11 @@ function EMVChip({ variant = "gold" }: { variant?: "gold" | "silver" }) {
 }
 
 /**
- * Card network mark.
- *
- * This previously ignored `cardType` entirely and stamped Mastercard on every
- * card — including Verve NGN cards. Network branding is factual information about
- * the instrument, so it must follow what the issuer actually returned. Unknown
- * networks render the provider's own string rather than a guessed logo.
- */
-/**
  * A merchant's mark in the card ledger.
  *
- * The coloured tile with initials is ALWAYS painted and the logo composites over it —
- * the same contract `MerchantMark` uses on mobile and `ProviderMark` uses for billers.
- * Rendering the initials only after a failure would leave an empty square for the
- * duration of every image decode.
- *
- * No `Referer` header is needed here, unlike React Native: a browser sends one, and
- * the logo CDN requires it. That difference is why the mobile component has to set it
- * explicitly and this one does not.
+ * The initials tile is always painted and the logo composites over it, the same contract as
+ * `MerchantMark` on mobile, so there is no empty square while the image decodes. No `Referer`
+ * header is set here: the browser sends one, which the logo CDN requires.
  */
 function MerchantLogo({
   merchant,
@@ -422,8 +327,8 @@ function MerchantLogo({
       .join("")
       .toUpperCase() ||
     "?";
-  // https only: an http:// image is blocked as mixed content on an https page, which
-  // would render as a broken square rather than falling back cleanly.
+  // https only: an http:// image is blocked as mixed content on an https page and would render as a
+  // broken square.
   const url = merchant.logoUrl && merchant.logoUrl.startsWith("https://") ? merchant.logoUrl : null;
 
   return (
@@ -451,17 +356,11 @@ function MerchantLogo({
 function NetworkLogo({ cardType }: { cardType: string }) {
   const network = (cardType || "").trim().toUpperCase();
   /*
-   * Sized so all three marks carry comparable visual weight — the substance of the
-   * report, not a detail of it. Three cards in one list must not read as one finished
-   * product and two drafts.
+   * Sized so all three marks carry comparable visual weight:
    *
-   *   Mastercard  1.55 × 24         ≈ 37 × 24, plus the wordmark beneath  ≈ 37 × 32
-   *   Visa        48 wide, 660:214  ≈ 48 × 16
-   *   Verve       26 tall, 2.564:1  ≈ 67 × 26
-   *
-   * Visa went from 38 to 48: the marks had been WIDTH-matched, and width is the wrong
-   * axis when one is a two-line stack and the other a single line of type. A 12px-tall
-   * wordmark next to a 32px symbol reads as half the brand.
+   * Mastercard 1.55 × 24, about 37 × 32 with the wordmark beneath. Visa 48 wide at 660:214, about
+   * 48 × 16. Verve 26 tall at 2.564:1, about 67 × 26. Matched on weight, not width, because the
+   * Mastercard mark is a two-line stack.
    */
   if (network === "MASTERCARD") return <MastercardLogo size={24} />;
   if (network === "VISA") return <VisaLogo width={48} />;
@@ -479,13 +378,9 @@ function NetworkLogo({ cardType }: { cardType: string }) {
 /**
  * The billing address registered to the card, with copy buttons.
  *
- * The postal code is repeated on its own row deliberately: a great many checkouts
- * (Apple, Google, Netflix) ask for the ZIP alone, and picking it out of a one-line
- * address by hand is where customers make the mistake that gets them declined.
- *
- * `navigator.clipboard` is absent on insecure origins and in older browsers, so the
- * copy button degrades to a no-op and the text stays selectable — the address is
- * rendered as real text, never only as a clipboard payload.
+ * The postal code has its own row because many checkouts (Apple, Google, Netflix) ask for the ZIP
+ * alone. `navigator.clipboard` is absent on insecure origins and older browsers, so copy degrades
+ * to a no-op and the address stays selectable text.
  */
 function CopyableRow({ label, value, testId }: { label: string; value: string; testId: string }) {
   const [copied, setCopied] = useState(false);
@@ -536,7 +431,7 @@ function BillingAddressPanel({ line, postalCode }: { line: string; postalCode: s
   );
 }
 
-function CardVisual({ card, showDetails, revealedCard }: {
+export function CardVisual({ card, showDetails, revealedCard }: {
   card: VirtualCard;
   showDetails: boolean;
   revealedCard?: { fullCardNumber: string; cvv: string } | null;
@@ -556,77 +451,20 @@ function CardVisual({ card, showDetails, revealedCard }: {
   const cvvDisplay = showDetails && revealedCard?.cvv ? revealedCard.cvv : "\u2022\u2022\u2022";
 
   /*
-   * CARD ARTWORK — "premium physical card" redesign.
-   *
-   * Previous version: a shallow single-direction gradient at low contrast, a thin
-   * sheen, and a flat EMV chip — closer to a UI card component than a bank card.
-   * The customer's own reference (a black card and a red card, both with a
-   * genuine metal-and-light read) is the bar this now aims for.
-   *
-   * There are two colourways, GRAPHITE (brushed graphite black) and CORAL
-   * (deep coral-to-espresso). Which currency gets which is deliberately a
-   * separate decision from the colourway definitions themselves — see
-   * `coralTheme` below — because 9PSB is expected to add a PHYSICAL card in
-   * future, and NGN/USD may need to swap palettes again (as they already have
-   * once) without touching the actual gradient art.
-   *
-   * GRAPHITE = a near-black gradient with a highlight at the top-left as if lit
-   *       from one source, a repeating diagonal hairline texture standing in
-   *       for a brushed-metal finish, and the brand coral held to a quiet
-   *       ember at the bottom-left fold and along the right edge — visible,
-   *       not decorative.
-   * CORAL = the brand colour taken all the way to a dark espresso corner
-   *       rather than staying one flat hue, so it reads as a lacquered or
-   *       anodised surface rather than a solid fill. This is the stronger,
-   *       "premium" colourway.
-   *
-   * Three light layers per card rather than one: a diagonal sheen (mix-blend
-   * screen, so it lightens rather than muddies), a corner-to-corner accent
-   * wedge, and a bottom-left glow. Frozen and terminated states still desaturate
-   * to the previous flatter treatment rather than gaining this depth, so a
-   * disabled card visibly recedes instead of competing with an active one.
-   */
-  /*
-   * ── THE TWO FINISHES, kept identical to mobile's CardItem.tsx ────────────────
-   *
-   * Both are the SAME five-stop recipe, one tinted, which is what makes the pair read
-   * as one product in two metals rather than two different cards.
-   *
-   * `coralBg` was the brand's UI accent at full saturation (#F0563A) used as a card
-   * finish: it read flat and printed rather than premium, and it fought the coral app
-   * chrome around it. It is now a deep oxblood — dark enough that white type and the
-   * metallic chip carry the contrast, saturated enough to still be unmistakably red.
-   *
-   * `graphiteBg` is warmed slightly off neutral for the same reason: a pure grey ramp
-   * reads as plastic, a hint of blue-black reads as anodised metal.
-   *
-   * These hexes MUST match `GRAPHITE_STOPS` / `BURGUNDY_STOPS` in
-   * pulsepay-mobile/components/CardItem.tsx — the same account's card should not look
-   * like two products depending on which app it is opened in.
+   * Two finishes, graphite and oxblood, built from the same five-stop recipe so the pair reads as
+   * one product. These hexes must match `GRAPHITE_STOPS` / `BURGUNDY_STOPS` in
+   * pulsepay-mobile/components/CardItem.tsx.
    */
   const coralBg =
     "radial-gradient(circle at 85% 92%, rgba(0,0,0,0.28), transparent 45%), " +
     "linear-gradient(150deg, #7E1F2A 0%, #5E1520 28%, #3D0C15 56%, #4A1019 80%, #651822 100%)";
   const graphiteBg =
     "radial-gradient(circle at 15% 8%, rgba(255,255,255,0.05), transparent 40%), " +
-    "linear-gradient(160deg, #26262B 0%, #131316 28%, #08080A 56%, #101013 80%, #1C1C21 100%)";
+    "linear-gradient(160deg, #3A363D 0%, #322E35 28%, #28252B 56%, #2E2A31 80%, #38343B 100%)";
 
   /*
-   * Currency → colourway assignment: NGN carries the coral/espresso colourway,
-   * USD carries the brushed graphite black — the original pairing. (This flag
-   * was swapped both ways in earlier revisions before settling back here; the
-   * fix for the coral-card-on-coral-dashboard clash lives on the dashboard's
-   * OWN hero banner, in the "Premium Hero / Header Section" block further
-   * down in this file, not in which currency gets which card colour.)
-   *
-   * Every visual decision below reads `coralTheme`, not the currency directly,
-   * so a future re-pairing (e.g. once a physical card exists) only needs this
-   * one line changed.
-   */
-  /*
-   * NGN takes the tinted (burgundy) face, USD takes the graphite. Settled: the dollar
-   * card is the dark metal one, the naira card is the oxblood one. Mirrors
-   * `getCardTheme` in mobile's CardItem.tsx, which carries the same note.
+   * NGN takes the burgundy face, USD the graphite. Mirrors `getCardTheme` in mobile's CardItem.tsx.
+   * Everything below reads `coralTheme`, not the currency, so a re-pairing changes only this line.
    */
   const coralTheme = !isUsd;
 
@@ -638,9 +476,7 @@ function CardVisual({ card, showDetails, revealedCard }: {
     ? "linear-gradient(135deg, #241A1B 0%, #2E2124 45%, #1D1617 100%)"
     : activeBg;
 
-  // Pulse Coral #E85D4A — the one accent channel shared by both card designs.
-  // Named `aqua` historically; kept so the diff against the prior version stays
-  // legible rather than renaming a variable threaded through the whole file.
+  // Pulse Coral #E85D4A, the accent shared by both card designs. The `aqua` name is historical.
   const aqua = "232,93,74";
   const labelColor = coralTheme ? "rgba(255,255,255,0.75)" : "rgba(255,255,255,0.42)";
   const borderAccent = terminated
@@ -663,9 +499,8 @@ function CardVisual({ card, showDetails, revealedCard }: {
       }}
     >
       {/*
-        Brushed-metal texture — a repeating diagonal hairline at near-zero
-        opacity. On its own it is barely visible; combined with the sheen below
-        it is what stops the surface reading as a flat CSS gradient.
+        Brushed-metal texture: a repeating diagonal hairline at near-zero opacity, visible only with
+        the sheen.
       */}
       {!terminated && (
         <div
@@ -676,9 +511,7 @@ function CardVisual({ card, showDetails, revealedCard }: {
         />
       )}
 
-      {/* Diagonal sheen — screen blend so it lightens the surface it crosses
-          rather than desaturating it, which is what made the old sheen look
-          like a low-opacity white rectangle instead of light on metal. */}
+      {/* Diagonal sheen. Screen blend so it lightens the surface rather than desaturating it. */}
       {!terminated && (
         <div
           className="absolute inset-0 pointer-events-none"
@@ -692,11 +525,8 @@ function CardVisual({ card, showDetails, revealedCard }: {
       )}
 
       {/*
-        BRAND WATERMARK — oversized symbol bled off the trailing edge.
-        This is how an issuer brands a physical card: large, low-contrast, behind
-        the data. It sits at z-0 under the content grid and is clipped by the card
-        radius, and it is anchored to the right so it can never collide with the
-        PAN, holder name, expiry or CVV on the left/bottom.
+        Brand watermark bled off the trailing edge, at z-0 under the content and clipped by the card
+        radius. Anchored right so it never collides with the PAN, name, expiry or CVV.
       */}
       <div
         className="absolute pointer-events-none"
@@ -727,7 +557,7 @@ function CardVisual({ card, showDetails, revealedCard }: {
         />
       )}
 
-      {/* Aqua edge glow, bottom-left — the brand accent, kept off the data area. */}
+      {/* Accent edge glow, bottom-left, kept off the data area. */}
       {!terminated && (
         <div
           className="absolute pointer-events-none"
@@ -771,10 +601,8 @@ function CardVisual({ card, showDetails, revealedCard }: {
         {/* Row 1: Brand name (left) + NFC icon (right) */}
         <div className="flex items-center justify-between">
           {/*
-            Primary brand lock-up, top-left: the real symbol plus the wordmark, the
-            position an issuer uses. This was previously the word "PulsePay" typed
-            out in letter-spaced caps — the actual mark never appeared on the card.
-            The white variant is the brand-approved treatment for dark surfaces.
+            Brand lock-up, top-left: symbol plus wordmark. The white variant is the approved
+            treatment for dark surfaces.
           */}
           <div className="flex items-center gap-2">
             <PulsePayMark size={22} variant="white" />
@@ -787,11 +615,8 @@ function CardVisual({ card, showDetails, revealedCard }: {
               </span>
               <span style={{ color: labelColor }} className="text-micro font-medium tracking-widest uppercase">
                 {/*
-                  "USD CARD" / "NGN CARD", not "USD · Virtual".
-                  The section this card lives in is already called Virtual Cards, so
-                  the word spent characters restating context instead of naming the
-                  thing that actually distinguishes one card from another — its
-                  currency. The mobile app prints the identical string.
+                  "USD CARD" / "NGN CARD": the currency distinguishes the cards. Mobile prints the
+                  same string.
                 */}
                 {card.currency} Card
               </span>
@@ -808,8 +633,7 @@ function CardVisual({ card, showDetails, revealedCard }: {
         <div className="mt-1">
           <EMVChip variant={coralTheme ? "silver" : "gold"} />
         </div>
-        {/* z-index note: the content grid sits above the watermark, so card data
-            is always fully legible over the brand mark. */}
+        {/* The content grid sits above the watermark, so card data stays legible. */}
 
         {/* Row 3: PAN */}
         <div
@@ -864,9 +688,8 @@ interface MerchantToken {
   createdAt: string;
 }
 
-// Merchant brand colour map — shown as the left avatar background.
-// `emoji` is a decorative character for known brands.
-// Unknown merchants (not in this map) fall back to a generic icon avatar.
+// Merchant brand colours for the avatar background, with a decorative `emoji` for known brands.
+// Unknown merchants fall back to a generic icon avatar.
 const MERCHANT_COLORS: Record<string, { bg: string; text: string; emoji: string }> = {
   "netflix.com":  { bg: "#E50914", text: "#fff", emoji: "▶" },
   "spotify.com":  { bg: "#1DB954", text: "#fff", emoji: "♫" },
@@ -875,14 +698,14 @@ const MERCHANT_COLORS: Record<string, { bg: string; text: string; emoji: string 
   "canva.com":    { bg: "#7D2AE7", text: "#fff", emoji: "✏" },
 };
 
-// Returns brand data for known merchants, or a generic neutral style for unknowns.
-// `isGeneric: true` signals the UI to render a Lucide icon instead of an emoji char.
+// Brand data for known merchants, or a neutral style for unknowns. `isGeneric: true` tells the UI
+// to render a Lucide icon instead of an emoji.
 function merchantBrand(token: MerchantToken): {
   bg: string; text: string; emoji: string; isGeneric?: boolean;
 } {
   const known = MERCHANT_COLORS[token.merchantId];
   if (known) return known;
-  // Generic fallback — slate avatar with a card/link icon
+  // Generic fallback: slate avatar with a card/link icon.
   return { bg: "#64748b", text: "#fff", emoji: "", isGeneric: true };
 }
 
@@ -896,36 +719,11 @@ type ViewState =
   | { screen: "merchants"; card: VirtualCard }
   | { screen: "create" };
 
-// ── PIN Gate ────────────────────────────────────────────────────────────────
-/*
- * The blanket card-access PIN gate has been DELETED.
- *
- * It rendered instead of the whole Cards page whenever the customer had a PIN,
- * demanding one before anything was on screen. That was both too strict and worth
- * nothing:
- *
- *   • Too strict — somebody who only wanted to check a card balance had to
- *     authorise "access to your cards", which is not an action. A PIN prompt that
- *     names no action is how people learn to type their PIN whenever a screen asks,
- *     which is precisely the habit phishing relies on.
- *   • Worth nothing — it was a branch in JavaScript shipped to the browser.
- *     Anyone who actually wanted the card credentials could call
- *     `/api/cards/:cardId/reveal` directly with a session cookie and never meet it.
- *
- * Both endpoints that warrant a PIN — fund (a debit) and reveal (which hands out a
- * spendable PAN and CVV) — now enforce it on the SERVER, and `PinConfirmSheet`
- * collects it at the moment of the action while naming what it authorises.
- */
-
 /**
- * The card-section PIN screen.
+ * The card-section PIN screen, which names what it protects.
  *
- * Names what it is protecting rather than demanding authorisation for "access" — see the long
- * note at the call site for why that distinction is the whole design.
- *
- * The PIN is checked by the server, so a wrong entry costs one of four attempts. That is why
- * the server's own message is shown verbatim: it carries the remaining count and, on the
- * fourth failure, the 24-hour money-out lock.
+ * The server checks the PIN, so a wrong entry costs one of four attempts, and its message is shown
+ * verbatim because it carries the remaining count and the 24-hour money-out lock.
  */
 function CardSectionPinGate({ onUnlock }: { onUnlock: () => void }) {
   const [pin, setPin] = useState("");
@@ -944,9 +742,9 @@ function CardSectionPinGate({ onUnlock }: { onUnlock: () => void }) {
         return;
       }
       /*
-       * `noPinSet` means the profile said there was a PIN and the server says there is not —
-       * a stale cache, usually after it was cleared elsewhere. Open the section: there is
-       * nothing to ask for, and this screen is not what protects the card data.
+       * `noPinSet`: the profile said there was a PIN and the server says not, usually a stale
+       * cache. Open the section; there is nothing to ask for, and this screen does not protect the
+       * card data.
        */
       if (data?.noPinSet) {
         onUnlock();
@@ -1048,10 +846,10 @@ function CardNotifications({ cardId }: { cardId: number }) {
 }
 
 /**
- * `GET /api/cards/issuance-quote` — what creating a card costs right now, with the rate.
+ * `GET /api/cards/issuance-quote`: what creating a card costs now, with the rate.
  *
- * `amountUsd`, `baseRate` and `rateSource` are null for an NGN card, which is priced directly in
- * naira and therefore has no conversion and no rate. The UI must not invent one.
+ * `amountUsd`, `baseRate` and `rateSource` are null for an NGN card, which is priced in naira and
+ * has no rate. The UI must not invent one.
  */
 interface IssuanceQuote {
   currency: "USD" | "NGN";
@@ -1073,53 +871,28 @@ export default function VirtualCards() {
   /**
    * The pending action awaiting a transaction PIN.
    *
-   * ## Why a blanket gate was the wrong shape
-   *
-   * The whole cards section used to sit behind a PIN prompt, shown before anything
-   * was on screen. That was simultaneously too strict and worth nothing:
-   *
-   *   • Too strict — a customer who only wanted to look at a balance had to
-   *     authorise "access to your cards", which is not an action, so the PIN meant
-   *     nothing at the moment they typed it. That is exactly how people learn to
-   *     enter a PIN whenever a screen asks.
-   *   • Worth nothing — it was a branch in JavaScript we hand to the browser.
-   *     Anyone who actually wanted the card credentials could call
-   *     `/api/cards/:id/reveal` directly with a session cookie and never meet it.
-   *
-   * The gate now lives on the SERVER, on the two endpoints that warrant it —
-   * funding (a debit) and reveal (which hands out a spendable PAN and CVV). This
-   * state holds whichever of those the customer has just asked for, so the prompt
-   * can name the specific thing it is authorising and pass the PIN into the request
-   * itself rather than into a separate check that proved nothing.
+   * The server enforces the PIN on funding (a debit) and reveal (a spendable PAN and CVV). This
+   * holds whichever the customer asked for, so the prompt names what it authorises and the PIN
+   * travels in that request.
    */
   const [pinAction, setPinAction] = useState<
     | null
     | { kind: "fund"; card: VirtualCard; amountNgn: number; expectedUsd?: number; summary: string }
     | { kind: "reveal"; card: VirtualCard; summary: string }
     /*
-     * Setting a card PIN needs the TRANSACTION PIN as authorisation — the server's
-     * `checkPinForDebit(userId, transferPin)` on `/api/cards/:id/pin/set` is
-     * unconditional. Web used to post only `{ pin }`, so setting a card PIN from
-     * the browser failed every time with PIN_REQUIRED while the same action
-     * succeeded on mobile, which sends both. `newPin` is the card PIN the customer
-     * just chose and confirmed; the sheet collects the transaction PIN.
+     * Setting a card PIN needs the transaction PIN too: `/api/cards/:id/pin/set` always calls
+     * `checkPinForDebit(userId, transferPin)`. `newPin` is the chosen card PIN; the sheet collects
+     * the transaction PIN.
      */
     | { kind: "set-card-pin"; card: VirtualCard; newPin: string; summary: string }
     /*
-     * Draining a card back to the wallet. `/api/cards/:id/withdraw` is now gated with
-     * `requirePinForDebit(getUserId, "card_withdraw")`; it used to take the money on the
-     * session cookie alone. A card withdrawal is a money movement with an FX leg and a
-     * fee, and it is the action that produced reversal debt when an issuer clawed one
-     * back — "it only goes to their own wallet" was never the whole story.
+     * Draining a card back to the wallet. `/api/cards/:id/withdraw` requires
+     * `requirePinForDebit(getUserId, "card_withdraw")`: it moves money with an FX leg and a fee,
+     * and an issuer clawback can leave reversal debt.
      */
     /*
-     * `amount` + `currency`, not `amountUsd`.
-     *
-     * It was `amountUsd` for every card, including naira ones. The withdraw route derives the
-     * unit from WHICH FIELD arrives (`amountUsd ?? amountNgn ?? amount`) and refuses a
-     * mismatch, so a naira withdrawal from the web app declared dollars and came back
-     * `CURRENCY_MISMATCH` — which this page does not special-case, so it surfaced as a bare
-     * "Failed". Web NGN withdrawal could not succeed at all.
+     * `amount` + `currency`, not `amountUsd`. The withdraw route takes the unit from which field
+     * arrives (`amountUsd ?? amountNgn ?? amount`) and refuses a mismatch with `CURRENCY_MISMATCH`.
      */
     | { kind: "withdraw"; card: VirtualCard; amount: number; currency: "USD" | "NGN"; summary: string }
   >(null);
@@ -1127,15 +900,11 @@ export default function VirtualCards() {
   const [pinAttemptsLeft, setPinAttemptsLeft] = useState<number | null>(null);
   const [showDetails, setShowDetails] = useState(false);
   /*
-   * `billingAddress` is the US address our issuer holds for the DOLLAR card programme — one
-   * address for the whole programme, not one per card, and not the customer's own. Foreign
-   * merchants AVS-check the checkout form against it, so a customer who is never shown it
-   * enters their home address and is declined.
+   * `billingAddress` is the US address the issuer holds for the whole dollar card programme, not
+   * the customer's own. Foreign merchants AVS-check against it, so the customer must be shown it.
    *
-   * Absent whenever the issuer supplied no usable one, and now also absent for every naira
-   * card: the reveal route withholds it for NGN because a domestic card meets no AVS check,
-   * and this panel was previously telling Verve holders their payments depended on a Wyoming
-   * address. Never partially filled.
+   * Absent when the issuer supplied no usable one, and for every naira card, since a domestic card
+   * meets no AVS check. Never partially filled.
    */
   const [revealedCard, setRevealedCard] = useState<{
     fullCardNumber: string;
@@ -1154,11 +923,8 @@ export default function VirtualCards() {
   const [withdrawAmt, setWithdrawAmt] = useState("");
   const [newCurrency, setNewCurrency] = useState<"USD" | "NGN">("USD");
   /*
-   * The card scheme, USD only. A customer-visible property of what they are paying for — some
-   * merchants take one network and not the other, and the logo is on the card face. It used to be a
-   * deployment environment variable, which made it an operator setting rather than the cardholder's.
-   *
-   * Naira has no choice to offer: Verve is the only naira scheme the issuer supports.
+   * The card scheme, USD only. The cardholder chooses it because some merchants accept one network
+   * and not the other. Naira has no choice: Verve is the only naira scheme the issuer supports.
    */
   const [newNetwork, setNewNetwork] = useState<"MASTERCARD" | "VISA">("MASTERCARD");
   const [createIdempotencyKey, setCreateIdempotencyKey] = useState<string | null>(null);
@@ -1212,11 +978,9 @@ export default function VirtualCards() {
   /**
    * Interpret a PIN-gate rejection, keeping the customer on the prompt.
    *
-   * Returns true when the error was a PIN problem and has been shown in place.
-   * These four codes come from `pinGate.ts` and each needs different handling:
-   * a wrong PIN is retryable and carries a budget, a missing PIN is a bug on our
-   * side, no PIN configured needs a setup trip, and a lockout is not retryable at
-   * all — showing a keypad to a locked-out customer is a dead end.
+   * Returns true when the error was a PIN problem and has been shown in place. The four
+   * `pinGate.ts` codes differ: a wrong PIN is retryable with a budget, a missing PIN is our bug, no
+   * PIN needs setup, and a lockout is not retryable.
    */
   const handlePinError = (e: any, code?: string): boolean => {
     const body = e?.body ?? {};
@@ -1253,24 +1017,15 @@ export default function VirtualCards() {
   /**
    * Leaving the Cards section without unlocking it.
    *
-   * Navigates rather than calling `history.back()`: the gate is reachable from a
-   * notification deep link, a direct URL and a hard refresh, in which case there
-   * is no in-app history entry to go back to and `back()` would leave the browser
-   * or do nothing. `/dashboard` is the tab bar's default and the app's own
-   * fallback destination elsewhere.
+   * Navigates to `/dashboard` rather than `history.back()`, because a deep link, direct URL or hard
+   * refresh leaves no in-app history entry.
    */
   const leaveCards = () => navigate("/dashboard");
 
   /*
-   * The withdrawal quote, from the server.
-   *
-   * Quoted server-side rather than mirrored here (unlike the funding preview): a withdrawal
-   * deducts the conversion fee from the proceeds and the server locks that quote onto the
-   * withdrawal row, so its figure is the one the customer is actually paid. A second
-   * calculation on the client could only ever disagree with it.
-   *
-   * `staleTime: 0` because an operator can change the rate at any moment, and a cached quote
-   * would show a figure the server will not honour.
+   * The withdrawal quote, from the server. The server deducts the conversion fee from the proceeds
+   * and locks the quote onto the withdrawal row, so its figure is what the customer is paid.
+   * `staleTime: 0` because an operator can change the rate at any time.
    */
   const withdrawCard = view.screen === "withdraw" ? view.card : null;
   const withdrawAmountNum = parseFloat(withdrawAmt);
@@ -1290,11 +1045,8 @@ export default function VirtualCards() {
   });
 
   /*
-   * What the customer owes on a reversed card withdrawal, if anything.
-   *
-   * Shown at the top of the cards page because the restriction it describes blocks
-   * transfers, card funding and further withdrawals — and without it the only signal was a
-   * 403 on an action that worked yesterday. Available while restricted, deliberately.
+   * What the customer owes on a reversed card withdrawal, if anything. Shown at the top because the
+   * restriction blocks transfers, card funding and withdrawals; fetched while restricted.
    */
   const { data: recovery } = useQuery<any>({
     queryKey: ["/api/cards/recovery"],
@@ -1317,17 +1069,7 @@ export default function VirtualCards() {
 
   const kycTier = (user as any)?.kycTier ?? 0;
   /**
-   * Tier 2, matching what the SERVER actually requires.
-   *
-   * This was `kycTier >= 1`, while `POST /api/cards/create` refuses anything below
-   * Tier 2 with `KYC_TIER_REQUIRED`. So a Tier 1 customer was shown the "New Card"
-   * button, allowed all the way through the create screen — currency chosen, fees
-   * read, price on the button — and only then told they could not do it. That is
-   * the reported "trying to add card but getting error": the client was inviting an
-   * action the server was always going to refuse.
-   *
-   * A client-side gate that disagrees with the server is worse than no gate, so
-   * this now mirrors the server's threshold exactly.
+   * Tier 2, matching `POST /api/cards/create`, which refuses lower tiers with `KYC_TIER_REQUIRED`.
    */
   const MIN_CARD_TIER = 2;
   const canCreate = kycTier >= MIN_CARD_TIER;
@@ -1350,9 +1092,8 @@ export default function VirtualCards() {
   const { data: cards = [], isLoading } = useQuery<VirtualCard[]>({ queryKey: ["/api/cards"] });
 
   /*
-   * Is the "Add to Apple/Google Pay" guidance switched on? The operational kill-switch, separate
-   * from the per-card `tapToPayEligible` fact. On web this only decides whether to POINT the
-   * customer at the phone app — a card is added to a phone wallet on the phone, never here.
+   * The operational kill-switch for "Add to Apple/Google Pay" guidance, separate from per-card
+   * `tapToPayEligible`. On web it only decides whether to point the customer at the phone app.
    */
   const { data: walletProvisioning } = useQuery<{ enabled: boolean }>({
     queryKey: ["/api/cards/wallet-provisioning"],
@@ -1361,21 +1102,14 @@ export default function VirtualCards() {
   const allCards = Array.isArray(cards) ? cards : [];
 
   /*
-   * CARD LIFECYCLE SPLIT.
-   *
-   * A terminated card is DEAD — the issuer has DELETEd it and it can never
-   * transact again. Previously every card, terminated ones included, sat in the
-   * same swipeable carousel looking like a usable payment instrument.
-   *
-   * `liveCards` (active + frozen) are the customer's real cards and drive the
-   * carousel, totals and quick actions. Terminated cards move to a separate
-   * "Previous cards" section, from which they can be archived out of sight — the
-   * record is retained server-side for reconciliation either way.
+   * A terminated card has been deleted at the issuer and can never transact. `liveCards` (active
+   * and frozen) drive the carousel, totals and quick actions; terminated cards go to "Previous
+   * cards", where they can be archived. The record is kept server-side for reconciliation.
    */
   const liveCards = allCards.filter((c) => c.status !== "terminated");
   const terminatedCards = allCards.filter((c) => c.status === "terminated");
-  // The carousel indexes into liveCards, so keep the old name pointing at it to
-  // avoid resurrecting terminated cards in the swipe/quick-action paths.
+  // The carousel indexes into liveCards; the old name points at it so terminated cards stay out of
+  // the swipe and quick-action paths.
   const safeCards = liveCards;
 
   const invalidate = () => {
@@ -1385,8 +1119,8 @@ export default function VirtualCards() {
   };
 
   /**
-   * Server-quoted card pricing. The USD issuance price is converted at an FX rate
-   * only the server knows, so the client must not compute or assume it.
+   * Server-quoted card pricing. The USD price is converted at an FX rate only the server knows, so
+   * the client must not compute it.
    */
   const { data: pricing, isLoading: pricingLoading, isError: pricingError } = useQuery<{
     ngnPerUsd: number;
@@ -1401,15 +1135,9 @@ export default function VirtualCards() {
   /**
    * The live NGN→USD rate, from the server.
    *
-   * The rate is NEVER hardcoded here. The client is told `effectiveRate` at full
-   * precision and reproduces the server's arithmetic locally so the preview
-   * updates on every keystroke without a request per character — but the server
-   * recalculates from its own configuration when funding is confirmed, and
-   * rejects a preview built on a stale rate with FX_RATE_CHANGED.
-   *
-   * `staleTime: 0` with a refetch on mount: an operator can change the rate at
-   * any time, and showing a cached rate from an earlier visit is how a customer
-   * ends up confirming a number that is no longer true.
+   * Never hardcoded. The client gets `effectiveRate` at full precision and reproduces the server's
+   * arithmetic for a per-keystroke preview; the server recalculates on confirmation and rejects a
+   * stale preview with FX_RATE_CHANGED. `staleTime: 0` with a refetch on mount.
    */
   const { data: fx, isLoading: fxLoading, isError: fxError } = useQuery<{
     baseRate: number;
@@ -1427,12 +1155,8 @@ export default function VirtualCards() {
   });
 
   /**
-   * The conversion preview.
-   *
-   * Mirrors `quoteNgnToUsd` on the server exactly, including the 2dp rounding —
-   * if these two ever diverge the customer is shown one figure and charged
-   * another, so the rounding is deliberate and must stay in step with
-   * cards/fx.ts.
+   * The conversion preview. Mirrors `quoteNgnToUsd` in cards/fx.ts exactly, including the 2dp
+   * rounding, so the figure shown is the figure charged.
    */
   const fundNgn = parseFloat(fundAmt);
   const fundPreview = (() => {
@@ -1456,15 +1180,9 @@ export default function VirtualCards() {
   const maintenanceEveryDays = pricing ? pricing.maintenance[newCurrency].everyDays : null;
 
   /*
-   * The live issuance quote for the currency on screen.
-   *
-   * Separate from `["/api/cards/pricing"]`, which is a cached price list. This is the figure the
-   * customer is about to be charged, so it is re-fetched rather than cached: `staleTime: 0` and a
-   * refresh inside the server's TTL, so the number on screen and the number in the wallet debit
-   * cannot drift apart while a confirmation dialog sits open.
-   *
-   * Keyed on the selected currency, so switching NGN↔USD re-quotes rather than briefly showing
-   * the other card's price.
+   * The live issuance quote for the currency on screen. Separate from the cached
+   * `["/api/cards/pricing"]` list: `staleTime: 0` and a refresh inside the server's TTL, so the
+   * price shown matches the debit. Keyed on currency so switching NGN↔USD re-quotes.
    */
   const { data: issuanceQuote, isLoading: quoteLoading } = useQuery<IssuanceQuote>({
     queryKey: ["/api/cards/issuance-quote", newCurrency],
@@ -1522,22 +1240,15 @@ export default function VirtualCards() {
   }, [issuanceQ.data]);
 
   /*
-   * The transaction PIN for card creation.
+   * The transaction PIN for card creation, which debits a non-refundable fee and, for a dollar
+   * card, starts a monthly charge.
    *
-   * `POST /api/cards/create` now carries `requirePinForDebit`, because issuing a card debits a
-   * non-refundable fee and — for a dollar card — starts a recurring monthly charge. It was the
-   * last money-out route in the product with no PIN on it.
-   *
-   * The field is `pin`, NOT `transferPin`. Termination reads `transferPin` because it calls
-   * `checkPinForDebit` directly; the `requirePinForDebit` middleware reads `req.body.pin`.
-   * Sending the wrong key here would produce `PIN_REQUIRED` on a screen where the customer had
-   * plainly just typed one, which is close to unbisectable from the outside.
+   * The field is `pin`, not `transferPin`: the `requirePinForDebit` middleware reads
+   * `req.body.pin`, while termination calls `checkPinForDebit` directly with `transferPin`.
    */
   /*
-   * Whether the card section has been opened with the transaction PIN this visit.
-   *
-   * Component state, not storage, and that is the point: navigating away unmounts the page, so
-   * coming back asks again. Persisting it would turn "on entry" into "once, ever".
+   * Whether the card section has been opened with the transaction PIN this visit. Component state,
+   * so navigating away unmounts it and coming back asks again.
    */
   const [cardsUnlocked, setCardsUnlocked] = useState(false);
 
@@ -1556,12 +1267,9 @@ export default function VirtualCards() {
         // USD only. The server ignores it for naira rather than refusing, so an older client keeps working.
         ...(newCurrency === "USD" ? { network: newNetwork } : {}),
         /*
-         * What we showed the customer, in naira.
-         *
-         * The server recomputes independently and refuses with 409 CARD_PRICE_CHANGED if it
-         * disagrees, so a rate change between preview and confirmation cannot charge a price
-         * nobody saw. A check, not an instruction — the server never uses this value as the
-         * amount. Same contract as `expectedUsd` on the funding path.
+         * The naira amount shown to the customer. The server recomputes and refuses with 409
+         * CARD_PRICE_CHANGED if it disagrees, and never uses this value as the amount. Same
+         * contract as `expectedUsd` on the funding path.
          */
         ...(issuanceQuote ? { expectedNgn: issuanceQuote.amountNgn } : {}),
       }, { idempotencyKey: requestKey }).then((r) => r.json());
@@ -1594,11 +1302,9 @@ export default function VirtualCards() {
     },
     onError: (e: any) => {
       /*
-       * The price moved between preview and confirmation.
-       *
-       * Handled distinctly because the fix is "look at the new number", not "try again" — the
-       * generic retry copy would have the customer re-submitting against a price that will keep
-       * being rejected. Mirrors the FX_RATE_CHANGED branch on the funding mutation.
+       * The price moved between preview and confirmation. Handled separately because the customer
+       * must review the new number; retrying would keep being rejected. Mirrors FX_RATE_CHANGED on
+       * funding.
        */
       if (e?.code === "CARD_PRICE_CHANGED") {
         setConfirmCreate(false);
@@ -1628,9 +1334,8 @@ export default function VirtualCards() {
   });
 
   /*
-   * Termination is irreversible at the issuer, so it carries a transaction-PIN
-   * step-up (the server requires it whenever the customer has a PIN set) and a
-   * two-stage confirmation in the UI. It is never a one-tap action.
+   * Termination is irreversible at the issuer, so it needs the transaction PIN (whenever the
+   * customer has one) and a two-stage confirmation.
    */
   const terminateMutation = useMutation({
     mutationFn: ({
@@ -1661,10 +1366,8 @@ export default function VirtualCards() {
   });
 
   /*
-   * Archive is a PRESENTATION action on an already-terminated card: it hides it
-   * from this list. It is deliberately separate from termination and never
-   * described as deleting the card, because the issuer record and our own
-   * transaction history both remain.
+   * Archive only hides an already-terminated card from this list. It is never described as deleting
+   * the card: the issuer record and our transaction history remain.
    */
   const archiveMutation = useMutation({
     mutationFn: (cardId: string) => apiRequest("POST", `/api/cards/${cardId}/archive`).then((r) => r.json()),
@@ -1692,30 +1395,15 @@ export default function VirtualCards() {
       apiRequest("POST", `/api/cards/${cardId}/fund`, {
         amountNgn: amount,
         /*
-         * The transaction PIN, sent WITH the debit — or a passkey grant nonce
-         * as an alternative (see PinConfirmSheet's `webauthnScope`). The
-         * server's `requirePinForDebit` accepts either through
-         * `checkPinForDebit`.
-         *
-         * This was missing entirely, and its absence broke funding for every
-         * customer who had a PIN: the route is wrapped in `requirePinForDebit`,
-         * which reads `req.body.pin`, so every attempt was refused with
-         * `PIN_REQUIRED` and surfaced as a generic failure. The old code verified
-         * a PIN through `/api/pin/verify` and then posted without it — a check the
-         * server never saw, and a gate the client never satisfied.
-         *
-         * Sending it here means the server verifies it exactly once, as part of
-         * the operation it authorises, so one attempt is spent per real attempt.
+         * The transaction PIN, sent with the debit, or a passkey grant nonce instead (see
+         * PinConfirmSheet's `webauthnScope`). `requirePinForDebit` reads `req.body.pin` and accepts
+         * either via `checkPinForDebit`, so one attempt is spent per real attempt.
          */
         ...(pin ? { pin } : {}),
         ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
         /*
-         * What we showed the customer.
-         *
-         * The server recalculates independently and refuses if it disagrees, so
-         * the customer can never be charged against a rate they did not see. This
-         * is a check, not an instruction — the server does not use this value for
-         * anything except comparison.
+         * What we showed the customer. The server recalculates and refuses if it disagrees; it uses
+         * this value only for comparison.
          */
         ...(expectedUsd === undefined ? {} : { expectedUsd }),
       }, {
@@ -1730,21 +1418,10 @@ export default function VirtualCards() {
       closePinPrompt();
 
       /*
-       * ── A 202 is not a card ─────────────────────────────────────────────────
-       *
-       * The server answers `202 FUNDING_CONFIRMING` when the issuer did not state an outcome:
-       * the wallet debit is KEPT, the card is deliberately NOT credited, and a reconciliation
-       * row is queued. The body is `{ code, message }` — not a card.
-       *
-       * `throwIfResNotOk` only throws for `!res.ok`, and 202 is ok, so that envelope used to
-       * flow straight into `setView({ card: updated })`. The detail screen then read
-       * `parseFloat(undefined)` for the balance and `undefined` for the currency, and rendered
-       * the customer's card as **"₦NaN"** — on a card that may well be USD — with no toast,
-       * because `updated.alertsEnabled` was undefined too. Correct debit, no explanation, NaN.
-       *
-       * And this is the ORDINARY path, not an edge case: every funding observed against the
-       * issuer's sandbox answers PROCESSING for both currencies. So it is handled first, the
-       * open card is left exactly as it was, and the customer is told plainly.
+       * A 202 is not a card. `202 FUNDING_CONFIRMING` means the issuer gave no outcome: the wallet
+       * debit stands, the card is not credited, and a reconciliation row is queued. The body is `{
+       * code, message }`. `throwIfResNotOk` does not throw on 202, so check it first. This is the
+       * usual path: the issuer's sandbox answers PROCESSING for both currencies.
        */
       if (updated?.code === "FUNDING_CONFIRMING") {
         toast({
@@ -1756,9 +1433,8 @@ export default function VirtualCards() {
               "please do not repeat this funding.",
         });
         /*
-         * Back to the card the customer was funding — read from `view`, not from the
-         * response, because the response is not a card. The balance shown is the one the
-         * server still holds, which is the truthful answer: nothing has been credited yet.
+         * Back to the card being funded, read from `view` because the response is not a card. Its
+         * balance is still the server's, since nothing has been credited yet.
          */
         if (view.screen === "fund") setView({ screen: "detail", card: view.card });
         return;
@@ -1766,13 +1442,8 @@ export default function VirtualCards() {
 
       if (updated.alertsEnabled) {
         /*
-         * The conversion line is USD-ONLY.
-         *
-         * `conversion` is returned for NGN fundings too, built from `passThroughNgnQuote`
-         * where `amountUsd` is the naira figure and `effectiveRate` is 1. Printed through the
-         * old unconditional template, funding an NGN card with ₦5,000 toasted
-         * "$5000.00 added at ₦1.00/$" — a dollar sign on naira, and a 1:1 "rate" for a
-         * conversion the customer never made.
+         * The conversion line is USD only. `conversion` is also returned for NGN fundings, with the
+         * naira figure in `amountUsd` and `effectiveRate` 1.
          */
         const convertedUsd =
           updated.currency === "USD" && updated.conversion
@@ -1786,20 +1457,14 @@ export default function VirtualCards() {
       const code = e?.body?.code ?? e?.code;
 
       /*
-       * PIN failures stay ON the PIN prompt.
-       *
-       * Dismissing the sheet and showing a toast would lose the amount the
-       * customer already entered and give them nowhere to retype the PIN, so a
-       * single mistyped digit would mean starting the whole flow again.
+       * PIN failures stay on the PIN prompt, so the customer keeps the amount entered and can
+       * retype the PIN.
        */
       if (handlePinError(e, code)) return;
 
       /*
-       * The rate moved between preview and confirmation.
-       *
-       * Handled distinctly because the fix is "look at the new number", not "try
-       * again" — the generic retry copy would have the customer re-submitting
-       * against a rate that will keep being rejected.
+       * The rate moved between preview and confirmation. Handled separately because retrying
+       * against it would keep being rejected.
        */
       if (code === "FX_RATE_CHANGED") {
         closePinPrompt();
@@ -1818,10 +1483,8 @@ export default function VirtualCards() {
 
   const withdrawMutation = useMutation({
     /*
-     * The PIN travels WITH the withdrawal, never verified separately first — the server
-     * checks it once as part of the debit. `pin` and `webauthnAuthorization` are optional
-     * in the signature because exactly one of them is present: a customer who authorised
-     * with a passkey sends a grant instead of digits.
+     * The PIN travels with the withdrawal and the server checks it once as part of the debit. `pin`
+     * and `webauthnAuthorization` are optional because exactly one is present.
      */
     mutationFn: ({
       cardId,
@@ -1841,13 +1504,9 @@ export default function VirtualCards() {
         `/api/cards/${cardId}/withdraw`,
         {
           /*
-           * The amount is declared in the CARD's currency, by field name.
-           *
-           * This sent `amountUsd` unconditionally. The route reads
-           * `amountUsd ?? amountNgn ?? amount` to decide the unit and then has
-           * `withdrawFromCard` refuse a currency it was not expecting, so every naira
-           * withdrawal attempted from the web app was rejected as `CURRENCY_MISMATCH`.
-           * The mobile app already sends the correct field; this brings web into line.
+           * The amount is declared in the card's currency, by field name. The route reads
+           * `amountUsd ?? amountNgn ?? amount` for the unit and `withdrawFromCard` refuses a
+           * mismatch as `CURRENCY_MISMATCH`. Matches mobile.
            */
           ...(currency === "NGN" ? { amountNgn: amount } : { amountUsd: amount }),
           ...(pin ? { pin } : {}),
@@ -1860,18 +1519,14 @@ export default function VirtualCards() {
       setWithdrawAmt("");
       closePinPrompt();
       /*
-       * The withdraw route nests the card under `card` — unlike freeze/unfreeze/fund, which
-       * spread it. This previously did `setView({ card: updated })` with the whole envelope,
-       * so the detail screen was handed an object whose `.status` and `.balance` were
-       * undefined.
+       * The withdraw route nests the card under `card`, unlike freeze/unfreeze/fund, which spread
+       * it.
        */
       if (result?.card) setView({ screen: "detail", card: result.card });
 
       /*
-       * And say whether the money has actually arrived. `pending` means the issuer has
-       * ACCEPTED the withdrawal, not settled it — for a Swerv USD card that is every
-       * withdrawal, since settlement arrives later on a webhook. Reporting it as done sends
-       * the customer to look for money that is not there yet.
+       * `pending` means the issuer accepted the withdrawal, not settled it. For a Swerv USD card
+       * that is every withdrawal; settlement arrives later on a webhook.
        */
       const naira =
         typeof result?.amountNgn === "number"
@@ -1882,10 +1537,8 @@ export default function VirtualCards() {
           ? {
               title: "Withdrawal on its way",
               /*
-               * "once your card issuer confirms" — twice — made the customer wait on a third
-               * party's decision for money they had already asked PulsePay to move. The mobile
-               * equivalent was corrected months ago; this copy is the same sentence and was
-               * missed because the voice test only ever walked the mobile app. It walks both now.
+               * Say what PulsePay is doing with the money, without making the customer wait on a
+               * third party. Matches the mobile copy.
                */
               description: naira
                 ? `${naira} will be credited to your wallet shortly.`
@@ -1899,17 +1552,14 @@ export default function VirtualCards() {
     },
     onError: (e: any) => {
       /*
-       * Two codes deserve their own words. A 409 means a withdrawal is still settling and
-       * this one will be possible shortly — the customer has done nothing wrong. And
-       * `WITHDRAWAL_UNDER_REVIEW` carries `retryable: false`: the issuer may already have
-       * moved the money, so "try again" is the one instruction that could cost them twice.
+       * A 409 means a withdrawal is still settling and this one will be possible shortly.
+       * `WITHDRAWAL_UNDER_REVIEW` carries `retryable: false`: the issuer may already have moved the
+       * money, so retrying could cost the customer twice.
        */
       const code = e?.code ?? e?.body?.code;
       /*
-       * A PIN rejection keeps the customer on the keypad with the attempt budget shown,
-       * rather than closing the sheet and reporting it as a failed withdrawal. Same
-       * handling the fund path already had — the route is PIN-gated now, so this path
-       * needs it too.
+       * A PIN rejection keeps the customer on the keypad with the attempt budget shown, as on the
+       * fund path.
        */
       if (handlePinError(e, code)) return;
       closePinPrompt();
@@ -1945,38 +1595,29 @@ export default function VirtualCards() {
     onError: (e: any) => toast({ title: "Update failed", description: toUserMessage(e, "card"), variant: "destructive" }),
   });
 
-  // ── Card PIN state ────────────────────────────────────────────────────────
   const [cardPinStep, setCardPinStep] = useState<"enter" | "confirm" | "success">("enter");
   const [cardPinValue, setCardPinValue] = useState("");
   const [cardPinConfirm, setCardPinConfirm] = useState("");
   const [cardPinLoading, setCardPinLoading] = useState(false);
   const [cardPinError, setCardPinError] = useState("");
   /**
-   * Whether the ISSUER accepted the card PIN, as opposed to PulsePay storing it alone.
+   * Whether the issuer accepted the card PIN, as opposed to PulsePay storing it alone.
    *
-   * Confirms the success copy. The card itself now carries `issuerHoldsPin`, so the customer
-   * is told before choosing a PIN rather than after — this state only records what the set
-   * response actually reported, which is the stronger evidence of the two.
-   *
-   * Defaults true so an older server that sends neither field behaves as it used to rather
-   * than telling everyone their PIN is PulsePay-only.
+   * Records what the set response reported and drives the success copy. Defaults true so an older
+   * server that sends neither field behaves as before.
    */
   const [issuerHoldsPin, setIssuerHoldsPin] = useState(true);
   /**
-   * The pre-payment confirmation on the create screen.
-   *
-   * Creating a card is an immediate, non-refundable wallet debit AND it starts a recurring
-   * charge. The maintenance fee used to sit in a grey paragraph above the button competing
-   * with four other sentences; a recurring commitment belongs beside the tap that begins it,
-   * and this is the last point at which cancelling costs nothing.
+   * The pre-payment confirmation on the create screen. Creating a card is an immediate
+   * non-refundable debit and starts a recurring charge, so both are shown beside the button.
    */
   const [confirmCreate, setConfirmCreate] = useState(false);
-  /** Weak-PIN advisory for the chosen card PIN. Warns, never blocks — see below. */
+  /** Weak-PIN advisory for the chosen card PIN. Warns, never blocks. */
   const [cardPinWarning, setCardPinWarning] = useState("");
   const [spendLimitInput, setSpendLimitInput] = useState("");
 
 
-  // ── Card Transaction History (card-specific, not shown on dashboard) ───────
+  // Card transaction history, shown only here and not on the dashboard.
   const detailCardId = view.screen === "detail" ? view.card.cardId : null;
   const { data: cardHistory = [], isLoading: cardHistoryLoading } = useQuery<any[]>({
     queryKey: ["/api/cards", detailCardId, "transactions"],
@@ -1989,7 +1630,6 @@ export default function VirtualCards() {
     staleTime: 30_000,
   });
 
-  // ── Merchant Token Management ──────────────────────────────────────────────
   const activeCardId = view.screen === "merchants" ? view.card.cardId : null;
 
   const { data: merchantTokens = [], isLoading: merchantsLoading, refetch: refetchMerchants } = useQuery<MerchantToken[]>({
@@ -2017,17 +1657,12 @@ export default function VirtualCards() {
   });
 
   /**
-   * The customer entered four digits. Send them WITH the action they authorise.
-   *
-   * Both branches post the PIN to the endpoint doing the work, so the server
-   * verifies it once as part of that work. Nothing here checks the PIN itself —
-   * a client-side check would prove nothing and, as the old flow showed, silently
-   * diverge from what the server actually requires.
+   * The customer entered four digits. Send them with the action they authorise, so the server
+   * verifies them once as part of that work. Nothing here checks the PIN itself.
    */
   /**
-   * Authorised by EITHER a typed PIN or a passkey grant nonce — mirroring
-   * mobile's `card-detail.tsx` handlers, which accept the identical either/or
-   * from `PinStepUp`.
+   * Authorised by either a typed PIN or a passkey grant nonce, mirroring the handlers in mobile's
+   * `card-detail.tsx`.
    */
   const submitPin = async (pin?: string, webauthnAuthorization?: string) => {
     if (!pinAction) return;
@@ -2083,10 +1718,9 @@ export default function VirtualCards() {
         closePinPrompt();
         setCardPinError("");
         /*
-         * Remember whether the ISSUER took the PIN. Swerv documents its PIN endpoint for NGN
-         * Verve cards only, so a USD card comes back `NOT_SUPPORTED` and the PIN governs
-         * PulsePay's own checks alone. Promising ATM and POS use in that case is a promise
-         * the customer discovers is false at a cash machine.
+         * Remember whether the issuer took the PIN. Swerv documents its PIN endpoint for NGN Verve
+         * cards only, so a USD card returns `NOT_SUPPORTED` and the PIN governs PulsePay's own
+         * checks alone.
          */
         setIssuerHoldsPin(data?.issuerPin !== "NOT_SUPPORTED");
         setCardPinStep("success");
@@ -2139,11 +1773,8 @@ export default function VirtualCards() {
   };
 
   /*
-   * Rendered into the two screens that can raise it (fund and detail).
-   *
-   * Declared once rather than duplicated: the sheet is `position: fixed`, so where
-   * in the tree it mounts makes no visual difference, but two copies of the props
-   * would be two places to keep the wiring correct.
+   * Rendered into the two screens that can raise it (fund and detail). Declared once; the sheet is
+   * `position: fixed`, so where it mounts makes no visual difference.
    */
   const pinSheet = (
     <PinConfirmSheet
@@ -2175,10 +1806,8 @@ export default function VirtualCards() {
       onConfirm={(pin) => submitPin(pin)}
       onCancel={closePinPrompt}
       /*
-       * No passkey shortcut for setting a card PIN. The server issues WebAuthn
-       * grants against specific scopes (`card_fund`, `card_reveal`, …); there is no
-       * scope for this action, and borrowing one would be asking the server to
-       * accept a credential issued for a different purpose.
+       * No passkey shortcut for setting a card PIN. WebAuthn grants are issued per scope
+       * (`card_fund`, `card_reveal`, …) and there is no scope for this action.
        */
       webauthnScope={
         pinAction?.kind === "fund"
@@ -2194,36 +1823,10 @@ export default function VirtualCards() {
   );
 
   /*
-   * The blanket PIN gate that used to live here has been removed.
-   *
-   * It asked for a PIN before the customer had chosen to do anything, so the PIN
-   * authorised nothing specific — and being client-side, it protected nothing
-   * either: `/api/cards/:id/reveal` was reachable with a session cookie alone.
-   * Both endpoints that warrant a PIN now enforce it server-side, and
-   * `PinConfirmSheet` collects it at the point of the action. See `pinAction`.
-   */
-
-  /*
-   * ── AND IT IS BACK, BY REQUEST, BUILT TO ANSWER BOTH OBJECTIONS ─────────────────
-   *
-   * Asked for twice, explicitly: entering the card section must ask for the transaction PIN,
-   * for customers who already have one. The objections above were fair and are not a reason
-   * to refuse — they are the specification.
-   *
-   *   • "A prompt that names no action teaches people to type their PIN whenever a screen
-   *     asks." Answered by naming what is behind it — card numbers, balances, spending
-   *     controls — rather than asking to authorise "access".
-   *   • "Worth nothing, it is a branch in JavaScript." True as a SECURITY boundary, which is
-   *     why every endpoint that matters stays gated on the server; `/reveal`, `/fund`,
-   *     `/withdraw` and terminate are untouched by this and remain the real controls. But the
-   *     threat this answers is a person holding an unlocked laptop or reading over a
-   *     shoulder, and against them a screen that will not open is the whole defence.
-   *
-   * So it is a privacy screen over sensitive financial information, and it is documented as
-   * one so nobody later mistakes it for the thing protecting the card data.
-   *
-   * Only for customers who have a PIN — otherwise it would lock somebody out of their own
-   * cards with nothing to type.
+   * Entering the card section asks for the transaction PIN, for customers who have one. This is a
+   * privacy screen against someone at an unlocked laptop, not a security boundary: `/reveal`,
+   * `/fund`, `/withdraw` and terminate stay gated on the server. It names what is behind it (card
+   * numbers, balances, controls) so it never asks to authorise mere "access".
    */
   if (hasPin && !cardsUnlocked) {
     return (
@@ -2233,7 +1836,6 @@ export default function VirtualCards() {
     );
   }
 
-  /* ── CONNECTED SUBSCRIPTIONS / MERCHANT CONTROLS SCREEN ── */
   if (view.screen === "merchants") {
     const card = view.card;
     const activeTokens = merchantTokens.filter(t => t.status !== "revoked");
@@ -2291,7 +1893,7 @@ export default function VirtualCards() {
                     className="bg-card border border-border/60 rounded-2xl p-4 flex items-center gap-4"
                     data-testid={`merchant-token-${token.id}`}
                   >
-                    {/* Brand avatar — known merchants get their branded emoji, unknowns get a generic link icon */}
+                    {/* Brand avatar: emoji for known merchants, a generic link icon otherwise */}
                     <div
                       className="w-12 h-12 rounded-xl flex items-center justify-center text-lg font-bold shrink-0"
                       style={{ background: brand.bg, color: brand.text }}
@@ -2335,7 +1937,7 @@ export default function VirtualCards() {
           </p>
         </div>
 
-        {/* ── Revoke Confirm Dialog ── */}
+        {/* Revoke confirmation dialog */}
         {revokeTarget && (
           <div
             className="fixed inset-0 bg-black/50 z-50 flex items-end justify-center p-0 sm:items-center sm:p-4"
@@ -2398,7 +2000,6 @@ export default function VirtualCards() {
     );
   }
 
-  /* ── FUND SCREEN ── */
   if (view.screen === "fund") {
     const card = view.card;
     const isUsd = card.currency === "USD";
@@ -2411,9 +2012,8 @@ export default function VirtualCards() {
             <div className="space-y-1">
               <Label>Amount</Label>
               {/*
-                The shared amount field — see components/CurrencyInput.tsx. Funding is debited
-                from the naira wallet even for a USD card (the FX preview below converts), so
-                this one is NGN regardless of the card's currency.
+                The shared amount field (components/CurrencyInput.tsx). Funding debits the naira
+                wallet even for a USD card, so this is always NGN.
               */}
               <CurrencyInput
                 placeholder="e.g. 5,000"
@@ -2437,18 +2037,9 @@ export default function VirtualCards() {
             </div>
 
             {/*
-              CONVERSION PREVIEW.
-
-              The screen used to say "FX spread applied. Final USD amount shown
-              after confirmation." — i.e. it asked the customer to convert an
-              unknown amount of money at an undisclosed rate and find out
-              afterwards. The rate and the dollars now appear as soon as an amount
-              is typed, and the same numbers are repeated on the button, so there
-              is no point in the flow where the customer does not know what they
-              are buying.
-
-              The preset buttons write into the same `fundAmt` state, so they get
-              the preview for free rather than through a second code path.
+              Conversion preview. The rate and dollar amount appear as soon as an amount is typed
+              and are repeated on the button. The preset buttons write into the same `fundAmt`
+              state.
             */}
             {isUsd && (
               <div className="rounded-2xl border border-border/60 bg-card px-4 py-3.5" data-testid="fx-preview">
@@ -2457,9 +2048,7 @@ export default function VirtualCards() {
                     <Loader2 className="w-3.5 h-3.5 animate-spin" /> Fetching today's rate…
                   </div>
                 ) : fxError || !fx ? (
-                  /* Never guess a rate on the client. If the server cannot quote
-                     one, say so and refuse rather than showing a plausible
-                     number. */
+                  /* Never guess a rate on the client. If the server cannot quote one, refuse. */
                   <p className="text-sm text-destructive">
                     Could not load the exchange rate. Please try again in a moment.
                   </p>
@@ -2516,12 +2105,10 @@ export default function VirtualCards() {
                 (isUsd && (!fx || !fundPreview?.acceptable))
               }
               /*
-                Open the PIN prompt — the amount and the rate are already validated
-                by the `disabled` guard above, so the PIN is only ever asked for
-                once there is a real, valid debit to authorise. Asking earlier meant
-                an amount mistake surfaced as a PIN error and spent a real attempt
-                against the 24-hour money-out lockout.
-              */
+               * Opens the PIN prompt. The `disabled` guard above has already validated amount and
+               * rate, so an amount mistake never spends a PIN attempt against the 24-hour money-out
+               * lockout.
+               */
               onClick={() =>
                 setPinAction({
                   kind: "fund",
@@ -2530,9 +2117,8 @@ export default function VirtualCards() {
                   // Only sent for USD, where a rate exists to disagree about.
                   ...(isUsd && fundPreview ? { expectedUsd: fundPreview.amountUsd } : {}),
                   /*
-                   * The exact thing the PIN authorises, in the customer's terms.
-                   * Built here because this is the only place that knows both the
-                   * naira debit and the dollars it becomes.
+                   * What the PIN authorises, in the customer's terms. Built here because only this
+                   * place knows both the naira debit and the dollars it becomes.
                    */
                   summary: isUsd && fundPreview
                     ? `Fund your card with ₦${fundNgn.toLocaleString("en-NG")} — $${fundPreview.amountUsd.toFixed(2)} at ₦${fx?.effectiveRate.toFixed(2)}/$1.`
@@ -2542,11 +2128,7 @@ export default function VirtualCards() {
               data-testid="button-confirm-fund"
             >
               {fundMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <ArrowDownLeft className="w-4 h-4 mr-2" />}
-              {/*
-                The button names what the customer GETS, not what they pay.
-                "Fund ₦5,000" describes the debit; the point of this screen is
-                the dollars arriving on the card.
-              */}
+              {/* The button names the dollars arriving on the card, not the naira debit. */}
               {isUsd
                 ? fundPreview
                   ? `Fund Card — $${fundPreview.amountUsd.toFixed(2)}`
@@ -2554,8 +2136,7 @@ export default function VirtualCards() {
                 : `Fund ₦${fundAmt ? Number(fundAmt).toLocaleString() : "0"}`}
             </Button>
 
-            {/* Final summary, repeated immediately above the action so the three
-                facts are on screen together at the moment of commitment. */}
+            {/* Final summary, repeated just above the action. */}
             {isUsd && fundPreview?.acceptable && fx && (
               <div className="rounded-xl bg-muted/50 px-3.5 py-3 space-y-1.5" data-testid="fund-summary">
                 <div className="flex justify-between text-xs">
@@ -2576,14 +2157,15 @@ export default function VirtualCards() {
             )}
           </div>
         </div>
-        {/* The PIN prompt, raised by the Fund button once the amount and rate
-            are already valid. See `pinAction`. */}
+        {/*
+          The PIN prompt, raised by the Fund button once the amount and rate are valid. See
+          `pinAction`.
+        */}
         {pinSheet}
       </Layout>
     );
   }
 
-  /* ── WITHDRAW SCREEN ── */
   if (view.screen === "withdraw") {
     const card = view.card;
     const isUsd = card.currency === "USD";
@@ -2597,13 +2179,9 @@ export default function VirtualCards() {
             <div className="space-y-1">
               <Label>Amount {isUsd ? "($)" : "(₦)"}</Label>
               {/*
-                The shared amount field, in the CARD's currency — so a USD card gets a `$`
-                prefix and no words preview, because `amountToWords` spells naira.
-
-                `max` goes with `type="number"`, and like the `min` it replaced it was enforcing
-                nothing: `max` only participates in native form validation and this field is not
-                in a submitting form. The over-balance guard that does the work is on the button
-                below (`parseFloat(withdrawAmt) > parseFloat(card.balance)`), and it is unchanged.
+                The shared amount field, in the card's currency, so a USD card gets a `$` prefix and
+                no words preview (`amountToWords` spells naira). `max` does nothing outside a
+                submitting form; the over-balance guard is on the button below.
               */}
               <CurrencyInput
                 placeholder={`Max ${maxStr}`}
@@ -2613,10 +2191,8 @@ export default function VirtualCards() {
                 data-testid="input-withdraw-amount"
               />
               {/*
-                The real quote. This said "Converted to ₦ at the current spot rate" — no
-                rate, no fee, no naira figure — so the customer committed a dollar amount
-                with no idea what they would receive, and "spot rate" was not even accurate
-                because a conversion fee comes off the proceeds.
+                The server's quote, with rate, fee and naira figure. A conversion fee comes off the
+                proceeds.
               */}
               {isUsd && withdrawPreview?.conversion ? (
                 <div className="rounded-xl border border-border/60 bg-muted/30 p-3 space-y-1.5" data-testid="withdraw-fx-preview">
@@ -2651,10 +2227,10 @@ export default function VirtualCards() {
               variant="outline"
               disabled={!withdrawAmt || parseFloat(withdrawAmt) <= 0 || parseFloat(withdrawAmt) > parseFloat(card.balance) || withdrawMutation.isPending}
               /*
-                Opens the PIN sheet rather than withdrawing. The route is gated with
-                `requirePinForDebit(getUserId, "card_withdraw")`, so the money moves from
-                `submitPin`, not from here — see the `withdraw` variant on `pinAction`.
-              */
+               * Opens the PIN sheet rather than withdrawing. The route requires
+               * `requirePinForDebit(getUserId, "card_withdraw")`, so the money moves from
+               * `submitPin`. See the `withdraw` variant on `pinAction`.
+               */
               onClick={() =>
                 setPinAction({
                   kind: "withdraw",
@@ -2662,10 +2238,8 @@ export default function VirtualCards() {
                   amount: parseFloat(withdrawAmt),
                   currency: isUsd ? "USD" : "NGN",
                   /*
-                   * The summary is the sentence the customer authorises with their PIN, so its
-                   * currency has to be the card's. It read `Move $X` for every card, which put a
-                   * dollar sign on a naira amount on the one screen where the figure being
-                   * approved must be unambiguous.
+                   * The summary is what the customer authorises with their PIN, so it uses the
+                   * card's currency.
                    */
                   summary: `Move ${
                     isUsd
@@ -2685,20 +2259,13 @@ export default function VirtualCards() {
     );
   }
 
-  /* ── CARD PIN SCREEN ── */
   if (view.screen === "card-pin") {
     const card = view.card;
-    // `hasCardPin`, not `cardPinHash`: `toSafeCard` strips the hash and derives
-    // this flag, so the old read was permanently false and this screen always
-    // offered to "set" a PIN even immediately after one had been set.
+    // `hasCardPin`, not `cardPinHash`: `toSafeCard` strips the hash and derives this flag.
     const hasCardPin = !!card.hasCardPin;
     /*
-     * Whether a terminal would ever ask for this PIN, known BEFORE the customer chooses one.
-     *
-     * `!== false` rather than a truthy check, deliberately: an older server that does not send
-     * the field leaves it `undefined`, and the right behaviour there is the previous one —
-     * assume the issuer holds a PIN — rather than telling every customer their PIN is
-     * PulsePay-only because a field is missing.
+     * Whether a terminal would ever ask for this PIN, known before the customer chooses one. `!==
+     * false` because an older server omits the field, and then we assume the issuer holds a PIN.
      */
     const issuerPinOnCard = card.issuerHoldsPin !== false;
 
@@ -2707,13 +2274,8 @@ export default function VirtualCards() {
         if (cardPinValue.length !== 4) { setCardPinError("Enter all 4 digits"); return; }
         setCardPinError("");
         /*
-         * Advisory only, from the shared policy module so it says exactly what
-         * mobile and the server say. The card PIN — the one typed into ATMs and
-         * shop terminals — had no weakness check at all, while the transaction PIN
-         * has warned about 0000 / 1234 / 1212 / birth years for a long time.
-         *
-         * Warns, never blocks: the server does not refuse a weak PIN either, and a
-         * web-only rule would mean a PIN settable on mobile but not here.
+         * Advisory only, from the shared policy module, so it matches mobile and the server. Warns,
+         * never blocks: the server accepts a weak PIN too.
          */
         setCardPinWarning(describePinWeakness(cardPinValue) ?? "");
         setCardPinStep("confirm");
@@ -2727,13 +2289,9 @@ export default function VirtualCards() {
       }
       setCardPinError("");
       /*
-       * Both entries match, so the card PIN is chosen. Now ask for the transaction
-       * PIN, which is what actually authorises the change server-side.
-       *
-       * This step did not exist: the request went straight out with `{ pin }` only
-       * and came back PIN_REQUIRED every single time, so a card PIN could never be
-       * set from the web at all. Mobile's equivalent is the `'authorise'` step in
-       * card-detail.tsx, and the wording here deliberately matches it.
+       * Both entries match, so the card PIN is chosen. Now ask for the transaction PIN, which
+       * authorises the change server-side. Matches the `'authorise'` step in mobile's
+       * card-detail.tsx.
        */
       setPinAction({
         kind: "set-card-pin",
@@ -2749,8 +2307,9 @@ export default function VirtualCards() {
 
     return (
       <Layout title="Card PIN" onBack={() => setView({ screen: "detail", card })}>
-        {/* The transaction-PIN sheet that authorises the change. This screen
-            returns early, so it needs its own mount point. */}
+        {/*
+          The transaction-PIN sheet. This screen returns early, so it needs its own mount point.
+        */}
         {pinSheet}
         <div className="max-w-sm mx-auto">
 
@@ -2762,9 +2321,8 @@ export default function VirtualCards() {
               <div className="text-center">
                 <h2 className="text-2xl font-bold mb-2">Card PIN {hasCardPin ? "Updated" : "Set"}!</h2>
                 {/*
-                  Only promise terminal use when the issuer actually took the PIN. Swerv
-                  documents its PIN endpoint for NGN Verve cards only, so a USD card is
-                  PulsePay-side — and a customer told otherwise finds out at a cash machine.
+                  Only promise terminal use when the issuer took the PIN. Swerv documents its PIN
+                  endpoint for NGN Verve cards only, so a USD card PIN is PulsePay-side.
                 */}
                 <p className="text-muted-foreground text-sm">
                   {issuerHoldsPin
@@ -2787,11 +2345,8 @@ export default function VirtualCards() {
                 </h2>
                 <p className="text-sm text-muted-foreground mt-1">
                   {/*
-                    The promise is made BEFORE the PIN is chosen, and only when it is true.
-                    This said "Used for POS, ATM & online purchases" unconditionally, which
-                    for a USD card is wrong: Swerv hold no PIN for those products, so no
-                    terminal will ever ask for it. The customer used to find that out on the
-                    success screen, having already chosen and confirmed a PIN.
+                    Promise terminal use before the PIN is chosen, and only when true. Swerv holds
+                    no PIN for USD cards, so no terminal will ask for one.
                   */}
                   {cardPinStep === "confirm"
                     ? "Re-enter your PIN to confirm"
@@ -2801,10 +2356,9 @@ export default function VirtualCards() {
                 </p>
                 {cardPinStep === "enter" && !issuerPinOnCard && (
                   /*
-                    Stated plainly rather than hinted at. A customer setting a PIN on a
-                    card-not-present product should know it is not a terminal PIN before they
-                    invent one they expect to type into an ATM.
-                  */
+                   * A card-not-present product should say up front that its PIN is not a terminal
+                   * PIN.
+                   */
                   <div
                     className="mt-4 rounded-2xl border border-border bg-muted/40 px-4 py-3 text-left"
                     data-testid="text-card-pin-issuer-notice"
@@ -2885,7 +2439,6 @@ export default function VirtualCards() {
     );
   }
 
-  /* ── CARD CONTROLS SCREEN ── */
   if (view.screen === "card-controls") {
     const card = view.card;
     const onlineEnabled = card.onlinePaymentsEnabled ?? true;
@@ -2972,8 +2525,8 @@ export default function VirtualCards() {
               </div>
               <div className="flex gap-2">
                 {/*
-                  A dollar limit, so `currency="USD"`: `$` prefix, no naira words. The wrapper
-                  takes `flex-1` so the field still shares the row with the Save button.
+                  A dollar limit, so `currency="USD"`. The wrapper takes `flex-1` so the field
+                  shares the row with the Save button.
                 */}
                 <CurrencyInput
                   placeholder={spendLimit ? `Current: $${spendLimit}` : "No limit set"}
@@ -3019,7 +2572,6 @@ export default function VirtualCards() {
     );
   }
 
-  /* ── CARD DETAIL SCREEN ── */
   if (view.screen === "detail") {
     const card = view.card;
     const frozen = card.status === "frozen";
@@ -3030,13 +2582,8 @@ export default function VirtualCards() {
       : `₦${parseFloat(card.balance).toLocaleString("en-NG", { minimumFractionDigits: 2 })}`;
 
     /*
-     * One back button, wired to the view state.
-     *
-     * The detail view is component state, not a route, so the header's default
-     * `history.back()` left the Cards page altogether — which is why a second
-     * "All Cards" link sat directly beneath it. Two back controls a few pixels
-     * apart, doing different things. The header arrow now returns to the card
-     * list, and the duplicate is gone.
+     * One back button, wired to the view state. The detail view is component state, not a route, so
+     * the header's default `history.back()` would leave the Cards page.
      */
     return (
       <Layout
@@ -3056,26 +2603,16 @@ export default function VirtualCards() {
             onClick={async () => {
               if (showDetails) {
                 /*
-                 * Hiding DISCARDS the credentials rather than parking them in
-                 * component state. Previously the PAN stayed in memory for the
-                 * rest of the visit and re-showing it skipped the server
-                 * entirely — so a single authorisation revealed the card
-                 * indefinitely. Every reveal now goes back through the
-                 * owner-checked, rate-limited endpoint.
+                 * Hiding discards the credentials rather than keeping them in state, so every
+                 * reveal goes back through the owner-checked, rate-limited endpoint.
                  */
                 setShowDetails(false);
                 setRevealedCard(null);
                 return;
               }
               /*
-               * Revealing now requires the transaction PIN, enforced server-side.
-               *
-               * A full PAN plus CVV is spendable anywhere on the internet, which
-               * makes this strictly more dangerous than the wallet transfers that
-               * were already PIN-gated — and until now it was reachable with a
-               * session cookie alone. The prompt names what it is for, so this is
-               * the customer authorising the export of a card credential rather
-               * than clearing an unexplained gate on the way into the section.
+               * Revealing requires the transaction PIN, enforced server-side: a full PAN plus CVV
+               * is spendable anywhere online. The prompt names what it authorises.
                */
               setPinAction({
                 kind: "reveal",
@@ -3092,10 +2629,9 @@ export default function VirtualCards() {
           </button>
 
           {/*
-            The card's billing address. Not a credential, but it is only shown with the
-            rest of the details because that is the moment the customer is filling in a
-            checkout form. It is the ISSUER's US address — using a home address instead
-            fails the merchant's AVS check and the payment is declined.
+            The card's billing address, shown with the other details because that is when the
+            customer is filling in a checkout. It is the issuer's US address; a home address fails
+            AVS and is declined.
           */}
           {showDetails && revealedCard?.billingAddress && (
             <BillingAddressPanel
@@ -3105,12 +2641,8 @@ export default function VirtualCards() {
           )}
 
           {/*
-            Tap to pay — a phone action, so web only POINTS at the app.
-
-            The card can go into Apple Pay / Google Pay, but that happens in the phone's wallet app,
-            not in a desktop browser. Rather than a button that cannot work here, this tells the
-            customer where to do it. Same gate as the mobile guide: the card is eligible (USD) AND
-            the wallet_provisioning control is on.
+            Tap to pay happens in the phone's wallet app, so web only points at the mobile app. Same
+            gate as mobile: the card is eligible (USD) and the wallet_provisioning control is on.
           */}
           {card.tapToPayEligible && walletProvisioning?.enabled === true && (
             <div
@@ -3136,12 +2668,8 @@ export default function VirtualCards() {
           </div>
 
           {/*
-            Why the card is frozen, and what clears it.
-
-            The server already computes this text; the only way to see it before was to tap
-            Unfreeze and read the 403, which reads like a fault rather than a policy. For a
-            repeated-declines or unpaid-fee freeze it says the balance comes back on its own
-            after a top-up, which is a thing the customer can act on.
+            Why the card is frozen and what clears it, as computed by the server. For a
+            repeated-declines or unpaid-fee freeze it says a top-up restores the balance.
           */}
           {card.freezeMessage ? (
             <div
@@ -3178,10 +2706,8 @@ export default function VirtualCards() {
               </div>
 
               {/*
-                Hidden when the freeze is not the customer's to lift — `canUnfreeze` is false
-                for a PulsePay or issuer hold (unpaid fees, repeated declines, suspected
-                fraud). Offering the button anyway meant tapping it, waiting, and getting a
-                403; the reason is shown above instead.
+                Hidden when `canUnfreeze` is false, i.e. a PulsePay or issuer hold (unpaid fees,
+                repeated declines, suspected fraud). The reason is shown above.
               */}
               <Button
                 variant={frozen ? "outline" : "secondary"}
@@ -3210,7 +2736,7 @@ export default function VirtualCards() {
             </div>
           )}
 
-          {/* ── Card Transaction History ── */}
+          {/* Card transaction history */}
           <div className="rounded-2xl border border-border/60 bg-card overflow-hidden">
             <div className="flex items-center gap-2 px-4 py-3 border-b border-border/50">
               <History className="w-4 h-4 text-primary" />
@@ -3236,16 +2762,8 @@ export default function VirtualCards() {
                   const bgColor = isCredit ? "bg-money-in-surface" : isFee ? "bg-warning-surface" : "bg-money-out-surface";
                   const iconColor = isCredit ? "text-money-in" : isFee ? "text-warning" : "text-money-out";
                   /*
-                   * `displayLabel` before `description`.
-                   *
-                   * The server has been sending a cleaned merchant name and a `merchant`
-                   * object with logo URLs on every row since the card-merchant work landed,
-                   * and this list ignored both — so web still showed the raw acquirer
-                   * descriptor, `POS-NETFLIX-US`, while mobile showed "Netflix" with a logo.
-                   * The data was already in the response; nothing here read it.
-                   *
-                   * The fallback chain is the server's own: curated brand label →
-                   * server-parsed descriptor → raw description → type.
+                   * `displayLabel` before `description`. The fallback chain is the server's:
+                   * curated brand label, server-parsed descriptor, raw description, type.
                    */
                   const title = tx.merchant?.label || tx.displayLabel || tx.description || tx.type;
                   const location = [tx.merchantCity, tx.merchantCountry]
@@ -3257,10 +2775,8 @@ export default function VirtualCards() {
                   return (
                     <div key={tx.id} className="flex items-center gap-3 px-4 py-3" data-testid={`card-history-${tx.id}`}>
                       {/*
-                        The merchant's mark where one resolved, the +/- badge otherwise.
-                        Same contract the mobile list uses: the coloured tile is always
-                        painted and the logo composites over it, so there is no state in
-                        which the row has a blank square while an image loads.
+                        The merchant's mark where one resolved, the +/- badge otherwise. As on
+                        mobile, the tile is always painted and the logo composites over it.
                       */}
                       {tx.merchant ? (
                         <MerchantLogo merchant={tx.merchant} title={title} />
@@ -3295,10 +2811,10 @@ export default function VirtualCards() {
             )}
           </div>
 
-          {/* ── Card Notifications ── */}
+          {/* Card notifications */}
           <CardNotifications cardId={card.id} />
 
-          {/* ── Card Settings Sheet ── */}
+          {/* Card settings sheet */}
           <Sheet open={settingsOpen} onOpenChange={setSettingsOpen}>
             <SheetContent side="bottom" className="rounded-t-2xl pb-8 [&>button.absolute]:hidden">
               <SheetHeader className="mb-4">
@@ -3335,7 +2851,7 @@ export default function VirtualCards() {
                   <ChevronRight className="w-4 h-4 text-muted-foreground" />
                 </button>
 
-                {/* Transaction Alerts — real toggle, scoped to this card only */}
+                {/* Transaction alerts, scoped to this card only */}
                 <button
                   className={`w-full flex items-center gap-3 px-3 py-3.5 rounded-xl border transition-colors text-left ${
                     card.alertsEnabled
@@ -3375,12 +2891,9 @@ export default function VirtualCards() {
 
                 
                 {/*
-                  ── Card PIN: not offered when the issuer holds none ──────────────
-                  Swerv have confirmed there is no PIN-management API for USD Visa or Mastercard
-                  virtual cards. The capability was already known here and was spent on wording,
-                  while the row still walked a customer through choosing and confirming four digits
-                  that nothing they will ever touch can validate. `=== false` so a response from an
-                  older server does not hide a working feature on a naira card.
+                  Card PIN, hidden when the issuer holds none: Swerv has no PIN-management API for
+                  USD Visa or Mastercard virtual cards. `=== false` so an older server does not hide
+                  it on a naira card.
                 */}
                 {card.issuerHoldsPin === false ? null : (
                 <button
@@ -3394,8 +2907,8 @@ export default function VirtualCards() {
                   <div className="flex-1">
                     <p className="font-semibold text-sm">Card PIN</p>
                     {/*
-                      No `issuerHoldsPin` branch left: the row only renders when the issuer holds the
-                      PIN, so "for POS & ATM" is true wherever this is read.
+                      The row only renders when the issuer holds the PIN, so "for POS & ATM" is
+                      always true here.
                     */}
                     <p className="text-xs text-muted-foreground">
                       {card.hasCardPin
@@ -3408,7 +2921,7 @@ export default function VirtualCards() {
 
                 )}
 
-                {/* ── Card Controls ── */}
+                {/* Card controls */}
                 <button
                   className="w-full flex items-center gap-3 px-3 py-3.5 rounded-xl hover:bg-accent transition-colors text-left"
                   onClick={() => { setView({ screen: "card-controls", card }); setSettingsOpen(false); setSpendLimitInput(card.spendingLimitUsd ?? ""); }}
@@ -3441,12 +2954,8 @@ export default function VirtualCards() {
                 </button>
 
                 {/*
-                  ── Connected Subscriptions: only where the issuer can answer ─────
-                  Swerv has no merchant-token API, so this opened a screen whose only possible
-                  outcome was "Something went wrong on our side. Please try again" — a retry prompt
-                  for the impossible, and an invitation to raise a support ticket about a feature the
-                  card does not have. Freezing the card stops every charge on it and is a real
-                  provider call.
+                  Connected Subscriptions, only where the issuer supports it. Swerv has no
+                  merchant-token API, so the screen could only error.
                 */}
                 {card.supportsMerchantTokens === false ? null : (
                 <button
@@ -3484,12 +2993,9 @@ export default function VirtualCards() {
               </div>
 
               {/*
-                Terminate confirmation.
-                Wording matters here: this cancels the card WITH THE ISSUER and is
-                irreversible, so it must not be called "delete" (which implies the
-                record simply disappears) and it must not promise a refund the
-                backend does not perform. A transaction PIN is required when the
-                customer has one — the server enforces the same rule.
+                Terminate confirmation. This cancels the card with the issuer irreversibly, so it is
+                not called "delete" and promises no refund. A transaction PIN is required when the
+                customer has one, as on the server.
               */}
               {deleteConfirm && (
                 <div className="mt-4 rounded-xl border border-destructive/30 bg-destructive/5 p-4 space-y-3">
@@ -3509,13 +3015,9 @@ export default function VirtualCards() {
                   {hasPin && (
                     <>
                       {/*
-                        Passkey step-up, attempted automatically once this
-                        confirmation is actually open — `enabled` is gated on
-                        `deleteConfirm` for the identical reason
-                        PinConfirmSheet gates on `open`: this whole card
-                        detail sheet mounts well before the customer taps
-                        "Terminate", and without the gate the OS prompt would
-                        fire on mount, not on intent.
+                        Passkey step-up, gated on `deleteConfirm` as PinConfirmSheet gates on
+                        `open`. This sheet mounts long before "Terminate" is tapped, and without the
+                        gate the OS prompt would fire on mount.
                       */}
                       <WebauthnStepUpChrome
                         scope="card_terminate"
@@ -3561,14 +3063,15 @@ export default function VirtualCards() {
             </SheetContent>
           </Sheet>
         </div>
-        {/* The PIN prompt, raised by "View Card Details". Revealing a full PAN and
-            CVV is now PIN-gated server-side. See `pinAction`. */}
+        {/*
+          The PIN prompt, raised by "View Card Details". Revealing a full PAN and CVV is PIN-gated
+          server-side. See `pinAction`.
+        */}
         {pinSheet}
       </Layout>
     );
   }
 
-  /* ── CREATE CARD SCREEN ── */
   if (view.screen === "create") {
     // One live card per currency, matching the server's own limit.
     const selectedCurrencyHeld = liveCards.some(
@@ -3628,15 +3131,9 @@ export default function VirtualCards() {
           )}
 
           {/*
-            Currencies the customer ALREADY holds a live card in are shown as
-            taken rather than offered.
-
-            The server permits one live card per currency and answers
-            `CARD_LIMIT_REACHED`. Nothing here knew that, so somebody with a USD
-            card was invited to create a second one, read the fee, tapped a button
-            priced "$3", and got an error — which is the other half of the reported
-            "trying to add card but getting error". Terminated cards do not count,
-            matching the server, so replacing a card still works.
+            Currencies the customer already holds a live card in are shown as taken. The server
+            allows one live card per currency (`CARD_LIMIT_REACHED`); terminated cards do not count,
+            so replacing a card works.
           */}
           <div className="grid grid-cols-2 gap-3">
             {(["USD", "NGN"] as const).map((curr) => {
@@ -3674,19 +3171,14 @@ export default function VirtualCards() {
           </div>
 
           {/*
-            Creating a card is a real, immediate wallet debit. The price is quoted
-            by the server (which owns the FX rate the USD price converts at) and
-            shown before the customer commits — the button is disabled until it
-            has loaded, so nobody is ever charged a figure they were not shown.
+            Creating a card is an immediate wallet debit. The server quotes the price (it owns the
+            FX rate), and the button is disabled until it loads, so nobody is charged a figure they
+            were not shown.
           */}
           {/*
-            ── The card scheme, USD only ──────────────────────────────────────────
-            On a dark swatch rather than a plain tile, for two reasons that agree: both marks are
-            reversed artwork drawn for a dark card face, and somebody choosing between two networks is
-            better served by seeing what the card will look like than by reading two words.
-
-            No picker for naira — Verve is the only naira scheme the issuer supports, and a control
-            with one option is worse than none.
+            The card scheme, USD only, on a dark swatch because both marks are reversed artwork for
+            a dark card face. No picker for naira: Verve is the only naira scheme the issuer
+            supports.
           */}
           {newCurrency === "USD" && (
             <div className="space-y-2">
@@ -3752,17 +3244,9 @@ export default function VirtualCards() {
             </div>
 
             {/*
-              ── The naira cost and the rate it converts at ───────────────────────
-              
-              A USD card is PRICED in dollars but PAID in naira, and the naira figure was
-              deliberately removed from this row once because "it moves with the rate, so it
-              dates the moment it is rendered". That objection was right about a static number
-              and is answered by a live one: this re-quotes on an interval, and the create
-              request refuses a price the customer did not see, so the figure cannot go stale
-              without either refreshing or being rejected.
-              
-              Its own rows rather than appended to the price, which is what made that row wrap
-              onto three lines.
+              The naira cost and the rate. A USD card is priced in dollars but paid in naira. The
+              figure re-quotes on an interval and the create request refuses a price the customer
+              did not see, so it cannot go stale. Its own rows so the price row does not wrap.
             */}
             {newCurrency === "USD" && (
               <>
@@ -3793,13 +3277,8 @@ export default function VirtualCards() {
           </div>
 
           {/*
-            THE FEATURE BANNER, in place of the explainer paragraph.
-
-            The paragraph it replaced was four sentences of grey text doing three jobs at
-            once — selling the product, quoting an FX rate and listing a suspension schedule
-            — and reading like terms and conditions on the screen where somebody decides to
-            buy. The maintenance fee moved to the confirmation dialog, which is where a
-            recurring charge belongs: beside the button that starts it, not above it.
+            The feature banner. The maintenance fee is disclosed in the confirmation dialog, beside
+            the button that starts it.
           */}
           <div className="rounded-2xl border border-primary/15 bg-primary/5 p-4 flex items-start gap-3">
             <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
@@ -3827,9 +3306,8 @@ export default function VirtualCards() {
           )}
 
           {/*
-            Both blocking conditions are stated here rather than left to the server
-            to reject. A disabled button with a reason beside it is a better answer
-            than an enabled button and an error toast.
+            Both blocking conditions are stated here, so the button is disabled with a reason beside
+            it.
           */}
           {selectedCurrencyHeld && (
             <div className="rounded-xl border border-border/60 bg-muted/40 p-4 text-xs text-muted-foreground leading-relaxed">
@@ -3881,9 +3359,7 @@ export default function VirtualCards() {
         </div>
 
         {/*
-          The confirmation. Two actions: Cancel reads as the safe default, and the paying
-          action carries the amount so nobody confirms a figure they would have to scroll up
-          to check.
+          The confirmation. Cancel is the safe default, and the paying action carries the amount.
         */}
         {confirmCreate && (
           <div
@@ -3905,12 +3381,8 @@ export default function VirtualCards() {
                     Create your {newCurrency} card?
                   </p>
                   {/*
-                    The naira figure, because naira is what leaves the wallet.
-                    
-                    "$3 will be debited" was true about the price and silent about the amount —
-                    the customer confirmed a dollar figure and a different-looking number left
-                    their account. The dollar price is still named, because that is what they are
-                    buying and what an admin edit changes.
+                    The naira figure, because naira is what leaves the wallet. The dollar price is
+                    still named, as that is what is being bought.
                   */}
                   <p className="text-xs text-muted-foreground mt-0.5" data-testid="text-confirm-amount">
                     {newCurrency === "USD"
@@ -3922,10 +3394,7 @@ export default function VirtualCards() {
                 </div>
               </div>
 
-              {/*
-                The recurring charge, stated plainly and only for the card that has one.
-                This is the disclosure that used to be a clause in a paragraph nobody reads.
-              */}
+              {/* The recurring charge, stated only for the card that has one. */}
               {newCurrency === "USD" && maintenancePriced && maintenanceEveryDays && (
                 <div className="rounded-xl border border-warning/25 bg-warning-surface p-3 flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 text-warning shrink-0 mt-0.5" />
@@ -3937,13 +3406,9 @@ export default function VirtualCards() {
               )}
 
               {/*
-                Authorisation. The server requires the transaction PIN for this debit, so the
-                dialog that takes the money has to collect it — a "Confirm & Pay" button with
-                nothing behind it would simply fail with PIN_REQUIRED.
-
-                `enabled={confirmCreate}` on the passkey chrome for the same reason it is gated on
-                the terminate flow: this dialog's contents mount before the customer has expressed
-                any intent, and an ungated prompt would fire the OS dialog on mount.
+                Authorisation. The server requires the transaction PIN for this debit.
+                `enabled={confirmCreate}` gates the passkey prompt, as on terminate, so the OS
+                dialog does not fire on mount.
               */}
               {hasPin && (
                 <>
@@ -3988,9 +3453,8 @@ export default function VirtualCards() {
                 <Button
                   className="flex-1 h-11"
                   /*
-                   * Held until four digits are in. The server would refuse a short PIN anyway, but
-                   * spending one of only four attempts on a value the client can see is incomplete
-                   * is how a customer gets locked out of money-out for 24 hours by a typo.
+                   * Held until four digits are in, so a typo never spends one of the four attempts
+                   * before the 24-hour money-out lock.
                    */
                   disabled={createMutation.isPending || (hasPin && createPin.length !== 4)}
                   onClick={() => {
@@ -4015,16 +3479,6 @@ export default function VirtualCards() {
     );
   }
 
-  /* ── CARD LIST (HOME) ── */
-
-  /*
-   * The second copy of the blanket PIN gate lived here and is gone too.
-   *
-   * It was unreachable — the first copy returned before this line — so it was dead
-   * code that still looked like a control. Both are replaced by the server-side
-   * gate on the two endpoints that need one; see `pinAction`.
-   */
-
   const activeCount = safeCards.filter((c) => c.status === "active").length;
   const frozenCount = safeCards.filter((c) => c.status === "frozen").length;
 
@@ -4032,22 +3486,14 @@ export default function VirtualCards() {
     <Layout>
       <div className="max-w-md mx-auto pb-8">
         {/*
-          ── Premium Hero / Header Section ──
-          Previously `bg-primary` (Pulse Coral) — the SAME colour as the NGN
-          card rendered a few rows below it, so a Naira-card customer saw the
-          card visually vanish into its own dashboard header. This surface and
-          the cards below it need to look like DIFFERENT objects, so the hero
-          gets its own colourway: a deep slate-navy, distinct in hue from both
-          the coral card (warm red-orange) and the graphite card (neutral
-          near-black) — it reads as premium banking chrome rather than either
-          card's colour. See the matching swap made and then reverted in the
-          card gradients themselves; this is the actual fix for that clash.
+          Hero header, in deep slate-navy so it is distinct from both the coral and graphite card
+          faces below it.
         */}
         <div
           className="relative overflow-hidden rounded-b-3xl px-5 pt-6 pb-8 -mx-4 mb-6 shadow-2xl"
           style={{ background: "linear-gradient(150deg, #232E42 0%, #161D2B 55%, #0E121C 100%)" }}
         >
-          {/* Decorative orbs — white-on-navy highlights, not a competing brand hue */}
+          {/* Decorative orbs, white-on-navy highlights */}
           <div className="absolute -right-12 -top-12 w-48 h-48 rounded-full bg-white/[0.05] blur-3xl" />
           <div className="absolute -left-8 bottom-0 w-32 h-32 rounded-full bg-primary/10 blur-2xl" />
           <div className="absolute right-4 top-4 w-20 h-20 rounded-full bg-white/[0.03]" />
@@ -4055,7 +3501,7 @@ export default function VirtualCards() {
           {/* Header row */}
           <div className="relative flex items-center justify-between mb-5">
             <div>
-              <h1 className="text-xl font-bold text-white tracking-tight">Your Cards</h1>
+              <h1 className="text-xl font-bold text-white">Your Cards</h1>
               <p className="text-white/50 text-xs mt-0.5">Premium virtual cards</p>
             </div>
             {canCreate ? (
@@ -4140,10 +3586,8 @@ export default function VirtualCards() {
         )}
 
         {/*
-          ── An outstanding reversed withdrawal ──
-          Above the quick actions, because two of them are the things it blocks. Shown even
-          with no cards: the debt outlives a terminated card, and the restriction on
-          transfers does not care whether a card still exists.
+          An outstanding reversed withdrawal, above the quick actions it blocks. Shown even with no
+          cards: the debt outlives a terminated card.
         */}
         {recovery?.restricted ? (
           <div
@@ -4164,7 +3608,7 @@ export default function VirtualCards() {
           </div>
         ) : null}
 
-        {/* ── Quick Actions ── */}
+        {/* Quick actions */}
         {!isLoading && safeCards.length > 0 && canCreate && (
           <div className="flex items-center gap-3 mb-6 px-1">
             <button
@@ -4217,28 +3661,24 @@ export default function VirtualCards() {
           </div>
         )}
 
-        {/* ── KYC Warning ── */}
+        {/* KYC warning */}
         {!canCreate && (
           <div className="flex gap-2.5 p-4 rounded-2xl bg-warning-surface border border-warning/20 mb-6 mx-1">
             <ShieldCheck className="w-4 h-4 text-warning shrink-0 mt-0.5" />
-            {/*
-              Names the tier the server actually requires. This said "Complete your
-              BVN verification", which is Tier 1 — so a customer who had done
-              exactly that came back, found the message still showing, and had no
-              way to know that what was really wanted was the Tier 2 NIN check.
-            */}
+            {/* Names the tier the server requires: Tier 2, the NIN check. */}
             <p className="text-xs text-warning leading-relaxed">
               {kycTier >= 1
                 ? "Virtual cards need Tier 2 verification (your NIN). Your BVN is already verified."
                 : "Virtual cards need Tier 2 verification. Start with your BVN, then your NIN."}{" "}
-              {/* wouter Link, not a raw anchor: a bare href reloaded the whole
-                  SPA and threw away the customer's session state. */}
+              {/*
+                wouter Link, not a raw anchor: a bare href reloads the SPA and loses session state.
+              */}
               <Link href="/kyc" className="underline font-semibold">Verify now →</Link>
             </p>
           </div>
         )}
 
-        {/* ── Card Content ── */}
+        {/* Card content */}
         {isLoading ? (
           <div className="space-y-4 px-1">
             <Skeleton className="rounded-2xl h-12 w-full" />
@@ -4246,7 +3686,7 @@ export default function VirtualCards() {
             <Skeleton className="rounded-2xl h-20 w-full" />
           </div>
         ) : safeCards.length === 0 ? (
-          /* ── Premium Empty State ── */
+          /* Empty state */
           <div className="mx-1 rounded-3xl border border-dashed border-border/80 bg-card p-10 flex flex-col items-center text-center gap-5">
             <div className="relative">
               <div className="w-20 h-20 rounded-3xl bg-primary-surface flex items-center justify-center shadow-lg">
@@ -4279,7 +3719,7 @@ export default function VirtualCards() {
           </div>
         ) : (
           <div className="space-y-5 px-1">
-            {/* ── Enhanced Card Carousel ── */}
+            {/* Card carousel */}
             <div>
               <div
                 ref={carouselRef}
@@ -4322,15 +3762,8 @@ export default function VirtualCards() {
               </div>
 
               {/*
-                Carousel dot indicators.
-                Previously `bg-primary` (Pulse Coral) for the active dot — the
-                exact hue one of the two card colourways now uses, so the active
-                dot visually merged into a coral card sitting right above it and
-                nearly vanished. These indicators are page chrome, not brand
-                identity, so they deliberately step outside the one-hue rule:
-                a warm gold that exists nowhere in either card colourway
-                (graphite black or coral/espresso) and reads clearly against
-                both the dark and light page canvas.
+                Carousel dots in a warm gold that appears in neither card colourway, so the active
+                dot stays visible against a coral card and on both page themes.
               */}
               {safeCards.length > 1 && (
                 <div className="flex justify-center gap-1.5 pt-3">
@@ -4350,11 +3783,8 @@ export default function VirtualCards() {
             </div>
 
             {/*
-              ── Previous cards ──
-              Terminated cards, kept out of the active carousel. They are shown as
-              flat rows, never as usable card art, and offer no payment actions —
-              only history and "remove from list" (archive). The record itself is
-              retained server-side for reconciliation and disputes.
+              Previous cards: terminated, shown as flat rows with no payment actions, only history
+              and archive. The record is kept server-side for reconciliation and disputes.
             */}
             {terminatedCards.length > 0 && (
               <section className="space-y-2" data-testid="section-previous-cards">
@@ -4412,7 +3842,7 @@ export default function VirtualCards() {
               </section>
             )}
 
-            {/* ── Security Badge ── */}
+            {/* Security badge */}
             <div className="flex items-center gap-3 p-3.5 rounded-2xl bg-success/5 border border-success/10">
               <div className="w-8 h-8 rounded-xl bg-success/10 flex items-center justify-center shrink-0">
                 <ShieldCheck className="w-4 h-4 text-success" />
@@ -4424,7 +3854,7 @@ export default function VirtualCards() {
               <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
             </div>
 
-            {/* ── Tap to manage hint ── */}
+            {/* Tap to manage hint */}
             <div className="text-center pt-1">
               <p className="text-caption text-muted-foreground/60 flex items-center justify-center gap-1.5">
                 <ChevronRight className="w-3 h-3" /> Tap a card to fund, manage, or view details

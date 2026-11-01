@@ -87,11 +87,12 @@ describe("2. JSON bodies are small by default", () => {
 });
 
 describe("3. production is declared, not merely inferred", () => {
-  const railway = raw(join(REPO, "railway.toml"));
+  const stack = raw(join(REPO, "infra", "lib", "environment-stack.ts"));
+  const dockerfile = raw(join(REPO, "Dockerfile"));
 
-  it("railway.toml sets NODE_ENV=production explicitly", () => {
-    expect(railway).toMatch(/\[deploy\.env\]/);
-    expect(railway).toMatch(/NODE_ENV\s*=\s*"production"/);
+  it("the AWS task and the image both set NODE_ENV=production explicitly", () => {
+    expect(stack).toMatch(/NODE_ENV:\s*"production"/);
+    expect(dockerfile).toMatch(/ENV NODE_ENV=production/);
   });
 
   it("the normalised helper still exists as the belt to that braces", () => {

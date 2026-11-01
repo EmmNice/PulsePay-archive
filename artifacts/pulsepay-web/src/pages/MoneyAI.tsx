@@ -7,6 +7,8 @@ import {
   History,
   Loader2,
   Send,
+  Mic,
+  Square,
 } from "lucide-react";
 
 import { Layout } from "@/components/Layout";
@@ -26,6 +28,18 @@ import { apiRequest, ApiError, queryClient } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 
 import { copyText } from "@/lib/clipboard";
+import {
+  askFinInBrowser,
+  listenInBrowser,
+  readWebFinVoice,
+  startWebUtterance,
+  stopWebSpeaking,
+  unlockAudio,
+  webVoiceAvailable,
+  writeWebFinVoice,
+  type FinVoice,
+} from "@/features/fin/finVoiceWeb";
+import { remainderToSpeak, type FinChatStatus } from "@workspace/fin-voice";
 interface MoneySummaryData {
   moneyIn: number;
   moneyOut: number;
@@ -74,19 +88,19 @@ const OPENER_GROUPS: Array<{ title: string; prompts: string[] }> = [
 
 const AT_BOTTOM_THRESHOLD_PX = 96;
 
-function finFailureReply(err: unknown): string {
-  if (err instanceof ApiError) {
-    const serverReply = err.data?.reply;
-    if (typeof serverReply === "string" && serverReply.trim()) return serverReply;
-    if (err.status === 429) return "I’m receiving too many questions right now. Please wait a minute and ask again.";
-    if (err.status === 401 || err.status === 403) {
-      return "Your session needs to be refreshed before I can read your account. Please sign in again.";
-    }
+/** The line in the "thinking" bubble while the connection is struggling (see lib/fin-voice network.ts). */
+function finStatusLine(status: FinChatStatus | null): string {
+  switch (status) {
+    case "waiting":
+    case "retrying":
+      return "Slow connection, still getting your answer…";
+    case "offline":
+      return "You seem to be offline. I’ll answer as soon as you’re back.";
+    case "recovered":
+      return "Back online, getting your answer…";
+    default:
+      return "Reading your transactions…";
   }
-  if (err instanceof Error && (err.name === "AbortError" || /aborted|timeout/i.test(err.message))) {
-    return "I took too long to read your account this time. Please try again—your money and account were not changed.";
-  }
-  return "I couldn’t reach your account data right now. Please check your connection and try again.";
 }
 
 function SummaryCell({
@@ -107,7 +121,7 @@ function SummaryCell({
       <p className="truncate text-micro uppercase tracking-wider text-muted-foreground">{label}</p>
       <p
         className={cn(
-          "mt-0.5 flex items-center gap-0.5 whitespace-nowrap text-label font-bold tabular-nums tracking-tight",
+          "mt-0.5 flex items-center gap-0.5 whitespace-nowrap text-label font-bold tabular-nums",
           tone === "warning"
             ? "text-warning"
             : tone === "success"
@@ -148,6 +162,16 @@ export default function MoneyAI() {
   const [messages, setMessages] = useState<FinMessageModel[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
+  const activeAsk = useRef<AbortController | null>(null);
+  const [streamText, setStreamText] = useState("");
+  const [netStatus, setNetStatus] = useState<FinChatStatus | null>(null);
+  // Voice: the browser's speech recognition to listen, Fin's server voice to answer.
+  const canVoice = useMemo(() => webVoiceAvailable(), []);
+  const [listening, setListening] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [finVoice, setFinVoice] = useState<FinVoice>(() => readWebFinVoice());
+  const stopMic = useRef<() => void>(() => {});
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [atBottom, setAtBottom] = useState(true);
   const [activeId, setActiveId] = useState<number | null>(null);
@@ -196,47 +220,135 @@ export default function MoneyAI() {
 
   useEffect(resizeComposer, [input]);
 
-  const sendMessage = async (text: string) => {
+  const sendMessage = async (
+    text: string,
+    opts: { voice?: boolean; onSentence?: (s: string) => void } = {},
+  ): Promise<{ reply: string; sentences: string[]; cancelled: boolean }> => {
     const body = text.trim();
-    if (!body || sending) return;
+    const nothing = { reply: "", sentences: [] as string[], cancelled: true };
+    if (!body) return nothing;
+    if (sendingRef.current) {
+      // A typed question waits; a spoken one replaces the question still on its way.
+      if (!opts.voice) return nothing;
+      activeAsk.current?.abort();
+    }
 
     setInput("");
     setAtBottom(true);
     const optimistic: FinMessageModel = { role: "user", text: body, ts: Date.now(), sending: true };
     setMessages((prev) => [...prev, optimistic]);
+    sendingRef.current = true;
     setSending(true);
+    setStreamText("");
+    setNetStatus(null);
+    const controller = new AbortController();
+    activeAsk.current = controller;
+    const streamed: string[] = [];
 
     try {
-      const res = await apiRequest("POST", "/api/ai/money-chat", { message: body });
-      const data = await res.json();
-
+      const result = await askFinInBrowser(body, {
+        voice: opts.voice,
+        signal: controller.signal,
+        onSentence: (s) => {
+          if (activeAsk.current !== controller) return;
+          streamed.push(s);
+          setStreamText(streamed.join(" "));
+          opts.onSentence?.(s);
+        },
+        onStatus: (s) => {
+          if (activeAsk.current === controller) setNetStatus(s);
+        },
+      });
+      setMessages((prev) => prev.map((m) => (m === optimistic ? { ...m, sending: false } : m)));
+      if (result.failure === "aborted") return nothing;
+      const data = result.data as { actions?: unknown; destinations?: unknown };
+      const reply = result.reply || "I could not answer that just now. Please try again.";
       setMessages((prev) => [
-        ...prev.map((m) => (m === optimistic ? { ...m, sending: false } : m)),
+        ...prev,
         {
           role: "assistant",
-          text: data.reply ?? "I could not answer that just now. Please try again.",
+          text: reply,
           ts: Date.now(),
-          degraded: Boolean(data.degraded),
-          actions: Array.isArray(data.actions) ? (data.actions as FinAction[]) : undefined,
-          // Filtered here rather than at render, so an id this build cannot open never becomes a row
-          // that does nothing when clicked.
-          destinations: Array.isArray(data.destinations)
+          degraded: Boolean(result.degraded),
+          actions: Array.isArray(data.actions) && result.ok ? (data.actions as FinAction[]) : undefined,
+          // Filtered here so an id this build cannot open never becomes a dead row.
+          destinations: Array.isArray(data.destinations) && result.ok
             ? (data.destinations as FinDestination[]).filter(isRenderableFinDestination)
             : undefined,
         },
       ]);
-      queryClient.invalidateQueries({ queryKey: ["/api/ai/fin/conversation"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/ai/fin/conversations"] });
-    } catch (err) {
-      setMessages((prev) => [
-        ...prev.map((m) => (m === optimistic ? { ...m, sending: false } : m)),
-        { role: "assistant", text: finFailureReply(err), ts: Date.now() },
-      ]);
+      if (result.ok) {
+        queryClient.invalidateQueries({ queryKey: ["/api/ai/fin/conversation"] });
+        queryClient.invalidateQueries({ queryKey: ["/api/ai/fin/conversations"] });
+      }
+      return { reply, sentences: result.sentences, cancelled: false };
     } finally {
-      setSending(false);
-      inputRef.current?.focus();
+      if (activeAsk.current === controller) {
+        activeAsk.current = null;
+        sendingRef.current = false;
+        setSending(false);
+        setStreamText("");
+        setNetStatus(null);
+        inputRef.current?.focus();
+      }
     }
   };
+
+  /** Ask aloud: Fin starts speaking the first checked sentence while the rest is being written. */
+  const askAloud = async (text: string) => {
+    const utterance = startWebUtterance({ onStart: () => setSpeaking(true) });
+    const spoken: string[] = [];
+    const answer = await sendMessage(text, {
+      voice: true,
+      onSentence: (s) => {
+        spoken.push(s);
+        utterance.push(s);
+      },
+    });
+    if (answer.cancelled) {
+      utterance.cancel();
+    } else {
+      for (const s of remainderToSpeak(spoken, answer).sentences) utterance.push(s);
+      utterance.end();
+    }
+    await utterance.done;
+    setSpeaking(false);
+  };
+
+  const stopFin = () => {
+    stopWebSpeaking();
+    activeAsk.current?.abort();
+    setSpeaking(false);
+  };
+
+  const onMic = () => {
+    if (listening) {
+      stopMic.current();
+      return;
+    }
+    // Inside the click: browsers only allow audio to play after the person has interacted.
+    unlockAudio();
+    stopFin();
+    setListening(true);
+    stopMic.current = listenInBrowser({
+      onPartial: (t) => setInput(t),
+      onError: (message) => {
+        setListening(false);
+        setInput("");
+        setMessages((prev) => [...prev, { role: "assistant", text: message, ts: Date.now() }]);
+      },
+      onFinal: (t) => {
+        setListening(false);
+        if (!t) {
+          setInput("");
+          return;
+        }
+        void askAloud(t);
+      },
+    });
+  };
+
+  useEffect(() => () => stopWebSpeaking(), []);
 
   const newChat = useMutation({
     mutationFn: () => apiRequest("POST", "/api/ai/fin/conversation/new", {}).then((r) => r.json()),
@@ -291,9 +403,8 @@ export default function MoneyAI() {
       const result: any = await apiRequest(action.method, action.endpoint, action.body);
 
       /*
-       * "Done" requires the server to have SAID it is done — `success: true`, or `alreadyExecuted`
-       * for a replayed tap. A request that merely resolved is not a confirmation, and marking the
-       * button done on one tells a customer their money is arranged when it may not be.
+       * "Done" needs the server to say so (`success: true`, or `alreadyExecuted` for a replay). A request
+       * that merely resolved does not mean the money is arranged.
        */
       const confirmed = result?.success === true || result?.alreadyExecuted === true;
       if (!confirmed) {
@@ -311,11 +422,8 @@ export default function MoneyAI() {
         status: "done",
         error: undefined,
         /*
-         * Where to go next, when the server offered somewhere.
-         *
-         * A Vault Fin opens is empty and unscheduled: the money going in automatically needs the
-         * transaction PIN and belongs to the Vault screen. The card grows a link there rather than the
-         * customer being told to go and find it.
+         * Where to go next, when the server offered somewhere, such as the new Vault's screen, where
+         * Auto Fund needs the transaction PIN.
          */
         destination:
           result?.destination && isRenderableFinDestination(result.destination)
@@ -475,7 +583,9 @@ export default function MoneyAI() {
                     <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-primary/70 [animation-delay:300ms]" />
                   </span>
                   {}
-                  <span className="text-xs text-muted-foreground">Reading your transactions…</span>
+                  <span className="text-xs text-muted-foreground" data-testid="text-fin-thinking">
+                    {streamText || finStatusLine(netStatus)}
+                  </span>
                 </div>
               </div>
             )}
@@ -526,6 +636,36 @@ export default function MoneyAI() {
             className="max-h-[120px] min-h-tap flex-1 resize-none rounded-2xl border border-border bg-card px-4 py-3 text-sm leading-snug text-foreground transition-all placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/30"
             data-testid="input-fin-message"
           />
+          {canVoice && (speaking || listening || !input.trim()) ? (
+            <div className="flex shrink-0 flex-col items-center gap-1">
+              <button
+                type="button"
+                onClick={speaking ? stopFin : onMic}
+                className={cn(
+                  "flex h-tap w-tap items-center justify-center rounded-2xl border border-border bg-card text-foreground transition-all hover:opacity-90 active:scale-95",
+                  listening && "border-primary text-primary",
+                )}
+                aria-label={speaking ? "Stop Fin speaking" : listening ? "Stop listening" : "Ask Fin by voice"}
+                data-testid="button-fin-mic"
+              >
+                {speaking ? <Square className="h-4 w-4" /> : <Mic className={cn("h-4 w-4", listening && "animate-pulse")} />}
+              </button>
+              <select
+                value={finVoice}
+                onChange={(e) => {
+                  const v = e.target.value === "male" ? "male" : "female";
+                  writeWebFinVoice(v);
+                  setFinVoice(v);
+                }}
+                aria-label="Fin's voice"
+                className="rounded-md border border-border bg-card px-1 text-micro text-muted-foreground"
+                data-testid="select-fin-voice"
+              >
+                <option value="female">Female</option>
+                <option value="male">Male</option>
+              </select>
+            </div>
+          ) : null}
           <button
             type="submit"
             disabled={!input.trim() || sending}

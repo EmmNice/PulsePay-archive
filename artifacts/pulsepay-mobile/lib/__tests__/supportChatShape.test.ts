@@ -1,10 +1,6 @@
-// The support chat looks and behaves like real support:
-//   - closing is terminal and the composer is gone, not merely disabled;
-//   - there is always a way to start a new chat — from the closed bar AND from the header;
-//   - the customer never summons a person; the assistant decides.
-//
-// These are source-shape assertions (the screen is a large RN component); they pin the structure the
-// screenshots were about so it cannot quietly regress.
+// Source-shape assertions on the support chat screen (a large RN component): closing removes the
+// composer, a new chat can be started from the closed bar and the header, and only the assistant
+// hands over to a person.
 
 import { describe, expect, it } from "vitest";
 import { readFileSync, existsSync } from "node:fs";
@@ -95,7 +91,7 @@ describe("the server-authoritative support lifecycle", () => {
 
   it("uses the required header title and honest status subtitles", () => {
     expect(chat).toContain('title="PulsePay Support"');
-    expect(chat).toContain("'AI Assistant Active'");
+    expect(chat).toContain("'Usually replies in a few minutes'");
     expect(chat).toContain("'Waiting for a support agent'");
     expect(chat).toContain("'This chat has been resolved'");
   });

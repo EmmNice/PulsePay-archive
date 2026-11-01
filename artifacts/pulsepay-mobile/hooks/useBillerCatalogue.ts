@@ -12,11 +12,9 @@ export interface CataloguePackage {
 }
 
 /**
- * A package as it appears in `productsAll` — including the ones that cannot be bought.
- *
- * `amount` is nullable here and `purchasable` may be false, which is exactly the difference from
- * `CataloguePackage`. The screen needs these so an unavailable bouquet can be shown greyed out with a
- * reason instead of silently disappearing from the list.
+ * A package as it appears in `productsAll`, including ones that cannot be bought. Unlike
+ * `CataloguePackage`, `amount` may be null and `purchasable` false, so the screen can show an
+ * unavailable bouquet greyed out with a reason.
  */
 export interface CatalogueListing {
   planName: string;
@@ -58,10 +56,8 @@ export interface BillerCatalogueState {
   refetch: () => void;
   packagesFor: (billerId: string | null | undefined) => CataloguePackage[];
   /**
-   * Every product for a biller, purchasable or not, priced ones first.
-   *
-   * Falls back to the purchasable list when the server sends no `productsAll`, so an older build
-   * degrades to the previous behaviour rather than showing an empty screen.
+   * Every product for a biller, purchasable or not, priced ones first. Falls back to the purchasable
+   * list when an older server sends no `productsAll`.
    */
   listingsFor: (billerId: string | null | undefined) => CatalogueListing[];
 }
@@ -89,9 +85,7 @@ export function useBillerCatalogue(kind: 'cable' | 'electricity'): BillerCatalog
       if (!all?.length) return biller.packages as unknown as CatalogueListing[];
 
       /*
-       * Buyable first, unavailable after, each group keeping the server's order — which already puts
-       * featured products first. Interleaving them by name would scatter dead rows through the list a
-       * customer is trying to choose from.
+       * Buyable first, then unavailable, each group in the server's order (featured first).
        */
       const buyable = all.filter((p) => isPackagePurchasable(p));
       const rest = all.filter((p) => !isPackagePurchasable(p));

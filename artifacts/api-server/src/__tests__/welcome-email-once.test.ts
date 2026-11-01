@@ -24,6 +24,7 @@ vi.mock("../securityTelemetry", () => ({
 }));
 
 vi.mock("../cards/kycSync", () => ({
+  enqueueAllApprovedTiers: async () => {},
   async retryCardKycNow() {},
 }));
 
@@ -214,5 +215,23 @@ describe("the dedupe key as a second line of defence", () => {
 
     await saveProfile(VALID_PROFILE);
     expect(await welcomesByAnyRoute()).toEqual([]);
+  });
+});
+
+describe("the postcode on the profile step", () => {
+  beforeEach(async () => {
+    await seed("COMPLETE");
+  });
+
+  it("is refused unless it is a 6-digit Nigerian postcode, as the card issuer requires", async () => {
+    const answer = await saveProfile({ ...VALID_PROFILE, postalCode: "1000" });
+    expect(answer.status).toBe(400);
+    expect(answer.body?.code).toBe("POSTAL_CODE_INVALID");
+  });
+
+  it("is saved as entered by the customer when valid", async () => {
+    expect((await saveProfile({ ...VALID_PROFILE, postalCode: "100001" })).status).toBe(200);
+    const [u] = await rows(`SELECT postal_code, postal_code_source FROM users WHERE id = '${USER}'`);
+    expect(u).toMatchObject({ postal_code: "100001", postal_code_source: "USER_ENTERED" });
   });
 });

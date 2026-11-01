@@ -15,7 +15,7 @@ import {
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
-import { Feather } from '@expo/vector-icons';
+import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
@@ -25,6 +25,8 @@ import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { groupAmountInput, sanitiseAmountInput } from '@workspace/money-rules';
 import { amountToWords } from '@workspace/statement-period';
+import { normaliseBankName } from '@workspace/nigeria';
+import { ReducedLimitBanner } from '@/components/ReducedLimitBanner';
 import { Banner } from '@/components/StateViews';
 import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';
 import { useAccountNumber } from '@/hooks/useAccountNumber';
@@ -32,8 +34,8 @@ import { useClipboardAccountSuggestion } from '@/hooks/useClipboardAccountSugges
 import { formatAccountForDisplay } from '@/lib/clipboardAccount';
 import { toUserMessage } from '@/lib/errors';
 import {
-  bankBadge,
   filterBanks,
+  popularBanks,
   isInternalBeneficiary,
   matchBeneficiaries,
   maskAccountForDisplay,
@@ -43,6 +45,7 @@ import {
   type Beneficiary,
 } from '@/lib/transferLogic';
 import { ReceiptCard } from '@/components/ReceiptCard';
+import { BankLogo } from '@/components/CounterpartyLogo';
 import { SuccessHeader } from '@/components/SuccessHeader';
 import { ViewFullReceipt } from '@/components/FullReceipt';
 import { ShareReceipt } from '@/components/ShareReceipt';
@@ -93,10 +96,7 @@ function SendExternalScreen() {
   const resolveRequestToken = useRef<string>('');
 
   /*
-   * Read only while the form is on screen.
-   *
-   * `step === 'form'` keeps the clipboard untouched during review and PIN entry — there is nothing to
-   * offer there, and an iOS paste banner appearing over a PIN screen would be alarming for no reason.
+   * Read only while the form is on screen, so no iOS paste banner appears over review or PIN entry.
    */
   const ownAccount = useAccountNumber();
   const clipboardAccount = useClipboardAccountSuggestion({
@@ -115,8 +115,17 @@ function SendExternalScreen() {
   });
 
   const banks = banksQ.data ?? [];
+
+  // "Repeat transaction" knows the bank's name but not its code; pick the code once the list loads.
+  useEffect(() => {
+    if (bankCode || !bankName || banks.length === 0) return;
+    const key = normaliseBankName(bankName);
+    const match = banks.find((b) => normaliseBankName(b.name) === key);
+    if (match) setBankCode(match.code);
+  }, [banks, bankCode, bankName]);
   const [bankQuery, setBankQuery] = useState('');
   const filteredBanks = filterBanks(banks, bankQuery);
+  const popular = bankQuery.trim() ? [] : popularBanks(banks);
 
   const beneficiariesQ = useQuery({
     queryKey: ['beneficiaries'],
@@ -324,7 +333,14 @@ function SendExternalScreen() {
       );
       setReviewOpen(false);
       if (sent?.receipt) {
-        setTransferReceipt(buildTransferReceipt(sent.receipt, receiptOwner, narration));
+        setTransferReceipt(
+          buildTransferReceipt(sent.receipt, receiptOwner, narration, {
+            kind: 'bank',
+            name: bankName,
+            code: bankCode,
+            logoUrl: banks.find((b) => b.code === bankCode)?.logoUrl ?? null,
+          }),
+        );
       }
       if (sent?.status === 'completed' && sent?.success === true) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -393,16 +409,7 @@ function SendExternalScreen() {
             </Text>
           </View>
           {}
-          {(() => {
-            const badge = bankBadge({ code: bankCode, name: bankName }, 6);
-            return badge.short ? (
-              <View style={[styles.beneHeaderBank, { backgroundColor: badge.bg }]}>
-                <Text style={[styles.beneHeaderBankText, { color: badge.fg }]} numberOfLines={1}>
-                  {badge.short}
-                </Text>
-              </View>
-            ) : null;
-          })()}
+          {bankName ? <BankLogo name={bankName} code={bankCode} size={32} /> : null}
         </View>
       ) : null}
 
@@ -415,6 +422,7 @@ function SendExternalScreen() {
       >
         {step === 'form' && (
           <View style={styles.section}>
+            <ReducedLimitBanner />
             {}
             {}
             {beneficiariesQ.isPending ? (
@@ -445,10 +453,6 @@ function SendExternalScreen() {
                   {recentRecipients.map((b) => {
                     const active =
                       accountNumber === b.recipientAccountNumber && bankCode === b.recipientBankCode;
-                    const badge = bankBadge(
-                      { code: b.recipientBankCode, name: b.recipientBankName },
-                      4,
-                    );
                     return (
                       <TouchableOpacity
                         key={`${b.recipientAccountNumber}:${b.recipientBankCode}`}
@@ -461,40 +465,15 @@ function SendExternalScreen() {
                         testID={`transfer-recent-${b.recipientAccountNumber}`}
                       >
                         <View style={styles.stripAvatarWrap}>
+                          {/* The recipient's bank logo, ringed when this is the chosen recipient. */}
                           <View
                             style={[
                               styles.stripAvatar,
-                              {
-                                backgroundColor: active ? colors.primary : `${colors.primary}1F`,
-                                borderColor: active ? colors.primary : 'transparent',
-                              },
+                              { backgroundColor: colors.card, borderColor: active ? colors.primaryFill : colors.border },
                             ]}
                           >
-                            <Text
-                              style={[
-                                styles.stripInitials,
-                                { color: active ? colors.primaryForeground : colors.primary },
-                              ]}
-                            >
-                              {recipientInitials(b.recipientAccountName)}
-                            </Text>
+                            <BankLogo name={b.recipientBankName} code={b.recipientBankCode} size={44} />
                           </View>
-                          {}
-                          {badge.short ? (
-                            <View
-                              style={[
-                                styles.stripBadge,
-                                { backgroundColor: badge.bg, borderColor: colors.card },
-                              ]}
-                            >
-                              <Text
-                                style={[styles.stripBadgeText, { color: badge.fg }]}
-                                numberOfLines={1}
-                              >
-                                {badge.short}
-                              </Text>
-                            </View>
-                          ) : null}
                         </View>
                         <Text
                           style={[
@@ -560,12 +539,8 @@ function SendExternalScreen() {
               </View>
 
               {/*
-                The number already on the clipboard, offered rather than filled in.
-
-                Account numbers arrive in messages and get retyped digit by digit, which is the
-                slowest step here and the only one where a typo pays a stranger. Tapping this fills
-                the field and the name lookup then confirms the owner, exactly as if it had been
-                typed — nothing is skipped.
+                The account number on the clipboard, offered rather than filled in. Tapping it
+                fills the field and the name lookup still confirms the owner.
               */}
               {clipboardAccount.suggestion ? (
                 <View style={[styles.pasteRow, { borderTopColor: colors.border }]}>
@@ -609,7 +584,12 @@ function SendExternalScreen() {
                 accessibilityLabel={bankName ? `Bank: ${bankName}. Change` : 'Choose the recipient bank'}
                 testID="transfer-bank-chip"
               >
-                <Feather name="home" size={14} color={colors.mutedForeground} />
+                {/* The chosen bank's logo, as banking apps show it; a bank icon until one is chosen. */}
+                {bankName ? (
+                  <BankLogo name={bankName} code={bankCode} size={22} />
+                ) : (
+                  <MaterialCommunityIcons name="bank" size={15} color={colors.mutedForeground} />
+                )}
                 <Text
                   style={[
                     styles.bankChipText,
@@ -665,9 +645,7 @@ function SendExternalScreen() {
                     style={[styles.beneItem, { borderBottomColor: colors.border }]}
                     onPress={() => pickBeneficiary(b)}
                   >
-                    <View style={[styles.beneAvatar, { backgroundColor: `${colors.primary}18` }]}>
-                      <Feather name="user" size={14} color={colors.primary} />
-                    </View>
+                    <BankLogo name={b.recipientBankName} code={b.recipientBankCode} size={30} />
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={[styles.beneName, { color: colors.foreground }]} numberOfLines={1}>{b.recipientAccountName}</Text>
                       <Text style={[styles.beneMeta, { color: colors.mutedForeground }]} numberOfLines={1}>
@@ -1008,6 +986,33 @@ function SendExternalScreen() {
               </View>
             ) : (
               <ScrollView style={styles.bankList} keyboardShouldPersistTaps="handled">
+                {popular.length > 0 ? (
+                  <View testID="popular-banks">
+                    <Text style={[styles.bankSection, { color: colors.mutedForeground }]}>Popular banks</Text>
+                    <View style={styles.popularGrid}>
+                      {popular.map(({ label, bank: b }) => (
+                        <TouchableOpacity
+                          key={`popular-${b.code}`}
+                          style={styles.popularItem}
+                          onPress={() => {
+                            setBankCode(b.code);
+                            setBankName(b.name);
+                            setShowBankPicker(false);
+                            setBankQuery('');
+                          }}
+                          accessibilityRole="button"
+                          accessibilityLabel={b.name}
+                        >
+                          <BankLogo name={b.name} code={b.code} logoUrl={b.logoUrl} size={44} />
+                          <Text style={[styles.popularLabel, { color: colors.foreground }]} numberOfLines={1}>
+                            {label}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                    <Text style={[styles.bankSection, { color: colors.mutedForeground }]}>All banks</Text>
+                  </View>
+                ) : null}
                 {filteredBanks.map((b) => {
                   const chosen = b.code === bankCode;
                   return (
@@ -1024,16 +1029,7 @@ function SendExternalScreen() {
                       accessibilityState={{ selected: chosen }}
                     >
                       {}
-                      {(() => {
-                        const tile = bankBadge({ code: b.code, name: b.name }, 4);
-                        return (
-                          <View style={[styles.bankMark, { backgroundColor: tile.bg }]}>
-                            <Text style={[styles.bankMarkText, { color: tile.fg }]} numberOfLines={1}>
-                              {tile.short || '—'}
-                            </Text>
-                          </View>
-                        );
-                      })()}
+                      <BankLogo name={b.name} code={b.code} logoUrl={b.logoUrl} size={36} />
                       <Text style={[styles.bankName, { color: colors.foreground }]} numberOfLines={1}>
                         {b.name}
                       </Text>
@@ -1079,7 +1075,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
-  headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  headerTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17 },
 
   beneHeader: {
     flexDirection: 'row',
@@ -1097,8 +1093,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderWidth: 1.5,
   },
-  beneHeaderInitials: { fontFamily: 'Outfit_700Bold', fontSize: 14 },
-  beneHeaderName: { fontFamily: 'Outfit_700Bold', fontSize: 15 },
+  beneHeaderInitials: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 14 },
+  beneHeaderName: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 15 },
   beneHeaderMeta: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11.5, marginTop: 1 },
   beneHeaderBank: {
     paddingHorizontal: 8,
@@ -1107,7 +1103,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  beneHeaderBankText: { fontFamily: 'Outfit_700Bold', fontSize: 10, letterSpacing: 0.2 },
+  beneHeaderBankText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 10, letterSpacing: 0.2 },
   content: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16, gap: 10, flexGrow: 1 },
   section: { gap: 12 },
   ctaBar: {
@@ -1125,7 +1121,7 @@ const styles = StyleSheet.create({
   stripItem: { width: 62, alignItems: 'center', gap: 6 },
   stripAvatarWrap: { width: 52, height: 52 },
   stripAvatar: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center', borderWidth: 2 },
-  stripInitials: { fontFamily: 'Outfit_700Bold', fontSize: 17 },
+  stripInitials: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 17 },
   stripBadge: {
     position: 'absolute',
     bottom: -4,
@@ -1143,11 +1139,8 @@ const styles = StyleSheet.create({
 
   smartBar: { borderWidth: 1.5, padding: 14, gap: 12 },
   /*
-   * The clipboard offer, inside the account card and below the input.
-   *
-   * A hairline above it rather than a filled panel: this is a shortcut, not a result, and it must not
-   * compete with the resolved recipient name — which is the one thing on this screen the customer
-   * genuinely has to read before sending.
+   * The clipboard offer, below the input. A hairline rather than a filled panel, so it does not
+   * compete with the resolved recipient name.
    */
   pasteRow: {
     flexDirection: 'row',
@@ -1163,7 +1156,7 @@ const styles = StyleSheet.create({
   smartRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   smartInput: {
     flex: 1,
-    fontFamily: 'Outfit_700Bold',
+    fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 22,
     letterSpacing: 2,
     padding: 0,
@@ -1185,7 +1178,7 @@ const styles = StyleSheet.create({
   skeletonDot: { width: 30, height: 30, borderRadius: 15 },
   skeletonLine: { height: 10, borderRadius: 5 },
   resolvedCard: { flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 14, padding: 12, minHeight: 58 },
-  resolvedName: { fontFamily: 'Outfit_700Bold', fontSize: 15.5 },
+  resolvedName: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 15.5 },
   resolvedBank: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11.5, marginTop: 1, opacity: 0.85 },
 
   amountSection: { gap: 12 },
@@ -1202,7 +1195,7 @@ const styles = StyleSheet.create({
   },
   amountRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   amountPrefix: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 32 },
-  amountInput:{ flex: 1, fontFamily: 'PlusJakartaSans_700Bold', fontSize: 32, letterSpacing: -0.5, padding: 0 },
+  amountInput:{ flex: 1, fontFamily: 'PlusJakartaSans_700Bold', fontSize: 32, letterSpacing: 0, padding: 0 },
   amountRule: { height: StyleSheet.hairlineWidth, marginTop: -2 },
   amountWords: {
     fontFamily: 'PlusJakartaSans_500Medium',
@@ -1242,7 +1235,7 @@ const styles = StyleSheet.create({
   },
   modalGrip: { width: 40, height: 4, borderRadius: 2, alignSelf: 'center' },
   modalHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  modalTitle: { fontFamily: 'Outfit_700Bold', fontSize: 19 },
+  modalTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 19 },
   bankSearch: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1256,6 +1249,10 @@ const styles = StyleSheet.create({
   bankState: { alignItems: 'center', justifyContent: 'center', gap: 10, paddingVertical: 32, paddingHorizontal: 16 },
   bankStateText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, textAlign: 'center' },
   bankList: { flexGrow: 0 },
+  bankSection: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5, marginTop: 6, marginBottom: 10 },
+  popularGrid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 14, marginBottom: 14 },
+  popularItem: { width: '33.33%', alignItems: 'center', gap: 6 },
+  popularLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12, textAlign: 'center' },
   bankItem: {
     flexDirection: 'row',
     alignItems: 'center',

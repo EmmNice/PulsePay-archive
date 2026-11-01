@@ -4,38 +4,12 @@
  *   SOURCE_DATABASE_URL=... TARGET_DATABASE_URL=... \
  *     pnpm --filter @workspace/api-server db:transfer
  *
- * Written for the Neon → AWS RDS move. `pg_dump | pg_restore` is three commands and all
- * of the risk is in the parts those commands do not do:
- *
- *   - **Nothing checks the copy.** pg_restore exits 0 having skipped rows it could not
- *     insert. For a wallet ledger, "mostly restored" is indistinguishable from restored
- *     until someone's balance is wrong, so every table's row count is compared afterwards
- *     and a single mismatch fails the run.
- *   - **Sequences.** If `users_id_seq` restarts at 1, the next insert collides with an
- *     existing row. A custom-format dump carries the sequence values, but only if you do
- *     not restore schema and data in separate passes, so this does it in one and checks
- *     them anyway.
- *   - **A non-empty target.** Restoring twice silently doubles every table. Refused
- *     unless --force.
- *   - **Client version.** pg_dump cannot read a server newer than itself. The failure is
- *     an obscure version message partway through, so it is checked up front.
- *   - **The wire.** This copies every customer's financial data, so TLS is required, and
- *     verified against the bundled Amazon authorities when the target is RDS.
- *
- * Stages, stopping at the first failure:
- *
- *     config → tools → connect → target empty → inventory → dump → restore → verify
- *
- * Split across a maintenance window with --dump-only and --restore-only, which is also
- * what you want when the source is about to expire and the target is not ready.
- *
- * It never prints a password.
- *
- * ENCRYPTION KEYS ARE NOT IN THE DATABASE. BVN, NIN, face templates and card PANs are
- * encrypted with KYC_ENCRYPTION_KEY, which lives in the environment. Copy the database
- * without carrying that variable across unchanged and the data arrives intact and
- * permanently unreadable. This is checked for and warned about, because it cannot be
- * detected afterwards by looking at the rows.
+ * Stages: config → tools → connect → target empty → inventory → dump → restore → verify.
+ * pg_restore can exit 0 after skipping rows, so every table's row count and every sequence is
+ * compared afterwards. A non-empty target is refused unless --force. TLS is required, verified
+ * against the bundled Amazon CAs for RDS. Use --dump-only / --restore-only to split the run.
+ * Passwords are never printed. KYC_ENCRYPTION_KEY and ENCRYPTION_KEY live in the environment, not
+ * the database, and must stay unchanged or the encrypted columns become unreadable.
  */
 import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync, statSync, existsSync } from "node:fs";
@@ -70,19 +44,10 @@ const DUMP_ONLY = argv.has("--dump-only");
 const RESTORE_ONLY = argv.has("--restore-only");
 const FORCE = argv.has("--force");
 const KEEP = argv.has("--keep-dump");
-/*
- * Read-only rehearsal. Everything that can be checked without writing anything is checked
- * and then it stops.
- *
- * Worth having because the real run is done once, against production, usually with the
- * application stopped. Finding out then that a password needed percent-encoding, or that
- * the source uses an extension the target does not have, means discovering it inside the
- * maintenance window instead of before it.
- */
+// Read-only rehearsal: run every check that needs no writes, then stop.
 const PREFLIGHT = argv.has("--preflight");
 
-// ── The bundled Amazon authorities, so the transfer itself is verified TLS ────
-// Same file the server uses. See src/rds-ca-bundle.ts for why it is vendored.
+// Bundled Amazon CAs, the same file the server uses. See src/rds-ca-bundle.ts.
 function bundledRdsCa() {
   try {
     const here = path.dirname(fileURLToPath(import.meta.url));
@@ -109,7 +74,6 @@ function run(cmd, args, opts = {}) {
   });
 }
 
-// ── Stage 1: config ──────────────────────────────────────────────────────────
 console.log("\nDatabase transfer\n");
 
 const SOURCE = process.env.SOURCE_DATABASE_URL?.trim();
@@ -152,11 +116,7 @@ function describe(url, label) {
 const src = SOURCE ? describe(SOURCE, "SOURCE_DATABASE_URL") : null;
 const tgt = TARGET ? describe(TARGET, "TARGET_DATABASE_URL") : null;
 
-/*
- * The port is part of the identity. Two servers on one host distinguished only by port is
- * not a contrived case — it is what SSH tunnels to two managed providers look like, and
- * comparing host and database alone rejects that legitimate setup outright.
- */
+// Compare the port too: two SSH tunnels on one host differ only by port.
 if (
   src &&
   tgt &&
@@ -174,11 +134,7 @@ if (
 if (src) line(OK, `From  ${src.host}:${src.port}/${src.database}  (user ${src.user})`);
 if (tgt) line(OK, `To    ${tgt.host}:${tgt.port}/${tgt.database}  (user ${tgt.user})`);
 
-/*
- * The one thing that cannot be verified after the fact. The encrypted columns are
- * ciphertext either way; whether they can be read again depends entirely on the key in
- * the environment being the same one that wrote them.
- */
+// Cannot be checked afterwards: ciphertext copies fine, but only the original key can read it.
 line(
   WARN,
   "Encryption keys are NOT carried by this transfer.",
@@ -188,7 +144,6 @@ line(
     "will report it until a customer's identity data fails to decrypt.",
 );
 
-// ── Stage 2: tools ───────────────────────────────────────────────────────────
 const dumpV = await run("pg_dump", ["--version"]);
 if (dumpV.code !== 0) {
   die(
@@ -203,7 +158,6 @@ const clientVersion = (dumpV.out.match(/(\d+)\.(\d+)/) ?? [])[0] ?? "unknown";
 const clientMajor = Number(clientVersion.split(".")[0]);
 line(OK, `pg_dump ${clientVersion}`);
 
-// ── Stage 3: connect ─────────────────────────────────────────────────────────
 async function inspect(target, label) {
   const ssl = target.isRds
     ? { ca: bundledRdsCa() ?? undefined, rejectUnauthorized: Boolean(bundledRdsCa()) }
@@ -280,7 +234,6 @@ if (tgt) {
   }
 }
 
-// ── Stage 4: the target must be empty ────────────────────────────────────────
 if (tgtInfo && tgtInfo.tables.length > 0 && !RESTORE_ONLY) {
   const detail =
     `It already has ${tgtInfo.tables.length} tables: ${tgtInfo.tables.slice(0, 8).join(", ")}` +
@@ -293,8 +246,7 @@ if (tgtInfo && tgtInfo.tables.length > 0 && !RESTORE_ONLY) {
   line(WARN, "TARGET is not empty, continuing because --force was given.", detail);
 }
 
-// ── Stage 5: inventory the source ────────────────────────────────────────────
-/** Exact row counts. count(*) rather than the planner's estimate, because this is proof. */
+/** Exact row counts via count(*), not the planner's estimate. */
 async function rowCounts(client, tables) {
   const counts = {};
   for (const t of tables) {
@@ -313,13 +265,8 @@ async function sequenceValues(client) {
 }
 
 /*
- * Extensions are the classic reason a restore aborts near the start.
- *
- * A dump carries CREATE EXTENSION for everything installed on the source, and a managed
- * provider only permits its own allowlist. Neon and RDS do not offer identical sets. With
- * --single-transaction and --exit-on-error, one unavailable extension rolls the whole
- * restore back — correct behaviour, but far better known in advance than discovered
- * halfway through a maintenance window.
+ * Check extensions up front. Neon and RDS allow different sets, and with --single-transaction
+ * and --exit-on-error one unavailable extension rolls the whole restore back.
  */
 async function extensionReport() {
   if (!srcInfo || !tgtInfo) return;
@@ -369,7 +316,6 @@ if (srcInfo && !RESTORE_ONLY) {
   );
 }
 
-// ── Stage 6: dump ────────────────────────────────────────────────────────────
 if (PREFLIGHT) {
   line(
     OK,
@@ -391,11 +337,8 @@ const dumpFile = path.join(workDir, "pulsepay.pgdump");
 if (!RESTORE_ONLY) {
   line(OK, `Dumping to ${dumpFile}`);
   /*
-   * Custom format (-Fc) is required, not a preference: it is what lets pg_restore run in a
-   * single transaction and what carries sequence values alongside the data.
-   *
-   * --no-owner / --no-privileges because the role names differ between providers. Without
-   * them the restore fails on every GRANT to a role that does not exist on the target.
+   * Custom format (-Fc) allows a single-transaction restore and carries sequence values.
+   * --no-owner / --no-privileges because role names differ between providers.
    */
   const args = [
     "--format=custom",
@@ -445,13 +388,8 @@ if (RESTORE_ONLY) {
   line(OK, `Using the dump and inventory in ${workDir}`);
 }
 
-// ── Stage 7: restore ─────────────────────────────────────────────────────────
 line(OK, "Restoring");
-/*
- * --single-transaction so a failure leaves the target empty rather than half-populated.
- * A partially restored ledger that still answers queries is the worst available outcome,
- * and it is the default one without this flag.
- */
+// --single-transaction so a failure leaves the target empty rather than half-populated.
 const restore = await run("pg_restore", [
   "--dbname=" + tgt.url,
   "--no-owner",
@@ -468,8 +406,7 @@ if (restore.code !== 0) {
 }
 line(OK, "Restore complete");
 
-// ── Stage 8: verify ──────────────────────────────────────────────────────────
-// pg_restore exiting 0 is not evidence. Compare what actually arrived.
+// pg_restore exiting 0 is not evidence, so compare what arrived.
 const after = await inspect(tgt, "TARGET");
 const tgtCounts = await rowCounts(after.client, after.tables);
 const tgtSeqs = await sequenceValues(after.client);
@@ -493,7 +430,7 @@ console.log("");
 const srcTotal = Object.values(srcCounts).reduce((a, b) => a + b, 0);
 const tgtTotal = Object.values(tgtCounts).reduce((a, b) => a + b, 0);
 
-// Sequences last: a correct row count with a reset sequence still breaks the next insert.
+// A correct row count with a reset sequence still breaks the next insert.
 const seqBad = [];
 for (const [name, value] of Object.entries(srcSeqs)) {
   const got = tgtSeqs[name];

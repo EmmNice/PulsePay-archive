@@ -6,7 +6,6 @@ const FLAGS: ProviderFlags = {
   psbWaasEnabled: false,
   psbVasEnabled: false,
   psbVasDebitAccountConfigured: false,
-  vtpassEnabled: false,
   swervEnabled: false,
   flutterwaveEnabled: false,
   emailConfigured: false,
@@ -101,7 +100,6 @@ describe("a sandbox provider host is blocking in production", () => {
         PSB_BASE_URL: LIVE,
         PSB_VAS_BASE_URL: LIVE,
         SWERV_BASE_URL: "https://api.swervpay.co/api/v1",
-        VTPASS_BASE_URL: "https://vtpass.com",
         SUREGIFTS_BASE_URL: "https://onlinebusiness.suregifts.com",
       }),
       flags({ psbVasEnabled: true }),
@@ -113,7 +111,7 @@ describe("a sandbox provider host is blocking in production", () => {
 
   it("blocks when the card issuer's URL is merely absent", () => {
     const r = computeReadiness(
-      prodEnv({ PSB_BASE_URL: LIVE, PSB_VAS_BASE_URL: LIVE, VTPASS_BASE_URL: "https://vtpass.com" }),
+      prodEnv({ PSB_BASE_URL: LIVE, PSB_VAS_BASE_URL: LIVE }),
       flags({ psbVasEnabled: true }),
     );
     expect(r.checks.providerHostsLive.configured).toBe(false);
@@ -134,7 +132,7 @@ describe("a sandbox provider host is blocking in production", () => {
 
   it("still blocks on a hosted deployment that has had NODE_ENV cleared", () => {
     const r = computeReadiness(
-      { RAILWAY_ENVIRONMENT: "production", PSB_BASE_URL: SANDBOX } as NodeJS.ProcessEnv,
+      { ECS_CONTAINER_METADATA_URI_V4: "http://169.254.170.2/v4/task", PSB_BASE_URL: SANDBOX } as NodeJS.ProcessEnv,
       flags(),
     );
     expect(r.checks.providerHostsLive.configured).toBe(false);
@@ -148,7 +146,6 @@ describe("a sandbox provider host is blocking in production", () => {
       "PSB_VAS_BASE_URL",
       "SWERV_BASE_URL",
       "FLW_BASE_URL",
-      "VTPASS_BASE_URL",
       "SUREGIFTS_BASE_URL",
     ]);
   });

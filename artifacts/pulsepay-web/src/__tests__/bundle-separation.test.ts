@@ -63,8 +63,8 @@ const ADMIN_ONLY_MARKERS = [
 ];
 
 const CUSTOMER_ONLY_MARKERS = [
-  "Nigeria's Modern Digital Wallet",
-  "Open Your Free Account",
+  "built for Nigeria",
+  "Open an account in minutes",
   "/api/transfers/internal",
   "/api/onboarding/status",
   "/api/kyc/tier1",
@@ -100,7 +100,7 @@ describe("each bundle contains the application it is supposed to be", () => {
   });
 
   it("the customer bundle has the customer app", () => {
-    for (const marker of ["Nigeria's Modern Digital Wallet", "/api/transfers/internal"]) {
+    for (const marker of ["built for Nigeria", "/api/transfers/internal"]) {
       expect(built.customer!.js, marker).toContain(marker);
     }
   });
@@ -131,7 +131,7 @@ describe("the pre-React shell is per application", () => {
   });
 
   it("the customer shell paints the customer canvas, and the launch reveal", () => {
-    expect(built.customer!.html).toContain("#FFF6F5");
+    expect(built.customer!.html).toContain("#FDFCFC"); // LAUNCH_SURFACE.light, the customer canvas
     expect(built.customer!.html).not.toContain("#0a0a12");
     expect(built.customer!.html).toContain("pp-lockup");
     expect(built.customer!.html).toContain("pp-word");

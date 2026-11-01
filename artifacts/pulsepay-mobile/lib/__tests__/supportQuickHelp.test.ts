@@ -70,32 +70,21 @@ describe('it is a FAQ — every question has an answer', () => {
   });
 });
 
-describe('the support screen renders the admin-managed notice, not a hardcoded card', () => {
-  const source = fs
-    .readFileSync(path.join(MOBILE, 'app', 'support', 'index.tsx'), 'utf8')
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\/\/[^\n]*/g, '');
-
-  it('uses the banner component with the support placement', () => {
-    expect(source).toMatch(/<PromoBanner\s+placement="support"/);
+describe('the FAQs screen shows only questions and answers', () => {
+  const faqs = fs.readFileSync(path.join(MOBILE, 'app', 'support', 'faqs.tsx'), 'utf8');
+  const hub = fs.readFileSync(path.join(MOBILE, 'app', 'support', 'index.tsx'), 'utf8');
+  it('lists every question with its answer, and a search', () => {
+    expect(faqs).toContain('QUICK_HELP');
+    expect(faqs).toContain('item.answer');
+    expect(faqs).toContain('testID="faqs-search"');
   });
-
-  it('has no hardcoded maintenance copy', () => {
-    expect(source.toLowerCase()).not.toContain('scheduled maintenance');
-    expect(source.toLowerCase()).not.toContain('under maintenance');
+  it('carries none of the old support centre', () => {
+    for (const gone of ['support-topic-', 'My feedback', 'Help you may need', 'support-live-chat', 'PromoBanner']) {
+      expect(faqs).not.toContain(gone);
+    }
   });
-
-  it('lays the topic grid out three across, wide enough for a real category label', () => {
-    expect(source).toMatch(/width:\s*'31\.5%'/);
-    expect(source).not.toMatch(/width:\s*'48\.5%'/);
-  });
-
-  it('gives every topic tile an icon, with a fallback for an unknown category', () => {
-    expect(source).toContain('categoryIcon(c.id, c.label)');
-    expect(source).not.toMatch(/width:\s*'48\.5%'/);
-  });
-
-  it('still credits the assistant', () => {
-    expect(source).toContain('Powered by PulseAssist');
+  it('keeps the admin notice and the assistant credit on the hub', () => {
+    expect(hub).toMatch(/<PromoBanner\s+placement="support"/);
+    expect(hub).toContain('Powered by PulseAssist');
   });
 });

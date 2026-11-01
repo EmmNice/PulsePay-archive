@@ -12,6 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 
 import { PulsePayMark } from '@/components/PulsePayMark';
+import { CounterpartyLogo } from '@/components/CounterpartyLogo';
 import { ShareReceipt } from '@/components/ShareReceipt';
 import {
   formatReceiptTimestamp,
@@ -71,7 +72,10 @@ export const FullReceiptDocument = forwardRef<View, { data: ReceiptData }>(
         <View style={styles.amountRow}>
           <Text style={styles.amount}>{data.amount}</Text>
         </View>
-        <Text style={styles.what}>{data.title}</Text>
+        <View style={styles.whatRow}>
+          {data.mark ? <CounterpartyLogo spec={data.mark} size={26} /> : null}
+          <Text style={styles.what}>{data.title}</Text>
+        </View>
 
         <View style={[styles.statusPill, { borderColor: tint }]}>
           <Text style={[styles.statusText, { color: tint }]}>{data.statusLabel}</Text>
@@ -242,7 +246,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: PAPER.hairline,
   },
-  modalTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17, color: PAPER.ink },
+  modalTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17, color: PAPER.ink },
   modalContent: { padding: 16, gap: 14 },
   shareInSheet: { marginTop: 2 },
 
@@ -271,10 +275,10 @@ const styles = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   lockup: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   wordmark: {
-    fontFamily: 'Outfit_700Bold',
+    fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 19,
     color: PAPER.ink,
-    letterSpacing: -0.4,
+    letterSpacing: 0,
   },
   docType: {
     fontFamily: 'PlusJakartaSans_700Bold',
@@ -295,8 +299,9 @@ const styles = StyleSheet.create({
     fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 31,
     color: PAPER.ink,
-    letterSpacing: -0.6,
+    letterSpacing: 0,
   },
+  whatRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   what: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13.5, color: PAPER.muted, marginTop: 2 },
   statusPill: {
     alignSelf: 'flex-start',

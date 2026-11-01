@@ -241,7 +241,7 @@ describe("the single next action", () => {
   });
 });
 
-describe("phone verification is mandatory", () => {
+describe("phone verification is required whenever a code can be sent", () => {
   it("is required when Termii is configured", () => {
     process.env.TERMII_API_KEY = "configured";
     const s = buildOnboardingStatus(user({ isVerified: true }));
@@ -249,11 +249,11 @@ describe("phone verification is mandatory", () => {
     expect(s.missing.some((m) => /phone/i.test(m))).toBe(true);
   });
 
-  it("is required even with no SMS provider configured", () => {
+  it("is skipped while no SMS provider is configured, so sign-up is not blocked by a code nobody sent", () => {
     delete process.env.TERMII_API_KEY;
     const s = buildOnboardingStatus(user({ isVerified: true }));
-    expect(s.contact.phoneRequired).toBe(true);
-    expect(s.missing.some((m) => /phone/i.test(m))).toBe(true);
+    expect(s.contact.phoneRequired).toBe(false);
+    expect(s.missing.some((m) => /phone/i.test(m))).toBe(false);
   });
 
   it("still reports the true verification state either way", () => {

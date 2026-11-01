@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import * as flw from "../flutterwave";
+import { creditableCardAmount } from "../payment/cardSettlement";
 import type {
   InboundWebhookProvider,
   InboundWebhookContext,
@@ -75,7 +76,9 @@ export class FlutterwaveInboundWebhook implements InboundWebhookProvider {
 
     return {
       confirmed: s.status === "SUCCESSFUL",
-      amount: s.amount,
+      // Never more than Flutterwave settles to us: equal to the amount when the customer paid
+      // the processing fee on top, less when the merchant bore it.
+      amount: String(creditableCardAmount(s).credit),
       message: s.rawStatus,
       beneficiaryUserId: verifiedUserId ? String(verifiedUserId) : null,
       merchantRef: s.txRef || null,

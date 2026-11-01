@@ -22,7 +22,7 @@ const START = "10000.00";
 
 beforeAll(async () => {
   await client.exec(`
-    CREATE TABLE users (
+    CREATE TABLE users (security_restriction text, duress_pin_hash text, 
       id            varchar PRIMARY KEY,
       is_test_actor boolean NOT NULL DEFAULT false
     );
@@ -31,19 +31,14 @@ beforeAll(async () => {
       user_id  text NOT NULL,
       balance  numeric(10,2) NOT NULL DEFAULT 0,
       currency text NOT NULL DEFAULT 'NGN',
-      -- The production CHECK, copied from migrate_wallet_integrity.ts, so the
-      -- database-level backstop is exercised too, and so that if the application guard
-      -- ever regressed these tests would fail with a constraint violation rather than
-      -- quietly recording a negative balance.
-      -- The NaN half is not redundant: Postgres holds NaN::numeric equal to itself and
-      -- GREATER than every number, so a NaN balance satisfies balance >= 0 and would
-      -- pass a naive constraint.
+      -- The production CHECK from migrate_wallet_integrity.ts, so the database backstop
+      -- is exercised too. Postgres treats NaN::numeric as greater than every number, so
+      -- balance >= 0 alone would accept a NaN balance.
       CONSTRAINT wallets_balance_is_a_sane_amount
         CHECK (balance <> 'NaN'::numeric AND balance >= 0)
     );
-    -- Column-for-column with the production table: debitWallet ends both its writes with
-    -- an unprojected .returning(), which asks Postgres for EVERY column drizzle knows
-    -- about, so a short DDL fails the query rather than the assertion.
+    -- Matches the production table column for column. debitWallet uses an unprojected
+    -- .returning(), which asks for every column drizzle knows about.
     CREATE TABLE transactions (
       id                            serial PRIMARY KEY,
       wallet_transaction_reference  uuid NOT NULL DEFAULT gen_random_uuid() UNIQUE,
@@ -69,9 +64,8 @@ beforeAll(async () => {
       meter_token                   text,
       meter_token_at                timestamp
     );
-    -- Present so the pre-transaction recovery guard runs its real query and finds no
-    -- outstanding debt, rather than failing open on a missing table. The guard catching
-    -- its own errors is correct, but a test that leans on that is testing the fallback.
+    -- Lets the pre-transaction recovery guard run its real query and find no debt,
+    -- instead of falling back on a missing-table error.
     CREATE TABLE card_obligations (
       id              serial PRIMARY KEY,
       user_id         varchar NOT NULL,
@@ -80,7 +74,7 @@ beforeAll(async () => {
       outstanding_ngn numeric(14,2) NOT NULL DEFAULT 0,
       status          text NOT NULL DEFAULT 'OUTSTANDING'
     );
-    -- No CHECK, no lock, no predicate: used only by the negative control below.
+    -- No CHECK, lock or predicate. Used only by the negative control below.
     CREATE TABLE wallets_unguarded (
       id      serial PRIMARY KEY,
       balance numeric(14,2) NOT NULL DEFAULT 0

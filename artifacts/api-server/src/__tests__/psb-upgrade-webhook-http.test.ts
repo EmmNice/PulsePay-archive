@@ -65,8 +65,7 @@ const DDL = `
     identity_status text,
     kyc_rejection_reason text,
     identity_pending_since timestamp,
-    -- Read and written by applyComplianceRisk, which is deliberately left unmocked. Its absence was
-    -- what turned that call into a logged error on every upgrade.
+    -- Read and written by applyComplianceRisk, which is not mocked here.
     risk_rating text,
     created_at timestamp DEFAULT now(),
     updated_at timestamp DEFAULT now()
@@ -117,11 +116,9 @@ const DDL = `
     acknowledged_by varchar,
     acknowledged_note text
   );
-  -- The email queue, so the customer notice is asserted against a real row.
-  --
-  -- queueEmail logs and swallows its own INSERT failures by design, so omitting this table would not
-  -- fail anything -- it would just make the approval email quietly not happen, which is the exact
-  -- defect being pinned. campaign_send_id is nullable and must be present for the same reason.
+  -- Email queue, so the customer notice is asserted against a real row. queueEmail
+  -- swallows insert errors, so a missing table or campaign_send_id column would only
+  -- show up as no approval email.
   CREATE TABLE email_outbox (
     id serial PRIMARY KEY,
     dedupe_key text NOT NULL UNIQUE,
@@ -483,7 +480,10 @@ describe("the rate limiter no longer answers 9PSB with 429", () => {
     const rateLimited = results.filter((r) => r.status === 429);
     expect(rateLimited).toHaveLength(0);
     expect(results.every((r) => r.status === 200)).toBe(true);
-  });
+    // 200 real HTTP deliveries through the full webhook pipeline into a single-connection PGlite:
+    // ~1.3s alone, but past vitest's 5s default when the whole suite competes for CPU. The limit
+    // measures the harness, not the property under test (no 429s), so it is set explicitly.
+  }, 30_000);
 
   it("still rate-limits ordinary API traffic, so the exemption is scoped", async () => {
     const app = express();
@@ -684,7 +684,7 @@ describe("the rate-limit exemption covers every provider, not just 9PSB", () => 
     const app = express();
     app.set("trust proxy", 1);
     app.use("/api/", generalApiLimiter);
-    for (const p of ["psb", "swerv", "vtpass", "flutterwave", "email/resend"]) {
+    for (const p of ["psb", "swerv", "flutterwave", "email/resend"]) {
       app.post(`/api/webhooks/${p}`, (_req, res) => res.json({ ok: true }));
     }
     const srv = await new Promise<Server>((resolve) => {
@@ -694,7 +694,7 @@ describe("the rate-limit exemption covers every provider, not just 9PSB", () => 
     const root = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
 
     try {
-      for (const p of ["psb", "swerv", "vtpass", "flutterwave", "email/resend"]) {
+      for (const p of ["psb", "swerv", "flutterwave", "email/resend"]) {
         const results = await Promise.all(
           Array.from({ length: 150 }, () =>
             fetch(`${root}/api/webhooks/${p}`, { method: "POST" }).then((r) => r.status),

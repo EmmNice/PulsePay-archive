@@ -9,10 +9,9 @@ const { TRANSFER_ESCALATION_DDL } = await import("../migrate_transfer_escalation
 const joined = TRANSFER_ESCALATION_DDL.join("\n");
 
 /*
- * The model and the migration are two separate statements of the same fact, and nothing makes them
- * agree automatically. A column added to `schema.ts` alone typechecks perfectly and then fails at
- * runtime against a database that has never heard of it — which, on this path, means the reconciler
- * throws while trying to record that a customer's transfer is stuck.
+ * Nothing keeps the model and the migration in step. A column added only to `schema.ts` typechecks
+ * and then fails at runtime, and here that means the reconciler throws while recording a stuck
+ * transfer.
  */
 describe("bank_transfers.stuck_escalated_at migration", () => {
   it("the model declares the column the reconciler writes", () => {
@@ -25,8 +24,8 @@ describe("bank_transfers.stuck_escalated_at migration", () => {
   });
 
   it("is nullable, because NULL is the honest record for a transfer never escalated", () => {
-    // A NOT NULL default would make every historical pending transfer look already-raised, which
-    // would suppress the first real alert for each of them.
+    // A NOT NULL default would make every historical pending transfer look already raised and
+    // suppress its first real alert.
     expect(joined).not.toMatch(/stuck_escalated_at[^\n]*NOT NULL/i);
     expect(joined).not.toMatch(/stuck_escalated_at[^\n]*DEFAULT/i);
   });
@@ -38,7 +37,7 @@ describe("bank_transfers.stuck_escalated_at migration", () => {
   });
 
   it("indexes only the rows the reconciler still has to raise", () => {
-    // Partial on purpose: once escalated, a row is never re-read by this query.
+    // Partial, because once escalated a row is never re-read by this query.
     expect(joined).toMatch(/CREATE INDEX IF NOT EXISTS[^;]*bank_transfers[^;]*WHERE stuck_escalated_at IS NULL/s);
   });
 });

@@ -4,7 +4,7 @@ import { appAlert } from '@/lib/appDialog';
 import { proofFromAsset, type PickedProof } from '@/lib/proofPicker';
 
 /**
- * Pick a photo for a support report — camera or library — through PulsePay's own dialog.
+ * Pick a photo for a support report, from camera or library, through PulsePay's own dialog.
  * Resolves null when the customer cancels or refuses permission.
  */
 export function useAttachmentPicker() {

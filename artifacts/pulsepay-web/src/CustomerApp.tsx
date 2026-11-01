@@ -1,4 +1,5 @@
 import { Switch, Route, Redirect, useLocation } from "wouter";
+import { standardAvatarUrl } from "@/lib/avatar";
 import { queryClient, API_BASE } from "./lib/queryClient";
 import { lazyRoute } from "./lib/lazyRoute";
 import {
@@ -35,6 +36,7 @@ const Terms = lazyRoute("Terms", () => import("@/pages/Terms"));
 const Transfer = lazyRoute("Transfer", () => import("@/pages/Transfer"));
 const VirtualCards = lazyRoute("VirtualCards", () => import("@/pages/VirtualCards"));
 const Vault = lazyRoute("Vault", () => import("@/pages/Vault"));
+const MoneyManager = lazyRoute("MoneyManager", () => import("@/pages/MoneyManager"));
 const GiftCards = lazyRoute("GiftCards", () => import("@/pages/GiftCards"));
 const GiftCardBuy = lazyRoute("GiftCardBuy", () => import("@/pages/GiftCardBuy"));
 const GiftCardDetail = lazyRoute("GiftCardDetail", () => import("@/pages/GiftCardDetail"));
@@ -50,6 +52,8 @@ const Services = lazyRoute("Services", () => import("@/pages/Services"));
 const Rewards = lazyRoute("Rewards", () => import("@/pages/Rewards"));
 const Account = lazyRoute("Account", () => import("@/pages/Account"));
 const SecurityCenter = lazyRoute("SecurityCenter", () => import("@/pages/SecurityCenter"));
+const FaceCapture = lazyRoute("FaceCapture", () => import("@/pages/FaceCapture"));
+const LivenessReturn = lazyRoute("LivenessReturn", () => import("@/pages/LivenessReturn"));
 const NotificationsPage = lazyRoute("NotificationsPage", () => import("@/pages/Notifications"));
 const Demo = lazyRoute("Demo", () => import("@/pages/Demo"));
 const Features = lazyRoute("Features", () => import("@/pages/Features"));
@@ -63,6 +67,7 @@ import { useEffect, useState, useRef, useCallback, Component, Suspense } from "r
 import type { ReactNode } from "react";
 import { ThemeProvider } from "@/hooks/use-theme";
 import { AccountLockedModal } from "@/components/AccountLockedModal";
+import { IdentityCheckDialog } from "@/components/IdentityCheckDialog";
 import { CUSTOMER_THEME_KEY } from "@/lib/storageKeys";
 import { ShieldCheck, Loader2, Eye, EyeOff, LogOut, Pencil } from "lucide-react";
 
@@ -106,7 +111,7 @@ function StaleBuildScreen() {
         </div>
 
         <div className="space-y-2">
-          <h1 className="text-xl font-bold text-foreground tracking-tight">
+          <h1 className="text-xl font-bold text-foreground">
             A new version of PulsePay is ready
           </h1>
           <p className="text-sm text-muted-foreground leading-relaxed max-w-xs mx-auto">
@@ -180,7 +185,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryStat
             </div>
 
             <div className="space-y-2">
-              <h1 className="text-xl font-bold text-foreground tracking-tight">
+              <h1 className="text-xl font-bold text-foreground">
                 Something went wrong
               </h1>
               <p className="text-sm text-muted-foreground leading-relaxed max-w-xs mx-auto">
@@ -260,12 +265,11 @@ function useAppLock() {
     }
 
     /*
-     * `returningFromHide` says whether the tab was hidden in THIS page's lifetime.
+     * `returningFromHide` says whether the tab was hidden in this page's lifetime.
      *
-     * The shared rule fails closed when the hidden-at time is missing: if we know the customer left
-     * but not for how long, we ask for the PIN. On a fresh page load or a lock-mode change nothing was
-     * hidden, so a missing time means "never left", not "lost" — those checks only act on a time that
-     * was actually recorded (a previous session's hide still counts, since it is kept in storage).
+     * The shared rule fails closed and asks for the PIN when the hidden-at time is missing. On a
+     * fresh page load or a lock-mode change a missing time means the customer never left, so those
+     * checks only act on a recorded time (a previous session's hide is kept in storage and counts).
      */
     function evaluate(returningFromHide: boolean) {
       const backgroundedAt = readBackgroundedAt();
@@ -367,7 +371,7 @@ function AppLockScreen({ onUnlocked, user }: Props) {
   }
 
   const firstName = user?.firstName || "there";
-  const avatarUrl = user?.profileImageUrl as string | undefined;
+  const avatarUrl = standardAvatarUrl(user?.profileImageUrl as string | undefined);
 
   const initials = [user?.firstName, user?.lastName]
     .filter(Boolean)
@@ -677,6 +681,7 @@ function Router() {
       <Route path="/transfer"><ProtectedRoute component={Transfer} /></Route>
       <Route path="/cards"><ProtectedRoute component={VirtualCards} /></Route>
       <Route path="/vault"><ProtectedRoute component={Vault} /></Route>
+      <Route path="/money-manager"><ProtectedRoute component={MoneyManager} /></Route>
       {}
       <Route path="/gift-cards/buy/:code"><ProtectedRoute component={GiftCardBuy} /></Route>
       <Route path="/gift-cards/:id"><ProtectedRoute component={GiftCardDetail} /></Route>
@@ -697,6 +702,8 @@ function Router() {
       {}
       <Route path="/more"><Redirect to="/services" /></Route>
       <Route path="/security-center"><ProtectedRoute component={SecurityCenter} /></Route>
+      <Route path="/identity/face-capture" component={FaceCapture} />
+      <Route path="/identity/liveness-return" component={LivenessReturn} />
       <Route path="/notifications"><ProtectedRoute component={NotificationsPage} /></Route>
       {}
       <Route component={NotFound} />
@@ -738,6 +745,7 @@ function App() {
         <QueryClientProvider client={queryClient}>
           <TooltipProvider>
             <Toaster />
+            <IdentityCheckDialog />
             <GlobalProviders>
 
               <Router />

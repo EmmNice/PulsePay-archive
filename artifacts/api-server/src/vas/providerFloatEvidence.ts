@@ -10,17 +10,6 @@ export interface ProviderFloatEvidence {
 }
 
 export const PROVIDER_FLOAT_EVIDENCE: Readonly<Record<string, ProviderFloatEvidence>> = {
-  vtpass: {
-    provider: "vtpass",
-    verdict: "AUTHORITATIVE_BALANCE",
-    accountCode: "asset:vas_prepaid",
-    endpoint: "GET /api/balance",
-    reason:
-      "VTpass is prepaid and reports OUR balance from GET /api/balance, and every vend reply carries " +
-      "the wholesale figure it charged that balance. Both anchors are the provider's own, so the " +
-      "opening position can be captured from the provider and the float reconciled continuously.",
-  },
-
   psb: {
     provider: "psb",
     verdict: "BLOCKED",
@@ -70,26 +59,6 @@ export const PROVIDER_FLOAT_EVIDENCE: Readonly<Record<string, ProviderFloatEvide
 
 export function floatEvidenceFor(provider: string): ProviderFloatEvidence | null {
   return PROVIDER_FLOAT_EVIDENCE[String(provider ?? "").trim().toLowerCase()] ?? null;
-}
-
-export function mayCaptureOpeningPositionAutomatically(provider: string): {
-  allowed: boolean;
-  reason: string;
-} {
-  const entry = floatEvidenceFor(provider);
-  if (!entry) {
-    return {
-      allowed: false,
-      reason:
-        `${provider} is not a recorded provider float, so nothing is known about whether it can ` +
-        "report its own balance. Add it to PROVIDER_FLOAT_EVIDENCE with the endpoint that justifies " +
-        "the verdict before any position is captured for it.",
-    };
-  }
-  if (entry.verdict !== "AUTHORITATIVE_BALANCE") {
-    return { allowed: false, reason: entry.reason };
-  }
-  return { allowed: true, reason: entry.reason };
 }
 
 export function floatEvidenceReport() {

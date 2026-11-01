@@ -1,16 +1,6 @@
-// Unavailable bill packages explain themselves instead of disappearing.
-//
-// ## What this is defending
-//
-// The storefront sends every product with `purchasable` and `unavailableReason`. The customer screens
-// rendered only the priced ones, so an unpriced or unmapped bouquet vanished from the list. To a customer
-// who bought it last month the package has simply gone, with nothing on screen to say why or whether it
-// is coming back — which produces a support ticket rather than an answer. All fourteen cable bouquets are
-// currently mapped with no retail price, so this was the entire cable list.
-//
-// Two rules the copy has to keep: it must never name a vendor (a customer buys from PulsePay; which
-// partner routes a package is PulsePay's business and naming one makes the copy wrong the day it
-// changes), and it must not leak how the catalogue is configured.
+// Unavailable bill packages are listed with a reason instead of disappearing. The storefront sends
+// `purchasable` and `unavailableReason` for every product. The copy must never name a vendor (the
+// customer buys from PulsePay) or reveal how the catalogue is configured.
 
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -43,8 +33,7 @@ describe('whether a package can be bought', () => {
   });
 
   it('refuses one with no price, even if the server did not say so', () => {
-    // Independently disqualifying: a row with no amount cannot be totalled, quoted or confirmed. The
-    // screen would have to render "₦NaN" to show it.
+    // A row with no amount cannot be totalled, quoted or confirmed; it would render "₦NaN".
     expect(isPackagePurchasable({ purchasable: true, amount: null })).toBe(false);
     expect(isPackagePurchasable({ purchasable: true })).toBe(false);
     expect(isPackagePurchasable({ purchasable: true, amount: Number.NaN })).toBe(false);
@@ -55,8 +44,7 @@ describe('whether a package can be bought', () => {
   });
 
   it('allows a zero price, because the guard is about absent prices not cheap ones', () => {
-    // Zero is a real amount that can be totalled and confirmed. Whether a ₦0 bouquet should exist is a
-    // catalogue question, and the server answers it with `purchasable` — not something to infer here.
+    // Zero is a real amount. Whether a ₦0 bouquet should exist is for the server's `purchasable` to say.
     expect(isPackagePurchasable({ purchasable: true, amount: 0 })).toBe(true);
     expect(isPackagePurchasable({ purchasable: false, amount: 0 })).toBe(false);
   });
@@ -87,8 +75,8 @@ describe('the reason shown to a customer', () => {
   });
 
   it('collapses the configuration states into one customer-visible fact', () => {
-    // Disabled, unmapped and price-unset are operator distinctions. To a customer they are the same
-    // thing, and separating them would leak how the catalogue is wired.
+    // Disabled, unmapped and price-unset are operator distinctions; separating them would reveal how the
+    // catalogue is wired.
     const collapsed = ['PRODUCT_DISABLED', 'BILLER_DISABLED', 'NOT_MAPPED'].map(packageUnavailableLabel);
     expect(new Set(collapsed).size).toBe(1);
   });
@@ -101,8 +89,8 @@ describe('the reason shown to a customer', () => {
   });
 
   it('does not claim nothing was charged, because nothing was attempted', () => {
-    // The server's VEND_REFUSAL_MESSAGE ends every line with that reassurance because it explains a
-    // refusal after an attempt. Here the customer is still browsing, so it would confuse.
+    // VEND_REFUSAL_MESSAGE ends with a reassurance meant for a refused attempt, which would confuse a
+    // customer who is only browsing.
     for (const reason of ALL_REASONS) {
       expect(packageUnavailableLabel(reason), reason).not.toMatch(/charged/i);
     }
@@ -136,7 +124,7 @@ describe('the cable screen actually renders it', () => {
   });
 
   it('does not fall back to the empty state when only unavailable packages exist', () => {
-    // The specific regression: "No packages available" while withholding the list and the reason.
+    // Must not show "No packages available" while withholding the list and the reason.
     expect(screen).toMatch(/listings\.length === 0 \?/);
     expect(screen).not.toMatch(/packages\.length === 0 \?/);
   });

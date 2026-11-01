@@ -107,15 +107,14 @@ postal_code                   varchar
       meter_token                   text,
       meter_token_at                timestamp
     );
-    -- Every column the drizzle model selects — drizzle's bare .select() reads
-    -- every declared column, and a partial table fails the whole query rather
-    -- than degrading. Mirrors cards/__tests__/lifecycle.test.ts.
+    -- Drizzle's bare .select() reads every declared column, so a partial table fails
+    -- the whole query. Mirrors cards/__tests__/lifecycle.test.ts.
     CREATE TABLE virtual_cards (
       id serial PRIMARY KEY,
       user_id varchar NOT NULL,
       card_id text NOT NULL UNIQUE,
-      -- The consecutive-decline streak and its review escalation. Mirrors migrate_swerv.ts;
-      -- NOT NULL DEFAULT 0 so the increment cannot evaluate to NULL and stall the streak.
+      -- Decline streak and review escalation, as in migrate_swerv.ts. NOT NULL DEFAULT 0
+      -- so the increment never yields NULL.
       consecutive_declines integer NOT NULL DEFAULT 0,
       decline_review_required_at timestamp,
       masked_number text,
@@ -149,9 +148,9 @@ postal_code                   varchar
       archived_at timestamp,
       provider_status text,
       status_synced_at timestamp,
-      -- See the note in swervWebhook.test.ts: the event time of the stored balance.
+      -- Event time of the stored balance (see swervWebhook.test.ts).
       balance_synced_at timestamp,
-      -- virtual_cards.provider: the issuer that holds this card.
+      -- The issuer that holds this card.
       provider text,
       updated_at timestamp DEFAULT now()
     );
@@ -169,18 +168,15 @@ postal_code                   varchar
       provider_transaction_id text,
       provider_reference text,
       provider_event_type text,
-      -- Merchant identity, added with migrate_card_merchants.ts. Present here
-      -- because drizzle selects every column in the schema, so a table without
-      -- them fails the SELECT rather than just the INSERT.
+      -- Merchant columns from migrate_card_merchants.ts. Drizzle selects every
+      -- declared column, so without them reads fail as well as writes.
       merchant_name text,
       merchant_key text,
       merchant_mcc text,
       merchant_mid text,
       merchant_city text,
       merchant_country text,
-      -- Recurrence, added with migrate_recurring_charges.ts. Same reason as the
-      -- merchant columns above: drizzle selects every column the schema declares, so a
-      -- table without these fails reads as well as writes.
+      -- Recurrence columns from migrate_recurring_charges.ts, needed for the same reason.
       provider_category text,
       is_recurring boolean NOT NULL DEFAULT FALSE,
       recurring_reason text,
@@ -191,9 +187,8 @@ postal_code                   varchar
       fx_spread_ngn numeric(14,2),
       funding_settled_at timestamp,
       funding_balance_applied_at timestamp,
-      -- Added alongside cards/reversal.ts's own test suite (see reversal.test.ts).
-      -- Drizzle's bare .insert(cardTransactions) writes every declared column,
-      -- so this table has to carry them even though this file never reads them.
+      -- Drizzle's bare .insert(cardTransactions) writes every declared column, so these
+      -- must exist even though this file never reads them (see reversal.test.ts).
       funding_balance_reversed_at timestamp,
       reversed_at timestamp,
       reversed_by text,
@@ -206,8 +201,8 @@ postal_code                   varchar
       updated_at timestamp,
       updated_by text
     );
-    -- Read by the NGN containment gate. Emptied in beforeEach, so the gate resolves to
-    -- its declared default (closed) unless a test opts in explicitly.
+    -- Read by the NGN containment gate. Emptied in beforeEach, so the gate stays at its
+    -- default (closed) unless a test opts in.
     CREATE TABLE bank_controls (
       id serial PRIMARY KEY,
       key text NOT NULL UNIQUE,
@@ -240,22 +235,20 @@ postal_code                   varchar
       created_at timestamp NOT NULL DEFAULT now(),
       updated_at timestamp NOT NULL DEFAULT now()
     );
-    -- The partial unique index IS the "one withdrawal in flight per card" rule. It is
-    -- created here because the guarantee under test is the database's, not the code's.
+    -- This partial unique index enforces one withdrawal in flight per card. The
+    -- guarantee under test is the database's, so it is created here.
     CREATE UNIQUE INDEX card_withdrawals_one_pending_per_card_idx
       ON card_withdrawals (card_id) WHERE status = 'PENDING';
     CREATE UNIQUE INDEX card_withdrawals_provider_ref_idx
       ON card_withdrawals (provider, provider_ref) WHERE provider_ref IS NOT NULL;
-    -- One issuer transaction belongs to one withdrawal. Created here because the
-    -- guarantee under test is the database's: without it, two rows could claim the same
-    -- transaction id and one settlement would match both.
+    -- One issuer transaction belongs to one withdrawal. Without this, two rows could
+    -- claim the same transaction id and one settlement would match both.
     CREATE UNIQUE INDEX card_withdrawals_provider_txn_idx
       ON card_withdrawals (provider, provider_transaction_id)
       WHERE provider_transaction_id IS NOT NULL;
     /*
-     * A reversal no longer claws the naira back directly — it raises a recoverable debt.
-     * The UNIQUE on (source, source_ref) is what makes "posted exactly once" a database
-     * guarantee, so it belongs in this fixture rather than being assumed.
+     * A reversal raises a recoverable debt rather than clawing the naira back directly.
+     * The UNIQUE on (source, source_ref) makes posting exactly once a database guarantee.
      */
     CREATE TABLE card_obligations (
       id serial PRIMARY KEY,
@@ -310,7 +303,7 @@ beforeEach(async () => {
     DELETE FROM virtual_cards; DELETE FROM wallets; DELETE FROM users;
     DELETE FROM card_settings;
     DELETE FROM bank_controls;
-    -- The operator's rate, which quoting now requires rather than inventing.
+    -- Quoting requires the operator's rate and does not invent one.
     INSERT INTO card_settings (key, value)
       VALUES ('fx_base_rate', '${FX_BASE}'), ('fx_markup_rate', '${FX_MARKUP}');
     INSERT INTO users (id) VALUES ('${USER}');

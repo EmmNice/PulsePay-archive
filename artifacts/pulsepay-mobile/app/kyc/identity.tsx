@@ -723,7 +723,7 @@ const styles = StyleSheet.create({
   railLine: { flex: 1, height: 2, marginHorizontal: 4 },
   content: { paddingHorizontal: 20, gap: 14 },
   intro: { gap: 4, marginBottom: 2 },
-  introTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  introTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17 },
   introBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, lineHeight: 19 },
   footnote: {
     fontFamily: 'PlusJakartaSans_400Regular',
@@ -732,7 +732,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   pepBlock: { gap: 8 },
-  pepQuestion: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  pepQuestion: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   pepHelp: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18 },
   pepRow: {
     flexDirection: 'row',
@@ -744,7 +744,7 @@ const styles = StyleSheet.create({
   pepText: { flex: 1, fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14 },
   reviewCard: { borderWidth: StyleSheet.hairlineWidth, padding: 14, gap: 8 },
   reviewHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  reviewTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 14.5 },
+  reviewTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
   reviewHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11 },
   reviewEdit: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
   reviewRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 12 },

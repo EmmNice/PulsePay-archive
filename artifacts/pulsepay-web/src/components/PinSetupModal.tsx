@@ -92,9 +92,9 @@ function PinInput({
 
 export function PinSetupModal({ open, onClose, onSuccess, isReset, hasPin }: PinSetupModalProps) {
   /*
-   * With no current PIN to prove — a first PIN, or after a forced reset — the server asks for the
-   * account password, because the PIN authorises every payment and a session alone must not choose it.
-   * Asked for first, so a wrong password cannot cost the customer a PIN they have just typed twice.
+   * With no current PIN (first PIN or forced reset) the server asks for the account password,
+   * because the PIN authorises every payment and a session alone must not choose it. It is asked
+   * first so a wrong password does not discard a PIN the customer has just typed twice.
    */
   const proveWithPassword = !hasPin || !!isReset;
   const initialStep: Step = proveWithPassword ? "password" : "old";
@@ -176,6 +176,10 @@ export function PinSetupModal({ open, onClose, onSuccess, isReset, hasPin }: Pin
       const msg = e.message || "Failed to set PIN. Please try again.";
       const code = e?.code ?? e?.body?.code;
       setError(msg);
+      if (code === "CHANGE_CODES_REQUIRED") {
+        setError("Changing a PIN needs codes sent to your email and phone. Change it under Security, Transfer PIN.");
+        return;
+      }
       if (code === "PASSWORD_REQUIRED" || code === "WRONG_PASSWORD") {
         setStep("password");
         setPassword("");

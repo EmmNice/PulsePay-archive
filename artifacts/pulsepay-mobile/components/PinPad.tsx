@@ -37,7 +37,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   label: {
-    fontFamily: 'Outfit_600SemiBold',
+    fontFamily: 'PlusJakartaSans_600SemiBold',
     fontSize: 18,
     textAlign: 'center',
   },

@@ -134,9 +134,8 @@ async function resetDb() {
     DROP TABLE IF EXISTS wallets;
     DROP TABLE IF EXISTS virtual_cards;
 
-    -- Every column the model declares. Drizzle SELECTs all of them, so a short table
-    -- fails reads as well as writes — and a reversal that cannot read the card would
-    -- fail in a way this suite is specifically here to rule out.
+    -- Every column the model declares, as drizzle selects all of them and a short table
+    -- fails reads as well as writes.
     CREATE TABLE virtual_cards (
       id serial PRIMARY KEY, user_id varchar NOT NULL, card_id text NOT NULL UNIQUE,
       masked_number text, expiry_month text, expiry_year text, card_type text DEFAULT 'VISA',
@@ -189,7 +188,7 @@ async function resetDb() {
       funding_balance_reversed_at timestamp,
       reversed_at timestamp, reversed_by text, created_at timestamp DEFAULT now()
     );
-    -- The CHECK is the point: it is a database guarantee, not a code guard.
+    -- The CHECK makes this a database guarantee, not a code guard.
     CREATE TABLE card_ledger_reversals (
       id serial PRIMARY KEY, card_id text NOT NULL, user_id varchar NOT NULL,
       wallet_id integer, currency text NOT NULL, incident_ref text NOT NULL,
@@ -388,7 +387,7 @@ describe("executing an approved reversal", () => {
     await client.exec(`
       INSERT INTO virtual_cards (user_id, card_id, masked_number, currency, balance, provider)
         VALUES ('${USER}', 'card_theUsdOne', '539983******6637', 'USD', '2.34', 'swerv');
-      -- The dollar card's own movements, on the SAME wallet, with its own last four.
+      -- The dollar card's own movements, on the same wallet, with its own last four.
       INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, type, direction, note) VALUES
         (9, NULL, '2000', 'card_funding',    'DEBIT',  'Fund USD card ···6637 — $1.41 at ₦1421.00/$'),
         (9, NULL, '2000', 'card_funding',    'DEBIT',  'Fund USD card ···6637 — $1.41 at ₦1421.00/$'),

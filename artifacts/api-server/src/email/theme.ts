@@ -1,34 +1,54 @@
+/**
+ * Email design tokens. Coral is the only accent (masthead rule, wordmark, links, primary action);
+ * structure is cool grey so statements and receipts read as financial documents.
+ */
 export const EMAIL_BRAND = {
   coral: "#D86552",
+  /** Coral darkened to 4.6:1 on white, for text and links. */
   coralInk: "#B44430",
-  ink: "#151A21",
-  canvas: "#FFF6F5",
-  surface: "#FBE8E5",
-  line: "#E7CAC5",
+  ink: "#101828",
+  canvas: "#F2F4F7",
+  surface: "#FDF3F1",
+  /** The frame around every email, like Kuda's coloured border. */
+  frame: "#D0472F",
+  /** The masthead wordmark tint on the frame. */
+  wordmark: "#FCD9D1",
+  line: "#E4E7EC",
   coralOnDark: "#F0A090",
+} as const;
+
+/**
+ * The only image an email loads: the masthead, served from our own domain. Transparent around the
+ * band for dark-mode clients; fixed size and alt text so blocked images keep the layout.
+ */
+export const BRAND_HEADER = {
+  src: "https://pulsepay.com.ng/brand/email-wordmark.png",
+  alt: "PulsePay",
+  width: 520,
+  height: 130,
 } as const;
 
 export const TEXT = {
   heading: EMAIL_BRAND.ink,
-  body: "#374151",
-  muted: "#6b7280",
-  faint: "#9ca3af",
+  body: "#344054",
+  muted: "#667085",
+  faint: "#98A2B3",
   onBrand: "#ffffff",
 } as const;
 
 export const SURFACE = {
-  page: EMAIL_BRAND.canvas,
+  page: EMAIL_BRAND.frame,
   card: "#ffffff",
-  panel: "#FFFBFA",
+  panel: "#F9FAFB",
   brandTint: EMAIL_BRAND.surface,
-  footer: "#F9FAFB",
+  footer: EMAIL_BRAND.canvas,
 } as const;
 
 export const TONE = {
-  positive: { fg: "#047857", bg: "#ECFDF5", line: "#A7F3D0" },
-  neutral: { fg: EMAIL_BRAND.ink, bg: "#F3F4F6", line: "#E5E7EB" },
-  caution: { fg: "#92400E", bg: "#FFFBEB", line: "#FDE68A" },
-  critical: { fg: "#B91C1C", bg: "#FEF2F2", line: "#FECACA" },
+  positive: { fg: "#067647", bg: "#ECFDF3", line: "#ABEFC6" },
+  neutral: { fg: "#344054", bg: "#F2F4F7", line: "#E4E7EC" },
+  caution: { fg: "#93370D", bg: "#FFFAEB", line: "#FEDF89" },
+  critical: { fg: "#B42318", bg: "#FEF3F2", line: "#FECDCA" },
 } as const;
 
 export type ToneName = keyof typeof TONE;
@@ -39,14 +59,14 @@ export const FONT = {
 } as const;
 
 export const TYPE = {
-  display: { size: "31px", weight: "800", lh: "1.15" },
-  h1: { size: "22px", weight: "700", lh: "1.35" },
-  lede: { size: "15px", weight: "400", lh: "1.65" },
-  body: { size: "14px", weight: "400", lh: "1.7" },
+  display: { size: "32px", weight: "700", lh: "1.15" },
+  h1: { size: "22px", weight: "700", lh: "1.3" },
+  lede: { size: "15px", weight: "400", lh: "1.6" },
+  body: { size: "14px", weight: "400", lh: "1.65" },
   small: { size: "13px", weight: "400", lh: "1.6" },
   footnote: { size: "12px", weight: "400", lh: "1.6" },
-  legal: { size: "11px", weight: "400", lh: "1.7" },
-  eyebrow: { size: "11px", weight: "700", lh: "1.4", tracking: "0.09em" },
+  legal: { size: "11px", weight: "400", lh: "1.65" },
+  eyebrow: { size: "11px", weight: "600", lh: "1.4", tracking: "0.08em" },
 } as const;
 
 export const SPACE = {
@@ -59,8 +79,9 @@ export const SPACE = {
 } as const;
 
 export const RADIUS = {
-  md: "12px",
-  lg: "16px",
+  sm: "8px",
+  md: "10px",
+  lg: "14px",
   pill: "999px",
 } as const;
 
@@ -69,7 +90,7 @@ export const LAYOUT = {
   GUTTER: "40px",
   GUTTER_SM: "24px",
   PAGE_PAD: "40px",
-  PAGE_PAD_SM: "16px",
+  PAGE_PAD_SM: "12px",
 } as const;
 
 export function typeCss(step: keyof typeof TYPE, colour: string): string {

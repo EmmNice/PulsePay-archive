@@ -10,12 +10,15 @@ import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { FinMark } from '@/components/brand/FinMark';
 import { useAuth } from '@/context/AuthContext';
 import { registrationHref, registrationStop } from '@/lib/registrationGate';
+import { TAB_BAR_SIDE_INSET } from '@/lib/layout';
 
 const tabLabel =
   (label: string) =>
   ({ focused, color }: { focused: boolean; color: string }) => (
     <Text
       numberOfLines={1}
+      adjustsFontSizeToFit
+      minimumFontScale={0.85}
       maxFontSizeMultiplier={1.2}
       style={{
         color,
@@ -34,14 +37,11 @@ export default function TabLayout() {
   const { effective } = useThemePreference();
   const isDark = effective === 'dark';
   const isIOS = Platform.OS === 'ios';
-  const isWeb = Platform.OS === 'web';
-  const { tabBarHeight, bottomPad } = useScreenLayout();
+  const { tabBarHeight, tabBarFloat } = useScreenLayout();
   const { user } = useAuth();
 
-  /*
-   * Registration ends after verified contact details and the About You profile. Transaction-PIN
-   * setup is deliberately deferred until the customer first confirms a transaction.
-   */
+  // Registration ends after verified contact details and the About You profile. The transaction
+  // PIN is set up later, when the customer first confirms a transaction.
   const stop = registrationStop(user);
   if (!user) return <Redirect href="/(auth)/login" />;
   if (stop) return <Redirect href={registrationHref(stop, user.email)} />;
@@ -51,15 +51,20 @@ export default function TabLayout() {
       screenOptions={{
         headerShown: false,
         sceneStyle: { backgroundColor: colors.background },
-        tabBarActiveTintColor: colors.primary,
+        tabBarActiveTintColor: colors.foreground,
         tabBarInactiveTintColor: colors.mutedForeground,
+        // A floating pill, inset from the screen edges. The bar is transparent; tabBarBackground
+        // draws the pill, and the selected tab gets a darker pill clipped by tabBarItemStyle.
+        tabBarActiveBackgroundColor: colors.background,
         tabBarStyle: {
           position: 'absolute',
-          backgroundColor: isIOS ? 'transparent' : colors.background,
-          borderTopWidth: isWeb ? StyleSheet.hairlineWidth : 0,
-          borderTopColor: colors.border,
+          backgroundColor: 'transparent',
+          borderTopWidth: 0,
           elevation: 0,
-          paddingBottom: isWeb ? 4 : bottomPad,
+          shadowOpacity: 0,
+          paddingTop: 0,
+          paddingBottom: tabBarFloat,
+          paddingHorizontal: TAB_BAR_SIDE_INSET + 6,
           height: tabBarHeight,
         },
         tabBarLabelStyle: {
@@ -69,18 +74,36 @@ export default function TabLayout() {
         },
         tabBarItemStyle: {
           flex: 1,
-          paddingTop: 6,
+          marginVertical: 6,
+          marginHorizontal: 1,
+          borderRadius: 999,
+          overflow: 'hidden',
         },
-        tabBarBackground: () =>
-          isIOS ? (
-            <BlurView
-              intensity={100}
-              tint={isDark ? 'dark' : 'light'}
-              style={StyleSheet.absoluteFill}
-            />
-          ) : (
-            <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border }]} />
-          ),
+        tabBarBackground: () => (
+          <View
+            style={[
+              StyleSheet.absoluteFill,
+              { paddingHorizontal: TAB_BAR_SIDE_INSET, paddingBottom: tabBarFloat },
+            ]}
+          >
+            <View
+              style={[
+                styles.pill,
+                {
+                  backgroundColor: isIOS ? 'transparent' : colors.card,
+                  borderColor: colors.border,
+                  shadowColor: isDark ? '#000000' : '#2B1A17',
+                },
+              ]}
+            >
+              {isIOS ? (
+                <BlurView intensity={90} tint={isDark ? 'dark' : 'light'} style={StyleSheet.absoluteFill}>
+                  <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.card, opacity: 0.82 }]} />
+                </BlurView>
+              ) : null}
+            </View>
+          </View>
+        ),
       }}
     >
       <Tabs.Screen
@@ -160,3 +183,16 @@ export default function TabLayout() {
     </Tabs>
   );
 }
+
+const styles = StyleSheet.create({
+  pill: {
+    flex: 1,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.16,
+    shadowRadius: 18,
+    elevation: 8,
+  },
+});

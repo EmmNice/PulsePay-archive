@@ -170,11 +170,8 @@ export interface TransactionTrace {
   ledger: Record<string, unknown>;
   counterparties: { fromWallet: unknown; toWallet: unknown };
   /**
-   * The customer who owns the wallet this ledger row moved, or null.
-   *
-   * Sent explicitly so the console does not have to infer it from whichever side of a transfer happens
-   * to be populated. An adjustment raised against the wrong side would be a correction applied to the
-   * wrong person, which is the one mistake this screen must not make easy.
+   * The customer who owns the wallet this ledger row moved, or null. Sent explicitly so the console
+   * never infers it from a transfer's populated side and applies an adjustment to the wrong person.
    */
   ownerUserId: string | null;
   idempotency: unknown[];
@@ -322,7 +319,7 @@ async function buildBillReconciliation(
         ? "9PSB VAS does not report what a vend cost, so no wholesale figure exists for any 9PSB " +
           "bill. An empty cost here means the provider never told us — NOT that our float was " +
           "untouched. Confirm the charge on the 9PSB statement before concluding nothing was spent."
-        : "No provider cost was recorded. For a VTpass vend that normally means the vend never " +
+        : "No provider cost was recorded. For a vend through the retired VTpass integration that normally means the vend never " +
           "reached a delivered state, since the cost is written from the delivery reply. Treat it " +
           "as unknown rather than as zero.",
     refundLeg: refund

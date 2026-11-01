@@ -4,9 +4,6 @@ import { db } from "./db";
 import { storage } from "./storage";
 import * as psb from "./psb-bills";
 import * as flw from "./flutterwave-bills";
-import * as vtpass from "./vtpass-bills";
-import * as vtpassApi from "./vtpass";
-import { verifyVtpassCustomer } from "./billers/vtpassCatalogue";
 import * as psbVas from "./psb-vas";
 import { flutterwaveEnabled } from "./flutterwave";
 import type { ProviderName } from "./payment/types/IPaymentProvider";
@@ -30,10 +27,6 @@ const BILL_PROVIDERS: Partial<Record<ProviderName, BillProviderImpl>> = {
   psb: {
     deliverBill: (opts) => psb.deliverBill(opts),
     get enabled() { return psbVas.psbVasEnabled; },
-  },
-  vtpass: {
-    deliverBill: (opts) => vtpass.deliverBill(opts),
-    get enabled() { return vtpass.billProviderEnabled(); },
   },
   flutterwave: {
     deliverBill: (opts) => flw.deliverBill(opts),
@@ -128,6 +121,13 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
     reportRefundedBill(opts, result.message ?? "provider declined the vend", true);
   }
 
+  // Confirmed at the provider: airtime/data cashback is earned now (idempotent; the route also
+  // awards so it can show the credit, and the sweep catches anything missed).
+  if (result.status === "delivered" && (opts.kind === "airtime" || opts.kind === "data")) {
+    const { awardBillCashbackSafely } = await import("./cashback/engine.js");
+    awardBillCashbackSafely(opts.transactionId);
+  }
+
   return result;
 }
 
@@ -197,35 +197,6 @@ export async function verifyBillerCustomer(opts: {
       opts.kind === "broadband"
         ? Promise.resolve<VerifyCustomerResult>({ status: "unsupported" })
         : psb.verifyBillerCustomer({ ...opts, kind: opts.kind }),
-    vtpass: async () => {
-      const r = await verifyVtpassCustomer({
-        kind: opts.kind,
-        productKey: opts.productKey,
-        customerId: opts.customerId,
-      });
-      switch (r.outcome) {
-        case "ok":
-          return {
-            status: "ok",
-            customerName: r.customerName ?? "",
-            detail:
-              [
-                r.address,
-                r.currentPackage ? `Current: ${r.currentPackage}` : null,
-                r.renewalAmount ? `Renewal ₦${r.renewalAmount.toLocaleString("en-NG")}` : null,
-                r.dueDate ? `Due ${String(r.dueDate).slice(0, 10)}` : null,
-              ]
-                .filter(Boolean)
-                .join(" · ") || undefined,
-          };
-        case "not_found":
-          return { status: "not_found" };
-        case "unavailable":
-          return { status: "unavailable", reason: "We could not check that number just now." };
-        default:
-          return { status: "unsupported" };
-      }
-    },
     flutterwave: async () => ({ status: "unsupported" }),
   };
 
@@ -252,9 +223,6 @@ export const setProductMap = (map: psb.ProductMap) => psb.setProductMap(map);
 export const getFlutterwaveProductMap = () => flw.getProductMap();
 export const setFlutterwaveProductMap = (map: flw.ProductMap) => flw.setProductMap(map);
 
-export const getVtpassProductMap = () => vtpass.getProductMap();
-export const setVtpassProductMap = (map: vtpass.VtpassProductMap) => vtpass.setProductMap(map);
-export const getVtpassVariations = (serviceID: string) => vtpassApi.serviceVariations(serviceID);
 
 type BillReconciler = {
   run: () => Promise<void>;
@@ -268,19 +236,23 @@ const BILL_RECONCILERS: Partial<Record<ProviderName, BillReconciler>> = {
     // Repairs database-only missing refunds and can recover stored historical references.
     runWhenVendingDisabled: true,
   },
-  vtpass: { run: () => vtpass.reconcilePendingBills() },
   flutterwave: { run: () => flw.reconcilePendingBills() },
 };
 
 export const reconcilePendingBills = async () => {
+  // Every provider still runs; a failed pass is rethrown afterwards so the job records FAILED
+  // and the scheduled_job_failing alert can fire, instead of reporting SUCCESS.
+  const failed: string[] = [];
   for (const [name, reconciler] of Object.entries(BILL_RECONCILERS) as Array<
     [ProviderName, BillReconciler]
   >) {
     if (!reconciler.runWhenVendingDisabled && !billProviderEligible(name)) continue;
-    await reconciler.run().catch((e: any) =>
-      console.error(`[BillRecon] ${name} pass failed:`, e?.message),
-    );
+    await reconciler.run().catch((e: any) => {
+      console.error(`[BillRecon] ${name} pass failed:`, e?.message);
+      failed.push(`${name}: ${String(e?.message ?? e)}`);
+    });
   }
+  if (failed.length) throw new Error(`[BillRecon] ${failed.join("; ")}`);
 };
 
 export const activeBillProviders = (): ProviderName[] => providersFor("bills");

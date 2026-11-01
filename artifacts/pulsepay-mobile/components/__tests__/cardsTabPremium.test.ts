@@ -77,17 +77,16 @@ describe('2: the create-card CTA exists once', () => {
     expect(cardsTab).not.toContain('newCardText');
   });
 
-  it('offers nothing at all inside the hero gradient', () => {
-    const open = cardsTab.indexOf('<LinearGradient');
-    const close = cardsTab.indexOf('</LinearGradient>');
-    expect(open).toBeGreaterThan(-1);
-    const hero = cardsTab.slice(open, close);
-    expect(hero).not.toContain('create-card');
-    expect(hero).not.toContain('TouchableOpacity');
+  it('has a plain header with no buttons in it', () => {
+    expect(cardsTab).not.toContain('<LinearGradient');
+    const open = cardsTab.indexOf('styles.header');
+    const head = cardsTab.slice(open, cardsTab.indexOf('</View>', open));
+    expect(head).not.toContain('create-card');
+    expect(head).not.toContain('TouchableOpacity');
   });
 
-  it('keeps the words the customer was shown, now in the management list', () => {
-    const open = cardsTab.indexOf('manageActions: ManageAction[]');
+  it('keeps the words the customer was shown, now in the More sheet', () => {
+    const open = cardsTab.indexOf('moreActions: SheetOption[]');
     const close = cardsTab.indexOf('];', open);
     const row = cardsTab.slice(open, close);
     expect(row).toContain("label: 'Request New Card'");
@@ -262,53 +261,55 @@ describe('5: the portfolio dashboard is gone, replaced by the active card\'s bal
   });
 });
 
-describe('the action hierarchy: three primary pills, then a management list', () => {
-  const pillBlock = () => {
-    const open = cardsTab.indexOf('pillActions: PillAction[]');
-    expect(open, 'the primary action row moved').toBeGreaterThan(-1);
+describe('the action hierarchy: four round actions under the card, the rest behind More', () => {
+  const roundBlock = () => {
+    const open = cardsTab.indexOf('roundActions: RoundAction[]');
+    expect(open, 'the round action row moved').toBeGreaterThan(-1);
     return cardsTab.slice(open, cardsTab.indexOf('];', open));
   };
-  const manageBlock = () => {
-    const open = cardsTab.indexOf('manageActions: ManageAction[]');
-    expect(open, 'the management list moved').toBeGreaterThan(-1);
+  const moreBlock = () => {
+    const open = cardsTab.indexOf('moreActions: SheetOption[]');
+    expect(open, 'the More sheet moved').toBeGreaterThan(-1);
     return cardsTab.slice(open, cardsTab.indexOf('];', open));
   };
 
-  it('offers exactly the three things somebody opens this tab to do', () => {
-    const block = pillBlock();
-    expect(block).toContain("label: 'Add Money'");
-    expect(block).toContain("label: 'Withdraw'");
-    expect(block).toMatch(/label: frozenByCustomer \? 'Unfreeze' : 'Freeze'/);
-    expect([...block.matchAll(/label:/g)]).toHaveLength(3);
+  it('offers Add Money, Details, Settings and More, in that order', () => {
+    const block = roundBlock();
+    const labels = [...block.matchAll(/label: '([^']+)'/g)].map((m) => m[1]);
+    expect(labels).toEqual(['Add Money', 'Details', 'Settings', 'More']);
+    expect(block).not.toContain("label: 'Fund'");
   });
 
-  it('says "Add Money" rather than "Fund"', () => {
-    expect(pillBlock()).not.toContain("label: 'Fund'");
-  });
-
-  it('makes one of them visibly primary', () => {
-    expect(pillBlock()).toContain("emphasis: 'primary'");
+  it('makes Add Money visibly primary', () => {
+    expect(roundBlock()).toMatch(/label: 'Add Money', emphasis: 'primary'/);
     expect(cardsTab).toContain('backgroundColor: colors.primary');
     expect(cardsTab).toContain('colors.primaryForeground');
   });
 
-  it('has a management list of four rows, replacing the icon grid', () => {
-    const block = manageBlock();
-    expect(block).toContain("label: 'Card Details'");
-    expect(block).toContain("label: 'Transactions'");
-    expect(block).toContain("label: 'Settings'");
-    expect(block).toContain("label: 'Request New Card'");
-    expect([...block.matchAll(/label:/g)]).toHaveLength(4);
-    expect(cardsTab).not.toContain('quickActions');
-    expect(cardsTab).not.toContain('styles.actionItem');
+  it('sends each round action somewhere different', () => {
+    const block = roundBlock();
+    expect(block).toContain("intent: 'fund'");
+    expect(block).toContain("intent: 'reveal'");
+    expect(block).toContain("intent: 'settings'");
+    expect(block).toContain('setMoreOpen(true)');
   });
 
-  it('sends every management row somewhere DIFFERENT', () => {
-    const block = manageBlock();
-    expect(block).toContain("intent: 'reveal'");
+  it('keeps Withdraw, Freeze, Transactions and Request New Card one tap away under More', () => {
+    const block = moreBlock();
+    expect(block).toContain("label: 'Withdraw'");
+    expect(block).toMatch(/label: frozenByCustomer \? 'Unfreeze' : 'Freeze'/);
+    expect(block).toContain("label: 'Transactions'");
+    expect(block).toContain("label: 'Request New Card'");
+    expect(block).toContain("intent: 'withdraw'");
     expect(block).toContain("intent: 'transactions'");
-    expect(block).toContain("intent: 'settings'");
-    expect(block).toContain("router.push('/create-card')");
+    expect(cardsTab).toContain('<OptionSheet');
+  });
+
+  it('lists the card\'s subscriptions and recent payments with merchant logos', () => {
+    expect(cardsTab).toContain('<CardSubscriptionRow');
+    expect(cardsTab).toContain('<CardTransactionRow');
+    expect(cardsTab).toContain('network={target?.cardType}');
+    expect(cardsTab).toMatch(/s\.cardId === target\?\.cardId/);
   });
 
   it('truncates no button label anywhere on the tab', () => {
@@ -318,7 +319,7 @@ describe('the action hierarchy: three primary pills, then a management list', ()
     expect(cardsTab.slice(at, at + 120)).toContain('adjustsFontSizeToFit');
   });
 
-  it('lets a pill wrap rather than clip when the text needs more room', () => {
+  it('lets the action row wrap rather than clip on a narrow screen', () => {
     const styles = cardsTab.slice(cardsTab.indexOf('primaryActionRow: {'));
     expect(styles.slice(0, 260)).toContain("flexWrap: 'wrap'");
   });

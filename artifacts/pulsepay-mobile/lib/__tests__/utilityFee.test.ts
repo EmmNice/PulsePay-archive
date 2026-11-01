@@ -7,8 +7,8 @@ import { utilityCharge } from '@workspace/money-rules';
 import { utilityFeeRows } from '../utilityFee';
 
 /*
- * utilityCharge and canQuoteTotal are tested where they now live, in @workspace/money-rules. What
- * remains here is mobile's own: the itemised rows the sheet renders, and the screens' wiring.
+ * utilityCharge and canQuoteTotal are tested in @workspace/money-rules. This file covers mobile's
+ * own parts: the itemised rows the sheet renders, and the screens' wiring.
  */
 describe('utilityFeeRows', () => {
   const rows = utilityFeeRows(utilityCharge(2150, 200), {
@@ -109,8 +109,9 @@ describe('the checkout sheet blocks a payment it cannot price', () => {
     expect(sheet).toContain('const payable = charge ? charge.total');
   });
 
-  it('keeps the discount path for the products that really have one', () => {
-    expect(sheetCode).toContain('quoteDiscount(');
-    expect(sheet).toContain('checkout-saving');
+  it('shows airtime and data cashback, quoted by the server, instead of a discount', () => {
+    expect(sheetCode).not.toContain('quoteDiscount(');
+    expect(sheetCode).toContain('/api/cashback/quote');
+    expect(sheet).toContain('checkout-cashback');
   });
 });

@@ -120,10 +120,8 @@ describe("another customer's details cannot pass through, whatever is handed in"
   });
 });
 
-// These reads moved out of the money-chat handler into fin/dataAccess.ts, which is now the only
-// module that turns an authenticated user into financial data. The assertions are unchanged in
-// substance and are simply pointed at the new home — and they are stronger there, because the
-// narrowing is now stated once rather than repeated per route.
+// fin/dataAccess.ts is the only module that turns an authenticated user into financial data, so
+// the narrowing is asserted there once rather than per route.
 describe("the counterparty read selects names, not rows", () => {
   const DATA_ACCESS = readFileSync(
     join(import.meta.dirname, "..", "fin", "dataAccess.ts"),

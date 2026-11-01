@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  ActivityIndicator,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -15,6 +14,7 @@ import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api, formatNaira } from '@/lib/api';
 import { useManualRefresh } from '@/lib/useManualRefresh';
+import { Skeleton } from '@/components/StateViews';
 import { categoryVisual, formatPercentage } from '@/lib/transactionsLogic';
 import {
   currentLagosMonth,
@@ -74,6 +74,8 @@ function MoneyScreen() {
   const manual = useManualRefresh(summaryQ.refetch);
 
   const summary = summaryQ.data;
+  // The previous month stays on screen while the requested one loads (placeholderData).
+  const switchingMonth = !!summary && summary.month !== null && summary.month !== monthParam;
   const categories = summary?.categoryBreakdown ?? [];
   const canGoForward = summary ? summary.canGoForward : false;
 
@@ -118,9 +120,6 @@ function MoneyScreen() {
             {summary?.periodLabel ?? monthNameFor(month)}
           </Text>
           {}
-          {summary && summary.month !== null && summary.month !== monthParam ? (
-            <ActivityIndicator size="small" color={colors.mutedForeground} />
-          ) : null}
         </View>
 
         <TouchableOpacity
@@ -142,7 +141,11 @@ function MoneyScreen() {
       </View>
 
       {summaryQ.isLoading ? (
-        <ActivityIndicator style={{ marginTop: 40 }} color={colors.primary} />
+        // First load only: a quiet placeholder. Later refreshes keep the figures on screen.
+        <View style={{ gap: 12, marginTop: 8 }} testID="money-loading">
+          <Skeleton height={96} />
+          <Skeleton height={180} />
+        </View>
       ) : summaryQ.isError || !summary ? (
         <View style={[styles.notice, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Text style={[styles.noticeTitle, { color: colors.foreground }]}>Couldn't load your activity</Text>
@@ -151,8 +154,8 @@ function MoneyScreen() {
           </TouchableOpacity>
         </View>
       ) : (
-        <>
-          {}
+        // Another month is loading: the figures fade rather than a spinner appearing.
+        <View style={{ opacity: switchingMonth ? 0.45 : 1 }} testID="money-content">
           <View style={styles.flowRow}>
             <View style={[styles.flowCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
               <View style={[styles.flowIcon, { backgroundColor: `${colors.credit}18` }]}>
@@ -284,7 +287,7 @@ function MoneyScreen() {
               </TouchableOpacity>
             </View>
           </View>
-        </>
+        </View>
       )}
     </ScrollView>
   );
@@ -304,9 +307,9 @@ const styles = StyleSheet.create({
   monthArrow: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   monthArrowDisabled: { opacity: 0.4 },
   monthCentre: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
-  monthLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 16, letterSpacing: -0.2 },
+  monthLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 16, letterSpacing: 0 },
   content: { paddingHorizontal: 20, gap: 18 },
-  heading: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
+  heading: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 26, letterSpacing: 0 },
   sub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, marginTop: 2 },
   flowRow: { flexDirection: 'row', gap: 12 },
   flowCard: {
@@ -331,7 +334,7 @@ const styles = StyleSheet.create({
   netLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
   netValue: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 18 },
   section: { gap: 10 },
-  sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
+  sectionTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 16 },
   catCard: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, overflow: 'hidden' },
   catRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12, paddingHorizontal: 14, paddingVertical: 13 },
   catIcon: { width: 32, height: 32, borderRadius: 11, alignItems: 'center', justifyContent: 'center', marginTop: 1 },

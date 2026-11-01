@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 
 import { shortDate } from "@workspace/statement-period";
 
+import { displayReferenceFromUuid } from "./transactions/displayReference";
+
 export {
   MAX_STATEMENT_DAYS,
   lagosDayEnd,
@@ -48,6 +50,14 @@ export const RULE = "#E5E7EB";
 export const ZEBRA = "#F9FAFB";
 export const CARD_LINE = "#E7CAC5";
 export const WARN = "#92400E";
+/** Money in, as banks print it: green. */
+export const CREDIT_INK = "#15803D";
+/** A row that is still being processed. */
+export const PENDING_INK = "#B45309";
+/** A row that failed or was reversed: its figures moved no money. */
+export const FAILED_INK = "#B91C1C";
+/** Figures on a row that moved no money, so they read as void. */
+export const VOID_INK = "#9CA3AF";
 
 export const FONT_BODY = "StatementBody";
 export const FONT_BOLD = "StatementBold";
@@ -107,14 +117,15 @@ export function resetFontCacheForTests(): void {
 
 export const NAIRA = "\u20A6";
 
-export function money(n: number | null | undefined, opts: { naira?: boolean } = {}): string {
+export function money(n: number | null | undefined, opts: { naira?: boolean; currency?: string } = {}): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return "—";
   const digits = Math.abs(n).toLocaleString("en-NG", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
   const sign = n < 0 ? "-" : "";
-  const prefix = opts.naira === false ? "NGN " : NAIRA;
+  // A dollar card is stated in dollars; everything else in naira.
+  const prefix = opts.currency === "USD" ? "$" : opts.naira === false ? "NGN " : NAIRA;
   return `${sign}${prefix}${digits}`;
 }
 
@@ -140,7 +151,7 @@ export function rowDateParts(d: Date | null | undefined): { date: string; time: 
       timeZone: LAGOS,
       day: "2-digit",
       month: "short",
-      year: "2-digit",
+      year: "numeric",
     }),
     time: dt.toLocaleTimeString("en-GB", {
       timeZone: LAGOS,
@@ -238,4 +249,35 @@ export function legalDisclaimer(generatedAt: Date): string {
     "This is a computer-generated statement and requires no physical signature. " +
     `Generated on ${longDateTime(generatedAt)}. Valid for official purposes.`
   );
+}
+
+const LAGOS_DMY = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Africa/Lagos",
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+});
+
+/** "01-Sep-2026" in Lagos time, the bank-statement date form. "—" for a missing date. */
+export function statementDate(d: Date | null | undefined): string {
+  if (!d || Number.isNaN(new Date(d).getTime())) return "—";
+  const parts = Object.fromEntries(LAGOS_DMY.formatToParts(new Date(d)).map((p) => [p.type, p.value]));
+  return `${parts.day}-${String(parts.month).slice(0, 3)}-${parts.year}`;
+}
+
+/** "02 - Oct - 2026", the printed-on form used in the summary box. */
+export function printedDate(d: Date): string {
+  return statementDate(d).replace(/-/g, " - ");
+}
+
+/**
+ * The reference printed in the Reference Number column: the receipt's reference, in full. A raw
+ * wallet UUID (only ever seen when the receipt lookup could not run) is shown as the same "PP"
+ * reference the receipt derives from it, so the two still agree. Nothing is ever truncated.
+ */
+export function statementReference(reference: string | null | undefined): string {
+  if (!reference) return "—";
+  const s = String(reference).trim();
+  if (!s) return "—";
+  return displayReferenceFromUuid(s) ?? s;
 }

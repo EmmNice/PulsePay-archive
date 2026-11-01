@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { emailBroadcasts, users } from "@workspace/db";
 import { db } from "../db.js";
+import { usersRowIdOrNull } from "./authorRef.js";
 import { broadcastEmailHtml, broadcastBodyToHtml } from "../email.js";
 import { emailConfig } from "./config.js";
 import { queueEmail } from "./outbox.js";
@@ -112,7 +113,7 @@ export async function sendBroadcast(
       recipientCount: mailable.total,
       queuedCount: 0,
       skippedOptOutCount: skippedCount,
-      createdBy: actor.id,
+      createdBy: await usersRowIdOrNull(actor.id),
       createdByEmail: actor.email,
     })
     .returning({ id: emailBroadcasts.id });

@@ -1,30 +1,11 @@
-// Auto Fund configuration: created, edited and stopped WITHOUT destroying what it was before.
+// Auto Fund configuration: create, edit, pause, resume and cancel, keeping every past version.
 //
-// The edit path used to be `UPDATE vault_auto_fund_schedules SET amount_kobo = ..., frequency = ...`
-// inline in the route. The moment a customer moved ₦5,000 every Friday to ₦10,000 every Monday, the
-// Friday arrangement ceased to exist anywhere, and "what was my Auto Fund before?" could only be
-// answered by reading a cadence out of past occurrence rows. That is an inference about somebody's
-// money, and it is wrong in two ways that matter: occurrences cannot tell a changed setting from one
-// that simply did not fire, and a schedule edited before its first run has no occurrences at all.
-//
-// So every change writes a version row in THE SAME TRANSACTION as the change itself. There is no
-// window in which the schedule and its history disagree, because a crash between them is impossible.
-//
-// ## Why this module exists at all
-//
-// The create and update logic was inline in two route handlers, which is why it had no history:
-// there was nowhere to put the second write that both paths would share. Fin needs the same
-// behaviour as the Vault screen — identical validation, identical history, identical constraints —
-// and the only honest way to give it that is one service both call. A parallel implementation for
-// Fin would drift, and the first thing to drift would be a validation rule.
-//
-// ## This module moves no money
-//
-// It writes `vault_auto_fund_schedules` and `vault_auto_fund_config_versions`. It does not read or
-// write a wallet balance, does not write a ledger row, and does not call the execution engine in
-// `autoFund.ts`. The debit happens later, in a cron-driven worker claiming on `next_run_at`, through
-// the settlement path this module has no reference to. See fin/actionSafety.ts for why that
-// separation is enforced by test and not merely by convention.
+// Each change writes a row to `vault_auto_fund_config_versions` in the same transaction as the
+// schedule change, so the schedule and its history cannot disagree. Past configurations must come
+// from these rows, not be inferred from occurrences. The Vault screen and Fin both call this module
+// so validation is identical.
+// This module moves no money: it never touches a balance or ledger row or calls `autoFund.ts`.
+// The debit happens later in the cron worker. See fin/actionSafety.ts for the test that enforces this.
 
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 
@@ -48,7 +29,7 @@ import {
   type CadenceInput,
 } from "./autoFundPolicy.js";
 
-/** Any drizzle executor — the live `db` or a transaction handle. */
+/** Any drizzle executor: the live `db` or a transaction handle. */
 type Executor = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export type ConfigChangeReason =
@@ -62,12 +43,8 @@ export type ConfigChangeReason =
   | "cancelled";
 
 /**
- * Who made the change. `customer:fin` is deliberately distinct from `customer`.
- *
- * If a customer ever disputes a schedule, the first question is where it came from. An audit trail
- * that cannot separate "they set this on the Vault screen" from "they confirmed this inside Fin"
- * cannot answer that, so the distinction is recorded at the point of change rather than inferred
- * later from timestamps.
+ * Who made the change. `customer:fin` is kept distinct from `customer` so a disputed schedule
+ * shows whether it was set on the Vault screen or confirmed in Fin.
  */
 export type ConfigActor = "customer" | "customer:fin" | `admin:${string}` | `system:${string}`;
 
@@ -81,13 +58,7 @@ export class AutoFundConfigError extends Error {
   }
 }
 
-/**
- * Close the open version and write the new one.
- *
- * Both halves in one call because they are one fact: a configuration stopped being true at the
- * instant another started. Splitting them would allow two open versions, and "the current version"
- * would stop being a lookup.
- */
+/** Close the open version and write the new one, so there is never more than one open version. */
 async function writeConfigVersion(
   tx: Executor,
   params: {
@@ -130,10 +101,8 @@ async function writeConfigVersion(
 }
 
 /**
- * Name what actually changed, for the history row.
- *
- * Amount is checked before cadence because a customer who changes both almost always describes it
- * as "I increased it", and the reason is what gets read back to them.
+ * Name what changed, for the history row.
+ * Amount is checked first because customers who change both describe it as an amount change.
  */
 function reasonForEdit(
   before: VaultAutoFundSchedule,
@@ -172,9 +141,7 @@ export interface CreateAutoFundInput {
 
 /**
  * Create a schedule and its first history version.
- *
- * Writes only the schedule and the version. No balance is read and no ledger row is written — the
- * mandate authorises the worker to debit later; creating it debits nothing.
+ * No balance is read and no ledger row is written; the worker debits later.
  */
 export async function createAutoFundSchedule(
   input: CreateAutoFundInput,
@@ -269,10 +236,8 @@ export interface UpdateAutoFundInput {
 }
 
 /**
- * Edit a schedule, preserving the configuration it is replacing.
- *
- * Row-locked with `FOR UPDATE` so two concurrent edits cannot interleave into a history where one
- * version's `effective_from` precedes the row it supposedly replaced.
+ * Edit a schedule, preserving the configuration it replaces.
+ * Locked with `FOR UPDATE` so concurrent edits cannot interleave the version history.
  */
 export async function updateAutoFundSchedule(
   input: UpdateAutoFundInput,
@@ -360,11 +325,8 @@ export async function updateAutoFundSchedule(
 }
 
 /**
- * Pause, resume or cancel — each a version in its own right.
- *
- * A status change alters no field that a diff would reveal, which is why `change_reason` is
- * recorded explicitly rather than computed. Without it, a pause and a resume are indistinguishable
- * in the history.
+ * Pause, resume or cancel, each written as a version.
+ * `change_reason` is recorded explicitly because a status change alters no other field.
  */
 export async function setAutoFundStatus(input: {
   userId: string;
@@ -407,8 +369,7 @@ export async function setAutoFundStatus(input: {
       throw new AutoFundConfigError("This schedule is already running.");
     }
 
-    // Resuming needs the vault to still be open. Checked here rather than at the call site so the
-    // rule holds for every caller, including Fin, rather than only for the route that had it.
+    // Resuming needs the vault to still be open. Checked here so the rule holds for every caller.
     if (input.action === "resume") {
       const [vault] = await tx
         .select({ isBroken: vaultSavings.isBroken, isCompleted: vaultSavings.isCompleted })
@@ -424,8 +385,7 @@ export async function setAutoFundStatus(input: {
       }
     }
 
-    // Resuming re-anchors the next run to now: the dates it would have fired while paused have
-    // passed, and reviving them would debit for occurrences the customer deliberately stopped.
+    // Resuming re-anchors the next run to now, so occurrences missed while paused are not debited.
     const nextRunAt =
       input.action === "resume"
         ? firstOccurrenceAtOrAfter(
@@ -466,15 +426,8 @@ export async function setAutoFundStatus(input: {
 }
 
 /**
- * Backfill a version for a schedule that predates this table.
- *
- * Schedules created before versioning existed have no history, and the honest thing is for Fin to
- * say the earlier configuration is unavailable rather than to invent one. But their CURRENT
- * configuration is known, so an opening version is written the first time one is touched — which
- * makes every change from now on answerable even for an old schedule.
- *
- * `effective_from` is the schedule's own `created_at`, not now: claiming the current settings began
- * at the moment of backfill would be a false statement about when they took effect.
+ * Backfill an opening version for a schedule that predates versioning, written on first touch.
+ * Earlier configurations stay unavailable. `effective_from` is the schedule's `created_at`, not now.
  */
 export async function ensureOpeningVersion(
   schedule: VaultAutoFundSchedule,
@@ -522,9 +475,7 @@ export async function listConfigHistory(
 
 /**
  * The configuration in force immediately before the current one, or null.
- *
- * Null genuinely means "not recorded" — either the schedule has never been edited, or it predates
- * versioning. Both cases must be reported as unavailable rather than filled in from occurrences.
+ * Null means not recorded (never edited, or predates versioning) and must be reported as unavailable.
  */
 export async function previousConfigFor(
   userId: string,

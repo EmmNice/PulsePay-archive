@@ -77,8 +77,9 @@ describe("the dead cable and electricity discount inputs are gone", () => {
   });
 
   it("still offers the two kinds that ARE applied", () => {
-    expect(panel).toMatch(/kind="airtime"/);
-    expect(panel).toContain("DataPlanDiscountPicker");
+    expect(panel).toContain('const CASHBACK_KINDS = ["airtime", "data"] as const;');
+    expect(settingsBody).toContain('add("airtime", NETWORKS)');
+    expect(settingsBody).toContain('add("data", NETWORKS)');
   });
 
   it("points the operator at the control that actually charges a utility fee", () => {

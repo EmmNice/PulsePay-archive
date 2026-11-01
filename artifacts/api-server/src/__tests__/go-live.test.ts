@@ -72,7 +72,6 @@ describe("the readiness report exposes go-live blockers", () => {
       PSB_VAS_BASE_URL: "https://vas.9psb.com.ng",
       SWERV_BASE_URL: "https://api.swervpay.co",
       FLW_BASE_URL: "https://api.flutterwave.com",
-      VTPASS_BASE_URL: "https://vtpass.com",
       SUREGIFTS_BASE_URL: "https://onlinebusiness.suregifts.com",
       NODE_ENV: "production",
     }), NO_PROVIDERS);
@@ -83,7 +82,7 @@ describe("the readiness report exposes go-live blockers", () => {
     const warnings = providerUrlWarnings(env({
       NODE_ENV: "production",
       SWERV_BASE_URL: "https://api.swervpay.co",
-      VTPASS_BASE_URL: "https://vtpass.com",
+      SUREGIFTS_BASE_URL: "https://onlinebusiness.suregifts.com",
     }));
     expect(warnings.some((w) => w.includes("PSB_BASE_URL"))).toBe(false);
     expect(warnings.some((w) => w.includes("PSB_VAS_BASE_URL"))).toBe(false);
@@ -96,7 +95,8 @@ describe("the readiness report exposes go-live blockers", () => {
       PSB_VAS_BASE_URL: "https://vas.9psb.com.ng",
     }));
     expect(warnings.some((w) => /SWERV_BASE_URL.*NOT SET/.test(w))).toBe(true);
-    expect(warnings.some((w) => /VTPASS_BASE_URL.*NOT SET/.test(w))).toBe(true);
+    expect(warnings.some((w) => /SUREGIFTS_BASE_URL.*NOT SET/.test(w))).toBe(true);
+    expect(warnings.some((w) => w.includes("VTPASS_BASE_URL"))).toBe(false);
   });
 
   it("checks every provider, not just 9PSB", () => {
@@ -105,10 +105,9 @@ describe("the readiness report exposes go-live blockers", () => {
       PSB_VAS_BASE_URL: "https://sandbox.9psb.com",
       SWERV_BASE_URL: "https://sandbox.swervpay.co",
       FLW_BASE_URL: "http://api.flutterwave.com",
-      VTPASS_BASE_URL: "https://sandbox.vtpass.com",
       SUREGIFTS_BASE_URL: "https://staging-onlinebusiness.suregifts.com",
     }));
-    expect(warnings).toHaveLength(6);
+    expect(warnings).toHaveLength(5);
   });
 });
 

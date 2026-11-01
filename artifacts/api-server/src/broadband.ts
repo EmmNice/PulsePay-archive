@@ -5,10 +5,8 @@ import {
   normaliseBroadbandProvider,
   type BroadbandProviderId,
 } from "@workspace/nigeria";
-import { vtpassDataPlans } from "./billers/vtpassDataPlans.js";
-import { vtpassConfigured } from "./vtpass.js";
 import type { NormalisedDataPlan } from "./dataPlans.js";
-import { bucketsFor, type DataPlanBucket } from "./dataPlans.js";
+import type { DataPlanBucket } from "./dataPlans.js";
 
 export type { BroadbandProviderId };
 
@@ -56,41 +54,15 @@ export async function broadbandCatalogue(rawProvider: string): Promise<Broadband
     };
   }
 
-  if (!vtpassConfigured()) {
-    return {
-      available: false,
-      reason: "Broadband bundles are not available on this deployment yet.",
-      provider,
-      accountLabel: broadbandAccountLabel(provider),
-      plans: [],
-      buckets: [],
-      fetchedAt,
-    };
-  }
-
-  const plans = await vtpassDataPlans(provider).catch((err: any) => {
-    console.warn(`[Broadband] could not load ${provider} plans: ${err?.message}`);
-    return [] as NormalisedDataPlan[];
-  });
-
-  if (!plans.length) {
-    return {
-      available: false,
-      reason: `We could not load ${provider} bundles just now. Please try again shortly.`,
-      provider,
-      accountLabel: broadbandAccountLabel(provider),
-      plans: [],
-      buckets: [],
-      fetchedAt,
-    };
-  }
-
+  // No bills provider in the chain sells Smile or Spectranet bundles, so the catalogue is empty
+  // until one does. Saying so is better than an empty list the customer cannot explain.
   return {
-    available: true,
+    available: false,
+    reason: "Broadband bundles are not available on this deployment yet.",
     provider,
     accountLabel: broadbandAccountLabel(provider),
-    plans,
-    buckets: bucketsFor(plans),
+    plans: [],
+    buckets: [],
     fetchedAt,
   };
 }

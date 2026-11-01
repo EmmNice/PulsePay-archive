@@ -106,7 +106,13 @@ describe('BalanceCard wiring', () => {
   });
 
   it('leaves the account number visible when the balance is hidden', () => {
-    const acct = card.slice(card.indexOf('{accountNumber ? ('), card.indexOf('styles.actions'));
+    // The account line now sits above the balance, so it ends where the balance row begins.
+    const start = card.indexOf('{accountNumber ? (');
+    const end = card.indexOf('styles.balanceRow');
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const acct = card.slice(start, end);
+    expect(acct).toContain('{accountNumber}');
     expect(acct).not.toContain('hidden ?');
   });
 });

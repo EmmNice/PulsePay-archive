@@ -76,7 +76,7 @@ describe('the keypad reacts to the attempt too, not to the wording', () => {
 
   it('treats a full PIN going empty while an error shows as the rejection', () => {
     expect(KEYPAD).toMatch(/previousLength/);
-    expect(KEYPAD).toMatch(/const wasFull = previousLength\.current >= PIN_LENGTH;/);
+    expect(KEYPAD).toMatch(/const wasFull = previousLength\.current >= length;/);
     expect(KEYPAD).toMatch(/if \(!error \|\| !wasFull \|\| value\.length !== 0\) return;/);
   });
 
@@ -113,7 +113,7 @@ describe('no haptic claims an outcome before there is one', () => {
   });
 
   it('still submits on the fourth digit, after the last box paints', () => {
-    expect(KEYPAD).toMatch(/next\.length === PIN_LENGTH/);
+    expect(KEYPAD).toMatch(/next\.length === length/);
     expect(KEYPAD).toMatch(/setTimeout\(\(\) => onComplete\(next\), \d+\)/);
   });
 });

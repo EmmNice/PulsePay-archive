@@ -10,6 +10,7 @@ import { emailCardCreated, emailCardCreationFailed } from "./emails.js";
 import { isUniqueViolation } from "../idempotency.js";
 import { logSecurityEvent } from "../securityTelemetry.js";
 import { redactSensitiveAuditString } from "../adminAudit.js";
+import { assertNoSecurityRestrictionTx } from "../security/restriction.js";
 
 export const ISSUANCE_RETRY_AFTER_MS = 5_000;
 export const ACTIVATION_MAX_ATTEMPTS = 12;
@@ -52,6 +53,8 @@ export interface IssuanceResolutionActor {
   email: string;
   role: string;
   staffId?: string | null;
+  /** The staff member's name, recorded on the audit line with the staff ID. */
+  name?: string | null;
   ipAddress?: string | null;
   userAgent?: string | null;
 }
@@ -81,6 +84,16 @@ export interface PrepareIssuanceInput {
   issuanceUsd: number;
 }
 
+/**
+ * " · Verve" / " · Mastercard" / " · Visa" for the fee row, so the customer's history can show the
+ * card scheme's logo. A naira card is always Verve; a dollar card without a stated network gets none.
+ */
+export function issuanceNetworkSuffix(currency: string, network?: string | null): string {
+  const n = String(network ?? (currency === "NGN" ? "VERVE" : "")).toUpperCase();
+  const label = n === "VERVE" ? "Verve" : n === "MASTERCARD" ? "Mastercard" : n === "VISA" ? "Visa" : "";
+  return label ? ` · ${label}` : "";
+}
+
 export async function prepareCardIssuance(input: PrepareIssuanceInput) {
   const id = randomUUID();
   const placeholderCardId = `ISSUANCE-${id}`;
@@ -107,6 +120,8 @@ export async function prepareCardIssuance(input: PrepareIssuanceInput) {
         throw new IssuanceConflictError("CARD_LIMIT_REACHED", `You already have the maximum number of ${input.currency} cards.`);
       }
 
+      // Binding security-restriction check (src/security/): the issuance fee is customer money out.
+      await assertNoSecurityRestrictionTx(tx, { userId: input.userId });
       await tx.execute(sql`SELECT id FROM wallets WHERE id=${input.walletId} FOR UPDATE`);
       const debitResult = await tx.execute(sql`
         UPDATE wallets SET balance=balance-${input.issuanceFeeNgn.toFixed(2)}::numeric
@@ -120,7 +135,7 @@ export async function prepareCardIssuance(input: PrepareIssuanceInput) {
         INSERT INTO transactions
           (from_wallet_id,to_wallet_id,amount,type,direction,status,note,available_balance_before,available_balance_after)
         VALUES (${input.walletId},NULL,${input.issuanceFeeNgn.toFixed(2)},'card_issuance_fee','DEBIT','completed',
-                ${`${input.currency} card issuance fee (${input.feeLabel})`},
+                ${`${input.currency} card issuance fee (${input.feeLabel})${issuanceNetworkSuffix(input.currency, input.network)}`},
                 ${(after + input.issuanceFeeNgn).toFixed(2)},${after.toFixed(2)})
         RETURNING id, wallet_transaction_reference
       `);
@@ -448,8 +463,8 @@ async function insertAtomicResolutionAudit(
 ) {
   await tx.execute(sql`
     INSERT INTO admin_audit_logs
-      (admin_id,admin_staff_id,admin_email,admin_role,action,category,target_id,target_type,details,ip_address,user_agent,created_at)
-    VALUES (${actor.id},${actor.staffId ?? null},${actor.email},${actor.role},${`CARD_ISSUANCE_${action}`},'CARDS',
+      (admin_id,admin_staff_id,admin_name,admin_email,admin_role,action,category,target_id,target_type,details,ip_address,user_agent,created_at)
+    VALUES (${actor.id},${actor.staffId ?? null},${actor.name ?? null},${actor.email},${actor.role},${`CARD_ISSUANCE_${action}`},'CARDS',
             ${issuanceId},'card_issuance',${JSON.stringify({ reason: redactSensitiveAuditString(reason), ...details })},${actor.ipAddress ?? null},${actor.userAgent ?? null},now())
   `);
 }

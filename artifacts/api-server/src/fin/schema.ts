@@ -72,27 +72,13 @@ export async function ensureFinPlanningSchema(): Promise<void> {
       `);
 
       /*
-       * ── Actions Fin has offered, and what became of them ───────────────────────────────
+       * Actions Fin has offered, and what became of them.
        *
-       * Fin used to hand the CLIENT an endpoint, a method and a body, and the client called it.
-       * Two things were wrong with that. The action was whatever the client chose to send, so the
-       * server had no record that it had ever been offered and no way to refuse one it had not
-       * offered. And the outcome existed only on the client: the model was told "never say you did
-       * it", which was correct, but it also meant Fin could never say it HAD been done, because
-       * nothing ever told it.
-       *
-       * A row here is a server-side offer. The client confirms it BY ID — it no longer names an
-       * endpoint at all — and the executor is the only thing that decides what that id means. So an
-       * action Fin never proposed cannot be executed, and the result is written back here where the
-       * conversation can read it.
-       *
-       * `status` is the idempotency mechanism: execution claims the row with
-       * `UPDATE ... WHERE status = 'pending'`, so two taps on the same button race in the database
-       * and exactly one wins. `result` holds what the backend actually returned, which is what Fin
-       * is then allowed to state.
-       *
-       * The payload NEVER contains a credential. A PIN arrives on the confirm request, is consumed
-       * by the existing PIN gate, and is not written here — asserted by test.
+       * A row is a server-side offer. The client confirms it by id and the executor alone decides what the
+       * id means, so an action Fin never proposed cannot run, and the result is written back here for Fin
+       * to state. `status` is the idempotency guard: execution claims the row with
+       * `UPDATE ... WHERE status = 'pending'`, so of two taps exactly one wins.
+       * The payload never contains a credential. The PIN is consumed by the PIN gate on the confirm request.
        */
       await db.execute(sql`
         CREATE TABLE IF NOT EXISTS fin_pending_actions (
@@ -120,6 +106,27 @@ export async function ensureFinPlanningSchema(): Promise<void> {
       await db.execute(sql`
         CREATE INDEX IF NOT EXISTS fin_pending_actions_open_idx
           ON fin_pending_actions (user_id, status, expires_at)
+      `);
+
+      /*
+       * Debts the customer has told Fin about: loans from other banks, loan apps, family, cooperatives.
+       * PulsePay holds no loan records, so without this Fin cannot plan repayments. Customer-reported
+       * and labelled that way wherever it is shown.
+       */
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS fin_debts (
+          id                SERIAL PRIMARY KEY,
+          user_id           VARCHAR NOT NULL,
+          name              TEXT NOT NULL,
+          balance           NUMERIC(14,2) NOT NULL,
+          monthly_rate_pct  NUMERIC(7,3) NOT NULL DEFAULT 0,
+          minimum_payment   NUMERIC(14,2) NOT NULL DEFAULT 0,
+          created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+          updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+      `);
+      await db.execute(sql`
+        CREATE UNIQUE INDEX IF NOT EXISTS fin_debts_user_name ON fin_debts (user_id, lower(name))
       `);
     })().catch((err) => {
       ready = null;

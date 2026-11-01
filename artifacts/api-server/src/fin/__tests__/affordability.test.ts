@@ -54,6 +54,23 @@ describe("spendAmountInQuestion", () => {
     expect(spendAmountInQuestion("I earn 900k a month")).toBeNull();
   });
 
+  it("does NOT fire on a planning question that names an income", () => {
+    // Found in testing: answered with "Not from your PulsePay wallet balance right now… shortfall".
+    for (const q of [
+      "I earn 180,000 naira every month. My rent is 600k a year. How much should I save and how much should I spend?",
+      "My salary is 250k, what percentage should I save?",
+      "I get paid ₦150,000. How should I split my salary in money manager?",
+      "how much should I save from 200000",
+    ]) {
+      expect(affordabilityAmountForTurn(q, []), q).toBeNull();
+    }
+  });
+
+  it("still fires on a real affordability question", () => {
+    expect(affordabilityAmountForTurn("Can I afford a ₦180,000 phone?", [])).toBe(180_000);
+    expect(affordabilityAmountForTurn("Should I spend ₦40,000 on a new outfit this week?", [])).toBe(40_000);
+  });
+
   it("does NOT fire when no amount was named", () => {
     expect(spendAmountInQuestion("can I afford it?")).toBeNull();
     expect(spendAmountInQuestion("am I doing okay this month?")).toBeNull();

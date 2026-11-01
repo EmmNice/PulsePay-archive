@@ -27,7 +27,8 @@ describe('PromoBanner navigation', () => {
   });
 
   it('never changes campaigns automatically or polls for them', () => {
-    for (const consumer of [SOURCE, SUPPORT_SOURCE, HOME_SOURCE]) {
+    expect(SUPPORT_SOURCE).toContain('<PromoBanner placement="support" />');
+    for (const consumer of [SOURCE, HOME_SOURCE]) {
       expect(consumer).toContain('refetchInterval: false');
     }
     expect(SOURCE).not.toMatch(/setInterval|setTimeout/);

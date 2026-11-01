@@ -198,9 +198,8 @@ describe("categorise agrees with the inline predicates it replaced", () => {
 });
 
 describe("both halves of Fin filter on settled status", () => {
-  // The money-chat ledger read moved into fin/dataAccess.ts so that every Fin read is scoped and
-  // narrowed in one place. The predicate still has to be on it — that is what this asserts — but
-  // the anchor is the accessor now rather than an inline query in the route.
+  // Every Fin read is scoped and narrowed in fin/dataAccess.ts, so the settled-status predicate is
+  // asserted on that accessor rather than on a query in the route.
   it("the money-chat ledger read carries the predicate", () => {
     const query = windowFrom(dataAccessSource, "export async function getTransactionHistory", 2000);
     expect(query).toContain("inArray(transactions.status, SETTLED_TRANSACTION_STATUS_LIST)");

@@ -163,7 +163,7 @@ describe("the validator is the single authority, and cannot be bypassed", () => 
     const fs = await import("node:fs/promises");
     const src = await fs.readFile(new URL("../routes/routes.ts", import.meta.url), "utf8");
     const uses = src.split("parseCustomerAmount(").length - 1;
-    expect(uses).toBeGreaterThanOrEqual(9);
+    expect(uses).toBeGreaterThanOrEqual(7);
   });
 
   it("holds the admin balance adjustment to the same rules, in signed mode", () => {

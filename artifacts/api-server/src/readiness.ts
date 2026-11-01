@@ -11,6 +11,7 @@ import {
 import { providerEnvironmentReport } from "./payment/config/providerEnvironment";
 import { psbReferenceEraIssue } from "./psb-reference-era";
 import { recentProviderFailures } from "./providerDiag";
+import { isHostedPlatform } from "./env";
 
 type BillsRouting = {
   chain: string[];
@@ -49,7 +50,6 @@ export type ReadinessCheck =
   | "psbVas"
   | "psbVasDebitAccount"
   | "psbVasReferenceEra"
-  | "vtpass"
   | "suregifts"
   | "suregiftsWebhook"
   | "psbInboundWebhook"
@@ -105,11 +105,6 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
     breaks:
       "Fresh database transaction IDs can reuse old 9PSB references, so new vends are disabled until a permanent globally unique namespace is configured.",
     blocking: true,
-  },
-  vtpass: {
-    envVars: ["VTPASS_API_KEY", "VTPASS_PUBLIC_KEY", "VTPASS_SECRET_KEY"],
-    breaks: "The airtime/data fallback. 9PSB still vends; there is just nothing behind it.",
-    blocking: false,
   },
   suregifts: {
     envVars: ["SUREGIFTS_PUBLIC_KEY", "SUREGIFTS_SECRET_KEY"],
@@ -225,7 +220,6 @@ export interface ProviderFlags {
   /** Credentials can remain usable for recovery while new vending is disabled by a missing era. */
   psbVasRecoveryEnabled?: boolean;
   psbVasDebitAccountConfigured: boolean;
-  vtpassEnabled: boolean;
   swervEnabled: boolean;
   flutterwaveEnabled: boolean;
   emailConfigured: boolean;
@@ -326,7 +320,6 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     psbVasReferenceEra:
       !(flags.psbVasRecoveryEnabled ?? flags.psbVasEnabled) ||
       psbReferenceEraIssue(env.PSB_VAS_REFERENCE_ERA) === null,
-    vtpass: flags.vtpassEnabled,
     suregifts: !!(env.SUREGIFTS_PUBLIC_KEY && env.SUREGIFTS_SECRET_KEY),
     suregiftsWebhook: !!env.SUREGIFTS_WEBHOOK_SECRET,
     psbInboundWebhook: !!(env.PSB_WEBHOOK_USERNAME && env.PSB_WEBHOOK_PASSWORD),
@@ -337,7 +330,7 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     swervWebhookSecret: !!env.SWERV_WEBHOOK_SECRET,
     providerHostsLive: (() => {
       const nodeEnv = (env.NODE_ENV ?? "").trim().toLowerCase();
-      const hosted = !!(env.RAILWAY_ENVIRONMENT || env.RAILWAY_SERVICE_ID || env.RAILWAY_PROJECT_ID);
+      const hosted = isHostedPlatform(env);
       const productionish = nodeEnv === "production" || (nodeEnv === "" && hosted);
       if (!productionish) return true;
       return providerUrlWarnings(env).length === 0;
@@ -430,8 +423,8 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     bills: { ...readBillsRouting(), recentVends: flags.recentBillVends ?? [] },
 
     deployment: {
-      commit: (env.RAILWAY_GIT_COMMIT_SHA ?? env.VERCEL_GIT_COMMIT_SHA ?? env.GIT_COMMIT_SHA ?? "(unknown)").slice(0, 40),
-      branch: env.RAILWAY_GIT_BRANCH ?? env.VERCEL_GIT_COMMIT_REF ?? "(unknown)",
+      commit: (env.GIT_COMMIT_SHA ?? "(unknown)").slice(0, 40),
+      branch: env.GIT_BRANCH ?? "(unknown)",
       startedAt: PROCESS_STARTED_AT,
       uptimeSeconds: Math.round(process.uptime()),
     },
@@ -440,7 +433,6 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
       inboundBankFunding: configured.psbWaas && configured.psbInboundWebhook,
       bills:
         (configured.psbVas && configured.psbVasDebitAccount && configured.psbVasReferenceEra) ||
-        configured.vtpass ||
         configured.flutterwave,
       cardFunding: configured.flutterwave && configured.flutterwaveWebhookSecret,
       virtualCards: configured.cardIssuing,
@@ -540,7 +532,7 @@ export function computeSecurityConfig(
   if (isProd && !documentStorage.durable) {
     warnings.push(
       "KYC DOCUMENTS ARE NOT DURABLE — identity documents are written to the container " +
-      "filesystem, which Railway destroys on every deploy and restart. Uploaded passports, " +
+      "filesystem, which the container loses on every deploy and restart. Uploaded passports, " +
       "licences and utility bills are being permanently lost while the database keeps " +
       "pointing at them, and these are AML records with a retention obligation. " +
       "Set KYC_S3_BUCKET and verify with POST /api/admin/diag/storage/self-test.",

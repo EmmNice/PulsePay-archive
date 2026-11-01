@@ -4,6 +4,7 @@ import {
   AppState,
   type AppStateStatus,
   Platform,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -12,11 +13,15 @@ import {
 } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Feather } from '@expo/vector-icons';
+import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { TopLoadingBar } from '@/components/TopLoadingBar';
 import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/Button';
 import { Avatar } from '@/components/Avatar';
+import { PinKeypad } from '@/components/PinKeypad';
+import { APP_PASSCODE_LENGTH, checkAppPasscode, hasAppPasscode, resetPasscodeFailures } from '@/lib/appPasscode';
+import { appAlert } from '@/lib/appDialog';
 import { initials } from '@/lib/profileLogic';
 import {
   checkBiometricAvailability,
@@ -40,10 +45,40 @@ import { markFinNeedsFreshThread } from '@/lib/finThreadReset';
 export function AppLockGate({ children }: { children: React.ReactNode }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { user, isLoading, biometricEnabled, biometricUnlock, unlockWithPassword, logout, resetFinThread } =
-    useAuth();
+  const {
+    user,
+    isLoading,
+    sessionCheckFailed,
+    biometricEnabled,
+    biometricUnlock,
+    unlockWithPassword,
+    logout,
+    resetFinThread,
+    disableBiometric,
+  } = useAuth();
+  /*
+   * Whether this phone has an app passcode. `null` means not read yet, and the lock waits rather
+   * than deciding on a stale `false`. Passcode on: the keypad is the only way in. Off: biometrics
+   * (if on), then the password.
+   */
+  const [hasPin, setHasPasscode] = useState<boolean | null>(null);
+  const [pin, setPin] = useState('');
 
   const [locked, setLocked] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    void hasAppPasscode(user?.id != null ? String(user.id) : null).then((has) => {
+      if (!cancelled) setHasPasscode(has);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, locked]);
+  const passcodeOnly = hasPin === true;
+  // A phone with both passcode and biometrics on keeps only the passcode.
+  useEffect(() => {
+    if (passcodeOnly && biometricEnabled) void disableBiometric();
+  }, [passcodeOnly, biometricEnabled, disableBiometric]);
   const [checking, setChecking] = useState(false);
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -75,6 +110,8 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
         setBiometricAttempted(false);
         setShowPasswordEntry(false);
         setError(null);
+        // Re-read on every lock: the passcode may have been set or removed since the last one.
+        setHasPasscode(null);
       }
       return true;
     });
@@ -103,20 +140,41 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
     }
   }, [signedIn, engageLock]);
 
+  /*
+   * Whether this run of the app has seen the customer signed out. If so, the next sign-in (password
+   * or biometrics) is the unlock and the lock must not fire on top of it. A session restored at
+   * launch is still checked.
+   */
+  const sawSignedOut = useRef(false);
   useEffect(() => {
     if (isLoading) return;
     if (!signedIn) {
+      // A session check that could not reach the server is not a sign-out: the session is still stored
+      // and is restored without a password when the connection returns.
+      if (!sessionCheckFailed) sawSignedOut.current = true;
       setLocked(false);
       return;
     }
+    if (sawSignedOut.current) {
+      sawSignedOut.current = false;
+      lastActivity.current = Date.now();
+      departed.current = false;
+      void clearBackgroundedAt();
+      // Signing in with the password proves who this is, so a passcode locked by misses works again.
+      void resetPasscodeFailures();
+      return;
+    }
     void evaluateLock();
-  }, [isLoading, signedIn, evaluateLock]);
+  }, [isLoading, signedIn, sessionCheckFailed, evaluateLock]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (next) => {
       const prev = appState.current;
       appState.current = next;
       if (!signedIn) return;
+
+      // An open camera or photo picker is not the customer leaving.
+      if (isLockSuppressed() && next !== 'active') return;
 
       if (next === 'background') {
         clearFuse();
@@ -205,6 +263,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
     markedFreshThread.current = false;
     setLocked(false);
     setPassword('');
+    setPin('');
     setError(null);
     setShowPasswordEntry(false);
   }, [resetFinThread]);
@@ -219,20 +278,54 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
         return;
       }
       setShowPasswordEntry(true);
+      const fallback = 'Enter your password.';
       if (outcome.reason === 'unavailable') {
-        setError('Biometrics are not available on this device. Enter your password.');
+        setError(`Biometrics are not available on this device. ${fallback}`);
       } else if (outcome.reason === 'lockout') {
-        setError('Too many biometric attempts. Enter your password.');
+        setError(`Too many biometric attempts. ${fallback}`);
       } else if (outcome.reason !== 'cancelled') {
-        setError('We could not verify you. Enter your password.');
+        setError(`We could not verify you. ${fallback}`);
       }
     } finally {
       setBusy(false);
     }
-  }, [biometricUnlock, finishUnlock]);
+  }, [biometricUnlock, finishUnlock, hasPin]);
+
+  // Checked on this phone against the stored hash. There is no other way in; five misses sign out.
+  const submitPin = useCallback(async (entered: string) => {
+    if (!user?.id) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await checkAppPasscode(String(user.id), entered);
+      if (result.ok) {
+        await finishUnlock();
+        return;
+      }
+      setPin('');
+      if (result.disabled) {
+        await clearBackgroundedAt();
+        setLocked(false);
+        await logout();
+        router.replace('/(auth)/login');
+        appAlert('Signed out', 'Too many wrong passcodes. Sign in with your password to continue.');
+        return;
+      }
+      setError(`Incorrect passcode. ${result.attemptsLeft} attempt${result.attemptsLeft === 1 ? '' : 's'} left.`);
+    } finally {
+      setBusy(false);
+    }
+  }, [user?.id, finishUnlock, logout]);
 
   useEffect(() => {
     if (!locked || biometricAttempted || busy) return;
+    if (hasPin === null) return; // still reading whether a passcode is set
+    if (hasPin) {
+      // Passcode only: no biometric prompt and no password.
+      setShowPasswordEntry(false);
+      setBiometricAttempted(true);
+      return;
+    }
     if (!biometricEnabled || Platform.OS === 'web') {
       setShowPasswordEntry(true);
       setBiometricAttempted(true);
@@ -240,7 +333,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
     }
     setBiometricAttempted(true);
     void tryBiometric();
-  }, [locked, biometricAttempted, busy, biometricEnabled, tryBiometric]);
+  }, [locked, biometricAttempted, busy, biometricEnabled, tryBiometric, hasPin]);
 
   const submitPassword = useCallback(async () => {
     if (!password.trim()) {
@@ -252,6 +345,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
     try {
       const result = await unlockWithPassword(password);
       if (result.unlocked) {
+        await resetPasscodeFailures();
         await finishUnlock();
         return;
       }
@@ -272,7 +366,15 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
     }
   }, [password, unlockWithPassword, finishUnlock, logout]);
 
+  const signOutFromLock = useCallback(async () => {
+    await clearBackgroundedAt();
+    router.replace('/(auth)/login');
+    await logout();
+    setLocked(false);
+  }, [logout]);
+
   const firstName = user?.firstName || 'there';
+  const displayName = [user?.firstName, user?.lastName].filter(Boolean).join(' ') || firstName;
   const maskedEmail =
     typeof user?.email === 'string' ? user.email.replace(/(.{2}).+(@.+)/, '$1***$2') : null;
 
@@ -288,15 +390,17 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
           ]}
           accessibilityViewIsModal
         >
-          <View style={styles.lockBody}>
+          <ScrollView style={styles.lockScroll} contentContainerStyle={[styles.lockBody, passcodeOnly && styles.lockBodyPasscode]} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             {}
-            <Avatar url={user?.profileImageUrl} size={72} fallback={initials(user ?? {})} radius={36} />
+            <Avatar url={user?.profileImageUrl} size={84} fallback={initials(user ?? {})} radius={42} />
 
-            <Text style={[styles.lockWelcome, { color: colors.mutedForeground }]}>Welcome Back</Text>
-            <Text style={[styles.lockTitle, { color: colors.foreground }]}>{firstName}</Text>
+            <Text style={[styles.lockTitle, passcodeOnly && styles.lockTitleKuda, { color: colors.foreground }]}>
+              {passcodeOnly ? 'WELCOME BACK' : 'Welcome back'}
+            </Text>
+            <Text style={[styles.lockWelcome, { color: colors.foreground }]}>{displayName}</Text>
 
-            {}
-            {maskedEmail ? (
+            {/* The passcode screen shows only the name and the keypad. */}
+            {maskedEmail && !passcodeOnly ? (
               <TouchableOpacity
                 style={[styles.emailChip, { backgroundColor: colors.muted }]}
                 onPress={() => void logout()}
@@ -309,13 +413,35 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
               </TouchableOpacity>
             ) : null}
 
-            {busy && !showPasswordEntry ? (
+            {passcodeOnly ? (
+              <View style={styles.passcode} testID="lock-passcode">
+                <View style={styles.passcodeLabel}>
+                  <MaterialCommunityIcons name="lock" size={16} color={colors.primary} />
+                  <Text style={[styles.passcodeText, { color: colors.foreground }]}>Passcode</Text>
+                </View>
+                <PinKeypad
+                  variant="lock"
+                  leftAction={{ label: 'Sign Out', onPress: () => void signOutFromLock(), testID: 'lock-sign-out' }}
+                  value={pin}
+                  onChange={(next) => {
+                    setPin(next);
+                    setError(null);
+                  }}
+                  onComplete={(entered) => void submitPin(entered)}
+                  disabled={busy}
+                  testIDPrefix="lock-pin"
+                  length={APP_PASSCODE_LENGTH}
+                />
+              </View>
+            ) : null}
+
+            {(hasPin === null || (busy && !showPasswordEntry)) && !passcodeOnly ? (
               <ActivityIndicator style={{ marginTop: 24 }} color={colors.primary} />
             ) : null}
 
             {error ? <Text style={[styles.error, { color: colors.destructive }]}>{error}</Text> : null}
 
-            {showPasswordEntry && (
+            {showPasswordEntry && !passcodeOnly && (
               <View style={styles.form}>
                 <Text style={[styles.inputLabel, { color: colors.foreground }]}>Password</Text>
                 <View style={styles.inputWrap}>
@@ -358,7 +484,9 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
                 <TouchableOpacity
                   style={styles.resetRow}
                   onPress={() => {
-                    void logout().then(() => router.replace('/(auth)/forgot-password'));
+                    router.dismissAll?.();
+                    router.replace('/(auth)/forgot-password');
+                    void logout();
                   }}
                   accessibilityRole="button"
                 >
@@ -375,7 +503,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
             )}
 
             {}
-            {biometricEnabled && biometricAvailable && Platform.OS !== 'web' && (
+            {!passcodeOnly && hasPin !== null && biometricEnabled && biometricAvailable && Platform.OS !== 'web' && (
               <TouchableOpacity
                 style={styles.bioRetry}
                 onPress={() => void tryBiometric()}
@@ -387,29 +515,26 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
               </TouchableOpacity>
             )}
 
-            {!showPasswordEntry && !busy && (
+            {/* Biometrics fall back to the password. A passcode has no fallback. */}
+            {!passcodeOnly && hasPin !== null && !showPasswordEntry && !busy && (
               <TouchableOpacity onPress={() => setShowPasswordEntry(true)} accessibilityRole="button">
                 <Text style={[styles.bioRetryText, { color: colors.mutedForeground }]}>Use password instead</Text>
               </TouchableOpacity>
             )}
-          </View>
+          </ScrollView>
 
-          {}
-          <TouchableOpacity
-            style={styles.signOutRow}
-            onPress={async () => {
-              await clearBackgroundedAt();
-              setLocked(false);
-              await logout();
-              router.replace('/(auth)/login');
-            }}
-            accessibilityRole="button"
-          >
-            <Feather name="log-out" size={15} color={colors.mutedForeground} />
-            <Text style={[styles.signOut, { color: colors.mutedForeground }]}>Sign out</Text>
-          </TouchableOpacity>
+          {/* With a passcode, Sign Out sits in the keypad's bottom-left key instead. */}
+          {!passcodeOnly ? (
+            <TouchableOpacity
+              style={styles.signOutRow}
+              onPress={() => void signOutFromLock()}
+              accessibilityRole="button"
+            >
+              <Feather name="log-out" size={15} color={colors.mutedForeground} />
+              <Text style={[styles.signOut, { color: colors.mutedForeground }]}>Sign out</Text>
+            </TouchableOpacity>
+          ) : null}
 
-          <Text style={[styles.securedFooter, { color: colors.mutedForeground }]}>PulsePay · Secured</Text>
         </View>
       )}
 
@@ -419,6 +544,8 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
           <ActivityIndicator color={colors.primary} />
         </View>
       )}
+      {/* Shown while checking the passcode or password. */}
+      <TopLoadingBar visible={locked && busy} testID="lock-loading-bar" />
     </View>
   );
 }
@@ -433,9 +560,16 @@ const styles = StyleSheet.create({
     zIndex: 1000,
   },
   checking: { justifyContent: 'center' },
-  lockBody: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 6, width: '100%' },
-  lockWelcome: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, marginTop: 14 },
-  lockTitle: { fontFamily: 'Outfit_700Bold', fontSize: 24 },
+  lockScroll: { flex: 1, width: '100%' },
+  lockBody: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', gap: 6, paddingBottom: 12 },
+  lockWelcome: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15 },
+  lockTitle: { fontFamily: 'PlusJakartaSans_800ExtraBold', fontSize: 26, marginTop: 16 },
+  lockTitleKuda: { fontSize: 32, letterSpacing: 0.2, marginTop: 20 },
+  passcode: { width: '100%', alignItems: 'center', gap: 6, marginTop: 40 },
+  // Top-aligned with the passcode keypad, so a tall keypad never pushes the photo off the top.
+  lockBodyPasscode: { justifyContent: 'flex-start', paddingTop: 8 },
+  passcodeLabel: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  passcodeText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   emailChip: {
     flexDirection: 'row',
     alignItems: 'center',

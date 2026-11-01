@@ -44,7 +44,7 @@ export default function SupportTicketsScreen() {
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
-      <ScreenHeader title="My feedback" subtitle="Everything you've raised with us" />
+      <ScreenHeader title="Cases" subtitle="Track everything you've reported" />
 
       <ScrollView
         contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 32 }]}
@@ -71,8 +71,8 @@ export default function SupportTicketsScreen() {
         ) : tickets.length === 0 ? (
           <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
             <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
-              You haven't raised anything yet. Pick a topic on the support screen, or start a live
-              chat.
+              You haven't reported anything yet. To report a payment, open it from your
+              transactions and tap Report.
             </Text>
           </View>
         ) : (

@@ -41,8 +41,7 @@ describe("every lifecycle state survives, because they mean different things", (
   });
 
   it("keeps a cancelled subscription in the register", () => {
-    // The previous read dropped these entirely, so Fin could not tell a customer that what they
-    // stopped still exists.
+    // Fin must be able to tell a customer that a subscription they stopped still exists.
     const { entries } = build([sub({ status: "CANCELLED", isActive: false })]);
     expect(entries).toHaveLength(1);
     expect(entries[0]!.state).toBe("cancelled");
@@ -90,8 +89,7 @@ describe("billing is derived from the state, not from isActive alone", () => {
   });
 
   it("treats an unrecognised state as billing when isActive agrees", () => {
-    // Failing safe: a state this code has not been taught about must not silently hide a live
-    // debit by being reported as stopped.
+    // Fail safe: an unknown state must not hide a live debit by being reported as stopped.
     const { entries } = build([sub({ status: "DUNNING", isActive: true })]);
     expect(entries[0]!.state).toBe("unknown");
     expect(entries[0]!.billing).toBe(true);
@@ -155,8 +153,8 @@ describe("what is scheduled for the rest of the month", () => {
   });
 
   it("flags that a weekly subscription may bill again inside the month", () => {
-    // next_payment_date is the only date on record, so the total counts one payment each. Saying
-    // so is the difference between an honest figure and an understated one.
+    // next_payment_date is the only date on record, so the total counts one payment each and must
+    // say it may be understated.
     const ctx = build([sub({ frequency: "weekly", amount: "2000.00" })]);
     expect(ctx.scheduledRestOfMonth).toBe(2_000);
     expect(ctx.repeatsWithinMonth).toBe(true);

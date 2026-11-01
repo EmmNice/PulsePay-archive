@@ -1,40 +1,13 @@
 /**
  * Find and retire virtual cards that were never issued at the card partner.
  *
- * ## Why these exist
+ * `MOCK-` ids were fabricated by the previous card adapter when issuance was not configured;
+ * `PENDING-` ids are issuances that were never confirmed. Operations on them now fail with
+ * `CARD_NOT_ISSUED`, so this terminates them through `cardLifecycle.transition` to keep the status
+ * machine and audit row. No provider call is made.
  *
- * The previous card adapter used to fabricate a card whenever issuance was not configured,
- * persisting it with an id prefixed `MOCK-`. `PENDING-` ids come from an issuance
- * that was started and never confirmed. The comments in `PaymentConfig.ts` and
- * `MockFacialProvider.ts` record that for a long stretch *every* row in
- * `virtual_cards` was a `MOCK-` card while customers were shown a PAN and a CVV.
- *
- * Until recently the adapter also answered every operation on such a card with
- * fabricated data — including funding confirmations for money that had genuinely
- * left the customer's wallet. That is fixed: those operations now refuse with
- * `CARD_NOT_ISSUED`. But refusing honestly is not the same as cleaning up. A
- * customer holding one of these still has a card in their list that looks real,
- * shows a masked number, and fails at everything except deletion.
- *
- * This script finds them and terminates them through the real lifecycle, so the
- * cards leave the customer's list with an audited reason instead of sitting there
- * failing.
- *
- * ## Safety
- *
- *   - **Dry run by default.** It prints what it would do and changes nothing unless
- *     `--apply` is passed. There is no combination of flags that terminates a card
- *     whose id does not carry one of the two prefixes.
- *   - Termination goes through `cardLifecycle.transition`, not a raw UPDATE, so the
- *     status machine, the audit row and the sync bookkeeping all happen exactly as
- *     they would for a customer-initiated termination. the previous card adapter deliberately
- *     allows termination for un-issued ids (nothing to send upstream), so no
- *     provider call is attempted.
- *   - It refuses to touch a card that holds a balance, and reports it instead.
- *     Retiring a card with money on it is a support conversation, not a script.
- *   - Already-terminated cards are skipped, so re-running is safe.
- *
- * ## Usage
+ * Dry run unless `--apply`. Only those two prefixes are touched, cards with a balance are reported
+ * instead, and already-terminated cards are skipped, so re-running is safe.
  *
  *     pnpm --filter @workspace/api-server exec tsx scripts/retire-unissued-cards.ts
  *     pnpm --filter @workspace/api-server exec tsx scripts/retire-unissued-cards.ts --apply
@@ -74,7 +47,7 @@ async function main() {
 
   const conditions = [
     or(like(virtualCards.cardId, "MOCK-%"), like(virtualCards.cardId, "PENDING-%")),
-    // Already gone. Skipping keeps the script re-runnable and the output honest.
+    // Skipping terminated cards keeps the script re-runnable.
     ne(virtualCards.status, "terminated"),
   ];
   if (args.userId) conditions.push(eq(virtualCards.userId, args.userId));
@@ -107,14 +80,8 @@ async function main() {
 
     if (balance > 0) {
       /*
-       * Do not retire a card that reports a balance.
-       *
-       * On a fabricated card that figure is itself fabricated — `fundVirtualCard`
-       * used to return the funded amount without contacting the issuer — so it does
-       * NOT mean money is sitting at a card partner. What it does mean is that a
-       * real wallet debit probably happened and was never delivered anywhere, which
-       * is a refund owed to a customer. That needs a human, and terminating the row
-       * would destroy the evidence of it.
+       * A balance on a fabricated card was never held at the issuer, but it usually means a real
+       * wallet debit and a refund owed. Leave it for a human; terminating would lose the evidence.
        */
       skippedWithBalance.push(`${label} — balance ${balance}`);
       continue;
@@ -133,11 +100,8 @@ async function main() {
         actorType: "SYSTEM",
         actorId: "retire-unissued-cards",
         /*
-         * `ISSUER` is the honest value from the existing enum: the issuer has no
-         * record of this card, so the state we are following is theirs. The `note`
-         * carries the specific reason, because the enum has no member for "we
-         * fabricated this card and are now cleaning it up" and inventing one would
-         * mean touching the status machine's types for a one-off migration.
+         * `ISSUER` because the issuer has no record of the card. The enum has no closer member,
+         * so `note` carries the specific reason.
          */
         reason: "ISSUER",
         note: "Never issued at the card partner (legacy MOCK-/PENDING- id). Retired by retire-unissued-cards.",

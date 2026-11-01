@@ -23,6 +23,9 @@ export interface SheetPlan {
   payable?: number;
   discount?: number;
   discountPercent?: number | null;
+  /** Cashback this plan earns once delivered; the full price is paid. */
+  cashback?: number;
+  cashbackPercent?: number | null;
   bucket: string;
 }
 
@@ -35,12 +38,17 @@ export interface SheetBucket {
 export function planPricing(p: SheetPlan): { payable: number; saved: number; badge: string | null } {
   const payable = p.payable ?? p.price;
   const saved = p.discount ?? Math.max(0, p.price - payable);
+  const cashback = p.cashback ?? 0;
   const badge =
     saved > 0
       ? p.discountPercent
         ? `Save ${p.discountPercent}%`
         : `Save ₦${saved.toLocaleString()}`
-      : null;
+      : cashback > 0
+        ? p.cashbackPercent
+          ? `${p.cashbackPercent}% cashback`
+          : `₦${cashback.toLocaleString()} cashback`
+        : null;
   return { payable, saved, badge };
 }
 
@@ -239,7 +247,7 @@ const styles = StyleSheet.create({
   },
   grip: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, marginBottom: 12 },
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 },
-  title: { fontFamily: 'Outfit_700Bold', fontSize: 19 },
+  title: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 19 },
   filterRow: { flexDirection: 'row', gap: 8, paddingBottom: 14, paddingRight: 4 },
   filterChip: {
     paddingHorizontal: 16,
@@ -248,7 +256,7 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderRadius: 999,
   },
-  filterChipText: { fontFamily: 'Outfit_600SemiBold', fontSize: 13 },
+  filterChipText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
   list: { flexGrow: 0 },
   listContent: { gap: 8, paddingBottom: 4 },
   row: {
@@ -261,7 +269,7 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
   },
   rowMain: { flex: 1, minWidth: 0, gap: 2 },
-  rowTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  rowTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   rowValidity: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5 },
   rowDetail: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5 },
   rowPrice: { alignItems: 'flex-end', gap: 1 },

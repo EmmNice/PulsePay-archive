@@ -25,6 +25,7 @@ vi.mock("../email.js", () => ({
     return { ok: true };
   },
   otpEmailHtml: () => "",
+  codeEmailHtml: () => "",
 }));
 vi.mock("../sms.js", () => ({
   sendSms: async () => ({ ok: true }),
@@ -149,7 +150,7 @@ describe("the PIN-reset channel is isolated from the signup channel", () => {
     await issueCode({ userId: USER, channel: "EMAIL", destination: "a@b.com" });
 
     const [pinEmail, verifyEmail] = sentEmails;
-    expect(pinEmail.subject).toMatch(/PIN Reset/i);
+    expect(pinEmail.subject).toMatch(/Reset your PulsePay transaction PIN/i);
     expect(verifyEmail.subject).toMatch(/verification code/i);
     expect(pinEmail.subject).not.toBe(verifyEmail.subject);
   });
@@ -228,7 +229,7 @@ describe("both PIN-reset routes are throttled per account and per address", () =
   it("the verify route delegates to verifyCode rather than comparing a stored code", () => {
     const at = routes.indexOf('app.post("/api/pin/reset-verify"');
     const handler = routes.slice(at, at + 3000);
-    expect(handler).toContain('verifyCode({ userId, channel: "PIN_RESET"');
+    expect(handler).toContain('verifyCode({ userId, channel: req.body?.via === "sms" ? "PIN_RESET_SMS" : "PIN_RESET"');
     expect(handler).not.toMatch(/record\.code !==/);
   });
 

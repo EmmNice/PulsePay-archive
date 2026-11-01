@@ -7,6 +7,8 @@ export default function AuthLayout() {
       <Stack.Screen name="signup" />
       <Stack.Screen name="otp" />
       <Stack.Screen name="reactivate" />
+      <Stack.Screen name="unlock-face" />
+      <Stack.Screen name="unlock-support" />
       <Stack.Screen name="unlock" />
       <Stack.Screen name="pin-setup" />
       <Stack.Screen name="forgot-password" />

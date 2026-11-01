@@ -10,9 +10,8 @@ import {
 /**
  * Keep a customer who has not finished registering on the registration screens.
  *
- * Mounted once, at the root, so it covers every way into the app — a cold start, a sign-in,
- * a notification tap, a deep link to a payment screen — not only the tabs. See
- * lib/registrationGate.ts for what counts as finished and why.
+ * Mounted once at the root so it covers every entry point (cold start, sign-in, notification
+ * tap, deep link). See lib/registrationGate.ts for what counts as finished.
  */
 export function useRegistrationGate(): void {
   const { user, isLoading } = useAuth();
@@ -22,7 +21,7 @@ export function useRegistrationGate(): void {
 
   useEffect(() => {
     if (isLoading || !user || !stop) return;
-    // The launch route decides for itself (app/index.tsx) — redirecting from here too would race it.
+    // The launch route (app/index.tsx) redirects itself; redirecting here too would race it.
     if (first === undefined || first === 'index') return;
     if (!mustLeaveForRegistration(stop, first)) return;
     router.replace(registrationHref(stop, user.email));

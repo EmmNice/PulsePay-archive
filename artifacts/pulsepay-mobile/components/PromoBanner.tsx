@@ -180,7 +180,7 @@ const styles = StyleSheet.create({
     padding: 14,
     backgroundColor: 'rgba(0,0,0,0.28)',
   },
-  imageTitle: { fontFamily: 'Outfit_700Bold', fontSize: 15, color: '#FFFFFF' },
+  imageTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 15, color: '#FFFFFF' },
   imageMessage: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, color: 'rgba(255,255,255,0.9)', marginTop: 2 },
   imageCta: {
     alignSelf: 'flex-start',
@@ -192,7 +192,7 @@ const styles = StyleSheet.create({
   },
   imageCtaText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 12, color: '#FFFFFF' },
   plain: { height: 150, padding: 16, gap: 3, justifyContent: 'center' },
-  plainTitle: { fontFamily: 'Outfit_700Bold', fontSize: 15 },
+  plainTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 15 },
   plainMessage: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, opacity: 0.92 },
   plainCta: {
     alignSelf: 'flex-start',

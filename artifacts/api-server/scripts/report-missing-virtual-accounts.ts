@@ -1,28 +1,10 @@
 /**
- * Who is verified but has no PulsePay account number, and why.
+ * Who is verified but has no PulsePay account number, and why. Read-only.
  *
- * ## Why this exists
- *
- * A wallet is provisioned automatically after identity verification, but that call
- * is made deliberately OUTSIDE the verification transaction (see the note on
- * `POST /api/kyc/verify-otp`) so that a 9PSB failure cannot un-verify a customer who
- * really did pass their BVN check. The trade-off is that "verified with no account
- * number" is a real, reachable state — and nothing retries it in the background.
- *
- * Until now the only repair was the customer noticing and tapping the button
- * themselves, and on mobile there wasn't even a button: the home screen read a field
- * that does not exist, so it always showed "Verify to get your account number" and
- * sent them back into a KYC flow they had already completed. They had no way to fix
- * it and no way to report it accurately.
- *
- * This is the read-only half of the repair: it says exactly who is affected and what
- * the provider said. It changes nothing. The repair itself is
- * `POST /api/admin/users/:userId/virtual-account/repair`, which reuses the same
- * provisioning path as the customer-facing route rather than re-implementing it —
- * that route's own comments record that every call site which re-implemented the
- * request broke, because each omitted a field the provider requires.
- *
- * ## Usage
+ * Wallet provisioning runs outside the verification transaction (see `POST /api/kyc/verify-otp`),
+ * so a 9PSB failure cannot un-verify a customer, and nothing retries it in the background. Repair
+ * with `POST /api/admin/users/:userId/virtual-account/repair`, which reuses the customer-facing
+ * provisioning path.
  *
  *     pnpm --filter @workspace/api-server exec tsx scripts/report-missing-virtual-accounts.ts
  *     ... --json      # machine-readable, for piping into a repair loop
@@ -36,10 +18,8 @@ async function main() {
   const asJson = process.argv.includes("--json");
 
   /*
-   * "Verified" here means `kycTier >= 1`, because that is the gate the provisioning
-   * route itself applies. Deliberately NOT `kycStatus`, which is the Tier-3
-   * address-document review field and is null for most perfectly verified customers
-   * — reading it here would report the wrong people.
+   * "Verified" means `kycTier >= 1`, the provisioning route's own gate. Not `kycStatus`, which is
+   * the Tier-3 address review field and is null for most verified customers.
    */
   const rows = await db
     .select({
@@ -50,8 +30,7 @@ async function main() {
       bvnVerified: users.bvnVerified,
       identityStatus: users.identityStatus,
       gender: users.gender,
-      // Both date-of-birth columns: the plaintext one is legacy-only, and a
-      // projection carrying just it reads as "no date of birth on file".
+      // Both columns; the plaintext one is legacy-only, so selecting it alone misses encrypted values.
       dateOfBirth: users.dateOfBirth,
       dateOfBirthEncrypted: users.dateOfBirthEncrypted,
       onboardingStep: users.onboardingStep,
@@ -64,14 +43,8 @@ async function main() {
     .where(and(gte(users.kycTier, 1), isNull(virtualAccounts.id)));
 
   /*
-   * Reduce the date of birth to a boolean before anything is printed.
-   *
-   * This report answers "why does this customer have no account number", and the only
-   * thing it needs from the date of birth is whether one exists. It used to select the
-   * plaintext column and `--json` dumped the whole row, so running an operational
-   * report wrote a list of customers' dates of birth into a terminal, a CI log or
-   * whatever the output was piped into. Now that the value is encrypted at rest,
-   * printing it would also mean decrypting it for no reason.
+   * Reduce the date of birth to a boolean before anything is printed, so `--json` never writes
+   * customers' dates of birth into a terminal or log.
    */
   const report = rows.map(({ dateOfBirth, dateOfBirthEncrypted, ...rest }) => ({
     ...rest,
@@ -93,10 +66,8 @@ async function main() {
   }
 
   /*
-   * Grouped by the blocker, because the remedy differs and a flat list hides that.
-   * A missing gender is fixed by reading it off the BVN record; a 9PSB outage is
-   * fixed by waiting; a missing BVN means the customer never actually completed the
-   * step that the tier implies.
+   * Grouped by blocker because the remedy differs: a missing gender comes from the BVN record, a
+   * 9PSB outage needs a retry later, and a missing BVN means the tier is ahead of the actual check.
    */
   const buckets = new Map<string, typeof report>();
   for (const r of report) {

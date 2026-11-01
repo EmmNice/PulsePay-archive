@@ -1,36 +1,15 @@
 #!/usr/bin/env node
 /**
- * Print the SPKI pin set for a host's live certificate chain.
- *
- * ## Why this script exists
- *
- * `lib/appHardening.ts` shipped a pin described as "extracted from a live TLS handshake
- * against the production host, not invented" which was not in the chain at all. The app was
- * left effectively single-pinned on a root certificate that newer Android trust stores never
- * reach, so on those devices every HTTPS request to pulsepay.com.ng failed pinning — and the
- * crash report that would have said so is itself a request to that host.
- *
- * A comment claiming where a value came from is not evidence. This is: run it, read the
- * pins, compare them to the constants.
- *
- * ## Usage
+ * Print the SPKI pin set for a host's live certificate chain, to check the constants in
+ * `lib/appHardening.ts` against the real chain.
  *
  *   node scripts/print-pins.mjs                     # pulsepay.com.ng
  *   node scripts/print-pins.mjs api.example.com     # any host
  *
- * ## What a pin is
- *
- * base64(SHA-256(DER-encoded SubjectPublicKeyInfo)) — the same value OkHttp's
- * `CertificatePinner` and TrustKit compare against. It commits to the certificate's KEY,
- * not to the certificate, which is why a renewal that reuses the key keeps the pin valid.
- *
- * ## Which of the printed pins to actually use
- *
- * Not the leaf: it renews every 60–90 days with a new key, so pinning it means the app
- * breaks itself on the CA's schedule. Pin the intermediate and BOTH anchors above it —
- * which anchor terminates the verified chain is a property of the device's trust store, not
- * of the server, and assuming otherwise is what caused the bug this script exists to
- * prevent. Pinning is "at least one must match", so extra pins only increase availability.
+ * A pin is base64(SHA-256(DER SubjectPublicKeyInfo)), as compared by OkHttp's `CertificatePinner`
+ * and TrustKit. Do not pin the leaf, which renews every 60 to 90 days with a new key. Pin the
+ * intermediate and both anchors above it, because which anchor ends the verified chain depends on
+ * the device's trust store. Only one pin needs to match.
  */
 import tls from 'node:tls';
 import crypto from 'node:crypto';
@@ -41,16 +20,9 @@ const port = Number(process.argv[3] ?? 443);
 /**
  * SPKI pin for a certificate, from its raw DER.
  *
- * Parsed via `X509Certificate` rather than `createPublicKey({ key: cert.pubkey, ... })`.
- * The latter is what this script used first, and it threw
- * `error:0688010A:asn1 encoding routines::nested asn1 error` the moment the host started
- * serving an EC certificate — which is exactly when the script was needed, because that
- * change of key type came with a change of certificate authority. A diagnostic that fails
- * on the case it exists to diagnose is worse than no diagnostic.
- *
- * `X509Certificate` also gives the key type and curve, which is worth printing: an RSA →
- * EC switch is a strong signal that the CA changed rather than the certificate merely
- * having been renewed.
+ * Uses `X509Certificate` because `createPublicKey({ key: cert.pubkey })` throws a nested asn1
+ * error on EC certificates. The key type is printed too, since an RSA to EC switch usually means
+ * the CA changed.
  */
 const spkiPin = (cert) => {
   const x509 = new crypto.X509Certificate(cert.raw);
@@ -72,11 +44,7 @@ await new Promise((resolve, reject) => {
       host,
       port,
       servername: host,
-      /*
-       * The chain is being INSPECTED, not trusted. Refusing to print the pins for a host
-       * whose certificate Node rejects would make this useless in the one case where it is
-       * most needed — a host presenting something unexpected.
-       */
+      /* The chain is inspected, not trusted, so print pins even when Node rejects it. */
       rejectUnauthorized: false,
     },
     () => {
@@ -105,12 +73,7 @@ await new Promise((resolve, reject) => {
           console.log(`    valid  : ${cert.valid_from} -> ${cert.valid_to}`);
           console.log(`    pin    : ${pin}`);
         } catch (err) {
-          /*
-           * Reported and skipped, never fatal. One certificate whose key this Node build
-           * cannot parse must not stop the other three being printed — the whole point is
-           * to see the chain during a change, and a change is when something unparseable
-           * is most likely to appear.
-           */
+          /* Report and skip, so one unparseable key does not hide the rest of the chain. */
           console.log(`\n[${depth}] ${role.toUpperCase()}  CN=${cn}`);
           console.log(`    pin    : COULD NOT DERIVE — ${err.message}`);
         }

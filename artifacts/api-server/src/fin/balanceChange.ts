@@ -1,35 +1,9 @@
-// Why the balance moved — reconciled, with the remainder stated rather than absorbed.
+// Explains why the balance moved between two points, reporting any remainder instead of absorbing it.
 //
-// "Yesterday I had ₦10,000 and today I have ₦7,250, what happened?" was answerable in principle
-// (Fin had end-of-day balances and a transaction list) and unanswerable in practice, because
-// nothing did the arithmetic. Asking the model to subtract two balances and then pick which
-// transactions account for the difference is asking it to be the ledger, and a model that is one
-// transaction short will still produce a confident, complete-sounding explanation.
-//
-// So the reconciliation happens here, and the residual is a first-class field.
-//
-// ## The signed effect comes from the row, not from its type
-//
-// Every ledger row written through `runningBalance()` carries `availableBalanceBefore` and
-// `availableBalanceAfter`. Their difference IS the effect that row had on the balance — already
-// correct for direction, for fees folded into a total, for internal movements, and for whatever a
-// future transaction type turns out to do.
-//
-// That matters because classification is exactly what goes wrong here. A vault deposit and a card
-// funding are not spending, so netMoneyFlow() excludes them — but they absolutely move the wallet
-// balance, and a reconciliation that reused the spending rules would under-account by the size of
-// every transfer the customer made between their own pockets, then blame the difference on
-// something. Reading before/after sidesteps the whole question.
-//
-// Rows without those columns fall back to a signed amount and are counted in
-// `rowsWithoutLedgerEffect`, so a fallback that mattered is visible instead of silent.
-//
-// ## Why `unexplained` is reported and not hidden
-//
-// If the itemisation does not close, the honest answer is the one the brief asks for: this much is
-// accounted for, and this much is not. Rounding the residual away, or padding the explanation
-// until the arithmetic appears to balance, is how an assistant ends up inventing a transaction.
-// `fullyExplained` is true only when the gap is within one kobo.
+// Each row's effect is `availableBalanceAfter - availableBalanceBefore` (written by
+// `runningBalance()`), not a type-based rule. Vault deposits and card funding are not spending but
+// do move the wallet balance. Rows without those columns fall back to the signed amount and are
+// counted in `rowsWithoutLedgerEffect`. `fullyExplained` is true only when the gap is within one kobo.
 
 import { extractMerchant, humaniseType, moneyDirection } from "./categorise.js";
 import { sanitiseCounterparty } from "../ai/finContext.js";
@@ -102,10 +76,8 @@ export function balanceEffect(tx: BalanceAffectingTransaction): {
   effect: number;
   fromLedger: boolean;
 } {
-  // Tested explicitly for absence BEFORE coercion, because Number(null) is 0, not NaN. Coercing
-  // first would make a row with no balance columns look like a row that moved exactly nothing —
-  // which is not a harmless mistake: it silently drops the movement from `accounted` and turns it
-  // into an unexplained remainder the customer would be told about.
+  // Check for absence before coercing: Number(null) is 0, which would make a row with no balance
+  // columns look like a zero movement and drop it from `accounted`.
   const numeric = (value: unknown): number | null => {
     if (value === null || value === undefined || value === "") return null;
     const n = Number(value);
@@ -132,9 +104,8 @@ function safeNote(tx: BalanceAffectingTransaction): string {
 /**
  * Reconcile two balances against the transactions between them.
  *
- * `transactions` must already be filtered to the window — this function does no date filtering,
- * because the window boundaries that matter (an end-of-day close in Lagos, "now") are resolved
- * by the caller alongside the balances themselves.
+ * `transactions` must already be filtered to the window. The caller resolves the boundaries
+ * (an end-of-day close in Lagos, "now") alongside the balances.
  */
 export function buildBalanceReconciliation(params: {
   fromLabel: string;
@@ -162,8 +133,7 @@ export function buildBalanceReconciliation(params: {
       date: at ? at.toISOString().slice(0, 10) : "unknown date",
       label: humaniseType(tx.type),
       amount: round2(Math.abs(effect)),
-      // Taken from the effect, not from the type: a row that increased the balance is money in,
-      // whatever it is called.
+      // From the effect, not the type: a row that increased the balance is money in.
       direction: effect > 0 ? "in" : "out",
       counterparty: sanitiseCounterparty(tx.counterparty) || extractMerchant(tx) || "",
       note: safeNote(tx),
@@ -175,7 +145,7 @@ export function buildBalanceReconciliation(params: {
   const accountedChange = round2(accounted);
   const unexplained = round2(observedChange - accountedChange);
 
-  // Largest first: the movement that explains most of the change is the one to lead with.
+  // Largest first.
   movements.sort((a, b) => b.amount - a.amount);
 
   return {

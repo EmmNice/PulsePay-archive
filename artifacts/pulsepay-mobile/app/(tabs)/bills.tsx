@@ -3,44 +3,44 @@ import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-nati
 import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { AppIcon } from '@/components/AppIcon';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 
-interface BillOption {
+interface PayTile {
   icon: keyof typeof Feather.glyphMap;
-  title: string;
-  subtitle: string;
+  label: string;
   route: string;
-  color: string;
 }
 
-const BILL_OPTIONS: BillOption[] = [
+interface PaySection {
+  title: string;
+  tiles: PayTile[];
+}
+
+/**
+ * Every payment, grouped by what it is for, as a grid of square tiles. Colours come from the theme;
+ * nothing here carries its own hex value.
+ */
+const PAY_SECTIONS: PaySection[] = [
   {
-    icon: 'phone',
-    title: 'Airtime',
-    subtitle: 'Buy airtime for any network',
-    route: '/airtime',
-    color: '#D86552',
+    title: 'Essentials',
+    tiles: [
+      { icon: 'phone', label: 'Airtime', route: '/airtime' },
+      { icon: 'wifi', label: 'Data', route: '/data-plans' },
+      { icon: 'zap', label: 'Electricity', route: '/electricity' },
+      { icon: 'tv', label: 'Cable TV', route: '/cable' },
+    ],
   },
   {
-    icon: 'wifi',
-    title: 'Data',
-    subtitle: 'Purchase data bundles',
-    route: '/data-plans',
-    color: '#7C3AED',
+    title: 'Cards and gifts',
+    tiles: [
+      { icon: 'credit-card', label: 'Cards', route: '/(tabs)/cards' },
+      { icon: 'award', label: 'Gift Cards', route: '/gift-cards' },
+    ],
   },
   {
-    icon: 'zap',
-    title: 'Electricity',
-    subtitle: 'Pay prepaid & postpaid electricity',
-    route: '/electricity',
-    color: '#F59E0B',
-  },
-  {
-    icon: 'tv',
-    title: 'Cable TV',
-    subtitle: 'Pay DStv, GOtv, StarTimes',
-    route: '/cable',
-    color: '#059669',
+    title: 'Manage',
+    tiles: [{ icon: 'repeat', label: 'Subscriptions', route: '/subscriptions' }],
   },
 ];
 
@@ -51,48 +51,40 @@ export default function BillsScreen() {
   return (
     <ScrollView
       style={[styles.flex, { backgroundColor: colors.background }]}
-      contentContainerStyle={[styles.content, { paddingTop: topPad + 20 }]}
+      contentContainerStyle={[styles.content, { paddingTop: topPad + 12 }]}
       showsVerticalScrollIndicator={false}
     >
-      <Text style={[styles.heading, { color: colors.foreground }]}>Pay Bills</Text>
-      <Text style={[styles.sub, { color: colors.mutedForeground }]}>
-        Utilities, airtime, and more
-      </Text>
+      <Text style={[styles.heading, { color: colors.foreground }]}>Pay</Text>
 
-      <View style={styles.grid}>
-        {BILL_OPTIONS.map((opt) => (
-          <TouchableOpacity
-            key={opt.route}
-            style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}
-            onPress={() => router.push(opt.route as any)}
-            activeOpacity={0.8}
-          >
-            <View style={[styles.iconWrap, { backgroundColor: `${opt.color}15`, borderRadius: 16 }]}>
-              <Feather name={opt.icon} size={28} color={opt.color} />
-            </View>
-            <Text style={[styles.title, { color: colors.foreground }]}>{opt.title}</Text>
-            <Text style={[styles.desc, { color: colors.mutedForeground }]} numberOfLines={2}>
-              {opt.subtitle}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-
-      {}
-      <TouchableOpacity
-        style={[styles.manageRow, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}
-        onPress={() => router.push('/subscriptions')}
-        activeOpacity={0.8}
-      >
-        <View style={[styles.iconWrap, { backgroundColor: `${colors.primary}15`, borderRadius: 14, width: 44, height: 44 }]}>
-          <Feather name="repeat" size={20} color={colors.primary} />
+      {PAY_SECTIONS.map((section) => (
+        <View key={section.title} style={styles.section}>
+          <Text style={[styles.sectionTitle, { color: colors.foreground }]}>{section.title}</Text>
+          <View style={styles.grid}>
+            {section.tiles.map((t) => (
+              <View key={t.route} style={styles.cell}>
+                <TouchableOpacity
+                  style={[styles.tile, { backgroundColor: colors.card, borderColor: colors.border }]}
+                  onPress={() => router.push(t.route as any)}
+                  activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityLabel={t.label}
+                >
+                  <AppIcon name={t.icon} size={22} color={colors.foreground} />
+                  <Text
+                    style={[styles.tileLabel, { color: colors.foreground }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}
+                    maxFontSizeMultiplier={1.15}
+                  >
+                    {t.label}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ))}
+          </View>
         </View>
-        <View style={{ flex: 1 }}>
-          <Text style={[styles.title, { color: colors.foreground }]}>Subscriptions</Text>
-          <Text style={[styles.desc, { color: colors.mutedForeground }]}>Manage recurring payments</Text>
-        </View>
-        <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
-      </TouchableOpacity>
+      ))}
 
       <View style={{ height: tabBarClearance }} />
     </ScrollView>
@@ -101,26 +93,20 @@ export default function BillsScreen() {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  content: { paddingHorizontal: 20, gap: 8 },
-  heading: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
-  sub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, marginBottom: 12 },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
-  card: {
-    width: '47%',
-    padding: 16,
+  content: { paddingHorizontal: 16, gap: 22 },
+  heading: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 17, textAlign: 'center', marginBottom: 2 },
+  section: { gap: 10 },
+  sectionTitle: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -4, rowGap: 8 },
+  cell: { width: '25%', paddingHorizontal: 4 },
+  tile: {
+    aspectRatio: 1,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
-    gap: 10,
-    alignItems: 'flex-start',
-  },
-  iconWrap: { width: 56, height: 56, alignItems: 'center', justifyContent: 'center' },
-  title: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
-  desc: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17 },
-  manageRow: {
-    flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    padding: 14,
-    marginTop: 12,
-    borderWidth: StyleSheet.hairlineWidth,
+    justifyContent: 'center',
+    gap: 10,
+    paddingHorizontal: 4,
   },
+  tileLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12 },
 });

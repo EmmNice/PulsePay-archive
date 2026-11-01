@@ -6,6 +6,7 @@ import { apiRequest } from "@/lib/queryClient";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
+import { CardActivityPanel } from "./CardActivityPanel";
 import { API_BASE } from "@/lib/queryClient";
 
 const SEARCH_TYPES = [
@@ -27,6 +28,7 @@ interface CardRow {
   balance: string;
   status: string;
   provider: string | null;
+  issuer?: string;
   userId: string;
   createdAt: string | null;
 }
@@ -91,6 +93,7 @@ export function CardSupportPanel({ active }: { active: boolean }) {
     { kind: "refund-to-card" | "reverse-to-wallet"; tx: TxRow } | null
   >(null);
   const [reason, setReason] = useState("");
+  const [activityCardId, setActivityCardId] = useState<string | null>(null);
   const [issuanceInputs, setIssuanceInputs] = useState<Record<string, { providerCardId: string; attested: boolean }>>({});
 
   const issuanceReviews = useQuery<{ count: number; attempts: IssuanceReviewRow[] }>({
@@ -302,8 +305,15 @@ export function CardSupportPanel({ active }: { active: boolean }) {
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-semibold font-mono">{c.maskedNumber || "•••• ????"}</p>
                     <p className="text-micro text-muted-foreground">
-                      {c.currency || "—"} · {c.provider || "—"} · card {c.cardId.slice(0, 10)}… · opened {when(c.createdAt)}
+                      {c.currency || "—"} · issuer {c.issuer || "—"} · card {c.cardId.slice(0, 10)}… · opened {when(c.createdAt)}
                     </p>
+                    <button
+                      onClick={() => setActivityCardId(activityCardId === c.cardId ? null : c.cardId)}
+                      className="text-micro text-primary font-semibold hover:underline mt-1"
+                      data-testid={`btn-card-activity-${c.id}`}
+                    >
+                      {activityCardId === c.cardId ? "Hide full activity" : "View full activity (payments, declines, withdrawals, freezes)"}
+                    </button>
                   </div>
                   <div className="text-right">
                     <p className="text-sm font-bold tabular-nums">{money(c.balance, c.currency)}</p>
@@ -315,6 +325,10 @@ export function CardSupportPanel({ active }: { active: boolean }) {
               ))}
             </div>
           </div>
+
+          {activityCardId && search.data!.cards.some((c) => c.cardId === activityCardId) && (
+            <CardActivityPanel cardId={activityCardId} onClose={() => setActivityCardId(null)} />
+          )}
 
           {}
           {(search.data!.disputes?.length ?? 0) > 0 && (

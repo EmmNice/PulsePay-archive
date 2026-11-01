@@ -19,6 +19,11 @@ export interface DualControlAction {
   risk?: AdminRiskLevel;
   approverRole?: "super" | "finance" | "compliance";
   appliesWhen?: (req: Request) => boolean;
+  /**
+   * When true, a sole administrator cannot proceed with `emergencyOverride`: the action waits for a
+   * second eligible approver to exist. For irreversible actions that are never urgent.
+   */
+  noEmergencyOverride?: boolean;
 }
 
 export function canonicalise(value: unknown): unknown {
@@ -175,6 +180,23 @@ export function requireDualControl(action: DualControlAction, deps: DualControlD
     if (deps.countEligibleApprovers) {
       const others = await deps.countEligibleApprovers(actor.id, action.approverRole);
       if (others === 0) {
+        if (action.noEmergencyOverride) {
+          deps.onSoleAdministrator?.({
+            actionKey: action.key,
+            actorId: actor.id,
+            approverRole: action.approverRole,
+            ip: req.ip,
+            overridden: false,
+          });
+          res.status(428).json({
+            code: "DUAL_CONTROL_SOLE_ADMINISTRATOR",
+            message: `${action.label} requires approval from a second administrator, and there is currently no other eligible approver. It cannot be overridden.`,
+            action: action.key,
+            risk: action.risk ?? "critical",
+            overridable: false,
+          });
+          return;
+        }
         const overrideRequested =
           body_isTrue((req.body as Record<string, unknown> | undefined)?.emergencyOverride);
 
@@ -298,17 +320,9 @@ export function requireDualControl(action: DualControlAction, deps: DualControlD
 
 export const DUAL_CONTROL_ACTIONS: Record<string, DualControlAction> = {
   /**
-   * HISTORICAL. No route uses this any more.
-   *
-   * Manual balance adjustment is no longer a dual-controlled PATCH. It is its own request/approval
-   * workflow with a Super Admin override, in `admin/balanceAdjustment.ts` and the
-   * `balance_adjustment_requests` table — the generic payload blob here could not express supporting
-   * evidence, nor join a decision to the ledger entry it produced.
-   *
-   * The entry is kept because `admin_pending_actions` rows raised under the old mechanism still carry
-   * `action_key = 'USER_BALANCE_ADJUST'`, and the pending-actions queue reads this map for their label
-   * and approver role. Deleting it would leave historical rows rendering as an unknown action. It is a
-   * legend for old records, not a live policy — do not wire it to a route.
+   * Historical, not used by any route. Manual balance adjustment lives in `admin/balanceAdjustment.ts` and the
+   * `balance_adjustment_requests` table. This entry stays so old `admin_pending_actions` rows with
+   * `action_key = 'USER_BALANCE_ADJUST'` still get a label and approver role. Do not wire it to a route.
    */
   USER_BALANCE_ADJUST: {
     key: "USER_BALANCE_ADJUST",
@@ -331,6 +345,25 @@ export const DUAL_CONTROL_ACTIONS: Record<string, DualControlAction> = {
     targetType: "user",
     risk: "critical",
     appliesWhen: (req) => (req.body as any)?.suspend === false || (req.body as any)?.suspend === "false",
+  },
+  /** Refunding a bill the provider never gave a verdict on. Marking it delivered moves no money. */
+  BILL_STUCK_REFUND: {
+    key: "BILL_STUCK_REFUND",
+    label: "Refunding an unresolved bill payment",
+    targetType: "transaction",
+    risk: "critical",
+    approverRole: "finance",
+    appliesWhen: (req) => (req.body as any)?.outcome === "refund",
+  },
+  /** Irreversible erasure of a closed customer's identity data (Identity Vault). */
+  IDENTITY_ERASE: {
+    key: "IDENTITY_ERASE",
+    label: "Erasing a closed customer's identity data",
+    targetType: "user",
+    risk: "critical",
+    approverRole: "super",
+    // Irreversible and never urgent: a sole super admin cannot self-approve it.
+    noEmergencyOverride: true,
   },
   VELOCITY_LIMITS_UPDATE: {
     key: "VELOCITY_LIMITS_UPDATE",

@@ -15,6 +15,8 @@ export interface AITextRequest {
   temperature?: number;
   /** Per-attempt deadline supplied by a caller with a smaller end-to-end budget. */
   timeoutMs?: number;
+  /** A Bedrock model id to use for this request instead of the task's configured model. */
+  model?: string;
 }
 
 export interface AITextResponse {

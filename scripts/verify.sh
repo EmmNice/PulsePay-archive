@@ -47,8 +47,8 @@
 # taken production down. `expo-contacts` was added to the mobile package.json and the
 # regenerated lockfile was left out of the commit as "unrelated". Every gate below
 # passed — the dependency was installed locally, so types, tests and bundles were all
-# green — and four consecutive Railway deploys then failed on
-# `ERR_PNPM_OUTDATED_LOCKFILE`, because Railway builds with `--frozen-lockfile` and
+# green — and four consecutive deploys then failed on
+# `ERR_PNPM_OUTDATED_LOCKFILE`, because the image build uses `--frozen-lockfile` and
 # refuses to reconcile drift. The site served a stale build for ninety minutes.
 #
 # It runs here rather than only in CI because GitHub Actions cannot run on this
@@ -95,7 +95,7 @@ fail() {
 }
 
 # ── 1. Lockfile ──────────────────────────────────────────────────────────────
-# Exactly what Railway runs, so drift fails here instead of on main.
+# Exactly what the image build runs, so drift fails here instead of on main.
 #
 # `--lockfile-only` resolves and writes nothing else, so this is a second or two. It is
 # deliberately NOT `pnpm install`: installing would happily FIX the drift on this
@@ -105,7 +105,7 @@ step "Lockfile matches every package.json"
 if ! pnpm install --frozen-lockfile --lockfile-only >/dev/null 2>&1; then
   printf '\033[1;31m  pnpm-lock.yaml is out of date with a package.json.\033[0m\n' >&2
   printf '  Run: pnpm install --lockfile-only   then COMMIT pnpm-lock.yaml.\n' >&2
-  printf '  Railway builds with --frozen-lockfile and will refuse this.\n\n' >&2
+  printf '  The image build uses --frozen-lockfile and will refuse this.\n\n' >&2
   # Show the specifiers that differ — the message pnpm gives is the useful part.
   pnpm install --frozen-lockfile --lockfile-only 2>&1 | tail -12 >&2 || true
   fail "lockfile drift"

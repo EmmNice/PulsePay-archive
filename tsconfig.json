@@ -26,6 +26,9 @@
     },
     {
       "path": "./lib/app-lock"
+    },
+    {
+      "path": "./lib/fin-voice"
     }
   ]
 }

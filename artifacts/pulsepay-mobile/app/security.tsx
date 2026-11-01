@@ -1,15 +1,20 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
+  Switch,
 } from 'react-native';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
+import { MenuIcon } from '@/components/MenuList';
 import { useColors } from '@/hooks/useColors';
+import { useBalanceVisibility } from '@/hooks/useBalanceVisibility';
+import { useScreenshotBlocking } from '@/lib/secureScreen';
+import { hasAppPasscode, removeAppPasscode } from '@/lib/appPasscode';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
@@ -36,6 +41,7 @@ import {
   type SessionRow,
 } from '@/lib/securityLogic';
 import { appAlert } from '@/lib/appDialog';
+import { PROTECTION_KEY, securityApi } from '@/lib/securityProtection';
 
 const SESSIONS_KEY = ['sessions'] as const;
 
@@ -43,9 +49,16 @@ function SecurityCenterScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const { user, biometricEnabled, enableBiometric, disableBiometric } = useAuth();
+  const balance = useBalanceVisibility();
+  const screenshots = useScreenshotBlocking();
+  const [passcodeOn, setPasscodeOn] = useState(false);
+  useFocusEffect(
+    useCallback(() => {
+      void hasAppPasscode(user?.id != null ? String(user.id) : null).then(setPasscodeOn);
+    }, [user?.id]),
+  );
   const qc = useQueryClient();
 
-  const [showPassword, setShowPassword] = useState(false);
   const [biometricBusy, setBiometricBusy] = useState(false);
 
   /*
@@ -144,6 +157,11 @@ function SecurityCenterScreen() {
   const kycTier = user?.kycTier ?? 0;
   const posture = securityPosture(hasPin, kycTier);
 
+  // Duress PIN and Emergency Lock. The server never reports a duress restriction here.
+  const protectionQ = useQuery({ queryKey: PROTECTION_KEY, queryFn: securityApi.protection, retry: 1 });
+  const locked = !!protectionQ.data?.emergencyLock.active;
+  const recoveryOpen = !!protectionQ.data?.recovery;
+
   const sessionsQ = useQuery({
     queryKey: SESSIONS_KEY,
     queryFn: () => api.get<SessionRow[]>('/api/sessions'),
@@ -161,6 +179,39 @@ function SecurityCenterScreen() {
   });
 
   const toggleBiometric = async (value: boolean) => {
+    // Biometrics and the app passcode are alternatives: turning biometrics on switches the passcode off.
+    if (value && passcodeOn) {
+      appAlert(
+        'Switch to biometrics?',
+        'Turning on biometrics switches off your app passcode. You can still use your password if biometrics fail.',
+        [
+          { text: 'Keep passcode', style: 'cancel' },
+          {
+            text: 'Use biometrics',
+            onPress: () => {
+              void (async () => {
+                setBiometricBusy(true);
+                try {
+                  const availability = await enableBiometric();
+                  if (!availability.available) {
+                    appAlert(
+                      'Biometrics unavailable',
+                      'Set up Face ID or a fingerprint in your device settings first, then try again.',
+                    );
+                    return;
+                  }
+                  await removeAppPasscode();
+                  setPasscodeOn(false);
+                } finally {
+                  setBiometricBusy(false);
+                }
+              })();
+            },
+          },
+        ],
+      );
+      return;
+    }
     setBiometricBusy(true);
     try {
       if (value) {
@@ -186,7 +237,8 @@ function SecurityCenterScreen() {
         contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 32 }]}
         showsVerticalScrollIndicator={false}
       >
-        {/* Posture */}
+        {/* Posture: only when something needs doing, as on Kuda's security screen. */}
+        {!posture.secure ? (
         <View
           style={[
             styles.posture,
@@ -226,144 +278,108 @@ function SecurityCenterScreen() {
             ) : null}
           </View>
         </View>
+        ) : null}
 
-        {/* Sign-in & authorisation */}
-        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Sign-in & authorisation</Text>
-        <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-          {/*
-            Named "Transaction PIN", and it says what it does NOT cover.
-
-            PulsePay has two four-digit PINs. This one authorises money leaving the
-            wallet. A separate CARD PIN, set per card under Cards → Card Settings,
-            authorises payments made with the card at an ATM, a POS terminal or
-            online. Calling this one "Transfer PIN" with no mention of the other
-            left a customer with two identical-looking secrets and nothing telling
-            them which was which — and typing the wrong one into a card-PIN prompt
-            means handing the secret that moves your money to every terminal you
-            ever tap.
-          */}
+        {/*
+          One flat list, as on Kuda's Security screen: no cards and no section headings.
+          Named "Transaction PIN", and it says what it does NOT cover: the card PIN, set per card,
+          is for ATM, POS and online card payments. Separate from your card PIN.
+        */}
+        <View style={styles.list}>
           <Row
             first
-            icon="key"
-            title="Transaction PIN"
-            subtitle={
-              hasPin
-                ? 'Authorises transfers and card funding. Not your card PIN.'
-                : 'Required to authorise every payment. Separate from your card PIN.'
-            }
-            badge={hasPin ? { label: 'Set', tone: colors.success } : { label: 'Not set', tone: colors.warning }}
-            /*
-             * `mode=change` when a PIN already exists.
-             *
-             * `pin-setup` supports a `'current'` step that asks for the existing PIN
-             * first, but NO call site ever passed the parameter — so `isChange` was
-             * always false. A customer changing their PIN therefore chose a new one,
-             * confirmed it, watched the request fail with OLD_PIN_REQUIRED, and was
-             * only then bounced to the step asking for their current PIN. The
-             * recovery branch works, but it costs a wasted round trip and shows an
-             * error for something the customer did nothing wrong in.
-             *
-             * Now that `hasPin` reads the server's flag rather than a hash the server
-             * strips, this condition is finally able to be true.
-             */
-            onPress={() =>
-              router.push(hasPin ? '/(auth)/pin-setup?mode=change' : '/(auth)/pin-setup')
-            }
-            colors={colors}
-          />
-          <Row
-            icon="credit-card"
-            title="Card PIN"
-            /*
-              Was "Set per card, for ATM, POS and online card payments", which is only true of a
-              naira card. There is no issuer PIN for a dollar card at all — the row on the card
-              itself is now hidden for those — so this account-level pointer must not promise one
-              either. It is card-agnostic and cannot know which cards the customer holds, so it says
-              where to look rather than what a PIN will do.
-            */
-            subtitle="Set per card, where your card supports one"
-            onPress={() => router.push('/(tabs)/cards')}
-            colors={colors}
-          />
-          <Row
-            icon="lock"
-            title="Password"
-            subtitle="Change the password you sign in with"
-            onPress={() => setShowPassword((v) => !v)}
-            trailing={showPassword ? 'x' : 'chevron-right'}
-            colors={colors}
-          />
-          {showPassword && <ChangePasswordForm colors={colors} onDone={() => setShowPassword(false)} />}
-          <Row
             icon="unlock"
-            title="Biometric login"
-            subtitle="Face ID or fingerprint to unlock the app"
-            badge={biometricEnabled ? { label: 'On', tone: colors.success } : undefined}
+            title="Biometrics"
+            subtitle="Open the app with your face or fingerprint"
+            toggle={biometricEnabled}
             trailing={biometricBusy ? 'loading' : undefined}
             onPress={() => toggleBiometric(!biometricEnabled)}
             colors={colors}
           />
-          {/*
-            A separate row from "Biometric login" above, on purpose. That one
-            unlocks the app over a session that already exists. This one is a
-            shortcut to the TRANSACTION PIN — it can approve transfers, card
-            funding, card reveal and card termination. Conflating them in copy
-            would understate what this one actually authorises.
-          */}
+          <Row
+            icon="grid"
+            title="App passcode"
+            subtitle={passcodeOn ? 'On. 6 digits to open the app' : '6 digits to open the app'}
+            badge={passcodeOn ? undefined : { label: 'Off', tone: colors.mutedForeground }}
+            onPress={() => router.push('/app-passcode')}
+            colors={colors}
+          />
+          <Row
+            icon="key"
+            title="Transaction PIN"
+            subtitle={hasPin ? 'The 4 digits that approve payments' : 'Set the PIN that approves payments'}
+            badge={hasPin ? undefined : { label: 'Not set', tone: colors.warning }}
+            onPress={() => router.push(hasPin ? '/pin-change' : '/(auth)/pin-setup')}
+            colors={colors}
+          />
+          <Row
+            icon="eye-off"
+            title="Private Mode"
+            subtitle="Hide your balance on screen"
+            toggle={balance.masked}
+            onPress={balance.toggle}
+            colors={colors}
+          />
+          <Row
+            icon="camera-off"
+            title="Block screenshots"
+            subtitle={
+              screenshots.enabled
+                ? 'On. Screenshots and screen recording are blocked in the app'
+                : 'Off. Screenshots and screen recording are allowed'
+            }
+            toggle={screenshots.enabled}
+            onPress={screenshots.toggle}
+            colors={colors}
+          />
           <Row
             icon="smartphone"
             title={`${txnBioLabel.charAt(0).toUpperCase()}${txnBioLabel.slice(1)} for payments`}
             subtitle={
               !txnBioAvailable
-                ? 'Set up Face ID or a fingerprint in your device settings to use this'
+                ? 'Set up a fingerprint on your phone first'
                 : txnBioEnrolledHere
-                  ? 'Approves transfers, card funding, reveal & termination'
-                  : 'Skip typing your transaction PIN on this device'
+                  ? 'Approve payments with your face or fingerprint'
+                  : 'Approve payments without typing your PIN'
             }
-            badge={txnBioEnrolledHere ? { label: 'On', tone: colors.success } : undefined}
+            toggle={txnBioEnrolledHere}
             trailing={txnBioBusy ? 'loading' : undefined}
             onPress={() => toggleTxnBiometric(!txnBioEnrolledHere)}
             colors={colors}
-            last
           />
-
           {/*
-            Why it is off, when the device could do it.
-
-            Changing the transaction PIN, resetting it, changing the password or changing the
-            phone number all apply a transfer hold, and a transfer hold deliberately revokes
-            every shortcut to the PIN — this one, biometric login, and any passkey. That is
-            correct: a PIN change has to mean "nothing spends from this wallet until somebody
-            proves they know the NEW PIN", or a reset would change the PIN out from under the
-            real customer while leaving a way to spend that never needed it.
-
-            What was wrong is that it happened in silence. A security setting that switches
-            itself off with no explanation reads as the app losing your data — the reported
-            symptom was "I set my fingerprint and I don't know why it disappeared" — and the
-            natural response is to distrust the toggle rather than re-enable it.
-
-            Shown only when the hardware IS available and the credential is not enrolled, so a
-            customer who simply never turned it on is not told about a revocation that never
-            happened.
+            No face-enrollment row: face checks are run by PulsePay when they are needed (account
+            recovery), against the photo on the customer's BVN/NIN record. Nothing to set up here.
           */}
-          {txnBioAvailable && !txnBioEnrolledHere && (
-            <View
-              style={[
-                styles.tip,
-                { backgroundColor: `${colors.primary}0E`, borderLeftColor: colors.primary },
-              ]}
-            >
-              <Feather name="info" size={13} color={colors.primary} style={{ marginTop: 1 }} />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.tipTitle, { color: colors.foreground }]}>Security Tip</Text>
-                <Text style={[styles.tipText, { color: colors.mutedForeground }]}>
-                  Had this on before? Changing your PIN, password or phone number switches it off
-                  on purpose, so a new PIN always has to be proven once. Turning it back on takes
-                  a single PIN entry.
-                </Text>
-              </View>
-            </View>
+          <Row
+            icon="shield"
+            title="Duress PIN"
+            subtitle="A second PIN that quietly stops money leaving if you are forced to pay"
+            badge={protectionQ.data?.duressPin.set ? { label: 'On', tone: colors.success } : undefined}
+            onPress={() => router.push('/duress-pin')}
+            colors={colors}
+          />
+          {locked || recoveryOpen ? (
+            <Row
+              icon="unlock"
+              title="Recover account"
+              subtitle={locked ? 'Your account is in emergency lock. Verify it is you to unlock it' : 'Finish the recovery PulsePay support started'}
+              badge={locked ? { label: 'Locked', tone: colors.destructive } : undefined}
+              onPress={() => router.push('/account-recovery')}
+              colors={colors}
+              last
+            />
+          ) : (
+            <Row
+              icon="lock"
+              title="Emergency lock"
+              subtitle="Lost your phone or think someone is in your account? Lock it now"
+              onPress={() => router.push('/emergency-lock')}
+              colors={colors}
+              last
+            />
           )}
+
         </View>
 
         {/*
@@ -386,7 +402,7 @@ function SecurityCenterScreen() {
         />
 
         {/* Sessions */}
-        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Where you're signed in</Text>
+        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Devices</Text>
         <Text style={[styles.sectionHint, { color: colors.mutedForeground }]}>
           Sign out any device you don't recognise.
         </Text>
@@ -417,13 +433,7 @@ function SecurityCenterScreen() {
                   ]}
                 >
                   {/* Branded tile, matching the rows above and the Settings screen. */}
-                  <View style={[styles.sessionIcon, { backgroundColor: `${colors.primary}18` }]}>
-                    <Feather
-                      name={deviceIconName(s.deviceInfo) as keyof typeof Feather.glyphMap}
-                      size={16}
-                      color={colors.primary}
-                    />
-                  </View>
+                  <MenuIcon name={deviceIconName(s.deviceInfo) as keyof typeof Feather.glyphMap} />
                   <View style={{ flex: 1 }}>
                     <View style={styles.sessionTop}>
                       {/*
@@ -489,6 +499,7 @@ function Row({
   title,
   subtitle,
   badge,
+  toggle,
   trailing,
   onPress,
   colors,
@@ -499,6 +510,8 @@ function Row({
   title: string;
   subtitle: string;
   badge?: { label: string; tone: string };
+  /** An on/off setting: shows a switch in place of the arrow. The row's onPress flips it. */
+  toggle?: boolean;
   trailing?: 'chevron-right' | 'x' | 'loading';
   onPress: () => void;
   colors: ReturnType<typeof useColors>;
@@ -522,10 +535,10 @@ function Row({
          */
         first && { borderTopLeftRadius: CARD_RADIUS, borderTopRightRadius: CARD_RADIUS },
         last && { borderBottomLeftRadius: CARD_RADIUS, borderBottomRightRadius: CARD_RADIUS },
-        !last && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
       ]}
       onPress={onPress}
-      accessibilityRole="button"
+      accessibilityRole={toggle === undefined ? 'button' : 'switch'}
+      accessibilityState={toggle === undefined ? undefined : { checked: toggle }}
     >
       {/*
         Branded tile, not a grey one.
@@ -537,9 +550,7 @@ function Row({
         two security-adjacent screens should not look like they came from different
         apps.
       */}
-      <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
-        <Feather name={icon} size={16} color={colors.primary} />
-      </View>
+      <MenuIcon name={icon} />
       <View style={{ flex: 1 }}>
         <Text style={[styles.rowTitle, { color: colors.foreground }]}>{title}</Text>
         <Text style={[styles.rowSub, { color: colors.mutedForeground }]}>{subtitle}</Text>
@@ -562,6 +573,19 @@ function Row({
         )}
         {trailing === 'loading' ? (
           <ActivityIndicator size="small" color={colors.mutedForeground} />
+        ) : toggle !== undefined ? (
+          /*
+            Display only: the whole row is the touch target and its onPress flips the setting, so
+            the switch must not take the press itself (that would fire the change twice).
+          */
+          <View pointerEvents="none">
+            <Switch
+              value={toggle}
+              trackColor={{ false: colors.input, true: colors.primary }}
+              thumbColor="#FFFFFF"
+              ios_backgroundColor={colors.input}
+            />
+          </View>
         ) : (
           <Feather name={trailing === 'x' ? 'x' : 'chevron-right'} size={16} color={colors.mutedForeground} />
         )}
@@ -570,94 +594,6 @@ function Row({
   );
 }
 
-function ChangePasswordForm({ colors, onDone }: { colors: ReturnType<typeof useColors>; onDone: () => void }) {
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [serverError, setServerError] = useState<string | null>(null);
-  const [done, setDone] = useState<string | null>(null);
-
-  const validation = validatePasswordChange({ currentPassword, newPassword, confirmPassword });
-
-  const mutation = useMutation({
-    mutationFn: () =>
-      api.patch<{ message?: string; transferHoldMessage?: string }>('/api/auth/password', {
-        currentPassword,
-        newPassword,
-      }),
-    onSuccess: (res) => {
-      setServerError(null);
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      setDone(res?.transferHoldMessage || res?.message || 'Password changed. Other devices were signed out.');
-    },
-    onError: (e) => setServerError(e instanceof ApiError ? e.message : 'Could not change your password.'),
-  });
-
-  if (done) {
-    return (
-      <View style={[styles.passwordForm, { borderTopColor: colors.border }]}>
-        <View style={styles.doneRow}>
-          <Feather name="check-circle" size={18} color={colors.success} />
-          <Text style={[styles.doneText, { color: colors.foreground }]}>{done}</Text>
-        </View>
-        <Button title="Done" size="sm" variant="outline" onPress={onDone} style={{ marginTop: 12 }} />
-      </View>
-    );
-  }
-
-  return (
-    <View style={[styles.passwordForm, { borderTopColor: colors.border }]}>
-      <FormInput
-        label="Current password"
-        value={currentPassword}
-        onChangeText={setCurrentPassword}
-        secureTextEntry
-        placeholder="Your current password"
-      />
-      <FormInput
-        label="New password"
-        value={newPassword}
-        onChangeText={setNewPassword}
-        secureTextEntry
-        placeholder="At least 8 characters"
-        error={newPassword.length > 0 ? validation.errors.newPassword : undefined}
-      />
-      <FormInput
-        label="Confirm new password"
-        value={confirmPassword}
-        onChangeText={setConfirmPassword}
-        secureTextEntry
-        placeholder="Repeat new password"
-        error={confirmPassword.length > 0 ? validation.errors.confirmPassword : undefined}
-      />
-      {serverError && <Text style={[styles.errorText, { color: colors.destructive }]}>{serverError}</Text>}
-      <Text style={[styles.holdNote, { color: colors.mutedForeground }]}>
-        Changing your password signs out your other devices and briefly holds transfers as a safety measure.
-      </Text>
-      <Button
-        title="Change password"
-        onPress={() => {
-          setServerError(null);
-          mutation.mutate();
-        }}
-        loading={mutation.isPending}
-        disabled={!validation.valid || mutation.isPending}
-        style={{ marginTop: 4 }}
-      />
-    </View>
-  );
-}
-
-/**
- * The card radius, named because three separate things have to agree on it.
- *
- * The card clips its children, so a row that wants its own background to follow the
- * card's curve has to use the same number. Leaving it as a literal in four places is
- * how the top row ends up with a 12 while the card has a 16 and the corner shows a
- * hairline of card colour under the pressed row.
- */
 const CARD_RADIUS = 16;
 
 const styles = StyleSheet.create({
@@ -675,49 +611,12 @@ const styles = StyleSheet.create({
   content: { paddingHorizontal: 16, paddingTop: 16, gap: 12 },
   posture: { flexDirection: 'row', gap: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 16 },
   postureIcon: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
-  postureTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  postureTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   postureText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19, marginTop: 3 },
-  sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15, marginTop: 8 },
+  sectionTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15, marginTop: 8 },
   sectionHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: -6 },
-  /*
-   * The Security Tip banner.
-   *
-   * This was a row of grey 11.5pt text under a hairline, which is the same treatment as
-   * a disabled caption — so the one piece of copy on the screen that EXPLAINS a setting
-   * switching itself off looked like fine print and got skipped. The reported symptom
-   * ("I set my fingerprint and I don't know why it disappeared") is what happens when
-   * an explanation is present but unreadable.
-   *
-   * A tinted panel with a 3pt left accent reads as "this is telling you something"
-   * rather than "this is a legal footnote". Kept inside the card, below the rows it is
-   * about, so it stays attached to the setting rather than floating off as a general
-   * notice.
-   */
-  tip: {
-    flexDirection: 'row',
-    gap: 10,
-    marginHorizontal: 12,
-    marginBottom: 12,
-    padding: 12,
-    borderRadius: 10,
-    /*
-     * The accent is a left BORDER rather than a 3pt View.
-     *
-     * A sibling stripe has to be told the panel's height, and inside a flex row with
-     * wrapping text that height is not known until layout — so it either stretches
-     * (correct, and needs alignItems juggling) or comes out short and leaves a notch.
-     * A border is laid out by the same pass that sizes the panel.
-     */
-    borderLeftWidth: 3,
-  },
-  tipTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12 },
-  tipText: {
-    fontFamily: 'PlusJakartaSans_400Regular',
-    fontSize: 11.5,
-    lineHeight: 16.5,
-    marginTop: 3,
-  },
   card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: CARD_RADIUS, overflow: 'hidden' },
+  list: { marginHorizontal: -16 },
   /*
    * 16pt on all four sides, uniformly, and the same on `sessionRow` below.
    *

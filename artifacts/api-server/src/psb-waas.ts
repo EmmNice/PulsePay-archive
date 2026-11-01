@@ -1,44 +1,29 @@
 /**
  * 9PSB WAAS (Wallet as a Service) raw client.
  *
- * Source: "WALLET AS A SERVICE - BUEZ Final" Postman collection (July 2026),
- * confirmed against all 22 WALLET endpoints including real response examples.
+ * Source: "WALLET AS A SERVICE - BUEZ Final" Postman collection (July 2026), checked against
+ * all 22 WALLET endpoints and their response examples.
  *
- * NOTE: 9PSB confirmed (2026-08-04) that wallet_other_banks uses the SAME
- * base URL as everything else — no separate PSB_BASE_URL2 needed. 9PSB will
- * provide a different base URL for production go-live, so this stays fully
- * configurable via the PSB_BASE_URL env var.
+ * wallet_other_banks uses the same base URL as everything else (confirmed by 9PSB, 2026-08-04).
+ * Production uses a different base URL, so it stays configurable via PSB_BASE_URL.
  *
- * NOTE: wallet_upgrade_file_upload has NO /api/v1/ prefix — it's served at
- * the root of the base URL.
+ * wallet_upgrade_file_upload has no /api/v1/ prefix; it is served at the root of the base URL.
  */
 
 import { recordProviderFailure, scrubProviderMessage } from "./providerDiag";
 
 import { lazyProviderBaseUrl } from "./env";
 /*
- * The sandbox default is used ONLY outside production.
- *
- * This was a bare `process.env.PSB_BASE_URL || "http://102.216.128.75:9090"`, so a
- * missing or misspelled variable in production silently pointed every wallet,
- * transfer and bill operation at 9PSB's SANDBOX over plain HTTP — and they would
- * all appear to succeed, because the sandbox answers exactly like production.
- * `resolveProviderBaseUrl` refuses to start instead. See env.ts.
+ * The sandbox default is used only outside production. The sandbox answers exactly like
+ * production, so a missing PSB_BASE_URL in production would silently send everything there over
+ * plain HTTP; `resolveProviderBaseUrl` refuses to start instead. See env.ts.
  */
 /**
- * The WaaS host, WITHOUT the `/waas` segment.
+ * The WaaS host, without the `/waas` segment.
  *
- * Every path in this module composes `${psbBaseUrl()}/waas/...`, so the configured
- * value must stop at the host. 9PSB's own Postman collection resolves its
- * `{{baseUrl}}` variable to a value that ALREADY includes `/waas` — their requests
- * read `{{baseUrl}}/api/v1/wallet_upgrade` while ours must read
- * `${host}/waas/api/v1/wallet_upgrade` to reach the same endpoint.
- *
- * So an operator handed `{{baseUrl}}` by 9PSB and pasting it verbatim into
- * PSB_BASE_URL would produce `/waas/waas/api/v1/...` and 404 every single call.
- * A trailing `/waas` is therefore stripped here rather than trusted. This module
- * has been broken by exactly this class of mistake before — see the note in
- * `waasRequest` about all 19 call sites 404'ing on a missing prefix.
+ * Every path here composes `${psbBaseUrl()}/waas/...`. 9PSB's Postman `{{baseUrl}}` already
+ * includes `/waas`, so pasting it verbatim would give `/waas/waas/api/v1/...` and 404 every call.
+ * A trailing `/waas` is therefore stripped.
  */
 const psbBaseUrlRaw = lazyProviderBaseUrl(
   "PSB_BASE_URL",
@@ -56,23 +41,12 @@ export const psbWaasEnabled = !!(
   PSB_WAAS_CLIENT_ID && PSB_WAAS_CLIENT_SECRET
 );
 
-// ── Auth / token cache ────────────────────────────────────────────────────────
-
 /**
  * Describe an AUTHENTICATE response body without reproducing it.
  *
- * The three diagnostics on the auth path used to interpolate `text.slice(0, 300)`.
- * That is the response to a request whose body carried `username`, `password`,
- * `clientId` and `clientSecret`, and one of those diagnostics fires on a 2xx whose
- * only fault is a missing `accessToken` — i.e. on a body that plausibly contains
- * token material under a name we did not expect. Providers echo request fields back
- * in error envelopes routinely, so "the provider would have to be chatty for this to
- * leak" is a bet, not a control.
- *
- * What an operator actually needs from a failed authentication is the status and
- * which keys came back, so that is what this gives them: key names, and the shape of
- * each value. Same convention as the `describe()` used for the `open_wallet` payload
- * further down this file, applied to a response instead of a request.
+ * The request carried username, password, clientId and clientSecret, and providers often echo
+ * request fields in error bodies, so only the key names and the shape of each value are logged.
+ * Same convention as `describe()` for the `open_wallet` payload below.
  */
 function describeAuthBody(text: string): string {
   if (!text) return "<empty body>";
@@ -80,8 +54,7 @@ function describeAuthBody(text: string): string {
   try {
     parsed = JSON.parse(text);
   } catch {
-    // Not JSON — almost always an HTML error page from a gateway. Report the size
-    // and nothing else; an HTML body can carry anything.
+    // Not JSON, usually a gateway HTML error page. Report the size only; HTML can carry anything.
     return `<non-JSON body, ${text.length} chars>`;
   }
   if (parsed === null || typeof parsed !== "object") return `<${typeof parsed}>`;
@@ -91,9 +64,8 @@ function describeAuthBody(text: string): string {
       if (typeof value === "object") return `${key}=<${Array.isArray(value) ? "array" : "object"}>`;
       const s = String(value);
       /*
-       * `status`/`message`/`code` are the fields 9PSB puts its human-readable reason
-       * in, and they are the whole point of the diagnostic — so they are reported
-       * verbatim, but only when short enough to be a reason rather than a payload.
+       * `status`/`message`/`code` hold 9PSB's human-readable reason, so they are reported verbatim,
+       * but only when short enough to be a reason rather than a payload.
        */
       if (/^(status|message|code|responseCode|error|error_description)$/i.test(key) && s.length <= 120) {
         return `${key}=${JSON.stringify(s)}`;
@@ -110,9 +82,8 @@ async function getToken(): Promise<string> {
   if (cachedToken && Date.now() < cachedToken.expiresAt) return cachedToken.token;
   if (!psbWaasEnabled) throw new Error("9PSB WAAS credentials not configured");
 
-  // NOTE: WAAS authenticate lives at /waas/api/v1/authenticate on the shared
-  // 9PSB host — confirmed against the real test credentials doc (differs from
-  // the Postman collection's {{baseUrl}}/api/v1/authenticate placeholder).
+  // WAAS authenticate lives at /waas/api/v1/authenticate on the shared 9PSB host, per the test
+  // credentials doc (the Postman collection's {{baseUrl}}/api/v1/authenticate differs).
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), WAAS_REQUEST_TIMEOUT_MS);
 
@@ -169,16 +140,13 @@ export function invalidateToken(): void {
   cachedToken = null;
 }
 
-// ── Generic request helper ────────────────────────────────────────────────────
-
 /** Default timeout for all WAAS requests (30 seconds). */
 const WAAS_REQUEST_TIMEOUT_MS = parseInt(process.env.PAYMENT_REQUEST_TIMEOUT_MS ?? "30000", 10);
 
 /**
- * Timeout for the raw multipart KYC/KYB uploads below, which return the Response to their caller
- * instead of going through `waasRequest`. They carry identity documents, so they get twice the
- * JSON budget, but they must still have one: without a signal a stalled 9PSB socket holds the
- * request (or the cron pass polling corporate status) open indefinitely.
+ * Timeout for the raw multipart KYC/KYB uploads below, which bypass `waasRequest`. Identity
+ * documents get twice the JSON budget, but still need a limit so a stalled 9PSB socket cannot
+ * hold the request (or the corporate-status cron) open indefinitely.
  */
 const WAAS_UPLOAD_TIMEOUT_MS = WAAS_REQUEST_TIMEOUT_MS * 2;
 
@@ -188,22 +156,15 @@ async function waasRequest<T = any>(
   body?: object,
   baseUrl = psbBaseUrl(),
   /**
-   * `answerIncludesFailure` — for endpoints where "it failed" is the ANSWER rather
-   * than an error. See the note on the throw site below; only the TSQ sets it.
+   * `answerIncludesFailure`: for endpoints where "it failed" is the answer rather than an error.
+   * Only the TSQ sets it; see the throw site below.
    */
   opts: { answerIncludesFailure?: boolean } = {},
 ): Promise<T> {
   const token = await getToken();
-  // BUG FOUND 2026-08-04 via live E2E test: every WAAS business endpoint sits
-  // under /waas (same as authenticate — see getToken above), but this was
-  // building bare "${baseUrl}${path}" with no /waas prefix, so open_wallet
-  // (and all 18 other waasRequest call sites) 404'd. Never caught before
-  // because prior diagnostics only exercised authenticate, which builds its
-  // URL separately and already had /waas hardcoded in.
+  // Every WAAS business endpoint sits under /waas, like authenticate (see getToken above).
 
-  // AbortController enforces a hard timeout so requests don't hang indefinitely
-  // when 9PSB is unresponsive (the root cause of the BVN verification "not
-  // responding" issue).
+  // Hard timeout so requests do not hang when 9PSB is unresponsive.
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), WAAS_REQUEST_TIMEOUT_MS);
 
@@ -248,14 +209,11 @@ async function waasRequest<T = any>(
     throw new Error(`9PSB non-JSON: ${method} ${path} → ${text.slice(0, 300)}`);
   }
 
-  // 9PSB standard envelope: { status, responseCode, message, data, error }
-  // CONFIRMED 2026-08-04 via live sandbox: credit/transfer returns lowercase
-  // "success" (not "SUCCESS") alongside data.responseCode "00" — e.g.
+  // 9PSB standard envelope: { status, responseCode, message, data, error }.
+  // credit/transfer returns lowercase "success" with data.responseCode "00", e.g.
   // {"message":"Approved by Financial Institution","status":"success",
   //  "data":{"responseCode":"00","reference":"A220301204023"}}.
-  // Our uppercase-only check was misreading real approvals as failures.
-  // Normalize case, and also accept responseCode "00"/"0" as an unambiguous
-  // success signal regardless of how `status` is cased.
+  // So status is compared case-insensitively, and responseCode "00"/"0" also counts as success.
   const status = String(data?.status ?? "").toUpperCase();
   const responseCode = data?.responseCode ?? data?.data?.responseCode ?? "";
   const isSuccess =
@@ -274,12 +232,9 @@ async function waasRequest<T = any>(
     err.raw = data;
     err.httpStatus = res.status;
     /*
-     * Record before throwing, because everything above this point is lost by the
-     * time a route sees the error: classifyProviderError rewrites it into a
-     * provider-agnostic type, and the KYC routes then map that to a customer
-     * sentence. Diagnosing "why did verification fail" from the outside meant
-     * having nothing but a response code. providerDiag scrubs long digit runs, so
-     * a BVN echoed back in a provider message cannot come to rest here.
+     * Record before throwing: classifyProviderError and the KYC routes later rewrite the error, so
+     * this is the only place the provider's detail survives. providerDiag scrubs long digit runs,
+     * so an echoed BVN is not stored.
      */
     recordProviderFailure("9psb", `${method} ${path}`, {
       message: data?.message ?? err.message,
@@ -288,22 +243,13 @@ async function waasRequest<T = any>(
       detail: typeof data?.data === "object" ? JSON.stringify(data.data) : undefined,
     });
     /*
-     * For a STATUS QUERY, "this transaction failed" is the answer — not an error.
+     * For a status query, "this transaction failed" is the answer, not an error.
      *
-     * Throwing it away is what left a debited customer permanently unresolvable.
-     * The transfer reconciler asks 9PSB what happened via `wallet_requery`, and a
-     * transaction they have no record of answers
-     * `HTTP 200 {"status":"FAILED","message":"Transaction not found","data":{"responseCode":"43"}}`
-     * (probed 2026-09-09). Because the envelope says FAILED, this branch threw, so
-     * the reconciler's `catch (qErr)` treated a DEFINITIVE "no such transfer" as
-     * indistinguishable from a transient network error and `continue`d — for ever.
-     * The one answer that authorises a reversal was the one answer it could not
-     * see, so the customer stayed debited and the transfer stayed `pending`.
-     *
-     * Gated on `res.ok`, deliberately: an HTTP 2xx means the provider answered the
-     * question we asked. A 401 or a 5xx is not an answer about the transaction and
-     * still throws, so a broken connection can never be read as "it failed" —
-     * which would be the mirror-image bug, refunding a payout that had succeeded.
+     * 9PSB answers a requery for an unknown transaction with
+     * `HTTP 200 {"status":"FAILED","message":"Transaction not found","data":{"responseCode":"43"}}`,
+     * and the reconciler needs that to reverse a debit. Gated on `res.ok`: a 401 or 5xx is not an
+     * answer about the transaction and still throws, so a broken connection is never read as
+     * "failed" and refunded.
      */
     if (opts.answerIncludesFailure && res.ok) return data;
     throw err;
@@ -313,19 +259,12 @@ async function waasRequest<T = any>(
 }
 
 /**
- * Raw diagnostic call — returns 9PSB's answer without interpreting it.
+ * Raw diagnostic call that returns 9PSB's answer without interpreting it.
  *
- * `waasRequest` throws on any non-success envelope, and the thrown error keeps
- * only `message` plus `raw`, which is then re-classified further up the stack.
- * By the time an identity failure reaches a route it has been through two
- * translation layers, so "responseCode 41" is all that survives — not the
- * message, not the data, not which reference the provider actually recognised.
- * Diagnosing an identity problem without provider logs needs the unedited
- * envelope.
- *
- * Exported for the admin sandbox diagnostics only. It performs no state change
- * of its own; callers must gate it on super-admin and sandbox mode, because the
- * response can contain a real person's identity record.
+ * `waasRequest` keeps only `message` and `raw`, and later layers reclassify that, so the full
+ * envelope is otherwise lost. For the admin sandbox diagnostics only. It changes no state, but
+ * callers must gate it on super-admin and sandbox mode because the response can contain a real
+ * person's identity record.
  */
 export async function rawWaasCall(
   method: string,
@@ -359,16 +298,13 @@ export async function rawWaasCall(
 /**
  * The base URL in use, for diagnostics. Never includes credentials.
  *
- * A FUNCTION, not a resolved constant. As a constant it evaluated at module load,
- * which reintroduced exactly the eager-throw problem `lazyProviderBaseUrl` exists
- * to avoid: a production deploy with PSB_BASE_URL unset would die during import,
- * before it could serve the very diagnostic endpoint that reports the fault.
+ * A function rather than a constant, so a production deploy with PSB_BASE_URL unset does not
+ * throw at import and can still serve the diagnostic that reports the fault.
  */
 export function psbBaseUrlInUse(): string {
   return psbBaseUrl();
 }
 
-// ── Standard response envelope ────────────────────────────────────────────────
 export interface PsbEnvelope<T = any> {
   status:       string;
   responseCode?: string;
@@ -378,12 +314,10 @@ export interface PsbEnvelope<T = any> {
   jwt?:         string;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 1. AUTHENTICATE  POST /waas/api/v1/authenticate
 //    (handled internally by getToken above)
-// ─────────────────────────────────────────────────────────────────────────────
 
-/** Auth-only health check — safe to call anytime. */
+/** Auth-only health check, safe to call at any time. */
 export async function testConnection(): Promise<{ ok: boolean; message: string }> {
   try {
     await getToken();
@@ -393,14 +327,12 @@ export async function testConnection(): Promise<{ ok: boolean; message: string }
   }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 2. OPEN WALLET  POST /api/v1/open_wallet
-// ─────────────────────────────────────────────────────────────────────────────
 
 export interface OpenWalletParams {
   bvn:                    string;
-  dateOfBirth:            string; // "DD/MM/YYYY" — verified by 9PSB open_wallet response (not ISO)
-  gender:                 number; // 0 = Male, 1 = Female — per WAAS doc §3 exactly as documented
+  dateOfBirth:            string; // "DD/MM/YYYY", as 9PSB open_wallet expects (not ISO)
+  gender:                 number; // 0 = Male, 1 = Female, per WAAS doc §3
   lastName:               string;
   otherNames:             string;
   phoneNo:                string;
@@ -423,7 +355,7 @@ export interface OpenWalletResult {
 
 export async function openWallet(p: OpenWalletParams): Promise<OpenWalletResult> {
   // §3: `ninUserId` is "Mandatory where NIN is provided", and `bvn` is only
-  // optional when BOTH nin and ninUserId are supplied. Sending a NIN without
+  // optional when both nin and ninUserId are supplied. Sending a NIN without
   // its ninUserId is an invalid request, so drop the partial NIN rather than
   // let 9PSB reject the whole wallet creation. The BVN alone is a valid path.
   const body: OpenWalletParams = { ...p };
@@ -443,21 +375,11 @@ export async function openWallet(p: OpenWalletParams): Promise<OpenWalletResult>
   /*
    * On failure, emit a diagnostic that can be handed to 9PSB verbatim.
    *
-   * 9PSB's answer to our provisioning questions (2026-08-29) was "kindly share the
-   * payload and response body", and we could not: the generic handler logs only
-   * `status` and `responseCode`, and by the time the error reaches a route it has been
-   * through `classifyProviderError` and a customer-facing message, so the provider's
-   * own wording is gone. Reproducing a failure on demand is not an option either —
-   * it happens to real customers during identity verification.
-   *
-   * So the request is described FIELD BY FIELD with values replaced by their shape,
-   * and the provider's response is included scrubbed. `gender` is the exception and is
-   * printed literally: it is the field under dispute, 0/1 is not personal data, and the
-   * whole point is to show 9PSB what we sent.
-   *
-   * Nothing identifying is emitted. A BVN, date of birth, phone number, address and
-   * full name are all in this payload, and a log line is the wrong place for every one
-   * of them.
+   * 9PSB asks for the payload and response body, and the generic handler and
+   * `classifyProviderError` lose both. Each request field is described by its shape, not its value,
+   * and the response is scrubbed. `gender` is printed literally because it is the field in question
+   * and 0/1 is not personal data. Nothing identifying (BVN, date of birth, phone, address, name) is
+   * logged.
    */
   let res: PsbEnvelope<OpenWalletResult>;
   try {
@@ -478,7 +400,7 @@ export async function openWallet(p: OpenWalletParams): Promise<OpenWalletResult>
         {
           bvn: describe(body.bvn),
           dateOfBirth: describe(body.dateOfBirth),
-          // Literal, deliberately: this is the field 9PSB asked us about.
+          // Literal: this is the field 9PSB asked us about.
           gender: body.gender,
           lastName: describe(body.lastName),
           otherNames: describe(body.otherNames),
@@ -508,9 +430,7 @@ export async function openWallet(p: OpenWalletParams): Promise<OpenWalletResult>
   };
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 3. DEBIT WALLET  POST /api/v1/debit/transfer
-// ─────────────────────────────────────────────────────────────────────────────
 
 export interface WalletTransferParams {
   accountNo:           string;
@@ -536,9 +456,7 @@ export async function debitWallet(p: WalletTransferParams): Promise<PsbEnvelope>
   });
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 4. CREDIT WALLET  POST /api/v1/credit/transfer
-// ─────────────────────────────────────────────────────────────────────────────
 
 export async function creditWallet(p: WalletTransferParams): Promise<PsbEnvelope> {
   return waasRequest("POST", "/api/v1/credit/transfer", {
@@ -554,9 +472,7 @@ export async function creditWallet(p: WalletTransferParams): Promise<PsbEnvelope
   });
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 5. OTHER BANKS ENQUIRY  POST /api/v1/other_banks_enquiry
-// ─────────────────────────────────────────────────────────────────────────────
 
 export interface OtherBankAccountResult {
   accountName:   string;
@@ -565,12 +481,10 @@ export interface OtherBankAccountResult {
 }
 
 /**
- * Is this value a person's / business's name, as opposed to an account number?
+ * Whether this value is a person's or business's name rather than an account number.
  *
- * 9PSB echoes the account number back alongside the name, and in some payload
- * variants the number is what sits under a key called `number` next to `name`.
- * A pure digit run is therefore rejected outright: sending money to an account
- * whose "name" is 9041572827 is the same failure as sending it with no name.
+ * 9PSB echoes the account number back next to the name, sometimes under a `number` key, so a pure
+ * digit run is rejected.
  */
 function looksLikeAccountName(v: unknown): v is string {
   if (typeof v !== "string") return false;
@@ -581,12 +495,8 @@ function looksLikeAccountName(v: unknown): v is string {
 /**
  * The key structure of a payload, with every value discarded.
  *
- * Printed when a name enquiry succeeds but no name can be found. The whole
- * reason this bug survived is that the failure was silent: `?? ""` turned an
- * unrecognised payload shape into a confident empty answer, and nothing was
- * logged, so the shape 9PSB actually returns was never learnable from the
- * outside. Keys only — a name enquiry response contains a real person's name
- * and account number, neither of which belongs in a log line.
+ * Logged when a name enquiry succeeds but no name is found, so the real response shape can be
+ * learned. Keys only, since the response holds a real person's name and account number.
  */
 function payloadShape(v: unknown, depth = 0): string {
   if (v === null || v === undefined) return "null";
@@ -604,17 +514,10 @@ const ACCOUNT_NAME_KEY =
 /**
  * Pull the account name out of a 9PSB name-enquiry payload.
  *
- * The success shape is genuinely not documented: `docs/9psb-waas.postman.json`
- * ships `{}` as its only 200 example for this endpoint, so the field name cannot
- * be read off the contract. The previous implementation guessed three paths
- * (`accountName`, `name`, `account.name`) and silently returned "" for anything
- * else — including `customer.account.name`, which is the shape that mirrors the
- * request body we send.
- *
- * So: try the known-plausible paths in priority order, then fall back to a
- * bounded search for any name-ish key. Containers whose key mentions "bank" are
- * skipped — `bank.name` is the institution, and returning "Paycom(opay)" as the
- * account holder's name would be worse than returning nothing.
+ * The success shape is not documented: `docs/9psb-waas.postman.json` has only `{}` as its 200
+ * example. So this tries the plausible paths in priority order (including `customer.account.name`,
+ * which mirrors our request body), then does a bounded search for any name-like key. Containers
+ * whose key mentions "bank" are skipped, because `bank.name` is the institution.
  *
  * Exported for unit testing against captured payloads.
  */
@@ -654,9 +557,8 @@ export function extractAccountName(payload: unknown): string {
 /**
  * 9PSB's own institution code, as it appears in `get_banks`.
  *
- * Named rather than written inline because it is now a routing decision, not just a
- * label: an account at this code is one of 9PSB's own NUBANs and is looked up through
- * `wallet_enquiry`, not pushed out through NIBSS via `other_banks_enquiry`.
+ * An account at this code is one of 9PSB's own NUBANs and is looked up through `wallet_enquiry`,
+ * not sent through NIBSS via `other_banks_enquiry`.
  */
 export const PSB_BANK_CODE = "120001";
 
@@ -668,29 +570,13 @@ export function isPsbBankCode(bankCode: string | null | undefined): boolean {
 /**
  * Name enquiry for a NUBAN held at 9PSB itself.
  *
- * ## Why this is separate from `other_banks_enquiry`
+ * `other_banks_enquiry` is an inter-bank lookup over NIBSS; `wallet_enquiry` is 9PSB's direct
+ * endpoint for its own accounts. It is also the only testable name enquiry: the sandbox only
+ * simulates 9PSB-to-9PSB (bank code 120001), and `wallet_enquiry` documents the name at `data.name`.
  *
- * `other_banks_enquiry` is an *inter-bank* lookup — it leaves 9PSB and goes out over
- * NIBSS. Asking it about 9PSB's own account is asking the network to route back to the
- * institution we are already talking to, and 9PSB have a direct endpoint for exactly
- * this: `wallet_enquiry`, which takes a bare `accountNo` and no bank at all.
- *
- * It also happens to be the only name enquiry that can be TESTED right now. 9PSB have
- * confirmed (2026-08-04, re-confirmed 2026-08-29) that their sandbox only simulates
- * 9PSB-to-9PSB, bank code 120001, and that other Nigerian banks work only in
- * production. And unlike `other_banks_enquiry` — whose success shape is still unknown,
- * because the only 200 example we were given is `{}` — `wallet_enquiry` has a
- * documented response with the name at `data.name`. So this path is verifiable and the
- * other one is not, which is why sending 120001 through the inter-bank call was
- * silently costing us our only testable case.
- *
- * ## What must not leak
- *
- * `wallet_enquiry` answers with far more than a name: the account holder's BVN, email,
- * phone number, tier, and their ledger and available BALANCES. That is a third party's
- * personal and financial data. This function deliberately narrows the result to
- * `OtherBankAccountResult` — name, number, bank code — so the extra fields cannot reach
- * a route, a response body, or a log. Do not widen the return type.
+ * `wallet_enquiry` also returns the holder's BVN, email, phone, tier and balances. This narrows the
+ * result to `OtherBankAccountResult` (name, number, bank code) so that third-party data cannot reach
+ * a route, response or log. Do not widen the return type.
  */
 export async function verifyPsbWalletAccount(
   accountNumber: string,
@@ -698,12 +584,9 @@ export async function verifyPsbWalletAccount(
   const w = await walletEnquiry(accountNumber);
 
   /*
-   * `name` is the documented field. `firstName`/`lastName` are the fallback, because
-   * `walletEnquiry` coalesces a missing name to "" rather than throwing and a wallet
-   * that carries only its parts is still an identified account.
-   *
-   * `looksLikeAccountName` gates both, so an echoed account number can never be
-   * presented to a customer as the person they are about to pay.
+   * `name` is the documented field; `firstName`/`lastName` are the fallback, since `walletEnquiry`
+   * coalesces a missing name to "". `looksLikeAccountName` gates both, so an echoed account number
+   * is never shown as the payee.
    */
   const composed = [w.firstName, w.lastName].filter(Boolean).join(" ").trim();
   const accountName = looksLikeAccountName(w.name)
@@ -713,10 +596,9 @@ export async function verifyPsbWalletAccount(
       : "";
 
   /*
-   * Same invariant as the inter-bank path, for the same reason: an enquiry that returns
-   * no name is a FAILED enquiry. `isSuccessful` is checked alongside it because a
-   * non-existent wallet is the expected answer to a mistyped account number, and that
-   * must read as "not found", never as a confirmed account with a blank name.
+   * As on the inter-bank path, an enquiry that returns no name is a failed enquiry. `isSuccessful`
+   * is checked too, so a mistyped account number reads as "not found" rather than as a confirmed
+   * account with a blank name.
    */
   if (!w.isSuccessful || !accountName) {
     console.error(
@@ -739,18 +621,14 @@ export async function verifyPsbWalletAccount(
 }
 
 /**
- * THE name-enquiry entry point. Every caller should use this, not the two below.
+ * The name-enquiry entry point. Every caller should use this, not the two below.
  *
- * It picks the right 9PSB endpoint for the destination institution:
- *   • 120001 (9PSB itself) → `wallet_enquiry`      — direct, documented, testable today
- *   • anything else        → `other_banks_enquiry` — inter-bank, via NIBSS
+ * It picks the 9PSB endpoint for the destination institution:
+ *   • 120001 (9PSB itself) → `wallet_enquiry`      (direct, documented, testable today)
+ *   • anything else        → `other_banks_enquiry` (inter-bank, via NIBSS)
  *
- * The branch lives here, in the provider module, rather than in either of the two
- * seams that call it (`psb-transfers.verifyBankAccount` and
- * `PsbAdapter.verifyBankAccount`). Putting it in one seam would have left the other
- * still routing 9PSB accounts over NIBSS, and a third seam added later would not think
- * to ask. Deciding it once, at the point where the provider's endpoints are known, is
- * what makes it impossible to get wrong.
+ * The branch lives here rather than in `psb-transfers.verifyBankAccount` or
+ * `PsbAdapter.verifyBankAccount`, so every caller routes the same way.
  */
 export async function resolveBankAccountName(
   accountNumber: string,
@@ -761,8 +639,8 @@ export async function resolveBankAccountName(
 }
 
 /**
- * Inter-bank name enquiry. Prefer `resolveBankAccountName` — it routes 9PSB's own
- * account numbers to `wallet_enquiry` instead of sending them out over NIBSS.
+ * Inter-bank name enquiry. Prefer `resolveBankAccountName`, which routes 9PSB's own account
+ * numbers to `wallet_enquiry` instead of NIBSS.
  */
 export async function verifyOtherBankAccount(
   accountNumber: string,
@@ -773,22 +651,13 @@ export async function verifyOtherBankAccount(
   });
   const d = res.data ?? {};
 
-  // Look in `data` first, then the whole envelope — some 9PSB endpoints answer at
-  // the top level rather than nesting under `data`.
+  // Look in `data` first, then the whole envelope; some 9PSB endpoints answer at the top level.
   const accountName = extractAccountName(d) || extractAccountName(res);
 
   /*
-   * A successful HTTP call with no name in it is a FAILED enquiry, and must be
-   * reported as one.
-   *
-   * This is the bug behind "I put the account number and the name doesn't
-   * appear": `accountName` was coalesced to "" here, the route then answered
-   * `{ resolved: true, accountName: "" }`, and both clients read `resolved` as
-   * the success signal — so the UI drew its green confirmed-account tick beside
-   * an empty string and unlocked Continue. The customer got a form that looked
-   * verified, and `POST /api/transfers/external` was handed "" as the
-   * beneficiary name. Failing loudly is the only safe answer: no name means the
-   * account is unconfirmed, and unconfirmed accounts do not get paid.
+   * A successful HTTP call with no name in it is a failed enquiry and is reported as one.
+   * Returning "" let clients show a confirmed account with a blank name and send "" as the
+   * beneficiary. An account without a name is unconfirmed and must not be paid.
    */
   if (!accountName) {
     console.error(
@@ -810,10 +679,8 @@ export async function verifyOtherBankAccount(
   };
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 6. WALLET OTHER BANKS (disbursement)  POST /api/v1/wallet_other_banks
-//    Uses PSB_BASE_URL (confirmed by 9PSB 2026-08-04 — same host as everything else)
-// ─────────────────────────────────────────────────────────────────────────────
+//    Uses PSB_BASE_URL, the same host as everything else (confirmed by 9PSB 2026-08-04)
 
 export interface WalletToOtherBankParams {
   reference:                string;
@@ -822,12 +689,10 @@ export interface WalletToOtherBankParams {
   destinationAccountNumber: string;
   destinationBankCode:      string;
   /**
-   * The beneficiary's name, as returned by a name enquiry. MANDATORY.
+   * The beneficiary's name, as returned by a name enquiry. Required.
    *
-   * Optional-with-a-`?? ""`-default is what caused every external transfer to fail
-   * while the customer was debited — see the refusal in `walletToOtherBank`. It is
-   * required here so a caller that does not hold a name fails to compile rather
-   * than failing in production.
+   * 9PSB rejects a nameless disbursement after the customer has been debited, so this is not
+   * optional; see the refusal in `walletToOtherBank`.
    */
   destinationAccountName:   string;
   senderAccountNumber:      string; // PulsePay's 9PSB WAAS float wallet
@@ -845,28 +710,16 @@ export interface WalletToOtherBankResult {
 }
 
 /**
- * Was this disbursement error a refusal that happened BEFORE 9PSB created a
- * transaction — i.e. is it provable that no money moved?
+ * Whether this disbursement error is a refusal from before 9PSB created a transaction, so it is
+ * provable that no money moved and a debited customer can be refunded:
  *
- * This distinction decides whether a debited customer can be refunded, so it is
- * drawn from evidence rather than from the error message:
+ *   • `refusedBeforeDispatch`: our own pre-flight guard threw and nothing was sent.
+ *   • an HTTP 4xx with no `responseCode`: 9PSB rejected it at validation (e.g. `name: ""` gives
+ *     `HTTP 400 {"status":"FAILED","message":"name is required"}`, and a TSQ then returns `43`).
  *
- *   • `refusedBeforeDispatch` — our own pre-flight guard threw. Nothing was sent.
- *
- *   • an HTTP 4xx whose body carries NO `responseCode` — 9PSB rejected the request
- *     at validation, before it entered their transaction flow. Probed against the
- *     sandbox on 2026-09-09: `name: ""` answers
- *     `HTTP 400 {"status":"FAILED","message":"name is required"}` with no
- *     responseCode, and a TSQ on that same reference then answers responseCode
- *     `43` / "Transaction not found". The same request carrying a name answers
- *     `HTTP 200 responseCode "00"`.
- *
- * Everything else is explicitly NOT this: a timeout, a socket error, any 5xx, and
- * any envelope that DOES carry a responseCode all mean the outcome is unknown, and
- * an unknown outcome must go to requery and reconciliation. `96/97/98/99/68` are
- * the codes the WAAS §1 table says can still settle `00`, so treating a coded
- * response as "never dispatched" would authorise a reversal on a payout that is
- * still in flight — a double spend.
+ * Anything else (timeout, socket error, 5xx, any coded response) is an unknown outcome and goes to
+ * requery and reconciliation. `96/97/98/99/68` can still settle `00` (WAAS §1), so reversing on them
+ * risks a double spend.
  */
 export function isRefusedBeforeDispatch(err: unknown): boolean {
   const e = err as any;
@@ -881,19 +734,9 @@ export function isRefusedBeforeDispatch(err: unknown): boolean {
 
 export async function walletToOtherBank(p: WalletToOtherBankParams): Promise<WalletToOtherBankResult> {
   /*
-   * Refuse, here, rather than sending a request 9PSB will reject.
-   *
-   * This parameter used to be optional and defaulted to `""`, and that single
-   * `?? ""` was the whole of the "every bank transfer fails" defect: the route had
-   * the beneficiary name — a name enquiry 38 seconds earlier had returned it — and
-   * simply never passed it, so every dispatch went out nameless and came back
-   * `HTTP 400 {"status":"FAILED","message":"name is required"}` with the customer
-   * already debited.
-   *
-   * The type now makes omission a compile error; this guard covers the value being
-   * present but empty, which the type cannot see. It is the same reasoning as
-   * `verifyOtherBankAccount`'s refusal above: an empty name is never a result, and
-   * re-adding a default here would quietly restore the bug.
+   * Refuse here rather than send a request 9PSB will reject. 9PSB answers a nameless request with
+   * `HTTP 400 {"status":"FAILED","message":"name is required"}` after the customer is debited. The
+   * type prevents omission; this catches an empty value. Do not add a default.
    */
   const beneficiaryName =
     typeof p.destinationAccountName === "string" ? p.destinationAccountName.trim() : "";
@@ -935,8 +778,7 @@ export async function walletToOtherBank(p: WalletToOtherBankParams): Promise<Wal
         merchantFeeAccount: p.merchantFeeAccount ?? "",
         merchantFeeAmount:  p.merchantFeeAmount  ?? "",
       },
-      // §10 lists transactionType as Mandatory with default value OTHER_BANKS.
-      // It was previously omitted entirely.
+      // §10 lists transactionType as mandatory, with default value OTHER_BANKS.
       transactionType: PSB_TXN_TYPE_OTHER_BANKS,
     },
   );
@@ -948,10 +790,8 @@ export async function walletToOtherBank(p: WalletToOtherBankParams): Promise<Wal
   };
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 7. WALLET REQUERY (TSQ)  POST /api/v1/wallet_requery
-//    Body: only { transactionId } — the API does not need other fields.
-// ─────────────────────────────────────────────────────────────────────────────
+//    Body: only { transactionId } is required.
 
 export interface WalletRequeryResult {
   isSuccessful:    boolean;
@@ -965,30 +805,17 @@ export interface WalletRequeryResult {
 /**
  * §8 TRANSACTION STATUS (TSQ) request body.
  *
- * ⚠ THE PDF AND THE POSTMAN COLLECTION DISAGREE HERE — READ BEFORE CHANGING.
+ * The v3.0 PDF's §8 marks five fields mandatory (transactionId, amount, transactionType,
+ * transactionDate, accountNo), but 9PSB's working Postman example sends only `transactionId`.
+ * So the extra fields are sent when the caller has them but never required.
  *
- *   • The v3.0 PDF's §8 request table marks FIVE fields Mandatory:
- *     transactionId, amount, transactionType, transactionDate, accountNo.
- *   • The official Postman collection's working "wallet Requery" example sends
- *     ONLY `{ "transactionId": "20240825124530001" }`.
- *
- * The collection is executable and is what 9PSB's own team runs, so
- * `transactionId` alone is proven sufficient. We therefore send the extra
- * PDF-mandated fields when the caller has them (harmless if ignored, correct if
- * the PDF is right) but NEVER require them — requiring them would break TSQ for
- * every caller that only holds a reference.
- *
- * This matters because TSQ is the ONLY way to resolve the ambiguous
- * wallet-to-other-bank codes (09, 96, 97, 98, 99, 68). The PDF's own
- * "Action / Treatment" column says for each: "TSQ required which can return 00,
- * if not reversal can only happen by settlement after reconciliation." A TSQ
- * that refuses to run leaves those transfers permanently unresolvable, with the
- * user already debited.
+ * TSQ is the only way to resolve the ambiguous wallet-to-other-bank codes (09, 96, 97, 98, 99, 68);
+ * per the PDF, otherwise reversal only happens by settlement after reconciliation.
  */
 export interface WalletRequeryParams {
   /** Our transaction reference (same value sent as transaction.reference). */
   transactionId:    string;
-  /** Optional extras — sent only when supplied. See the note above. */
+  /** Optional extras, sent only when supplied. See the note above. */
   amount?:          number;
   transactionType?: string;
   /** `yyyy-MM-dd`, matching §7's fromDate/toDate, the only dated format the PDF pins down. */
@@ -999,24 +826,12 @@ export interface WalletRequeryParams {
 export const PSB_TXN_TYPE_OTHER_BANKS = "OTHER_BANKS";
 
 /**
- * Format a Date (or ISO string) as the `yyyy-MM-dd` TSQ/statement format,
- * **in West Africa Time** — not UTC.
+ * Format a Date (or ISO string) as the `yyyy-MM-dd` TSQ/statement format, in West Africa Time
+ * (Africa/Lagos), not UTC.
  *
- * This used to be `d.toISOString().slice(0, 10)`, which is the UTC calendar day.
- * WAT is UTC+1, so every transaction between 00:00 and 00:59 WAT was dated to
- * the PREVIOUS day, and §7 statement ranges silently lost their first hour.
- *
- * The date is not cosmetic here: it is one of §8's fields for locating a
- * transaction during a TSQ, and TSQ is the only way to resolve the ambiguous
- * response codes. A date that is a day off asks 9PSB about a day on which the
- * transfer does not exist — which reads as "not found" rather than as an error,
- * so the transfer stays unresolved with the customer already debited.
- *
- * 9PSB are a Nigerian bank, so their transaction dates are WAT by definition.
- * Nigeria has no DST and has been fixed at UTC+1 for decades, but this asks the
- * timezone database for Africa/Lagos rather than hardcoding +1, so it stays
- * correct if that ever stops being true. `formatToParts` avoids depending on any
- * locale's field order or separators.
+ * A UTC date puts 00:00 to 00:59 WAT on the previous day. The date is a TSQ matching field, so a
+ * wrong day reads as "not found" and leaves a debited transfer unresolved. `formatToParts` avoids
+ * depending on locale field order or separators.
  */
 export function toPsbApiDate(value: Date | string): string {
   const d = value instanceof Date ? value : new Date(value);
@@ -1036,8 +851,8 @@ export function toPsbApiDate(value: Date | string): string {
 export async function walletRequery(
   p: WalletRequeryParams | string,
 ): Promise<WalletRequeryResult> {
-  // Accept a bare reference too — that's exactly what the Postman collection
-  // sends, and several call sites legitimately only hold a reference.
+  // Accept a bare reference too: that is what the Postman collection sends, and several call
+  // sites only hold a reference.
   const params: WalletRequeryParams = typeof p === "string" ? { transactionId: p } : p;
 
   if (!params.transactionId) {
@@ -1050,17 +865,8 @@ export async function walletRequery(
   /*
    * §8 declares `amount` as an Integer.
    *
-   * Deliberately NOT `Math.round(params.amount)`. Rounding would send 9PSB an
-   * amount that differs from the transaction we are asking about, and `amount`
-   * here is a MATCHING field — a mismatch does not error, it just fails to find
-   * the transaction, which is indistinguishable from "no such transfer". Quietly
-   * altering a financial figure to satisfy a type is the worst of both worlds.
-   *
-   * So: send it when it genuinely is an integer, and omit it otherwise. Omitting
-   * is safe because `amount` is optional in practice — 9PSB's own Postman
-   * collection requeries with `transactionId` alone — so a fractional amount
-   * degrades to the proven minimal TSQ instead of to a lookup that silently
-   * matches nothing.
+   * Not rounded: `amount` is a matching field, so a rounded value would silently match nothing.
+   * Send it only when it is an integer; omitting it falls back to the minimal transactionId-only TSQ.
    */
   if (
     params.amount !== undefined &&
@@ -1074,8 +880,8 @@ export async function walletRequery(
   if (params.accountNo) body.accountNo = params.accountNo;
 
   /*
-   * `answerIncludesFailure`: a TSQ that answers "FAILED" has answered. See the
-   * throw site in waasRequest — this flag exists for this call and no other.
+   * `answerIncludesFailure`: a TSQ that answers "FAILED" has answered. See the throw site in
+   * waasRequest; only this call sets it.
    */
   const res = await waasRequest("POST", "/api/v1/wallet_requery", body, psbBaseUrl(), {
     answerIncludesFailure: true,
@@ -1091,9 +897,7 @@ export async function walletRequery(
   };
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 8. WALLET ENQUIRY  POST /api/v1/wallet_enquiry
-// ─────────────────────────────────────────────────────────────────────────────
 
 export interface WalletEnquiryResult {
   name:             string;
@@ -1143,9 +947,7 @@ export async function walletEnquiry(accountNo: string): Promise<WalletEnquiryRes
   };
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 9. WALLET STATUS  POST /api/v1/wallet_status
-// ─────────────────────────────────────────────────────────────────────────────
 
 export interface WalletStatusResult {
   walletStatus: string;
@@ -1161,17 +963,13 @@ export async function walletStatus(accountNo: string): Promise<WalletStatusResul
   };
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 10. GET WALLET BY BVN  POST /api/v1/get_wallet
-// ─────────────────────────────────────────────────────────────────────────────
 
 export async function getWalletByBvn(bvn: string): Promise<PsbEnvelope> {
   return waasRequest("POST", "/api/v1/get_wallet", { bvn });
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 11. WALLET TRANSACTIONS  POST /api/v1/wallet_transactions
-// ─────────────────────────────────────────────────────────────────────────────
 
 export interface WalletTransactionsParams {
   accountNumber: string;
@@ -1189,40 +987,27 @@ export async function walletTransactions(p: WalletTransactionsParams): Promise<P
   });
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 12. WALLET UPGRADE FILE UPLOAD  POST /wallet_upgrade_file_upload
-//     ⚠️  No /api/v1/ prefix. Multipart form-data (handled by caller).
-// ─────────────────────────────────────────────────────────────────────────────
+//     No /api/v1/ prefix. Multipart form-data (handled by caller).
 
 /**
  * Returns the raw fetch response so the caller can pipe the multipart body.
  *
- * The `/waas` prefix is REQUIRED here, and was missing.
- *
- * In 9PSB's collection this endpoint is `{{baseUrl}}/wallet_upgrade_file_upload`
- * and the JSON upgrade is `{{baseUrl}}/api/v1/wallet_upgrade` — the same
- * `{{baseUrl}}`. Since reaching the latter demonstrably needs `${host}/waas/...`
- * (that is what every `waasRequest` call site does, after they all 404'd without
- * it), `{{baseUrl}}` includes `/waas`, and so this path needs it too. It was the
- * only endpoint in the module composing a bare `${psbBaseUrl()}/...`, so it would
- * have 404'd — silently, because Tier 3 multipart upload is a rarely-walked path.
- *
- * Derived from the committed collection (docs/9psb-waas.postman.json), not guessed.
+ * The `/waas` prefix is required. This shares `{{baseUrl}}` with `/api/v1/wallet_upgrade` in the
+ * collection (docs/9psb-waas.postman.json), and that `{{baseUrl}}` includes `/waas`.
  */
 export async function walletUpgradeFileUploadRaw(formData: FormData): Promise<Response> {
   const token = await getToken();
   return fetch(`${psbBaseUrl()}/waas/wallet_upgrade_file_upload`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
-    // Do NOT set Content-Type — the browser/node sets it with the boundary
+    // Do not set Content-Type; the runtime sets it with the boundary
     body: formData as any,
     signal: AbortSignal.timeout(WAAS_UPLOAD_TIMEOUT_MS),
   });
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 13. WALLET UPGRADE (JSON/base64)  POST /api/v1/wallet_upgrade
-// ─────────────────────────────────────────────────────────────────────────────
 
 export interface WalletUpgradeParams {
   accountNumber:              string;
@@ -1258,10 +1043,8 @@ export async function walletUpgrade(p: WalletUpgradeParams): Promise<PsbEnvelope
   return waasRequest("POST", "/api/v1/wallet_upgrade", p);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 14. WALLET UPGRADE TIER 3 MULTIPART  POST /api/v1/walletUpgrade-tier3-multipart
 //     Fields: accountNumber, bvn, proofOfAddressVerification (file), nin
-// ─────────────────────────────────────────────────────────────────────────────
 
 export async function walletUpgradeTier3MultipartRaw(formData: FormData): Promise<Response> {
   const token = await getToken();
@@ -1273,9 +1056,7 @@ export async function walletUpgradeTier3MultipartRaw(formData: FormData): Promis
   });
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 15. WALLET UPGRADE TIER 3 BASE64  POST /api/v1/walletUpgrade-tier3-base64
-// ─────────────────────────────────────────────────────────────────────────────
 
 export async function walletUpgradeTier3Base64(params: {
   accountNumber:              string;
@@ -1286,34 +1067,26 @@ export async function walletUpgradeTier3Base64(params: {
   return waasRequest("POST", "/api/v1/walletUpgrade-tier3-base64", params);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 16. UPGRADE STATUS  POST /api/v1/upgrade_status
-// ─────────────────────────────────────────────────────────────────────────────
 
 export async function upgradeStatus(accountNumber: string): Promise<PsbEnvelope> {
   return waasRequest("POST", "/api/v1/upgrade_status", { accountNumber });
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 17. NOTIFICATION REQUERY  POST /api/v1/notification_requery
-// ─────────────────────────────────────────────────────────────────────────────
 
 export async function notificationRequery(accountNumber: string, sessionID: string): Promise<PsbEnvelope> {
   return waasRequest("POST", "/api/v1/notification_requery", { accountNumber, sessionID });
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 18. GET REQUEST STATUS  POST /api/v1/get_request_status
-// ─────────────────────────────────────────────────────────────────────────────
 
 export async function getRequestStatus(accountNumber: string): Promise<PsbEnvelope> {
   return waasRequest("POST", "/api/v1/get_request_status", { accountNumber });
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 19 + 20. GET BANKS  GET /api/v1/get_banks  (POST /api/v1/get_banks also works)
 //    Response: { data: { bankList: [{ bankName, bankCode, nibssBankCode }] } }
-// ─────────────────────────────────────────────────────────────────────────────
 
 export interface Psb9Bank {
   name:          string;
@@ -1327,34 +1100,16 @@ const BANKS_CACHE_TTL = 24 * 60 * 60 * 1000;
 /**
  * The bank list, cached for a day.
  *
- * ## Why an empty result is never cached
- *
- * This used to cache unconditionally, and the parse above deliberately tolerates an
- * unrecognised response shape by falling back to `[]`. Those two together meant a single
- * unparseable or degraded reply from 9PSB pinned an EMPTY bank list for twenty-four hours.
- *
- * The route served that as `200 []`, so the customer got a bank-transfer screen with an empty
- * "Choose bank" dropdown and no error anywhere — nothing to retry, nothing to report, and a
- * whole day before it could recover on its own. A caller cannot tell "9PSB has no banks" from
- * "we could not read the answer", so the empty list must not become the cached truth.
- *
- * 9PSB always has banks. An empty list is therefore a failure to read one, and it is treated as
- * a cache miss: the value is returned to the caller (which decides how to report it) but the
- * next request tries the provider again rather than being answered from a bad cache.
- *
- * Note this does NOT swallow the problem — it makes it transient instead of sticky, and logs it
- * so a persistent shape change is visible rather than showing up as an empty dropdown.
+ * An empty result is never cached. 9PSB always has banks, so an empty list means the response
+ * could not be parsed, and caching it would show an empty "Choose bank" dropdown for a day. The
+ * empty list is returned to the caller and logged, and the next request asks 9PSB again.
  */
 /**
  * Turn 9PSB's `get_banks` body into bank records, dropping anything unusable.
  *
- * Exported for testing without the network or a WAAS token: this is the step that decides
- * whether the customer sees a populated dropdown, and it is the step that silently produced an
- * empty one. `9PSB wraps the list in `data.bankList[]`, but a bare array is also accepted
- * because that is what the sandbox has returned at least once.
- *
- * An entry missing either a name or a code is dropped rather than rendered: a dropdown row with
- * no label, or one that cannot be submitted, is worse than a shorter list.
+ * Exported for testing without the network or a WAAS token. 9PSB wraps the list in
+ * `data.bankList[]`, but a bare array is also accepted because the sandbox has returned one.
+ * Entries missing a name or a code are dropped.
  */
 export function parseBankList(raw: unknown): Psb9Bank[] {
   const container = raw as { bankList?: unknown } | null | undefined;
@@ -1378,7 +1133,7 @@ export function resetBanksCache(): void {
   banksCache = null;
 }
 
-/** Whether a bank list is currently cached — for tests asserting the no-empty-cache rule. */
+/** Whether a bank list is currently cached, for tests of the no-empty-cache rule. */
 export function banksAreCached(): boolean {
   return banksCache !== null && Date.now() < banksCache.expiresAt;
 }
@@ -1391,8 +1146,7 @@ export async function getBanks(forceRefresh = false): Promise<Psb9Bank[]> {
   const banks = parseBankList(raw);
 
   if (banks.length === 0) {
-    // Named keys only — the body may carry account identifiers, and this is enough to
-    // recognise a shape change.
+    // Key names only: the body may carry account identifiers, and keys show a shape change.
     console.error(
       `[9PsbWaaS] get_banks produced no usable banks (response keys: ${
         raw && typeof raw === "object" ? Object.keys(raw).join(", ") : typeof raw
@@ -1405,12 +1159,8 @@ export async function getBanks(forceRefresh = false): Promise<Psb9Bank[]> {
   return banks;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 21. CHANGE WALLET STATUS  POST /api/v1/change_wallet_status
 //    §13 documents exactly two accepted values: "ACTIVE" or "SUSPENDED".
-//    The previous comment claimed INACTIVE/FREEZE/DORMANT were also valid —
-//    they are not in the doc, so the type below is narrowed to what's specified.
-// ─────────────────────────────────────────────────────────────────────────────
 
 /** §13 accepted wallet statuses. */
 export type PsbWalletStatus = "ACTIVE" | "SUSPENDED";
@@ -1435,23 +1185,16 @@ export async function changeWalletStatus(
   };
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // 22/23. IDENTITY VERIFICATION
-// ─────────────────────────────────────────────────────────────────────────────
-// RESTORED 2026-08-12 after being wrongly deleted.
-//
-// These endpoints ARE real. They are absent from the v3.0 PDF's numbered
-// sections, which led to the incorrect conclusion that they were fabricated —
-// but they are present in the official Postman collection
-// ("WALLET AS A SERVICE - BUEZ Final", folder WALLET) with 8 and 4 saved
-// example responses respectively. The PDF repeatedly defers to that collection
-// ("See POSTMAN collection for more details"), so the collection is the
+// These endpoints are real. They are missing from the v3.0 PDF's numbered
+// sections but present in the official Postman collection ("WALLET AS A SERVICE
+// - BUEZ Final", folder WALLET). The PDF defers to that collection, so it is the
 // authoritative contract where the two disagree.
 //
-//   POST /api/v1/identity/initiate    — type: "OTP" | "FACIAL"
-//   POST /api/v1/identity/verify-otp  — completes the OTP path
+//   POST /api/v1/identity/initiate    type: "OTP" | "FACIAL"
+//   POST /api/v1/identity/verify-otp  completes the OTP path
 //
-// Verified flow, from the collection's own saved responses:
+// Flow, from the collection's saved responses:
 //   FACIAL (needs `image`) → 200 { status:"SUCCESS", responseCode:"00",
 //     data:{ validated, identityNo, type, firstName, lastName, middleName,
 //            dateOfBirth, gender, phoneNumber, email, address } }
@@ -1463,7 +1206,7 @@ export async function changeWalletStatus(
 //   Failure examples: responseCode "96" (invalid BVN / image required),
 //     "41" (invalid or expired OTP), "02" (account opening fee not configured).
 //
-// PENDING therefore genuinely means "OTP dispatched, identity NOT yet proven".
+// PENDING means "OTP dispatched, identity not yet proven".
 
 export interface IdentityInitiateParams {
   transactionRef: string;
@@ -1471,7 +1214,7 @@ export interface IdentityInitiateParams {
   nin?:           string;
   phoneNo:        string;
   type:           "OTP" | "FACIAL";
-  image?:         string; // base64 — mandatory for FACIAL ("Image is required for FACIAL verification")
+  image?:         string; // base64, mandatory for FACIAL ("Image is required for FACIAL verification")
 }
 
 export interface IdentityData {
@@ -1481,9 +1224,9 @@ export interface IdentityData {
   firstName:    string;
   lastName:     string;
   middleName?:  string;
-  /** Collection shows both "1997-05-05" (BVN) and "09-04-1989" (NIN) — do not assume one format. */
+  /** Collection shows both "1997-05-05" (BVN) and "09-04-1989" (NIN); do not assume one format. */
   dateOfBirth:  string;
-  /** Collection shows both "Male" (BVN) and "m" (NIN) — normalise before use. */
+  /** Collection shows both "Male" (BVN) and "m" (NIN); normalise before use. */
   gender:       string;
   phoneNumber?: string;
   email?:       string;
@@ -1571,17 +1314,11 @@ export async function identityVerifyOtp(
     const responseCode = String(raw.responseCode ?? raw.data?.responseCode ?? "");
 
     /*
-     * Code 41 is an OTP-domain rejection. Treat it as a normal failed
-     * verification so the API can return a safe 4xx; otherwise the generic
-     * provider classifier rewrites "session not found" into the misleading
-     * internal message "completeIdentityOtp not found".
+     * Code 41 is an OTP rejection. Treat it as a normal failed verification so the API returns a safe
+     * 4xx instead of the generic classifier's misleading "completeIdentityOtp not found".
      *
-     * NOTE, WaaS v3.1: 41 appears in NEITHER documented response-code table —
-     * not the debit/credit set (00, 42, 51, 93, 94, 95, 96, 97, 99) nor the
-     * wallet-to-other-banks set. So this branch is derived from observed sandbox
-     * behaviour, not from the specification, and 9PSB should be asked to document
-     * it. Keeping the observation recorded here is what stops someone "tidying up"
-     * a branch that has no reference to point at.
+     * WaaS v3.1 documents 41 in neither response-code table, so this is based on observed sandbox
+     * behaviour. Ask 9PSB to document it.
      */
     if (responseCode === "41") {
       return {
@@ -1619,24 +1356,21 @@ function mapIdentityData(d: any, p?: IdentityInitiateParams): IdentityData {
   };
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // Response-code helpers (WAAS doc §1 table)
-// ─────────────────────────────────────────────────────────────────────────────
 
 export function mapDisbursementStatus(
   responseCode: string,
 ): "SUCCESS" | "PENDING" | "PROCESSING" | "FAILED" {
   if (responseCode === "00") return "SUCCESS";
-  if (responseCode === "09") return "PROCESSING"; // "Request Processing In Progress" — TSQ required
-  if (["96", "97", "98", "99", "68"].includes(responseCode)) return "PENDING"; // ambiguous — needs TSQ
+  if (responseCode === "09") return "PROCESSING"; // "Request Processing In Progress", TSQ required
+  if (["96", "97", "98", "99", "68"].includes(responseCode)) return "PENDING"; // ambiguous, needs TSQ
   return "FAILED";
 }
 
 
-// ─────────────────────────────────────────────────────────────────────────────
 // CORPORATE ACCOUNTS  (WaaS §CORPORATE)
 //
-// Three operations, taken verbatim from 9PSB's own Postman collection
+// Three operations, from 9PSB's Postman collection
 // (attached_assets/WALLET_AS_A_SERVICE_-_July2027.postman_collection):
 //
 //   POST /api/v1/corporates/submit    multipart/form-data
@@ -1645,19 +1379,12 @@ export function mapDisbursementStatus(
 //
 // plus an inbound webhook delivered to our own URL with `?event=corporate-account`.
 //
-// Nothing here is invented. The field names below are exactly the formdata keys in
-// their collection, INCLUDING the bracketed array notation
-// (`directors[0].firstName`, `accountSignatories[0].idCardFront`) — those are wire
-// field names, not a JSON structure, and flattening them differently is the kind of
-// mismatch that produces 9PSB's generic "Validation failed" with no field named.
+// Field names are the collection's formdata keys exactly, including bracketed array notation
+// (`directors[0].firstName`, `accountSignatories[0].idCardFront`). Any other flattening gets
+// 9PSB's generic "Validation failed".
 //
-// ⚠️  DOCUMENTATION INCONSISTENCY TO RAISE WITH 9PSB: their ID-type table lists
-// `CEPARC` while the sample payload uses `CERPAC`. CERPAC (Combined Expatriate
-// Residence Permit and Aliens Card) is the real document, so `CERPAC` is almost
-// certainly correct and `CEPARC` a transposition — but we do not guess on a
-// provider contract, so both are accepted locally and the value is passed through
-// unchanged for them to validate.
-// ─────────────────────────────────────────────────────────────────────────────
+// 9PSB's ID-type table lists `CEPARC` while the sample payload uses `CERPAC` (the real document).
+// Both are accepted locally and passed through unchanged for 9PSB to validate. Raise with 9PSB.
 
 /** A director or account signatory, as 9PSB names the fields. */
 export interface CorporateMember {
@@ -1725,10 +1452,8 @@ export interface CorporateSubmitParams {
 /**
  * ID types 9PSB's corporate documentation lists.
  *
- * Both spellings of the residence-permit card are accepted because their own
- * documentation disagrees with itself — see the note above. We validate that the
- * value is one of the documented options and otherwise pass it through untouched
- * rather than silently rewriting what an operator entered.
+ * Both spellings of the residence-permit card are accepted because 9PSB's documentation disagrees
+ * with itself (see above). Values are checked against the list and otherwise passed through as entered.
  */
 export const CORPORATE_ID_TYPES = [
   "NIN", "DRIVERS_LICENSE", "VOTERS_CARD", "INTERNATIONAL_PASSPORT",
@@ -1738,8 +1463,8 @@ export const CORPORATE_ID_TYPES = [
 function appendFile(fd: FormData, key: string, value: Buffer | string | undefined): void {
   if (value === undefined || value === null) return;
   if (typeof value === "string") {
-    // Already base64/text — 9PSB's JSON variants take base64, and their multipart
-    // form accepts a text part for the same field.
+    // Already base64/text: 9PSB's JSON variants take base64, and their multipart form accepts a
+    // text part for the same field.
     fd.append(key, value);
     return;
   }
@@ -1798,19 +1523,19 @@ export function buildCorporateFormData(p: CorporateSubmitParams): FormData {
   return fd;
 }
 
-/** POST /api/v1/corporates/submit — returns the raw response for the caller to read. */
+/** POST /api/v1/corporates/submit. Returns the raw response for the caller to read. */
 export async function corporateSubmitRaw(p: CorporateSubmitParams): Promise<Response> {
   const token = await getToken();
   return fetch(`${psbBaseUrl()}/waas/api/v1/corporates/submit`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
-    // No Content-Type — the runtime sets it with the multipart boundary.
+    // No Content-Type; the runtime sets it with the multipart boundary.
     body: buildCorporateFormData(p) as any,
     signal: AbortSignal.timeout(WAAS_UPLOAD_TIMEOUT_MS),
   });
 }
 
-/** POST /api/v1/corporates/update — same body shape, for correcting a submission. */
+/** POST /api/v1/corporates/update. Same body shape, for correcting a submission. */
 export async function corporateUpdateRaw(p: CorporateSubmitParams): Promise<Response> {
   const token = await getToken();
   return fetch(`${psbBaseUrl()}/waas/api/v1/corporates/update`, {
@@ -1836,8 +1561,7 @@ export interface CorporateStatusResult {
 /**
  * GET /api/v1/corporates/status?tin=<tin>
  *
- * Keyed on the TIN, which is why the TIN is mandatory on our own application
- * record — without it there is no way to ask 9PSB what happened.
+ * Keyed on the TIN, so the TIN is mandatory on our application record.
  */
 export async function corporateStatus(tin: string): Promise<CorporateStatusResult> {
   const token = await getToken();
@@ -1866,11 +1590,9 @@ export async function corporateStatus(tin: string): Promise<CorporateStatusResul
 }
 
 
-// ─────────────────────────────────────────────────────────────────────────────
 // QR CODES  (WaaS §QR)
 //
-// Six endpoints, taken verbatim from 9PSB's own Postman collection (mirrored in
-// docs/9psb-waas.postman.json):
+// Six endpoints, from 9PSB's Postman collection (mirrored in docs/9psb-waas.postman.json):
 //
 //   POST /api/v1/qr/merchant         register a merchant, get a merchantNo
 //   POST /api/v1/qr/fixed            reusable code (a shopfront code)
@@ -1879,70 +1601,40 @@ export async function corporateStatus(tin: string): Promise<CorporateStatusResul
 //   POST /api/v1/qr/bulk-merchants   many merchants at once
 //   POST /api/v1/qr/bulk-fixed       many fixed codes under one merchant
 //
-// ── FOUR THINGS TO UNDERSTAND BEFORE TOUCHING THIS ──────────────────────────
-//
-// 1. `codeUrl` IS NOT AN IMAGE. It is the EMVCo/NIBSS TLV payload string, e.g.
+// 1. `codeUrl` is the EMVCo/NIBSS TLV payload string, not an image, e.g.
 //    "0002010102111531**999166**...5916Indaboski Agency6007Nigeria63041F92".
-//    9PSB never return a picture. Rendering it into something scannable is the
-//    client's job. Do not add an `imageUrl` field hoping one appears.
-//
-// 2. THIS IS AN ACCEPTANCE PRODUCT, NOT A PAYMENT ONE. Every endpoint here
-//    CREATES codes that other people scan in order to pay a merchant. There is
-//    NO endpoint anywhere in the collection that settles a QR code we have
-//    scanned — no "pay this codeUrl", no debit leg. So PulsePay can be paid by
-//    QR; it cannot yet pay a third-party NIBSS QR through 9PSB. Anything that
-//    claims otherwise would be invented. `getQrCodeProperties` decodes a code,
-//    which is enough to identify one of OUR OWN merchants and settle over our
-//    internal wallet rails, and that is the honest limit of it.
-//
-// 3. A "00" RESPONSE DOES NOT MEAN IT WORKED. This is not speculation — it is
-//    9PSB's own documented example for bulk-merchants:
-//
-//      { "status": "SUCCESS", "responseCode": "00",
-//        "message": "0 of 2 merchants created",
-//        "data": { "successful": [], "failed": [ {...}, {...} ] } }
-//
-//    `waasRequest` treats responseCode "00" as success and therefore does NOT
-//    throw here. A client that reports "2 merchants created" off the back of
-//    that response would be lying. The bulk functions below return the
-//    successful/failed split and REFUSE to summarise it as a boolean. This is
-//    the same class of defect as the disbursement response-code bug: trusting a
-//    top-level code when the real outcome is inside the payload.
-//
-// 4. DO NOT TRUST ECHOED REQUEST FIELDS. In 9PSB's own dynamic-QR example the
-//    request sends reference "EXAMPLE-REQUEST-REF" and email "merchant@example.invalid",
-//    and the response comes back with a different reference and email
-//    "different-merchant@example.invalid" — neither matches what was sent. Whether that is
-//    a documentation slip or real provider behaviour, the safe rule is the same:
-//    OUR reference is the source of truth for correlating a code to our own
-//    records, and theirs is recorded alongside it, never instead of it.
-// ─────────────────────────────────────────────────────────────────────────────
+//    The client renders it.
+// 2. These endpoints create codes others scan to pay a merchant. None settles a scanned
+//    third-party code, so PulsePay cannot yet pay a NIBSS QR through 9PSB.
+//    `getQrCodeProperties` can identify one of our own merchants for internal settlement.
+// 3. A "00" response does not mean every item succeeded. 9PSB's bulk-merchants example returns
+//    "00" with "0 of 2 merchants created" and both in data.failed, so the bulk functions return
+//    the successful/failed split.
+// 4. Echoed request fields are not reliable (9PSB's dynamic-QR example echoes a different
+//    reference and email). Our reference is the source of truth; theirs is stored alongside.
 
-/** Digits only, exactly 10 — a 9PSB/NUBAN wallet account number. */
+/** Digits only, exactly 10: a 9PSB/NUBAN wallet account number. */
 const QR_ACCOUNT_NO_RE = /^\d{10}$/;
 
 export interface QrMerchantParams {
   name: string;
   email: string;
   address: string;
-  /** Tax Identification Number. 9PSB key merchant identity on this. */
+  /** Tax Identification Number. 9PSB keys merchant identity on this. */
   tin: string;
   /** The 9PSB wallet NUBAN that QR settlements should land in. */
   accountNo: string;
   /**
    * Who absorbs the NIBSS QR fee.
    *
-   * Deliberately NOT optional. This is a commercial decision with a visible
-   * consequence either way — if the merchant bears it they receive less than
-   * the sticker price, and if the customer bears it they are asked for more
-   * than the price on the label. Defaulting it silently would bury that choice
-   * in a library. Callers must state it.
+   * Not optional: either the merchant receives less than the price or the customer pays more, so
+   * callers must choose explicitly.
    */
   merchantBearsFee: boolean;
 }
 
 export interface QrMerchantResult {
-  /** 9PSB's merchant identifier, e.g. "M0000033800". Required — see below. */
+  /** 9PSB's merchant identifier, e.g. "M0000033800". Required; see below. */
   merchantNo: string;
   name: string;
   tin: string;
@@ -1955,10 +1647,8 @@ export interface QrMerchantResult {
 /**
  * Register a merchant so codes can be issued against it.
  *
- * Throws when 9PSB return a success envelope with no `merchantNo`. That is not
- * defensive noise: `merchantNo` is the only handle by which any later code can
- * be issued, so a "successful" registration without one is an unusable record
- * that would fail confusingly at the next step instead of here.
+ * Throws when 9PSB return a success envelope with no `merchantNo`, since no code can be issued
+ * without one.
  */
 export async function createQrMerchant(p: QrMerchantParams): Promise<QrMerchantResult> {
   if (!p.name?.trim())    throw new Error("9PSB qr/merchant requires a merchant name");
@@ -1993,15 +1683,14 @@ export async function createQrMerchant(p: QrMerchantParams): Promise<QrMerchantR
     tin:              d.tin  ?? p.tin,
     accountNo:        d.accountNo ?? p.accountNo,
     accountName:      d.accountName ?? "",
-    // Read back what 9PSB actually recorded, not what we asked for — if they
-    // ignored the flag, the merchant needs to know who is really paying the fee.
+    // Read back what 9PSB recorded, not what we asked for, so the merchant sees who really pays the fee.
     merchantBearsFee: d.merchantBearsFee ?? p.merchantBearsFee,
     raw: res,
   };
 }
 
 export interface QrFixedParams {
-  /** OUR reference. Source of truth for correlation — see note 4 above. */
+  /** Our reference. Source of truth for correlation; see note 4 above. */
   reference: string;
   merchantNo: string;
   subMerchantName: string;
@@ -2013,9 +1702,9 @@ export interface QrFixedParams {
 }
 
 export interface QrCodeResult {
-  /** EMVCo TLV payload. NOT an image. */
+  /** EMVCo TLV payload, not an image. */
   codeUrl: string;
-  /** Whatever 9PSB echoed back. May not equal what we sent — see note 4. */
+  /** Whatever 9PSB echoed back. May not equal what we sent; see note 4. */
   providerReference: string;
   merchantNo: string;
   subMerchantNo: string;
@@ -2040,9 +1729,8 @@ function mapQrCode(d: any): QrCodeResult {
     email:             d.email ?? "",
     phoneNo:           d.phoneNo ?? "",
     type:              d.type ?? "",
-    // Absent on some shapes and explicitly null for non-fixed codes. Coerce to
-    // null rather than 0 — "no amount set" and "zero naira" are different, and
-    // a 0 would render as ₦0.00 on a payment screen.
+    // Absent on some shapes and null for non-fixed codes. Coerce to null rather than 0, which
+    // would render as ₦0.00 on a payment screen.
     fixedAmount:       d.fixedAmount === undefined || d.fixedAmount === null ? null : Number(d.fixedAmount),
     orderNo:           d.orderNo ?? null,
     orderSn:           d.orderSn ?? null,
@@ -2051,7 +1739,7 @@ function mapQrCode(d: any): QrCodeResult {
   };
 }
 
-/** A code with no payload cannot be rendered or scanned — never return one. */
+/** A code with no payload cannot be rendered or scanned, so never return one. */
 function assertCodeUrl(mapped: QrCodeResult, what: string): QrCodeResult {
   if (!mapped.codeUrl) {
     const err: any = new Error(
@@ -2065,12 +1753,9 @@ function assertCodeUrl(mapped: QrCodeResult, what: string): QrCodeResult {
 }
 
 /**
- * Create a reusable ("fixed") QR code — the shopfront code a merchant prints.
+ * Create a reusable ("fixed") QR code, the shopfront code a merchant prints.
  *
- * Note the naming trap: "fixed" refers to the CODE being long-lived, not to the
- * amount. `isFixedAmount` is what pins the amount, and it is independent. A
- * fixed code with isFixedAmount false is the ordinary "scan and type what you
- * owe me" case.
+ * "Fixed" means the code is long-lived, not the amount; `isFixedAmount` pins the amount separately.
  */
 export async function createFixedQrCode(p: QrFixedParams): Promise<QrCodeResult> {
   if (!p.reference?.trim())  throw new Error("9PSB qr/fixed requires a reference");
@@ -2101,10 +1786,8 @@ export interface QrDynamicParams {
 /**
  * Create a single-order ("dynamic") QR code for one specific amount.
  *
- * This is the "request ₦X" case: the amount is baked into the payload, so the
- * payer cannot alter it. Requires a `subMerchantNo`, which only exists once a
- * fixed code has been created — dynamic codes hang off a fixed code's identity,
- * they are not standalone.
+ * The amount is baked into the payload, so the payer cannot alter it. Requires a `subMerchantNo`,
+ * which exists only once a fixed code has been created.
  */
 export async function createDynamicQrCode(p: QrDynamicParams): Promise<QrCodeResult> {
   if (!p.reference?.trim())     throw new Error("9PSB qr/dynamic requires a reference");
@@ -2126,7 +1809,7 @@ export async function createDynamicQrCode(p: QrDynamicParams): Promise<QrCodeRes
 
 export interface QrProperties {
   type: "FIXED" | "DYNAMIC" | string;
-  /** null for a fixed code with no amount baked in — not 0. */
+  /** null (not 0) for a fixed code with no amount baked in. */
   amount: number | null;
   orderSn: string | null;
   merchantName: string;
@@ -2143,12 +1826,8 @@ export interface QrProperties {
 /**
  * Decode a codeUrl back into its fields.
  *
- * The encoding here is load-bearing, not hygiene. A real codeUrl embeds the
- * merchant's display name, and merchant names contain SPACES — 9PSB's own
- * example ends "...5916Indaboski Agency6007Nigeria63041F92". Interpolating that
- * into a query string raw produces an invalid URL, and the `**` sequences and
- * any future punctuation make it worse. encodeURIComponent is the whole reason
- * this function does not just build the URL inline at the call site.
+ * A codeUrl embeds the merchant's display name, which contains spaces (e.g.
+ * "...5916Indaboski Agency6007Nigeria63041F92"), so it must go through encodeURIComponent.
  */
 export async function getQrCodeProperties(codeUrl: string): Promise<QrProperties> {
   const raw = String(codeUrl ?? "").trim();
@@ -2186,14 +1865,9 @@ export interface QrBulkMerchantOutcome {
 /**
  * Register many merchants at once.
  *
- * ⚠ THE RETURN TYPE IS THE POINT. This deliberately does not return a boolean
- * or a plain array, because the endpoint's documented success response is:
- *
- *   responseCode "00", message "0 of 2 merchants created", data.failed = [2 items]
- *
- * Every merchant failed and the envelope still said 00. `waasRequest` will not
- * throw on that. Any caller that wants to know what happened is forced by this
- * signature to look at both lists, which is the only correct reading.
+ * Returns both lists rather than a boolean, because the documented success response is
+ * responseCode "00" with message "0 of 2 merchants created" and two items in data.failed, and
+ * `waasRequest` does not throw on that.
  */
 export async function createQrMerchantsBulk(
   merchants: QrMerchantParams[],
@@ -2205,7 +1879,7 @@ export async function createQrMerchantsBulk(
   const res = await waasRequest(
     "POST",
     "/api/v1/qr/bulk-merchants",
-    // The documented body is a BARE JSON ARRAY, not an object wrapper.
+    // The documented body is a bare JSON array, not an object wrapper.
     merchants.map((p) => ({
       name:             String(p.name ?? "").trim(),
       email:            String(p.email ?? "").trim(),
@@ -2255,15 +1929,11 @@ export interface QrBulkFixedParams {
 /**
  * Create many fixed codes under one merchant.
  *
- * 9PSB derive per-item references from the one we send by suffixing: the
- * documented response returns "2024090516420000" and "2024090516420000-1". So
- * the reference we send is a BATCH reference, and the per-code references are
- * theirs to mint. Callers must correlate by `subMerchantNo`, which is unique
- * per code, rather than assuming our reference maps 1:1 to a single code.
+ * 9PSB derive per-item references by suffixing ours ("2024090516420000", "2024090516420000-1"),
+ * so ours is a batch reference. Correlate by `subMerchantNo`, which is unique per code.
  *
- * Unlike the other creators this does not throw on a missing codeUrl, because a
- * batch can be partially good; entries without a payload are dropped from
- * `codes` and counted in `rejected` so the caller sees the shortfall.
+ * A batch can be partly good, so entries without a payload are dropped from `codes` and counted in
+ * `rejected` instead of throwing.
  */
 export async function createFixedQrCodesBulk(
   p: QrBulkFixedParams,
@@ -2286,7 +1956,7 @@ export async function createFixedQrCodesBulk(
     })),
   });
 
-  // The documented success payload for this one is an ARRAY at data, not an object.
+  // The documented success payload here is an array at data, not an object.
   const rows: any[] = Array.isArray(res.data) ? res.data : Array.isArray(res.data?.codes) ? res.data.codes : [];
   const mapped = rows.map(mapQrCode);
   const codes = mapped.filter((c) => !!c.codeUrl);

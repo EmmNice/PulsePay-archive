@@ -24,12 +24,9 @@ export interface TransactionLike {
   /**
    * The other party's name and bank as separate fields, set by `fin/counterparties.ts`.
    *
-   * `counterparty` is the combined "NAME · BANK" label the transaction lines render. These two exist
-   * because "which bank did it go to?" cannot be answered by splitting that label on a separator
-   * that a company name is also allowed to contain.
-   *
-   * Optional, and absent is meaningful: a row that never went through the counterparty join has no
-   * name to report, which is different from a row that went through it and had no counterparty.
+   * `counterparty` is the combined "NAME · BANK" label, which cannot be split reliably because a
+   * company name may contain the separator. Absent means the row never went through the counterparty
+   * join, which differs from a row that did and had no counterparty.
    */
   counterpartyName?: string | null;
   counterpartyBank?: string | null;
@@ -38,10 +35,9 @@ export interface TransactionLike {
 /**
  * The recipient's bank, narrowed the same way a name is.
  *
- * Bank names are short, public and not identifying on their own, so this is lighter than
- * `sanitiseCounterparty` — but it still refuses digit runs and anything email-shaped, because the
- * column is free text populated from a provider's bank list and this is the last point before it
- * reaches the model.
+ * Lighter than `sanitiseCounterparty` because bank names are short and public, but it still refuses
+ * digit runs and anything email-shaped: the column is free text from a provider's bank list and
+ * this is the last point before it reaches the model.
  */
 export function sanitiseBank(raw: string | null | undefined): string {
   const value = String(raw ?? "").trim();
@@ -75,6 +71,7 @@ import { categorySpikes } from "../fin/alertRules.js";
 import { assessAffordability, buildCashFlow, MIN_RUN_RATE_DAYS } from "../fin/cashflow.js";
 import { buildHealthIndicator, weakestDimension } from "../fin/health.js";
 import type { BudgetProgress } from "../fin/budgets.js";
+import type { MoneyManagerContext } from "../moneyManager/finContext.js";
 import type { GoalProgress } from "../fin/goals.js";
 import { statedMonthlyIncome, type MemoryEntry } from "../fin/memoryKinds.js";
 
@@ -98,7 +95,7 @@ function formatDate(value: Date | string | null | undefined): string {
   return date.toISOString().slice(0, 10);
 }
 
-/** Time of day for a row, or an honest blank when the row has no usable timestamp. */
+/** Time of day for a row, or a blank when the row has no usable timestamp. */
 function formatTimeOfDay(value: Date | string | null | undefined): string {
   if (!value) return "";
   const date = value instanceof Date ? value : new Date(value);
@@ -149,10 +146,8 @@ export function buildFinancialContext(params: {
   affordabilityAmount?: number | null;
   noteSearch?: { term: string; rows: TransactionLike[]; truncated: boolean };
   dailyBalances?: Array<{ date: string; closing: number }>;
-  // Read-only financial context assembled by the services in ../fin and passed through
-  // unchanged. They are structural, already-narrowed shapes — buildFinancialContext stays the
-  // single decision point for what leaves PulsePay, and widening one of those tables cannot
-  // silently widen the prompt.
+  // Read-only financial context built by the services in ../fin and passed through unchanged.
+  // buildFinancialContext stays the single decision point for what leaves PulsePay.
   fees?: FeeContext;
   vaults?: VaultsContext;
   recurringPayments?: SubscriptionsContext;
@@ -161,6 +156,7 @@ export function buildFinancialContext(params: {
   completedActions?: Array<{ kind: string; message: string; at: string }>;
   priorConversations?: Array<{ title: string; when: string; lastAsked: string; lastAnswered: string }>;
   monthlyHistory?: MonthlyHistory;
+  moneyManager?: MoneyManagerContext;
 }): FinancialContext {
   const currency = params.currency ?? "NGN";
   const balance = Number(params.balance) || 0;
@@ -239,13 +235,9 @@ export function buildFinancialContext(params: {
             timeOfDay: formatTimeOfDay(tx.createdAt),
             note: safeNote(tx),
             /*
-             * The name on its own when the counterparty join supplied one, and the combined label
-             * only as a fallback.
-             *
-             * Preferring `counterpartyName` is what stops the bank being printed twice — once inside
-             * "ADAEZE OKONKWO · GTBank" and again in the bank field beside it. `extractMerchant` is
-             * the last resort and scrapes the name back out of the composed note; it can never
-             * recover a bank, which is why the join above exists.
+             * Prefer `counterpartyName` so the bank is not printed twice (inside the label and in the bank
+             * field). `extractMerchant` is the last resort: it scrapes the name from the note and cannot
+             * recover a bank.
              */
             counterparty:
               sanitiseCounterparty(tx.counterpartyName ?? tx.counterparty) ||
@@ -327,6 +319,7 @@ export function buildFinancialContext(params: {
       ? { priorConversations: params.priorConversations }
       : {}),
     ...(params.monthlyHistory ? { monthlyHistory: params.monthlyHistory } : {}),
+    ...(params.moneyManager ? { moneyManager: params.moneyManager } : {}),
   };
 }
 

@@ -16,6 +16,7 @@ import {
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
+import { isValidNigerianPostcode } from "@workspace/kyc-tier2";
 import { Logo } from "@/components/Logo";
 import { StepRail } from "@/features/onboarding/StepRail";
 
@@ -107,12 +108,19 @@ export default function Onboarding() {
   }
 
   const [errors, setErrors] = useState<ProfileErrors>({});
+  const [postcodeError, setPostcodeError] = useState("");
   const dobBounds = dateOfBirthBounds();
   const dobLockedToBvn = status.personal?.source === "BVN" && !!status.personal?.dateOfBirth;
 
   const handleSubmit = () => {
     const found = validateProfile({ dateOfBirth: dob, gender, street, state, lga });
     setErrors(found);
+    const badPostcode = !!postalCode.trim() && !isValidNigerianPostcode(postalCode.trim());
+    setPostcodeError(badPostcode ? "A Nigerian postcode is 6 digits, like 100001." : "");
+    if (badPostcode && Object.keys(found).length === 0) {
+      document.getElementById("postalCode")?.scrollIntoView({ block: "center", behavior: "smooth" });
+      return;
+    }
     if (Object.keys(found).length > 0) {
       const first = Object.keys(found)[0];
       const id = first === "dateOfBirth" ? "dob" : first;
@@ -314,15 +322,20 @@ export default function Onboarding() {
               <Input
                 id="postalCode"
                 value={postalCode}
-                onChange={(e) => setPostalCode(e.target.value)}
+                onChange={(e) => {
+                  setPostalCode(e.target.value);
+                  setPostcodeError("");
+                }}
                 autoComplete="postal-code"
+                aria-invalid={!!postcodeError}
                 inputMode="numeric"
                 className="h-12"
                 data-testid="input-postal-code"
               />
+              <FieldError message={postcodeError} />
               {}
               <p className="text-xs text-muted-foreground">
-                Only needed if you want a USD card. Our card partner requires it.
+                6 digits, like 100001. Our card partner needs it to set up any PulsePay card.
               </p>
             </div>
 

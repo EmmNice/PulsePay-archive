@@ -562,10 +562,8 @@ describe("the admin queue and the verification outcome", () => {
 
   it("explains what a blocked approval is waiting for, and offers no way past it", () => {
     /*
-     * There is no override any more. The server's gate is the RECORDED partner confirmation, so an
-     * "approve anyway" button would be a control that silently did nothing — worse than absent,
-     * because an admin would believe they had overridden something. The panel now says which
-     * confirmation is missing and sends them to record it.
+     * No override button: the server's gate is the recorded partner confirmation, so an override
+     * would do nothing. The panel names the missing confirmation and sends the admin to record it.
      */
     expect(queue).toContain("PROVIDER_STEPS_INCOMPLETE");
     expect(queue).toContain("blocked[request.id]");

@@ -1,43 +1,54 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, useLocation } from "wouter";
 import { formatDate } from "@/lib/formatDate";
 import {
   CheckCircle2,
-  Headset,
+  FileText,
+  ImageIcon,
   Info,
   Loader2,
+  MessageSquare,
+  Paperclip,
   RotateCcw,
-  Send,
   ShieldCheck,
 } from "lucide-react";
 
 import { Layout } from "@/components/Layout";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
-import { apiRequest } from "@/lib/queryClient";
+import { API_BASE, apiRequest } from "@/lib/queryClient";
 import { toUserMessage } from "@/lib/errors";
 import { useToast } from "@/hooks/use-toast";
 import { formatNaira } from "@/lib/format";
 import { TicketProgress, ticketProgressSummary } from "@/features/support/TicketProgress";
-import type { SupportTicketDetail } from "@/features/support/types";
+import { buildCaseUpdates, reopenReasonFor } from "@/features/support/caseUpdates";
+import type { SupportTicketDetail, TicketAttachment } from "@/features/support/types";
 
+const MAX_FILES = 5;
+const MAX_FILE_BYTES = 5 * 1024 * 1024;
+const ACCEPTED = "image/jpeg,image/png,image/webp,application/pdf";
+
+function fileSize(bytes: number): string {
+  if (!bytes) return "";
+  return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/*
+ * The case page is for tracking. The customer sees where their case is, what support has told
+ * them and the outcome. They don't write on the case here: when support needs more they email, and
+ * the customer's reply to that email is added to the case. Files are the exception: the upload
+ * button shows on a new report, and again when support opens uploads to ask for one.
+ */
 export default function TicketDetail() {
   const params = useParams<{ reference: string }>();
   const reference = params.reference;
   const [, navigate] = useLocation();
   const { toast } = useToast();
   const queryClient = useQueryClient();
-
-  const [reply, setReply] = useState("");
-  const [assistQuestion, setAssistQuestion] = useState("");
-  const [showAssist, setShowAssist] = useState(false);
-  const [reopenReason, setReopenReason] = useState("");
-  const [showReopen, setShowReopen] = useState(false);
-  const threadEndRef = useRef<HTMLDivElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [openingId, setOpeningId] = useState<number | null>(null);
 
   const queryKey = ["/api/support/tickets", reference];
   const { data: ticket, isLoading } = useQuery<SupportTicketDetail>({
@@ -49,84 +60,85 @@ export default function TicketDetail() {
     refetchInterval: 20_000,
   });
 
-  useEffect(() => {
-    threadEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [ticket?.messages.length]);
-
-  const refresh = () => queryClient.invalidateQueries({ queryKey });
-
-  const sendReply = useMutation({
-    mutationFn: async () => {
-      const res = await apiRequest("POST", `/api/support/tickets/${reference}/messages`, {
-        body: reply.trim(),
-      });
-      return await res.json();
-    },
-    onSuccess: () => {
-      setReply("");
-      refresh();
-    },
-    onError: (e) =>
-      toast({ title: "Message not sent", description: toUserMessage(e, "support"), variant: "destructive" }),
-  });
-
-  const askAssistant = useMutation({
-    mutationFn: async () => {
-      const res = await apiRequest("POST", `/api/support/tickets/${reference}/assist`, {
-        message: assistQuestion.trim(),
-      });
-      return (await res.json()) as { escalated: boolean; degraded: boolean };
-    },
-    onSuccess: (result) => {
-      setAssistQuestion("");
-      refresh();
-      if (result.escalated) {
-        toast({
-          title: "Passed to our support team",
-          description: "This needs a person. An agent will reply on this case.",
-        });
-      }
-    },
-    onError: (e) =>
-      toast({ title: "Support chat unavailable", description: toUserMessage(e, "support"), variant: "destructive" }),
-  });
-
-  const requestHuman = useMutation({
-    mutationFn: async () => apiRequest("POST", `/api/support/tickets/${reference}/escalate`),
-    onSuccess: () => {
-      refresh();
-      toast({
-        title: "Support team notified",
-        description: "An agent will pick this up and reply here.",
-      });
-    },
-    onError: (e) =>
-      toast({ title: "Could not escalate", description: toUserMessage(e, "support"), variant: "destructive" }),
-  });
-
-  const confirmResolution = useMutation({
-    mutationFn: async () => apiRequest("POST", `/api/support/tickets/${reference}/confirm`),
-    onSuccess: () => {
-      refresh();
-      queryClient.invalidateQueries({ queryKey: ["/api/support/tickets"] });
-      toast({ title: "Thanks for confirming", description: "This case is now closed." });
-    },
-    onError: (e) =>
-      toast({ title: "Could not confirm", description: toUserMessage(e, "support"), variant: "destructive" }),
-  });
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey });
+    queryClient.invalidateQueries({ queryKey: ["/api/support/tickets"] });
+  };
 
   const reopen = useMutation({
-    mutationFn: async () =>
-      apiRequest("POST", `/api/support/tickets/${reference}/reopen`, { reason: reopenReason.trim() }),
+    mutationFn: async (declined: boolean) =>
+      apiRequest("POST", `/api/support/tickets/${reference}/reopen`, { reason: reopenReasonFor(declined) }),
     onSuccess: () => {
-      setReopenReason("");
-      setShowReopen(false);
       refresh();
-      toast({ title: "Case reopened", description: "We'll take another look and reply here." });
+      toast({ title: "Case reopened", description: "We'll take another look and update you here." });
     },
     onError: (e) =>
       toast({ title: "Could not reopen", description: toUserMessage(e, "support"), variant: "destructive" }),
   });
+
+  // A "No" is recorded as the answer, then the case goes back to the team. One click, two calls.
+  const answerSatisfaction = useMutation({
+    mutationFn: async (resolved: boolean) => {
+      await apiRequest("POST", `/api/support/tickets/${reference}/confirm`, { resolved });
+      if (!resolved && ticket?.canReopen) {
+        await apiRequest("POST", `/api/support/tickets/${reference}/reopen`, { reason: reopenReasonFor(false) });
+      }
+      return resolved;
+    },
+    onSuccess: (resolved) => {
+      refresh();
+      toast(
+        resolved
+          ? { title: "Thanks for confirming", description: "This case is now closed." }
+          : { title: "Case reopened", description: "We'll take another look and update you here." },
+      );
+    },
+    onError: (e) => {
+      refresh();
+      toast({ title: "Something went wrong", description: toUserMessage(e, "support"), variant: "destructive" });
+    },
+  });
+
+  const addFile = useMutation({
+    mutationFn: async (file: File) => {
+      if (file.size > MAX_FILE_BYTES) throw new Error("That file is larger than 5 MB.");
+      const form = new FormData();
+      form.append("file", file);
+      const res = await fetch(`${API_BASE}/api/support/tickets/${reference}/attachments`, {
+        method: "POST",
+        credentials: "include",
+        body: form,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || "Could not attach that file.");
+      return data;
+    },
+    onSuccess: () => {
+      refresh();
+      toast({ title: "File added", description: "Our team can see it on your case." });
+    },
+    onError: (e: any) => {
+      refresh();
+      toast({ title: "File not added", description: e?.message || "Could not attach that file.", variant: "destructive" });
+    },
+  });
+
+  const openFile = async (file: TicketAttachment) => {
+    setOpeningId(file.id);
+    try {
+      const res = await apiRequest("GET", `/api/support/tickets/${reference}/attachments/${file.id}`);
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = file.filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } catch (e) {
+      toast({ title: "Could not open the file", description: toUserMessage(e, "support"), variant: "destructive" });
+    } finally {
+      setOpeningId(null);
+    }
+  };
 
   if (isLoading) {
     return (
@@ -157,13 +169,20 @@ export default function TicketDetail() {
   const isResolved = ticket.status === "resolved";
   const isDeclined = ticket.status === "declined";
   const isFinished = isResolved || isDeclined;
+  const canConfirm = ticket.canConfirm ?? isResolved;
+  const isClosed = ticket.isClosed ?? false;
+  const reopenLimitReached = ticket.reopenLimitReached ?? false;
+  const isTerminal = isClosed || reopenLimitReached;
+  const askSatisfaction = canConfirm && !isTerminal && !(ticket.satisfactionAnswered ?? false);
+  const updates = buildCaseUpdates(ticket);
+  const files = ticket.attachments ?? [];
+  const canAddFiles = !!ticket.canAddAttachments && files.length < MAX_FILES;
+  const filesRequested = !!ticket.canAddAttachments && ticket.status === "waiting_for_you";
+  const busy = reopen.isPending || answerSatisfaction.isPending;
 
   return (
-    <Layout title={`Case ${ticket.reference}`}>
+    <Layout title="Support case">
       <div className="mx-auto w-full max-w-2xl space-y-5">
-        {}
-
-        {}
         <Card className="px-card py-card">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
@@ -180,27 +199,217 @@ export default function TicketDetail() {
             </div>
             <Badge
               variant={
-                isResolved
-                  ? "success"
-                  : isDeclined || ticket.status === "waiting_for_you"
-                    ? "warning"
-                    : "info"
+                isClosed
+                  ? "secondary"
+                  : isResolved
+                    ? "success"
+                    : isDeclined || ticket.status === "waiting_for_you"
+                      ? "warning"
+                      : "info"
               }
               data-testid="badge-ticket-status"
             >
-              {ticket.statusLabel}
+              {isClosed ? "Closed" : ticket.statusLabel}
             </Badge>
           </div>
 
-          <div className="mt-5">
-            <TicketProgress current={ticket.status} journey={ticket.journey} />
-            <p className="sr-only">{ticketProgressSummary(ticket.status)}</p>
-          </div>
-
-          <p className="mt-4 text-sm text-muted-foreground">{ticket.statusHelp}</p>
+          {!isFinished && (
+            <>
+              <div className="mt-5">
+                <TicketProgress current={ticket.status} journey={ticket.journey} />
+                <p className="sr-only">{ticketProgressSummary(ticket.status)}</p>
+              </div>
+              <p className="mt-4 text-sm text-muted-foreground">{ticket.statusHelp}</p>
+            </>
+          )}
         </Card>
 
-        {}
+        {ticket.resolution && (
+          <Card
+            className={
+              isDeclined
+                ? "border-warning/30 bg-warning-surface px-card py-card"
+                : "border-success/30 bg-success-surface px-card py-card"
+            }
+            data-testid="ticket-resolution"
+          >
+            <div className="flex items-start gap-3">
+              {isDeclined ? (
+                <Info className="mt-0.5 h-5 w-5 shrink-0 text-warning" />
+              ) : (
+                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-success" />
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="text-body-strong text-foreground">{isDeclined ? "Our decision" : "Resolution"}</p>
+                <p className="mt-1 whitespace-pre-wrap text-sm text-foreground">{ticket.resolution}</p>
+
+                {isTerminal ? (
+                  <div className="mt-4 space-y-2">
+                    <p className="text-sm text-muted-foreground">
+                      {reopenLimitReached
+                        ? "You've used all the reopens on this case. Need further help?"
+                        : "This case is closed. Need further help?"}
+                    </p>
+                    <Button size="sm" onClick={() => navigate("/support")} data-testid="btn-new-ticket-from-closed">
+                      Get more help
+                    </Button>
+                  </div>
+                ) : askSatisfaction ? (
+                  <div className="mt-4 space-y-2">
+                    <p className="text-sm font-semibold text-foreground">Was your issue resolved?</p>
+                    <div className="flex gap-2">
+                      <Button
+                        size="sm"
+                        onClick={() => answerSatisfaction.mutate(true)}
+                        disabled={busy}
+                        data-testid="btn-csat-yes"
+                      >
+                        Yes
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => answerSatisfaction.mutate(false)}
+                        disabled={busy}
+                        data-testid="btn-csat-no"
+                      >
+                        No
+                      </Button>
+                    </div>
+                    {ticket.canReopen && (
+                      <p className="text-micro text-muted-foreground">
+                        If you choose No, we'll reopen the case and take another look.
+                      </p>
+                    )}
+                  </div>
+                ) : ticket.canReopen ? (
+                  <div className="mt-4 space-y-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => reopen.mutate(isDeclined)}
+                      disabled={busy}
+                      data-testid="btn-case-reopen"
+                    >
+                      <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+                      {isDeclined ? "I disagree" : "Still not resolved"}
+                    </Button>
+                    <p className="text-micro text-muted-foreground">
+                      This reopens the case for another look. {ticket.reopensRemaining}{" "}
+                      {ticket.reopensRemaining === 1 ? "reopen" : "reopens"} left.
+                    </p>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          </Card>
+        )}
+
+        <Card className="px-card py-card" data-testid="case-updates">
+          <p className="text-body-strong text-foreground">Case updates</p>
+          <ol className="mt-4">
+            {updates.map((u, i) => {
+              const latest = i === 0;
+              const last = i === updates.length - 1;
+              return (
+                <li key={u.key} className="flex gap-3">
+                  <div className="flex w-4 flex-col items-center">
+                    <span
+                      className={[
+                        "mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2",
+                        latest ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card text-muted-foreground",
+                      ].join(" ")}
+                    >
+                      {u.kind === "support" && <MessageSquare className="h-2 w-2" />}
+                    </span>
+                    {!last && <span className="mt-0.5 w-0.5 flex-1 bg-border" />}
+                  </div>
+                  <div className={`min-w-0 flex-1 ${last ? "" : "pb-5"}`}>
+                    <p className={`text-sm text-foreground ${latest ? "font-semibold" : "font-medium"}`}>{u.title}</p>
+                    {u.body &&
+                      (u.kind === "support" ? (
+                        <p className="mt-1.5 whitespace-pre-wrap rounded-lg bg-muted px-3 py-2 text-sm text-foreground">
+                          {u.body}
+                        </p>
+                      ) : (
+                        <p className="mt-0.5 text-sm text-muted-foreground">{u.body}</p>
+                      ))}
+                    <p className="mt-1 text-micro text-muted-foreground">{formatDate(u.at, "d MMM yyyy, h:mm a")}</p>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+          <p className="mt-4 text-micro text-muted-foreground">
+            {isTerminal
+              ? "This case is closed. Its history stays here for your records."
+              : "If we need anything from you, we'll email you. Your reply to that email is added to this case."}
+          </p>
+        </Card>
+
+        <Card className="px-card py-card">
+          <p className="text-body-strong text-foreground">Your report</p>
+          {ticket.description && (
+            <p className="mt-2 whitespace-pre-wrap text-sm text-foreground">{ticket.description}</p>
+          )}
+          {filesRequested && (
+            <p className="mt-3 text-sm text-foreground" data-testid="files-requested">
+              We've asked for more information on this case. You can add photos or a PDF here.
+            </p>
+          )}
+          {(files.length > 0 || canAddFiles) && (
+            <div className="mt-3 space-y-2" data-testid="report-attachments">
+              {files.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => void openFile(f)}
+                  className="flex w-full items-center gap-2 rounded-lg border border-border px-3 py-2 text-left text-sm hover:bg-muted"
+                >
+                  {f.contentType === "application/pdf" ? (
+                    <FileText className="h-4 w-4 text-muted-foreground" />
+                  ) : (
+                    <ImageIcon className="h-4 w-4 text-muted-foreground" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate text-primary">{f.filename}</span>
+                  <span className="text-micro text-muted-foreground">{fileSize(f.sizeBytes)}</span>
+                  {openingId === f.id && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                </button>
+              ))}
+              {canAddFiles && (
+                <>
+                  <input
+                    ref={fileInput}
+                    type="file"
+                    accept={ACCEPTED}
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (file) addFile.mutate(file);
+                    }}
+                    data-testid="input-case-file"
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => fileInput.current?.click()}
+                    disabled={addFile.isPending}
+                    data-testid="btn-add-case-file"
+                  >
+                    {addFile.isPending ? (
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Paperclip className="mr-1.5 h-3.5 w-3.5" />
+                    )}
+                    {addFile.isPending ? "Attaching…" : "Add a photo or PDF"}
+                  </Button>
+                </>
+              )}
+            </div>
+          )}
+        </Card>
+
         {ticket.transaction && (
           <Card className="px-card py-card" data-testid="ticket-transaction">
             <p className="text-body-strong text-foreground">Transaction on this case</p>
@@ -242,189 +451,6 @@ export default function TicketDetail() {
             </dl>
           </Card>
         )}
-
-        {}
-        {ticket.resolution && (
-          <Card
-            className={
-              isDeclined
-                ? "border-warning/30 bg-warning-surface px-card py-card"
-                : "border-success/30 bg-success-surface px-card py-card"
-            }
-            data-testid="ticket-resolution"
-          >
-            <div className="flex items-start gap-3">
-              {isDeclined ? (
-                <Info className="mt-0.5 h-5 w-5 shrink-0 text-warning" />
-              ) : (
-                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-success" />
-              )}
-              <div className="min-w-0 flex-1">
-                <p className="text-body-strong text-foreground">
-                  {isDeclined ? "Our decision" : "Resolution"}
-                </p>
-                <p className="mt-1 whitespace-pre-wrap text-sm text-foreground">{ticket.resolution}</p>
-                {isFinished && (
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    {}
-                    {isResolved && (
-                      <Button
-                        size="sm"
-                        onClick={() => confirmResolution.mutate()}
-                        disabled={confirmResolution.isPending}
-                        data-testid="btn-confirm-resolution"
-                      >
-                        This is resolved
-                      </Button>
-                    )}
-                    {ticket.canReopen && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setShowReopen((v) => !v)}
-                        data-testid="btn-show-reopen"
-                      >
-                        <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
-                        {isDeclined ? "I disagree — take another look" : "Still not resolved"}
-                      </Button>
-                    )}
-                  </div>
-                )}
-                {isFinished && !ticket.canReopen && (
-                  <p className="mt-3 text-micro text-muted-foreground">
-                    This case has been reopened the maximum number of times. If you still need help,
-                    create a new ticket and we'll take a fresh look.
-                  </p>
-                )}
-              </div>
-            </div>
-          </Card>
-        )}
-
-        {showReopen && (
-          <Card className="px-card py-card">
-            <p className="text-body-strong text-foreground">What is still wrong?</p>
-            <Textarea
-              value={reopenReason}
-              onChange={(e) => setReopenReason(e.target.value)}
-              rows={3}
-              className="mt-2"
-              placeholder="Tell us what hasn't been fixed."
-              data-testid="input-reopen-reason"
-            />
-            <div className="mt-3 flex gap-2">
-              <Button
-                size="sm"
-                onClick={() => reopen.mutate()}
-                disabled={!reopenReason.trim() || reopen.isPending}
-                data-testid="btn-reopen-ticket"
-              >
-                {reopen.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Reopen case"}
-              </Button>
-              <Button size="sm" variant="ghost" onClick={() => setShowReopen(false)}>
-                Cancel
-              </Button>
-            </div>
-            <p className="mt-2 text-micro text-muted-foreground">
-              {ticket.reopensRemaining} reopen{ticket.reopensRemaining === 1 ? "" : "s"} remaining on this case.
-            </p>
-          </Card>
-        )}
-
-        {}
-        <Card className="overflow-hidden">
-          <div className="border-b border-border/60 px-card py-3">
-            <p className="text-body-strong text-foreground">Case history</p>
-          </div>
-          <div className="space-y-3 px-card py-4">
-            {ticket.messages.map((m) => {
-              const mine = m.author === "customer";
-              const isSystem = m.author === "system";
-              if (isSystem) {
-                return (
-                  <div key={m.id} className="flex justify-center" data-testid={`ticket-msg-${m.id}`}>
-                    <p className="rounded-full border border-border/60 bg-muted px-3.5 py-1.5 text-center text-micro text-muted-foreground">
-                      {m.body}
-                    </p>
-                  </div>
-                );
-              }
-              return (
-                <div
-                  key={m.id}
-                  className={`flex gap-2 ${mine ? "flex-row-reverse" : ""}`}
-                  data-testid={`ticket-msg-${m.id}`}
-                >
-                  {!mine && (
-                    <span className="mt-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary-fill text-primary-foreground">
-                      <Headset className="h-3.5 w-3.5" />
-                    </span>
-                  )}
-                  <div
-                    className={[
-                      "max-w-[78%] break-words rounded-2xl px-3.5 py-2.5",
-                      mine
-                        ? "rounded-tr-sm bg-primary-fill text-primary-foreground"
-                        : "rounded-tl-sm bg-muted text-foreground",
-                    ].join(" ")}
-                  >
-                    <p className="whitespace-pre-wrap text-sm leading-relaxed">{m.body}</p>
-                    <p
-                      className={`mt-1 text-micro ${mine ? "text-primary-foreground/70" : "text-muted-foreground"}`}
-                    >
-                      {m.author === "ai" ? "PulsePay Support" : mine ? "You" : m.authorName} ·{" "}
-                      {formatDate(m.createdAt, "d MMM, h:mm a")}
-                    </p>
-                  </div>
-                </div>
-              );
-            })}
-            <div ref={threadEndRef} />
-          </div>
-
-          {}
-          {isFinished ? (
-            <div className="border-t border-border/60 bg-muted/30 px-card py-4">
-              <p className="text-sm text-muted-foreground">
-                {isDeclined
-                  ? "We've completed our review of this case. Its history stays here for your records — if you have new information, use the button above to ask us to take another look."
-                  : "This case has been resolved. Its history stays here for your records — use the button above if it still isn't right, or create a new ticket for anything else."}
-              </p>
-            </div>
-          ) : (
-            <div className="border-t border-border/60 px-card py-3">
-              <div className="flex gap-2">
-                <Input
-                  value={reply}
-                  onChange={(e) => setReply(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey && reply.trim()) {
-                      e.preventDefault();
-                      sendReply.mutate();
-                    }
-                  }}
-                  placeholder="Add a message to this case…"
-                  className="bg-background"
-                  data-testid="input-ticket-reply"
-                />
-                <Button
-                  size="icon"
-                  onClick={() => sendReply.mutate()}
-                  disabled={!reply.trim() || sendReply.isPending}
-                  data-testid="btn-send-ticket-reply"
-                >
-                  {sendReply.isPending ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Send className="h-4 w-4" />
-                  )}
-                </Button>
-              </div>
-            </div>
-          )}
-        </Card>
-
-        {}
 
         <p className="flex items-center justify-center gap-1.5 pb-2 text-center text-micro text-muted-foreground">
           <ShieldCheck className="h-3 w-3" />

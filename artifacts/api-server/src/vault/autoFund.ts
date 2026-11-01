@@ -8,6 +8,7 @@ import {
   type VaultAutoFundSchedule,
 } from "@workspace/db";
 import { db } from "../db.js";
+import { assertNoSecurityRestrictionTx } from "../security/restriction.js";
 import { fromKobo, koboToNumber, runningBalance, toKobo } from "../money.js";
 import {
   AUTOFUND_ACTIVE,
@@ -147,6 +148,10 @@ export async function runOneOccurrence(
 
       const amountNaira = koboToNumber(amountKobo);
       const amountText = amountNaira.toFixed(2);
+
+      // Security restriction (src/security/): no automatic money movement while it is set. Throwing
+      // rolls back and leaves the occurrence due, so the runner logs it and nothing is recorded or sent.
+      await assertNoSecurityRestrictionTx(tx, { walletId: schedule.walletId });
 
       await tx.execute(sql`SELECT id FROM wallets WHERE id = ${schedule.walletId} FOR UPDATE`);
 

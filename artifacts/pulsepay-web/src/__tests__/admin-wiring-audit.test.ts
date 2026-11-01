@@ -85,19 +85,20 @@ const isReachable = (route: string): boolean => {
 const OPS_ONLY: Record<string, string> = {
 
   /*
-   * The manual balance adjustment workflow, API-first on purpose.
-   *
-   * The controls — four eyes, the Super Admin override, the test-actor block and the audit trail — are
-   * enforced and tested at the authorization, API and database levels. The review screen is a separate
-   * build, and shipping the server side first is deliberate: the old direct-mutation route is retired
-   * now rather than waiting for a UI, so there is no window where one administrator can still move money
-   * on their own say-so.
+   * The manual balance adjustment workflow. Its controls (four eyes, the Super Admin override, the
+   * test-actor block and the audit trail) are enforced and tested at the authorization, API and
+   * database levels. The review screen is built separately.
    */
   // POST/list/approve/reject balance-adjustment routes are wired into Account Controls and Approvals.
   "/api/admin/balance-adjustments/:id":
     "single-request diagnostic; the review queue receives the same fields from the list endpoint",
   "/api/admin/users/:userId/balance":
     "retired tombstone; intentionally unreachable so stale clients receive migration guidance",
+
+  "/api/admin/cashback":
+    "finance report read by hand while the cashback screen is built; rates are set in Biller Pricing",
+  "/api/admin/cashback/:txId/reverse":
+    "finance recovery action, run by hand after an investigation; it is audited and never takes a balance below zero",
 
   "/api/admin/me/authority": "operator introspection; permissions panel is the next admin build",
 
@@ -109,9 +110,6 @@ const OPS_ONLY: Record<string, string> = {
     "recovery action, run by hand after reading the provider record — a button invites a double debit",
   "/api/admin/diag/ledger":
     "diagnostic, run by hand during a reconciliation investigation; the 30-minute sweep is what alerts",
-  "/api/admin/diag/vas-prepaid":
-    "diagnostic, run by hand during a VAS float investigation; the hourly sweep is what alerts",
-  "/api/admin/vas/topups": "finance data entry; reconciliation screen is the next admin build",
   "/api/admin/diag/performance": "diagnostic, run by hand",
   "/api/admin/diag/provider-errors": "diagnostic, run by hand",
   "/api/admin/diag/psb/config": "diagnostic, run by hand",
@@ -124,10 +122,16 @@ const OPS_ONLY: Record<string, string> = {
   "/api/admin/diag/psb/vas/fields/:billerId": "provider catalogue probe",
   "/api/admin/diag/psb/vas/validate": "provider probe, run by hand",
   "/api/admin/diag/rate-limits": "diagnostic, run by hand",
+  "/api/admin/diag/readiness": "full go-live report, run by hand; the public route returns only the summary",
   "/api/admin/diag/security-config": "diagnostic, run by hand",
   "/api/admin/diag/storage": "diagnostic, run by hand",
   "/api/admin/diag/storage/self-test": "diagnostic, run by hand",
   "/api/admin/diag/webhook-failures": "diagnostic, run by hand",
+
+  "/api/admin/flags": "suspicious-activity flag queue; API-first, the review console screen is not built yet",
+  "/api/admin/flags/:id": "flag detail; API-first, console screen not built yet",
+  "/api/admin/flags/:id/claim": "flag review claim; API-first, console screen not built yet",
+  "/api/admin/flags/:id/decide": "flag review decision; API-first, console screen not built yet",
 
   "/api/admin/kyc/docs/backfill": "one-off backfill",
   "/api/admin/webhooks/enable-ip-allowlist": "infrastructure change, deliberately not one click",

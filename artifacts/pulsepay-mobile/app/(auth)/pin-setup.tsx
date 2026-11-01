@@ -12,6 +12,7 @@ import { toUserMessage } from '@/lib/errors';
 import { describePinWeakness } from '@/lib/pinPolicy';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
+import { useSecureScreen } from '@/lib/secureScreen';
 
 type Step = 'password' | 'current' | 'enter' | 'confirm';
 
@@ -24,6 +25,7 @@ interface PinSetResponse {
 }
 
 export default function PinSetupScreen() {
+  useSecureScreen('pin-setup');
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { refreshUser, logout } = useAuth();
@@ -38,10 +40,9 @@ export default function PinSetupScreen() {
   const isRequired = params.required === '1';
 
   /*
-   * Setting a PIN with no current PIN to prove — a first PIN, or after a forced reset — needs the
-   * account password. The PIN authorises every payment, so a signed-in session alone must not be able
-   * to choose it. The password is asked for FIRST so a wrong one cannot cost the customer a PIN they
-   * have just typed twice.
+   * Setting a PIN with no current PIN (first PIN, or after a forced reset) needs the account password,
+   * because the PIN authorises every payment and a signed-in session alone must not choose it. The
+   * password comes first so a wrong one does not waste a PIN the customer has just typed twice.
    */
   const firstStep: Step = isChange ? 'current' : 'password';
 
@@ -318,9 +319,9 @@ const styles = StyleSheet.create({
   copyScroll: { flexGrow: 0, flexShrink: 1, width: '100%' },
   copyContent: { gap: 14, alignItems: 'center' },
   title: {
-    fontFamily: 'Outfit_700Bold',
+    fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 26,
-    letterSpacing: -0.5,
+    letterSpacing: 0,
     textAlign: 'center',
   },
   subtitle: {

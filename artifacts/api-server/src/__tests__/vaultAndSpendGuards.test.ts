@@ -149,8 +149,9 @@ describe("a vault withdrawal is held, not paid", () => {
   it("the settlement cron runs far more often than the hold is long", () => {
     const at = ROUTES.indexOf("startVaultPayoutSettlement");
     expect(at).toBeGreaterThan(-1);
-    const intervalAt = ROUTES.indexOf("setInterval", at);
-    const line = ROUTES.slice(intervalAt, ROUTES.indexOf("\n", intervalAt));
+    const intervalAt = ROUTES.indexOf("intervalMs:", at);
+    expect(intervalAt).toBeGreaterThan(-1);
+    const line = ROUTES.slice(intervalAt, ROUTES.indexOf(",", intervalAt));
     expect(line).toMatch(/60 \* 1000/);
     expect(line).not.toMatch(/60 \* 60 \* 1000/);
   });

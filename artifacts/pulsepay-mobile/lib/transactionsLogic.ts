@@ -13,9 +13,8 @@ import {
 } from '@workspace/money-rules';
 
 /*
- * What a transaction IS — its label, category, direction, and whether it is a move between the
- * customer's own balances — is decided once, in @workspace/money-rules, and shared with web. This file
- * adds only what is mobile's own: Feather icon names, and the screen-level helpers built on top.
+ * A transaction's label, category, direction and own-balance status come from @workspace/money-rules,
+ * shared with web. This file adds Feather icon names and screen-level helpers.
  */
 export {
   CARD_TX_TYPES,
@@ -91,7 +90,32 @@ const TYPE_ICONS: Readonly<Record<string, string>> = {
   bill_refund: 'rotate-ccw',
   card_funding: 'credit-card',
   card_withdrawal: 'credit-card',
-  card_maintenance_fee: 'file-text',
+  card_maintenance_fee: 'credit-card',
+  cashback_redemption: 'gift',
+  cashback_restore: 'gift',
+  card_issuance_fee: 'credit-card',
+  card_creation_fee: 'credit-card',
+  card_issuance_refund: 'credit-card',
+  card_failed_txn_fee: 'credit-card',
+  card_decline_fee: 'credit-card',
+  card_fee_recovery: 'credit-card',
+  card_spend: 'shopping-bag',
+  broadband: 'globe',
+  voucher_purchase: 'gift',
+  voucher_refund: 'gift',
+  gift_card: 'gift',
+  referral_reward: 'gift',
+  referral_bonus: 'gift',
+  cashback: 'gift',
+  interest: 'percent',
+  vault_interest: 'percent',
+  stamp_duty: 'file-text',
+  inbound_fee: 'file-text',
+  test_certification_funding: 'plus-circle',
+  admin_credit: 'plus-circle',
+  admin_debit: 'minus-circle',
+  balance_adjustment: 'sliders',
+  chargeback: 'rotate-ccw',
   vault_deposit: 'target',
   vault_withdrawal: 'target',
   vault_maturity: 'target',
@@ -203,16 +227,13 @@ export interface MonthlySummary {
   inflow: number;
   outflow: number;
   net: number;
-  /** Every row in the list, settled or not — it is the list's length, not the totals' basis. */
+  /** Every row in the list, settled or not. Not the basis for the totals. */
   count: number;
 }
 
 /**
- * Spent / Received / Net for the history screen.
- *
- * This used to total every row in the list: a failed transfer counted as money spent, a pending one as
- * money gone, and moving savings into a vault or onto a card as spending. It now uses the shared
- * `historyTotals`, which counts only settled money that actually left or reached the customer.
+ * Spent / Received / Net for the history screen, from the shared `historyTotals`: only settled money
+ * that left or reached the customer, excluding failed, pending and own-balance moves.
  */
 export function monthlySummary(txs: RawTransaction[], myWalletId?: number | null): MonthlySummary {
   const totals = historyTotals(txs, myWalletId);
@@ -243,15 +264,35 @@ export function filterTransactions<T extends RawTransaction>(txs: T[], filter: T
     if (category && category !== 'all' && classifyTransaction(t, myWalletId).category !== category) {
       return false;
     }
-    if (q) {
-      const haystack = [t.type, t.note, t.transferNote, t.walletTransactionReference, t.gatewayTransactionReference]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      if (!haystack.includes(q)) return false;
-    }
+    if (q && !matchesTransactionSearch(t, q, myWalletId)) return false;
     return true;
   });
+}
+
+/**
+ * Whether a transaction matches the search text: the visible title, counterparty name, category
+ * and amount, plus notes and references.
+ */
+export function matchesTransactionSearch(t: RawTransaction, query: string, myWalletId?: number | null): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const amount = parseAmount(t.amount);
+  const haystack = [
+    txTitle(t, myWalletId),
+    t.counterpartyName,
+    categoryLabel(classifyTransaction(t, myWalletId).category),
+    t.type,
+    t.note,
+    t.transferNote,
+    t.walletTransactionReference,
+    t.gatewayTransactionReference,
+    Number.isFinite(amount) ? String(amount) : '',
+    Number.isFinite(amount) ? amount.toLocaleString('en-NG') : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  return haystack.includes(q);
 }
 
 export function groupByDay<T extends RawTransaction>(txs: T[]): { key: string; rows: T[] }[] {

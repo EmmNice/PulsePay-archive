@@ -165,6 +165,10 @@ export interface CardChargeStatus {
   status: "SUCCESSFUL" | "PENDING" | "FAILED";
   rawStatus: string;
   amount: string;
+  /** What the card was actually charged: amount + fee when the customer bears the fee. */
+  chargedAmount?: string;
+  /** Flutterwave's processing fee on this charge. */
+  appFee?: string;
   amountSettled?: string;
   currency: string;
   chargeCode?: string;
@@ -194,6 +198,8 @@ function mapVerifyPayload(d: any, raw: unknown): CardChargeStatus {
     status: normalizeChargeStatus(d?.status),
     rawStatus: String(d?.status ?? ""),
     amount: String(d?.amount ?? "0"),
+    chargedAmount: d?.charged_amount !== undefined && d?.charged_amount !== null ? String(d.charged_amount) : undefined,
+    appFee: d?.app_fee !== undefined && d?.app_fee !== null ? String(d.app_fee) : undefined,
     amountSettled: d?.amount_settled !== undefined ? String(d.amount_settled) : undefined,
     currency: String(d?.currency ?? "NGN"),
     chargeCode: d?.processor_response ? undefined : (d?.charge_code ? String(d.charge_code) : undefined),
@@ -246,6 +252,25 @@ export async function chargeSavedCard(input: {
   }
   return mapVerifyPayload(d, env);
 }
+
+/**
+ * What Flutterwave will charge for a card collection of `amountNgn`, before it happens.
+ * `chargeAmount` is what the customer's card pays when the customer bears the fee.
+ */
+export async function getCardCollectionFee(amountNgn: number): Promise<{ fee: number; chargeAmount: number }> {
+  const env = await flwRequest<any>(
+    "GET",
+    `/v3/transactions/fee?amount=${encodeURIComponent(String(amountNgn))}&currency=NGN&payment_type=card`,
+  );
+  const fee = Number(env?.data?.fee);
+  const chargeAmount = Number(env?.data?.charge_amount);
+  if (!Number.isFinite(fee) || fee < 0 || !Number.isFinite(chargeAmount) || chargeAmount < amountNgn) {
+    throw new FlutterwaveError("Flutterwave returned no usable fee quote", 502, env);
+  }
+  return { fee, chargeAmount };
+}
+
+export { creditableCardAmount } from "./payment/cardSettlement";
 
 export async function verifyTransactionById(providerTxId: string | number): Promise<CardChargeStatus> {
   const env = await flwRequest<any>("GET", `/v3/transactions/${encodeURIComponent(String(providerTxId))}/verify`);
@@ -313,6 +338,20 @@ export const FLW_ELECTRICITY_BILLERS: Record<string, string> = {
 export async function getBillCategories(): Promise<any[]> {
   const env = await flwRequest<any[]>("GET", "/v3/bill-categories");
   return Array.isArray(env?.data) ? env.data : [];
+}
+
+const DATA_BUNDLES_TTL_MS = 30 * 60 * 1000;
+let dataBundlesCache: { items: any[]; at: number } | null = null;
+
+/** Every Nigerian data-bundle item Flutterwave sells, cached for 30 minutes. */
+export async function getDataBundleItems(): Promise<any[]> {
+  if (dataBundlesCache && Date.now() - dataBundlesCache.at < DATA_BUNDLES_TTL_MS) {
+    return dataBundlesCache.items;
+  }
+  const env = await flwRequest<any[]>("GET", "/v3/bill-categories?data_bundle=1&country=NG");
+  const items = Array.isArray(env?.data) ? env.data : [];
+  if (items.length) dataBundlesCache = { items, at: Date.now() };
+  return items;
 }
 
 export async function validateBillCustomer(params: {

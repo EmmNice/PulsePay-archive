@@ -23,7 +23,7 @@
     "android": {
       "package": "ng.com.pulsepay.app",
       "googleServicesFile": "./google-services.json",
-      "versionCode": 22,
+      "versionCode": 25,
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "monochromeImage": "./assets/images/adaptive-icon-monochrome.png",
@@ -35,10 +35,10 @@
         "android.permission.USE_FINGERPRINT",
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.VIBRATE",
-        "android.permission.READ_CONTACTS"
+        "android.permission.READ_CONTACTS",
+        "android.permission.RECORD_AUDIO"
       ],
       "blockedPermissions": [
-        "android.permission.RECORD_AUDIO",
         "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.ACCESS_COARSE_LOCATION",
         "android.permission.READ_MEDIA_IMAGES",
@@ -63,12 +63,22 @@
       ],
       "softwareKeyboardLayoutMode": "pan",
       "edgeToEdgeEnabled": true,
-      "backgroundColor": "#000000"
+      "backgroundColor": "#1C1A1F"
     },
     "web": {
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "PulsePay uses the microphone so you can talk to Fin, your financial assistant.",
+          "speechRecognitionPermission": "PulsePay turns what you say to Fin into text so Fin can answer you.",
+          "androidSpeechServicePackages": [
+            "com.google.android.googlequicksearchbox"
+          ]
+        }
+      ],
       [
         "expo-router",
         {
@@ -84,10 +94,10 @@
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 200,
           "resizeMode": "contain",
-          "backgroundColor": "#FFF6F5",
+          "backgroundColor": "#FDFCFC",
           "dark": {
             "image": "./assets/images/splash-icon.png",
-            "backgroundColor": "#000000"
+            "backgroundColor": "#1C1A1F"
           }
         }
       ],
@@ -159,13 +169,13 @@
     "runtimeVersion": {
       "policy": "nativeVersion"
     },
-    "backgroundColor": "#000000",
+    "backgroundColor": "#1C1A1F",
     "androidNavigationBar": {
       "barStyle": "light-content",
-      "backgroundColor": "#000000"
+      "backgroundColor": "#1C1A1F"
     },
     "androidStatusBar": {
-      "barStyle": "light-content",
+      "barStyle": "dark-content",
       "translucent": true
     }
   }

@@ -16,18 +16,16 @@ import {
   UserSearch,
 } from "lucide-react";
 
-import { SupportLiveChat } from "./SupportLiveChat";
+import { adminHeadersFor } from "@admin-headers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
-import { apiRequest } from "@/lib/queryClient";
+import { API_BASE, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { formatDate } from "@/lib/formatDate";
 import { formatNaira } from "@/lib/format";
 import { accountStanding } from "@/lib/accountTier";
-
-type Panel = "live" | "queue" | "training" | "lookup";
 
 const HANDOFF_TONE: Record<string, "info" | "warning" | "success" | "muted" | "destructive"> = {
   WAITING: "warning",
@@ -76,83 +74,6 @@ interface PreviewResult {
   wouldBeUsed: boolean;
 }
 
-export function SupportAiCentre({ adminUserId }: { adminUserId: string }) {
-  const [panel, setPanel] = useState<Panel>("live");
-
-  const { data: queue } = useQuery<{ handoffs: Handoff[]; counts: Record<string, number> }>({
-    queryKey: ["/api/admin/support/handoffs", "all"],
-    queryFn: async () => {
-      const res = await apiRequest("GET", "/api/admin/support/handoffs");
-      return await res.json();
-    },
-    refetchInterval: 20_000,
-  });
-  const waiting = queue?.counts?.WAITING ?? 0;
-
-  const { data: liveQueue } = useQuery<{ counts: Record<string, number> }>({
-    queryKey: ["/api/admin/support/live", "counts"],
-    queryFn: async () => (await apiRequest("GET", "/api/admin/support/live")).json(),
-    refetchInterval: 15_000,
-  });
-  const liveWaiting = liveQueue?.counts?.ESCALATION_PENDING ?? 0;
-
-  const PANELS: { key: Panel; label: string; icon: any; count?: number }[] = [
-    { key: "live", label: "Current live queue", icon: MessageSquare, count: liveWaiting || undefined },
-    { key: "queue", label: "Legacy handoffs", icon: Hand, count: waiting || undefined },
-    { key: "training", label: "Train the assistant", icon: BookOpen },
-    { key: "lookup", label: "Account lookup", icon: UserSearch },
-  ];
-
-  return (
-    <div className="space-y-5">
-      <div>
-        <h2 className="text-lg font-semibold">AI Support Centre</h2>
-        <p className="text-sm text-muted-foreground mt-1 max-w-2xl">
-          The assistant and the people behind it. Cases live in Support Center — this is for
-          customers waiting to speak to somebody, and for correcting what the assistant tells
-          them.
-        </p>
-      </div>
-
-      <div className="flex flex-wrap gap-2">
-        {PANELS.map((p) => {
-          const Icon = p.icon;
-          const active = panel === p.key;
-          return (
-            <button
-              key={p.key}
-              onClick={() => setPanel(p.key)}
-              data-testid={`tab-support-ai-${p.key}`}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors border ${
-                active
-                  ? "bg-primary-fill text-primary-foreground border-transparent"
-                  : "bg-card text-muted-foreground border-border/60 hover:text-foreground"
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              {p.label}
-              {p.count !== undefined && (
-                <span
-                  className={`px-1.5 py-0.5 rounded-md text-micro ${
-                    active ? "bg-black/20" : "bg-warning-surface text-warning"
-                  }`}
-                >
-                  {p.count}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
-
-      {panel === "live" && <SupportLiveChat adminUserId={adminUserId} />}
-      {panel === "queue" && <HandoffQueue adminUserId={adminUserId} />}
-      {panel === "training" && <KbTraining />}
-      {panel === "lookup" && <AccountLookup />}
-    </div>
-  );
-}
-
 const QUEUE_FILTERS = [
   { key: "WAITING", label: "Waiting" },
   { key: "CLAIMED", label: "Claimed" },
@@ -160,7 +81,7 @@ const QUEUE_FILTERS = [
   { key: "", label: "All" },
 ] as const;
 
-function HandoffQueue({ adminUserId }: { adminUserId: string }) {
+export function HandoffQueue({ adminUserId }: { adminUserId: string }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<string>("WAITING");
@@ -499,9 +420,172 @@ function Field({
   );
 }
 
+interface KbDocument {
+  id: number;
+  title: string;
+  filename: string;
+  kind: string;
+  bytes: number;
+  sections: number;
+  category: string | null;
+  created_at: string;
+}
+
+/**
+ * Training documents: drop a PDF, Word (.docx), Markdown or text file and the assistant learns
+ * from it. Each document is split into sections that are matched like hand-written answers.
+ */
+export function KbDocuments() {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [title, setTitle] = useState("");
+  const [category, setCategory] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [dragging, setDragging] = useState(false);
+
+  const { data, isLoading } = useQuery<{ documents: KbDocument[] }>({
+    queryKey: ["/api/admin/support/kb/documents"],
+    queryFn: async () => (await apiRequest("GET", "/api/admin/support/kb/documents")).json(),
+  });
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["/api/admin/support/kb/documents"] });
+
+  const upload = async () => {
+    if (!file) return;
+    setBusy(true);
+    try {
+      const body = new FormData();
+      body.append("file", file);
+      if (title.trim()) body.append("title", title.trim());
+      if (category.trim()) body.append("category", category.trim());
+      const url = "/api/admin/support/kb/documents";
+      const res = await fetch(`${API_BASE}${url}`, {
+        method: "POST",
+        body,
+        credentials: "include",
+        headers: { ...adminHeadersFor(url) },
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.message || "Could not add that document.");
+      toast({ title: "Document added", description: `${json.document?.sections ?? 0} sections are now part of the knowledge base.` });
+      setFile(null);
+      setTitle("");
+      setCategory("");
+      await refresh();
+    } catch (e: any) {
+      toast({ title: "Upload failed", description: e?.message, variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = useMutation({
+    mutationFn: async (id: number) => (await apiRequest("DELETE", `/api/admin/support/kb/documents/${id}`)).json(),
+    onSuccess: () => {
+      toast({ title: "Document removed" });
+      void refresh();
+    },
+  });
+
+  const docs = data?.documents ?? [];
+
+  return (
+    <div className="rounded-xl border border-border/60 bg-card p-4 space-y-3" data-testid="kb-documents">
+      <div>
+        <h3 className="text-sm font-bold">Training documents</h3>
+        <p className="text-xs text-muted-foreground mt-0.5">
+          Drop a PDF, Word (.docx), Markdown or text file: a policy, FAQ sheet or how-to guide. It is split into
+          sections the assistant can quote. Scanned PDFs without real text cannot be read.
+        </p>
+      </div>
+
+      <label
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          const f = e.dataTransfer.files?.[0];
+          if (f) setFile(f);
+        }}
+        className={`flex flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed p-6 text-center cursor-pointer ${
+          dragging ? "border-primary bg-primary/5" : "border-border"
+        }`}
+        data-testid="kb-dropzone"
+      >
+        <BookOpen className="w-5 h-5 text-muted-foreground" />
+        <span className="text-sm font-semibold">{file ? file.name : "Drop a file here, or click to choose"}</span>
+        <span className="text-xs text-muted-foreground">PDF, DOCX, MD or TXT, up to 10 MB</span>
+        <input
+          type="file"
+          accept=".pdf,.docx,.md,.markdown,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown"
+          className="hidden"
+          onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+          data-testid="kb-file-input"
+        />
+      </label>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <input
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder="Title (optional, defaults to the file name)"
+          className="rounded-md border border-border bg-background px-3 py-2 text-sm"
+        />
+        <input
+          value={category}
+          onChange={(e) => setCategory(e.target.value)}
+          placeholder="Category (optional), e.g. payment"
+          className="rounded-md border border-border bg-background px-3 py-2 text-sm"
+        />
+      </div>
+      <Button onClick={() => void upload()} disabled={!file || busy} data-testid="btn-kb-upload">
+        {busy ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Plus className="w-4 h-4 mr-2" />}
+        {busy ? "Reading document…" : "Add to knowledge base"}
+      </Button>
+
+      {isLoading ? (
+        <p className="text-sm text-muted-foreground">Loading…</p>
+      ) : docs.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No documents yet.</p>
+      ) : (
+        <ul className="divide-y divide-border/60">
+          {docs.map((d) => (
+            <li key={d.id} className="flex items-center gap-3 py-2" data-testid={`kb-doc-${d.id}`}>
+              <BookOpen className="w-4 h-4 text-muted-foreground shrink-0" />
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold truncate">{d.title}</p>
+                <p className="text-xs text-muted-foreground truncate">
+                  {d.filename} · {d.kind.toUpperCase()} · {d.sections} sections
+                  {d.category ? ` · ${d.category}` : ""} · added {new Date(d.created_at).toLocaleDateString("en-NG")}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.confirm(`Remove "${d.title}" and its ${d.sections} sections from the knowledge base?`)) {
+                    remove.mutate(d.id);
+                  }
+                }}
+                className="text-destructive p-1"
+                aria-label={`Remove ${d.title}`}
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 const BLANK = { question: "", answer: "", keywords: "", category: "", priority: 0 };
 
-function KbTraining() {
+export function KbTraining() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<number | "new" | null>(null);
@@ -857,7 +941,7 @@ function MatchPreview() {
   );
 }
 
-function AccountLookup() {
+export function AccountLookup() {
   const [accountNumber, setAccountNumber] = useState("");
   const [submitted, setSubmitted] = useState("");
 

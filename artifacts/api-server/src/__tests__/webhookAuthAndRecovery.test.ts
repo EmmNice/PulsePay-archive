@@ -1,27 +1,7 @@
-// The incident: valid 9PSB upgrade notifications refused at the door, and the trail that could not
-// explain why.
-//
-// ## What actually happened
-//
-// Seventeen deliveries were recorded `rejected_bad_auth` between 13 Aug and 16 Sep, including a real
-// Tier 2 approval on 15 Sep. The credentials WERE configured — an unset credential answers 503 before
-// any row is written — so it was a byte-level MISMATCH, not an absence. No code fixed it; the rejections
-// simply stopped after 16 Sep, which is what an environment-variable correction plus a redeploy looks
-// like.
-//
-// Three faults made that hard to see, and each has a test here:
-//
-//   1. the expected credential was snapshotted at module load, so correcting the variable did nothing
-//      until the process restarted — and an operator watching the next delivery still fail had no way to
-//      know that;
-//   2. the REASON for a rejection existed only as a stdout line, so the database kept the fact and lost
-//      the cause, and by the time anyone looked the logs had rotated;
-//   3. the receipt row could never be updated again, so a stale `rejected_bad_auth` outlived the broken
-//      credential by two weeks and read as though the retry had failed too.
-//
-// The comparison itself is deliberately NOT relaxed. Trimming the expected value would change what
-// matches, and if the provider is configured with the same stray character then trimming breaks a
-// working handshake instead of fixing a broken one.
+// 9PSB webhook Basic auth: the expected credential is read live, rejection reasons reach the audit
+// trail without secrets, and a rejected delivery stays recoverable.
+// The comparison stays byte-exact. If 9PSB is configured with the same stray character, trimming
+// our side would break a working handshake.
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 
@@ -62,10 +42,7 @@ afterEach(() => {
 
 describe("the expected credential is read live, not snapshotted at import", () => {
   it("accepts a credential corrected after the module was loaded", () => {
-    /*
-     * The trap that made the incident hard to end. The expected values were module-level constants, so
-     * a corrected variable did nothing until a restart — and nothing said so.
-     */
+    /* A corrected env variable must take effect without a restart. */
     expect(verifyPsbWebhookBasicAuth(basic("new-user", "new-pass"))).toBe(false);
 
     process.env.PSB_WEBHOOK_USERNAME = "new-user";
@@ -98,10 +75,7 @@ describe("our own stray whitespace is reported, never silently trimmed", () => {
   });
 
   it("does NOT start accepting a credential because of it", () => {
-    /*
-     * The tempting "fix" that would have been a bug. If 9PSB are configured with the same trailing
-     * character, trimming our side breaks a working handshake. The operator is told and decides.
-     */
+    /* Trimming could break a working handshake if 9PSB has the same character, so only warn. */
     process.env.PSB_WEBHOOK_PASSWORD = "secret\n";
     expect(verifyPsbWebhookBasicAuth(basic("pulsepay-psb-webhook", "secret"))).toBe(false);
     expect(verifyPsbWebhookBasicAuth(basic("pulsepay-psb-webhook", "secret\n"))).toBe(true);
@@ -147,7 +121,6 @@ describe("the reason a rejection happened is recordable, and carries no secret",
 describe("the rejection is written to the audit trail, not only to stdout", () => {
 
   it("puts the reason in the security event", () => {
-    // The database kept "authentication failed" and lost the cause. Seventeen times.
     expect(HANDLER).toMatch(/describeAuthFailure\?\.\(ctx\)/);
     expect(HANDLER).toMatch(/details:\s*\n?\s*`\$\{provider\.name\} inbound webhook authentication failed`/);
   });
@@ -166,10 +139,8 @@ describe("a rejected delivery leaves the customer recoverable", () => {
 
   it("writes no mutex row, so a retry is not deduplicated away as a replay", () => {
     /*
-     * The property that makes recovery possible at all. Authentication fails at step 2 and returns
-     * immediately; the idempotency mutex is step 3. So the provider's own reference is never locked, and
-     * a later legitimate delivery of the same event claims it normally — which is exactly what happened
-     * on 28 Sep.
+     * Auth fails and returns before the idempotency mutex is taken, so the provider reference is never
+     * locked and a later valid delivery of the same event is processed normally.
      */
     const authFail = HANDLER.indexOf('markReceipt("rejected_bad_auth")');
     const mutexInsert = HANDLER.indexOf("webhook_logs mutex");
@@ -177,17 +148,15 @@ describe("a rejected delivery leaves the customer recoverable", () => {
     const between = HANDLER.slice(authFail, authFail + 2200);
     expect(between).toMatch(/res\.status\(401\)/);
     expect(between).toMatch(/return;/);
-    // And nothing between the rejection and the return touches a wallet or a tier.
+    // Nothing between the rejection and the return may touch a wallet or a tier.
     expect(between).not.toMatch(/creditWallet|applyAccountUpgrade|kyc_tier/);
     void mutexInsert;
   });
 
   it("updates the receipt on a redelivery instead of silently doing nothing", () => {
     /*
-     * The receipt ref is deterministic for an upgrade, so a second delivery collided on the unique
-     * index. The duplicate was swallowed, the id stayed null, and `markReceipt` became a no-op for the
-     * whole request — which is why a 15 Sep `rejected_bad_auth` was still the only evidence after the
-     * 28 Sep delivery succeeded.
+     * Upgrade receipt refs are deterministic, so a redelivery hits the unique index. It must upsert,
+     * or `markReceipt` becomes a no-op and a stale `rejected_bad_auth` remains.
      */
     expect(HANDLER).toMatch(/onConflictDoUpdate/);
     const upsert = HANDLER.slice(HANDLER.indexOf("onConflictDoUpdate") - 400, HANDLER.indexOf("onConflictDoUpdate") + 400);
@@ -196,7 +165,7 @@ describe("a rejected delivery leaves the customer recoverable", () => {
   });
 
   it("keeps the receipt in its own key space, so it can never become a lock", () => {
-    // A receipt must never be able to block or permit a redelivery. The prefix guarantees it.
+    // The prefix stops a receipt from blocking or permitting a redelivery.
     expect(HANDLER).toMatch(/eventRef: `receipt_\$\{earlyRef\}`/);
   });
 });

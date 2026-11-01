@@ -123,8 +123,8 @@ export default function Transfer() {
 
   /*
    * The PulsePay-to-PulsePay fee, as the server quotes it under the admin-configured rule (free, or
-   * N free a day then a fee). Display only — the server charges what it decides. A server without
-   * PulsePay pricing answers with bank brackets, not marked `transferType: "pulsepay"`: that means free.
+   * N free a day then a fee). Display only; the server charges what it decides. An answer not marked
+   * `transferType: "pulsepay"` (bank brackets from a server without PulsePay pricing) means free.
    */
   const [p2pPreview, setP2pPreview] = useState<{ fee: number; summary: string | null } | null>(null);
   useEffect(() => {
@@ -1049,7 +1049,7 @@ export default function Transfer() {
                             className={`w-full text-left px-4 py-2.5 text-sm hover:bg-muted/60 transition-colors flex items-center gap-3 ${selectedBank === b.code ? "bg-primary/5 font-semibold text-primary" : ""}`}
                           >
                             {}
-                            <BankLogo code={b.code} name={b.name} size="sm" decorative />
+                            <BankLogo code={b.code} name={b.name} logoUrl={(b as any).logoUrl} size="sm" decorative />
                             <span className="min-w-0 flex-1 truncate">{b.name}</span>
                             {selectedBank === b.code && <CheckCircle2 className="w-4 h-4 text-primary shrink-0" />}
                           </button>
@@ -1102,7 +1102,7 @@ export default function Transfer() {
                     if (transferType === "internal") setInternalAmount(raw);
                     else setExternalAmount(raw);
                   }}
-                  className="w-full h-16 text-3xl font-bold pl-10 pr-4 rounded-xl border border-border/60 bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary tracking-tight"
+                  className="w-full h-16 text-3xl font-bold pl-10 pr-4 rounded-xl border border-border/60 bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
                   data-testid="input-amount"
                 />
               </div>

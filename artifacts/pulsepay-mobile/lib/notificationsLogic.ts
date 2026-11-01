@@ -63,8 +63,16 @@ export const NOTIFICATION_ROUTES: Readonly<Record<string, string>> = {
   '/vaults': '/vault',
   '/vault': '/vault',
   '/referrals': '/referrals',
+  '/scheduled-transfers': '/scheduled-transfers',
+  '/money-manager': '/money-manager',
+  '/money-manager/bills': '/money-manager/bills',
+  '/money-manager/budgets': '/money-manager/budgets',
+  '/money-manager/analytics': '/money-manager/analytics',
+  '/money-manager/salary': '/money-manager/salary',
   '/settings': '/settings',
   '/kyc': '/kyc',
+  '/support': '/support',
+  '/support/tickets': '/support/tickets',
 };
 
 export const NOTIFICATION_FALLBACK_ROUTE = '/(tabs)';
@@ -76,8 +84,13 @@ export function resolveNotificationRoute(data: unknown): string {
   if (typeof url !== 'string') return NOTIFICATION_FALLBACK_ROUTE;
 
   const normalised = url.replace(/\?.*$/, '').replace(/\/+$/, '') || '/';
+  // A support case is the one route with an id in it. Only the reference shape is accepted.
+  if (SUPPORT_CASE_PATH.test(normalised)) return normalised;
   return NOTIFICATION_ROUTES[normalised] ?? NOTIFICATION_FALLBACK_ROUTE;
 }
+
+const SUPPORT_CASE_PATH = /^\/support\/PP-\d{6}$/;
+const CASE_REFERENCE = /\bPP-\d{6}\b/;
 
 export type ChannelImportance = 'max' | 'high' | 'default' | 'low';
 
@@ -210,6 +223,28 @@ export function resolveCallToAction(
     return { kind: 'external', url: target };
   }
   return null;
+}
+
+/**
+ * What the button under a notification does. The sender's own call to action wins. Otherwise a
+ * support notice opens its case, and a notice whose type has a home screen opens that. Anything
+ * else gets no button: the full message in the sheet is the whole notice.
+ */
+export function actionForNotification(
+  item: InboxNotification,
+): { label: string; kind: 'internal'; route: string } | { label: string; kind: 'external'; url: string } | null {
+  const own = resolveCallToAction(item);
+  if (own) return { label: item.actionLabel!.trim(), ...own };
+
+  if ((item.type ?? '').toLowerCase() === 'support') {
+    const reference = `${item.title} ${item.body}`.match(CASE_REFERENCE)?.[0];
+    return reference
+      ? { label: 'View case', kind: 'internal', route: `/support/${reference}` }
+      : { label: 'Open support', kind: 'internal', route: '/support/tickets' };
+  }
+  const route = notificationRouteForType(item.type);
+  if (route === NOTIFICATION_INBOX_FALLBACK_ROUTE) return null;
+  return { label: 'Open', kind: 'internal', route };
 }
 
 const ROUTE_BY_TYPE: Readonly<Record<string, string>> = {

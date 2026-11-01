@@ -94,9 +94,9 @@ export default function CreateTicketScreen() {
       }),
     onSuccess: async (ticket) => {
       /*
-       * Files go up after the report exists, one at a time, to the report's own endpoint — which
-       * checks the report is this customer's. A file that fails does not lose the report: the case
-       * screen says so and offers to attach it again.
+       * Files upload one at a time after the report exists, to the report's own endpoint, which
+       * checks the report is this customer's. A failed file does not lose the report; the case
+       * screen offers to attach it again.
        */
       let failed = 0;
       for (const file of files) {
@@ -385,7 +385,7 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   selectedCategoryLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5 },
-  selectedCategoryValue: { fontFamily: 'Outfit_600SemiBold', fontSize: 15, marginTop: 1 },
+  selectedCategoryValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15, marginTop: 1 },
   changeLink: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
   hint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17 },
   issueList: { gap: 8 },

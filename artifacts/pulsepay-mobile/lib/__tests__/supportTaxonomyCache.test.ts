@@ -36,7 +36,7 @@ describe('the taxonomy is allowed onto disk', () => {
 });
 
 describe('both support screens read the spec rather than a copy of it', () => {
-  const SCREENS = ['app/support/index.tsx', 'app/support/create.tsx'];
+  const SCREENS = ['app/support/create.tsx'];
 
   it('takes key, path and staleness from the shared constant', () => {
     for (const rel of SCREENS) {

@@ -14,7 +14,6 @@ const SCREENS = [
   'app/(tabs)/index.tsx',
   'app/(tabs)/cards.tsx',
   'app/(tabs)/money.tsx',
-  'app/support/index.tsx',
   'app/support/tickets.tsx',
   'app/subscriptions.tsx',
   'app/transactions.tsx',

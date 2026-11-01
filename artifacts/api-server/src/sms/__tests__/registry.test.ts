@@ -78,13 +78,14 @@ describe("an unresolvable provider resolves to null, never to a fallback", () =>
     expect(problem).toContain("termii");
   });
 
-  it("explains an ANNOUNCED-but-unimplemented name differently", () => {
+  it("treats the retired vtpass name as an ordinary unsupported provider", () => {
     process.env.SMS_PROVIDER = "vtpass";
+    expect(ANNOUNCED_SMS_PROVIDERS).not.toContain("vtpass");
+    expect(activeSmsProvider()).toBeNull();
     const problem = activeSmsProviderProblem()!;
-    expect(problem).toMatch(/announced but not implemented/);
-    expect(problem).toMatch(/separate product/);
-    expect(problem).toMatch(/X-Token/);
-    expect(problem).toMatch(/SMS_PROVIDER=termii/);
+    expect(problem).toContain('SMS_PROVIDER="vtpass" is not a supported SMS provider');
+    expect(problem).toContain("termii");
+    expect(problem).not.toMatch(/announced but not implemented/);
   });
 
   it("reports no problem when the configured provider resolves", () => {

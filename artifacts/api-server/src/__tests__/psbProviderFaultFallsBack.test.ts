@@ -82,7 +82,7 @@ beforeEach(() => {
   getTopupStatus.mockReset();
 });
 
-describe("a 401/403 from 9PSB reports unconfigured, so the chain reaches VTpass", () => {
+describe("a 401/403 from 9PSB reports unconfigured, so the chain reaches Flutterwave", () => {
   it.each(["401", "403"])("responseCode %s → unconfigured, and NO refund", async (code) => {
     purchaseData.mockRejectedValue(vasError(code, "Unauthorized"));
 

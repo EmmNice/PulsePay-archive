@@ -1,30 +1,39 @@
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, lt, sql } from "drizzle-orm";
 import { contactVerifications, users } from "@workspace/db";
 import { db } from "./db.js";
-import { sendEmail, otpEmailHtml } from "./email.js";
+import { sendEmail, codeEmailHtml, otpEmailHtml } from "./email.js";
 import { emailConfig } from "./email/config.js";
 import { sendSms, smsDeliverable, smsOtp } from "./sms.js";
 import { recordProviderFailure } from "./providerDiag.js";
 import { logSecurityEvent } from "./securityTelemetry.js";
 import { isTestModeAllowed } from "./env.js";
 
-export type Channel = "EMAIL" | "PHONE" | "PIN_RESET";
+export type Channel = "EMAIL" | "PHONE" | "PIN_RESET" | "PIN_RESET_SMS" | "PIN_CHANGE" | "PIN_CHANGE_SMS" | "SECURITY_RECOVERY" | "DURESS_REMOVE" | "DURESS_REMOVE_SMS";
 
-const EMAIL_CHANNELS: readonly Channel[] = ["EMAIL", "PIN_RESET"];
+const EMAIL_CHANNELS: readonly Channel[] = ["EMAIL", "PIN_RESET", "PIN_CHANGE", "SECURITY_RECOVERY", "DURESS_REMOVE"];
 
-const EMAIL_SUBJECTS: Record<"EMAIL" | "PIN_RESET", string> = {
+type EmailCodeChannel = "EMAIL" | "PIN_RESET" | "PIN_CHANGE" | "SECURITY_RECOVERY" | "DURESS_REMOVE";
+
+const EMAIL_SUBJECTS: Record<EmailCodeChannel, string> = {
   EMAIL: "Your PulsePay verification code",
-  PIN_RESET: "PulsePay — Transfer PIN Reset Code",
+  PIN_RESET: "Reset your PulsePay transaction PIN",
+  PIN_CHANGE: "Change your PulsePay transaction PIN",
+  SECURITY_RECOVERY: "Recover your PulsePay account",
+  DURESS_REMOVE: "Remove your PulsePay duress PIN",
 };
 
 export const CODE_TTL_MS = 10 * 60 * 1000;
 
 export const MAX_ATTEMPTS = 5;
 
+/**
+ * Phone verification is required only when a code can reach the customer: an SMS provider (Termii)
+ * is configured, or the sandbox code is active outside production. Otherwise the step is skipped.
+ */
 export function phoneVerificationEnforced(): boolean {
-  return true;
+  return smsDeliverable() || sandboxPhoneCode() !== null;
 }
 
 export function sandboxPhoneCode(): string | null {
@@ -83,8 +92,10 @@ export async function issueCode(opts: {
     const result = await sendEmail({
       to: destination,
       from: emailConfig.securityFrom,
-      subject: EMAIL_SUBJECTS[channel as "EMAIL" | "PIN_RESET"],
-      html: otpEmailHtml(opts.firstName?.trim() || "there", code),
+      subject: EMAIL_SUBJECTS[channel as EmailCodeChannel],
+      html: channel === "EMAIL"
+        ? otpEmailHtml(opts.firstName?.trim() || "there", code)
+        : codeEmailHtml(channel as "PIN_RESET" | "PIN_CHANGE" | "SECURITY_RECOVERY" | "DURESS_REMOVE", opts.firstName?.trim() || "there", code),
     });
     if (!result.ok) {
       recordProviderFailure("email", "sendVerificationCode", {
@@ -176,22 +187,20 @@ export async function verifyCode(opts: {
   if (new Date() > record.expiresAt) {
     return { ok: false, code: "EXPIRED", message: "That code has expired. Request a new one." };
   }
-  if (record.attempts >= MAX_ATTEMPTS) {
-    return {
-      ok: false,
-      code: "TOO_MANY_ATTEMPTS",
-      message: "Too many incorrect attempts. Request a new code.",
-    };
-  }
+  const tooMany: VerifyOutcome = {
+    ok: false,
+    code: "TOO_MANY_ATTEMPTS",
+    message: "Too many incorrect attempts. Request a new code.",
+  };
+  if (record.attempts >= MAX_ATTEMPTS) return tooMany;
 
   const submitted = String(opts.code).trim();
 
   const sandboxCode = opts.channel === "PHONE" ? sandboxPhoneCode() : null;
   if (sandboxCode && submitted === sandboxCode) {
-    await db
-      .update(contactVerifications)
-      .set({ consumedAt: new Date() })
-      .where(eq(contactVerifications.id, record.id));
+    if (!(await consume(record.id))) {
+      return { ok: false, code: "NO_CODE", message: "No verification code is pending. Request a new one." };
+    }
     logSecurityEvent("phone_verified_via_sandbox_code", {
       userId: opts.userId,
       severity: "high",
@@ -202,14 +211,23 @@ export async function verifyCode(opts: {
     return { ok: true };
   }
 
+  // Count the attempt before comparing, so parallel guesses cannot exceed MAX_ATTEMPTS.
+  const [claimed] = await db
+    .update(contactVerifications)
+    .set({ attempts: sql`${contactVerifications.attempts} + 1` })
+    .where(
+      and(
+        eq(contactVerifications.id, record.id),
+        isNull(contactVerifications.consumedAt),
+        lt(contactVerifications.attempts, MAX_ATTEMPTS),
+      ),
+    )
+    .returning({ attempts: contactVerifications.attempts });
+  if (!claimed) return tooMany;
+
   const matches = await bcrypt.compare(submitted, record.codeHash);
   if (!matches) {
-    const [updated] = await db
-      .update(contactVerifications)
-      .set({ attempts: sql`${contactVerifications.attempts} + 1` })
-      .where(eq(contactVerifications.id, record.id))
-      .returning({ attempts: contactVerifications.attempts });
-    const attemptsLeft = Math.max(0, MAX_ATTEMPTS - (updated?.attempts ?? record.attempts + 1));
+    const attemptsLeft = Math.max(0, MAX_ATTEMPTS - claimed.attempts);
     return {
       ok: false,
       code: "INCORRECT",
@@ -218,11 +236,20 @@ export async function verifyCode(opts: {
     };
   }
 
-  await db
+  if (!(await consume(record.id))) {
+    return { ok: false, code: "NO_CODE", message: "No verification code is pending. Request a new one." };
+  }
+  return { ok: true };
+}
+
+/** Mark a code used. False if another request already used it. */
+async function consume(id: number): Promise<boolean> {
+  const rows = await db
     .update(contactVerifications)
     .set({ consumedAt: new Date() })
-    .where(eq(contactVerifications.id, record.id));
-  return { ok: true };
+    .where(and(eq(contactVerifications.id, id), isNull(contactVerifications.consumedAt)))
+    .returning({ id: contactVerifications.id });
+  return rows.length > 0;
 }
 
 export async function hasLiveCode(userId: string, channel: Channel): Promise<boolean> {
@@ -260,4 +287,17 @@ export async function advanceIfContactsVerified(userId: string): Promise<string>
 
   await db.update(users).set({ onboardingStep: "PROFILE", updatedAt: new Date() }).where(eq(users.id, userId));
   return "PROFILE";
+}
+
+/**
+ * Move a customer on from the phone step when phone verification is not being enforced: they
+ * verified their email and were left waiting for an SMS that could not be sent. Returns the user
+ * with the step they are now on. Does nothing while verification is enforced.
+ */
+export async function releaseSkippedPhoneStep<T extends { id: string; onboardingStep?: string | null; isVerified?: boolean | null }>(
+  user: T,
+): Promise<T> {
+  if (phoneVerificationEnforced() || user.onboardingStep !== "VERIFY" || !user.isVerified) return user;
+  const next = await advanceIfContactsVerified(user.id);
+  return { ...user, onboardingStep: next };
 }

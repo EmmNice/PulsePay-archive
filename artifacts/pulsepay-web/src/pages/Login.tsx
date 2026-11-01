@@ -5,6 +5,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
+import { API_BASE } from "@/lib/apiBase";
 import { announceAuthTransition } from "@/lib/authEpoch";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,25 +22,10 @@ import { motion } from "framer-motion";
 const OTP_SECONDS = 5 * 60;
 
 /**
- * "for the next 24 hours" / " for about 3h 20m" — the tail of the lock sentence.
+ * The tail of the lock sentence, such as " for about 3h 20m", with a leading space.
  *
- * Returns a leading space so it reads naturally when appended, and an empty string when
- * the lock has already expired, in which case the sentence stops short rather than
- * claiming a negative duration.
- */
-/*
- * Driven by `retryAfterSeconds`, not by an absolute `lockedUntil` timestamp.
- *
- * The server used to send `lockedUntil` (and `requiresFacialVerification`) on the
- * lockout response. It no longer does, and that removal was a security fix rather
- * than a tidy-up: an email address with no account behind it has no lock
- * timestamp and no facial baseline, so those two fields appeared only for real
- * accounts. Five failed requests against any address therefore revealed whether
- * PulsePay has a customer at it — the login endpoint goes to considerable
- * lengths elsewhere to prevent exactly that.
- *
- * `retryAfterSeconds` is sent identically whether or not the account exists, so
- * it is the field this banner can rely on.
+ * Returns an empty string once the lock has expired. Uses `retryAfterSeconds` because the server
+ * sends it whether or not the account exists; `lockedUntil` would reveal registered emails.
  */
 function formatLockWindow(retryAfterSeconds: number | null): string {
   if (retryAfterSeconds === null || !Number.isFinite(retryAfterSeconds)) {
@@ -150,13 +136,8 @@ function BrandPanel() {
               <Lock className="w-4 h-4 text-primary-foreground/80" />
             </div>
             {/*
-              NOT a compliance badge. This read "PCI-DSS Compliant", which PulsePay has never
-              been assessed for — there is no AOC, SAQ or QSA attestation anywhere in this
-              repo, and the only PCI-named endpoint is an unbuilt admin stub. Claiming a
-              certification you do not hold is the one statement on an auth page that a
-              customer cannot check and a regulator can. What is true is the handling: the PAN
-              is stored AES-256-GCM encrypted and the CVV is destroyed rather than retained
-              (`migrate_card_pci.ts`).
+              Not a compliance badge: PulsePay holds no PCI-DSS attestation. The PAN is stored
+              AES-256-GCM encrypted and the CVV is not retained (`migrate_card_pci.ts`).
             */}
             <span className="text-sm text-primary-foreground/70 font-medium">Card details encrypted</span>
           </div>
@@ -179,35 +160,24 @@ export default function Login() {
   const queryClient = useQueryClient();
   const [showPassword, setShowPassword] = useState(false);
   /**
-   * The 24-hour sign-in lock, and which recovery path applies.
-   *
-   * `recovery` matters: the block used to be 30 minutes with password reset as the way
-   * back, and the banner told everyone to email support regardless. It is now a day
-   * long, and for a customer with a verified identity the way back is a face check —
-   * so the banner has to know which of the two it is offering.
+   * The 24-hour sign-in lock, and whether recovery is a password reset or support.
    */
   const [loginBlock, setLoginBlock] = useState<{
     retryAfterSeconds: number | null;
     recovery: "facial_verification" | "password_reset" | "support";
   } | null>(null);
   /**
-   * Attempts left before the lock, straight from the server.
+   * Attempts left before the lock, from the server.
    *
-   * Safe to display because the server counts failures for every address tried,
-   * including ones with no account behind them — see loginAttempts.ts. Before that,
-   * showing this number would have told an attacker which emails are registered.
+   * Safe to show because the server counts failures for every address, registered or not (see loginAttempts.ts).
    */
   const [attemptsRemaining, setAttemptsRemaining] = useState<number | null>(null);
   /** Set when the server requires a face check before the password will work again. */
   const [facialUnlock, setFacialUnlock] = useState<{ userId: string; maskedEmail: string } | null>(null);
   const [facialError, setFacialError] = useState<string | null>(null);
   /*
-   * `cbnCeiling` says whether verifying will actually apply the ₦20,000 / 24-hour limit.
-   *
-   * The notice used to be unconditional, so it was shown to every customer who reached this
-   * screen — including the majority for whom no limit was coming, because their bound device
-   * had not changed and PulsePay had simply failed to recognise the request. A regulatory
-   * warning that appears whether or not the regulation applies is one people learn to skip.
+   * `cbnCeiling` says whether verifying will apply the CBN ₦20,000 / 24-hour limit, so the notice
+   * is only shown when it applies.
    */
   const [reactivation, setReactivation] = useState<{ userId: string; maskedEmail: string; cbnCeiling: boolean } | null>(null);
   const [otpValue, setOtpValue] = useState("");
@@ -216,6 +186,15 @@ export default function Login() {
   const [otpExpired, setOtpExpired] = useState(false);
 
   const [deviceId] = useState<string>(() => getOrCreateDeviceId());
+  /*
+   * Emergency Lock: after the right password the server asks for a live selfie (bytID, in a new
+   * tab) compared with the BVN/NIN photo. A pass unlocks the account and we sign in again with the
+   * details still in the form. No face reference: PulsePay support confirms identity instead.
+   */
+  const [lockFace, setLockFace] = useState<{ attemptsLeft: number; waiting: boolean; error: string | null } | null>(null);
+  const [lockSupport, setLockSupport] = useState<string | null>(null);
+  // Support has opened an unlock: the customer confirms the emailed code; staff then finish it.
+  const [lockSupportCode, setLockSupportCode] = useState<{ message: string; code: string; error: string | null; done: string | null; busy: boolean } | null>(null);
 
   const form = useForm<LoginForm>({
     resolver: zodResolver(loginSchema),
@@ -252,12 +231,20 @@ export default function Login() {
       return res.json();
     },
     onSuccess: (data) => {
+      if (data?.code === "EMERGENCY_LOCK_SUPPORT_VERIFY") {
+        setLockSupportCode({ message: data.message ?? "Enter the 6-digit code we just emailed you.", code: "", error: null, done: null, busy: false });
+        return;
+      }
+      if (data?.code === "EMERGENCY_LOCK_FACE_REQUIRED") {
+        setLockSupport(null);
+        setLockFace({ attemptsLeft: typeof data.attemptsLeft === "number" ? data.attemptsLeft : 3, waiting: false, error: null });
+        return;
+      }
       if (data?.code === "REQUIRES_REACTIVATION") {
         setReactivation({
           userId: data.userId,
           maskedEmail: data.maskedEmail,
-          // Absent on an older server build; treated as "limit applies", matching the
-          // server-side default for a challenge issued before the field existed.
+          // Older servers omit it; treat that as "limit applies", matching the server default.
           cbnCeiling: data.cbnCeiling !== false,
         });
         setOtpSecondsLeft(OTP_SECONDS);
@@ -265,45 +252,11 @@ export default function Login() {
         return;
       }
       /*
-       * ── A full document load, not a client-side navigate ──────────────────────
-       *
-       * SECURITY. Signing out of one account and into another showed the PREVIOUS
-       * customer's balance, account number and transactions for a moment before the new
-       * customer's data replaced them. Reported by the product owner switching between
-       * their own two accounts; on a shared device it would be one customer reading
-       * another's finances.
-       *
-       * TWO INDEPENDENT mechanisms cause it, and clearing the cache addresses only the
-       * first. Both are demonstrated against the real library in
-       * `src/__tests__/query-cache-leak.test.ts`:
-       *
-       *  1. `queryClient` defaults set `staleTime: 5min` and `gcTime: 30min`, so a
-       *     freshly mounted component in the NEW session reads the previous session's
-       *     entry as `status: "success"`, `isStale: false` — and issues no refetch at
-       *     all. Not a flash: the wrong customer's balance simply stays there. This one
-       *     IS fixed by `queryClient.clear()`.
-       *  2. `placeholderData: (previousData) => previousData` is a GLOBAL default, and
-       *     that value is held by the query OBSERVER, not the cache entry. A component
-       *     that stays MOUNTED across the transition keeps reporting its last result
-       *     after `clear()` — measurably, with `isPlaceholderData: false` and
-       *     `status: "success"`, i.e. presented as current data for an account that has
-       *     just been logged out — and `placeholderData` then extends that through the
-       *     whole of the next fetch. `clear()` does NOT fix this one.
-       *
-       * `clear()` alone therefore cannot fix this while any component is mounted, and
-       * `placeholderData` is load-bearing elsewhere (it is what stops metric cards
-       * flashing to zero on every background refetch), so removing it globally would
-       * trade a security bug for a visible regression on every screen.
-       *
-       * Replacing the JS heap removes the whole class of problem: no cache entry, no
-       * observer, no retained module state can survive it. It is also exactly what LOGOUT
-       * already does (`use-auth.ts` uses `window.location.replace`), which is why the leak
-       * was invisible for the deliberate logout-then-login path and appeared on the ones
-       * that stay client-side — a 401 session expiry, or the logout error path.
-       *
-       * The cost is one page load on sign-in, on a bundle that is cached and 690 KB rather
-       * than the 760 KB it was. `replace` rather than `assign` so the login screen does not
-       * sit in history behind an authenticated session.
+       * Full document load, not a client-side navigate, so no data from a previous session can show.
+       * `queryClient.clear()` handles the `staleTime` cache hit but not the other leak: mounted observers
+       * keep their last result, and the global `placeholderData` default carries it through the next
+       * fetch (see `src/__tests__/query-cache-leak.test.ts`). Logout in `use-auth.ts` does the same.
+       * `replace` keeps the login screen out of history.
        */
       queryClient.setQueryData(["/api/auth/user"], data);
       announceAuthTransition();
@@ -317,16 +270,9 @@ export default function Login() {
       if (code === "LOGIN_BLOCKED") {
         setAttemptsRemaining(null);
         /*
-         * `data.requiresFacialVerification` is deliberately no longer read.
-         *
-         * The server stopped sending it, along with `lockedUntil`, because neither
-         * can exist for an address with no account — so their presence identified
-         * real accounts in five requests. A customer who additionally owes a face
-         * check is now told so on a SEPARATE response
-         * (`FACIAL_VERIFICATION_REQUIRED`, handled just below) which the server
-         * only sends once a correct password has been presented. That is a better
-         * place for it anyway: it carries a userId, and it should not be handed to
-         * somebody who has not authenticated.
+         * The server no longer sends `requiresFacialVerification` or `lockedUntil`, which would reveal
+         * registered emails. A face check is signalled by `FACIAL_VERIFICATION_REQUIRED` below,
+         * sent only after a correct password.
          */
         setLoginBlock({
           retryAfterSeconds:
@@ -336,11 +282,15 @@ export default function Login() {
         return;
       }
 
+      if (code === "EMERGENCY_LOCK_SUPPORT_REQUIRED") {
+        setLockFace(null);
+        setLockSupport(message);
+        return;
+      }
+
       if (code === "FACIAL_VERIFICATION_REQUIRED") {
         /*
-         * The lock has expired but the password alone no longer restores access. Take
-         * the customer straight to the face check rather than reporting a failure —
-         * from their point of view this is the next step, not an error.
+         * The lock has expired but access needs a face check; go straight to it rather than showing an error.
          */
         setLoginBlock(null);
         setAttemptsRemaining(null);
@@ -350,8 +300,7 @@ export default function Login() {
       }
 
       if (code === "INVALID_CREDENTIALS") {
-        // The message already carries the countdown; the banner renders it, and the
-        // number drives the colour.
+        // The message carries the countdown; the number sets the banner colour.
         setAttemptsRemaining(typeof data.attemptsRemaining === "number" ? data.attemptsRemaining : null);
         toast({ title: "Sign-in failed", description: message, variant: "destructive" });
         return;
@@ -371,16 +320,15 @@ export default function Login() {
           variant: "destructive",
         });
       } else {
-        toast({ title: "Login failed", description: message, variant: "destructive" });
+        toast({ title: "Sign-in failed", description: message, variant: "destructive" });
       }
     },
   });
 
   /**
-   * Restore access with a face check, after a lockout has expired.
+   * Restore access with a face check after a lockout has expired.
    *
-   * A pass clears the gate; it does NOT sign the customer in. They still enter their
-   * password, which is the whole point of a second factor.
+   * A pass clears the gate but does not sign the customer in; they still enter their password.
    */
   const facialUnlockMutation = useMutation({
     mutationFn: async (image: string) => {
@@ -427,21 +375,9 @@ export default function Login() {
       try { localStorage.setItem("pulsepay_device_verified", "true"); } catch (_) {}
       queryClient.setQueryData(["/api/auth/user"], user);
       /*
-       * Hand the toast to the next document before replacing this one.
-       *
-       * This is an auth boundary, so it must replace the document rather than navigate
-       * within it — see the note on the password path above. But a reload discards a
-       * pending toast, and when a cap IS in force this message is not decoration: it tells
-       * the customer a ₦20,000 daily limit applies for the next 24 hours, which is a
-       * regulatory restriction they would otherwise discover by having a transfer refused.
-       *
-       * When no cap is in force the description must not claim one. This copy was
-       * unconditional, so a customer who merely re-verified a device they already owned was
-       * told their account had been limited when it had not — and then found their transfers
-       * working normally, which teaches them the warning means nothing.
-       *
-       * `sessionStorage` rather than a query param so it cannot be re-triggered by sharing
-       * or re-opening the URL, and it is read once and deleted.
+       * Pass the toast to the next document, since this auth boundary replaces the document and a
+       * reload drops pending toasts. Only mention the ₦20,000 daily limit when a cap is in force.
+       * `sessionStorage`, not a query param, so it is read once and cannot be replayed from the URL.
        */
       try {
         sessionStorage.setItem(
@@ -454,7 +390,7 @@ export default function Login() {
           }),
         );
       } catch (_) {
-        /* Private mode with storage disabled — the reload still has to happen. */
+        /* Storage disabled, for example in private mode; still reload. */
       }
       announceAuthTransition();
       window.location.replace("/");
@@ -462,11 +398,8 @@ export default function Login() {
     onError: (err: any) => {
       const code = (err as any).code;
       if (code === "REACTIVATION_NOT_STARTED") {
-        // The server no longer identifies the account from the request body — it
-        // uses the session written when the password was accepted. If that has
-        // gone (expired, or the browser dropped the cookie), the only way on is
-        // to sign in again, so return to the password form rather than leaving
-        // the customer retyping a code that can never work.
+        // The server identifies the account from the session set when the password was accepted.
+        // If that session has gone, return to the password form.
         setReactivation(null);
         setOtpValue("");
         setOtpError("");
@@ -485,7 +418,128 @@ export default function Login() {
     },
   });
 
-  // ── Screen: Facial verification to restore access after a lockout ───────────
+  // Screen: facial verification to restore access after a lockout.
+  async function lockedPost(path: string): Promise<{ status: number; body: any }> {
+    const r = await fetch(`${API_BASE}${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", credentials: "include" });
+    return { status: r.status, body: await r.json().catch(() => ({})) };
+  }
+
+  async function startLockFace() {
+    if (!lockFace) return;
+    const tab = window.open("about:blank", "_blank");
+    setLockFace({ ...lockFace, waiting: true, error: null });
+    const start = await lockedPost("/api/auth/locked/face/start").catch(() => ({ status: 0, body: {} as any }));
+    if (start.status !== 201 || typeof start.body.captureUrl !== "string") {
+      tab?.close();
+      if (start.body?.code === "SIGN_IN_AGAIN") { setLockFace(null); toast({ title: "Sign in again", description: start.body.message }); return; }
+      setLockFace((f) => f && { ...f, waiting: false, error: start.body?.message ?? "The selfie check is unavailable right now. Please try again shortly." });
+      return;
+    }
+    if (tab) tab.location.href = start.body.captureUrl; else window.open(start.body.captureUrl, "_blank");
+    for (let i = 0; i < 100; i++) {
+      await new Promise((r) => setTimeout(r, 3000));
+      const c = await lockedPost("/api/auth/locked/face/confirm").catch(() => ({ status: 0, body: {} as any }));
+      if (c.status === 202 || c.status === 0) continue;
+      if (c.status === 200 && c.body.unlocked) {
+        setLockFace(null);
+        loginMutation.mutate(form.getValues());
+        return;
+      }
+      if (c.body?.code === "FACE_CHECK_FAILED_FINAL" || c.body?.code === "SIGN_IN_AGAIN") {
+        setLockFace(null);
+        toast({ title: "Account still locked", description: c.body.message, variant: "destructive" });
+        return;
+      }
+      setLockFace((f) => f && { attemptsLeft: typeof c.body.attemptsLeft === "number" ? c.body.attemptsLeft : f.attemptsLeft, waiting: false, error: c.body?.message ?? "We couldn't confirm it was you." });
+      return;
+    }
+    setLockFace((f) => f && { ...f, waiting: false, error: "We didn't get a result. Try the selfie again." });
+  }
+
+  async function submitLockSupportCode() {
+    if (!lockSupportCode || lockSupportCode.code.length !== 6) return;
+    setLockSupportCode({ ...lockSupportCode, busy: true, error: null });
+    const r = await fetch(`${API_BASE}/api/auth/locked/email/verify`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include",
+      body: JSON.stringify({ code: lockSupportCode.code }),
+    }).catch(() => null);
+    const body = r ? await r.json().catch(() => ({})) : {};
+    if (r?.ok) { setLockSupportCode((x) => x && { ...x, busy: false, done: body.message ?? "PulsePay support will finish unlocking your account." }); return; }
+    setLockSupportCode((x) => x && { ...x, busy: false, error: body.message ?? "That code is incorrect or has expired." });
+  }
+
+  if (lockSupportCode) {
+    return (
+      <div className="min-h-screen flex flex-col lg:flex-row">
+        <BrandPanel />
+        <div className="flex-1 flex items-center justify-center bg-background px-4 py-12">
+          <div className="w-full max-w-md space-y-5" data-testid="panel-lock-support">
+            <div className="text-center space-y-2">
+              <Lock className="w-10 h-10 text-primary mx-auto" aria-hidden="true" />
+              <h1 className="text-2xl font-display font-bold text-foreground">Unlocking with PulsePay support</h1>
+              <p className="text-sm text-muted-foreground">{lockSupportCode.done ?? lockSupportCode.message}</p>
+            </div>
+            {!lockSupportCode.done && (
+              <div className="bg-card border border-border/50 rounded-2xl p-6 shadow-e1 space-y-4">
+                <Input
+                  inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="Enter 6-digit code"
+                  value={lockSupportCode.code}
+                  onChange={(e) => setLockSupportCode({ ...lockSupportCode, code: e.target.value.replace(/\D/g, "").slice(0, 6), error: null })}
+                  className="text-center text-2xl tracking-[0.5em] font-mono h-14"
+                  data-testid="input-lock-support-code"
+                />
+                {lockSupportCode.error && <p className="text-xs text-destructive" role="alert">{lockSupportCode.error}</p>}
+                <Button className="w-full h-12 rounded-lg font-semibold" disabled={lockSupportCode.busy || lockSupportCode.code.length !== 6} onClick={() => void submitLockSupportCode()}>
+                  {lockSupportCode.busy ? "Checking..." : "Confirm"}
+                </Button>
+              </div>
+            )}
+            <button onClick={() => setLockSupportCode(null)} className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mx-auto">
+              <ArrowLeft className="w-3.5 h-3.5" /> Back to login
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (lockFace) {
+    return (
+      <div className="min-h-screen flex flex-col lg:flex-row">
+        <BrandPanel />
+        <div className="flex-1 flex items-center justify-center bg-background px-4 py-12">
+          <div className="w-full max-w-md space-y-5" data-testid="panel-lock-face">
+            <div className="text-center space-y-2">
+              <Lock className="w-10 h-10 text-primary mx-auto" aria-hidden="true" />
+              <h1 className="text-2xl font-display font-bold text-foreground">Your account is locked</h1>
+              <p className="text-sm text-muted-foreground">
+                Take a quick live selfie. We compare it with the photo on your BVN/NIN record, then unlock your account and sign you in.
+              </p>
+            </div>
+            <div className="bg-card border border-border/50 rounded-2xl p-6 shadow-e1 space-y-4">
+              <p className="text-xs text-muted-foreground">
+                The selfie opens in a new tab. {lockFace.attemptsLeft} {lockFace.attemptsLeft === 1 ? "try" : "tries"} left for this sign-in.
+                After unlocking, a {CBN_REACTIVATION_DAILY_LIMIT_LABEL} limit applies for {CBN_REACTIVATION_HOURS} hours and you'll set a new transaction PIN.
+              </p>
+              {lockFace.error && (
+                <div className="rounded-lg bg-destructive-surface border border-destructive/20 px-4 py-3" role="alert">
+                  <p className="text-sm text-destructive" data-testid="text-lock-face-error">{lockFace.error}</p>
+                </div>
+              )}
+              <Button className="w-full h-12 rounded-lg font-semibold" disabled={lockFace.waiting || loginMutation.isPending} onClick={() => void startLockFace()} data-testid="button-lock-face-start">
+                <ScanFace className="w-4 h-4 mr-2" />
+                {lockFace.waiting ? "Finish the selfie in the new tab…" : "Start face check"}
+              </Button>
+              <button onClick={() => setLockFace(null)} className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mx-auto" data-testid="button-lock-face-back">
+                <ArrowLeft className="w-3.5 h-3.5" /> Back to login
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (facialUnlock) {
     return (
       <div className="min-h-screen flex flex-col lg:flex-row">
@@ -533,9 +587,7 @@ export default function Login() {
                 />
 
                 {/*
-                  Always leave a way out that does not depend on the camera or on the
-                  biometric provider being up. A verification screen with no exit is a
-                  customer locked out of their own money.
+                  Always offer a way out that does not depend on the camera or the biometric provider.
                 */}
                 <div className="pt-2 border-t border-border/50 space-y-2">
                   <button
@@ -566,7 +618,7 @@ export default function Login() {
     );
   }
 
-  // ── Screen: Device Reactivation OTP ─────────────────────────────────────────
+  // Screen: device reactivation OTP.
   if (reactivation) {
     return (
       <div className="min-h-screen flex flex-col lg:flex-row">
@@ -627,6 +679,7 @@ export default function Login() {
                     data-testid="input-otp"
                     type="text"
                     inputMode="numeric"
+                    autoComplete="one-time-code"
                     maxLength={6}
                     placeholder="Enter 6-digit code"
                     value={otpValue}
@@ -669,7 +722,7 @@ export default function Login() {
     );
   }
 
-  // ── Screen: Standard Login ───────────────────────────────────────────────────
+  // Screen: standard login.
   return (
     <div className="min-h-screen flex flex-col lg:flex-row">
       <BrandPanel />
@@ -712,12 +765,14 @@ export default function Login() {
 
             <div className="bg-card border border-border/50 rounded-2xl p-6 shadow-e1">
               {/*
-                The lock banner. It used to say "email support and we will restore
-                access" for every case — which was wrong for the common one, where the
-                block lifts on its own, and wrong again now that a face check is the
-                route back for a verified customer. Each recovery path gets its own
-                action, and the countdown tells them how long it actually is.
+                Lock banner, with one action per recovery path and the time remaining.
               */}
+              {lockSupport && (
+                <div className="mb-5 p-4 rounded-lg bg-warning-surface border border-warning/30" role="alert" data-testid="banner-lock-support">
+                  <p className="text-sm font-semibold text-warning mb-1">Account locked</p>
+                  <p className="text-xs text-warning/80">{lockSupport}</p>
+                </div>
+              )}
               {loginBlock && (
                 <div className="mb-5 p-4 rounded-lg bg-warning-surface border border-warning/30" role="alert">
                   <p className="text-sm font-semibold text-warning mb-1">Sign-in locked</p>
@@ -748,9 +803,8 @@ export default function Login() {
               )}
 
               {/*
-                Remaining attempts, shown inline so it is still on screen after the
-                toast has gone. Amber at two or fewer, because that is the point at
-                which the next mistake costs the customer a day.
+                Remaining attempts, inline so it stays after the toast. Amber at two or fewer, when the
+                next mistake triggers the 24-hour lock.
               */}
               {loginBlock === null && attemptsRemaining !== null && attemptsRemaining > 0 && (
                 <div
@@ -782,7 +836,7 @@ export default function Login() {
                             data-testid="input-email"
                             type="email"
                             placeholder="you@example.com"
-                            autoComplete="email"
+                            autoComplete="username"
                             autoCapitalize="none"
                             autoCorrect="off"
                             spellCheck={false}

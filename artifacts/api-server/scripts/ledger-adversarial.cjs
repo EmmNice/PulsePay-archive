@@ -1,40 +1,15 @@
 /**
- * ADVERSARIAL LEDGER TEST HARNESS — the concurrency half of the overspend invariant.
- * ─────────────────────────────────────────────────────────────────────────────
+ * Adversarial ledger test harness: the concurrency half of the overspend invariant.
  *
  * Run with:  ./scripts/run-ledger-adversarial.sh
  *
- * ## Why this exists alongside a vitest suite
- *
- * `src/__tests__/ledger-overspend-invariant.test.ts` pins every non-concurrent half of
- * the invariant and runs in CI. It cannot prove race safety, because it runs on PGlite,
- * which is a single connection — two genuinely parallel transactions cannot be expressed
- * there at all.
- *
- * "Two simultaneous requests must never spend the same balance" is the claim most worth
- * having evidence for and the least amenable to reasoning, so it gets a harness that
- * opens real concurrent connections to a real PostgreSQL and counts the winners. The
- * schema here is a faithful copy of production's `wallets` / `transactions` DDL, taken
- * from `information_schema` on 2026-09-14, including both CHECK constraints and the
- * `uniq_transactions_credit_marker` partial unique index.
- *
- * The debit it exercises is the production statement copied verbatim from
- * `storage.debitWallet`, not a reimplementation, so a pass is evidence about the
- * shipped code.
- *
- * ## What it covers
- *
- *   1. Boundary       — ₦3,000.00 succeeds, ₦3,000.01 refused, to the kobo
- *   2. Concurrency    — 30 parallel full-balance debits, 40 parallel partial debits
- *   3. Manipulation   — negative, NaN, Infinity, numeric overflow, sub-kobo precision
- *   3b. Backstop      — an inline debit site handed a negative amount
- *   4. Constraints    — the two CHECK constraints, and why they must name NaN
- *   5. Replay         — 10 simultaneous identical webhook redeliveries
- *   6. Atomicity      — partial failure rolls back fully
- *   7. Fees           — the guard must cover amount + fee, not amount alone
- *
- * It DROPs and recreates its tables, and refuses to run against a host that looks
- * managed. Point it only at a throwaway database.
+ * `src/__tests__/ledger-overspend-invariant.test.ts` covers the rest in CI, but PGlite is a single
+ * connection and cannot run parallel transactions. This opens real concurrent connections to
+ * PostgreSQL, using a copy of production's `wallets` / `transactions` DDL (CHECK constraints and
+ * `uniq_transactions_credit_marker`) and the debit statement from `storage.debitWallet`.
+ * Covers boundary, concurrency, malicious amounts, the inline-site backstop, constraints, webhook
+ * replay, atomicity and fee-inclusive guards.
+ * It drops and recreates its tables and refuses managed-looking hosts. Use a throwaway database only.
  */
 const { Pool } = require('pg');
 
@@ -44,7 +19,7 @@ const { Pool } = require('pg');
  */
 const URL = process.env.LEDGER_TEST_DATABASE_URL
   || 'postgres://postgres:ledgertest@127.0.0.1:55432/ledger_test';
-if (/rds\.amazonaws\.com|railway|supabase|neon\.tech/i.test(URL)) {
+if (/rds\.amazonaws\.com|supabase|neon\.tech/i.test(URL)) {
   console.error('REFUSING: LEDGER_TEST_DATABASE_URL looks like a managed/production host.');
   console.error('This harness DROPs and recreates tables. Point it at a throwaway database.');
   process.exit(3);
@@ -59,7 +34,7 @@ function check(name, ok, detail) {
 }
 function section(t) { console.log(`\n${'='.repeat(78)}\n${t}\n${'='.repeat(78)}`); }
 
-// ─── The production DDL, copied faithfully ──────────────────────────────────
+// Copy of the production DDL.
 async function resetSchema() {
   const c = await POOL.connect();
   try {
@@ -71,7 +46,7 @@ async function resetSchema() {
         balance  numeric(10,2) NOT NULL DEFAULT 0.00,
         currency text NOT NULL DEFAULT 'NGN'
       )`);
-    // The real production constraint, verified live on 2026-09-14.
+    // Matches the production constraint.
     await c.query(`
       ALTER TABLE wallets ADD CONSTRAINT wallets_balance_is_a_sane_amount
       CHECK (balance <> 'NaN'::numeric AND balance >= 0) NOT VALID`);
@@ -94,7 +69,7 @@ async function resetSchema() {
     await c.query(`
       CREATE UNIQUE INDEX uniq_transactions_credit_marker
       ON transactions (note) WHERE note LIKE '%\\_ref:%'`);
-    // NEW: the universal negative-amount backstop added to migrate_wallet_integrity.ts
+    // Negative-amount backstop from migrate_wallet_integrity.ts.
     await c.query(`
       ALTER TABLE transactions ADD CONSTRAINT transactions_amount_is_positive
       CHECK (amount <> 'NaN'::numeric AND amount > 0)`);
@@ -117,12 +92,9 @@ async function txCount(id) {
   return rows[0];
 }
 
-/**
- * The production debit, replicated statement for statement from
- * storage.ts:451 `debitWallet` — including the JS-side guard and `.toFixed(2)`.
- */
+/** The production `storage.debitWallet` debit, including the JS-side guard and `.toFixed(2)`. */
 async function productionDebit(walletId, amount, opts = {}) {
-  // storage.ts — the JS-side amount guard, AFTER the Number.isFinite hardening.
+  // The JS-side amount guard from storage.ts, including the Number.isFinite check.
   if (!opts.skipJsGuard) {
     if (!Number.isFinite(amount) || amount <= 0) {
       throw new Error('Debit amount must be greater than zero');
@@ -133,10 +105,9 @@ async function productionDebit(walletId, amount, opts = {}) {
   const c = await POOL.connect();
   try {
     await c.query('BEGIN');
-    // storage.ts:508 — row lock
+    // Row lock.
     await c.query(`SELECT id FROM wallets WHERE id = $1 FOR UPDATE`, [walletId]);
-    // storage.ts:509-513 — guard and deduction in ONE statement
-    // storage.ts — guard, positivity assertion and deduction in ONE statement.
+    // Guard, positivity check and deduction in one statement.
     const upd = await c.query(
       `UPDATE wallets SET balance = balance - $2::numeric
        WHERE id = $1 AND balance >= $2::numeric AND $2::numeric > 0 RETURNING balance`,
@@ -158,7 +129,6 @@ async function productionDebit(walletId, amount, opts = {}) {
   } finally { c.release(); }
 }
 
-// ════════════════════════════════════════════════════════════════════════════
 async function testBoundary() {
   section('1. BOUNDARY — ₦3,000.00 must succeed, ₦3,000.01 must fail');
 
@@ -242,7 +212,7 @@ async function testMaliciousAmounts() {
   check('negative amount refused by the JS guard',
     threw === 'Debit amount must be greater than zero', `err=${threw}`);
 
-  // Now bypass the JS guard to see whether the SQL is defence-in-depth or not.
+  // Bypass the JS guard to check the SQL also refuses it.
   threw = null;
   let sqlNegOutcome;
   try {
@@ -296,10 +266,8 @@ async function testMaliciousAmounts() {
 }
 
 /**
- * The 11 debit sites that do NOT go through storage.debitWallet write their own
- * inline UPDATE. This simulates one of them being handed a negative amount, to
- * prove the `transactions_amount_is_positive` constraint catches what the
- * `balance >=` guard structurally cannot.
+ * Debit sites that bypass storage.debitWallet write their own inline UPDATE. This simulates one
+ * handed a negative amount, to show `transactions_amount_is_positive` catches what `balance >=` cannot.
  */
 async function testUnguardedSiteBackstop() {
   section('3b. UNIVERSAL BACKSTOP — an inline debit site handed a negative amount');
@@ -310,8 +278,8 @@ async function testUnguardedSiteBackstop() {
   try {
     await c.query('BEGIN');
     await c.query(`SELECT id FROM wallets WHERE id=$1 FOR UPDATE`, [w]);
-    // The typical inline pattern, with NO positivity predicate — exactly what
-    // cards/feeRecovery.ts, vault/autoFund.ts, subscriptions/engine.ts etc. do.
+    // The typical inline pattern with no positivity predicate, as in cards/feeRecovery.ts,
+    // vault/autoFund.ts and subscriptions/engine.ts.
     const upd = await c.query(
       `UPDATE wallets SET balance = balance - $2::numeric
        WHERE id = $1 AND balance >= $2::numeric RETURNING balance`, [w, '-500.00']);
@@ -367,8 +335,7 @@ async function testCheckConstraint() {
 
   check('  ...balance survived both attacks', await balanceOf(w) === '100.00');
 
-  // Prove NaN really is "greater than everything" in Postgres — the reason the
-  // constraint spells out `balance <> 'NaN'` instead of relying on `>= 0`.
+  // In Postgres NaN sorts above every number, so the constraint needs `balance <> 'NaN'` as well as `>= 0`.
   const { rows } = await POOL.query(`SELECT ('NaN'::numeric >= 0) AS nan_ge_zero,
                                             (100::numeric >= 'NaN'::numeric) AS hundred_ge_nan`);
   check('Postgres treats NaN >= 0 as TRUE (so `>= 0` alone is not enough)',
@@ -439,8 +406,7 @@ async function testAtomicRollback() {
     await c.query('BEGIN');
     await c.query(`SELECT id FROM wallets WHERE id=$1 FOR UPDATE`, [w]);
     await c.query(`UPDATE wallets SET balance = balance - 400.00 WHERE id=$1 AND balance >= 400.00`, [w]);
-    // Simulate the provider call succeeding but the ledger write failing
-    // (NOT NULL violation on `type`).
+    // Provider call succeeds but the ledger write fails (NOT NULL violation on `type`).
     await c.query(`INSERT INTO transactions (from_wallet_id, amount, type) VALUES ($1, 400.00, NULL)`, [w]);
     await c.query('COMMIT');
   } catch (e) { threw = e.message; await c.query('ROLLBACK'); }
@@ -472,14 +438,14 @@ async function testAtomicRollback() {
 async function testFeeInclusive() {
   section('7. FEE-INCLUSIVE EDGE — the guard must cover amount + fee');
 
-  // Correct pattern: guard on the TOTAL (routes.ts:12605 uses `total`).
+  // Correct pattern: guard on the total (routes.ts uses `total`).
   let w = await seedWallet('3000.00');
   let threw = null;
   try { await productionDebit(w, 3000.00 + 50.00); } catch (e) { threw = e.message; }
   check('₦3000 transfer + ₦50 fee on a ₦3000 balance is refused', threw === 'INSUFFICIENT',
     `err=${threw} balance=${await balanceOf(w)}`);
 
-  // The WRONG pattern, for contrast: guard on amount, then debit the fee separately.
+  // Wrong pattern, for contrast: guard on amount, then debit the fee separately.
   w = await seedWallet('3000.00');
   const c = await POOL.connect();
   let secondFailed = false;
@@ -496,7 +462,6 @@ async function testFeeInclusive() {
     `balance=${await balanceOf(w)} feeStepRefused=${secondFailed}`);
 }
 
-// ════════════════════════════════════════════════════════════════════════════
 (async () => {
   console.log('ADVERSARIAL LEDGER TEST — local throwaway Postgres, real concurrency');
   const v = await POOL.query('select version()');

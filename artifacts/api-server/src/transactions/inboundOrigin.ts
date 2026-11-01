@@ -1,28 +1,13 @@
 /*
- * Recognising a bank-rail credit that came from another PulsePay customer.
+ * Records where a bank-rail credit came from, after the credit commits. It never changes the payment.
  *
- * Every PulsePay wallet is a real account at the partner bank, so money can reach a PulsePay
- * customer over the ordinary bank rail from another PulsePay customer's account. It used to be
- * recorded exactly like money from anyone else: "Money added", sender unknown. The payment itself
- * is unchanged by this module — same ledger row, same amount, same fee, same idempotency marker.
- * What it adds is the ORIGIN, recorded once, after the credit has committed, and only when the
- * server can actually establish it.
- *
- * What counts as established (decideInboundOrigin):
- *   1. The credit pairs with one of the platform's own outgoing transfers: a `bank_transfers` row,
- *      to this exact destination account, for this exact amount, in the last 72 hours, not already
- *      paired — and, when the sender's account is also known, sent by that same customer. The
- *      platform wrote both ends, so this is the strongest evidence there is. Both rows get an
- *      origin, so the sender's history says who received it too.
- *   2. Otherwise: the sender account number belongs to exactly one active PulsePay wallet AND the
- *      sending bank is the partner bank. Account numbers are only unique within a bank, so the
- *      account match alone is NOT enough — a GTBank customer can hold the same ten digits.
- *
- * Anything weaker is recorded as an ordinary bank sender, with the name and bank the sending bank
- * supplied and only the last four digits of their account.
- *
- * Never throws into the credit path: the caller treats a failure as "no label", because a missing
- * label is cosmetic and a failed credit is not.
+ * A credit is from a PulsePay customer when (decideInboundOrigin):
+ *   1. it pairs with one of our own `bank_transfers` rows: same destination account and amount,
+ *      within 72 hours, not already paired, and from the same sender when that is known; or
+ *   2. the sender account belongs to exactly one active wallet and the sending bank is 9PSB.
+ *      Account numbers are only unique within a bank, so the account match alone is not enough.
+ * Anything weaker is an ordinary bank sender, stored with only the last four account digits.
+ * Failures are treated as "no label" by the caller and must not fail the credit.
  */
 import { and, asc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import { bankTransfers, transactionOrigins, transactions, virtualAccounts } from "@workspace/db";
@@ -144,9 +129,8 @@ async function findPairedTransfer(input: {
 
   if (candidates.length === 0) return null;
   /*
-   * Without a known sender, two candidates means two different people (or two payments) could
-   * explain this credit; picking one would be a guess. With a known sender they are the same
-   * person's identical payments, and pairing the oldest first is correct in either order.
+   * Without a known sender, two candidates are ambiguous, so do not pair. With a known sender they
+   * are the same person's identical payments, so pairing the oldest first is safe.
    */
   if (candidates.length > 1 && !input.senderUserId) return null;
   const chosen = candidates[0]!;
@@ -163,7 +147,7 @@ async function findPairedTransfer(input: {
 export interface RecordInboundOriginInput {
   creditTransactionId: number;
   recipientUserId: string;
-  /** The provider-confirmed GROSS amount that arrived (before any inbound fee). */
+  /** The provider-confirmed gross amount that arrived (before any inbound fee). */
   grossAmount: number;
   destinationAccount: string | null | undefined;
   senderName?: string | null;
@@ -176,8 +160,7 @@ export interface RecordInboundOriginInput {
 export type AssessOriginInput = Omit<RecordInboundOriginInput, "creditTransactionId">;
 
 /**
- * Where an inbound credit came from — read-only, so it can be decided BEFORE the credit (the
- * pipeline uses it to keep a PulsePay-to-PulsePay credit off the from-other-banks inbound fee).
+ * Read-only origin check, run before the credit so a PulsePay-to-PulsePay credit skips the inbound fee.
  */
 export async function assessInboundOrigin(input: AssessOriginInput): Promise<OriginDecision> {
   const now = input.now ?? new Date();

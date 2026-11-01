@@ -68,6 +68,9 @@ const FALLBACKS: Record<ErrorContext, string> = {
 };
 
 const CODE_MESSAGES: Record<string, string> = {
+  IDENTITY_VERIFICATION_REQUIRED:
+    "The quick face check wasn't finished, so nothing was changed. Try again when you're ready.",
+  IDENTITY_VERIFICATION_UNAVAILABLE: "We couldn't confirm it's you right now. Please try again shortly.",
   PIN_REQUIRED: 'Enter your Payment PIN to authorise this transaction.',
   PIN_INVALID: 'That Payment PIN is incorrect.',
   WRONG_PIN: 'That Payment PIN is incorrect.',

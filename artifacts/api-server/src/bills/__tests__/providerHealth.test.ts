@@ -9,7 +9,7 @@ import {
 } from "../providerHealth.js";
 
 const bothConfigured = () => true;
-const CHAIN = ["psb", "vtpass", "flutterwave"] as const;
+const CHAIN = ["psb", "flutterwave"] as const;
 
 beforeEach(() => {
   resetBillProviderHealth();
@@ -28,7 +28,7 @@ describe("a provider that keeps failing gets shunned", () => {
     recordBillOutcome("psb", "refunded", "declined");
     expect(isBillProviderShunned("psb")).toBe(true);
     expect(isBillProviderUsable("psb", CHAIN, bothConfigured)).toBe(false);
-    expect(isBillProviderUsable("vtpass", CHAIN, bothConfigured)).toBe(true);
+    expect(isBillProviderUsable("flutterwave", CHAIN, bothConfigured)).toBe(true);
   });
 
   it("closes the moment the provider delivers again", () => {
@@ -82,7 +82,7 @@ describe("the breaker never takes the whole product down", () => {
   });
 
   it("keeps asking when every alternative is ALSO shunned", () => {
-    for (const p of ["psb", "vtpass", "flutterwave"]) {
+    for (const p of CHAIN) {
       recordBillOutcome(p, "refunded");
       recordBillOutcome(p, "refunded");
     }
@@ -92,8 +92,8 @@ describe("the breaker never takes the whole product down", () => {
   });
 
   it("still refuses a provider with no credentials", () => {
-    const noVtpass = (name: string) => name !== "vtpass";
-    expect(isBillProviderUsable("vtpass", CHAIN, noVtpass)).toBe(false);
+    const noFlutterwave = (name: string) => name !== "flutterwave";
+    expect(isBillProviderUsable("flutterwave", CHAIN, noFlutterwave)).toBe(false);
   });
 });
 
@@ -151,7 +151,7 @@ describe('a provider that goes SILENT is shunned on the first timeout', () => {
     recordBillOutcome('psb', 'pending', '9PSB VAS timeout: purchaseAirtime', { indeterminate: true });
     expect(isBillProviderShunned('psb')).toBe(true);
     expect(isBillProviderUsable('psb', CHAIN, bothConfigured)).toBe(false);
-    expect(isBillProviderUsable('vtpass', CHAIN, bothConfigured)).toBe(true);
+    expect(isBillProviderUsable('flutterwave', CHAIN, bothConfigured)).toBe(true);
   });
 
   it('still treats an ACCEPTED pending as healthy', () => {
@@ -198,28 +198,28 @@ describe('a provider that goes SILENT is shunned on the first timeout', () => {
 
 describe("a customer's mistake is not a provider outage", () => {
   it("does not count repeat declines from the same customer", () => {
-    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "wallet-1" });
-    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "wallet-1" });
-    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "wallet-1" });
+    recordBillOutcome("flutterwave", "refunded", "code 016", { kind: "electricity", actorKey: "wallet-1" });
+    recordBillOutcome("flutterwave", "refunded", "code 016", { kind: "electricity", actorKey: "wallet-1" });
+    recordBillOutcome("flutterwave", "refunded", "code 016", { kind: "electricity", actorKey: "wallet-1" });
 
-    expect(isBillProviderShunned("vtpass", "electricity")).toBe(false);
-    expect(isBillProviderUsable("vtpass", CHAIN, bothConfigured, "electricity")).toBe(true);
+    expect(isBillProviderShunned("flutterwave", "electricity")).toBe(false);
+    expect(isBillProviderUsable("flutterwave", CHAIN, bothConfigured, "electricity")).toBe(true);
   });
 
   it("still shuns when DIFFERENT customers fail, which is the actual pattern", () => {
-    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "wallet-1" });
-    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "wallet-2" });
+    recordBillOutcome("flutterwave", "refunded", "code 016", { kind: "electricity", actorKey: "wallet-1" });
+    recordBillOutcome("flutterwave", "refunded", "code 016", { kind: "electricity", actorKey: "wallet-2" });
 
-    expect(isBillProviderShunned("vtpass", "electricity")).toBe(true);
+    expect(isBillProviderShunned("flutterwave", "electricity")).toBe(true);
   });
 
   it("counts a fresh customer after a repeat from the previous one", () => {
-    recordBillOutcome("vtpass", "refunded", "x", { kind: "electricity", actorKey: "wallet-1" });
-    recordBillOutcome("vtpass", "refunded", "x", { kind: "electricity", actorKey: "wallet-1" });
-    expect(isBillProviderShunned("vtpass", "electricity")).toBe(false);
+    recordBillOutcome("flutterwave", "refunded", "x", { kind: "electricity", actorKey: "wallet-1" });
+    recordBillOutcome("flutterwave", "refunded", "x", { kind: "electricity", actorKey: "wallet-1" });
+    expect(isBillProviderShunned("flutterwave", "electricity")).toBe(false);
 
-    recordBillOutcome("vtpass", "refunded", "x", { kind: "electricity", actorKey: "wallet-9" });
-    expect(isBillProviderShunned("vtpass", "electricity")).toBe(true);
+    recordBillOutcome("flutterwave", "refunded", "x", { kind: "electricity", actorKey: "wallet-9" });
+    expect(isBillProviderShunned("flutterwave", "electricity")).toBe(true);
   });
 
   it("keeps counting when no customer is attributed, so the old guarantee is unchanged", () => {
@@ -231,45 +231,45 @@ describe("a customer's mistake is not a provider outage", () => {
 
 describe("the breaker is scoped to one bill kind", () => {
   it("shunning electricity leaves airtime, data and cable alone", () => {
-    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "w1" });
-    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "w2" });
+    recordBillOutcome("flutterwave", "refunded", "code 016", { kind: "electricity", actorKey: "w1" });
+    recordBillOutcome("flutterwave", "refunded", "code 016", { kind: "electricity", actorKey: "w2" });
 
-    expect(isBillProviderShunned("vtpass", "electricity")).toBe(true);
+    expect(isBillProviderShunned("flutterwave", "electricity")).toBe(true);
     for (const kind of ["airtime", "data", "cable"]) {
-      expect(isBillProviderShunned("vtpass", kind)).toBe(false);
-      expect(isBillProviderUsable("vtpass", CHAIN, bothConfigured, kind)).toBe(true);
+      expect(isBillProviderShunned("flutterwave", kind)).toBe(false);
+      expect(isBillProviderUsable("flutterwave", CHAIN, bothConfigured, kind)).toBe(true);
     }
   });
 
   it("reports the provider as shunned across kinds for diagnostics, without spending the probe", async () => {
     const { isBillProviderShunnedForAnyKind } = await import("../providerHealth.js");
 
-    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "w1" });
-    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "w2" });
+    recordBillOutcome("flutterwave", "refunded", "code 016", { kind: "electricity", actorKey: "w1" });
+    recordBillOutcome("flutterwave", "refunded", "code 016", { kind: "electricity", actorKey: "w2" });
 
-    expect(isBillProviderShunnedForAnyKind("vtpass")).toBe(true);
-    expect(isBillProviderShunnedForAnyKind("vtpass")).toBe(true);
-    expect(isBillProviderShunned("vtpass", "electricity")).toBe(true);
+    expect(isBillProviderShunnedForAnyKind("flutterwave")).toBe(true);
+    expect(isBillProviderShunnedForAnyKind("flutterwave")).toBe(true);
+    expect(isBillProviderShunned("flutterwave", "electricity")).toBe(true);
   });
 
   it("keeps each kind's recovery independent", () => {
-    recordBillOutcome("vtpass", "refunded", "x", { kind: "electricity", actorKey: "w1" });
-    recordBillOutcome("vtpass", "refunded", "x", { kind: "electricity", actorKey: "w2" });
-    expect(isBillProviderShunned("vtpass", "electricity")).toBe(true);
+    recordBillOutcome("flutterwave", "refunded", "x", { kind: "electricity", actorKey: "w1" });
+    recordBillOutcome("flutterwave", "refunded", "x", { kind: "electricity", actorKey: "w2" });
+    expect(isBillProviderShunned("flutterwave", "electricity")).toBe(true);
 
-    recordBillOutcome("vtpass", "delivered", undefined, { kind: "airtime", actorKey: "w3" });
-    expect(isBillProviderShunned("vtpass", "electricity")).toBe(true);
+    recordBillOutcome("flutterwave", "delivered", undefined, { kind: "airtime", actorKey: "w3" });
+    expect(isBillProviderShunned("flutterwave", "electricity")).toBe(true);
 
-    recordBillOutcome("vtpass", "delivered", undefined, { kind: "electricity", actorKey: "w4" });
-    expect(isBillProviderShunned("vtpass", "electricity")).toBe(false);
+    recordBillOutcome("flutterwave", "delivered", undefined, { kind: "electricity", actorKey: "w4" });
+    expect(isBillProviderShunned("flutterwave", "electricity")).toBe(false);
   });
 
   it("names the kind in the snapshot, so an operator can see WHICH product is degraded", () => {
-    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "w1" });
-    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "w2" });
+    recordBillOutcome("flutterwave", "refunded", "code 016", { kind: "electricity", actorKey: "w1" });
+    recordBillOutcome("flutterwave", "refunded", "code 016", { kind: "electricity", actorKey: "w2" });
 
     const snapshot = billProviderHealthSnapshot();
-    expect(Object.keys(snapshot)).toContain("vtpass@electricity");
-    expect(snapshot["vtpass@electricity"]!.healthy).toBe(false);
+    expect(Object.keys(snapshot)).toContain("flutterwave@electricity");
+    expect(snapshot["flutterwave@electricity"]!.healthy).toBe(false);
   });
 });

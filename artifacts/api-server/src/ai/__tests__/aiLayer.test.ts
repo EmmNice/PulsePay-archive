@@ -79,6 +79,12 @@ const ENV_KEYS = [
   "AWS_ACCESS_KEY",
   "AWS_SECRET_KEY",
   "AWS_PROFILE",
+  // Ambient-role variables the credential check also reads. On a host with a container or
+  // web-identity role (ECS, CodeBuild) every "nothing is configured" assertion would otherwise
+  // see a configured Bedrock.
+  "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+  "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+  "AWS_WEB_IDENTITY_TOKEN_FILE",
   "GEMINI_API_KEY",
   "AI_REQUEST_TIMEOUT_MS",
 ];
@@ -187,6 +193,17 @@ describe("aiConfig", () => {
     expect(aiConfig.bedrock.credentialSource).toBe("ambient-role");
     delete process.env.AWS_PROFILE;
   });
+
+  it.each([
+    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+    "AWS_WEB_IDENTITY_TOKEN_FILE",
+  ])("treats %s (a task or web-identity role) as an ambient role", (name) => {
+    process.env.AWS_REGION = "us-east-1";
+    process.env[name] = name.endsWith("FILE") ? "/var/run/token" : "http://169.254.170.2/v2/credentials/x";
+    expect(aiConfig.bedrock.configured).toBe(true);
+    expect(aiConfig.bedrock.credentialSource).toBe("ambient-role");
+  });
 });
 
 describe("AIService.askGeneralAssistant", () => {
@@ -218,8 +235,8 @@ describe("AIService.askGeneralAssistant", () => {
     expect(result.degraded).toBe(true);
     expect(result.reason).toBe("RATE_LIMITED");
     expect(result.reply).not.toMatch(/throttl/i);
-    // No dead ends: not the provider name, not "live chat" (this screen), and not a "Talk to a human"
-    // button that no longer exists now escalation is the assistant's job. Ask them to retry shortly.
+    // No provider name, no "live chat" (this screen) and no "Talk to a human" button, since escalation
+    // is handled by the assistant. The reply asks them to retry shortly.
     expect(result.reply).not.toMatch(/talk to a human/i);
     expect(result.reply).not.toMatch(/live chat/i);
     expect(result.reply).toMatch(/send your message again/i);
@@ -266,6 +283,37 @@ describe("AIService.analyzeFinancialData", () => {
     expect(stub.lastRequest?.task).toBe("fin");
     expect(stub.lastRequest?.systemPrompt).toContain("Electricity");
     expect(stub.lastRequest?.systemPrompt).toContain("2,500.00");
+  });
+
+  it("asks for a short spoken answer when the customer is talking by voice", async () => {
+    const stub = new StubProvider({ reply: "You spent two thousand naira on electricity." });
+    process.env.AI_PROVIDER = "bedrock";
+    AIProviderFactory.override("bedrock", stub);
+
+    await AIService.analyzeFinancialData({ message: "where did my money go?", context, voice: true });
+    const prompt = stub.lastRequest!.systemPrompt;
+    expect(prompt).toContain("## VOICE CONVERSATION");
+    expect(prompt).toMatch(/one to three short sentences/);
+    expect(prompt).toMatch(/No lists, headings, bullet points/);
+    expect(stub.lastRequest?.task).toBe("fin");
+  });
+
+  it("keeps the written style when the customer types", async () => {
+    const stub = new StubProvider({ reply: "You spent ₦2,000 on electricity." });
+    process.env.AI_PROVIDER = "bedrock";
+    AIProviderFactory.override("bedrock", stub);
+
+    await AIService.analyzeFinancialData({ message: "where did my money go?", context });
+    expect(stub.lastRequest!.systemPrompt).not.toContain("VOICE CONVERSATION");
+  });
+
+  it("never offers a human handover in voice mode either: Fin is the financial assistant, not support", async () => {
+    const stub = new StubProvider({ reply: "Here is your spending." });
+    process.env.AI_PROVIDER = "bedrock";
+    AIProviderFactory.override("bedrock", stub);
+
+    await AIService.analyzeFinancialData({ message: "talk to a person", context, voice: true });
+    expect(stub.lastRequest!.systemPrompt).not.toMatch(/\[HANDOVER\]|hand (?:you )?over to|pass(?:ing)? (?:it|this|you) to (?:the|our) support team/i);
   });
 
   it("keeps affordability advice professional even when the model is terse", async () => {

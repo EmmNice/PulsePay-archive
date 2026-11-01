@@ -1,4 +1,5 @@
 import * as flw from "../../flutterwave.js";
+import { creditableCardAmount } from "../cardSettlement.js";
 import { paymentConfig } from "../config/PaymentConfig.js";
 import { classifyProviderError, UnsupportedOperationError, ValidationError } from "../types/errors.js";
 import type { IPaymentProvider, ProviderName } from "../types/IPaymentProvider.js";
@@ -85,6 +86,8 @@ export class FlutterwaveAdapter implements IPaymentProvider {
         status:
           s.status === "SUCCESSFUL" ? "success" : s.status === "PENDING" ? "pending" : "failed",
         amount: Number(s.amount),
+        creditableAmount: creditableCardAmount(s).credit,
+        providerFee: creditableCardAmount(s).fee,
         currency: s.currency,
         email: s.customerEmail ?? "",
         metadata: s.meta,

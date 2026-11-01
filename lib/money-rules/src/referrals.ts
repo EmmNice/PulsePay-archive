@@ -1,8 +1,6 @@
 /**
- * Referral rewards: what the programme pays, and how it is described to the customer.
- *
- * Shared because these sentences state money amounts and conditions. A customer told "₦500 each" on
- * one platform and something else on the other has been given two different offers.
+ * Referral rewards: what the programme pays, and how it is described to the customer. Shared so
+ * both apps state the same amounts and conditions.
  */
 
 /** Used only when the server omits the figures. The server's values always win. */
@@ -10,11 +8,8 @@ export const FALLBACK_REWARD_NGN = 500;
 export const FALLBACK_FUNDING_THRESHOLD_NGN = 1000;
 
 /**
- * The public sign-up page a referral link points at.
- *
- * Matches what the server itself sends as `shareLink`. Mobile used to fall back to the API base URL,
- * which is the production site only by coincidence — on a staging or development build it handed
- * customers a link to an API host instead of a sign-up page.
+ * The public sign-up page a referral link points at. Matches the server's `shareLink`; the API base
+ * URL is not a sign-up page on staging or development builds.
  */
 export const PUBLIC_SIGNUP_URL = "https://pulsepay.com.ng/signup";
 

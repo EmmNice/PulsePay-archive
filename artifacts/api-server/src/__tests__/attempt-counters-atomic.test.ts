@@ -18,7 +18,7 @@ vi.mock("../db.js", () => ({
   },
   pool: {},
 }));
-vi.mock("../email.js", () => ({ sendEmail: async () => ({ sent: true }), otpEmailHtml: () => "" }));
+vi.mock("../email.js", () => ({ sendEmail: async () => ({ sent: true }), otpEmailHtml: () => "", codeEmailHtml: () => "" }));
 vi.mock("../sms.js", () => ({
   sendSms: async () => ({ sent: true }),
   smsDeliverable: () => true,
@@ -103,6 +103,20 @@ describe("verification codes — all at once, the way a script would", () => {
     await Promise.all(Array.from({ length: 20 }, () => guess("000000")));
     expect(await attempts()).toBeGreaterThanOrEqual(MAX_ATTEMPTS);
     expect((await guess(REAL_CODE)) as any).toMatchObject({ code: "TOO_MANY_ATTEMPTS" });
+  });
+
+  it("compares at most MAX_ATTEMPTS guesses, however many arrive at once", async () => {
+    const results = (await Promise.all(
+      Array.from({ length: 20 }, () => guess("000000")),
+    )) as any[];
+    const compared = results.filter((r) => r.code === "INCORRECT").length;
+    expect(compared).toBeLessThanOrEqual(MAX_ATTEMPTS);
+    expect(results.filter((r) => r.code === "TOO_MANY_ATTEMPTS").length).toBe(20 - compared);
+  });
+
+  it("accepts a correct code only once when it is submitted twice at the same time", async () => {
+    const results = await Promise.all([guess(REAL_CODE), guess(REAL_CODE)]);
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
   });
 
   it("never reports the same remaining count to two guesses", async () => {

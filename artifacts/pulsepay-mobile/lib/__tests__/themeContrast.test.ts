@@ -5,10 +5,7 @@ import { describe, expect, it } from "vitest";
 
 const ROOT = path.join(__dirname, "..", "..");
 
-const ALLOWED: Record<string, string> = {
-  "components/BalanceCard.tsx:actionTextPrimary":
-    "Sits on the balance card's light primary action chip, which is a fixed light surface in both themes.",
-};
+const ALLOWED: Record<string, string> = {};
 
 function lightness(hex: string): number {
   const h = hex.replace("#", "");
@@ -84,24 +81,6 @@ describe("no dark text colour is applied without a theme override", () => {
       `Dark text colours with no colour override at the use site. Each is invisible in dark ` +
         `mode. Either read the colour from useColors(), or add it to ALLOWED with a reason:${report}`,
     ).toEqual([]);
-  });
-});
-
-describe("the settings rows specifically", () => {
-  it("InfoRow reads its colours from the theme", () => {
-    const src = fs.readFileSync(path.join(ROOT, "app/settings.tsx"), "utf8");
-    const component = src.slice(src.indexOf("function InfoRow"));
-    const body = component.slice(0, component.indexOf("const infoStyles"));
-    expect(body).toMatch(/useColors\(\)/);
-    expect(body).toMatch(/color: colors\.foreground/);
-    expect(body).toMatch(/color: colors\.mutedForeground/);
-    expect(body).toMatch(/borderBottomColor: colors\.border/);
-  });
-
-  it("its StyleSheet carries geometry only", () => {
-    const src = fs.readFileSync(path.join(ROOT, "app/settings.tsx"), "utf8");
-    const block = src.slice(src.indexOf("const infoStyles"));
-    expect(block).not.toMatch(/color:\s*'#/);
   });
 });
 

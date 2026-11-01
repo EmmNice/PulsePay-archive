@@ -14,6 +14,8 @@ import {
   FLW_ELECTRICITY_BILLERS,
 } from "./flutterwave";
 
+import { flutterwavePlanPair } from "./billers/flutterwavePlanTag.js";
+
 const PRODUCT_MAP_KEY = "bills_product_map_flw";
 
 export type BillKind = "airtime" | "data" | "electricity" | "cable";
@@ -67,38 +69,14 @@ export const DEFAULT_AIRTIME_CODES: Record<string, string> = {
 };
 
 /**
- * Resolve Flutterwave's `billerCode`/`itemCode` pair for a product, or null when it cannot be
- * established — which the caller reports as `unconfigured`, BEFORE any request, so the chain may
- * safely try the next provider with nothing vended.
+ * Resolve Flutterwave's `billerCode`/`itemCode` pair for a product. Null means `unconfigured`,
+ * reported before any request, so the chain can try the next provider with nothing vended.
  *
- * ## Precedence, and why the catalogue comes first
- *
- * `scopedItemId` is this provider's own vend code, taken from `bill_catalogue_provider_mappings` by
- * `resolveVend` and narrowed to Flutterwave by `dispatchBill`. It wins, exactly as it does for 9PSB
- * in `resolveBillsItemId`.
- *
- * This adapter used to ignore it completely and read only the `bills_product_map_flw` control key.
- * That was the whole reason cable had no Flutterwave failover: an operator could map a bouquet to
- * Flutterwave in the admin catalogue, see it saved, and the vend would still report `unconfigured`
- * because delivery consulted a different table. Two sources of truth for the same fact, and the one
- * the UI wrote to was not the one delivery read. The control key remains as the fallback, because
- * airtime and data are outside the catalogue entirely (`BillCategoryKey` is cable and electricity
- * only) and are configured nowhere else.
- *
- * ## The composite
- *
- * Flutterwave addresses a product with two codes — `BIL099:AT099` — where 9PSB uses one. A catalogue
- * mapping stores `provider_biller_id` and `provider_product_code` in separate columns, and only the
- * product code reaches an adapter. So both shapes are accepted:
- *
- *   - `"BIL099:AT099"` — a complete pair, used as-is.
- *   - `"AT099"` — the item alone, combined with the biller code the control key already holds for
- *     this product. That is the useful case: the biller is stable per biller (DStv is always
- *     `BIL099`) while the item varies per package, so an operator adding a bouquet should not have
- *     to restate the biller to make it vendable.
- *
- * An item-only code with no known biller returns null rather than guessing. Guessing a biller code
- * would send a real vend to the wrong product.
+ * `scopedItemId` (from `bill_catalogue_provider_mappings`, narrowed by `dispatchBill`) wins, as for
+ * 9PSB in `resolveBillsItemId`. The `bills_product_map_flw` control key is the fallback, and the only
+ * source for airtime and data, which are outside the catalogue.
+ * Accepts `"BIL099:AT099"` as-is, or `"AT099"` combined with the biller code from the control key.
+ * An item-only code with no known biller returns null, since a guessed biller could vend the wrong product.
  */
 export interface BillerItem {
   billerCode: string;
@@ -112,12 +90,7 @@ export type BillerItemRefusal =
   | { reason: "MALFORMED_CATALOGUE"; value: string }
   | { reason: "CATALOGUE_ITEM_WITHOUT_BILLER"; value: string };
 
-/**
- * Choose the pair, given both sources. Pure — no database, no logging, no clock.
- *
- * Separated from `resolveBillerItem` because this is the whole decision, and a decision worth getting
- * right is worth testing without mocking a database connection to reach it.
- */
+/** Choose the pair from both sources. Pure, so it can be tested without a database. */
 export function chooseBillerItem(
   configuredRaw: unknown,
   scopedItemId?: string | null,
@@ -269,7 +242,10 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
   if (!flutterwaveEnabled) return { status: "unconfigured" };
 
   // `opts.itemId` is already narrowed to Flutterwave by `dispatchBill` from the catalogue mapping.
-  const mapping = await resolveBillerItem(opts.kind, opts.productKey, opts.itemId);
+  // A Flutterwave data bundle carries its own biller/item pair (`MTN:flw:BIL104:MD104`).
+  const flwPlan =
+    opts.kind === "data" ? flutterwavePlanPair(opts.productKey.split(":").slice(1).join(":")) : null;
+  const mapping = flwPlan ?? (await resolveBillerItem(opts.kind, opts.productKey, opts.itemId));
   if (!mapping) return { status: "unconfigured" };
 
   const reference = billReference(opts.kind, opts.transactionId);
@@ -406,6 +382,10 @@ export async function reconcilePendingBills(): Promise<void> {
       if (s.status === "SUCCESS") {
         await markTx(tx.id, "completed", ref);
         console.log(`[FlwBillRecon] tx ${tx.id} → completed`);
+        if (tx.type === "airtime" || tx.type === "data") {
+          const { awardBillCashbackSafely } = await import("./cashback/engine.js");
+          awardBillCashbackSafely(tx.id);
+        }
         continue;
       }
       if (s.status === "FAILED") {

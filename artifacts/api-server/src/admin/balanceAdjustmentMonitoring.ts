@@ -1,9 +1,9 @@
 import type { AdjustmentDirection } from "./balanceAdjustment.js";
 
 /**
- * Restores the wallet debit chokepoint's single-transaction risk assessment after a caller-owned
- * database transaction commits. It is deliberately invoked by the route only after the atomic
- * wallet/ledger/request transaction resolves; a rollback therefore cannot produce a false alert.
+ * Runs the wallet debit chokepoint's single-transaction risk assessment after a caller-owned
+ * database transaction commits. The route calls it only once the wallet/ledger/request transaction
+ * resolves, so a rollback cannot produce a false alert.
  */
 export async function assessBalanceAdjustmentAfterCommit(input: {
   userId: string;

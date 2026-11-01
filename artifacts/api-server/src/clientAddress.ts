@@ -1,15 +1,10 @@
 /*
  * The customer's real IP address, behind Cloudflare.
  *
- * pulsepay.com.ng is served through Cloudflare, then Railway's edge, then this process. Express is
- * set to trust one proxy hop, so `req.ip` resolved to the CLOUDFLARE EDGE that forwarded the request
- * — the "172.71.182.157" in a reported sign-in alert is a Cloudflare address. Every customer in a
- * city therefore shared a handful of addresses: in alerts, in device recognition, in sessions, and
- * as the key for every per-IP rate limit.
- *
- * Cloudflare puts the visitor's address in `CF-Connecting-IP`. That header is only believed when
- * the hop that reached Railway is itself inside Cloudflare's published ranges, so somebody calling
- * the Railway hostname directly cannot choose their own address by sending the header.
+ * Traffic arrives via Cloudflare, CloudFront and the load balancer, and Express trusts one proxy
+ * hop, so `req.ip` alone is a Cloudflare edge address. `CF-Connecting-IP` is only believed when the
+ * hop that reached us is inside Cloudflare's published ranges, so a direct caller cannot choose
+ * their own address.
  *
  * Ranges: https://www.cloudflare.com/ips/ (checked 2026-10). Update if Cloudflare adds a range.
  */
@@ -60,14 +55,31 @@ export function resolveClientAddress(peer: unknown, cfConnectingIp: unknown): st
 }
 
 /**
- * Make `req.ip` the visitor's address for everything downstream — rate limits, alerts, sessions,
- * device recognition, allowlists — so no consumer has to remember to do it. Mount immediately after
+ * Make `req.ip` the visitor's address for everything downstream. Mount immediately after
  * `trust proxy` is set and before anything reads `req.ip`.
  */
+/**
+ * `CloudFront-Viewer-Address` is "<ip>:<port>" (IPv6 unbracketed). Returns the address part.
+ */
+export function addressFromViewerHeader(value: unknown): string | null {
+  const raw = String(Array.isArray(value) ? value[0] : (value ?? "")).trim();
+  const cut = raw.lastIndexOf(":");
+  if (cut <= 0) return null;
+  return normaliseAddress(raw.slice(0, cut));
+}
+
+/**
+ * On AWS the load balancer is internal and reachable only through CloudFront, so `req.ip` is a
+ * CloudFront edge. `TRUST_CLOUDFRONT_VIEWER_ADDRESS=true` (set only by the AWS stack) makes the
+ * viewer header the hop instead. If Cloudflare sits in front of CloudFront, that hop is a
+ * Cloudflare address and `CF-Connecting-IP` then resolves the visitor as before.
+ */
+const trustCloudFrontViewer = process.env.TRUST_CLOUDFRONT_VIEWER_ADDRESS === "true";
+
 export function cloudflareClientIp(req: Request, _res: Response, next: NextFunction): void {
-  const peer = req.ip;
+  const peer = (trustCloudFrontViewer && addressFromViewerHeader(req.headers["cloudfront-viewer-address"])) || req.ip;
   const resolved = resolveClientAddress(peer, req.headers["cf-connecting-ip"]);
-  if (resolved && resolved !== peer) {
+  if (resolved && resolved !== req.ip) {
     Object.defineProperty(req, "ip", { value: resolved, configurable: true, enumerable: true });
   }
   next();

@@ -32,8 +32,39 @@ export const AVATAR_SEEDS = [
   'Adaeze', 'Uche', 'Tobi', 'Sade', 'Yemi', 'Lola', 'Femi', 'Dayo',
 ];
 
+/**
+ * The preset avatar look: a plain smile, open eyes, natural skin and hair colours and no novelty
+ * accessories. The library's defaults (winks, yellow skin, neon hair) look out of place on a bank
+ * account.
+ */
+export const AVATAR_STYLE_PARAMS = [
+  'backgroundColor=b6e3f4,c0aede,d1d4f9,ffd5dc,ffdfbf',
+  'radius=50',
+  'mouth=smile,default',
+  'eyes=default,happy',
+  'eyebrows=default,defaultNatural',
+  'skinColor=614335,d08b5b,ae5d29,edb98a,ffdbb4',
+  'hairColor=2c1b18,4a312c,724133,a55728,b58143,d6b370,e8e1e1',
+  'accessoriesProbability=0',
+  'facialHairProbability=15',
+].join('&');
+
 export function dicebearAvatarUrl(seed: string): string {
-  return `https://api.dicebear.com/9.x/avataaars/svg?seed=${encodeURIComponent(seed)}&backgroundColor=b6e3f4,c0aede,d1d4f9,ffd5dc,ffdfbf&radius=50`;
+  return `https://api.dicebear.com/9.x/avataaars/svg?seed=${encodeURIComponent(seed)}&${AVATAR_STYLE_PARAMS}`;
+}
+
+/**
+ * Rebuilds any preset (dicebear avataaars) URL from its seed so it uses the current look, without
+ * touching stored data. Uploaded photos and anything else pass through unchanged.
+ */
+export function standardAvatarUrl(url: string | null | undefined): string | null | undefined {
+  if (!url || !url.startsWith('https://api.dicebear.com/') || !url.includes('/avataaars/')) return url;
+  try {
+    const seed = new URL(url).searchParams.get('seed');
+    return seed ? dicebearAvatarUrl(seed) : url;
+  } catch {
+    return url;
+  }
 }
 
 export function isAllowedAvatarUrl(url: string): boolean {

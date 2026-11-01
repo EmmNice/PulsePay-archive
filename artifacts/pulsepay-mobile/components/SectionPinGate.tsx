@@ -145,7 +145,7 @@ export function SectionPinGate({
         </View>
         <Text
           style={{
-            fontFamily: 'Outfit_600SemiBold',
+            fontFamily: 'PlusJakartaSans_600SemiBold',
             fontSize: 17,
             color: colors.foreground,
             textAlign: 'center',

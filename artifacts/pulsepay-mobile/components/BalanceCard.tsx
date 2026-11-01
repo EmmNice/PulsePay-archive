@@ -1,6 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import { Feather } from '@expo/vector-icons';
@@ -9,6 +8,7 @@ import type { AccountNextAction } from '@/hooks/useAccountNumber';
 import type { BalanceDisplay } from '@/lib/dashboardState';
 import { useBalanceVisibility } from '@/hooks/useBalanceVisibility';
 import { MASKED_BALANCE } from '@/lib/balanceVisibility';
+import { useColors } from '@/hooks/useColors';
 
 interface BalanceCardProps {
   balance: string | number | BalanceDisplay;
@@ -19,6 +19,13 @@ interface BalanceCardProps {
   nextAction?: AccountNextAction;
   onResolveAccount?: () => void;
   resolvingAccount?: boolean;
+  /** When the balance was last fetched (react-query dataUpdatedAt). */
+  updatedAt?: number;
+  onRefresh?: () => void;
+  refreshing?: boolean;
+  /** Cashback balance in naira; the line is hidden while unknown. */
+  cashback?: number | null;
+  onOpenCashback?: () => void;
 }
 
 function accountChipLabel(nextAction: AccountNextAction | undefined, busy?: boolean): string {
@@ -37,6 +44,18 @@ function accountChipLabel(nextAction: AccountNextAction | undefined, busy?: bool
   }
 }
 
+/** "a few seconds ago", "2 minutes ago", "an hour ago": when the balance was last fetched. */
+export function describeUpdatedAt(updatedAt: number | null | undefined, now: number = Date.now()): string {
+  if (!updatedAt) return 'just now';
+  const s = Math.max(0, Math.round((now - updatedAt) / 1000));
+  if (s < 45) return 'a few seconds ago';
+  const m = Math.round(s / 60);
+  if (m < 2) return 'a minute ago';
+  if (m < 60) return `${m} minutes ago`;
+  const h = Math.round(m / 60);
+  return h < 2 ? 'an hour ago' : `${h} hours ago`;
+}
+
 export const BalanceCard = React.memo(function BalanceCard({
   balance,
   onRetryBalance,
@@ -46,13 +65,25 @@ export const BalanceCard = React.memo(function BalanceCard({
   nextAction,
   onResolveAccount,
   resolvingAccount,
+  updatedAt,
+  onRefresh,
+  refreshing,
+  cashback,
+  onOpenCashback,
 }: BalanceCardProps) {
   const display: BalanceDisplay =
     typeof balance === 'object' && balance !== null && 'kind' in balance
       ? balance
       : { kind: 'amount', amount: Number(balance) || 0, stale: false };
+  const colors = useColors();
   const { masked: hidden, preference, toggle } = useBalanceVisibility();
   const [copied, setCopied] = useState(false);
+  // Re-render twice a minute so "Last updated …" stays accurate.
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setTick((n) => n + 1), 30_000);
+    return () => clearInterval(t);
+  }, []);
 
   const copyAccount = async () => {
     if (!accountNumber) return;
@@ -62,75 +93,12 @@ export const BalanceCard = React.memo(function BalanceCard({
   };
 
   return (
-    <LinearGradient
-      colors={['#D86552', '#C34430', '#9F3724']}
-      start={{ x: 0, y: 0 }}
-      end={{ x: 1, y: 1 }}
-      style={styles.card}
-    >
-      {}
-      <View style={styles.circle1} pointerEvents="none" />
-      <View style={styles.circle2} pointerEvents="none" />
+    <View style={styles.card}>
 
-      <View style={styles.top}>
-        <View>
-          <Text style={styles.label}>TOTAL BALANCE</Text>
-          <Text style={styles.sublabel}>NGN Wallet</Text>
-        </View>
-        <TouchableOpacity
-          onPress={toggle}
-          hitSlop={{ top: 14, bottom: 14, left: 14, right: 14 }}
-          style={styles.eyeToggle}
-          activeOpacity={0.6}
-          accessibilityRole="button"
-          accessibilityLabel={hidden ? 'Show balance' : 'Hide balance'}
-          accessibilityState={{ selected: !hidden }}
-          disabled={preference === null}
-          testID="balance-eye-toggle"
-        >
-          <Feather name={hidden ? 'eye-off' : 'eye'} size={18} color="#FFFFFF" />
-        </TouchableOpacity>
-      </View>
-
-      {}
-      {display.kind === 'unavailable' ? (
-        <View style={styles.balanceUnavailable}>
-          <Text style={styles.balanceUnavailableText} testID="balance-unavailable">
-            Balance unavailable
-          </Text>
-          {onRetryBalance ? (
-            <TouchableOpacity
-              onPress={onRetryBalance}
-              accessibilityRole="button"
-              accessibilityLabel="Retry loading your balance"
-              hitSlop={8}
-              testID="balance-retry"
-            >
-              <Text style={styles.balanceRetryText}>Try again</Text>
-            </TouchableOpacity>
-          ) : null}
-        </View>
-      ) : display.kind === 'pending' ? (
-        <View style={styles.balancePending} testID="balance-pending" />
-      ) : (
-        <>
-          <Text
-            style={styles.balance}
-            accessibilityLabel={hidden ? 'Balance hidden' : formatNaira(display.amount)}
-            testID="balance-amount"
-          >
-            {hidden ? MASKED_BALANCE : formatNaira(display.amount)}
-          </Text>
-          {}
-          {display.stale && lastUpdatedLabel && !hidden ? (
-            <Text style={styles.balanceStale} testID="balance-stale">
-              Last updated {lastUpdatedLabel} · updating…
-            </Text>
-          ) : null}
-        </>
-      )}
-
-      {}
+      {/*
+        Account line on top, balance centred, "last updated" under it, on the screen background.
+        No buttons: Transfer is the first Quick Access tile and Add Money is on the Send screen.
+      */}
       {accountNumber ? (
         <TouchableOpacity
           style={styles.acctBlock}
@@ -139,33 +107,24 @@ export const BalanceCard = React.memo(function BalanceCard({
           accessibilityRole="button"
           accessibilityLabel={`Your PulsePay account number ${accountNumber?.split('').join(' ')}. Double tap to copy.`}
         >
-          <View style={{ flex: 1 }}>
-            {/*
-              Always PulsePay. The account is a PulsePay account as far as the customer is concerned;
-              which licensed bank holds the number is our plumbing, and it only matters at the one
-              point where somebody outside has to pick a bank from a list — see the Add money screen.
-            */}
-            <Text style={styles.acctBank} numberOfLines={1}>
-              PulsePay
-            </Text>
-            <Text style={styles.acctNumber} selectable>
+          {/*
+            Always PulsePay. The partner bank holding the number is shown only where an outside
+            payer must pick a bank (the Add money screen).
+          */}
+          <Text style={styles.acctLine} numberOfLines={1}>
+            <Text style={[styles.acctBank, { color: colors.mutedForeground }]}>PulsePay · </Text>
+            <Text style={[styles.acctNumber, { color: colors.foreground }]} selectable>
               {accountNumber}
             </Text>
-          </View>
-          <View style={[styles.copyPill, copied && styles.copyPillDone]}>
-            <Feather
-              name={copied ? 'check' : 'copy'}
-              size={13}
-              color={copied ? '#0E3F26' : '#FFFFFF'}
-            />
-            <Text style={[styles.copyPillText, copied && { color: '#0E3F26' }]}>
-              {copied ? 'Copied' : 'Copy'}
-            </Text>
+          </Text>
+          {/* Icon only: a copy glyph that turns into a tick for a moment once copied. */}
+          <View style={[styles.copyPill, { backgroundColor: colors.accent }]}>
+            <Feather name={copied ? 'check' : 'copy'} size={11} color={colors.accentForeground} />
           </View>
         </TouchableOpacity>
       ) : (
         <TouchableOpacity
-          style={styles.acctChip}
+          style={[styles.acctChip, { backgroundColor: colors.card, borderColor: colors.border }]}
           onPress={() => {
             if (onResolveAccount && (nextAction === 'GENERATE_ACCOUNT' || nextAction === 'RETRY_PROVISIONING')) {
               onResolveAccount();
@@ -187,194 +146,161 @@ export const BalanceCard = React.memo(function BalanceCard({
                   : 'shield'
             }
             size={12}
-            color="rgba(255,255,255,0.7)"
+            color={colors.primary}
           />
-          <Text style={styles.acctText}>{accountChipLabel(nextAction, resolvingAccount)}</Text>
+          <Text style={[styles.acctText, { color: colors.foreground }]}>{accountChipLabel(nextAction, resolvingAccount)}</Text>
         </TouchableOpacity>
       )}
 
-      {}
-      <View style={styles.actions}>
+      <View style={styles.balanceRow}>
+        {display.kind === 'unavailable' ? (
+          <View style={styles.balanceUnavailable}>
+            <Text style={[styles.balanceUnavailableText, { color: colors.foreground }]} testID="balance-unavailable">
+              Balance unavailable
+            </Text>
+            {onRetryBalance ? (
+              <TouchableOpacity
+                onPress={onRetryBalance}
+                accessibilityRole="button"
+                accessibilityLabel="Retry loading your balance"
+                hitSlop={8}
+                testID="balance-retry"
+              >
+                <Text style={[styles.balanceRetryText, { color: colors.primary }]}>Try again</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : display.kind === 'pending' ? (
+          <View style={[styles.balancePending, { backgroundColor: colors.card }]} testID="balance-pending" />
+        ) : (
+          <Text
+            style={[styles.balance, { color: colors.foreground }]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            accessibilityLabel={hidden ? 'Balance hidden' : formatNaira(display.amount)}
+            testID="balance-amount"
+          >
+            {hidden ? MASKED_BALANCE : formatNaira(display.amount)}
+          </Text>
+        )}
         <TouchableOpacity
-          style={[styles.actionBtn, styles.actionSecondary]}
-          onPress={() => router.push('/add-money')}
-          activeOpacity={0.8}
+          onPress={toggle}
+          hitSlop={{ top: 14, bottom: 14, left: 14, right: 14 }}
+          style={[styles.eyeToggle, { backgroundColor: colors.card, borderColor: colors.border }]}
+          activeOpacity={0.6}
           accessibilityRole="button"
-          accessibilityLabel="Add money"
+          accessibilityLabel={hidden ? 'Show balance' : 'Hide balance'}
+          accessibilityState={{ selected: !hidden }}
+          disabled={preference === null}
+          testID="balance-eye-toggle"
         >
-          <Feather name="plus-circle" size={16} color="#FFFFFF" />
-          <Text style={styles.actionText}>Add Money</Text>
-        </TouchableOpacity>
-        {}
-        <TouchableOpacity
-          style={[styles.actionBtn, styles.actionPrimary]}
-          onPress={() => router.push('/(tabs)/transfer')}
-          activeOpacity={0.8}
-          accessibilityRole="button"
-          accessibilityLabel="Send money"
-        >
-          {}
-          <Feather name="arrow-up-right" size={16} color="#8A2E1C" />
-          <Text style={[styles.actionText, styles.actionTextPrimary]}>Send Money</Text>
+          <Feather name={hidden ? 'eye-off' : 'eye'} size={16} color={colors.foreground} />
         </TouchableOpacity>
       </View>
-    </LinearGradient>
+
+      {display.kind === 'amount' && display.stale && lastUpdatedLabel && !hidden ? (
+        <Text style={[styles.balanceStale, { color: colors.mutedForeground }]} testID="balance-stale">
+          Last updated {lastUpdatedLabel} · updating…
+        </Text>
+      ) : null}
+
+      {/* Cashback sits under the balance and opens its own screen. */}
+      {typeof cashback === 'number' ? (
+        <TouchableOpacity
+          onPress={onOpenCashback}
+          style={[styles.cashbackPill, { backgroundColor: colors.card }]}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel={hidden ? 'Cashback balance hidden. Open cashback' : `Cashback balance ${formatNaira(cashback)}. Open cashback`}
+          testID="balance-cashback"
+        >
+          <Text style={[styles.cashbackText, { color: colors.foreground }]}>
+            Cashback: {hidden ? MASKED_BALANCE : formatNaira(cashback)}
+          </Text>
+          <Feather name="chevron-right" size={15} color={colors.foreground} />
+        </TouchableOpacity>
+      ) : null}
+
+      {!(display.kind === 'amount' && display.stale && lastUpdatedLabel && !hidden) ? (
+        <TouchableOpacity
+          onPress={onRefresh}
+          disabled={!onRefresh || refreshing}
+          style={styles.updatedRow}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="Refresh balance"
+          testID="balance-updated"
+        >
+          <Text style={[styles.balanceCaption, { color: colors.mutedForeground }]}>
+            {refreshing ? 'Updating…' : `Last updated ${describeUpdatedAt(updatedAt)}`}
+          </Text>
+        </TouchableOpacity>
+      ) : null}
+
+    </View>
   );
 });
 
 const styles = StyleSheet.create({
-  card: {
-    borderRadius: 20,
-    padding: 22,
-    overflow: 'hidden',
-    position: 'relative',
-    gap: 14,
-  },
-  top: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-  },
-  label: {
-    fontFamily: 'PlusJakartaSans_700Bold',
-    fontSize: 11,
-    letterSpacing: 1.2,
-    color: 'rgba(255,255,255,0.9)',
-  },
-  sublabel: {
-    fontFamily: 'PlusJakartaSans_400Regular',
-    fontSize: 12,
-    color: 'rgba(255,255,255,0.65)',
-    marginTop: 2,
-  },
+  // No fill of its own: the balance sits on the screen background. Colours come from the theme.
+  card: { alignItems: 'center', gap: 10, paddingTop: 6 },
   eyeToggle: {
-    width: 34,
-    height: 34,
+    width: 30,
+    height: 30,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 17,
-    backgroundColor: 'rgba(255,255,255,0.18)',
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
   },
-  balance:{
-    fontFamily: 'PlusJakartaSans_700Bold',
-    fontSize: 36,
-    color: '#FFFFFF',
-    letterSpacing: -0.5,
-  },
-  balancePending: {
-    height: 43,
-    width: '55%',
-    borderRadius: 10,
-    backgroundColor: 'rgba(255,255,255,0.18)',
-  },
-  balanceUnavailable: { height: 43, justifyContent: 'center', gap: 2 },
-  balanceUnavailableText:{
-    fontFamily: 'PlusJakartaSans_600SemiBold',
-    fontSize: 19,
-    color: 'rgba(255,255,255,0.92)',
-  },
-  balanceRetryText: {
-    fontFamily: 'PlusJakartaSans_700Bold',
-    fontSize: 12.5,
-    color: '#FFFFFF',
-    textDecorationLine: 'underline',
-  },
-  balanceStale: {
-    fontFamily: 'PlusJakartaSans_500Medium',
-    fontSize: 11.5,
-    color: 'rgba(255,255,255,0.72)',
+  balanceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    maxWidth: '100%',
     marginTop: 2,
   },
+  balance: {
+    // Plus Jakarta Sans, not Outfit: Outfit has no ₦ glyph (transferRailAndGlyphs.test).
+    // Same family and weight as the rest of the app, no condensed tracking: a plain, even balance.
+    fontFamily: 'PlusJakartaSans_700Bold',
+    fontSize: 34,
+    letterSpacing: 0,
+    flexShrink: 1,
+  },
+  balancePending: { height: 46, width: 170, borderRadius: 10 },
+  balanceUnavailable: { height: 46, justifyContent: 'center', alignItems: 'center', gap: 2 },
+  balanceUnavailableText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 19 },
+  balanceRetryText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 12.5, textDecorationLine: 'underline' },
+  balanceStale: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12 },
+  balanceCaption: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12 },
+  updatedRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  cashbackPill: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10 },
+  cashbackText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13.5 },
   acctChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    alignSelf: 'flex-start',
     gap: 8,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    borderRadius: 10,
-    backgroundColor: 'rgba(255,255,255,0.14)',
+    borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.22)',
   },
-  acctText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5, color: 'rgba(255,255,255,0.92)' },
-  acctBlock: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 12,
-    backgroundColor: 'rgba(255,255,255,0.14)',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.22)',
-  },
-  acctBank: {
-    fontFamily: 'PlusJakartaSans_500Medium',
-    fontSize: 11.5,
-    color: 'rgba(255,255,255,0.72)',
-    letterSpacing: 0.2,
-  },
+  acctText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
+  acctBlock: { flexDirection: 'row', alignItems: 'center', gap: 8, maxWidth: '100%' },
+  acctLine: { flexShrink: 1 },
+  acctBank: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14 },
   acctNumber: {
-    fontFamily: 'Outfit_700Bold',
-    fontSize: 17,
-    color: '#FFFFFF',
-    letterSpacing: 1.6,
-    marginTop: 1,
+    fontFamily: 'PlusJakartaSans_700Bold',
+    fontSize: 14,
+    letterSpacing: 0.6,
     fontVariant: ['tabular-nums'],
   },
   copyPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: 'rgba(255,255,255,0.26)',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.34)',
-  },
-  copyPillDone: { backgroundColor: '#8FE3B0', borderColor: '#8FE3B0' },
-  copyPillText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 12, color: '#FFFFFF' },
-  actions: { flexDirection: 'row', gap: 12 },
-  actionBtn: {
-    flex: 1,
-    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
-    height: 48,
-    paddingHorizontal: 10,
-    borderRadius: 999,
-  },
-  actionSecondary: {
-    backgroundColor: 'rgba(255,255,255,0.22)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.4)',
-  },
-  actionPrimary: {
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#FFFFFF',
-  },
-  actionText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 14.5, color: '#FFFFFF' },
-  actionTextPrimary: { color: '#8A2E1C', fontFamily: 'PlusJakartaSans_700Bold' },
-  circle1: {
-    position: 'absolute',
-    width: 140,
-    height: 140,
-    borderRadius: 70,
-    backgroundColor: 'rgba(255,255,255,0.06)',
-    right: -30,
-    top: -40,
-  },
-  circle2: {
-    position: 'absolute',
-    width: 100,
-    height: 100,
-    borderRadius: 50,
-    backgroundColor: 'rgba(255,255,255,0.05)',
-    right: 40,
-    bottom: -20,
+    width: 20,
+    height: 20,
+    borderRadius: 5,
   },
 });

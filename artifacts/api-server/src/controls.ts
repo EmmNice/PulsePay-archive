@@ -13,6 +13,8 @@ export interface BankControlDefaults {
   ngn_card_money_movement_enabled: boolean;
   vouchers_enabled: boolean;
   vault_enabled: boolean;
+  /** Money Manager: salary splits, budgets, bills, analytics. Off also stops automatic salary splits. */
+  money_manager_enabled: boolean;
   wallet_funding_enabled: boolean;
   wallet_provisioning_enabled: boolean;
   maintenance_mode: boolean;
@@ -34,9 +36,9 @@ export interface BankControlDefaults {
   kyc_lookup_fee: number;
   outbound_fee_flat_rate: number;
   /*
-   * PulsePay-to-PulsePay pricing — its own transfer type, priced apart from bank transfers
-   * (admin_pricing_tiers / outbound_fee_flat_rate are untouched by these). See pricing.ts
-   * `quoteP2PTransferFee`. Defaults keep today's behaviour: every PulsePay transfer is free.
+   * PulsePay-to-PulsePay pricing, priced apart from bank transfers (admin_pricing_tiers and
+   * outbound_fee_flat_rate do not apply). See pricing.ts `quoteP2PTransferFee`. By default every
+   * PulsePay transfer is free.
    *   p2p_pricing_mode          "free" (unlimited, no fee ever) | "allowance"
    *   p2p_free_daily_allowance  free PulsePay transfers per customer per day, in "allowance" mode
    *   p2p_fee_after_allowance   naira charged per transfer once the day's allowance is used
@@ -46,8 +48,6 @@ export interface BankControlDefaults {
   p2p_free_daily_allowance: number;
   p2p_fee_after_allowance: number;
   p2p_allowance_reset: string;
-  airtime_commission_percent: number;
-  data_commission_percent: number;
   referral_cash_reward_ngn: number;
   referral_cash_budget_cap_ngn: number;
   referral_cash_paid_ngn: number;
@@ -72,6 +72,7 @@ const DEFAULTS: BankControlDefaults = {
   ngn_card_money_movement_enabled: false,
   vouchers_enabled: false,
   vault_enabled: true,
+  money_manager_enabled: true,
   wallet_funding_enabled: true,
   wallet_provisioning_enabled: true,
   maintenance_mode: false,
@@ -96,8 +97,6 @@ const DEFAULTS: BankControlDefaults = {
   absorb_kyc_costs: true,
   kyc_lookup_fee: 50,
   outbound_fee_flat_rate: 50,
-  airtime_commission_percent: 5,
-  data_commission_percent: 0,
   referral_cash_reward_ngn: REFERRAL_CASH_REWARD_NGN_DEFAULT,
   referral_cash_budget_cap_ngn: REFERRAL_CASH_BUDGET_CAP_NGN_DEFAULT,
   referral_cash_paid_ngn: 0,

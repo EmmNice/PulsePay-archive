@@ -8,6 +8,7 @@ const sendEmailMock = vi.fn(async () => nextSendResult);
 vi.mock("../email.js", () => ({
   sendEmail: (...args: unknown[]) => sendEmailMock(...(args as [])),
   otpEmailHtml: (name: string, code: string) => `<p>${name} ${code}</p>`,
+  codeEmailHtml: (_purpose: string, name: string, code: string) => `<p>${name} ${code}</p>`,
 }));
 
 vi.mock("../db.js", () => ({

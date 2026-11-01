@@ -338,7 +338,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   tile: { width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-  cardTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
+  cardTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 16 },
   cardBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, lineHeight: 20 },
   sectionLabel: {
     fontFamily: 'PlusJakartaSans_600SemiBold',
@@ -355,7 +355,7 @@ const styles = StyleSheet.create({
     gap: 6,
     overflow: 'hidden',
   },
-  qrPayee: { fontFamily: 'Outfit_700Bold', fontSize: 19, letterSpacing: -0.3, textAlign: 'center' },
+  qrPayee: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 19, letterSpacing: 0, textAlign: 'center' },
   qrHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5 },
   qrPlate: {
     backgroundColor: '#FFFFFF',

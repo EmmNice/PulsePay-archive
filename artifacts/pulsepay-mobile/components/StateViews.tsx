@@ -183,7 +183,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  title: { fontFamily: 'Outfit_600SemiBold', fontSize: 16, textAlign: 'center' },
+  title: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 16, textAlign: 'center' },
   body: {
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 13,
@@ -199,7 +199,7 @@ const styles = StyleSheet.create({
   },
   bannerIcon: { marginTop: 1 },
   bannerBody: { flex: 1, gap: 3 },
-  bannerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 13.5 },
+  bannerTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13.5 },
   bannerText: {
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 12.5,

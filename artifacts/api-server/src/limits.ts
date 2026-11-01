@@ -3,6 +3,7 @@ import { cardSettings, transactions, users, wallets } from "@workspace/db";
 import { db } from "./db";
 import { evaluateTransferHold } from "./transferHold";
 import { PND_CUSTOMER_MESSAGE } from "./pnd";
+import { parseRestriction, spendRejectionFor } from "./security/policy";
 
 export const UNLIMITED = Number.POSITIVE_INFINITY;
 
@@ -236,17 +237,44 @@ export function effectiveLimitsPayload(row: {
   premiumVipDailyNgn?: string | number | null;
   premiumVipPerTxnNgn?: string | number | null;
   premiumVipBalanceUncapped?: boolean | null;
-}): { label: string; perTransaction: number; daily: number; balanceCap: number | null } {
+  reactivationLimitUntil?: Date | string | null;
+  restrictedLimitReason?: string | null;
+}, now: Date = new Date()): {
+  label: string;
+  perTransaction: number;
+  daily: number;
+  balanceCap: number | null;
+  /** The CBN ₦20,000 / 24-hour cap, while it applies; the same value evaluateSpend enforces. */
+  reducedLimit: null | { amount: number; until: string; reason: "NEW_DEVICE" | "PHONE_CHANGE"; message: string };
+} {
   const effective = limitsFor({
     tier: row.kycTier,
     accountType: row.accountType,
     premiumVip: premiumVipGrantFrom(row),
   });
+  const until = row.reactivationLimitUntil ? new Date(row.reactivationLimitUntil) : null;
+  const capActive = !!until && until > now;
+  const reason = row.restrictedLimitReason === "PHONE_CHANGE" ? "PHONE_CHANGE" : "NEW_DEVICE";
   return {
     label: effective.label,
-    perTransaction: effective.perTransaction,
-    daily: effective.daily,
+    perTransaction: capActive ? Math.min(effective.perTransaction, CBN_REACTIVATION_DAILY_LIMIT) : effective.perTransaction,
+    daily: capActive ? Math.min(effective.daily, CBN_REACTIVATION_DAILY_LIMIT) : effective.daily,
     balanceCap: Number.isFinite(effective.balanceCap) ? effective.balanceCap : null,
+    reducedLimit: capActive
+      ? {
+          amount: CBN_REACTIVATION_DAILY_LIMIT,
+          until: until!.toISOString(),
+          reason,
+          message:
+            (reason === "PHONE_CHANGE" ? "You changed your phone number, so " : "You signed in on a new device, so ") +
+            `you can send up to ${formatLimit(CBN_REACTIVATION_DAILY_LIMIT)} in total until ` +
+            `${until!.toLocaleString("en-NG", { timeZone: "Africa/Lagos", hour: "numeric", minute: "2-digit", day: "numeric", month: "short" })}. ` +
+            (reason === "PHONE_CHANGE"
+              ? "This is the CBN's limit for a newly linked device, which PulsePay also applies to a new number to protect you from SIM-swap fraud. "
+              : "This is a CBN rule to protect you. ") +
+            "Your normal limit comes back automatically.",
+        }
+      : null,
   };
 }
 
@@ -297,10 +325,16 @@ export function dailySpendScope(walletId: number, since: Date) {
     eq(transactions.fromWalletId, walletId),
     ne(transactions.type, "transfer_in"),
     notInArray(transactions.type, [...PLATFORM_FEE_TYPES, ...INTERNAL_MOVEMENT_TYPES]),
-    eq(transactions.status, "completed"),
+    inArray(transactions.status, [...SPEND_COUNTED_STATUSES]),
     gte(transactions.createdAt, since),
   );
 }
+
+/**
+ * Statuses counted as spent. Pending transfers and processing bills have already left
+ * the wallet, so they count; failed/refunded/cancelled/abandoned rows do not.
+ */
+export const SPEND_COUNTED_STATUSES = ["completed", "pending", "processing"] as const;
 
 export function rolling24hStart(now: Date = new Date()): Date {
   return new Date(now.getTime() - 24 * 60 * 60 * 1000);
@@ -331,7 +365,9 @@ export interface SpendRejection {
     | "VELOCITY_HOURLY_COUNT_EXCEEDED"
     | "VELOCITY_HOURLY_AMOUNT_EXCEEDED"
     | "VELOCITY_DAILY_COUNT_EXCEEDED"
-    | "ACCOUNT_PND";
+    | "ACCOUNT_PND"
+    | "SERVICE_DISABLED"
+    | "EMERGENCY_LOCK_ACTIVE";
   message: string;
   limit: number;
   remaining?: number;
@@ -350,6 +386,8 @@ export interface SpendContext {
   transferHoldUntil?: Date | null;
   transferHoldReason?: string | null;
   pndRestrictedAt?: Date | null;
+  /** Duress / Emergency Lock (security/). Checked before everything else. */
+  securityRestriction?: string | null;
   hourly?: { count: number; amount: number };
   dailyCount?: number;
   configured?: Readonly<Record<KycTier, TierLimits>>;
@@ -430,6 +468,9 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
     premiumVip: ctx.premiumVip,
   });
   const isBusiness = normalizeAccountType(ctx.accountType) === "BUSINESS";
+
+  const security = parseRestriction(ctx.securityRestriction);
+  if (security) return spendRejectionFor(security);
 
   if (ctx.pndRestrictedAt) {
     return {
@@ -530,7 +571,8 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
         limit: perTransaction,
         message:
           `A ${formatLimit(CBN_REACTIVATION_DAILY_LIMIT)} per-transaction limit applies to your ` +
-          `account for 24 hours after switching devices, as required by CBN regulations.`,
+          `account for 24 hours after a new device (a CBN rule) or a new phone number (the same safeguard). ` +
+          `Your normal limit comes back automatically.`,
       };
     }
     return {
@@ -555,7 +597,9 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
       limit: daily,
       remaining,
       message:
-        `Daily transaction limit of ${formatLimit(daily)} reached. ` +
+        (inReactivationWindow && daily === CBN_REACTIVATION_DAILY_LIMIT
+          ? `For 24 hours after a new device (a CBN rule) or a new phone number (the same safeguard) you can send up to ${formatLimit(daily)} in total. `
+          : `Daily transaction limit of ${formatLimit(daily)} reached. `) +
         `You have ${formatLimit(remaining)} remaining today.` +
         (!inReactivationWindow && !isBusiness && ctx.tier < 3
           ? ` Complete Tier ${ctx.tier + 1} verification to increase your limits.`
@@ -595,6 +639,7 @@ export async function assertSpendWithinLimits(
       transferHoldUntil: users.transferHoldUntil,
       transferHoldReason: users.transferHoldReason,
       pndRestrictedAt: users.pndRestrictedAt,
+      securityRestriction: users.securityRestriction,
       premiumVipDailyNgn: users.premiumVipDailyNgn,
       premiumVipPerTxnNgn: users.premiumVipPerTxnNgn,
       premiumVipBalanceUncapped: users.premiumVipBalanceUncapped,
@@ -618,6 +663,7 @@ export async function assertSpendWithinLimits(
     transferHoldUntil: userRow?.transferHoldUntil ?? null,
     transferHoldReason: userRow?.transferHoldReason ?? null,
     pndRestrictedAt: userRow?.pndRestrictedAt ?? null,
+    securityRestriction: userRow?.securityRestriction ?? null,
     premiumVip: userRow ? premiumVipGrantFrom(userRow) : null,
     hourly,
     dailyCount: daily.count,

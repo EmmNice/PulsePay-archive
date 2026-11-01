@@ -28,14 +28,15 @@ describe("the description column can hold a real description", () => {
     const { COLS } = await import("../statements.js");
     const desc = COLS.find((c) => c.key === "desc")!;
     const widestFigure = Math.max(
-      ...COLS.filter((c) => c.key !== "desc").map((c) => c.w),
+      ...COLS.filter((c) => ["credit", "debit", "balance"].includes(c.key)).map((c) => c.w),
     );
     expect(desc.w).toBeGreaterThan(widestFigure * 2);
+    expect(desc.w).toBe(Math.max(...COLS.map((c) => c.w)));
   });
 
-  it("has no separate channel or reference column left to drift", async () => {
+  it("has a reference column, and no channel or fee column", async () => {
     const { COLS } = await import("../statements.js");
-    expect(COLS.map((c) => c.key)).toEqual(["date", "desc", "debit", "credit", "fee", "balance"]);
+    expect(COLS.map((c) => c.key)).toEqual(["date", "ref", "desc", "credit", "debit", "balance"]);
   });
 
   it("still fits the page", async () => {
@@ -84,11 +85,11 @@ describe("the fee total is true", () => {
     }
   });
 
-  it("explains that the Fees column is included in Debit, not additional", async () => {
+  it("names a fee inside a row's debit on that row, so it is not read as charged on top", async () => {
     const { readFileSync } = await import("node:fs");
     const src = readFileSync(path.join(import.meta.dirname, "..", "statements.ts"), "utf8");
-    expect(src).toContain("already included in that row's Debit");
-    expect(src).toContain("No fees were charged in this period");
+    expect(src).toContain("` (incl. ${amount(r.fee)} fee)`");
+    expect(src).toMatch(/r\.fee != null && r\.debit != null && Math\.abs\(r\.fee - r\.debit\) > 0\.004/);
   });
 });
 

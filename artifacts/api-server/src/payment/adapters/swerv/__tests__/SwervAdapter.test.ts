@@ -655,50 +655,62 @@ describe("getCardTransactions", () => {
 });
 
 describe("createCustomer", () => {
-  it("creates the customer and then submits tier-1 KYC, because Swerv splits them", async () => {
-    request
-      .mockResolvedValueOnce({ id: "cus_1", first_name: "Jane", last_name: "Doe", email: "j@d.co", status: "ACTIVE" })
-      .mockResolvedValueOnce({ message: "ok" });
+  const address = { street: "12 Admiralty Way", city: "Lekki", state: "Lagos", postalCode: "106104" };
+  const jane = {
+    firstName: "Jane",
+    lastName: "Doe",
+    email: "j@d.co",
+    bvn: "22222222222",
+    dateOfBirth: "1994-04-12",
+    phone: "08012345678",
+    address,
+  };
 
-    const customer = await adapter.createCustomer({
-      firstName: "Jane",
-      lastName: "Doe",
-      email: "j@d.co",
-      bvn: "22222222222",
-      dateOfBirth: "1994-04-12",
-      phone: "08012345678",
-    });
+  it("creates the customer, then submits tier ONE KYC with the full address (Swerv rejects tier '1')", async () => {
+    request
+      .mockResolvedValueOnce({ id: "cus_1", first_name: "Jane", last_name: "Doe", email: "j@d.co", status: "PENDING", tier: "" })
+      .mockResolvedValueOnce({ message: "ok" })
+      .mockResolvedValueOnce({ id: "cus_1", status: "APPROVED", tier: "ONE" });
+
+    const customer = await adapter.createCustomer(jane);
 
     expect(request.mock.calls[0][1]).toBe("/customers");
     expect(request.mock.calls[0][2]).toMatchObject({ firstname: "Jane", lastname: "Doe", email: "j@d.co" });
     expect(request.mock.calls[0][2]).not.toHaveProperty("bvn");
 
     expect(request.mock.calls[1][1]).toBe("/customers/cus_1/kyc");
-    expect(request.mock.calls[1][2]).toMatchObject({
-      tier: "1",
-      information: { bvn: "22222222222", date_of_birth: "1994/04/12", phone_number: "+2348012345678" },
+    expect(request.mock.calls[1][2]).toEqual({
+      tier: "ONE",
+      information: {
+        bvn: "22222222222",
+        date_of_birth: "1994/04/12",
+        phone_number: "+2348012345678",
+        address: "12 Admiralty Way",
+        city: "Lekki",
+        state: "Lagos",
+        postal_code: "106104",
+        country: "NG",
+      },
     });
 
+    // Stored as Swerv holds it after the KYC, not as the pre-KYC record.
+    expect(request.mock.calls[2][0]).toBe("GET");
     expect(customer.customerId).toBe("cus_1");
-    expect(customer.status).toBe("ACTIVE");
+    expect(customer.status).toBe("APPROVED");
+    expect(customer.providerTier).toBe("ONE");
+    expect(customer.kycError).toBeUndefined();
   });
 
-  it("keeps the customer id when the KYC leg fails, so a retry does not duplicate", async () => {
+  it("keeps the customer id and reports the rejected KYC, so the retry submits KYC instead of creating again", async () => {
     request
       .mockResolvedValueOnce({ id: "cus_1", status: "ACTIVE" })
       .mockRejectedValueOnce(new Error("kyc rejected"));
 
-    const customer = await adapter.createCustomer({
-      firstName: "Jane",
-      lastName: "Doe",
-      email: "j@d.co",
-      bvn: "22222222222",
-      dateOfBirth: "1994-04-12",
-      phone: "08012345678",
-    });
+    const customer = await adapter.createCustomer(jane);
 
     expect(customer.customerId).toBe("cus_1");
     expect(customer.status).toBe("PENDING");
+    expect(customer.kycError).toBeTruthy();
   });
 
   it("never logs the BVN", async () => {
@@ -707,27 +719,26 @@ describe("createCustomer", () => {
       .mockResolvedValueOnce({ id: "cus_1", status: "ACTIVE" })
       .mockRejectedValueOnce(new Error("kyc rejected"));
 
-    await adapter.createCustomer({
-      firstName: "Jane",
-      lastName: "Doe",
-      email: "j@d.co",
-      bvn: "22222222222",
-      dateOfBirth: "1994-04-12",
-      phone: "08012345678",
-    });
+    await adapter.createCustomer(jane);
 
     const logged = errorSpy.mock.calls.flat().join(" ");
     expect(logged).not.toContain("22222222222");
   });
 
+  it.each([
+    ["no BVN", { bvn: "" }],
+    ["a short BVN", { bvn: "1234" }],
+    ["no email", { email: "" }],
+    ["no postcode", { address: { ...address, postalCode: "" } }],
+    ["no address", { address: undefined }],
+  ])("creates nothing at Swerv with %s", async (_label, change) => {
+    await expect(adapter.createCustomer({ ...jane, ...(change as object) })).rejects.toBeInstanceOf(ValidationError);
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("throws when Swerv returns no customer id", async () => {
     request.mockResolvedValueOnce({ message: "queued" });
-    await expect(
-      adapter.createCustomer({
-        firstName: "J", lastName: "D", email: "j@d.co",
-        bvn: "1", dateOfBirth: "1990-01-01", phone: "08012345678",
-      }),
-    ).rejects.toBeInstanceOf(ValidationError);
+    await expect(adapter.createCustomer(jane)).rejects.toBeInstanceOf(ValidationError);
   });
 });
 
@@ -748,6 +759,7 @@ describe("verifyCustomerAddress", () => {
 
     expect(request.mock.calls[0][1]).toBe("/customers/cus_1/kyc");
     expect(request.mock.calls[0][2]).toMatchObject({
+      tier: "ONE",
       information: { address: "12 Admiralty Way", city: "Lagos", state: "Lagos", country: "NG" },
       document: { document: "https://example.com/doc.jpg", document_type: "NIN" },
     });
@@ -755,8 +767,8 @@ describe("verifyCustomerAddress", () => {
   });
 });
 
-describe("submitCustomerKyc sends the identity document", () => {
-  const full = {
+describe("submitCustomerKyc follows Swerv's tier contract", () => {
+  const verified = {
     tier: 2,
     firstName: "Ada",
     lastName: "Obi",
@@ -769,64 +781,54 @@ describe("submitCustomerKyc sends the identity document", () => {
     country: "NG",
     address: { street: "12 Awolowo Road", city: "Ikoyi", state: "Lagos", postalCode: "101233" },
   } as never;
+  const withImages = {
+    ...(verified as object),
+    documentImageUrl: "https://files.example/doc.jpg",
+    passportPhotoUrl: "https://files.example/photo.jpg",
+  } as never;
 
-  it("nests the document as { type, number } inside information", async () => {
+  it("sends tier ONE with the full information block when no document images exist", async () => {
     request
       .mockResolvedValueOnce({ message: "Customer kyc submitted successfully" })
-      .mockResolvedValueOnce({ id: "cus_1", status: "APPROVED", tier: "TWO" });
+      .mockResolvedValueOnce({ id: "cus_1", status: "APPROVED", tier: "ONE" });
 
-    await adapter.submitCustomerKyc({ customerId: "cus_1", profile: full });
+    await adapter.submitCustomerKyc({ customerId: "cus_1", profile: verified });
 
     expect(request.mock.calls[0][1]).toBe("/customers/cus_1/kyc");
-    expect(request.mock.calls[0][2]).toMatchObject({
-      tier: "FULL",
-      information: {
-        bvn: "22222222222",
-        postal_code: "101233",
-        document: { type: "NIN", number: "12345678901" },
-      },
-    });
-  });
-
-  it("does not use any of the flatter spellings that were rejected", async () => {
-    request
-      .mockResolvedValueOnce({ message: "ok" })
-      .mockResolvedValueOnce({ id: "cus_1", status: "APPROVED" });
-
-    await adapter.submitCustomerKyc({ customerId: "cus_1", profile: full });
     const body = request.mock.calls[0][2] as Record<string, unknown>;
-    const info = body.information as Record<string, unknown>;
-
-    expect(info.document_type).toBeUndefined();
-    expect(info.document_number).toBeUndefined();
-    expect(info.identity_type).toBeUndefined();
-    expect(body.tier2).toBeUndefined();
-    expect(typeof info.document).toBe("object");
+    expect(body).toMatchObject({
+      tier: "ONE",
+      information: { bvn: "22222222222", postal_code: "101233", country: "NG", phone_number: expect.any(String) },
+    });
+    expect(body.document).toBeUndefined();
   });
 
-  it("sends no document at all for a tier-1 profile, which has none", async () => {
+  it("sends FULL with the document block, image URLs included, when PulsePay holds them", async () => {
     request
       .mockResolvedValueOnce({ message: "ok" })
-      .mockResolvedValueOnce({ id: "cus_1", status: "PENDING" });
+      .mockResolvedValueOnce({ id: "cus_1", status: "APPROVED", tier: "TWO" });
 
-    await adapter.submitCustomerKyc({
-      customerId: "cus_1",
-      profile: { ...(full as object), tier: 1, documentType: undefined, documentNumber: undefined } as never,
+    await adapter.submitCustomerKyc({ customerId: "cus_1", profile: withImages });
+    const body = request.mock.calls[0][2] as Record<string, unknown>;
+
+    expect(body.tier).toBe("FULL");
+    expect(body.document).toEqual({
+      document_type: "NIN",
+      document_number: "12345678901",
+      document: "https://files.example/doc.jpg",
+      passport: "https://files.example/photo.jpg",
     });
-
-    const info = (request.mock.calls[0][2] as { information: Record<string, unknown> }).information;
-    expect(info.document).toBeUndefined();
-    expect(info.bvn).toBe("22222222222");
+    expect((body.information as Record<string, unknown>).document).toBeUndefined();
   });
 
   it.each([["documentType"], ["documentNumber"]])(
-    "refuses rather than sending a blank when %s is missing at tier 2",
+    "refuses rather than sending a blank %s with FULL",
     async (field) => {
       request.mockClear();
       await expect(
         adapter.submitCustomerKyc({
           customerId: "cus_1",
-          profile: { ...(full as object), [field]: undefined } as never,
+          profile: { ...(withImages as object), [field]: undefined } as never,
         }),
       ).rejects.toThrow(new RegExp(field));
       expect(request).not.toHaveBeenCalled();
@@ -1207,8 +1209,13 @@ describe("Swerv's tier is a word, not a number", () => {
     expect(customer.cardEligible).toBe(true);
   });
 
-  it("keeps an APPROVED / ONE transition unknown while FULL KYC settles", async () => {
+  it("treats an approved tier ONE customer as card-ready (naira); USD is gated per currency", async () => {
     request.mockResolvedValueOnce({ id: "cus_1", status: "APPROVED", tier: "ONE" });
+    expect((await adapter.getCustomer("cus_1")).cardEligible).toBe(true);
+  });
+
+  it("keeps a PENDING tier ONE customer unknown", async () => {
+    request.mockResolvedValueOnce({ id: "cus_1", status: "PENDING", tier: "ONE" });
     expect((await adapter.getCustomer("cus_1")).cardEligible).toBeUndefined();
   });
 

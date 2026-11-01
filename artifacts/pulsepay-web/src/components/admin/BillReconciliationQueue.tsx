@@ -1,5 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
-import { apiRequest } from "@/lib/queryClient";
+import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ApiError, apiRequest } from "@/lib/queryClient";
 import { AlertTriangle, Clock, Inbox, ShieldAlert } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -65,6 +66,89 @@ export function labelFor(kind: string): { title: string; who: string } {
       title: kind.replace(/_/g, " ").toLowerCase(),
       who: "Check the detail below.",
     }
+  );
+}
+
+type Outcome = "delivered" | "refund";
+
+/**
+ * Record what the provider confirmed. The server asks the provider again first and refuses a
+ * decision it contradicts. A refund needs a second finance approver (BILL_STUCK_REFUND).
+ */
+export function ResolveStuckBill({ id }: { id: number }) {
+  const qc = useQueryClient();
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState<Outcome | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [approvalId, setApprovalId] = useState<number | null>(null);
+
+  const send = async (outcome: Outcome, extra: Record<string, unknown> = {}) => {
+    if (reason.trim().length < 10) {
+      setMessage("Say how you confirmed the outcome (at least 10 characters).");
+      return;
+    }
+    setBusy(outcome);
+    setMessage(null);
+    try {
+      const res = await apiRequest("POST", `/api/admin/bills/${id}/resolve`, {
+        outcome,
+        reason: reason.trim(),
+        ...extra,
+      });
+      const body = await res.json();
+      if (res.status === 202 && body?.approvalId) {
+        setApprovalId(Number(body.approvalId));
+        setMessage(`Sent for approval (#${body.approvalId}). Once a second finance admin approves it, press "Complete refund".`);
+        return;
+      }
+      setMessage(body?.outcome === "refunded" ? "Refunded to the customer's wallet." : "Marked delivered.");
+      await qc.invalidateQueries({ queryKey: ["/api/admin/diag/bill-reconciliation"] });
+    } catch (e) {
+      const err = e as ApiError;
+      if (err?.code === "DUAL_CONTROL_SOLE_ADMINISTRATOR") {
+        if (window.confirm("No other finance admin can approve this. Refund on your own authority? This is recorded against your account.")) {
+          setBusy(null);
+          return send(outcome, { ...extra, emergencyOverride: true });
+        }
+        setMessage("Refund not sent.");
+      } else {
+        const said = err?.data?.providerSaid ? ` Provider said: ${err.data.providerSaid}.` : "";
+        setMessage(`${err?.message ?? "Could not resolve this payment."}${said}`);
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="mt-2 space-y-2" data-testid={`bill-recon-resolve-${id}`}>
+      <input
+        value={reason}
+        onChange={(e) => setReason(e.target.value)}
+        placeholder="How did you confirm it? e.g. provider support ticket #123 says not delivered"
+        className="w-full rounded-md border border-border bg-background px-3 py-2 text-xs"
+        maxLength={300}
+      />
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          disabled={busy !== null}
+          onClick={() => send("delivered")}
+          className="rounded-md border border-border px-3 py-1.5 text-xs font-semibold disabled:opacity-60"
+        >
+          {busy === "delivered" ? "Saving…" : "Mark delivered"}
+        </button>
+        <button
+          type="button"
+          disabled={busy !== null}
+          onClick={() => send("refund", approvalId ? { approvalId } : {})}
+          className="rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground disabled:opacity-60"
+        >
+          {busy === "refund" ? "Refunding…" : approvalId ? "Complete refund" : "Refund customer"}
+        </button>
+      </div>
+      {message && <p className="text-xs text-muted-foreground">{message}</p>}
+    </div>
   );
 }
 
@@ -164,6 +248,7 @@ export function BillReconciliationQueue({ active }: { active: boolean }) {
                   Started {wat(r.createdAt)} · {r.requeryAttempts} requer
                   {r.requeryAttempts === 1 ? "y" : "ies"} · last asked {wat(r.lastRequeryAt)}
                 </p>
+                {r.status === "processing" && <ResolveStuckBill id={r.transactionId} />}
               </li>
             ))}
           </ul>
@@ -232,9 +317,9 @@ export function BillReconciliationQueue({ active }: { active: boolean }) {
       </section>
 
       <p className="text-caption text-muted-foreground">
-        This screen reports only — nothing here moves money, changes a status or calls a provider.
-        Correcting a discrepancy goes through the dual-controlled balance adjustment, which needs a
-        second approver.
+        Resolving a payment asks the provider once more and refuses a choice it contradicts. Refunds
+        need a second finance approver. Correcting a disagreement goes through the dual-controlled
+        balance adjustment.
       </p>
     </div>
   );

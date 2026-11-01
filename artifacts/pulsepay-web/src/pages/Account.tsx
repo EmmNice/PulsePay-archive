@@ -7,6 +7,7 @@ import { StatusBadge } from "@/components/ds";
 import { NavGroupList } from "@/components/NavGroupList";
 import { ACCOUNT_GROUPS } from "@/lib/navigation";
 import { useAuth } from "@/hooks/use-auth";
+import { standardAvatarUrl } from "@/lib/avatar";
 import { initials } from "@/lib/format";
 import { accountStanding } from "@/lib/accountTier";
 
@@ -34,7 +35,7 @@ export default function Account() {
             <div className="h-14 w-14 shrink-0 overflow-hidden rounded-full bg-primary-surface">
               {(user as any)?.profileImageUrl ? (
                 <img
-                  src={(user as any).profileImageUrl}
+                  src={standardAvatarUrl((user as any).profileImageUrl)}
                   alt=""
                   className="h-full w-full object-cover"
                 />

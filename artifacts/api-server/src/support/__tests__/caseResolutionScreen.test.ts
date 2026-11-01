@@ -55,17 +55,21 @@ describe("the screen shows only controls that can succeed", () => {
     expect(SCREEN).not.toMatch(/reopened the maximum number of times/);
   });
 
-  it("renders the composer only on a case that can still receive a reply", () => {
-    expect(SCREEN).toMatch(/testID="input-case-reply"/);
-    expect(SCREEN).toMatch(/value=\{reopenReason\}/);
+  it("has no reply box or free-text reopen: the case screen is for tracking", () => {
+    expect(SCREEN).not.toMatch(/input-case-reply|btn-case-reply|TextInput/);
+    expect(SCREEN).not.toMatch(/\/messages`/);
+    expect(SCREEN).not.toMatch(/reopenReason\b/);
+  });
 
-    const composerAt = SCREEN.indexOf('testID="input-case-reply"');
-    const guardAt = SCREEN.lastIndexOf("isTerminal ? (", composerAt);
-    expect(guardAt).toBeGreaterThan(-1);
+  it("shows the case updates timeline and the email route for replies", () => {
+    expect(SCREEN).toMatch(/buildCaseUpdates\(ticket\)/);
+    expect(SCREEN).toMatch(/testID="case-updates"/);
+    expect(SCREEN).toMatch(/we'll email you/);
+  });
 
-    const guardToComposer = SCREEN.slice(guardAt, composerAt);
-    expect(guardToComposer).toMatch(/This case is closed/);
-    expect(guardToComposer).toMatch(/\) : \(/);
+  it("offers a file upload only when the server says the case takes files", () => {
+    expect(SCREEN).toMatch(/const canAddFiles = !!ticket\.canAddAttachments/);
+    expect(ROUTES).toMatch(/canAddAttachments: customerCanUpload\(ticket\)/);
   });
 });
 
@@ -82,14 +86,15 @@ describe("the status is stated once", () => {
 });
 
 describe("the transaction reference is readable and copyable", () => {
-  it("the server sends REF-PP-<id> and keeps the UUID as internalReference", () => {
-    expect(ROUTES).toMatch(/formatCustomerTransactionReference\(ticket\.transactionId\)/);
+  it("the server sends a non-guessable reference derived from the UUID (not REF-PP-<id>) and keeps the UUID as internalReference", () => {
+    expect(ROUTES).toMatch(/displayReferenceFromUuid\(ticket\.transactionReference\)/);
+    expect(ROUTES).not.toMatch(/formatCustomerTransactionReference\(ticket\.transactionId\)/);
     expect(ROUTES).toMatch(/internalReference: ticket\.transactionReference/);
   });
 
   it("falls back to the UUID rather than showing nothing", () => {
     expect(ROUTES).toMatch(
-      /formatCustomerTransactionReference\(ticket\.transactionId\) \?\? ticket\.transactionReference/,
+      /displayReferenceFromUuid\(ticket\.transactionReference\) \?\? ticket\.transactionReference/,
     );
   });
 
@@ -101,8 +106,9 @@ describe("the transaction reference is readable and copyable", () => {
 
 describe("the satisfaction question", () => {
   it("is asked once, on a finished non-terminal case", () => {
+    // Only a resolved case can be confirmed, so a declined case is not asked.
     expect(SCREEN).toMatch(
-      /const askSatisfaction = isFinished && !isTerminal && !\(ticket\.satisfactionAnswered \?\? false\)/,
+      /const askSatisfaction = canConfirm && !isTerminal && !\(ticket\.satisfactionAnswered \?\? false\)/,
     );
   });
 
@@ -113,8 +119,12 @@ describe("the satisfaction question", () => {
     expect(SCREEN).toMatch(/\/confirm`, \{ resolved \}/);
   });
 
-  it("a No opens the reopen box instead of closing the case", () => {
-    expect(SCREEN).toMatch(/saidUnresolved && ticket\.canReopen/);
+  it("a No records the answer and reopens the case, with a fixed reason staff can read", () => {
+    const at = SCREEN.indexOf("const answerSatisfaction = useMutation");
+    const fn = SCREEN.slice(at, at + 700);
+    expect(fn).toMatch(/\/confirm`, \{ resolved \}/);
+    expect(fn).toMatch(/if \(!resolved && ticket\?\.canReopen\)/);
+    expect(fn).toMatch(/\/reopen`, \{ reason: reopenReasonFor\(false\) \}/);
   });
 
   it("the server does not confirm a case on a No", () => {

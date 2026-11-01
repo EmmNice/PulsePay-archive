@@ -26,12 +26,17 @@ describe("backend-led professional support escalation", () => {
     expect(workflow).not.toMatch(/autoAssign/);
   });
 
-  it("makes explicit admin takeover the only HUMAN_ACTIVE transition", () => {
+  it("makes staff takeover and staff transfer the only HUMAN_ACTIVE transitions", () => {
     const takeoverStart = store.indexOf("export async function takeOverSession");
     const takeoverEnd = store.indexOf("export async function releaseSession", takeoverStart);
+    const transferStart = store.indexOf("export async function transferSession");
     const takeover = store.slice(takeoverStart, takeoverEnd);
-    const outsideTakeover = store.slice(0, takeoverStart) + store.slice(takeoverEnd);
+    const transfer = store.slice(transferStart);
+    const elsewhere = store.slice(0, takeoverStart) + store.slice(takeoverEnd, transferStart);
     expect(takeover).toContain("SET status = 'HUMAN_ACTIVE'");
-    expect(outsideTakeover).not.toContain("SET status = 'HUMAN_ACTIVE'");
+    // Passing a chat to a named person is a staff action too, and only the agent in the chat can do it.
+    expect(transfer).toContain("SET status = 'HUMAN_ACTIVE'");
+    expect(transfer).toContain('"NOT_CHAT_OWNER"');
+    expect(elsewhere).not.toContain("SET status = 'HUMAN_ACTIVE'");
   });
 });

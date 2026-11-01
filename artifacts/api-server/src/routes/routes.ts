@@ -4,6 +4,11 @@ import { randomBytes, timingSafeEqual, randomInt, randomUUID } from "crypto";
 import path from "path";
 import fs from "fs";
 import { storage, transferLedgerReference, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
+import { DURESS_COVER, refusalForRejectionCode } from "../security/policy";
+import { assertNoSecurityRestrictionTx } from "../security/restriction";
+import { securityRestrictionGate } from "../security/gate";
+import { registerSecurityRoutes } from "../security/routes";
+import { identityCheck, registerVerificationRoutes, sessionRiskGate } from "../identity/verificationRoutes";
 import { generatePublicReference, transferProviderReference } from "../transfers/publicReference";
 import { resolveRecipientBankName } from "../transfers/bankName";
 import { withCounterparties } from "../transactions/counterparty.js";
@@ -52,13 +57,14 @@ import { registerLocalAuthRoutes, normalizeNgPhone } from "../localAuth";
 import { registerBearerAuthRoutes } from "../bearerAuthRoutes";
 import { isFamilyLive, revokeFamiliesForSession } from "../refreshTokenStore.js";
 import { respondUnauthorized } from "../bearerSession";
-import { setTransferPin, verifyTransferPin, verifyPinForRead, checkLockout, pinSetRequirement } from "../pin";
-import { checkPinForDebit, requirePinForDebit, consumeBiometricAuthorization, consumeWebauthnAuthorization } from "../pinGate";
+import { setTransferPin, verifyTransferPin, verifyPinForRead, checkLockout, pinSetRequirement, matchesDuressPin, PIN_COLLISION_MESSAGE } from "../pin";
+import { checkPinForDebit, requirePinForDebit, consumeBiometricAuthorization, consumeWebauthnAuthorization, pinContextOf } from "../pinGate";
 import { describePinWeakness, CARD_PIN_MUST_DIFFER_MESSAGE } from "@workspace/pin-policy";
 import { requireSignedRequestIfEnrolled } from "../requestSigning";
 import { bootstrapSuperAdminId, isBootstrapSuperAdmin } from "../superAdmin";
 import {
   hasPermission,
+  ROLE_PERMISSIONS,
   assertRoleChangeAllowed,
   assertNotLastSuperAdmin,
   PrivilegeEscalationError,
@@ -72,7 +78,12 @@ import { describeStaffAuthority, normaliseRoles as normaliseStaffRoles } from ".
 import { AIService } from "../ai";
 import { aiConfig } from "../ai/config/AIConfig";
 import { buildFinancialContext, dailyClosingBalances, type TransactionLike } from "../ai/finContext";
-import { FIN_RESPONSE_WATCHDOG_MS, FIN_ROUTE_DEADLINE_MS } from "../ai/finTimeouts.js";
+import {
+  FIN_PLAIN_RESPONSE_WATCHDOG_MS,
+  FIN_PLAIN_ROUTE_DEADLINE_MS,
+  FIN_RESPONSE_WATCHDOG_MS,
+  FIN_ROUTE_DEADLINE_MS,
+} from "../ai/finTimeouts.js";
 
 const BALANCE_HISTORY_DAYS = 14;
 
@@ -80,8 +91,8 @@ const MAX_INLINE_CARD_RECONCILES = 3;
 import { upcomingCommitments, type Commitment } from "../fin/recurring";
 import { listBudgets, budgetProgress, setBudget, deleteBudget, BudgetInputError, suggestBudgets, type BudgetProgress, type BudgetSuggestion } from "../fin/budgets";
 import { proposeActions, buildActionInstruction, looksLikeMoneyMovement, affordabilityAmountForTurn, MONEY_MOVEMENT_REFUSAL } from "../fin/actions";
-// Screens Fin can offer to open, for the half of a savings plan it cannot arrange. Not actions:
-// nothing here executes, and nothing here is persisted — see fin/destinations.ts.
+// Screens Fin can offer to open for the part of a savings plan it cannot arrange. Nothing here
+// executes or is persisted; see fin/destinations.ts.
 import {
   proposeDestinations,
   buildDestinationInstruction,
@@ -93,8 +104,8 @@ import {
   escapeLikeTerm,
   MAX_NOTE_SEARCH_RESULTS,
 } from "../fin/transactionSearch";
-// The counterparty join, in one place. It used to be inline here and was applied to the recent-ledger
-// list only, which is why the narration search could never name a bank — see fin/counterparties.ts.
+// The counterparty join, shared by every ledger read so narration search can name a bank. See
+// fin/counterparties.ts.
 import { enrichCounterparties } from "../fin/counterparties";
 import { listGoals, createGoal, updateGoal, deleteGoal, goalProgress, vaultBalancesFor, GoalInputError, type GoalProgress } from "../fin/goals";
 import { getMemory, setMemory, forgetMemory, statedMonthlyIncome, MemoryInputError, MEMORY_KINDS, type MemoryEntry } from "../fin/memory";
@@ -108,9 +119,8 @@ import {
   SETTLED_TRANSACTION_STATUS_LIST,
 } from "../fin/categorise";
 import { categorySpikes } from "../fin/alertRules";
-// Fin's financial data is read exclusively through these accessors. Each one resolves its
-// ownership predicate from a FinScope, and a FinScope can only be built from a session user id —
-// see fin/dataAccess.ts for why the capability is shaped that way rather than left to convention.
+// Fin reads financial data only through these accessors. Each resolves its ownership predicate
+// from a FinScope, which can only be built from a session user id; see fin/dataAccess.ts.
 import {
   resolveFinScope,
   getCurrentBalance,
@@ -126,9 +136,8 @@ import {
   getRecurringPayments,
   getVaultClosures,
 } from "../fin/dataAccess";
-// Fin's action system. The executor is the ONLY thing that turns a confirmed action into a change,
-// and `actionSafety` is the allowlist it checks first — see fin/actionSafety.ts for why the
-// money-movement prohibition lives there rather than in the prompt.
+// Fin's action system. The executor is the only path from a confirmed action to a change, and
+// `actionSafety` is the allowlist it checks first, including the money-movement prohibition.
 import { executeFinAction, requiresPin } from "../fin/actionExecutor";
 import { isSafeFinAction, ForbiddenFinActionError } from "../fin/actionSafety";
 import {
@@ -160,8 +169,8 @@ import {
   staleClosedVaultNames,
   type VaultsContext,
 } from "../fin/vaultContext";
-// The history-preserving Auto Fund service. Both the Vault screen's routes and Fin's action
-// executor go through it, so an edit records what it replaced no matter where it came from.
+// The history-preserving Auto Fund service. Both the Vault routes and Fin's action executor use
+// it, so every edit records what it replaced.
 import {
   createAutoFundSchedule,
   updateAutoFundSchedule,
@@ -204,7 +213,7 @@ import {
   VERIFICATION_SUCCEEDED_CUSTOMER_MESSAGE,
   type FieldChange,
 } from "../profileChangeRequests";
-import { validateDocumentBytes } from "../documentBytes";
+import { contentTypeForFormat, sniffDocumentFormat, validateDocumentBytes } from "../documentBytes";
 import { scheduleNamePatch } from "../nameChangeSchedule";
 import {
   applyNameChangeNow,
@@ -249,8 +258,7 @@ import {
   recordStepOutcome,
   stepsForRequest,
 } from "../nameChangeProviderStepStore";
-// Every place a customer's name appears, so an approval can report what landed and what did not
-// rather than returning a bare success for a half-applied rename.
+// Every place a customer's name appears, so an approval can report a half-applied rename.
 import { summariseNameSurfaces, type NameSurfaceOutcome } from "../nameSurfaces";
 import {
   compareTiers,
@@ -306,13 +314,21 @@ import {
   customerFacingDiscountRules,
   getDiscountRules,
   quoteDiscount,
-  quoteDataPurchase,
   setDiscountRules,
+  discountRuleProblems,
 } from "../billerDiscounts.js";
+import * as cashbackEngine from "../cashback/engine";
+import { CardNotFoundError, issueCardStatement } from "../cardStatements";
+import { isFinSpeechQuality, isFinVoice, synthesizeFinSpeechStream } from "../ai/finSpeech";
+import { adminCardView } from "../cards/adminCardView";
+import { staffActorOf, staffDirectoryFor, staffLabel } from "../staff/staffActor";
+import { cleanRequestId, runFor, sendFinRunAsJson, streamFinRun, type FinChatResponder } from "../fin/chatRuns";
 import { getBillerCatalogue, resolveCataloguePrice } from "../billerCatalogue.js";
 import * as cardMerchantService from "../cards/merchantService";
 import { descriptorFor, parseMerchantDescriptor } from "../cards/merchantDescriptor";
 import * as brandLogo from "../billers/brandLogo";
+import { bankLogoUrl } from "../billers/bankLogo";
+import { saveUsdDocuments, usdDocumentsFor } from "../cards/usdDocuments";
 import {
   validateDirectors,
   serialiseDirectors,
@@ -325,9 +341,6 @@ import {
   describeProvisioningGaps,
 } from "@workspace/onboarding-profile";
 import * as psbVas from "../psb-vas";
-import * as vtpassApi from "../vtpass";
-import { handleVtpassCallback } from "../webhooks/vtpassCallback";
-import { vtpassCatalogueStatus } from "../billers/vtpassCatalogue";
 import { broadbandCatalogue, broadbandProviders, resolveBroadbandPlan } from "../broadband";
 import { paymentConfig } from "../payment/config/PaymentConfig.js";
 import { PaymentError } from "../payment/types/errors";
@@ -337,6 +350,7 @@ import { timingReport, timingTotals } from "../requestTiming";
 
 const PROCESS_STARTED_AT = new Date().toISOString();
 import * as flutterwave from "../flutterwave";
+import { creditableCardAmount } from "../payment/cardSettlement";
 import { handleInboundWebhook } from "../webhooks/handleInboundWebhook";
 import {
   replayInboundWebhookQueue,
@@ -369,11 +383,6 @@ import {
 import { sweepCardBalanceDrift } from "../cards/driftSweep";
 import { sweepWalletBalanceDrift } from "../wallet/driftSweep";
 import { sweepLedgerVerification, findingsFrom } from "../ledgerVerifySweep";
-import { sweepVasPrepaid } from "../vas/vtpassSweep";
-import { reconcileVtpassPrepaid } from "../vas/vtpassReconciliation";
-import { recordVasTopup } from "../migrate_vas_prepaid";
-import { findPinnedOpeningPosition } from "../vas/openingPosition";
-import { cutoverPosture, openingCaptureEligibility } from "../vas/providerCutover";
 import { floatEvidenceReport } from "../vas/providerFloatEvidence";
 import { verifyLiveLedger, describeVerification } from "../ledgerVerify";
 import { replayDeferredCardEvents } from "../cards/deferredCardEvents";
@@ -408,7 +417,7 @@ import { toKobo, tryToKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKo
 import { formatMoney, currencySymbolFor } from "../moneyFormat";
 import { issueAdminToken, verifyAdminToken, verifyAdminChallengeToken } from "../admin-token";
 import { rateLimitCounterSnapshot } from "../rateLimitStore.js";
-import { adminWebauthnCredentials, adminWebauthnChallenges, adminPendingActions, bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts, profileChangeRequests, limitUpgradeRequests, QR_TYPE_FIXED, QR_TYPE_DYNAMIC, billerBrands } from "@workspace/db";
+import { adminWebauthnCredentials, adminWebauthnChallenges, adminPendingActions, bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts, profileChangeRequests, limitUpgradeRequests, QR_TYPE_FIXED, QR_TYPE_DYNAMIC, billerBrands, cardFailures, cardWithdrawals, cardLifecycleEvents, cardLedgerReversals, cardIssuanceAttempts } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
 import * as cardIssuer from "../cards/issuer";
 import * as cardKycSync from "../cards/kycSync";
@@ -416,10 +425,11 @@ import { logCapabilityRouting, primaryProviderFor, providerConfigured } from "..
 import { adminClearDeviceBinding } from "../device-auth";
 import { PaymentService } from "../payment";
 import { logComplianceAudit, handleVerificationFailure, enforceComplianceLimits } from "../compliance";
-import { sendEmail, brandedNoticeEmailHtml, EMAIL_BRAND, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, profileChangeApprovedEmailHtml, profileChangeRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, guestTicketAlertEmailHtml,
+import { sendEmail, brandedNoticeEmailHtml, EMAIL_BRAND, otpEmailHtml, adminOtpEmailHtml, serviceStatusEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, profileChangeApprovedEmailHtml, profileChangeRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, guestTicketAlertEmailHtml,
   loginAlertEmailHtml, debitAlertEmailHtml, creditAlertEmailHtml,
   accountLockedEmailHtml, passwordChangedEmailHtml, largeTxAlertEmailHtml,
   statementDeliveryEmailHtml,
+  cardStatementDeliveryEmailHtml,
   vaultWithdrawalScheduledEmailHtml,
   vaultWithdrawalSettledEmailHtml,
   vaultWithdrawalCancelledEmailHtml,
@@ -435,6 +445,13 @@ import { registerInboundEmailRoutes } from "../email/inboundRoute";
 import { registerEmailAdminRoutes } from "../email/adminRoutes";
 import { registerBillCatalogueAdminRoutes } from "../billCatalogue/adminRoutes";
 import { registerVoucherRoutes } from "../vouchers/routes";
+import { registerMoneyManagerRoutes } from "../moneyManager/routes";
+import { languageInstruction, replyLanguageFor } from "../fin/language";
+import { prepareFinIntelligence } from "../fin/intelligence/index.js";
+import { chooseFinModel } from "../fin/intelligence/routing.js";
+import { DebtInputError, deleteDebt, listDebts, upsertDebt } from "../fin/debts.js";
+import { buildOverview as buildMoneyManagerOverview } from "../moneyManager/overview";
+import { toFinContext as toMoneyManagerFinContext, type MoneyManagerContext } from "../moneyManager/finContext";
 import { registerVoucherWebhookRoute } from "../vouchers/webhookRoute";
 import { startVoucherReconciliation } from "../vouchers/reconcile";
 import { startVoucherFloatMonitor } from "../vouchers/float";
@@ -451,6 +468,7 @@ import {
 import {
   authLimiter,
   financialLimiter,
+  identityVerificationLimiter,
   pinVerifyLimiter,
   otpLimiter,
   inactivityCheck,
@@ -463,6 +481,9 @@ import {
   recordAdminFailedAttempt,
   accountLookupLimiter,
   statementVerifyLimiter,
+  exportLimiter,
+  MAX_EXPORT_DAYS,
+  neutraliseCsvFormula,
 } from "../security";
 import {
   reconcileBoundIdempotencyKeys,
@@ -483,6 +504,9 @@ import {
 } from "../idempotency";
 import rateLimit from "express-rate-limit";
 import { sharedRateLimitStore } from "../rateLimitStore";
+import { registerIdentityRoutes } from "../identity/identityRoutes";
+import { registerIdentityAdminRoutes } from "../identity/identityAdminRoutes";
+import { identityNumberMismatch, recordConfirmedVerificationSafely, recordSubmissionSnapshot, recordUnconfirmedOutcomeSafely, upgradeDedupeKey } from "../identity/identityVault";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { adminAuditTrail } from "../adminAudit";
 import { adminIpAllowlist } from "../adminIpAllowlist";
@@ -499,7 +523,19 @@ import type { DualControlAction } from "../fourEyes";
 import { maskAdminTransfer, maskAdminUser } from "../piiMask";
 import { traceTransaction, traceToCsv } from "../admin/transactionTrace";
 import { searchCustomers, buildCustomerProfile } from "../admin/customerLookup";
+import {
+  createFlag,
+  listFlags,
+  getFlag,
+  claimFlag,
+  decideFlag,
+  FLAG_SUBJECT_TYPES,
+  FLAG_QUEUES,
+  FLAG_CATEGORIES,
+  FLAG_DECISIONS,
+} from "../admin/activityFlags";
 import { reconciliationExceptions } from "../bills/reconciliationExceptions";
+import { resolveStuckBill } from "../bills/resolveStuck";
 import { RECONCILIATION_REQUIRED } from "../migrate_reconciliation";
 import {
   lockStaffNameOnFirstSignIn,
@@ -552,9 +588,13 @@ import {
   retentionPolicy,
 } from "../accountLifecycle";
 import { notifyAllUsers, notifyUser } from "../notifications/notifyUser";
+import { performInternalTransferTx } from "../transfers/internalCore";
+import { executeExternalTransfer } from "../transfers/externalCore";
+import { nextRunAfter, validateSchedule } from "../scheduledTransfers/policy";
+
 import { isExpoPushToken, pushConfig } from "../notifications/config";
 import { deepLinkConfig } from "../deepLinks/config";
-import { isProduction as isProductionEnv, testModeAllowed, testModeRequestedButRefused } from "../env";
+import { isProduction as isProductionEnv, looksLikeSandboxUrl, testModeAllowed, testModeRequestedButRefused } from "../env";
 import { dateOfBirthWritePatch, readDateOfBirth } from "../userDateOfBirth.js";
 import {
   enforceKycLimits,
@@ -594,6 +634,7 @@ import {
   LimitExceededError,
   isTierLimitSettingKey,
   validateTierLimitSetting,
+  CBN_REACTIVATION_DAILY_LIMIT,
 } from "../limits";
 import { isRiskThresholdKey, validateRiskThreshold, RISK_THRESHOLD_KEYS } from "../risk/thresholds";
 import { quoteVaultBreak, readLockDays, VAULT_EARLY_BREAK_PENALTY_LABEL } from "../vault/policy";
@@ -630,6 +671,7 @@ import { withSubscriptionDisplayAndCharge } from "../subscriptions/displaySerial
 import { requireFundingAccount } from "../requireFundingAccount";
 import {
   applyTransferHold,
+  endOtherSessions,
   evaluateTransferHold,
   revokeSessionsForSecurityAction,
   TRANSFER_HOLD_REASON,
@@ -678,7 +720,7 @@ async function emailUser(userId: string, subject: string, html: string) {
   } catch (_) {}
 }
 
-async function notifyAdminsTransferNeedsRefund(t: {
+export async function notifyAdminsTransferNeedsRefund(t: {
   id: number;
   userId?: string | null;
   amount: string | number;
@@ -728,9 +770,8 @@ const isAuthenticated = async (req: any, res: any, next: any) => {
     }
   }
   /*
-   * No second door. A passport/OIDC identity used to be accepted here with `localUser = null`, which
-   * skipped the registration gate above and every check that reads the user row. PulsePay has no
-   * SSO, so only a PulsePay session counts.
+   * Only a PulsePay session counts. PulsePay has no SSO, and accepting a passport/OIDC identity
+   * would skip the registration gate and every check that reads the user row.
    */
   return respondUnauthorized(req, res);
 };
@@ -839,6 +880,32 @@ const requireNoLockout = async (req: any, res: any, next: any) => {
 const KYC_MAY_BE_SIMULATED = testModeAllowed;
 
 const REFUNDED_BILL_STATUS = 409;
+
+/**
+ * What the customer is told about cashback on a purchase: the rate, the reward, whether it has
+ * landed yet, what cashback paid, and the cashback balance now. Awards synchronously when the
+ * vend is already confirmed, so the success screen can show the credited balance.
+ */
+async function cashbackResponse(
+  transactionId: number,
+  charge: { applied: number; quote: { percent: number | null; amount: number } },
+  userId: string,
+  providerStatus: "delivered" | "pending",
+) {
+  let credited = false;
+  if (providerStatus === "delivered" && charge.quote.amount > 0) {
+    const o = await cashbackEngine.awardBillCashback(transactionId).catch(() => null);
+    credited = !!o && (o.awarded || o.reason === "already_awarded");
+  }
+  const balance = await cashbackEngine.cashbackBalance(userId).catch(() => null);
+  return {
+    percent: charge.quote.percent,
+    amount: charge.quote.amount,
+    status: charge.quote.amount <= 0 ? "none" : credited ? "credited" : "pending",
+    paidWithCashback: charge.applied,
+    balance,
+  };
+}
 
 async function billPurchaseResponse(
   transactionId: number,
@@ -982,14 +1049,13 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/diag/readiness", async (_req, res) => {
+  const buildReadiness = async () => {
     const recentVends = await bills.recentBillVends(10).catch(() => []);
-    res.json(computeReadiness(process.env, {
+    return computeReadiness(process.env, {
       psbWaasEnabled: psbWaas.psbWaasEnabled,
       psbVasEnabled: psbVas.psbVasEnabled,
       psbVasRecoveryEnabled: psbVas.psbVasRecoveryEnabled,
       psbVasDebitAccountConfigured: psbVas.psbVasDebitAccountConfigured,
-      vtpassEnabled: paymentConfig.vtpass.enabled,
       swervEnabled: paymentConfig.swerv.enabled,
       flutterwaveEnabled: flutterwave.flutterwaveEnabled,
       emailConfigured: emailDeliverable(),
@@ -1013,7 +1079,14 @@ export async function registerRoutes(
       documentStorageDurable: StorageService.isDurable,
       documentStorageProvider: StorageService.providerName,
       recentBillVends: recentVends,
-    }));
+    });
+  };
+
+  // Public: whether the service is ready, nothing more. Provider hosts, missing settings, the
+  // deployed commit and recent bill activity are on the admin route below.
+  app.get("/api/diag/readiness", async (_req, res) => {
+    const report = await buildReadiness();
+    res.json({ ready: report.ready, blockingCount: report.blockingCount });
   });
 
 
@@ -1021,11 +1094,19 @@ export async function registerRoutes(
 
   await setupAuth(app);
 
+  // Duress PIN / Emergency Lock: refuse money-out and sensitive changes before any route runs.
+  app.use(securityRestrictionGate());
+  // A sign-in the risk checks flagged: the first money-out or security change asks for a face check.
+  app.use(sessionRiskGate());
+
   app.use(inactivityCheck);
 
   app.use(
     "/api/admin",
     adminAuditTrail(async (req: any) => {
+      // The staff member the console authenticated (staff/staffActor.ts), not a customer lookup.
+      const actor = staffActorOf(req);
+      if (actor) return { id: actor.id, email: actor.email, role: actor.role, staffId: actor.staffId, name: actor.name };
       const userId = getUserId(req);
       if (!userId) return null;
       const user = await storage.getUserById(userId).catch(() => null);
@@ -1035,6 +1116,7 @@ export async function registerRoutes(
         email: user?.email ?? "unknown",
         role: adminRoleOf(user),
         staffId: profile?.staffId ?? null,
+        name: profile?.fullName ?? null,
       };
     }),
   );
@@ -1185,8 +1267,8 @@ export async function registerRoutes(
     requireDualControl(action, {
       store: dualControlStore,
       actorOf: (req: any) => {
-        const id = getUserId(req);
-        return id ? { id, email: req.user?.email ?? undefined } : null;
+        const id = req.staff?.id ?? getUserId(req);
+        return id ? { id, email: req.staff?.email ?? req.user?.email ?? undefined } : null;
       },
       countEligibleApprovers: (actorId, approverRole) =>
         countOtherActiveAdmins(actorId, approverRole),
@@ -1236,13 +1318,16 @@ export async function registerRoutes(
 
   const auditLog = async (req: any, action: string, targetType?: string, targetId?: string, details?: any) => {
     try {
-      const adminId = req.staff?.id ?? getUserId(req);
+      const actor = staffActorOf(req);
+      const adminId = actor?.id ?? getUserId(req);
       const adminEmail =
-        req.staff?.email ??
+        actor?.email ??
         (await db.select({ email: users.email }).from(users).where(eq(users.id, adminId)))[0]?.email ??
         undefined;
       await storage.createAuditTrail({
         adminId,
+        adminStaffId: actor?.staffId ?? null,
+        adminName: actor?.name ?? null,
         adminEmail,
         action,
         targetType,
@@ -1447,6 +1532,8 @@ export async function registerRoutes(
 
   const respondToDebitFailure = (res: any, err: any, fallbackMessage: string): void => {
     if (err instanceof LimitExceededError) {
+      const securityRefusal = refusalForRejectionCode(err.rejection.code);
+      if (securityRefusal) { res.status(securityRefusal.status).json(securityRefusal.body); return; }
       res.status(400).json({
         code: err.rejection.code,
         limit: err.rejection.limit,
@@ -1462,40 +1549,31 @@ export async function registerRoutes(
     internalError(res, err, fallbackMessage);
   };
 
-  app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", fingerprintOf({ body: ["network", "phoneNumber", "amount"] })), checkSuspension, requireFundingAccount(getUserId), requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.airtime"), async (req: any, res) => {
+  app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", fingerprintOf({ body: ["network", "phoneNumber", "amount", "useCashback"] })), checkSuspension, requireFundingAccount(getUserId), requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.airtime"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.airtime.input.parse(req.body);
       const amount = parseFloat(input.amount);
-      const globalAirtimePct = await getControlNumber("airtime_commission_percent");
-      const discountRules = await getDiscountRules();
-      const perNetwork = quoteDiscount({
-        kind: "airtime",
-        faceValue: amount,
-        biller: input.network,
-        rules: discountRules,
-      });
-      const quote =
-        perNetwork.discount > 0
-          ? perNetwork
-          : quoteDiscount({
-              kind: "airtime",
-              faceValue: amount,
-              biller: input.network,
-              rules: { airtime: { [input.network]: globalAirtimePct } },
-            });
-      const airtimeCommissionPct = quote.percent ?? 0;
-      const airtimeCommissionKobo = toKobo(quote.discount);
-      const discountedAmount = quote.payable;
-
+      /*
+       * Cashback, not a discount: the customer pays the full price. The reward comes from the
+       * admin's configured rate and is paid only once the vend is confirmed. The only client input
+       * trusted here is the choice to spend the cashback balance.
+       */
+      const useCashback = req.body?.useCashback === true;
       const wallet = await getOrCreateWallet(userId);
-      const { transaction, wallet: updatedWallet } = await storage.debitWallet(
-        wallet.id,
-        discountedAmount,
-        `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
-        "airtime",
-        { enforceLimitsForUserId: userId },
-      );
+      const charge = await cashbackEngine.chargeBillPurchase(storage, {
+        userId,
+        walletId: wallet.id,
+        kind: "airtime",
+        price: amount,
+        network: input.network,
+        note: `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
+        useCashback,
+      });
+      const { transaction, wallet: updatedWallet } = charge;
+      const airtimeCommissionPct = charge.quote.percent ?? 0;
+      const airtimeCommissionKobo = toKobo(charge.quote.amount);
+      const discountedAmount = amount;
       await bindMoneyInFlight(req, `bill.airtime:tx=${transaction.id}`);
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       const delivery = await bills.deliverBill({
@@ -1505,7 +1583,7 @@ export async function registerRoutes(
         customerId: input.phoneNumber,
         amount,
         walletId: wallet.id,
-        refundAmount: discountedAmount,
+        refundAmount: amount,
         refundNote: `Refund: airtime (${input.network}) for ${input.phoneNumber} failed`,
         needsValidation: false,
         emailAddress: u?.email || undefined,
@@ -1522,10 +1600,11 @@ export async function registerRoutes(
           airtimeCommission,
           String(transaction.id),
           `Airtime commission ${airtimeCommissionPct}% (${input.network}) for user ${userId}`,
-          { wholesaleCost: discountedAmount, netMargin: airtimeCommission },
+          { wholesaleCost: amount - airtimeCommission, netMargin: airtimeCommission },
         ).catch(() => {});
       }
       const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
+      const airtimeCashback = await cashbackResponse(transaction.id, charge, userId, providerStatus);
       if (u?.email && providerStatus === "delivered") {
         sendEmail({
           to: u.email,
@@ -1533,7 +1612,7 @@ export async function registerRoutes(
           html: billPaidEmailHtml({ firstName: u.firstName || "there", type: "Airtime", amount: discountedAmount, description: `${input.network} airtime for ${input.phoneNumber}`, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
-      res.status(201).json(await billPurchaseResponse(transaction.id, providerStatus));
+      res.status(201).json(await billPurchaseResponse(transaction.id, providerStatus, { cashback: airtimeCashback }));
     } catch (err: any) {
       respondToDebitFailure(res, err, "Failed to process airtime");
     }
@@ -1548,18 +1627,12 @@ export async function registerRoutes(
     const catalogue = await getDataPlanCatalogue(phone);
     let payload: unknown = catalogue;
     if (catalogue.available && catalogue.plans.length && catalogue.network) {
-      const pct = await getControlNumber("data_commission_percent");
-      const rules = await getDiscountRules();
-      const network = catalogue.network;
+      const cbNetwork = catalogue.network;
+      const cashbackConfig = await cashbackEngine.loadCashbackConfig();
       const plans = catalogue.plans.map((p) => {
-        const q = quoteDataPurchase({
-          faceValue: p.price,
-          network,
-          planId: p.planId,
-          dataCommissionPercent: pct,
-          rules,
-        });
-        return { ...p, payable: q.payable, discount: q.discount, discountPercent: q.percent };
+        // Full price is paid; the configured reward is earned as cashback after delivery.
+        const cb = cashbackEngine.computeCashback({ ...cashbackConfig, kind: "data", price: p.price, network: cbNetwork, planId: p.planId });
+        return { ...p, payable: p.price, discount: 0, discountPercent: null, cashback: cb.amount, cashbackPercent: cb.percent };
       });
       payload = { ...catalogue, plans };
     }
@@ -1579,25 +1652,19 @@ export async function registerRoutes(
     const catalogue = await broadbandCatalogue(provider);
     let payload: unknown = catalogue;
     if (catalogue.available && catalogue.plans.length && catalogue.provider) {
-      const pct = await getControlNumber("data_commission_percent");
-      const rules = await getDiscountRules();
-      const keyedOn = catalogue.provider;
+      const cbNetwork = catalogue.provider;
+      const cashbackConfig = await cashbackEngine.loadCashbackConfig();
       const plans = catalogue.plans.map((p) => {
-        const q = quoteDataPurchase({
-          faceValue: p.price,
-          network: keyedOn,
-          planId: p.planId,
-          dataCommissionPercent: pct,
-          rules,
-        });
-        return { ...p, payable: q.payable, discount: q.discount, discountPercent: q.percent };
+        // Full price is paid; the configured reward is earned as cashback after delivery.
+        const cb = cashbackEngine.computeCashback({ ...cashbackConfig, kind: "data", price: p.price, network: cbNetwork, planId: p.planId });
+        return { ...p, payable: p.price, discount: 0, discountPercent: null, cashback: cb.amount, cashbackPercent: cb.percent };
       });
       payload = { ...catalogue, plans };
     }
     res.json(payload);
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", fingerprintOf({ body: ["network", "phoneNumber", "provider", "customerId", "planId"] })), checkSuspension, requireFundingAccount(getUserId), requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.data", async (req: any) => {
+  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", fingerprintOf({ body: ["network", "phoneNumber", "provider", "customerId", "planId", "useCashback"] })), checkSuspension, requireFundingAccount(getUserId), requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.data", async (req: any) => {
     const body = req.body ?? {};
     if (typeof body.planId !== "string") return NaN;
     if (typeof body.provider === "string") {
@@ -1624,17 +1691,8 @@ export async function registerRoutes(
         return;
       }
       const amount = resolved.plan.price;
-      const dataCommissionPct = await getControlNumber("data_commission_percent");
-      const dataRules = await getDiscountRules();
-      const dataQuote = quoteDataPurchase({
-        faceValue: amount,
-        network: productLabel,
-        planId: input.planId,
-        dataCommissionPercent: dataCommissionPct,
-        rules: dataRules,
-      });
-      const dataCommissionKobo = toKobo(dataQuote.discount);
-      const dataChargeAmount = dataQuote.payable;
+      // Full price; the configured reward is earned as cashback after delivery (see airtime).
+      const dataChargeAmount = amount;
 
       if (isBroadband) {
         const check = await bills
@@ -1665,13 +1723,21 @@ export async function registerRoutes(
       }
 
       const wallet = await getOrCreateWallet(userId);
-      const { transaction, wallet: updatedWallet } = await storage.debitWallet(
-        wallet.id,
-        dataChargeAmount,
-        `${isBroadband ? "Broadband" : "Data bundle"} (${productLabel} ${resolved.plan.size} · ${resolved.plan.validity}) for ${destination}`,
-        "data",
-        { enforceLimitsForUserId: userId },
-      );
+      const charge = await cashbackEngine.chargeBillPurchase(storage, {
+        userId,
+        walletId: wallet.id,
+        kind: "data",
+        price: amount,
+        // The network the provider resolved from the phone number, not the one the app sent, so
+        // a customer cannot pick a better-paying network's cashback.
+        network: (!isBroadband && "network" in resolved && resolved.network) || productLabel,
+        planId: input.planId,
+        note: `${isBroadband ? "Broadband" : "Data bundle"} (${productLabel} ${resolved.plan.size} · ${resolved.plan.validity}) for ${destination}`,
+        useCashback: req.body?.useCashback === true,
+      });
+      const { transaction, wallet: updatedWallet } = charge;
+      const dataCommissionPct = charge.quote.percent ?? 0;
+      const dataCommissionKobo = toKobo(charge.quote.amount);
       await bindMoneyInFlight(req, `bill.data:tx=${transaction.id}`);
       const [u] = await db.select({ email: users.email, firstName: users.firstName, phone: users.phone }).from(users).where(eq(users.id, userId));
       const delivery = await bills.deliverBill({
@@ -1681,7 +1747,7 @@ export async function registerRoutes(
         customerId: destination,
         amount,
         walletId: wallet.id,
-        refundAmount: dataChargeAmount,
+        refundAmount: amount,
         refundNote: `Refund: ${isBroadband ? "broadband" : "data"} (${productLabel} - ${input.planId}) for ${destination} failed`,
         needsValidation: false,
         emailAddress: u?.email || undefined,
@@ -1698,10 +1764,11 @@ export async function registerRoutes(
           dataCommission,
           String(transaction.id),
           `${isBroadband ? "Broadband" : "Data"} commission ${dataCommissionPct}% (${productLabel} - ${input.planId}) for user ${userId}`,
-          { wholesaleCost: dataChargeAmount, netMargin: dataCommission },
+          { wholesaleCost: amount - dataCommission, netMargin: dataCommission },
         ).catch(() => {});
       }
       const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
+      const dataCashback = await cashbackResponse(transaction.id, charge, userId, providerStatus);
       if (u?.email && providerStatus === "delivered") {
         sendEmail({
           to: u.email,
@@ -1709,7 +1776,7 @@ export async function registerRoutes(
           html: billPaidEmailHtml({ firstName: u.firstName || "there", type: isBroadband ? "Broadband" : "Data", amount: dataChargeAmount, description: `${productLabel} ${isBroadband ? "broadband" : "data"} for ${destination}`, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
-      res.status(201).json(await billPurchaseResponse(transaction.id, providerStatus));
+      res.status(201).json(await billPurchaseResponse(transaction.id, providerStatus, { cashback: dataCashback }));
     } catch (err: any) {
       respondToDebitFailure(res, err, "Failed to process data purchase");
     }
@@ -1790,14 +1857,17 @@ export async function registerRoutes(
         }
       } catch (err: any) {
         console.error(`[Subscriptions] ${trigger} failed:`, err?.message ?? err);
+        throw err;
       } finally {
         running = false;
       }
     }
 
-    void runBiller("boot");
-    setInterval(() => void runBiller("scheduled"), 15 * 60 * 1000);
-    console.log("[Subscriptions] Biller started — checking every 15 minutes");
+    // Charges customers, so it must run on exactly one instance at a time.
+    scheduleJob(
+      { name: "subscription-biller", intervalMs: 15 * 60 * 1000, bootDelayMs: 20_000, jitterMs: 10_000, timeoutMs: 10 * 60_000, critical: true },
+      () => runBiller("scheduled"),
+    );
   })();
 
   app.get(api.subscriptions.list.path, isAuthenticated, checkSuspension, async (req: any, res) => {
@@ -1811,6 +1881,194 @@ export async function registerRoutes(
       res.status(500).json({ message: "Failed to load subscriptions. Please try again." });
     }
   });
+
+  /*
+   * Scheduled transfers (PulsePay to PulsePay).
+   *
+   * Creating one needs the transaction PIN (requirePinForDebit), which authorises every payment on
+   * the schedule like a mandate. Each payment runs through scheduledTransfers/runner.ts and the
+   * normal transfer core, so limits, holds and the fee apply when it runs. Pause and cancel need
+   * no PIN.
+   */
+  const MAX_ACTIVE_SCHEDULES = 20;
+  const isoOrNull = (v: unknown): string | null => {
+    if (v === null || v === undefined || v === "") return null;
+    const d = v instanceof Date ? v : new Date(String(v).replace(" ", "T").replace(/([+-]\d{2})$/, "$1:00"));
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  };
+  const scheduleView = (r: any) => ({
+    id: r.id,
+    kind: r.kind,
+    toUserId: r.to_user_id,
+    bankCode: r.bank_code,
+    bankName: r.bank_name ?? (r.kind === "internal" ? "PulsePay" : null),
+    accountNumber: r.account_number ?? r.recipient_account,
+    recipientName: r.recipient_name,
+    recipientAccount: r.recipient_account,
+    amount: Number(r.amount),
+    note: r.note,
+    frequency: r.frequency,
+    executionHour: r.execution_hour,
+    executionMinute: r.execution_minute ?? 0,
+    startDate: r.start_date instanceof Date ? r.start_date.toISOString().slice(0, 10) : String(r.start_date).slice(0, 10),
+    endDate: r.end_date ? (r.end_date instanceof Date ? r.end_date.toISOString().slice(0, 10) : String(r.end_date).slice(0, 10)) : null,
+    // ISO 8601 always: a raw Postgres "2026-10-29 12:00:00+00" is an Invalid Date on Android.
+    nextRunAt: isoOrNull(r.next_run_at),
+    status: r.status,
+    runsSucceeded: r.runs_succeeded,
+    lastRunAt: isoOrNull(r.last_run_at),
+    lastOutcome: r.last_outcome,
+    lastMessage: r.last_message,
+    createdAt: isoOrNull(r.created_at),
+  });
+
+  app.get("/api/scheduled-transfers", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const rows = await executeRows(sql`
+        SELECT * FROM scheduled_transfers WHERE user_id = ${userId} AND status <> 'cancelled'
+        ORDER BY (status = 'active') DESC, next_run_at ASC NULLS LAST, created_at DESC LIMIT 100
+      `);
+      res.json(rows.map(scheduleView));
+    } catch (e) {
+      internalError(res, e, "Could not load your scheduled transfers");
+    }
+  });
+
+  app.post(
+    "/api/scheduled-transfers",
+    isAuthenticated,
+    checkSuspension,
+    requireService("transfers_enabled"),
+    financialLimiter,
+    requireNoLockout,
+    requirePinForDebit(getUserId),
+    enforceKycLimits,
+    enforceComplianceLimits,
+    async (req: any, res) => {
+      try {
+        const userId = getUserId(req);
+        const body = req.body ?? {};
+        const { note } = body;
+        if (note != null && (typeof note !== "string" || note.length > 100)) { res.status(400).json({ message: "Keep the narration under 100 characters." }); return; }
+
+        const checked = validateSchedule(body, new Date());
+        if (!checked.ok) { res.status(400).json({ message: checked.message }); return; }
+        const sch = checked.schedule;
+
+        // Where it goes: a PulsePay account (paid instantly, by user id) or another bank.
+        let toUserId: string | null = typeof body.toUserId === "string" && body.toUserId ? body.toUserId : null;
+        const accountNumber = String(body.accountNumber ?? "").replace(/\D/g, "");
+        const bankCode = String(body.bankCode ?? "").trim();
+        if (!toUserId && accountNumber) {
+          // A PulsePay account number is always paid as a PulsePay transfer, whatever bank was picked.
+          const own = await storage.getVirtualAccountByNumber(accountNumber);
+          if (own) toUserId = own.user.id;
+        }
+        const kind: "internal" | "external" = toUserId ? "internal" : "external";
+        if (toUserId === userId) { res.status(400).json({ message: "You cannot schedule a transfer to yourself." }); return; }
+
+        let recipientName = "";
+        let recipientAccount: string | null = null;
+        let bank: { code: string; name: string; account: string; accountName: string } | null = null;
+
+        if (kind === "internal") {
+          const [recipient] = await db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName }).from(users).where(eq(users.id, toUserId!));
+          const recipientWallet = recipient ? await storage.getWallet(toUserId!) : null;
+          if (!recipient || !recipientWallet) { res.status(404).json({ message: "We could not find that PulsePay account." }); return; }
+          const [recipientVA] = await db.select({ accountNumber: virtualAccounts.accountNumber }).from(virtualAccounts).where(eq(virtualAccounts.userId, toUserId!)).limit(1);
+          recipientName = [recipient.firstName, recipient.lastName].filter(Boolean).join(" ").trim() || "PulsePay user";
+          recipientAccount = recipientVA?.accountNumber ?? null;
+        } else {
+          const [me] = await db.select({ kycTier: users.kycTier, bvnVerified: users.bvnVerified }).from(users).where(eq(users.id, userId));
+          if ((me?.kycTier ?? 0) < 1 && !me?.bvnVerified) {
+            res.status(403).json({ code: "KYC_REQUIRED", message: "Please complete BVN verification (KYC Tier 1) before scheduling bank transfers." });
+            return;
+          }
+          const accountName = String(body.accountName ?? "").trim();
+          if (!bankCode || accountNumber.length !== 10 || !accountName) {
+            res.status(400).json({ message: "Choose the bank and enter a 10-digit account number we can confirm." });
+            return;
+          }
+          if (sch.amount < MINIMUM_TRANSFER_NGN) {
+            res.status(400).json({ code: "BELOW_MINIMUM_TRANSFER", message: `The minimum bank transfer is ₦${MINIMUM_TRANSFER_NGN}.` });
+            return;
+          }
+          const bankName = await resolveRecipientBankName({ bankCode, clientSupplied: body.bankName, loadBanks: transfers.getBanks });
+          bank = { code: bankCode, name: bankName, account: accountNumber, accountName };
+          recipientName = accountName;
+          recipientAccount = accountNumber;
+        }
+
+        const [{ count }] = await executeRows<{ count: number }>(sql`
+          SELECT count(*)::int AS count FROM scheduled_transfers WHERE user_id = ${userId} AND status IN ('active', 'paused')
+        `);
+        if (count >= MAX_ACTIVE_SCHEDULES) {
+          res.status(400).json({ message: `You can have up to ${MAX_ACTIVE_SCHEDULES} scheduled transfers. Cancel one to add another.` });
+          return;
+        }
+
+        const [row] = await executeRows(sql`
+          INSERT INTO scheduled_transfers
+            (user_id, kind, to_user_id, bank_code, bank_name, account_number, account_name, recipient_name, recipient_account,
+             amount, note, frequency, execution_day, execution_hour, execution_minute, start_date, end_date, next_run_at, authorisation_method)
+          VALUES
+            (${userId}, ${kind}, ${toUserId}, ${bank?.code ?? null}, ${bank?.name ?? null}, ${bank?.account ?? null}, ${bank?.accountName ?? null},
+             ${recipientName}, ${recipientAccount}, ${sch.amount.toFixed(2)}, ${note?.trim() || null}, ${sch.frequency}, ${sch.executionDay},
+             ${sch.executionHour}, ${sch.executionMinute}, ${sch.startDate}::date, ${sch.endDate}::date, ${sch.firstRunAt.toISOString()}::timestamptz, ${"pin"})
+          RETURNING *
+        `);
+        res.status(201).json(scheduleView(row));
+      } catch (e) {
+        internalError(res, e, "Could not create the scheduled transfer");
+      }
+    },
+  );
+
+  const changeSchedule = (action: "pause" | "resume" | "cancel") => async (req: any, res: any) => {
+    try {
+      const userId = getUserId(req);
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) { res.status(400).json({ message: "Invalid schedule" }); return; }
+      const [current] = await executeRows<any>(sql`SELECT * FROM scheduled_transfers WHERE id = ${id} AND user_id = ${userId}`);
+      if (!current) { res.status(404).json({ message: "Scheduled transfer not found" }); return; }
+      if (current.status === "cancelled" || current.status === "completed") {
+        res.status(409).json({ message: `This schedule is already ${current.status}.` });
+        return;
+      }
+      let updated: any;
+      if (action === "pause") {
+        [updated] = await executeRows(sql`UPDATE scheduled_transfers SET status = 'paused', updated_at = now() WHERE id = ${id} RETURNING *`);
+      } else if (action === "cancel") {
+        [updated] = await executeRows(sql`UPDATE scheduled_transfers SET status = 'cancelled', next_run_at = NULL, retrying_for = NULL, updated_at = now() WHERE id = ${id} RETURNING *`);
+      } else {
+        // Resume from the next date still ahead, so a paused schedule never pays for dates it missed.
+        const sched = {
+          frequency: current.frequency,
+          executionDay: current.execution_day,
+          executionHour: current.execution_hour,
+          executionMinute: current.execution_minute ?? 0,
+          endDate: current.end_date ? String(current.end_date instanceof Date ? current.end_date.toISOString() : current.end_date).slice(0, 10) : null,
+        };
+        const now = new Date();
+        let next: Date | null = current.next_run_at ? new Date(current.next_run_at) : null;
+        if (current.frequency === "once") {
+          if (!next || next <= now) { res.status(409).json({ message: "The date for this one-off payment has passed. Create a new one." }); return; }
+        } else {
+          while (next && next <= now) next = nextRunAfter(sched, next);
+          if (!next) { res.status(409).json({ message: "This schedule has no payments left before its end date." }); return; }
+        }
+        [updated] = await executeRows(sql`UPDATE scheduled_transfers SET status = 'active', next_run_at = ${next.toISOString()}::timestamptz, retrying_for = NULL, updated_at = now() WHERE id = ${id} RETURNING *`);
+      }
+      res.json(scheduleView(updated));
+    } catch (e) {
+      internalError(res, e, "Could not change the scheduled transfer");
+    }
+  };
+  app.post("/api/scheduled-transfers/:id/pause", isAuthenticated, changeSchedule("pause"));
+  app.post("/api/scheduled-transfers/:id/resume", isAuthenticated, checkSuspension, changeSchedule("resume"));
+  app.post("/api/scheduled-transfers/:id/cancel", isAuthenticated, changeSchedule("cancel"));
+
 
   app.post(api.subscriptions.create.path, isAuthenticated, idempotent("wallet.subscription", fingerprintOf({ body: ["name", "amount", "frequency", "nextPaymentDate"] })), checkSuspension, requireKycVerified, checkPermission("canUseWallet"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("wallet.subscription"), async (req: any, res) => {
     try {
@@ -2000,12 +2258,15 @@ export async function registerRoutes(
     details?: Record<string, unknown>;
   }) {
     try {
-      const userId = getUserId(req);
-      const user = userId ? await storage.getUserById(userId) : null;
-      const role = adminRoleOf(user);
+      const actor = staffActorOf(req);
+      const userId = actor?.id ?? getUserId(req);
+      const user = actor ? null : userId ? await storage.getUserById(userId) : null;
+      const role = actor?.role ?? adminRoleOf(user);
       await db.insert(adminAuditLogs).values({
         adminId: userId || "unknown",
-        adminEmail: user?.email || "unknown",
+        adminStaffId: actor?.staffId ?? null,
+        adminName: actor?.name ?? null,
+        adminEmail: actor?.email || user?.email || "unknown",
         adminRole: role,
         action: opts.action,
         category: opts.category,
@@ -2057,14 +2318,36 @@ export async function registerRoutes(
     return res.status(403).json({ code: "STAFF_FORBIDDEN", message: "You do not have permission for this action." });
   };
 
-  const requirePermission = (permission: AdminPermission) =>
-    requireAdminRole(`permission ${permission}`, (u) => hasPermission(u, permission));
+  /*
+   * A permission from the staff member's ROLES (staff_accounts.roles), not only the legacy flags.
+   * The flags cannot express `operations`, `risk` or `auditor`, so a flags-only check would refuse
+   * those roles every permission they were granted in ROLE_PERMISSIONS.
+   */
+  const requirePermission = (permission: AdminPermission) => async (req: any, res: any, next: any) => {
+    const identity = await authenticateStaffAdmin(req, res);
+    if (!identity) return;
+    const roles: string[] = Array.isArray((identity as any).roles) ? (identity as any).roles : [];
+    const granted = roles.some((r) => (ROLE_PERMISSIONS as Record<string, readonly string[]>)[r]?.includes(permission));
+    if (granted || hasPermission(req.staffFlags, permission)) return next();
+    console.warn(`[StaffConsole] ${identity.staffId} lacks permission "${permission}" for ${req.path}`);
+    return res.status(403).json({ code: "STAFF_FORBIDDEN", message: "You do not have permission for this action." });
+  };
 
   const isSuperAdminMiddleware = requireAdminRole("Super Admin", (u) => !!u?.isSuperAdmin);
   const isFinanceAdminMiddleware = requireAdminRole("Finance Admin", (u) => !!(u?.isSuperAdmin || u?.isFinanceAdmin));
   const isComplianceAdminMiddleware = requireAdminRole("Compliance Admin", (u) => !!(u?.isSuperAdmin || u?.isComplianceAdmin));
   const isSupportAdminMiddleware = requireAdminRole("Support Admin", (u) => !!(u?.isSuperAdmin || u?.isSupportAdmin));
   const isCardAdminMiddleware = requireAdminRole("Card Admin", (u) => !!(u?.isSuperAdmin || u?.isCardAdmin));
+  /** Bulk customer data exports (CSV). */
+  const isExportAdminMiddleware = requireAdminRole("Export Admin", (u) => !!(u?.isSuperAdmin || u?.isFinanceAdmin || u?.isComplianceAdmin));
+  /** Home-screen content and promo banners: what every customer sees first. Super admin or operations. */
+  const isContentAdminMiddleware = async (req: any, res: any, next: any) => {
+    const identity = await authenticateStaffAdmin(req, res);
+    if (!identity) return;
+    const roles: string[] = Array.isArray(identity.roles) ? identity.roles : [];
+    if (roles.includes("super_admin") || roles.includes("operations")) return next();
+    return res.status(403).json({ code: "STAFF_FORBIDDEN", message: "Only operations or a super administrator can publish home-screen content." });
+  };
 
   const REMOVED_ADMIN_ROUTES: Array<{ path: string; use: string }> = [
     { path: "/api/admin/otp/send", use: "/api/staff/auth/otp/send" },
@@ -2094,6 +2377,10 @@ export async function registerRoutes(
       }),
     );
   }
+
+  app.get("/api/admin/diag/readiness", isAdminMiddleware, async (_req, res) => {
+    res.json(await buildReadiness());
+  });
 
   app.get(["/api/diag/swerv", "/api/admin/diag/swerv"], isAdminMiddleware, async (_req, res) => {
     const { paymentConfig: cfg } = await import("../payment/config/PaymentConfig.js");
@@ -2155,30 +2442,27 @@ export async function registerRoutes(
   });
 
   /*
-   * When each background job last actually ran.
-   *
-   * "Has the compliance sweep run this week?" previously had no answer: the only evidence was a log
-   * line, and a log line proves a process said something once — not that the schedule is being kept. A
-   * reconciler that silently stops is invisible by nature, which is how a customer's Tier 2 approval sat
-   * unapplied for a fortnight.
-   *
-   * `overdueMs` is the number worth reading: zero means on schedule, and a large value means the job is
-   * not running whatever the logs suggest.
+   * When each background job last ran. A log line does not prove a schedule is being kept.
+   * `overdueMs` is the field to read: zero means on schedule, a large value means the job is not
+   * running.
    */
-  app.get(["/api/diag/jobs", "/api/admin/diag/jobs"], isAdminMiddleware, async (_req, res) => {
+  const jobsHealthHandler = async (_req: any, res: any) => {
     try {
       const { jobHealth } = await import("../cron-utils");
       const jobs = await jobHealth();
       res.json({
         jobs,
-        /* Surfaced separately so the answer to "is anything broken" does not require reading the list. */
+        /* Listed separately so "is anything broken" can be answered without reading every job. */
         overdue: jobs.filter((j) => j.overdueMs > j.intervalMs).map((j) => j.jobName),
         failing: jobs.filter((j) => j.consecutiveFailures > 0).map((j) => j.jobName),
       });
     } catch (e: any) {
       internalError(res, e, "Could not read the job schedule");
     }
-  });
+  };
+  app.get("/api/diag/jobs", isAdminMiddleware, jobsHealthHandler);
+  // Read by the Automation panel on the console's Security tab.
+  app.get("/api/admin/diag/jobs", isAdminMiddleware, jobsHealthHandler);
 
   app.get(["/api/diag/egress-ip", "/api/admin/diag/egress-ip"], isAdminMiddleware, async (_req, res) => {
     const fetchIp = async (
@@ -2225,7 +2509,7 @@ export async function registerRoutes(
         "egressIp is the OUTBOUND address this server calls providers from — this is what " +
         "Flutterwave IP Whitelisting (Settings → API → IP Whitelisting) needs, NOT the app URL. " +
         "If allObservedIps has more than one entry, or if this value changes between calls, the " +
-        "host is handing out DYNAMIC egress addresses (Railway does this): whitelisting a single " +
+        "host is handing out DYNAMIC egress addresses: whitelisting a single " +
         "IP will break on the next redeploy. For reliable whitelisting the platform must be " +
         "given a STATIC/dedicated egress IP and that one address whitelisted.",
     });
@@ -2317,6 +2601,33 @@ export async function registerRoutes(
 
   registerVoucherWebhookRoute(app);
 
+  // The one identity-verification service: face-check sheet endpoints (identity/verificationRoutes.ts).
+  registerVerificationRoutes(app, {
+    isAuthenticated,
+    limiter: identityVerificationLimiter,
+    publicOrigin: () => (process.env.APP_URL || "https://pulsepay.com.ng").trim(),
+  });
+
+  // Duress PIN, Emergency Lock and secure recovery (src/security/).
+  registerSecurityRoutes(app, {
+    isAuthenticated,
+    getUserId,
+    requirePermission,
+    isAdmin: isAdminMiddleware,
+    limiter: financialLimiter,
+    auditLog,
+    publicOrigin: () => (process.env.APP_URL || "https://pulsepay.com.ng").trim(),
+  });
+
+  registerMoneyManagerRoutes(app, {
+    isAuthenticated,
+    checkSuspension,
+    requireNoLockout,
+    requireService,
+    getUserId,
+    adminOnly: [isAdminMiddleware, isFinanceAdminMiddleware],
+  });
+
   attachLiveChatSockets(httpServer);
 
   registerInboundEmailRoutes(app);
@@ -2340,6 +2651,19 @@ export async function registerRoutes(
       const record = await storage.getUserById(actorId);
       return { id: actorId, email: record?.email ?? null };
     },
+  });
+
+  registerIdentityAdminRoutes(app, {
+    isAdminMiddleware,
+    requirePermission: (permission) => requirePermission(permission),
+    eraseDualControl: dualControl(DUAL_CONTROL_ACTIONS.IDENTITY_ERASE),
+  });
+
+  registerIdentityRoutes(app, {
+    isAuthenticated,
+    checkSuspension,
+    getUserId,
+    publicOrigin: () => (process.env.APP_URL || "https://pulsepay.com.ng").trim(),
   });
 
   logEmailProviderStatus();
@@ -2834,12 +3158,13 @@ export async function registerRoutes(
     res.json(stats);
   });
 
-  app.get("/api/admin/users", resolveAdminCrossOriginAuth, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/users", resolveAdminCrossOriginAuth, isAdminMiddleware, requirePermission("customers.read"), async (_req, res) => {
     const allUsers = await storage.getAllUsers();
     res.json(allUsers.map(maskAdminUser));
   });
 
-  app.get("/api/admin/transactions", resolveAdminCrossOriginAuth, isAdminMiddleware, async (_req, res) => {
+  // The company-wide ledger, not one customer's history. Finance and auditors, not support.
+  app.get("/api/admin/transactions", resolveAdminCrossOriginAuth, isAdminMiddleware, requirePermission("financials.read"), async (_req, res) => {
     const allTxs = await storage.getAllTransactions();
     res.json(allTxs);
   });
@@ -3179,7 +3504,7 @@ export async function registerRoutes(
         reason,
         cardsAffected: result.cardsAffected,
         enforcement: {
-          walletDebits: "refused",
+          walletDebits: restricted ? "refused" : "allowed",
           inboundCredits: restricted ? "held in escrow" : "credited normally",
           cards: restricted ? `${result.cardsAffected} frozen` : `${result.cardsAffected} unfrozen`,
           provider: "not required — 9PSB confirmed PND is enforced by PulsePay",
@@ -3191,7 +3516,7 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/admin/users/:userId/suspend", isAdminMiddleware, requireNonSuperAdminTarget("userId"), dualControl(DUAL_CONTROL_ACTIONS.USER_UNSUSPEND), async (req: any, res) => {
+  app.patch("/api/admin/users/:userId/suspend", isAdminMiddleware, requirePermission("accounts.restrict"), requireNonSuperAdminTarget("userId"), dualControl(DUAL_CONTROL_ACTIONS.USER_UNSUSPEND), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const { suspend, reason } = req.body;
@@ -3218,7 +3543,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/admin/users/:userId/clear-device", isAdminMiddleware, requireNonSuperAdminTarget("userId"), async (req: any, res) => {
+  app.post("/api/admin/users/:userId/clear-device", isAdminMiddleware, requirePermission("customers.update"), requireNonSuperAdminTarget("userId"), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const adminId = getUserId(req);
@@ -3232,7 +3557,7 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/admin/users/:userId/permissions", isAdminMiddleware, requireNonSuperAdminTarget("userId"), async (req, res) => {
+  app.patch("/api/admin/users/:userId/permissions", isAdminMiddleware, requirePermission("accounts.restrict"), requireNonSuperAdminTarget("userId"), async (req, res) => {
     try {
       const { userId } = req.params;
       const { canBuyAirtime, canBuyData, canPayElectricity, canPayCableTV, canFundWallet, canUseWallet, restrictionReason } = req.body;
@@ -3281,38 +3606,22 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/admin/users/:userId/reveal-contact", isAdminMiddleware, adminAuthLimiter, async (req: any, res) => {
+  app.post("/api/admin/users/:userId/reveal-contact", isAdminMiddleware, requirePermission("customers.read"), adminAuthLimiter, async (req: any, res) => {
       try {
         const adminId = getUserId(req);
         const { userId } = req.params;
-        const password = String(req.body?.password ?? "");
         const reason = String(req.body?.reason ?? "").trim();
 
-        if (!password) {
-          res.status(400).json({
-            code: "PASSWORD_REQUIRED",
-            message: "Enter your own password to reveal a customer's contact details.",
-          });
+        /*
+         * The step-up gate (staff/stepUp.ts) has already confirmed the Staff ID and passkey or
+         * emailed code. This check refuses the reveal if that gate is ever unmounted.
+         */
+        if (req.stepUp?.action !== "pii.reveal") {
+          res.status(428).json({ code: "STEP_UP_REQUIRED", action: "pii.reveal", message: "Confirm your Staff ID to continue." });
           return;
         }
-
-        const [admin] = await db
-          .select({ passwordHash: users.passwordHash })
-          .from(users)
-          .where(eq(users.id, adminId));
-        const valid = admin?.passwordHash
-          ? await bcrypt.compare(password, admin.passwordHash)
-          : false;
-
-        if (!valid) {
-          logSecurityEvent("admin_suspicious", {
-            userId: adminId,
-            ipAddress: getClientIp(req),
-            endpoint: req.path,
-            severity: "high",
-            details: `Failed password step-up while trying to reveal contact details for ${userId}`,
-          }).catch(() => {});
-          res.status(401).json({ code: "PASSWORD_INVALID", message: "That password is not correct." });
+        if (reason.length < 5) {
+          res.status(400).json({ code: "REASON_REQUIRED", message: "Say why you need the full contact details." });
           return;
         }
 
@@ -3335,8 +3644,9 @@ export async function registerRoutes(
           ipAddress: getClientIp(req),
           endpoint: req.path,
           severity: "medium",
-          details: `Revealed contact details for ${userId}${reason ? ` — stated reason: ${reason}` : " — no reason given"}`,
+          details: `${staffLabel(staffActorOf(req))} revealed contact details for ${userId} — stated reason: ${reason}`,
         }).catch(() => {});
+        await auditLog(req, "REVEAL_CONTACT", "user", userId, { reason });
 
         res.json({
           userId,
@@ -3349,7 +3659,7 @@ export async function registerRoutes(
       }
   });
 
-  app.get("/api/admin/users/:userId/details", isAdminMiddleware, async (req, res) => {
+  app.get("/api/admin/users/:userId/details", isAdminMiddleware, requirePermission("customers.read"), async (req, res) => {
     try {
       const { userId } = req.params;
       const [userRow] = await db.select().from(users).where(eq(users.id, userId));
@@ -3455,16 +3765,11 @@ export async function registerRoutes(
   );
 
   /*
-   * ── MANUAL BALANCE ADJUSTMENT ────────────────────────────────────────────────
+   * Manual balance adjustment (retired).
    *
-   * Direct mutation is gone. This endpoint moved money in the same breath as asking for it, which made
-   * it the one place a single administrator could create money on their own say-so. It is retired
-   * rather than deleted so a client calling it gets told where the workflow went instead of a 404 it
-   * might interpret as a routing fault.
-   *
-   * The replacement is POST /api/admin/balance-adjustments: raise a request, have a different
-   * authorised administrator approve it, and only then does the balance move. See
-   * `admin/balanceAdjustment.ts` for the authorization rules and why they are ordered as they are.
+   * Direct mutation would let one administrator create money alone, so this endpoint now only
+   * points callers at POST /api/admin/balance-adjustments, where a different authorised
+   * administrator must approve before the balance moves. See `admin/balanceAdjustment.ts`.
    */
   app.patch("/api/admin/users/:userId/balance", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
     await auditLog(req, "BALANCE_DIRECT_ADJUST_REFUSED", "user", req.params.userId, {
@@ -3526,7 +3831,7 @@ export async function registerRoutes(
     }
   };
 
-  // Raise a request. Authorised = Finance Admin or Super Admin; NOT every admin.
+  // Raise a request. Finance Admin or Super Admin only, not every admin.
   app.post("/api/admin/balance-adjustments", isAdminMiddleware, isFinanceAdminMiddleware, idempotent("admin.balance-adjustment.request", fingerprintOf({ body: ["userId", "amount", "reason", "evidence", "sourceTransactionId"] })), async (req: any, res) => {
     try {
       const actor = adjustmentActor(req);
@@ -3542,9 +3847,8 @@ export async function registerRoutes(
         return;
       }
       /*
-       * Reason AND evidence, both required, both with a floor on length. "adjustment" is not a reason
-       * and "see email" is not evidence; a reviewer handed either of those is being asked to
-       * rubber-stamp, and the control becomes theatre.
+       * Reason and evidence are both required with a minimum length, so a reviewer is not asked
+       * to approve "adjustment" / "see email".
        */
       const statedReason = typeof reason === "string" ? reason.trim() : "";
       const statedEvidence = typeof evidence === "string" ? evidence.trim() : "";
@@ -3583,11 +3887,8 @@ export async function registerRoutes(
       if (!wallet) wallet = await storage.createWallet(userId);
 
       /*
-       * A malformed source id is refused, never silently dropped.
-       *
-       * Coercing it to null would leave the request looking unlinked, and the duplicate-refund check at
-       * approval keys off exactly this field — so a typo would quietly disable the control that stops a
-       * customer being refunded twice for one failed transaction.
+       * Refuse a malformed source id rather than coercing it to null; the duplicate-refund check at
+       * approval keys off this field.
        */
       let sourceId: number | null = null;
       if (sourceTransactionId != null && sourceTransactionId !== "") {
@@ -3634,7 +3935,6 @@ export async function registerRoutes(
     }
   });
 
-  // The review queue.
   app.get("/api/admin/balance-adjustments", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
     try {
       await expireStaleRequests();
@@ -3660,9 +3960,8 @@ export async function registerRoutes(
   });
 
   /*
-   * Approve — and, on approval, apply. There is deliberately no approved-but-unapplied state: a window
-   * in which an approval exists and the money has not moved is a window in which nobody can say whether
-   * the customer was paid.
+   * Approve and apply in one step. There is no approved-but-unapplied state, so nobody has to ask
+   * whether the customer was paid.
    */
   app.post("/api/admin/balance-adjustments/:id/approve", isAdminMiddleware, isFinanceAdminMiddleware, idempotent("admin.balance-adjustment.approve", fingerprintOf({ params: ["id"] })), serializeBalanceAdjustmentApproval, async (req: any, res) => {
     try {
@@ -3709,13 +4008,12 @@ export async function registerRoutes(
       const simulated = isSimulatedExecution({ actor, customerIsTestAccount });
       const magnitude = Number(request.amount);
 
-      // Re-checked at approval, not trusted from request time: the balance, the cap and the refund
-      // history have all had time to change while the request sat in the queue.
+      // Re-checked at approval: the balance, the cap and the refund history may have changed
+      // while the request was queued.
       if (!simulated && request.direction === "CREDIT" && request.sourceTransactionId != null) {
         const already = await findExistingRefund(request.sourceTransactionId);
         if (already) {
-          // Audited even though nothing moved: a refused refund is a decision someone may need to
-          // explain, and the absence of a record looks identical to the check never running.
+          // Audited even though nothing moved, so a refused refund leaves a record.
           await auditLog(req, "BALANCE_CREDIT_REFUSED_DUPLICATE_REFUND", "user", request.userId, {
             requestId: request.id,
             sourceTransactionId: request.sourceTransactionId,
@@ -3760,7 +4058,8 @@ export async function registerRoutes(
               magnitude,
               request.reason,
               "debit",
-              { tx },
+              // PulsePay's own audited correction, not customer spend: not refused by a security restriction.
+              { tx, systemDebit: true },
             );
             executedTransactionId = transaction.id;
           }
@@ -3811,7 +4110,7 @@ export async function registerRoutes(
       );
 
       if (verdict.override) {
-        // Final financial authority being exercised. It is legitimate and it is worth a look later.
+        // Final financial authority exercised; legitimate, but worth reviewing later.
         await logSecurityEvent("admin_balance_override", {
           severity: "high",
           userId: request.userId,
@@ -4129,7 +4428,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/admin/cards/reconciliation", isAdminMiddleware, async (_req: any, res) => {
+  app.get("/api/admin/cards/reconciliation", isAdminMiddleware, requirePermission("cards.read"), async (_req: any, res) => {
     try {
       const drift = await executeRows(sql`
         SELECT d.*, vc.masked_number
@@ -4331,7 +4630,22 @@ export async function registerRoutes(
     },
   );
 
-  app.patch("/api/auth/profile", isAuthenticated, checkSuspension, async (req: any, res) => {
+  /*
+   * Changing the registered phone number: a face check first (identity/verification.ts), bound to
+   * the NEW number so the pass can't be used for any other change.
+   */
+  const phoneChangeTarget = async (req: any): Promise<string | null> => {
+    const raw = req.body?.phone;
+    if (typeof raw !== "string" || !raw.trim()) return null;
+    const next = normalizeNgPhone(raw);
+    if (!next) return null;
+    const [cur] = await db.select({ phone: users.phone }).from(users).where(eq(users.id, getUserId(req)));
+    return cur?.phone === next ? null : next;
+  };
+  app.patch("/api/auth/profile", isAuthenticated, checkSuspension,
+    async (req: any, _res, next) => { req.__phoneChangeTo = await phoneChangeTarget(req).catch(() => null); next(); },
+    identityCheck("PHONE_CHANGE", (req) => (req.__phoneChangeTo ? `phone_change:${req.__phoneChangeTo}` : null)),
+    async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { firstName, middleName, lastName, phone } = req.body;
@@ -4431,11 +4745,33 @@ export async function registerRoutes(
         .returning();
 
       let phoneHoldUntil: Date | null = null;
+      let phoneLimitUntil: Date | null = null;
       if (updateData.phone) {
-        phoneHoldUntil = await applyTransferHold(userId, TRANSFER_HOLD_REASON.PHONE_CHANGED, {
-          ip: getClientIp(req),
-          currentSid: (req as any).session?.id ?? undefined,
-        });
+        /*
+         * A new phone number gets the CBN new-device treatment: outflows capped at ₦20,000 for the
+         * first 24 hours (CBN BVN/device-binding rules: ₦20,000 cap for 24 hours on a newly
+         * activated device; a number change is the SIM-swap case those rules target). Enforced by
+         * the limit engine (users.reactivation_limit_until, limits.ts), on every money-out channel.
+         *
+         * With a passed face check the customer can keep paying within the cap; every other
+         * session is ended. Without one (no verified BVN/NIN to check against), the existing
+         * 12-hour transfer pause applies as well.
+         */
+        phoneLimitUntil = new Date(Date.now() + 24 * 60 * 60 * 1000);
+        await db.execute(sql`
+          UPDATE users SET reactivation_limit_until = GREATEST(COALESCE(reactivation_limit_until, now()), ${phoneLimitUntil.toISOString()}::timestamp),
+                 restricted_limit_reason = 'PHONE_CHANGE'
+           WHERE id = ${userId}
+        `);
+        if (req.identityVerified) {
+          await endOtherSessions(userId, (req as any).session?.id ?? null, "phone_changed_verified");
+          logSecurityEvent("phone_changed", { userId, ipAddress: getClientIp(req), severity: "high", details: "Phone number changed after a passed face check; ₦20,000 limit for 24 hours" }).catch(() => {});
+        } else {
+          phoneHoldUntil = await applyTransferHold(userId, TRANSFER_HOLD_REASON.PHONE_CHANGED, {
+            ip: getClientIp(req),
+            currentSid: (req as any).session?.id ?? undefined,
+          });
+        }
       }
 
       const safeUser = toSafeUser(updated as any);
@@ -4443,6 +4779,19 @@ export async function registerRoutes(
         ...safeUser,
         ...(nameChangeEffectiveAt
           ? { nameChangeEffectiveAt: nameChangeEffectiveAt.toISOString() }
+          : {}),
+        ...(phoneLimitUntil
+          ? {
+              reducedLimit: {
+                amount: CBN_REACTIVATION_DAILY_LIMIT,
+                until: phoneLimitUntil.toISOString(),
+                reason: "PHONE_CHANGE",
+                message:
+                  `Because you changed your phone number, you can send up to ₦${CBN_REACTIVATION_DAILY_LIMIT.toLocaleString("en-NG")} in total ` +
+                  "for the next 24 hours. This is the CBN's limit for a newly linked device, which PulsePay also applies to a new " +
+                  "number to protect you from SIM-swap fraud. Your normal limit comes back automatically.",
+              },
+            }
           : {}),
         ...(phoneHoldUntil
           ? {
@@ -4708,9 +5057,12 @@ export async function registerRoutes(
       try {
         const userId = getUserId(req);
         if (!req.file) return res.status(400).json({ message: "No file provided" });
-        const b64 = req.file.buffer.toString("base64");
-        const mime = req.file.mimetype || "image/jpeg";
-        const dataUrl = `data:${mime};base64,${b64}`;
+        // Trust the bytes, not the client's MIME type, so an SVG or HTML file can't be stored as a photo.
+        const format = sniffDocumentFormat(req.file.buffer);
+        if (format !== "png" && format !== "jpeg" && format !== "webp") {
+          return res.status(400).json({ message: "Please upload a JPG, PNG or WebP image." });
+        }
+        const dataUrl = `data:${contentTypeForFormat(format)};base64,${req.file.buffer.toString("base64")}`;
         const [updated] = await db
           .update(users)
           .set({ profileImageUrl: dataUrl, updatedAt: new Date() } as any)
@@ -4724,6 +5076,9 @@ export async function registerRoutes(
     });
   });
 
+  // The 5 MB upload limit, base64-encoded.
+  const MAX_AVATAR_DATA_URL = 7_000_000;
+
   app.patch("/api/auth/profile/avatar-url", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -4731,7 +5086,9 @@ export async function registerRoutes(
       if (!avatarUrl || typeof avatarUrl !== "string") {
         { res.status(400).json({ message: "avatarUrl is required" }); return; }
       }
-      const allowed = avatarUrl.startsWith("https://api.dicebear.com/") || avatarUrl.startsWith("data:");
+      const allowed =
+        avatarUrl.startsWith("https://api.dicebear.com/") ||
+        (/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(avatarUrl) && avatarUrl.length <= MAX_AVATAR_DATA_URL);
       if (!allowed) { res.status(400).json({ message: "Invalid avatar URL" }); return; }
       const [updated] = await db
         .update(users)
@@ -4745,7 +5102,7 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/admin/users/:id/unlock-name-edit", isAdminMiddleware, requireNonSuperAdminTarget("id"), async (req: any, res) => {
+  app.patch("/api/admin/users/:id/unlock-name-edit", isAdminMiddleware, requirePermission("customers.update"), requireNonSuperAdminTarget("id"), async (req: any, res) => {
     try {
       const targetId = req.params.id;
       const { allow } = req.body;
@@ -4790,7 +5147,7 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/auth/password", isAuthenticated, checkSuspension, authLimiter, async (req: any, res) => {
+  app.patch("/api/auth/password", isAuthenticated, checkSuspension, authLimiter, identityCheck("SENSITIVE_CHANGE", () => "password_change"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { currentPassword, newPassword } = req.body;
@@ -5488,6 +5845,37 @@ export async function registerRoutes(
         }); return; }
       }
 
+      // 9PSB verified a different BVN from the one submitted, so refuse before any tier is granted.
+      if (identityNumberMismatch(pendingIdentity.bvn, result.identity?.type === "NIN" ? null : result.identity?.identityNo)) {
+        await db.update(identityVerificationSessions).set({
+          status: "FAILED",
+          bvnEncrypted: null,
+          dateOfBirthEncrypted: null,
+          phoneEncrypted: null,
+          lastErrorCode: "IDENTITY_NUMBER_MISMATCH",
+          updatedAt: new Date(),
+        }).where(and(
+          eq(identityVerificationSessions.userId, userId),
+          otpReferenceMatches,
+          eq(identityVerificationSessions.status, "VERIFYING_OTP"),
+        ));
+        await db.update(users).set({ identityStatus: "FAILED", updatedAt: new Date() }).where(eq(users.id, userId));
+        void recordUnconfirmedOutcomeSafely({
+          userId, kind: "BVN", providerRef: String(transactionRef), outcome: "FLAGGED", reasonCode: "PROVIDER_NUMBER_MISMATCH",
+          dedupeKey: `BVN:PASSED:${claimed.transactionRef}:mismatch`,
+        });
+        logSecurityEvent("identity_number_mismatch", {
+          userId,
+          ipAddress: getClientIp(req),
+          endpoint: "/api/kyc/verify-otp",
+          details: "9PSB verified a BVN different from the one submitted. Tier 1 refused.",
+        }).catch(() => {});
+        { res.status(400).json({
+          message: "We couldn't verify these details. Please start BVN verification again.",
+          code: "IDENTITY_VALIDATION_FAILED",
+        }); return; }
+      }
+
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) { res.status(404).json({ message: "User not found" }); return; }
 
@@ -5520,6 +5908,32 @@ export async function registerRoutes(
             otpReferenceMatches,
             eq(identityVerificationSessions.status, "VERIFYING_OTP"),
           ));
+      });
+
+      // Identity Vault: 9PSB's verify-otp SUCCESS is the confirmation; BVN has no webhook.
+      void recordConfirmedVerificationSafely({
+        userId,
+        kind: "BVN",
+        source: "PROVIDER_RESPONSE",
+        providerRef: String(transactionRef),
+        // Keyed on PulsePay's own attempt reference (the session row), whichever reference the
+        // client echoed, so the confirmation sweeper replays the same key.
+        dedupeKey: `BVN:PASSED:${claimed.transactionRef}`,
+        // Compared unless 9PSB says the number is a NIN (a missing type is treated as BVN, as on
+        // the initiate path).
+        providerIdentityNumber: result.identity?.type === "NIN" ? null : result.identity?.identityNo,
+        profile: result.identity
+          ? {
+              firstName: result.identity.firstName,
+              middleName: result.identity.middleName,
+              lastName: result.identity.lastName,
+              dateOfBirth: result.identity.dateOfBirth,
+              gender: result.identity.gender,
+              phoneNumber: result.identity.phoneNumber,
+              email: result.identity.email,
+              address: result.identity.address,
+            }
+          : null,
       });
 
       cardKycSync.enqueueCardKycSync({
@@ -5631,10 +6045,9 @@ export async function registerRoutes(
       }
 
       /*
-       * Entered once, used everywhere. Registration already collected the date of birth and gender
-       * ("About you"), so the BVN screen no longer asks again; it sends them only when the customer
-       * has none on file. The BVN-linked phone is still asked for: 9PSB sends the code to the
-       * number on the BVN record, which is not necessarily the one they signed up with.
+       * Registration already collected date of birth and gender, so the BVN screen sends them only
+       * when none are on file. The BVN-linked phone is still asked for because 9PSB sends the code
+       * to the number on the BVN record, which may differ from the sign-up number.
        */
       if (!dateOfBirth) dateOfBirth = readDateOfBirth(user) ?? undefined;
       if (!requestedGender && user.gender) requestedGender = user.gender;
@@ -5648,6 +6061,8 @@ export async function registerRoutes(
       let completedAttemptVersion: number | null = null;
 
       let simulatedGrant = false;
+      // What 9PSB returned with its SUCCESS, kept in the Identity Vault. The number is never kept.
+      let providerIdentity: { profile: Record<string, string | undefined>; identityNo?: string; ref?: string } | null = null;
       if (psbWaas.psbWaasEnabled) {
         const idRef = newIdentityRef();
         const acquisition = await acquireInitiatingIdentitySession({
@@ -5706,12 +6121,62 @@ export async function registerRoutes(
             await db.update(users)
               .set({ identityStatus: "FAILED", updatedAt: new Date() })
               .where(eq(users.id, userId));
+            // Rejected by 9PSB: history only, no vault record. The customer corrects and resubmits.
+            void recordUnconfirmedOutcomeSafely({
+              userId, kind: "BVN", providerRef: idRef, outcome: "FAILED", reasonCode: "NOT_VERIFIED",
+              dedupeKey: `BVN:FAILED:${idRef}`,
+            });
             { res.status(400).json({
               message: result.message || "BVN verification failed. Please check your details.",
             }); return; }
           }
 
+          // 9PSB verified a different BVN from the one submitted, so this does not verify the
+          // customer. Refuse before any tier is granted.
+          if (identityNumberMismatch(bvn, (result.meta as any)?.identityType === "NIN" ? null : (result.meta as any)?.identityNo)) {
+            await db.update(identityVerificationSessions)
+              .set({
+                status: "FAILED",
+                bvnEncrypted: null,
+                dateOfBirthEncrypted: null,
+                phoneEncrypted: null,
+                lastErrorCode: "IDENTITY_NUMBER_MISMATCH",
+                updatedAt: new Date(),
+              })
+              .where(and(
+                eq(identityVerificationSessions.userId, userId),
+                eq(identityVerificationSessions.transactionRef, idRef),
+                eq(identityVerificationSessions.attemptVersion, attemptVersion),
+                inArray(identityVerificationSessions.status, ["INITIATING", "RECOVERING"]),
+              ));
+            await db.update(users)
+              .set({ identityStatus: "FAILED", updatedAt: new Date() })
+              .where(eq(users.id, userId));
+            void recordUnconfirmedOutcomeSafely({
+              userId, kind: "BVN", providerRef: idRef, outcome: "FLAGGED", reasonCode: "PROVIDER_NUMBER_MISMATCH",
+              dedupeKey: `BVN:PASSED:${idRef}:mismatch`,
+            });
+            logSecurityEvent("identity_number_mismatch", {
+              userId,
+              ipAddress: getClientIp(req),
+              endpoint: "/api/kyc/tier1",
+              details: "9PSB verified a BVN different from the one submitted. Tier 1 refused.",
+            }).catch(() => {});
+            { res.status(400).json({
+              message: "We couldn't verify these details. Check your BVN and try again.",
+              code: "IDENTITY_VALIDATION_FAILED",
+            }); return; }
+          }
+
           resolvedGender = normalizeGenderLabel((result.meta as any)?.gender) ?? resolvedGender;
+          providerIdentity = {
+            // Only what 9PSB returned (no fallback to what the customer typed).
+            profile: ((result.meta as any)?.providerProfile ?? {}) as Record<string, string | undefined>,
+            identityNo: (result.meta as any)?.identityType === "BVN" || !(result.meta as any)?.identityType
+              ? (result.meta as any)?.identityNo
+              : undefined,
+            ref: (result.meta as any)?.transactionRef ?? idRef,
+          };
 
           if (typeof req.body?.image === "string" && req.body.image) {
             await FacialVerificationService.captureBaseline({
@@ -5728,10 +6193,8 @@ export async function registerRoutes(
             String(e?.message ?? "").toLowerCase().includes("duplicate");
           if (isProviderDuplicate) {
             /*
-             * 9PSB has already accepted this reference (and therefore owns the
-             * OTP lifecycle). Retrying initiate only receives the same duplicate
-             * error forever, leaving the mobile button on a spinner. Continue at
-             * the OTP proof step using the reference we sent instead.
+             * 9PSB has already accepted this reference and owns the OTP lifecycle; retrying
+             * initiate only returns the duplicate error. Continue at the OTP step with our reference.
              */
             const session = await markIdentityPending(
               userId,
@@ -5775,6 +6238,10 @@ export async function registerRoutes(
           await db.update(users)
             .set({ identityStatus: "FAILED", updatedAt: new Date() })
             .where(eq(users.id, userId));
+          void recordUnconfirmedOutcomeSafely({
+            userId, kind: "BVN", providerRef: idRef, outcome: "FAILED", reasonCode: "VALIDATION_FAILED",
+            dedupeKey: `BVN:FAILED:${idRef}`,
+          });
           { res.status(mapped.status).json({ message: mapped.message, code: "IDENTITY_VALIDATION_FAILED" }); return; }
         }
       } else if (KYC_MAY_BE_SIMULATED) {
@@ -5849,6 +6316,25 @@ export async function registerRoutes(
         }
 
       });
+
+      // Identity Vault: written only from 9PSB's own server-to-server SUCCESS, since BVN
+      // verification has no webhook. A sandbox test-mode grant creates no vault record.
+      if (!simulatedGrant && completedIdentityRef) {
+        void recordConfirmedVerificationSafely({
+          userId,
+          kind: "BVN",
+          source: "PROVIDER_RESPONSE",
+          providerRef: providerIdentity?.ref ?? completedIdentityRef,
+          dedupeKey: `BVN:PASSED:${completedIdentityRef}`,
+          profile: providerIdentity?.profile ?? null,
+          providerIdentityNumber: providerIdentity?.identityNo ?? null,
+        });
+      } else if (simulatedGrant) {
+        void recordUnconfirmedOutcomeSafely({
+          userId, kind: "BVN", provider: "simulated", outcome: "REVIEW", reasonCode: "SIMULATED_NOT_VERIFIED",
+          environment: "SIMULATED",
+        });
+      }
 
       cardKycSync.enqueueCardKycSync({
         userId,
@@ -5982,6 +6468,19 @@ export async function registerRoutes(
         }); return; }
       }
 
+      // Identity Vault: snapshot what goes to 9PSB for this attempt before the call. Approvals
+      // (synchronous, webhook or reconciler) are recorded against it, not the NIN column, which a
+      // resubmission can change. Best-effort: a snapshot failure must not block the upgrade.
+      const upgradeAttemptAt = new Date();
+      await recordSubmissionSnapshot({
+        userId,
+        kind: "NIN",
+        accountNumber: upgradeVa.accountNumber,
+        attemptAt: upgradeAttemptAt,
+        number: ninForUpgrade,
+        idType: idTypeCode,
+      }).catch((e: any) => console.error(`[IdentityVault] snapshot failed for ${userId} (code ${e?.cause?.code ?? e?.code ?? "unknown"})`));
+
       const upgradeResult = await PaymentService.upgradeWalletTier({
         accountNumber: upgradeVa.accountNumber,
         bvn: upgradeBvn,
@@ -6008,13 +6507,19 @@ export async function registerRoutes(
       }).where(eq(users.id, userId));
 
       if (upgradeResult.status === "FAILED") {
+        // History for this attempt, so its snapshot is not mistaken for a still-pending submission.
+        void recordUnconfirmedOutcomeSafely({
+          userId, kind: "NIN", outcome: "FAILED", reasonCode: "DECLINED_BY_9PSB", confirmationSource: "PROVIDER_RESPONSE",
+          providerRef: `upgrade:${upgradeVa.accountNumber}:${upgradeAttemptAt.getTime()}`,
+          dedupeKey: upgradeDedupeKey("FAILED", upgradeVa.accountNumber, upgradeAttemptAt),
+        });
         { res.status(400).json({
           message: upgradeResult.message || "Tier 2 upgrade was declined.",
           missing: (upgradeResult.meta as any)?.missing,
         }); return; }
       }
 
-      await recordUpgradeRequest({ accountNumber: upgradeVa.accountNumber, tier: "2" }).catch(
+      await recordUpgradeRequest({ accountNumber: upgradeVa.accountNumber, tier: "2", now: upgradeAttemptAt }).catch(
         (e) => console.error(`[KYC Tier2] could not record the upgrade request:`, e?.message),
       );
 
@@ -6082,6 +6587,20 @@ export async function registerRoutes(
       }
 
       console.log(`[KYC] NIN verified → Tier 2 for user ${userId}`);
+      // Identity Vault: wallet_upgrade answered SUCCESS synchronously, which is 9PSB's confirmation.
+      // An alternative ID (licence, passport) is not a NIN, so the vault's NIN stays unverified.
+      if (isNin) {
+        void recordConfirmedVerificationSafely({
+          userId,
+          kind: "NIN",
+          source: "PROVIDER_RESPONSE",
+          providerRef: `upgrade:${upgradeVa.accountNumber}:${upgradeAttemptAt.getTime()}`,
+          // Same key a webhook for this attempt produces, so a sync SUCCESS followed by 9PSB's
+          // webhook records once.
+          dedupeKey: upgradeDedupeKey("PASSED", upgradeVa.accountNumber, upgradeAttemptAt),
+          submittedNumber: ninForUpgrade,
+        });
+      }
       if (user.email) {
         sendEmail({ to: user.email, subject: "NIN Verified — Tier 2 Unlocked", html: ninVerifiedEmailHtml(user.firstName || "there") }).catch(() => {});
       }
@@ -6123,6 +6642,8 @@ export async function registerRoutes(
         { res.status(400).json({ message: "Address document already submitted — awaiting admin review" }); return; }
       }
       if (!req.file) { res.status(400).json({ message: "No document file uploaded" }); return; }
+      const fileProblem = validateDocumentBytes(req.file.buffer, req.file.originalname ?? "document");
+      if (fileProblem) { res.status(400).json({ code: fileProblem.code, message: fileProblem.message }); return; }
 
       let storedKey: string;
       try {
@@ -6423,7 +6944,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/admin/kyc/docs/generate/:userId", isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/kyc/docs/generate/:userId", isAdminMiddleware, requirePermission("kyc.read"), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const [user] = await db.select({ kycDocPath: users.kycDocPath }).from(users).where(eq(users.id, userId));
@@ -6716,6 +7237,11 @@ export async function registerRoutes(
           res.status(400).json({ code: "DOCUMENT_REQUIRED", message: "Attach a recent utility bill as proof of address." });
           return;
         }
+        const proofProblem = validateDocumentBytes(req.file.buffer, req.file.originalname || "proof-of-address");
+        if (proofProblem) {
+          res.status(400).json({ code: proofProblem.code, message: proofProblem.message });
+          return;
+        }
 
         let documentKey: string;
         try {
@@ -6811,6 +7337,8 @@ export async function registerRoutes(
       const file = await StorageService.getDocument(claim.docPath);
       if (!file) { res.status(404).json({ message: "Document not found" }); return; }
       res.setHeader("Content-Type", file.contentType || "application/octet-stream");
+      res.setHeader("Content-Disposition", "inline");
+      res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Cache-Control", "no-store, private");
       res.send(file.body);
     } catch (e: any) {
@@ -7062,11 +7590,9 @@ export async function registerRoutes(
         }
 
         /*
-         * The partner-side steps, created on first view and never reset by a later one.
-         *
-         * Built here rather than at submission because whether a card step is needed depends on what
-         * the customer holds, which can change between submitting and reviewing. `ensureSteps` is
-         * idempotent, so re-opening the packet cannot wipe a confirmation somebody has recorded.
+         * The partner-side steps, created on first view and never reset by a later one. Built here
+         * rather than at submission because the need for a card step depends on what the customer
+         * holds at review time. `ensureSteps` is idempotent, so reopening keeps recorded confirmations.
          */
         const packetChangesForSteps = safeParseChanges(row.changes);
         const nameIsChanging = affectsProviderIdentity(packetChangesForSteps);
@@ -7123,9 +7649,8 @@ export async function registerRoutes(
             : null,
           providerName,
           /*
-           * What each partner still owes us, and whether approving is available yet. `readiness.reason`
-           * is written for the member of staff reading the queue — approve is not a button to press
-           * hopefully, and the queue should say what it is waiting for.
+           * What each partner still owes and whether approval is available yet. `readiness.reason`
+           * tells staff what the queue is waiting for.
            */
           providerSteps: steps.map(viewOfStep),
           approval: readiness,
@@ -7325,21 +7850,13 @@ export async function registerRoutes(
         );
 
         /*
-         * ## The gate: the partners must have finished before PulsePay changes anything
+         * Approval requires every partner to have confirmed their part first; only then does
+         * PulsePay apply the change to everything it owns.
          *
-         * The order this enforces is: the customer asks, we send each partner what they need, each
-         * partner confirms they have done their part, and ONLY THEN may staff approve — at which point
-         * PulsePay applies the change to everything it owns.
-         *
-         * The authority is the RECORDED confirmation (`name_change_provider_steps`), not a live API
-         * call. That inversion matters. Asking the bank at the instant somebody presses approve made an
-         * unrelated outage — or a bank that confirms by email rather than over an API — into a reason a
-         * customer's request could not complete, and the only way through was a free-text "override"
-         * note. So "the bank has confirmed and our call just failed" and "nobody has confirmed anything"
-         * were told apart by how carefully somebody typed.
-         *
-         * The live enquiry still runs, as CORROBORATION. When it agrees it is recorded automatically and
-         * satisfies the bank step on its own. When it cannot be reached it decides nothing.
+         * The authority is the recorded confirmation (`name_change_provider_steps`), not a live API
+         * call, so an outage or an email-only bank cannot block a request. The live enquiry still
+         * runs as corroboration: when it agrees it satisfies the bank step, and when unreachable it
+         * decides nothing.
          */
         let providerCheck: ProviderNameCheck | null = null;
         let confirmedWalletName: string | null = null;
@@ -7366,8 +7883,8 @@ export async function registerRoutes(
               providerCheck = checkProviderHoldsName(live.accountName, intendedName);
             } catch (providerErr: any) {
               /*
-               * Unreachable is not "not done". It used to be treated as a refusal; now it is simply an
-               * absence of corroboration, and the recorded confirmation carries the decision.
+               * Unreachable is not "not done": it is only an absence of corroboration, and the
+               * recorded confirmation decides.
                */
               console.error(
                 `[ProfileChangeRequest] wallet_enquiry unavailable for request ${id} ` +
@@ -7379,9 +7896,9 @@ export async function registerRoutes(
             }
 
             if (providerCheck?.ok) {
-              // The bank's own string, verbatim — the most authoritative form of the new name.
+              // The bank's own string, verbatim, which is the most authoritative form of the new name.
               confirmedWalletName = providerCheck.heldName;
-              // Record it, so the trail shows the machine observed it rather than a person asserting it.
+              // Recorded so the trail shows the system observed it rather than a person asserting it.
               await confirmBankStepFromLiveEnquiry(id, providerCheck.heldName).catch(() => null);
             }
           }
@@ -7412,8 +7929,8 @@ export async function registerRoutes(
 
           if (!readiness.ready) {
             /*
-             * Back to PENDING, not rejected. Nothing is wrong with the request — the partners simply
-             * have not finished, and the customer's existing name is untouched.
+             * Back to PENDING, not rejected: the partners have not finished, and the customer's
+             * existing name is untouched.
              */
             await db
               .update(profileChangeRequests)
@@ -7442,28 +7959,17 @@ export async function registerRoutes(
         const usersPatch = { ...immediate, allowNameEdit: false };
 
         /*
-         * The wallet name to write, derived from the approved name — not typed out anywhere.
-         *
-         * Approval only happens once 9PSB have confirmed the rename, so the new name is already the
-         * name on the NUBAN by the time we get here. Two forms of it:
-         *   - when the live name enquiry succeeded, 9PSB's own string, exactly as they returned it;
-         *   - otherwise the same format rebuilt from the approved name (`PP / SURNAME FIRST MIDDLE`),
-         *     which is what opening a wallet produces and what 9PSB hold.
-         *
-         * Previously only the first case wrote anything, so an approval made with the enquiry
-         * unavailable left the wallet — and Add money, and every saved beneficiary — on the old name
-         * indefinitely, with no automatic path to the new one.
+         * The wallet name to write, derived from the approved name. Approval follows 9PSB's
+         * confirmation, so this is already the name on the NUBAN. Use 9PSB's string when the live
+         * enquiry succeeded, otherwise rebuild the opening format (`PP / SURNAME FIRST MIDDLE`).
          */
         const walletNameToWrite = nameWasRequested
           ? confirmedWalletName ?? walletAccountName(intendedName, user.email?.split("@")[0])
           : null;
 
         /*
-         * Every surface, and whether it now carries the new name.
-         *
-         * A rename was approved and landed in some places and not others, and the only record of the
-         * gap was a `console.error` nobody reads — so the admin saw "success" for a half-applied
-         * change. This is returned to them instead. See nameSurfaces.ts.
+         * Every surface and whether it now carries the new name, returned to the admin so a
+         * half-applied rename is visible. See nameSurfaces.ts.
          */
         let nameSurfaces: NameSurfaceOutcome[] = [];
         let beneficiariesMirrored: number | false | null = null;
@@ -7511,10 +8017,8 @@ export async function registerRoutes(
           changes: summariseChanges(changes),
           note: note || undefined,
           /*
-           * On what authority the partners were taken to have finished. "A live enquiry saw the new
-           * name" and "a named member of staff recorded their written confirmation" are different
-           * evidence, and an audit trail that cannot tell them apart cannot answer the only question
-           * that matters afterwards.
+           * On what authority the partners were taken to have finished: a live enquiry and a staff
+           * member's recorded written confirmation are different evidence.
            */
           confirmationBasis,
           providerSteps: providerSteps.map(
@@ -7531,12 +8035,10 @@ export async function registerRoutes(
         }).catch(() => {});
 
         /*
-         * What the customer is told about their card — the recorded outcome, not a guess.
-         *
-         * They never learn which institution issues the plastic or holds the NUBAN; that is PulsePay's
-         * business. They learn whether their card carries the new name, or that a replacement is needed
-         * to show it. Claiming the printed name changes when the issuer has no way to change it is the
-         * one thing this must never do.
+         * What the customer is told about their card, from the recorded outcome. They are not told
+         * which institution issues the card or holds the NUBAN, only whether the card carries the new
+         * name or needs a replacement. Never claim the printed name changes when the issuer cannot
+         * change it.
          */
         const cardOutcome: "NONE" | "UPDATED" | "REPLACEMENT_REQUIRED" = (() => {
           if (!nameWasRequested) return "NONE";
@@ -7597,17 +8099,16 @@ export async function registerRoutes(
                 providerSteps: providerSteps.map(viewOfStep),
                 cardReplacementRequired: readiness.cardReplacementRequired,
                 /*
-                 * Where the new name actually is now. `outstanding` is the list an admin has to act
-                 * on — a 9PSB amendment, or a card reissue — and `summary` is the one line to show
-                 * beside the approval so a half-applied rename cannot read as finished.
+                 * Where the new name is now. `outstanding` lists what an admin must act on (a 9PSB
+                 * amendment or a card reissue); `summary` is the line shown beside the approval.
                  */
                 nameSurfaces: {
                   summary: summariseNameSurfaces(nameSurfaces),
                   applied: nameSurfaces.filter((s) => s.carriesNewName).map((s) => s.label),
                   outstanding: nameSurfaces.filter((s) => !s.carriesNewName),
                   /*
-                   * How many other customers were looking at the old name in their beneficiary list
-                   * until this approval. Null when nobody has this customer saved.
+                   * How many other customers had the old name in their beneficiary list. Null when
+                   * nobody has this customer saved.
                    */
                   beneficiaryRowsRewritten: beneficiariesMirrored,
                 },
@@ -7619,15 +8120,9 @@ export async function registerRoutes(
   );
 
   /*
-   * The partner-side steps a name change waits on.
-   *
-   * A name change cannot be applied inside PulsePay until the bank has confirmed the account name and
-   * the card side has an answer. These two endpoints are how that progress is recorded: one marks that
-   * a partner has been sent what they need, the other records the answer they gave.
-   *
-   * The recorded confirmation is the authority the approval reads. That is the point of storing it —
-   * a bank that confirms by email, or an API that is unreachable at the moment somebody presses
-   * approve, must not be the difference between a customer's request completing and not.
+   * The partner-side steps a name change waits on. One endpoint marks that a partner has been sent
+   * what they need; the other records their answer. The recorded confirmation is what approval
+   * reads, so an email-only bank or an unreachable API cannot block a request.
    */
   const providerStepParam = (req: any, res: any): ProviderStepKind | null => {
     const raw = String(req.params.provider ?? "").toUpperCase();
@@ -7664,7 +8159,7 @@ export async function registerRoutes(
         });
 
         if (!updated) {
-          // Either there is no such step, or it has moved on already. Both are "nothing to do here".
+          // Either there is no such step or it has already moved on; nothing to do.
           res.status(409).json({
             code: "STEP_NOT_AWAITING_SEND",
             message: "That step is not waiting to be sent — reload the request to see where it stands.",
@@ -7717,9 +8212,8 @@ export async function registerRoutes(
         }
 
         /*
-         * A confirmation is an assertion by a member of staff that a partner has done something, and it
-         * is what lets the change be applied. It has to say where that assertion came from, or the audit
-         * trail records only that somebody clicked.
+         * A confirmation is a staff assertion that a partner has acted, and it lets the change be
+         * applied, so it must record where the assertion came from.
          */
         const reference = typeof req.body?.reference === "string" ? req.body.reference.trim() : "";
         const note = typeof req.body?.note === "string" ? req.body.note.trim() : "";
@@ -7831,25 +8325,11 @@ export async function registerRoutes(
   );
 
   /*
-   * Push the name PulsePay holds ONTO the wallet — the opposite direction to the refresh above.
-   *
-   * `wallet-name/refresh` PULLS from 9PSB, so it is useless while 9PSB still hold the old name: it
-   * would faithfully copy "PP / Base Fan" back over itself. This one rebuilds the provider's format
-   * from the name on the customer's profile and writes it to every surface that mirrors it — the
-   * wallet column, the allAccounts blob, the QR settlement name and every other customer's saved
-   * beneficiary.
-   *
-   * Two uses:
-   *   - REPAIR. A name change approved before the approval path derived the wallet name left the
-   *     account on the old name with nothing to bring it forward. This is that missing path, without
-   *     making the customer submit a second request.
-   *   - TESTING BEFORE LAUNCH, which is what it was added for. In the sandbox 9PSB never actually
-   *     rename, so the live check can never pass and the end-to-end result can never be seen. This
-   *     applies the same write an approval performs, so the whole chain — Add money, beneficiaries,
-   *     QR settlement — can be verified now.
-   *
-   * It does NOT touch `users`: the profile name is the input here, never the output. So it cannot be
-   * used to rename anybody, only to make the wallet agree with a name that was already approved.
+   * Push the name PulsePay holds onto the wallet, the opposite of `wallet-name/refresh`, which
+   * pulls from 9PSB. Rebuilds the provider format from the profile name and writes it to every
+   * mirroring surface: the wallet column, the allAccounts blob, the QR settlement name and other
+   * customers' saved beneficiaries. Used to repair a stale wallet name, and in the sandbox, where
+   * 9PSB never renames. It does not touch `users`, so it cannot rename anybody.
    */
   app.post(
     "/api/admin/users/:userId/wallet-name/push",
@@ -7880,7 +8360,7 @@ export async function registerRoutes(
           return;
         }
 
-        // Derived, never typed — the same formatter that names a wallet when it is opened.
+        // Derived with the same formatter that names a wallet when it is opened.
         const heldName = walletAccountName(customer, customer.email?.split("@")[0]);
         const before = stored.accountName;
 
@@ -8336,19 +8816,6 @@ export async function registerRoutes(
     });
   }
 
-  app.post("/api/webhooks/vtpass", webhookIpAllowlist, async (req: any, res) => {
-    try {
-      await handleVtpassCallback(req, res);
-    } catch (e: any) {
-      console.error("[VTpass Callback] handler threw:", e?.message ?? e);
-      if (!res.headersSent) res.status(200).json({ response: "success" });
-    }
-  });
-
-  app.get("/api/webhooks/vtpass/ping", (_req, res) => {
-    res.json({ ok: true, provider: "vtpass" });
-  });
-
   app.post("/api/webhooks/:provider", webhookIpAllowlist, async (req: any, res) => {
     const slug = String(req.params.provider ?? "").toLowerCase();
 
@@ -8505,6 +8972,7 @@ export async function registerRoutes(
       const intPinGate = await checkPinForDebit(senderId, req.body?.pin, {
         biometricAuthorized: consumeBiometricAuthorization(req, "transfer"),
         webauthnAuthorized: consumeWebauthnAuthorization(req, "transfer"),
+        ctx: pinContextOf(req),
       });
       if (!intPinGate.ok) { res.status(intPinGate.status).json(intPinGate.body); return; }
       if (req.session) req.session.stepUpVerifiedAt = Date.now();
@@ -8519,84 +8987,25 @@ export async function registerRoutes(
         clientKey: readIdempotencyKey(req),
         request: { toUserId, amount: parsed.toFixed(2), note: note ?? null },
         handler: async () => {
-      let senderNewBalance = 0;
-      let recipientNewBalance = 0;
-      let persistedRef = "";
-      let p2pQuote: Awaited<ReturnType<typeof applyP2PTransferFee>> | null = null;
-      let p2pFee = 0;
-      let p2pTotal = parsed;
-      await db.transaction(async (tx) => {
-        await assertSpendWithinLimits(tx, {
-          userId: senderId,
-          walletId: senderWallet.id,
+      /*
+       * The money movement is shared with the scheduled-transfer runner (transfers/internalCore.ts),
+       * so a scheduled payment applies exactly the same limits, fee and balance rules as this one.
+       */
+      const moved = await db.transaction((tx) =>
+        performInternalTransferTx(tx, {
+          senderId,
+          senderWalletId: senderWallet.id,
+          recipientWalletId: recipientWallet.id,
           amount: parsed,
-        });
-
-        /*
-         * PulsePay-to-PulsePay pricing, as configured by admins (pricing.ts, controls.ts p2p_*).
-         * Decided here, after the per-customer spend lock and before the debit, so the free-allowance
-         * count cannot be raced. The recipient always receives `parsed`; the fee is the sender's.
-         */
-        p2pQuote = await applyP2PTransferFee(senderWallet.id, tx);
-        p2pFee = p2pQuote.fee;
-        p2pTotal = koboToNumber(addKobo(toKobo(parsed), toKobo(p2pFee)));
-
-        const [senderUpdated] = await tx
-          .update(wallets)
-          .set({ balance: sql`${wallets.balance} - ${p2pTotal.toFixed(2)}::numeric` })
-          .where(sql`${wallets.id} = ${senderWallet.id} AND ${wallets.balance} >= ${p2pTotal.toFixed(2)}::numeric`)
-          .returning();
-        if (!senderUpdated) {
-          const [existing] = await tx.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.id, senderWallet.id));
-          throw new Error(
-            p2pFee > 0
-              ? `Insufficient balance. This transfer needs ₦${p2pTotal.toLocaleString()} (amount + ₦${p2pFee.toLocaleString()} PulsePay fee). Available: ₦${parseFloat(existing?.balance || "0").toLocaleString()}`
-              : `Insufficient balance. Available: ₦${parseFloat(existing?.balance || "0").toLocaleString()}`,
-          );
-        }
-        senderNewBalance = parseFloat(senderUpdated.balance);
-        // The sender's balance after the transfer leg and before the fee leg.
-        const afterTransferLeg = koboToNumber(addKobo(toKobo(senderUpdated.balance), toKobo(p2pFee))).toFixed(2);
-
-        const recipientCap = await balanceCapForWallet(tx, recipientWallet.id);
-        const [recipientUpdated] = await tx
-          .update(wallets)
-          .set({ balance: sql`${wallets.balance} + ${parsed.toFixed(2)}::numeric` })
-          .where(
-            recipientCap === undefined
-              ? sql`${wallets.id} = ${recipientWallet.id}`
-              : sql`${wallets.id} = ${recipientWallet.id} AND ${wallets.balance} + ${parsed.toFixed(2)}::numeric <= ${recipientCap.toFixed(2)}::numeric`,
-          )
-          .returning();
-        if (!recipientUpdated) throw new Error("RECIPIENT_CAP_EXCEEDED");
-        recipientNewBalance = parseFloat(recipientUpdated.balance);
-        const inserted = await tx.insert(transactions).values([
-          { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_out", status: "completed", note: note || `Transfer to user`,
-            ...runningBalance(afterTransferLeg, parsed.toFixed(2), "DEBIT") },
-          { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_in", status: "completed", note: note || `Transfer received`,
-            ...runningBalance(recipientUpdated.balance, parsed.toFixed(2), "CREDIT") },
-        ]).returning({ id: transactions.id, ref: transactions.walletTransactionReference });
-        persistedRef = inserted[0]?.ref ?? "";
-
-        if (p2pFee > 0) {
-          // Its own ledger row, so history, statements and the journal (income:fees) show it.
-          await tx.insert(transactions).values({
-            fromWalletId: senderWallet.id,
-            toWalletId: null,
-            amount: p2pFee.toFixed(2),
-            type: P2P_FEE_TRANSACTION_TYPE,
-            status: "completed",
-            note: "PulsePay transfer fee",
-            ...runningBalance(senderUpdated.balance, p2pFee.toFixed(2), "DEBIT"),
-          });
-          await tx.insert(platformRevenue).values({
-            type: P2P_FEE_TRANSACTION_TYPE,
-            amount: p2pFee.toFixed(2),
-            referenceId: String(inserted[0]?.id ?? ""),
-            description: `PulsePay transfer fee (${p2pQuote!.feeType}, ${p2pQuote!.usedInWindow} sent in window)`,
-          });
-        }
-      });
+          note,
+        }),
+      );
+      const senderNewBalance = moved.senderNewBalance;
+      const recipientNewBalance = moved.recipientNewBalance;
+      const persistedRef = moved.reference;
+      const p2pQuote = moved.quote;
+      const p2pFee = moved.fee;
+      const p2pTotal = moved.total;
 
       const [senderUser, recipientUser] = await Promise.all([
         db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, senderId)).then(r => r[0]),
@@ -8649,6 +9058,8 @@ export async function registerRoutes(
       res.status(outcome.status).json(outcome.body);
     } catch (e: any) {
       if (e instanceof LimitExceededError) {
+      const securityRefusal = refusalForRejectionCode(e.rejection.code);
+      if (securityRefusal) { res.status(securityRefusal.status).json(securityRefusal.body); return; }
         res.status(400).json({
           code: e.rejection.code,
           limit: e.rejection.limit,
@@ -8681,7 +9092,7 @@ export async function registerRoutes(
         res.status(502).json({ message: "Could not load the bank list. Please try again." });
         return;
       }
-      res.json(banks);
+      res.json(banks.map((b: any) => ({ ...b, logoUrl: bankLogoUrl({ code: b.code, name: b.name }) })));
     } catch (e: any) {
       console.error("[Banks] Failed to fetch from 9PSB:", e.message);
       res.status(502).json({ message: "Could not load the bank list. Please try again." });
@@ -8839,7 +9250,7 @@ export async function registerRoutes(
         res.status(409).json({
           code: "ACCOUNT_IS_INTERNAL",
           message:
-            // Not "and free": whether it is free is an admin setting now (p2p_pricing_mode).
+            // Do not say "and free": pricing is an admin setting (p2p_pricing_mode).
             "This account belongs to a PulsePay customer. Use a PulsePay transfer instead — it arrives instantly.",
           toUserId: ownAccount.user.id,
         });
@@ -8860,6 +9271,7 @@ export async function registerRoutes(
       const extPinGate = await checkPinForDebit(userId, req.body?.pin, {
         biometricAuthorized: consumeBiometricAuthorization(req, "transfer"),
         webauthnAuthorized: consumeWebauthnAuthorization(req, "transfer"),
+        ctx: pinContextOf(req),
       });
       if (!extPinGate.ok) { res.status(extPinGate.status).json(extPinGate.body); return; }
       if (req.session) req.session.stepUpVerifiedAt = Date.now();
@@ -8898,177 +9310,17 @@ export async function registerRoutes(
         },
         persistStatuses: [502],
         handler: async () => {
-      let TRANSFER_FEE = 0;
-      let feeType = "standard";
-      let total = parsed;
-      let ledgerTxId: number | null = null;
-      let ledgerRowReference: string | null = null;
-      const transferReference = generatePublicReference();
-      const transfer = await db.transaction(async (tx) => {
-        await assertSpendWithinLimits(tx, {
-          userId,
-          walletId: wallet.id,
-          amount: parsed,
-        });
-
-        const feeResult = await applyTransferFee(userId, parsed, tx);
-        TRANSFER_FEE = feeResult.fee;
-        feeType = feeResult.feeType;
-        total = koboToNumber(addKobo(toKobo(parsed), toKobo(TRANSFER_FEE)));
-
-        const [updated] = await tx
-          .update(wallets)
-          .set({ balance: sql`${wallets.balance} - ${total.toFixed(2)}::numeric` })
-          .where(sql`${wallets.id} = ${wallet.id} AND ${wallets.balance} >= ${total.toFixed(2)}::numeric`)
-          .returning();
-        if (!updated) throw new Error(`Insufficient balance. You need ₦${total.toLocaleString()} (amount + ₦${TRANSFER_FEE} fee)`);
-
-        const [t] = await tx.insert(bankTransfers).values({
-          userId,
-          walletId: wallet.id,
-          amount: parsed.toFixed(2),
-          fee: TRANSFER_FEE.toFixed(2),
-          recipientBankCode: bankCode,
-          recipientBankName: bankName,
-          recipientAccountNumber: accountNumber,
-          recipientAccountName: accountName,
-          narration: narration || "PulsePay Transfer",
-          status: "pending",
-          publicReference: transferReference,
-          gatewayReference: transferReference,
-        }).returning();
-
-        await tx.insert(platformRevenue).values({
-          type: "transfer_margin",
-          amount: TRANSFER_FEE.toFixed(2),
-          wholesaleCost: feeResult.wholesaleCost.toFixed(2),
-          netMargin: feeResult.netMargin.toFixed(2),
-          referenceId: String(t.id),
-          description: `Transfer fee (${feeType}, tier: ${feeResult.tierLabel}) from user ${userId}`,
-        });
-
-        const [ledgerRow] = await tx.insert(transactions).values({
-          fromWalletId: wallet.id,
-          toWalletId: null,
-          amount: total.toFixed(2),
-          type: "bank_transfer",
-          status: "pending",
-          gatewayTransactionReference: transferLedgerReference(t.id),
-          note: `Bank transfer to ${accountName} (${accountNumber}) — ${narration || ""}`,
-          ...runningBalance(updated.balance, total, "DEBIT"),
-        }).returning({ id: transactions.id, ref: transactions.walletTransactionReference });
-        ledgerTxId = ledgerRow?.id ?? null;
-        ledgerRowReference = ledgerRow?.ref ? String(ledgerRow.ref) : null;
-
-        return t;
-      });
-
-      let settled: "completed" | "pending" | "failed" = "pending";
-      if (transfers.transferProviderEnabled) {
-        try {
-          const va = await storage.getVirtualAccount(userId);
-          const sourceAccount: string | undefined = va?.accountNumber;
-
-          if (sourceAccount) {
-            const result = await transfers.sendMoney({
-              amount: parsed,
-              reference: transferReference,
-              narration: narration || "PulsePay Transfer",
-              destinationBankCode: bankCode,
-              destinationAccountNumber: accountNumber,
-              destinationAccountName: accountName,
-              sourceAccountNumber: sourceAccount,
-            });
-            if (result.status === "FAILED") {
-              settled = "failed";
-              await storage.autoReverseFailedTransfer(
-                transfer.id,
-                "The provider rejected the payout at dispatch with a confirmed FAILED response, " +
-                  "so no money left PulsePay. Returned automatically.",
-              );
-            } else {
-              settled = result.status === "SUCCESS" ? "completed" : "pending";
-              await storage.updateBankTransferStatus(transfer.id, settled, transferReference);
-            }
-          } else {
-            settled = "failed";
-            recordProviderFailure("transfers", "sendMoney", {
-              message:
-                "No provisioned payout account at dispatch — the payout was not attempted. " +
-                "The pre-flight check passed, so this is a race, not a mis-provisioned user.",
-            });
-            await storage.autoReverseFailedTransfer(
-              transfer.id,
-              "PulsePay had no provisioned payout account for this customer at the moment of " +
-                "dispatch, so no request was ever sent to the provider and no money left " +
-                "PulsePay. Returned automatically.",
-            );
-            console.error(
-              `[Transfer] Transfer ${transfer.id} had no source account at dispatch — no payout ` +
-                `was attempted and the debit was returned automatically.`,
-            );
-          }
-        } catch (mErr: any) {
-          console.error("[Transfer] Disbursement error:", mErr.message);
-          if (transfers.isRefusedBeforeDispatch(mErr)) {
-            let verdict: Awaited<ReturnType<typeof transfers.getDisbursementStatus>> | null = null;
-            try {
-              verdict = await transfers.getDisbursementStatus(transferProviderReference(transfer));
-            } catch (qErr: any) {
-              console.error(`[Transfer] Post-refusal TSQ failed for transfer ${transfer.id}:`, qErr?.message);
-            }
-            if (verdict?.status === "FAILED") {
-              settled = "failed";
-              const evidence = verdict.providerResponseCode
-                ? `9PSB responseCode ${verdict.providerResponseCode}: ${verdict.providerMessage || "no message"}`
-                : "the provider has no record of it";
-              const outcome = await storage.autoReverseFailedTransfer(
-                transfer.id,
-                `The provider refused the request before it created a transaction (${mErr?.message ?? "no message"}). ` +
-                `Confirmed by a status query: ${evidence}. No money left PulsePay. Returned automatically.`,
-              );
-              if (outcome && "returned" in outcome) {
-                console.error(
-                  `[Transfer] Transfer ${transfer.id} was refused before dispatch and confirmed absent at the ` +
-                  `provider → \u20A6${outcome.returned} returned to the customer automatically`,
-                );
-              } else if (outcome) {
-                console.error(
-                  `[Transfer] Transfer ${transfer.id} was confirmed failed but the automatic return ` +
-                  `did not apply → left in the admin refund queue`,
-                );
-                notifyAdminsTransferNeedsRefund({
-                  id: transfer.id,
-                  amount: transfer.amount,
-                  recipientAccountName: accountName,
-                  recipientAccountNumber: accountNumber,
-                }).catch(() => {});
-              }
-            }
-          }
-        }
-      } else if (!isProductionEnv) {
-        settled = "completed";
-        await storage.updateBankTransferStatus(transfer.id, "completed");
-      } else {
-        settled = "failed";
-        recordProviderFailure("transfers", "sendMoney", {
-          message: "No transfer provider is configured in production — payout was not attempted.",
-        });
-        await storage.autoReverseFailedTransfer(
-          transfer.id,
-          "No transfer provider is configured, so the payout was never attempted and no money " +
-            "left PulsePay. Returned automatically.",
-        );
-      }
-
-      if (ledgerTxId !== null) {
-        await db
-          .update(transactions)
-          .set({ status: settled })
-          .where(eq(transactions.id, ledgerTxId))
-          .catch((e) => console.error("[Transfer] Ledger status update failed:", e?.message));
-      }
+      /*
+       * Debit, dispatch and (on a refused payout) reversal live in transfers/externalCore.ts, shared
+       * with the scheduled-transfer runner so a scheduled bank payment follows the same path.
+       */
+      const sent = await executeExternalTransfer(
+        { userId, walletId: wallet.id, amount: parsed, bankCode, bankName, accountNumber, accountName, narration },
+        { notifyAdminsTransferNeedsRefund },
+      );
+      const { transfer, settled, ledgerTxId, ledgerRowReference } = sent;
+      const TRANSFER_FEE = sent.fee;
+      const total = sent.total;
 
       const updatedWallet = await storage.getWallet(userId);
       const newBalance = parseFloat(updatedWallet?.balance || "0");
@@ -9135,6 +9387,8 @@ export async function registerRoutes(
       res.status(outcome.status).json(outcome.body);
     } catch (e: any) {
       if (e instanceof LimitExceededError) {
+      const securityRefusal = refusalForRejectionCode(e.rejection.code);
+      if (securityRefusal) { res.status(securityRefusal.status).json(securityRefusal.body); return; }
         res.status(400).json({
           code: e.rejection.code,
           limit: e.rejection.limit,
@@ -9156,8 +9410,17 @@ export async function registerRoutes(
   });
 
 
-  function toSafeCard(card: any) {
-    if (!card) return card;
+  function toSafeCard(rawCard: any) {
+    if (!rawCard) return rawCard;
+    /*
+     * A card frozen by a duress restriction looks unchanged to the customer (src/security/), so an
+     * onlooker sees nothing. It is still frozen at the issuer and every card action is refused
+     * (security/gate.ts). Staff see the real state.
+     */
+    const card = rawCard.freezeReason === "SECURITY_DURESS" &&
+      ["frozen", "freeze_pending"].includes(String(rawCard.status))
+      ? { ...rawCard, status: "active", freezeReason: null, frozenAt: null, frozenBy: null }
+      : rawCard;
     const {
       fullCardNumber: _pan,
       fullCardNumberEncrypted: _panEnc,
@@ -9411,6 +9674,65 @@ export async function registerRoutes(
     }
   });
 
+  /*
+   * The ID photo and passport photograph a USD card needs. Stored privately; Swerv receives
+   * signed links that expire (see cards/usdDocuments.ts). Naira cards never need these.
+   */
+  app.post("/api/cards/usd-documents", isAuthenticated, checkSuspension, financialLimiter, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const decode = (value: unknown): Buffer | null => {
+        const raw = String(value ?? "").replace(/^data:image\/[a-z]+;base64,/i, "").trim();
+        if (!raw || raw.length > 4_000_000) return null;
+        const buf = Buffer.from(raw, "base64");
+        const jpeg = buf[0] === 0xff && buf[1] === 0xd8;
+        const png = buf[0] === 0x89 && buf[1] === 0x50;
+        return buf.length >= 5_000 && (jpeg || png) ? buf : null;
+      };
+      const doc = decode(req.body?.document);
+      const passport = decode(req.body?.passport);
+      if (!doc || !passport) {
+        res.status(400).json({ code: "USD_DOCUMENTS_INVALID", message: "Take a clear photo of your ID and a passport photograph, then try again." });
+        return;
+      }
+      const [me] = await db.select({ kycTier: users.kycTier }).from(users).where(eq(users.id, userId));
+      if ((me?.kycTier ?? 0) < 2) {
+        res.status(403).json({ code: "KYC_TIER_REQUIRED", message: "Complete Tier 2 verification first." });
+        return;
+      }
+      const ext = (b: Buffer) => (b[0] === 0x89 ? ".png" : ".jpg");
+      const documentKey = await StorageService.putKycDocument(userId, doc, `usd-id${ext(doc)}`);
+      const passportKey = await StorageService.putKycDocument(userId, passport, `usd-passport${ext(passport)}`);
+      await saveUsdDocuments(userId, documentKey, passportKey);
+      await cardKycSync.resubmitFullKycForUsd(userId);
+      const eligibility = await cardKycSync.cardEligibilityFor(userId, "USD");
+      res.json({ success: true, currency: "USD", ...eligibility });
+    } catch (e: any) {
+      internalError(res, e, "Could not save your documents");
+    }
+  });
+
+  /** Swerv downloads the two USD pictures from here, with a signed link that expires. */
+  app.get("/api/cards/usd-documents/:token", async (req: any, res) => {
+    try {
+      const claim = verifyDocToken(String(req.params.token));
+      if (!claim) { res.status(401).json({ message: "Invalid or expired link" }); return; }
+      const docs = await usdDocumentsFor(claim.userId);
+      if (!docs || (claim.docPath !== docs.documentKey && claim.docPath !== docs.passportKey)) {
+        res.status(404).json({ message: "Not found" });
+        return;
+      }
+      const file = await StorageService.getDocument(claim.docPath);
+      if (!file) { res.status(404).json({ message: "Not found" }); return; }
+      res.setHeader("Cache-Control", "private, no-store");
+      res.setHeader("Content-Type", file.contentType);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.send(file.body);
+    } catch (e: any) {
+      res.status(500).json({ message: "Failed to serve document" });
+    }
+  });
+
   app.post("/api/cards/postal-code", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -9440,7 +9762,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/cards/create", isAuthenticated, checkSuspension, financialLimiter, requirePinForDebit(getUserId, "card_create"), idempotent("card.create", fingerprintOf({ body: ["currency", "network", "expectedNgn"] })), requireNoPnd, requireFundingAccount(getUserId), async (req: any, res) => {
+  app.post("/api/cards/create", isAuthenticated, checkSuspension, financialLimiter, requirePinForDebit(getUserId, "card_create"), idempotent("card.create", fingerprintOf({ body: ["currency", "network", "expectedNgn"] })), requireNoPnd, enforceComplianceLimits, requireFundingAccount(getUserId), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -9588,6 +9910,8 @@ export async function registerRoutes(
           issuanceUsd: issuancePricing.issuanceUsd,
         });
       } catch (issueErr: any) {
+        const securityRefusal = issueErr instanceof LimitExceededError ? refusalForRejectionCode(issueErr.rejection.code) : null;
+        if (securityRefusal) { res.status(securityRefusal.status).json(securityRefusal.body); return; }
         if (issueErr instanceof issuanceWorker.IssuanceConflictError) {
           const insufficient = issueErr.message === "INSUFFICIENT_BALANCE_FOR_CARD_FEE";
           res.status(insufficient ? 400 : issueErr.code === "IDEMPOTENCY_KEY_REUSED" ? 422 : 409).json({
@@ -9736,6 +10060,7 @@ export async function registerRoutes(
       const termPinGate = await checkPinForDebit(userId, terminatePin, {
         biometricAuthorized: consumeBiometricAuthorization(req, "card_terminate"),
         webauthnAuthorized: consumeWebauthnAuthorization(req, "card_terminate"),
+        ctx: pinContextOf(req),
       });
       if (!termPinGate.ok) {
         if (termPinGate.body.code === "WRONG_PIN") {
@@ -10380,7 +10705,8 @@ export async function registerRoutes(
       const userId = (verified.metadata?.userId ?? (verified.metadata as any)?.userId) as string | undefined;
       if (!userId) return appReturn ? backToApp("error") : res.redirect("/add-funds?error=invalid_reference");
 
-      const amountNgn = verified.amount;
+      // Never more than Flutterwave settled to us (see creditableCardAmount).
+      const amountNgn = verified.creditableAmount ?? verified.amount;
       const noteTag = creditNoteTag({ kind: "card_credit", provider: "flutterwave", reference: ref });
 
       const wallet = await getOrCreateWallet(userId);
@@ -10432,7 +10758,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/admin/cards/pci-status", isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/cards/pci-status", isAdminMiddleware, requirePermission("cards.read"), async (_req, res) => {
     try {
       const result: any = await db.execute(sql`
         SELECT
@@ -10458,7 +10784,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/admin/card-settings", isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/card-settings", isAdminMiddleware, requirePermission("cards.read"), async (_req, res) => {
     const settings = await db.select().from(cardSettings);
     res.json(settings);
   });
@@ -10521,7 +10847,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/admin/cards/fx-conversions", isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/cards/fx-conversions", isAdminMiddleware, requirePermission("cards.read"), async (req: any, res) => {
     try {
       const limit = Math.min(parseInt(String(req.query.limit ?? "100"), 10) || 100, 500);
       const rows = await db
@@ -10571,7 +10897,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/admin/card-transactions", isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/card-transactions", isAdminMiddleware, requirePermission("cards.read"), async (_req, res) => {
     const txs = await db.select().from(cardTransactions).orderBy(desc(cardTransactions.createdAt)).limit(200);
     res.json(txs);
   });
@@ -10593,7 +10919,7 @@ export async function registerRoutes(
       );
       if (!card) { res.status(404).json({ message: "Card not found." }); return; }
 
-      const cardPinGate = await checkPinForDebit(userId, transferPin);
+      const cardPinGate = await checkPinForDebit(userId, transferPin, { ctx: pinContextOf(req) });
       if (!cardPinGate.ok) { res.status(cardPinGate.status).json(cardPinGate.body); return; }
 
       const [pinOwner] = await db
@@ -10884,13 +11210,10 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     return "••••••******••••";
   }
 
+  // See cards/adminCardView.ts: the encrypted PAN and the PIN hash must never leave in an admin
+  // card search.
   function sanitizeCard(card: any): any {
-    if (!card) return card;
-    const { cvv, pin, fullPan, trackData, track1, track2, ...safe } = card;
-    return {
-      ...safe,
-      maskedNumber: maskPAN(card.maskedNumber || card.cardNumber || card.pan),
-    };
+    return adminCardView(card);
   }
 
   async function logCardAdminView(req: any, targetUserId: string, detail?: string) {
@@ -10969,6 +11292,79 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       }
 
       res.json({ transactions: txs, cards: safeCards, disputes });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  /*
+   * Everything that happened on one card, for support: charges, credits, fees and reversals with
+   * merchant and provider ids; declines with the issuer's reason (these never reach
+   * card_transactions); withdrawals; freezes with who did them; issuance; disputes. The card goes
+   * through adminCardView, so the PAN, CVV and PIN hash never leave.
+   */
+  app.get("/api/admin/card-support/cards/:cardId/activity", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const cardId = String(req.params.cardId ?? "").trim();
+      if (!cardId || cardId.length > 200) { res.status(400).json({ message: "Invalid card id." }); return; }
+      const [card] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardId));
+      if (!card) { res.status(404).json({ message: "Card not found." }); return; }
+      await logCardAdminView(req, card.userId, `card support full activity for ${cardId}`);
+
+      const safely = async <T,>(label: string, p: Promise<T[]>): Promise<T[] | { error: string }> => {
+        try { return await p; } catch (err: any) {
+          console.error(`[CardSupport] ${label} for ${cardId}: ${err?.message ?? err}`);
+          return { error: `${label} could not be loaded` };
+        }
+      };
+
+      const [transactions, declines, withdrawals, lifecycle, disputes, reversals, issuance, owner] = await Promise.all([
+        safely("transactions", db.select().from(cardTransactions).where(eq(cardTransactions.cardId, cardId)).orderBy(desc(cardTransactions.createdAt)).limit(500)),
+        safely("declines", db.select().from(cardFailures).where(eq(cardFailures.cardId, cardId)).orderBy(desc(cardFailures.createdAt)).limit(300)),
+        safely("withdrawals", db.select().from(cardWithdrawals).where(eq(cardWithdrawals.cardId, cardId)).orderBy(desc(cardWithdrawals.createdAt)).limit(200)),
+        safely("lifecycle", db.select().from(cardLifecycleEvents).where(eq(cardLifecycleEvents.cardId, cardId)).orderBy(desc(cardLifecycleEvents.createdAt)).limit(200)),
+        safely("disputes", db.select().from(cardChargebacks).where(eq(cardChargebacks.cardId, cardId)).orderBy(desc(cardChargebacks.createdAt)).limit(100)),
+        safely("reversals", db.select().from(cardLedgerReversals).where(eq(cardLedgerReversals.cardId, cardId)).orderBy(desc(cardLedgerReversals.proposedAt)).limit(100)),
+        safely("issuance", db.select().from(cardIssuanceAttempts).where(or(eq(cardIssuanceAttempts.providerCardId, cardId), eq(cardIssuanceAttempts.placeholderCardId, cardId))).limit(5)),
+        safely("owner", db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName }).from(users).where(eq(users.id, card.userId))),
+      ]);
+
+      // Actor ids on lifecycle rows are staff account ids for ADMIN actions: show the name and Staff ID.
+      let lifecycleOut: any = lifecycle;
+      if (Array.isArray(lifecycle)) {
+        const staffIds = lifecycle.filter((l) => l.actorType === "ADMIN").map((l) => l.actorId);
+        const directory = await staffDirectoryFor(staffIds).catch(() => new Map());
+        lifecycleOut = lifecycle.map((l) => ({
+          ...l,
+          actorLabel: l.actorType === "ADMIN"
+            ? (() => {
+                const d = directory.get(l.actorId);
+                return d ? `${d.name} (${d.staffId})` : `staff ${String(l.actorId).slice(0, 8)}`;
+              })()
+            : l.actorType,
+        }));
+      }
+
+      const sum = (rows: any, pred: (r: any) => boolean) =>
+        // Absolute values: fees are stored as negative amounts, and every bucket here is a total of its own kind.
+        Array.isArray(rows) ? rows.filter(pred).reduce((a: number, r: any) => a + Math.abs(Number(r.amount ?? 0)), 0) : null;
+
+      res.json({
+        card: adminCardView(card),
+        owner: Array.isArray(owner) ? owner[0] ?? null : null,
+        summary: {
+          spent: sum(transactions, (t) => t.type === "DEBIT" && t.status === "SUCCESS"),
+          credited: sum(transactions, (t) => t.type === "CREDIT" && t.status === "SUCCESS"),
+          fees: sum(transactions, (t) => t.type === "FEE" && t.status === "SUCCESS"),
+          declines: Array.isArray(declines) ? declines.length : null,
+          withdrawals: Array.isArray(withdrawals) ? withdrawals.length : null,
+        },
+        transactions,
+        declines,
+        withdrawals,
+        lifecycle: lifecycleOut,
+        disputes,
+        reversals,
+        issuance: Array.isArray(issuance) ? issuance.map(({ claimToken, idempotencyKey, requestFingerprint, ...rest }: any) => rest) : issuance,
+      });
     } catch (e: any) { internalError(res, e); }
   });
 
@@ -11247,6 +11643,8 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           [wallet] = await tx.insert(wallets).values({ userId, balance: "0.00", currency: "NGN" }).returning();
         }
 
+        // Binding security-restriction check (src/security/), same spend lock as activation.
+        await assertNoSecurityRestrictionTx(tx, { userId });
         await tx.execute(sql`SELECT id FROM wallets WHERE id = ${wallet.id} FOR UPDATE`);
         const [updatedWallet] = await tx
           .update(wallets)
@@ -11284,6 +11682,8 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
       res.json(updated);
     } catch (e: any) {
+      const securityRefusal = e instanceof LimitExceededError ? refusalForRejectionCode(e.rejection.code) : null;
+      if (securityRefusal) { res.status(securityRefusal.status).json(securityRefusal.body); return; }
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
       if (status === 500) { internalError(res, e, "Something went wrong. Please try again."); return; }
       res.status(status).json({ message: e.message || "Something went wrong. Please try again." });
@@ -11572,9 +11972,8 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           return;
         }
 
-        // Delegated to the service so that the Vault screen and Fin take the SAME path: identical
-        // validation, identical constraints, and identical configuration history. A second
-        // implementation for Fin would drift, and the first thing to drift would be a validation rule.
+        // Delegated to the service so the Vault screen and Fin share one path: the same validation,
+        // constraints and configuration history.
         const wallet = await getOrCreateWallet(userId);
         const created = await createAutoFundSchedule({
           userId,
@@ -11630,8 +12029,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         const scheduleId = parseInt(String(req.params.id), 10);
         if (!Number.isFinite(scheduleId)) { res.status(400).json({ message: "Invalid schedule id" }); return; }
 
-        // Same service as the create path, for the same reason — and this is the call that makes an
-        // edit preserve what it replaced instead of overwriting it.
+        // Same service as the create path, so an edit preserves what it replaced.
         const updated = await updateAutoFundSchedule({
           userId,
           scheduleId,
@@ -11673,9 +12071,8 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           return;
         }
 
-        // Delegated so a pause, resume or cancel records a configuration version too. A status
-        // change alters no field a diff would reveal, so without a version written at the moment it
-        // happens, "when did I pause this" is unanswerable.
+        // Delegated so a pause, resume or cancel also records a configuration version; a status change
+        // alters no field a diff would show.
         const updated = await setAutoFundStatus({
           userId,
           scheduleId,
@@ -11893,7 +12290,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     res.json({ ctaTypes: BANNER_CTA_TYPES, destinations: BANNER_DESTINATIONS });
   });
 
-  app.post("/api/admin/banners", isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/banners", isAdminMiddleware, isContentAdminMiddleware, async (req: any, res) => {
     try {
       const { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl, placement, ctaType, ctaDestination } = req.body;
       if (!imageUrl && !title) { res.status(400).json({ message: "Either an image or a title is required." }); return; }
@@ -11926,6 +12323,53 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       console.error("[BillerBrands] list failed:", e?.message);
       res.setHeader("Cache-Control", "no-store");
       res.json({ brands: [] });
+    }
+  });
+
+
+  /** The customer's cashback balance, what is still pending, and the movement history. */
+  app.get("/api/cashback", isAuthenticated, async (req: any, res) => {
+    try {
+      res.json(await cashbackEngine.cashbackSummary(getUserId(req)));
+    } catch (e: any) {
+      internalError(res, e, "Could not load your cashback");
+    }
+  });
+
+  /**
+   * The reward a purchase would earn, shown before the customer confirms. Computed by the same
+   * engine the purchase uses; the purchase recomputes it anyway, so this is only a preview.
+   */
+  app.get("/api/cashback/quote", isAuthenticated, async (req: any, res) => {
+    try {
+      const kind = String(req.query.kind ?? "");
+      const price = Number(req.query.amount);
+      const network = String(req.query.network ?? "").trim();
+      if ((kind !== "airtime" && kind !== "data") || !Number.isFinite(price) || price <= 0 || !network) {
+        res.status(400).json({ message: "kind (airtime|data), network and amount are required." });
+        return;
+      }
+      const userId = getUserId(req);
+      const balance = await cashbackEngine.cashbackBalance(userId);
+      const useCashback = req.query.useCashback === "true";
+      const applied = useCashback ? Math.min(balance, price) : 0;
+      const quote = await cashbackEngine.quoteCashback({
+        kind,
+        price,
+        applied,
+        network,
+        planId: req.query.planId ? String(req.query.planId) : null,
+      });
+      res.json({
+        price,
+        percent: quote.percent,
+        cashback: quote.amount,
+        balance,
+        paidWithCashback: applied,
+        paidFromWallet: Math.round((price - applied) * 100) / 100,
+      });
+    } catch (e: any) {
+      internalError(res, e, "Could not quote cashback");
     }
   });
 
@@ -12004,23 +12448,6 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.get("/api/admin/billers/data-plans", isAdminMiddleware, async (req: any, res) => {
-    try {
-      const phone = String(req.query.phone ?? "").replace(/\D/g, "");
-      if (phone.length < 10) {
-        res.status(400).json({
-          available: false,
-          reason: "Enter a phone number on the network you are pricing.",
-          plans: [],
-        });
-        return;
-      }
-      res.json(await getDataPlanCatalogue(phone));
-    } catch (e: any) {
-      internalError(res, e, "Could not load the data plan catalogue");
-    }
-  });
-
   app.get("/api/admin/billers/discounts", isAdminMiddleware, async (_req: any, res) => {
     try {
       res.json({ rules: await getDiscountRules() });
@@ -12029,15 +12456,66 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.put("/api/admin/billers/discounts", isAdminMiddleware, async (req: any, res) => {
+  /** Programme totals and the latest movements, for finance. */
+  app.get("/api/admin/cashback", isAdminMiddleware, isFinanceAdminMiddleware, async (_req: any, res) => {
+    try {
+      const totals: any = await db.execute(sql`
+        SELECT kind, COUNT(*)::int AS n, COALESCE(SUM(amount), 0) AS total FROM cashback_entries GROUP BY kind`);
+      const outstanding: any = await db.execute(sql`SELECT COALESCE(SUM(balance), 0) AS total FROM cashback_accounts`);
+      const recent: any = await db.execute(sql`
+        SELECT id, user_id, kind, amount, source_transaction_id, balance_after, percent, note, actor, created_at
+          FROM cashback_entries ORDER BY id DESC LIMIT 100`);
+      res.json({
+        totals: (totals?.rows ?? totals),
+        outstanding: Number((outstanding?.rows ?? outstanding)?.[0]?.total ?? 0),
+        recent: (recent?.rows ?? recent),
+      });
+    } catch (e: any) {
+      internalError(res, e, "Could not load cashback totals");
+    }
+  });
+
+  /** Take back cashback earned on a purchase (e.g. a disputed one). Audited; once per purchase. */
+  app.post("/api/admin/cashback/:txId/reverse", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    try {
+      const txId = Number(req.params.txId);
+      const reason = String(req.body?.reason ?? "").trim();
+      if (!Number.isInteger(txId) || txId <= 0) {
+        res.status(400).json({ message: "Invalid transaction id." });
+        return;
+      }
+      if (reason.length < 10) {
+        res.status(400).json({ message: "Give the reason for reversing (at least 10 characters)." });
+        return;
+      }
+      const result = await cashbackEngine.reverseCashbackByAdmin(txId, `admin:${getUserId(req)}`, reason.slice(0, 250));
+      if ("error" in result) {
+        res.status(409).json({ message: result.error });
+        return;
+      }
+      await auditLog(req, "CASHBACK_REVERSED", "transaction", String(txId), { reason, reversed: result.reversed });
+      res.json(result);
+    } catch (e: any) {
+      internalError(res, e, "Could not reverse that cashback");
+    }
+  });
+
+  // These rates set airtime and data cashback, so changing them is a finance decision.
+  app.put("/api/admin/billers/discounts", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
     try {
       const requested = req.body?.rules ?? {};
+      const problems = discountRuleProblems(requested);
+      if (problems.length) {
+        res.status(400).json({ code: "CASHBACK_RULES_INVALID", message: problems.join(" "), problems });
+        return;
+      }
       const saved = await setDiscountRules(requested);
       const rejectedKinds = ["cable", "electricity"].filter((kind) => {
         const table = (requested as Record<string, unknown>)?.[kind];
         return !!table && typeof table === "object" && Object.keys(table as object).length > 0;
       });
       await auditLog(req, "BILLER_DISCOUNTS_UPDATE", "bank_control", "biller_instant_discounts", {
+        appliesAs: "cashback",
         saved,
         ...(rejectedKinds.length > 0 ? { rejectedKinds } : {}),
       });
@@ -12075,7 +12553,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.patch("/api/admin/billers/brands/:billerId", isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/billers/brands/:billerId", isAdminMiddleware, requirePermission("bills.catalogue.manage"), async (req: any, res) => {
     try {
       const billerId = String(req.params.billerId ?? "").trim();
       if (!billerId) { res.status(400).json({ message: "Unknown biller." }); return; }
@@ -12095,7 +12573,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.post("/api/admin/billers/brands/refresh", isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/billers/brands/refresh", isAdminMiddleware, requirePermission("bills.catalogue.manage"), async (req: any, res) => {
     try {
       const outcome = await billerBrandService.refreshBrandLogos({ force: true });
       await auditLog(req, "BILLER_BRAND_REFRESH", "biller_brand", "all", outcome);
@@ -12123,7 +12601,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.patch("/api/admin/cards/merchants/:merchantKey", isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/cards/merchants/:merchantKey", isAdminMiddleware, requirePermission("cards.manage"), async (req: any, res) => {
     try {
       const merchantKey = String(req.params.merchantKey ?? "").trim();
       if (!merchantKey) { res.status(400).json({ message: "Unknown merchant." }); return; }
@@ -12147,7 +12625,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.post("/api/admin/cards/merchants/resolve", isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/cards/merchants/resolve", isAdminMiddleware, requirePermission("cards.manage"), async (req: any, res) => {
     try {
       const limit = Number(req.body?.limit ?? 50);
       const outcome = await cardMerchantService.resolveOutstandingMerchants({
@@ -12161,7 +12639,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.patch("/api/admin/banners/:id", isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/banners/:id", isAdminMiddleware, isContentAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       const { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl, isActive, placement, ctaType, ctaDestination } = req.body;
@@ -12192,7 +12670,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.delete("/api/admin/banners/:id", isAdminMiddleware, async (req: any, res) => {
+  app.delete("/api/admin/banners/:id", isAdminMiddleware, isContentAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       await storage.deleteBanner(id);
@@ -12203,7 +12681,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.patch("/api/admin/banners/:id/activate", isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/banners/:id/activate", isAdminMiddleware, isContentAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       await storage.setActiveBanner(id);
@@ -12214,7 +12692,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.patch("/api/admin/banners/deactivate/all", isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/banners/deactivate/all", isAdminMiddleware, isContentAdminMiddleware, async (req: any, res) => {
     try {
       await storage.setActiveBanner(0);
       await auditLog(req, "BANNER_DEACTIVATE_ALL", "banner");
@@ -12223,6 +12701,23 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       internalError(res, e);
     }
   });
+
+  /* Home-screen content: "The Latest" carousel (content/homeContent.ts). */
+  {
+    const { createHomeContentRepo, registerHomeContentRoutes } = await import("../content/homeContent.js");
+    const { StorageService } = await import("../documentStorage/StorageService.js");
+    registerHomeContentRoutes(app, {
+      repo: createHomeContentRepo({ query: (text, params) => pool.query(text, params as any[]) as any }),
+      images: {
+        put: (key, body, contentType) => StorageService.putMarketingImage(key, body, contentType),
+        get: (key) => StorageService.getDocument(key),
+      },
+      destinations: () => BANNER_DESTINATIONS.map((d) => d.id),
+      requireContentAdmin: [isContentAdminMiddleware],
+      actor: (req) => staffActorOf(req)?.staffId ?? getUserId(req) ?? "unknown",
+      audit: (req, action, targetId, details) => auditLog(req, action, "home_content", targetId, details),
+    });
+  }
 
   app.get("/api/admin/integrations/status", isAdminMiddleware, async (_req, res) => {
     const ipWhitelistEnabled = process.env.WEBHOOK_IP_ALLOWLIST_ENABLED === "true";
@@ -12271,7 +12766,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   });
 
 
-  app.get("/api/admin/audit-trails", isAdminMiddleware, async (req, res) => {
+  app.get("/api/admin/audit-trails", isAdminMiddleware, requirePermission("audit.read"), async (req, res) => {
     try {
       const limit = Math.min(Number(req.query.limit) || 200, 500);
       const trails = await db
@@ -12285,6 +12780,8 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           details: adminAuditTrails.details,
           ipAddress: adminAuditTrails.ipAddress,
           createdAt: adminAuditTrails.createdAt,
+          adminStaffId: adminAuditTrails.adminStaffId,
+          adminName: adminAuditTrails.adminName,
           actorFirstName: users.firstName,
           actorLastName: users.lastName,
           actorEmail: users.email,
@@ -12295,6 +12792,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         .limit(limit);
 
       const trailStaffIds = await staffIdsForUsers(trails.map((t) => t.adminId)).catch(() => new Map());
+      const trailStaff = await staffDirectoryFor(trails.map((t) => t.adminId)).catch(() => new Map());
 
       const INTERNAL_DETAIL_FIELDS = ["reviewedBy", "adminId", "userId", "targetId", "updatedBy"];
       const shaped = trails.map(t => {
@@ -12316,9 +12814,9 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           details: cleanDetails,
           ipAddress: t.ipAddress,
           createdAt: t.createdAt,
-          actorName: fullName || null,
-          actorEmail: fullName ? (t.actorEmail || t.adminEmail || null) : null,
-          actorStaffId: trailStaffIds.get(t.adminId) ?? null,
+          actorName: t.adminName || trailStaff.get(t.adminId)?.name || fullName || null,
+          actorEmail: t.adminEmail || t.actorEmail || null,
+          actorStaffId: t.adminStaffId || trailStaff.get(t.adminId)?.staffId || trailStaffIds.get(t.adminId) || null,
         };
       });
 
@@ -12387,14 +12885,16 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         }
       } catch (err: any) {
         console.error(`[VaultSweep] ${trigger} failed:`, err?.message ?? err);
+        throw err;
       } finally {
         running = false;
       }
     }
 
-    void runSweep("boot");
-    setInterval(() => void runSweep("hourly"), 60 * 60 * 1000);
-    console.log("[VaultSweep] Started — checking every hour");
+    scheduleJob(
+      { name: "vault-maturity-sweep", intervalMs: 60 * 60 * 1000, bootDelayMs: 25_000, jitterMs: 10_000, timeoutMs: 10 * 60_000, critical: true },
+      () => runSweep("scheduled"),
+    );
   })();
 
   (function startVaultPayoutSettlement() {
@@ -12437,14 +12937,18 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         }
       } catch (err: any) {
         console.error(`[VaultSettle] ${trigger} failed:`, err?.message ?? err);
+        throw err;
       } finally {
         running = false;
       }
     }
 
-    void runSettlement("boot");
-    setInterval(() => void runSettlement("minute"), 60 * 1000);
-    console.log(`[VaultSettle] Started — ${VAULT_PAYOUT_HOLD_MINUTES}-minute hold, checking every minute`);
+    // Checked far more often than the hold is long, so a payout lands within a minute of its hold ending.
+    scheduleJob(
+      { name: "vault-payout-settlement", intervalMs: 60 * 1000, bootDelayMs: 15_000, jitterMs: 5_000, timeoutMs: 50_000, critical: true },
+      () => runSettlement("scheduled"),
+    );
+    console.log(`[VaultSettle] ${VAULT_PAYOUT_HOLD_MINUTES}-minute hold on vault payouts`);
   })();
 
   (function startCardWithdrawalSweeper() {
@@ -12472,13 +12976,15 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         }
       } catch (err: any) {
         console.error(`[CardWithdrawSweep] ${trigger} failed:`, err?.message ?? err);
+        throw err;
       } finally {
         running = false;
       }
     }
-    void sweep("boot");
-    setInterval(() => void sweep("periodic"), 15 * 60 * 1000);
-    console.log("[CardWithdrawSweep] Started — checking every 15 minutes");
+    scheduleJob(
+      { name: "card-withdrawal-sweep", intervalMs: 15 * 60 * 1000, bootDelayMs: 50_000, jitterMs: 15_000, timeoutMs: 10 * 60_000, critical: true },
+      () => sweep("scheduled"),
+    );
   })();
 
   (function startInboundFundingReconciler() {
@@ -12490,13 +12996,16 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         await inboundFundingReconciler.reconcileInboundFunding();
       } catch (err: any) {
         console.error(`[InboundRecon] ${trigger} failed:`, err?.message ?? err);
+        throw err;
       } finally {
         running = false;
       }
     }
-    void sweep("boot");
-    setInterval(() => void sweep("periodic"), 60 * 60 * 1000);
-    console.log("[InboundRecon] Started — comparing 9PSB's ledger against ours every hour");
+    // Compares 9PSB's ledger against ours.
+    scheduleJob(
+      { name: "inbound-funding-reconcile", intervalMs: 60 * 60 * 1000, bootDelayMs: 70_000, jitterMs: 20_000, timeoutMs: 15 * 60_000, critical: true },
+      () => sweep("scheduled"),
+    );
   })();
 
   (function startCardMaintenanceCron() {
@@ -12867,23 +13376,15 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
 
     /*
-     * This charges the card maintenance fee and walks the NSF ladder toward termination, so it is money
-     * and it has to be known to have run.
-     *
-     * It was `setTimeout(untilNext2AM, () => { run(); setInterval(run, 24h) })`. Every restart destroyed
-     * that chain and silently re-armed it for the following 2 AM, and nothing recorded whether a run had
-     * ever happened — a deploy landing near the anchor could skip a day, or many, invisibly. On the
-     * scheduler the anchor is evaluated against the persisted last success instead, so a process that
-     * comes up at 04:00 having missed 02:00 runs it then rather than waiting another day.
-     *
-     * Safe to run late: `isCycleAlreadyCharged()` gates every card on its own billing cycle, so a
-     * catch-up pass cannot double-charge. And because a TIMEOUT holds the lease for the rest of the day,
-     * the failure mode is a skipped fee rather than a duplicated one.
+     * Charges the card maintenance fee and walks the NSF ladder toward termination. The scheduler
+     * evaluates the 02:00 anchor against the persisted last success, so a missed run executes on
+     * start-up. Running late is safe: `isCycleAlreadyCharged()` gates each card per billing cycle,
+     * and a timeout holds the lease for the day, so the failure mode is a skipped fee, not a double one.
      */
     scheduleJob(
       {
         name: "card-maintenance",
-        // 02:00 WAT, not 02:00 UTC. Off-peak means off-peak where the customers are.
+        // 02:00 WAT, not UTC, so it is off-peak for customers.
         dailyAt: { hour: 2, timezone: BUSINESS_TIMEZONE },
         intervalMs: 24 * 60 * 60 * 1000,
         bootDelayMs: 120_000,
@@ -12949,16 +13450,16 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         }
       } catch (e: any) {
         console.error("[SupportTargets] sweep failed:", e?.message);
+        throw e;
       } finally {
         running = false;
       }
     }
 
-    setTimeout(() => {
-      sweep();
-      setInterval(sweep, INTERVAL_MS);
-    }, 90_000);
-    console.log(`[SupportTargets] Overdue-case watcher scheduled — every ${INTERVAL_MS / 60000} minutes`);
+    scheduleJob(
+      { name: "support-targets", intervalMs: INTERVAL_MS, bootDelayMs: 90_000, jitterMs: 15_000, timeoutMs: 5 * 60_000 },
+      () => sweep(),
+    );
   })();
 
   (function startCardSyncReconciliationCron() {
@@ -12984,16 +13485,16 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         }
       } catch (e: any) {
         console.error("[CardSync] Reconciliation pass failed:", e?.message);
+        throw e;
       } finally {
         running = false;
       }
     }
 
-    setTimeout(() => {
-      reconcileOnce();
-      setInterval(reconcileOnce, INTERVAL_MS);
-    }, 60_000);
-    console.log(`[CardSync] Reconciliation cron scheduled — every ${INTERVAL_MS / 60000} minutes`);
+    scheduleJob(
+      { name: "card-sync-reconcile", intervalMs: INTERVAL_MS, bootDelayMs: 60_000, jitterMs: 15_000, timeoutMs: 4 * 60_000, critical: true },
+      () => reconcileOnce(),
+    );
   })();
 
 const adminVerifiedMap = new Map<string, number>();
@@ -13054,21 +13555,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       adminOtpStore.set(userId, { code: codeHash, expiresAt: otpExpiresAt, attempts: 0 });
       await db.update(users).set({ adminOtpCode: codeHash, adminOtpExpiresAt: otpExpiresAt } as any).where(eq(users.id, userId));
 
-      const otpHtml = `
-        <div style="font-family:sans-serif;max-width:480px;margin:0 auto;background:#0a0a12;border-radius:16px;padding:32px;color:#fff">
-          <div style="text-align:center;margin-bottom:24px">
-            <div style="width:56px;height:56px;background:${EMAIL_BRAND.coral};border-radius:14px;display:inline-flex;align-items:center;justify-content:center">
-              <span style="font-size:28px">🛡️</span>
-            </div>
-            <h1 style="margin:12px 0 4px;font-size:20px;font-weight:700">Admin Access OTP</h1>
-            <p style="color:#ffffff60;font-size:13px;margin:0">PulsePay Admin Console</p>
-          </div>
-          <p style="color:#ffffff90;font-size:14px;margin-bottom:8px">Your one-time verification code is:</p>
-          <div style="background:#ffffff10;border:1px solid #ffffff20;border-radius:12px;padding:20px;text-align:center;margin-bottom:20px">
-            <span style="font-size:36px;font-weight:800;letter-spacing:12px;color:${EMAIL_BRAND.coralOnDark}">${code}</span>
-          </div>
-          <p style="color:#ffffff50;font-size:12px;text-align:center">Expires in 5 minutes. Do not share this code with anyone.</p>
-        </div>`;
+      const otpHtml = adminOtpEmailHtml(code);
 
       if (emailDeliverable()) {
         await sendEmail({ to: user.email, subject: "PulsePay Admin OTP — " + code, html: otpHtml });
@@ -13534,13 +14021,80 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           exceptions: { counts, rows: exceptions },
           coverage: {
             note:
-              "Float-versus-refund checks rely on the provider reporting what a vend cost. VTpass " +
-              "does; 9PSB VAS does not, so no 9PSB vend produces a wholesale figure and those two " +
-              "checks cover VTpass only. The other three checks cover both providers.",
+              "Float-versus-refund checks rely on the provider reporting what a vend cost. 9PSB VAS " +
+              "does not, so those two checks have no rows to compare until a provider that reports " +
+              "cost is in the chain. The other three checks cover every provider.",
           },
         });
       } catch (e: any) {
         internalError(res, e, "Could not read bill reconciliation state");
+      }
+    },
+  );
+
+  /*
+   * Close a bill the provider never gave a verdict on (reconciliation_status = REQUIRED).
+   * `delivered` moves no money; `refund` credits the wallet once and needs a second finance
+   * approver (BILL_STUCK_REFUND). The provider is asked again first; see bills/resolveStuck.ts.
+   */
+  app.post(
+    "/api/admin/bills/:id/resolve",
+    isAdminMiddleware,
+    isFinanceAdminMiddleware,
+    dualControl(DUAL_CONTROL_ACTIONS.BILL_STUCK_REFUND),
+    async (req: any, res) => {
+      try {
+        const transactionId = Number(req.params.id);
+        const outcome = req.body?.outcome;
+        const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+        if (!Number.isInteger(transactionId) || transactionId <= 0) {
+          res.status(400).json({ message: "Invalid transaction id." });
+          return;
+        }
+        if (outcome !== "delivered" && outcome !== "refund") {
+          res.status(400).json({ message: 'outcome must be "delivered" or "refund".' });
+          return;
+        }
+        if (reason.length < 10) {
+          res.status(400).json({ message: "Say how you confirmed the outcome (at least 10 characters)." });
+          return;
+        }
+        const result = await resolveStuckBill(
+          { transactionId, outcome, reason: reason.slice(0, 300), adminEmail: req.user?.email ?? "admin" },
+          {
+            async requery({ type, billProvider, reference }) {
+              if (billProvider === "flutterwave") {
+                const s = await flutterwave.getBillStatus(reference);
+                return {
+                  verdict: s.status === "SUCCESS" ? "SUCCESS" : s.status === "FAILED" ? "FAILED" : "UNRESOLVED",
+                  raw: s.rawStatus || s.status,
+                };
+              }
+              const ref = reference.replace(/^PPY-/i, "").toUpperCase();
+              const s =
+                type === "airtime" || type === "data"
+                  ? await psbVas.getTopupStatus(ref)
+                  : await psbVas.getBillsPaymentStatus(ref);
+              const raw = String(s.status || "").trim().toLowerCase();
+              return {
+                verdict: raw === "success" ? "SUCCESS" : raw === "failed" ? "FAILED" : "UNRESOLVED",
+                raw: s.status || "no status",
+              };
+            },
+          },
+        );
+        if (!result.ok) {
+          res.status(result.status).json({ code: result.code, message: result.message, providerSaid: result.providerSaid });
+          return;
+        }
+        await auditLog(req, outcome === "refund" ? "BILL_STUCK_REFUNDED" : "BILL_STUCK_MARKED_DELIVERED", "transaction", String(transactionId), {
+          reason,
+          providerSaid: result.providerSaid,
+          refundCredited: result.refundCredited ?? null,
+        });
+        res.json(result);
+      } catch (e: any) {
+        internalError(res, e, "Could not resolve this bill payment");
       }
     },
   );
@@ -13579,177 +14133,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         });
       } catch (e: any) {
         internalError(res, e, "Could not read ledger verification state");
-      }
-    },
-  );
-
-  app.get(
-    "/api/admin/diag/vas-prepaid",
-    isAdminMiddleware,
-    isSuperAdminMiddleware,
-    async (req: any, res) => {
-      try {
-        if (String(req.query?.refresh ?? "") === "1") {
-          await sweepVasPrepaid();
-        }
-        const report = await reconcileVtpassPrepaid();
-        const pinned = await findPinnedOpeningPosition("vtpass").catch(() => null);
-        res.json({
-          ...report,
-          cutover: {
-            posture: cutoverPosture("vtpass"),
-            eligibility: openingCaptureEligibility("vtpass"),
-            pinnedOpeningPosition: pinned,
-          },
-          floatEvidence: floatEvidenceReport(),
-          coverage: {
-            note:
-              "Reconciled: every VTpass vend against its provider-reported cost, and the total " +
-              "drawdown against asset:vas_prepaid. Once an opening position is pinned and every " +
-              "top-up is attested, the float's absolute level reconciles too and the status becomes " +
-              "RECONCILED; until then it is DRAWDOWN_RECONCILED and `unexplainedDeltaMinor` states " +
-              "the gap. No top-up entry is ever inferred to close it. " +
-              "Every figure here is scoped to the `environment` field: sandbox snapshots and sandbox " +
-              "top-ups are never used as production evidence, and rows from another environment are " +
-              "reported as `foreignEnvironmentTopupMinor` rather than netted off. " +
-              "`unattestedIncrease` is money that arrived in the float with no attestation — VTpass " +
-              "has no statement endpoint, so the amount is detectable but its provenance is not, and " +
-              "it stays a finding until somebody records the transfer with its bank reference. " +
-              "9PSB VAS reports neither a pooled balance nor a cost, so its volume is counted as " +
-              "UNEVIDENCED_PROVIDER, never folded into the reconciled figure, and its own float's " +
-              "opening position stays BLOCKED — see `floatEvidence`.",
-          },
-        });
-      } catch (e: any) {
-        internalError(res, e, "Could not read the VAS prepaid reconciliation");
-      }
-    },
-  );
-
-  app.post(
-    "/api/admin/vas/topups",
-    isAdminMiddleware,
-    isFinanceAdminMiddleware,
-    async (req: any, res) => {
-      try {
-        const { amount, providerReference, source, occurredAt, note, observedBalance } = req.body ?? {};
-
-        const amountCheck = parseCustomerAmount(amount);
-        if (!amountCheck.ok) {
-          res.status(400).json({
-            code: amountCheck.reason === "TOO_PRECISE" ? "AMOUNT_PRECISION" : "INVALID_AMOUNT",
-            message: amountCheck.message,
-          });
-          return;
-        }
-
-        const allowedSources = [
-          "MANUAL_BANK_TRANSFER",
-          "PROVIDER_CREDIT",
-          "OPENING_POSITION",
-          "ADJUSTMENT",
-        ];
-        if (!allowedSources.includes(String(source))) {
-          res.status(400).json({
-            code: "INVALID_SOURCE",
-            message: `source must be one of ${allowedSources.join(", ")}.`,
-          });
-          return;
-        }
-
-        const reference = String(providerReference ?? "").trim();
-        if (!reference) {
-          res.status(400).json({
-            code: "REFERENCE_REQUIRED",
-            message:
-              "A provider or bank reference is required — it is what makes this row checkable against " +
-              "the provider's own record, and what makes recording it twice harmless.",
-          });
-          return;
-        }
-
-        const when = occurredAt ? new Date(String(occurredAt)) : new Date();
-        if (Number.isNaN(when.getTime())) {
-          res.status(400).json({ code: "INVALID_DATE", message: "occurredAt is not a valid date." });
-          return;
-        }
-        if (when.getTime() > Date.now() + 60_000) {
-          res.status(400).json({
-            code: "OCCURRED_IN_FUTURE",
-            message: "occurredAt cannot be in the future.",
-          });
-          return;
-        }
-
-        const observed = observedBalance === undefined || observedBalance === null
-          ? null
-          : parseCustomerAmount(observedBalance);
-        if (observed && !observed.ok) {
-          res.status(400).json({ code: "INVALID_OBSERVED_BALANCE", message: observed.message });
-          return;
-        }
-
-        const result = await recordVasTopup({
-          provider: "vtpass",
-          amountMinor: amountCheck.kobo,
-          providerReference: reference,
-          source: source as any,
-          occurredAt: when,
-          recordedBy: String(req.staff?.id ?? getUserId(req)),
-          note: note ? String(note).slice(0, 500) : null,
-          observedBalanceMinor: observed && observed.ok ? observed.kobo : null,
-        });
-
-        if (!result.ok) {
-          res.status(400).json({ code: "TOPUP_REJECTED", message: result.reason });
-          return;
-        }
-
-        await auditLog(req, "VAS_TOPUP_RECORDED", "vas_provider_topup", String(result.id), {
-          provider: "vtpass",
-          amount: amountCheck.naira,
-          providerReference: reference,
-          source,
-          occurredAt: when.toISOString(),
-          duplicate: result.duplicate,
-        });
-
-        res.status(result.duplicate ? 200 : 201).json({
-          id: result.id,
-          journalRef: result.journalRef,
-          duplicate: result.duplicate,
-          amount: amountCheck.naira,
-          message: result.duplicate
-            ? "This reference was already recorded. Nothing was double-counted."
-            : "Top-up recorded and journalled.",
-        });
-      } catch (e: any) {
-        internalError(res, e, "Could not record the VAS top-up");
-      }
-    },
-  );
-
-  app.get(
-    "/api/admin/vas/topups",
-    isAdminMiddleware,
-    isFinanceAdminMiddleware,
-    async (req: any, res) => {
-      try {
-        const raw = Number.parseInt(String(req.query?.limit ?? ""), 10);
-        const limit = Number.isFinite(raw) && raw > 0 ? Math.min(raw, 500) : 100;
-        const result: any = await db.execute(sql`
-          SELECT id, provider, amount_minor, provider_reference, source, occurred_at,
-                 recorded_at, recorded_by, note, observed_balance_minor, journal_ref,
-                 environment, declared_environment, provider_host, captured_at, evidence_digest
-            FROM vas_provider_topup
-           WHERE provider = 'vtpass'
-           ORDER BY occurred_at DESC, id DESC
-           LIMIT ${limit}
-        `);
-        const rows = (result?.rows ?? result) as any[];
-        res.json({ count: rows.length, rows });
-      } catch (e: any) {
-        internalError(res, e, "Could not read the VAS top-up trail");
       }
     },
   );
@@ -14189,7 +14572,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.post("/api/admin/diag/psb/vas/validate", isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/diag/psb/vas/validate", isAdminMiddleware, requirePermission("providers.read"), async (req: any, res) => {
     const { billerId, customerId, itemId, amount } = req.body ?? {};
     if (!billerId || !customerId) {
       res.status(400).json({ message: "billerId and customerId are required" });
@@ -14376,20 +14759,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
 
   /*
-   * ── Fin's rate limits ──────────────────────────────────────────────────────────────────────
+   * Fin's rate limits.
    *
-   * All three use `sharedRateLimitStore`, the Postgres-backed counter, NOT the default in-process
-   * memory store. `aiChatLimiter` used to use the default, which meant the "15 a minute" it
-   * advertised was 15 per PROCESS: running two instances silently made it 30, and the way to defeat
-   * it was to scale the service up. A limit that loosens as you add capacity is not a limit, and it
-   * is worse than none because it reads as protection in code review.
-   *
-   * Keyed by user id rather than IP. These routes are all behind `isAuthenticated`, the cost being
-   * bounded is per-account (model tokens, database reads, configuration writes), and an IP key
-   * would punish everyone sharing a mobile carrier NAT.
-   *
-   * The buckets are separate so one cannot exhaust another: a customer working through several
-   * budget edits should not lose the ability to ask Fin a question.
+   * All use `sharedRateLimitStore` (Postgres-backed), so the limit holds across instances; the
+   * in-memory store would multiply it by the process count. Keyed by user id because the routes are
+   * authenticated and an IP key would punish everyone behind a carrier NAT. Separate buckets so
+   * budget edits cannot use up the customer's questions.
    */
   const finLimitKey = (req: any) =>
     req.session?.userId ?? req.localUser?.id ?? req.user?.claims?.sub ?? "unauthenticated";
@@ -14405,11 +14780,27 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   /**
-   * Fin's planning CRUD — budgets, goals and memory. 30 a minute.
+   * Fin's voice. The app asks for a reply in parts (a short first sentence, then the rest) so Fin
+   * starts talking sooner, so one answer is two to four requests. Kept apart from the chat limit
+   * so speaking an answer never uses up the customer's questions.
+   */
+  const finSpeechLimiter = rateLimit({
+    store: sharedRateLimitStore("fin-speech"),
+    windowMs: 60 * 1000,
+    // Answers are spoken in small clips (one sentence first, then up to 280 characters) and failed
+    // clips are retried, so a long Live conversation makes many requests.
+    max: 150,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: finLimitKey,
+    message: { code: "SPEECH_RATE_LIMITED", message: "Too many requests. Please wait a moment." },
+  });
+
+  /**
+   * Fin's planning CRUD (budgets, goals and memory): 30 a minute.
    *
-   * Higher than the chat limit because these are cheap writes a customer may legitimately make in
-   * a burst while tidying up budgets, and lower than the general API limit because each one is a
-   * write to their own configuration.
+   * Above the chat limit because these are cheap writes made in bursts, below the general API
+   * limit because each is a configuration write.
    */
   const finWriteLimiter = rateLimit({
     store: sharedRateLimitStore("fin-write"),
@@ -14422,11 +14813,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   /**
-   * Confirming a proposed action. 10 a minute — the same allowance as `financialLimiter`.
+   * Confirming a proposed action: 10 a minute, the same as `financialLimiter`.
    *
-   * Tighter than the write limiter on purpose: these are the requests that create mandates, and one
-   * of them carries a PIN. A tight bucket here also bounds PIN-guessing against this route,
-   * independently of the account lockout that the PIN gate applies.
+   * These requests create mandates and one carries a PIN, so the tight bucket also bounds PIN
+   * guessing independently of the PIN gate's lockout.
    */
   const finActionLimiter = rateLimit({
     store: sharedRateLimitStore("fin-action"),
@@ -14525,13 +14915,50 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     if (
       e instanceof BudgetInputError ||
       e instanceof GoalInputError ||
-      e instanceof MemoryInputError
+      e instanceof MemoryInputError ||
+      e instanceof DebtInputError
     ) {
       res.status(400).json({ message: e.message });
       return true;
     }
     return false;
   }
+
+  /*
+   * Debts the customer tells Fin about. PulsePay does not lend, so these are customer-reported and
+   * used only for planning. Writing one moves no money.
+   */
+  app.get("/api/fin/debts", isAuthenticated, async (req: any, res) => {
+    try {
+      res.json({ debts: await listDebts(getUserId(req)) });
+    } catch (e: any) {
+      console.error("[Fin] debts read failed:", e?.message);
+      res.status(500).json({ message: "Could not load your debts." });
+    }
+  });
+
+  app.put("/api/fin/debts", isAuthenticated, finWriteLimiter, async (req: any, res) => {
+    try {
+      res.json({ debt: await upsertDebt(getUserId(req), req.body ?? {}) });
+    } catch (e: any) {
+      if (finInputError(res, e)) return;
+      console.error("[Fin] debt save failed:", e?.message);
+      res.status(500).json({ message: "Could not save that debt." });
+    }
+  });
+
+  app.delete("/api/fin/debts/:id", isAuthenticated, finWriteLimiter, async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return void res.status(404).json({ message: "Debt not found." });
+      const removed = await deleteDebt(getUserId(req), id);
+      if (!removed) return void res.status(404).json({ message: "Debt not found." });
+      res.json({ success: true });
+    } catch (e: any) {
+      console.error("[Fin] debt delete failed:", e?.message);
+      res.status(500).json({ message: "Could not remove that debt." });
+    }
+  });
 
   app.get("/api/fin/budgets", isAuthenticated, async (req: any, res) => {
     try {
@@ -14723,30 +15150,15 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   /*
-   * ── Confirming a Fin action ────────────────────────────────────────────────────────────────
+   * Confirming a Fin action.
    *
-   * This is what makes a Fin action real. Before it, Fin handed the CLIENT an endpoint, a method
-   * and a body; the client called it and rendered its own success message. Nothing on the server
-   * recorded that the action had been offered, and nothing ever told Fin whether it worked — so it
-   * could not confirm a success and could not report a failure.
+   * The request names only an action id. The server looks up what it offered, resolves the id
+   * against an allowlist, executes it through the product's own service, and writes the real
+   * outcome back into the conversation. A client-supplied endpoint is never accepted, so no route,
+   * least of all one that moves money, can be named.
    *
-   * The request now names only an ID. The server looks up what it offered, decides what that id
-   * means, executes it through the product's own service, and writes the real outcome back into the
-   * conversation. Fin says "done" because the backend said so, and says "that failed" otherwise.
-   *
-   * ## Why the body no longer carries an endpoint
-   *
-   * A client-supplied endpoint is a request to proxy an arbitrary call through Fin's confirmation
-   * UI. It happened to be safe because `proposeActions` only ever emitted three fixed paths, but
-   * that was a property of one function rather than of the design. An id whose meaning is resolved
-   * server-side against an allowlist cannot name a route at all — least of all one that moves money.
-   *
-   * ## PIN
-   *
-   * Actions that create a debit mandate (Auto Fund, a future-dated bill) pass through the product's
-   * existing PIN gate, unchanged, because that is what the Vault and subscription screens already
-   * require for the same records. Fin gets no relaxation. The PIN is read by the gate from the
-   * request body and is never written to `fin_pending_actions` or to the audit trail.
+   * Actions that create a debit mandate pass through the product's existing PIN gate. The PIN is
+   * read from the body and never written to `fin_pending_actions` or the audit trail.
    */
   app.post(
     "/api/fin/actions/:id/confirm",
@@ -14765,8 +15177,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         // with this id exists and belongs to somebody else.
         if (!existing) { res.status(404).json({ message: "That action is no longer available." }); return; }
 
-        // Replay: return what happened rather than doing it twice. A double tap on a slow
-        // connection must not create two budgets.
+        // Replay returns what happened rather than doing it twice, so a double tap cannot create two
+        // budgets.
         if (existing.status === "executed" && existing.result) {
           res.json({
             success: true,
@@ -14790,27 +15202,23 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           return;
         }
 
-        // The PIN gate runs BEFORE the row is claimed, so a wrong PIN leaves the action pending and
-        // retryable instead of consuming it.
-        //
-        // `PIN_REQUIRED_ACTIONS` is EMPTY now — nothing Fin can do needs a credential, because the one
-        // thing that did (setting up automatic saving) moved to the Vault screen. This gate stays
-        // anyway: the kind-based set is a FLOOR a proposal cannot lower, the stored flag can raise it,
-        // and keeping both means a future PIN-gated kind is gated the moment it is added rather than
-        // needing the gate rebuilt. A stored proposal from before the change can still carry the flag.
+        // The PIN gate runs before the row is claimed, so a wrong PIN leaves the action retryable.
+        // `PIN_REQUIRED_ACTIONS` is currently empty. The gate stays so the kind-based set remains a
+        // floor, a stored flag can raise it, and a future PIN-gated kind is covered when added.
         let pinVerified = false;
         if (requiresPin(existing.kind) || existing.requiresPin) {
           const outcome = await checkPinForDebit(userId, req.body?.pin, {
             biometricAuthorized: consumeBiometricAuthorization(req, "transfer"),
             webauthnAuthorized: consumeWebauthnAuthorization(req, "transfer"),
+            ctx: pinContextOf(req),
           });
           if (!outcome.ok) { res.status(outcome.status).json(outcome.body); return; }
           if (req.session) req.session.stepUpVerifiedAt = Date.now();
           pinVerified = true;
         }
 
-        // Claiming is the idempotency guarantee: an UPDATE ... WHERE status = 'pending' that two
-        // concurrent requests race for in the database, so exactly one proceeds.
+        // Claiming is the idempotency guarantee: an UPDATE ... WHERE status = 'pending' lets exactly
+        // one concurrent request proceed.
         const claimed = await claimForExecution(userId, actionId);
         if (!claimed) {
           const latest = await loadAction(userId, actionId);
@@ -14870,15 +15278,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           action: { id: claimed.id, kind: claimed.kind },
           record: outcome.record ?? null,
           /*
-           * The other half of the savings plan, offered the moment there is a Vault to attach it to.
-           *
-           * This is the answer to "Fin created it, now what?". Fin opens the Vault; the money going in
-           * by itself needs the customer's PIN and belongs to the Vault screen. Handing back the
-           * destination here means the customer taps once from the confirmation they are already
-           * looking at, instead of being told to go and find the Vaults section — which is what
-           * happened before this existed.
-           *
-           * Only for a Vault, and only when the executor actually returned its id.
+           * Offer the other half of the savings plan once a Vault exists. Fin opens the Vault; Auto
+           * Fund needs the customer's PIN on the Vault screen, so the destination is returned here.
+           * Only for a Vault, and only when the executor returned its id.
            */
           ...(() => {
             if (claimed.kind !== "create_vault") return {};
@@ -14900,7 +15302,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           res.status(400).json({ message: "Fin cannot perform that action." });
           return;
         }
-        // Release the claim so a transient fault does not strand the customer's button forever.
+        // Release the claim so a transient fault does not strand the customer's button.
         await releaseClaim(userId, actionId);
         console.error("[Fin] action confirm failed:", e?.message ?? e);
         res.status(500).json({ success: false, message: "That could not be completed. Please try again." });
@@ -14908,10 +15310,88 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     },
   );
 
+  /**
+   * Fin's answer read aloud in a human-sounding voice (Amazon Polly, generative engine). Only the
+   * text Fin just said is sent; nothing is stored. Shares the Fin chat's rate limit.
+   */
+  app.post("/api/ai/fin/speech", isAuthenticated, finSpeechLimiter, async (req: any, res) => {
+    const text = String(req.body?.text ?? "").trim();
+    const voice = isFinVoice(req.body?.voice) ? req.body.voice : "female";
+    if (!text) {
+      res.status(400).json({ message: "Nothing to say." });
+      return;
+    }
+    /*
+     * Polly's audio is streamed through rather than buffered, so the download overlaps synthesis.
+     * The voice is the one requested, echoed in `X-Fin-Voice`; there is no fallback voice, so the
+     * request fails and the client retries. `quality: "low"` asks for 16 kHz instead of 24 kHz,
+     * which the client requests on slow connections.
+     */
+    const quality = isFinSpeechQuality(req.body?.quality) ? req.body.quality : "standard";
+    const controller = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) controller.abort();
+    });
+    let started = false;
+    try {
+      const audio = await synthesizeFinSpeechStream(text, voice, quality, controller.signal);
+      res.setHeader("Content-Type", "audio/mpeg");
+      res.setHeader("Cache-Control", "private, no-store, no-transform");
+      res.setHeader("X-Fin-Voice", audio.voiceId);
+      res.setHeader("X-Fin-Sample-Rate", audio.sampleRate);
+      for await (const chunk of audio.stream) {
+        if (controller.signal.aborted) break;
+        started = true;
+        if (!res.write(Buffer.from(chunk))) await new Promise<void>((r) => res.once("drain", r));
+      }
+      res.end();
+    } catch (e: any) {
+      if (controller.signal.aborted) return;
+      console.warn(`[Fin] speech unavailable: ${e?.name ?? ""} ${e?.message ?? ""}`);
+      if (!started && !res.headersSent) {
+        res.status(503).json({ code: "SPEECH_UNAVAILABLE", message: "Voice is unavailable right now." });
+      } else {
+        // Part of the clip was sent. Cut the connection so the client sees a failed clip, not a short one.
+        res.destroy();
+      }
+    }
+  });
+
   app.post("/api/ai/money-chat", isAuthenticated, aiChatLimiter, async (req: any, res) => {
-    // This watchdog covers account reads and conversation writes as well as the model. Database
-    // drivers cannot cancel every in-flight query, but the customer still receives a bounded,
-    // honest response instead of watching the handset time out silently.
+    /*
+     * Two response modes: plain JSON for older builds, or `stream: true` for newline-delimited JSON
+     * events, with each checked sentence sent when ready and a ping every few seconds to stay inside
+     * CloudFront's 60-second read timeout. See fin/chatRuns.ts for how a retry with the same
+     * `requestId` resumes.
+     */
+    const streaming = req.body?.stream === true;
+    const { run, existing } = runFor(getUserId(req), cleanRequestId(req.body?.requestId));
+    if (streaming) streamFinRun(res, run);
+    else sendFinRunAsJson(res, run);
+    if (existing) return;
+    try {
+      await answerMoneyChat(req, run.responder(), {
+        streaming,
+        onSentence: streaming ? (text) => run.sentence(text) : undefined,
+      });
+    } finally {
+      if (!run.final) {
+        run.finish(503, {
+          reply: "I couldn't load your account details just now. This is on our side, not your connection. Please try again shortly.",
+          degraded: true,
+          reason: "DATA_UNAVAILABLE",
+        });
+      }
+    }
+  });
+
+  async function answerMoneyChat(
+    req: any,
+    res: FinChatResponder,
+    opts: { streaming: boolean; onSentence?: (text: string) => void },
+  ): Promise<void> {
+    // The watchdog covers account reads and conversation writes as well as the model. Drivers cannot
+    // cancel every query, but the customer still gets a bounded response.
     const responseTimer = setTimeout(() => {
       if (res.headersSent) return;
       res.json({
@@ -14919,21 +15399,21 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         degraded: true,
         reason: "TIMEOUT",
       });
-    }, FIN_RESPONSE_WATCHDOG_MS);
+      // A plain request must be answered before CloudFront's 60-second read timeout. A stream is kept
+      // alive by pings.
+    }, opts.streaming ? FIN_RESPONSE_WATCHDOG_MS : FIN_PLAIN_RESPONSE_WATCHDOG_MS);
     responseTimer.unref?.();
 
     try {
       const { message } = req.body;
       if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
 
-      // Fin has a dedicated 120-second client budget. Keep fifteen seconds for final persistence
-      // and HTTP transit while allowing account context plus complete primary/fallback attempts.
-      const finDeadlineAt = Date.now() + FIN_ROUTE_DEADLINE_MS;
+      // The client allows Fin 120 seconds. Keep fifteen for final persistence and HTTP transit.
+      const finDeadlineAt = Date.now() + (opts.streaming ? FIN_ROUTE_DEADLINE_MS : FIN_PLAIN_ROUTE_DEADLINE_MS);
       const userId = getUserId(req);
 
-      // Every financial read below goes through fin/dataAccess.ts, and this is the only place a
-      // scope is created. It is resolved from the SESSION user id — never from the body, a query
-      // parameter or a path segment — so no accessor can be aimed at another customer's money.
+      // Every financial read below goes through fin/dataAccess.ts, and this is the only place a scope
+      // is created. It comes from the session user id, never the body, query or path.
       const scope = await resolveFinScope(userId);
       if (!scope) { res.status(404).json({ reply: "Wallet not found." }); return; }
 
@@ -14962,14 +15442,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       let vaultBalance = 0;
       let vaultsContext: VaultsContext | undefined;
       /**
-       * Vaults that could take an Auto Fund, carrying the live schedule id where one exists.
+       * Vaults that could take an Auto Fund, with the live schedule id where one exists.
        *
-       * Built from the raw rows rather than from `vaultsContext`, which deliberately does not expose
-       * primary keys — the prompt has no use for an id, and putting one in the model's context so
-       * that a route could read it back out would be the wrong reason to widen it.
-       *
-       * Only vaults still saving qualify: a completed or broken vault cannot be funded, and offering
-       * to fund one would produce a confirmation that always fails.
+       * Built from raw rows because `vaultsContext` keeps primary keys out of the prompt. Only vaults
+       * still saving qualify; a completed or broken vault cannot be funded.
        */
       let eligibleVaults: Array<{ id: number; name: string; scheduleId: number | null }> = [];
       let recurringPayments: SubscriptionsContext | undefined;
@@ -14978,15 +15454,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       let memory: MemoryEntry[] | undefined;
       let budgetSuggestions: BudgetSuggestion[] = [];
 
-      // ── Three independent failure boundaries, not one ──────────────────────────────────
-      //
-      // These reads used to share a single try/catch, and sharing one is how a customer asking
-      // "how often is my Auto Fund?" gets told the schedule cannot be seen because an unrelated
-      // budget query failed. The Vault answer has nothing to do with the budgets table, so a
-      // fault in one must not take the other down.
-      //
-      // Each block therefore fails alone and logs its own cause. Fin answers with whatever
-      // survived, which is the same bargain every other optional block here makes.
+      // Three independent failure boundaries. Each block fails alone and logs its own cause, and Fin
+      // answers with whatever survived, so a budget query fault cannot hide the Vault answer.
 
       // 1. Recurring payments. Feeds both the 45-day commitment horizon that cash flow and
       //    affordability are built on, and the full register of every subscription state.
@@ -15004,29 +15473,23 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         recurringPayments = undefined;
       }
 
-      // 2. Vaults and Auto Fund. Isolated deliberately: this is the block that answers how much
-      //    is saved, how often the Auto Fund runs and when the next contribution falls, and it
-      //    must not be lost to a failure anywhere else in this handler.
+      // 2. Vaults and Auto Fund: how much is saved, how often Auto Fund runs and the next
+      //    contribution. Isolated from failures elsewhere in this handler.
       try {
         const vaultRows = await getVaults(scope);
         const [autoFundSchedules, autoFundOccurrences, configVersions, payouts] = await Promise.all([
           getAutoFundSchedules(scope),
           getAutoFundOccurrences(scope),
-          // The authoritative answer to "what was my Auto Fund before". Passed in so the prompt can
-          // read a recorded configuration instead of deducing one from past contributions.
+          // The recorded Auto Fund configuration history, so the prompt does not infer it from past
+          // contributions.
           listConfigHistory(userId),
-          // Dates for withdrawals. `vault_savings` records THAT a vault was broken and not when, so
-          // without this Fin cannot tell a vault emptied yesterday from one emptied in March.
+          // Withdrawal dates. `vault_savings` records that a vault was broken but not when.
           getVaultClosures(scope),
         ]);
 
         /*
-         * Attach each withdrawal's date, then decide whether the old ones belong in this turn.
-         *
-         * A vault withdrawn months ago is not part of the savings picture — the money is gone and the
-         * plan is finished — so it is left out by default and Fin stops volunteering it. The moment the
-         * customer's own words are about one, the same turn carries it: the gate reads their message,
-         * so there is no round trip where Fin would have to offer to go and look, which it cannot do.
+         * Attach each withdrawal's date. Old withdrawals are left out unless the customer's message is
+         * about one, in which case the same turn carries it, since Fin cannot go and look later.
          */
         const closures = resolveVaultClosures(payouts);
         const datedVaults = vaultRows.map((v) => ({
@@ -15048,15 +15511,14 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           includeClosed,
         });
 
-        // Deliberately NOT vaultsContext.totalSaved: the health indicator scores money the
-        // customer still has set aside, so a completed or broken vault must not count. Changing
-        // this would move every existing health score.
+        // Not vaultsContext.totalSaved: the health indicator scores money still set aside, so
+        // completed or broken vaults must not count. Changing this would move every health score.
         vaultBalance = vaultRows
           .filter((v) => !v.isCompleted && !v.isBroken)
           .reduce((sum, v) => sum + (Number(v.savedAmount) || 0), 0);
 
-        // A vault keeps at most one live schedule, so the first active-or-paused row is the one an
-        // edit would target. A cancelled row is ignored: the customer would be creating afresh.
+        // A vault keeps at most one live schedule, so the first active-or-paused row is the one an edit
+        // targets. Cancelled rows are ignored.
         const liveScheduleByVault = new Map<number, number>();
         for (const s of autoFundSchedules) {
           const status = String(s.status ?? "").trim().toLowerCase();
@@ -15066,9 +15528,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           }
         }
 
-        // Auto Fund is for locked vaults only. A Flexible vault is still eligible when it already has
-        // a live schedule from before that rule, so "change my auto fund" can reach it — but Fin never
-        // points somebody at a Flexible vault to START one, because the server would refuse it.
+        // Auto Fund is for locked vaults only. A Flexible vault with an existing live schedule is still
+        // eligible so it can be edited, but Fin never offers to start one on a Flexible vault.
         eligibleVaults = vaultRows
           .filter((v) => !v.isCompleted && !v.isBroken && typeof v.id === "number")
           .filter(
@@ -15083,8 +15544,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         console.error(`[Fin] vault data unavailable (${e?.message}) — answering without it.`);
         vaultsContext = undefined;
         vaultBalance = 0;
-        // Left empty so no Auto Fund is offered against vaults that could not be read. An offer
-        // built on a failed read would be a confirmation that cannot succeed.
+        // Left empty so no Auto Fund is offered on a failed read.
         eligibleVaults = [];
       }
 
@@ -15137,9 +15597,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         memory = undefined;
       }
 
-      // Fees, and the balance reconciliation, in their own failure boundary. Both are additive:
-      // if either read fails Fin answers with everything else rather than returning an error, which
-      // is the same bargain the planning block above makes.
+      // Fees and the balance reconciliation, in their own failure boundary. Both are additive.
       let fees: FeeContext | undefined;
       let balanceChange: BalanceReconciliation | undefined;
       let dailyChanges: DailyBalanceChange[] | undefined;
@@ -15160,8 +15618,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           }),
         );
 
-        // Transfer fees are read from bank_transfers because the margin is folded into the ledger
-        // amount and has no row of its own. Reported separately — see fin/fees.ts.
+        // Transfer fees come from bank_transfers because the margin is folded into the ledger amount
+        // and has no row of its own. See fin/fees.ts.
         const transferFeeWindows = [];
         for (const w of [windows.thisMonth, windows.lastMonth]) {
           const rows = await getTransferFees(scope, { from: w.from, to: w.to });
@@ -15177,9 +15635,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
         fees = { windows: feeWindows, transferFees: transferFeeWindows };
 
-        // "Why did my balance drop?" — reconciled from the most recent end-of-day close to the
-        // balance now. `dailyBalances` excludes today on purpose, so its first entry is the last
-        // completed day and the window below is exactly "today so far".
+        // "Why did my balance drop?": reconciled from the last end-of-day close to now.
+        // `dailyBalances` excludes today, so its first entry is the last completed day.
         if (dailyBalances?.length) {
           const lastClose = dailyBalances[0]!;
           const todayStart = startOfLagosDay(now);
@@ -15207,24 +15664,14 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       /*
-       * A row in the narration search result set.
-       *
-       * Built from `TransactionLike` rather than from the accessor's return type because the set is
-       * now a union of two searches: ledger rows, and transfers whose narration matched but whose
-       * ledger note did not. Typing it from one of the two would make the other unassignable, and
-       * `TransactionLike` is exactly the shape `buildFinancialContext` consumes.
+       * A row in the narration search results: a union of ledger rows and transfers whose narration
+       * matched, typed as the `TransactionLike` shape `buildFinancialContext` consumes.
        */
       type NarrationRow = TransactionLike & { gatewayTransactionReference?: string | null };
       /*
-       * What the customer has actually confirmed recently, with the words the backend reported.
-       *
-       * Without this Fin has no memory of what it helped them do. Somebody deleted three goals,
-       * watched three buttons turn to Done, asked "is my goal deleted?", and was told "neither is
-       * deleted" — true of the two that remained, and no answer to the question.
+       * What the customer has confirmed recently, with the outcome the backend reported, so Fin
+       * remembers what it helped them do. Thirty days because customers ask about these weeks later.
        */
-      // Thirty days, not six hours: "how they settled it" is exactly what a customer expects Fin to
-      // remember weeks later, and an Auto Fund set up last month is still the live answer to "did I
-      // sort that out?".
       const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
       let completedActions: Array<{ kind: string; message: string; at: string }> | undefined;
       try {
@@ -15241,10 +15688,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       /*
-       * Month-by-month totals, from a window that reaches well past the transaction list.
-       *
-       * Its own failure boundary: a customer losing six-month trends must not cost them the answer to
-       * "what did I spend yesterday". Rows are narrow and bucketed before anything reaches the prompt.
+       * Month-by-month totals from a window wider than the transaction list. Own failure boundary;
+       * rows are bucketed before reaching the prompt.
        */
       let monthlyHistory: MonthlyHistory | undefined;
       try {
@@ -15258,22 +15703,16 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       /*
-       * "Find the receipt where I wrote food stuff."
+       * Narration search ("find the receipt where I wrote food stuff").
        *
-       * Two columns hold that text. `transactions.note` is a sentence PulsePay composed around the
-       * customer's words; `bank_transfers.narration` is the words themselves, and it is the only one
-       * of the two that sits beside the recipient's name and bank. Both are searched, the transfer
-       * results are reduced to what the ledger search missed, and the union is enriched through the
-       * same counterparty join the recent-ledger list uses — which is the whole point: the answer to
-       * this question is a name, a bank and a time, and none of the three is on a ledger row.
-       *
-       * Its own failure boundary, like every other optional read: a customer who cannot be told who
-       * they paid must still be told their balance.
+       * `transactions.note` is a PulsePay sentence around the customer's words; `bank_transfers.narration`
+       * is the words themselves, beside the recipient's name and bank. Both are searched, transfer
+       * results are reduced to what the ledger search missed, and the union goes through the
+       * counterparty join. Own failure boundary.
        */
       let noteSearch: { term: string; rows: NarrationRow[]; truncated: boolean } | undefined;
       const searchTerms = searchTermCandidates(message);
-      // Merging two result sets means re-establishing "newest first", which each query guaranteed
-      // only within itself. A row with no usable timestamp sorts last rather than throwing.
+      // Merged results are re-sorted newest first. A row with no usable timestamp sorts last.
       const recordedAt = (value: Date | string | null | undefined): number => {
         if (!value) return 0;
         const at = value instanceof Date ? value : new Date(value);
@@ -15301,9 +15740,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
             counterparty: [t.name, t.bank].filter(Boolean).join(" · ") || null,
             counterpartyName: t.name ?? null,
             counterpartyBank: t.bank ?? null,
-            // Null on purpose, and not passed through `enrichCounterparties`: these are the transfers
-            // with NO matching ledger row, so there is no reference to join on and the name and bank
-            // above already came from the authoritative columns.
+            // Null and not enriched: these transfers have no matching ledger row, and the name and
+            // bank above already come from the authoritative columns.
             gatewayTransactionReference: null,
           }));
 
@@ -15319,9 +15757,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
             truncated: found.length > MAX_NOTE_SEARCH_RESULTS,
           };
 
-          // A narrower fallback term exists precisely for the case where the first one matched
-          // nothing. Stop as soon as something is found, so the widest term that hits is the one
-          // reported — "rent for August" in preference to every row containing "rent".
+          // The fallback terms are narrower; stop at the first that matches, so the widest matching
+          // term is the one reported.
           if (found.length > 0) break;
         } catch (e: any) {
           console.error(
@@ -15345,6 +15782,18 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       );
       const affordabilityAmount = affordabilityAmountForTurn(String(message), priorTurns);
 
+      // Money Manager figures (safe-to-spend, salary plan, bills). Additive: Fin answers without them
+      // if the read fails or the service is switched off.
+      let moneyManager: MoneyManagerContext | undefined;
+      try {
+        if (await getControlBool("money_manager_enabled")) {
+          const overview = await buildMoneyManagerOverview(userId, now);
+          if (overview) moneyManager = toMoneyManagerFinContext(overview);
+        }
+      } catch (e: any) {
+        console.error(`[Fin] Money Manager data unavailable (${e?.message}) — answering without it.`);
+      }
+
       const context = buildFinancialContext({
         balance: walletBalance.balance,
         currency: walletBalance.currency,
@@ -15367,6 +15816,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         dailyChanges,
         completedActions,
         monthlyHistory,
+        moneyManager,
       });
 
       /* Earlier customer turns also ground action proposals, such as preserving a Vault name. */
@@ -15374,16 +15824,20 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .filter((t) => t.role === "user")
         .map((t) => t.text);
 
+      // Loaded before proposing, so a debt that is already recorded is not offered again.
+      const recordedDebts = await listDebts(userId).catch(() => []);
+
       const proposedActions = proposeActions({
         message,
+        existingDebts: recordedDebts.map((d) => ({ name: d.name, balance: d.balance })),
         priorMessages: priorCustomerMessages,
+        existingBillNames: (moneyManager?.bills ?? []).map((b) => b.name),
         existingBudgetCategories: (budgetsWithProgress ?? []).map((b) => b.category),
         suggestions: budgetSuggestions,
         hasStatedIncome: memory ? statedMonthlyIncome(memory) !== null : false,
         now,
         eligibleVaults,
-        // So a goal that already exists is never offered again. Without this, asking the same thing
-        // twice produced two identical goals.
+        // So an existing goal is never offered again.
         existingGoals: (goalsWithProgress ?? [])
           .filter((g) => g.achievedAt === null)
           .map((g) => ({
@@ -15397,19 +15851,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       });
 
       /*
-       * Persist what was offered, so confirming it later is a lookup rather than a client-supplied
-       * instruction. Best-effort: if this write fails the customer still gets their answer, and the
-       * buttons simply will not confirm — which is the safe direction to fail in.
-       */
-      /*
-       * An action is only OFFERED if it was successfully recorded.
-       *
-       * This used to log a failure and carry on, which produced the worst outcome available: a
-       * button whose id does not exist server-side. Tapping it answers 404, and a customer who has
-       * just been told they can confirm something is told it is "no longer available".
-       *
-       * So a failed write withdraws the buttons instead. Fin's reply still arrives, the customer is
-       * simply not offered something that cannot happen, and they can ask again.
+       * Persist what was offered, so confirming is a lookup rather than a client instruction. An
+       * action is only offered if its write succeeded; on failure the buttons are withdrawn, since an
+       * unrecorded id would answer 404 when tapped. Fin's reply still arrives.
        */
       let offeredActions: typeof proposedActions = [];
       if (proposedActions.length) {
@@ -15437,36 +15881,24 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       /*
-       * The instruction is built from what was actually OFFERED, not from what was proposed.
-       *
-       * Built before persistence, it could describe a button the customer never received — Fin would
-       * say "you can confirm this" next to nothing. Telling a customer they can do something they
-       * cannot is the failure this ordering exists to prevent.
+       * The instruction is built from what was offered, not what was proposed, so Fin never mentions
+       * a button the customer did not receive.
        */
       /*
-       * A screen to offer, for the half of a savings plan Fin cannot arrange.
-       *
-       * Fin opens a Vault; the amount, day and time that money goes in by itself needs the customer's
-       * transaction PIN and happens on the Vault screen. Without this the removal of that capability
-       * would read to a customer as "I can't", which is the dead end the whole feature exists to
-       * remove — so the reply carries one thing to tap that lands them there.
-       *
-       * Deliberately NOT an element of `actions`: everything in that array is executable, is recorded
-       * in `fin_pending_actions`, and is POSTed by app builds already in customers' hands. See
-       * fin/destinations.ts.
+       * A screen to offer for the part of a savings plan Fin cannot arrange: Auto Fund needs the PIN
+       * on the Vault screen. Not part of `actions`, which are executable, recorded in
+       * `fin_pending_actions` and POSTed by released app builds. See fin/destinations.ts.
        */
       const offeredDestinations = proposeDestinations({
         message,
-        // Subscriptions are reachable too: a recurring TV or electricity bill needs the PIN plus the
-        // KYC, compliance and fraud checks that screen runs, so Fin points at it rather than
-        // reproducing them.
+        // Subscriptions too: a recurring bill needs the PIN plus the KYC, compliance and fraud checks
+        // that screen runs.
         vaults: eligibleVaults.map((v) => ({
           id: v.id,
           name: v.name,
           hasSchedule: Boolean(v.scheduleId),
         })),
-        // A Vault being offered this turn has nothing to open yet. The handoff comes back on the
-        // confirmation instead, which is when there is a real Vault to point at.
+        // A Vault offered this turn does not exist yet; the handoff comes back on the confirmation.
         offeringVaultCreation: offeredActions.some((a) => a.kind === "create_vault"),
       });
 
@@ -15474,15 +15906,39 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (offeredActions.length) turnInstructions.push(buildActionInstruction(offeredActions));
       const destinationInstruction = buildDestinationInstruction(offeredDestinations);
       if (destinationInstruction) turnInstructions.push(destinationInstruction);
-      if (looksLikeMoneyMovement(message)) turnInstructions.push(MONEY_MOVEMENT_REFUSAL);
+      // "Remind me to pay rent" is tracking a bill, not moving money, when that is what was offered.
+      const offeredBillTracking = offeredActions.some((a) => a.kind === "track_bill");
+      if (looksLikeMoneyMovement(message) && !offeredBillTracking) turnInstructions.push(MONEY_MOVEMENT_REFUSAL);
+
+      /*
+       * Financial intelligence for this message: profile, deterministic calculations, missing data
+       * and verified knowledge. Additive; on failure Fin answers without it.
+       */
+      let finIntelligence: ReturnType<typeof prepareFinIntelligence> | null = null;
+      try {
+        finIntelligence = prepareFinIntelligence({
+          message: String(message),
+          context,
+          statedMonthlyIncome: memory ? statedMonthlyIncome(memory) : null,
+          debts: recordedDebts,
+          now,
+        });
+        if (finIntelligence.promptSection) turnInstructions.push(finIntelligence.promptSection);
+      } catch (e: any) {
+        console.error(`[Fin] financial analysis unavailable (${e?.message}) — answering without it.`);
+      }
+      const finModel = chooseFinModel(String(message), finIntelligence?.brief ?? null);
+
+      const language = languageInstruction(
+        message,
+        priorTurns.filter((t) => t.role === "user").map((t) => t.text),
+      );
+      turnInstructions.push(language);
       if (turnInstructions.length) context.turnInstructions = turnInstructions;
 
       /*
-       * One audit line per turn naming the CATEGORIES read, never the figures.
-       *
-       * Fire-and-forget: an audit write must not delay or fail a customer's answer. Per turn rather
-       * than per query, because a dozen rows per question produces a table nobody inspects — which
-       * is the appearance of oversight rather than the substance of it.
+       * One audit line per turn naming the categories read, never the figures. Fire-and-forget so
+       * auditing cannot delay or fail an answer.
        */
       void auditFinDataAccess({
         userId,
@@ -15496,6 +15952,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           ...(budgetsWithProgress ? ["budgets"] : []),
           ...(goalsWithProgress ? ["goals"] : []),
           ...(noteSearch ? ["narration_search"] : []),
+          ...(recordedDebts.length ? ["debts"] : []),
         ],
       }).catch(() => {});
 
@@ -15503,11 +15960,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       await titleIfUnset(userId, conversationId, String(message));
 
       /*
-       * What they discussed in earlier threads, so a new chat is not a blank slate.
-       *
-       * Read after the conversation id is known so the active thread — whose turns are supplied in
-       * full as history — is excluded rather than summarised twice. Best-effort: losing the digest
-       * costs continuity, and that must not cost them their answer.
+       * A digest of earlier threads, so a new chat is not a blank slate. The active thread is
+       * excluded because its turns are sent in full. Best-effort.
        */
       try {
         const prior = await priorConversations(userId, conversationId);
@@ -15521,7 +15975,15 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         message: String(message),
         context,
         history: priorTurns,
+        replyLanguage: replyLanguageFor(
+          message,
+          priorTurns.filter((t) => t.role === "user").map((t) => t.text),
+        ),
         deadlineAt: finDeadlineAt,
+        voice: req.body?.voice === true,
+        brief: finIntelligence?.brief ?? null,
+        model: finModel.model,
+        ...(opts.onSentence ? { onSentence: opts.onSentence } : {}),
       });
 
       if (res.headersSent) return;
@@ -15538,8 +16000,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         // Only what was recorded. An id the confirm route cannot find is not an offer.
         ...(offeredActions.length ? { actions: offeredActions } : {}),
         /*
-         * Screens, not actions. Nothing here is executable and nothing here is persisted — a client
-         * that does not recognise the field ignores it, which is exactly what older app builds do.
+         * Screens, not actions. Nothing here is executable or persisted; older builds ignore the field.
          */
         ...(offeredDestinations.length ? { destinations: offeredDestinations } : {}),
       });
@@ -15547,7 +16008,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       console.error("[Fin] money-chat failed before analysis:", e?.message ?? e);
       if (!res.headersSent) {
         res.status(503).json({
-          reply: "Fin can't reach your account data right now. Please try again shortly.",
+          reply: "I couldn't load your account details just now. This is on our side, not your connection. Please try again shortly.",
           degraded: true,
           reason: "DATA_UNAVAILABLE",
         });
@@ -15555,7 +16016,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } finally {
       clearTimeout(responseTimer);
     }
-  });
+  }
 
 
   app.get("/api/money/summary", isAuthenticated, async (req: any, res) => {
@@ -15948,7 +16409,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       const hasExistingPin = !!u?.transferPinHash;
       const isPinReset = !!u?.forcesPinReset;
-      // What must be proved, and whether transfers pause afterwards. See `pinSetRequirement` for why.
+      // What must be proved, and whether transfers pause afterwards. See `pinSetRequirement`.
       const requirement = pinSetRequirement({
         hasExistingPin,
         forcesPinReset: isPinReset,
@@ -15956,15 +16417,38 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       if (requirement.proof === "CURRENT_PIN") {
         if (!oldPin) { res.status(400).json({ code: "OLD_PIN_REQUIRED", message: "Your current PIN is required to change it." }); return; }
-        const result = await verifyTransferPin(userId, oldPin);
+        const result = await verifyTransferPin(userId, oldPin, pinContextOf(req));
+        // Duress PIN typed as the current PIN: the restriction is now active, so answer as a disabled service.
+        if (result.duress) { res.status(DURESS_COVER.status).json({ ...DURESS_COVER.body }); return; }
         if (result.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Account locked. Too many failed attempts.", lockedUntil: result.lockedUntil }); return; }
         if (!result.valid) { res.status(401).json({ code: "WRONG_PIN", message: "Incorrect current PIN.", attemptsLeft: result.attemptsLeft }); return; }
+
+        // Changing the PIN also needs the codes we send by email and by SMS (see /api/pin/change-codes).
+        const [contact] = await db.select({ phone: users.phone }).from(users).where(eq(users.id, userId));
+        // The SMS code is required once an SMS provider is connected; the sandbox code never counts.
+        const needsSms = !!contact?.phone && smsDeliverable();
+        const { emailCode, smsCode } = req.body ?? {};
+        if (!emailCode || (needsSms && !smsCode)) {
+          res.status(400).json({
+            code: "CHANGE_CODES_REQUIRED",
+            message: needsSms
+              ? "Enter the codes we sent to your email and phone."
+              : "Enter the code we sent to your email.",
+            smsRequired: needsSms,
+          });
+          return;
+        }
+        const emailOk = await verifyCode({ userId, channel: "PIN_CHANGE", code: String(emailCode) });
+        if (!emailOk.ok) { res.status(400).json({ code: "EMAIL_CODE_" + emailOk.code, message: `Email code: ${emailOk.message}` }); return; }
+        if (needsSms) {
+          const smsOk = await verifyCode({ userId, channel: "PIN_CHANGE_SMS", code: String(smsCode) });
+          if (!smsOk.ok) { res.status(400).json({ code: "SMS_CODE_" + smsOk.code, message: `SMS code: ${smsOk.message}` }); return; }
+        }
       } else {
-        // No current PIN to prove — a first PIN, or one cleared by a forced reset.
+        // No current PIN to prove: a first PIN, or one cleared by a forced reset.
         /*
-         * Every PulsePay account registers with a password; there is no SSO. A row without one is
-         * an anomaly, and the PulsePay way out of it is the normal one — "Forgot password" sets a
-         * password — never a PIN set on the session alone.
+         * Every PulsePay account has a password; there is no SSO. A row without one must use "Forgot
+         * password", never set a PIN on the session alone.
          */
         if (!u?.passwordHash) {
           res.status(403).json({
@@ -15993,6 +16477,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           res.status(401).json({ code: "WRONG_PASSWORD", message: "That password is not right." });
           return;
         }
+      }
+
+      // The transaction PIN and the duress PIN must never be the same (src/security/).
+      if (await matchesDuressPin(userId, pin)) {
+        res.status(400).json({ code: "PIN_NOT_ALLOWED", message: PIN_COLLISION_MESSAGE });
+        return;
       }
 
       await setTransferPin(userId, pin);
@@ -16037,16 +16527,61 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
+  /** Sends the two codes a PIN change needs: one by email, one by SMS to the phone on the account. */
+  app.post("/api/pin/change-codes", isAuthenticated, financialLimiter, otpLimiter, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [u] = await db.select({ email: users.email, phone: users.phone, firstName: users.firstName, transferPinHash: users.transferPinHash }).from(users).where(eq(users.id, userId));
+      if (!u?.email) { res.status(404).json({ message: "User not found." }); return; }
+      if (!u.transferPinHash) { res.status(400).json({ code: "NO_PIN", message: "You have no PIN to change yet." }); return; }
+      const email = await issueCode({ userId, channel: "PIN_CHANGE", destination: u.email, firstName: u.firstName });
+      const sms = u.phone && smsDeliverable()
+        ? await issueCode({ userId, channel: "PIN_CHANGE_SMS", destination: u.phone, firstName: u.firstName })
+        : null;
+      logSecurityEvent("pin_change_codes_sent", {
+        userId,
+        ipAddress: getClientIp(req),
+        details: `PIN change codes sent to ${email.masked}${sms ? ` and ${sms.masked}` : ""}`,
+      });
+      res.json({
+        maskedEmail: email.masked,
+        emailSent: email.sent,
+        smsRequired: !!sms,
+        maskedPhone: sms?.masked ?? null,
+        smsSent: sms?.sent ?? false,
+        smsUndeliverable: sms?.undeliverable ?? false,
+      });
+    } catch (e: any) {
+      internalError(res, e, "Failed to send the codes.");
+    }
+  });
+
+  /** Which ways a PIN reset code can be sent to this customer. */
+  app.get("/api/pin/reset-options", isAuthenticated, async (req: any, res) => {
+    try {
+      const [u] = await db.select({ email: users.email, phone: users.phone }).from(users).where(eq(users.id, getUserId(req)));
+      res.json({ email: !!u?.email, sms: !!u?.phone && smsDeliverable() });
+    } catch (e: any) {
+      internalError(res, e, "Could not load the options.");
+    }
+  });
+
   app.post("/api/pin/reset-request", isAuthenticated, financialLimiter, otpLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+      const [u] = await db.select({ email: users.email, phone: users.phone, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       if (!u?.email) { res.status(404).json({ message: "User not found." }); return; }
 
+      // The customer picks SMS or email, as on Kuda. SMS only when an SMS provider is connected.
+      const wantsSms = req.body?.via === "sms";
+      if (wantsSms && (!u.phone || !smsDeliverable())) {
+        res.status(400).json({ code: "SMS_UNAVAILABLE", message: "We cannot send SMS codes right now. Choose email instead." });
+        return;
+      }
       const issued = await issueCode({
         userId,
-        channel: "PIN_RESET",
-        destination: u.email,
+        channel: wantsSms ? "PIN_RESET_SMS" : "PIN_RESET",
+        destination: wantsSms ? u.phone! : u.email,
         firstName: u.firstName,
       });
 
@@ -16056,13 +16591,14 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         details: `PIN reset OTP sent to ${issued.masked}`,
       });
 
-      res.json({ sent: issued.sent, maskedEmail: issued.masked, undeliverable: issued.undeliverable });
+      res.json({ sent: issued.sent, via: wantsSms ? "sms" : "email", masked: issued.masked, maskedEmail: issued.masked, undeliverable: issued.undeliverable });
     } catch (e: any) {
       internalError(res, e, "Failed to send reset code.");
     }
   });
 
-  app.post("/api/pin/reset-verify", isAuthenticated, financialLimiter, otpLimiter, async (req: any, res) => {
+  // Forgetting the PIN is the moment someone holding only the email could take the account: face check first.
+  app.post("/api/pin/reset-verify", isAuthenticated, financialLimiter, otpLimiter, identityCheck("SENSITIVE_CHANGE", () => "pin_reset"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { otp, newPin } = req.body;
@@ -16070,13 +16606,19 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         { res.status(400).json({ message: "Valid 6-digit OTP and 4-digit PIN are required." }); return; }
       }
 
-      const outcome = await verifyCode({ userId, channel: "PIN_RESET", code: String(otp) });
+      const outcome = await verifyCode({ userId, channel: req.body?.via === "sms" ? "PIN_RESET_SMS" : "PIN_RESET", code: String(otp) });
       if (!outcome.ok) {
         res.status(400).json({
           code: outcome.code,
           message: outcome.message,
           ...(outcome.code === "INCORRECT" ? { attemptsLeft: outcome.attemptsLeft } : {}),
         });
+        return;
+      }
+
+      // The transaction PIN and the duress PIN must never be the same (src/security/).
+      if (await matchesDuressPin(userId, newPin)) {
+        res.status(400).json({ code: "PIN_NOT_ALLOWED", message: PIN_COLLISION_MESSAGE + " Request a new code to try again." });
         return;
       }
 
@@ -16099,7 +16641,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.post("/api/admin/users/:userId/trigger-pin-reset", isAdminMiddleware, requireNonSuperAdminTarget("userId"), async (req: any, res) => {
+  app.post("/api/admin/users/:userId/trigger-pin-reset", isAdminMiddleware, requirePermission("accounts.unrestrict"), requireNonSuperAdminTarget("userId"), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const adminId = getUserId(req);
@@ -16119,7 +16661,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.post("/api/admin/users/:userId/unblock", isAdminMiddleware, requireNonSuperAdminTarget("userId"), async (req: any, res) => {
+  app.post("/api/admin/users/:userId/unblock", isAdminMiddleware, requirePermission("accounts.unrestrict"), requireNonSuperAdminTarget("userId"), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const adminId = getUserId(req);
@@ -16145,7 +16687,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.post("/api/admin/users/:userId/unlock-login", isAdminMiddleware, requireNonSuperAdminTarget("userId"), async (req: any, res) => {
+  app.post("/api/admin/users/:userId/unlock-login", isAdminMiddleware, requirePermission("customers.update"), requireNonSuperAdminTarget("userId"), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const adminId = getUserId(req);
@@ -16206,8 +16748,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!pin) { res.json({ valid: false, error: "PIN is required" }); return; }
       const result =
         scope === "card-view"
-          ? await verifyPinForRead(userId, pin)
-          : await verifyTransferPin(userId, pin);
+          ? await verifyPinForRead(userId, pin, pinContextOf(req))
+          : await verifyTransferPin(userId, pin, pinContextOf(req));
+      // A duress PIN answers exactly like the right PIN (the restriction is already active).
       if (result.noPinSet) { res.json({ valid: false, noPinSet: true }); return; }
       if (result.locked) { res.json({ valid: false, locked: true, lockedUntil: result.lockedUntil }); return; }
       if (!result.valid) { res.json({ valid: false, attemptsLeft: result.attemptsLeft }); return; }
@@ -16281,7 +16824,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const { userId } = req.params;
       const cards = await db.select().from(virtualCards).where(eq(virtualCards.userId, userId)).orderBy(desc(virtualCards.createdAt));
-      res.json(cards);
+      res.json(cards.map(sanitizeCard));
     } catch (e: any) { internalError(res, e); }
   });
 
@@ -16296,7 +16839,150 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
 const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
-  app.get("/api/admin/security-events", isAdminMiddleware, async (req: any, res) => {
+  /*
+   * Suspicious-activity flags. Support (and others with flags.create) raise them; Compliance or Risk
+   * (flags.review) claim and decide them. A decision records the outcome only — it never restricts the
+   * customer. Blocking still goes through accounts.restrict and dual control, so Support cannot block
+   * anyone and one reviewer cannot either.
+   */
+  const flagActor = (req: any) => ({
+    id: String(req.staff?.staffId ?? req.staff?.id ?? getUserId(req) ?? "unknown"),
+    name: (req.staff?.fullName ?? req.staff?.email ?? null) as string | null,
+  });
+  const canReviewFlags = (req: any): boolean => {
+    const roles: string[] = Array.isArray(req.staff?.roles) ? req.staff.roles : [];
+    return roles.some((r) => (ROLE_PERMISSIONS as Record<string, readonly string[]>)[r]?.includes("flags.review"));
+  };
+
+  app.post("/api/admin/flags", isAdminMiddleware, requirePermission("flags.create"), async (req: any, res) => {
+    try {
+      const subjectType = String(req.body?.subjectType ?? "").toUpperCase();
+      const queue = String(req.body?.queue ?? "").toUpperCase();
+      const category = String(req.body?.category ?? "").toUpperCase();
+      const subjectId = String(req.body?.subjectId ?? "").trim();
+      const reason = String(req.body?.reason ?? "").trim();
+      if (!(FLAG_SUBJECT_TYPES as readonly string[]).includes(subjectType)) {
+        return res.status(400).json({ code: "INVALID_SUBJECT_TYPE", message: `subjectType must be one of ${FLAG_SUBJECT_TYPES.join(", ")}.` });
+      }
+      if (!(FLAG_QUEUES as readonly string[]).includes(queue)) {
+        return res.status(400).json({ code: "INVALID_QUEUE", message: `queue must be one of ${FLAG_QUEUES.join(", ")}.` });
+      }
+      if (!(FLAG_CATEGORIES as readonly string[]).includes(category)) {
+        return res.status(400).json({ code: "INVALID_CATEGORY", message: `category must be one of ${FLAG_CATEGORIES.join(", ")}.` });
+      }
+      if (!subjectId) return res.status(400).json({ code: "SUBJECT_REQUIRED", message: "subjectId is required." });
+      if (reason.length < 10) {
+        return res.status(400).json({ code: "REASON_REQUIRED", message: "Describe why this is suspicious (at least 10 characters)." });
+      }
+      const actor = flagActor(req);
+      const flag = await createFlag({
+        subjectType: subjectType as any,
+        subjectId,
+        category: category as any,
+        reason,
+        queue: queue as any,
+        actorStaffId: actor.id,
+        actorName: actor.name,
+      });
+      await auditLog(req, "ACTIVITY_FLAG_RAISED", subjectType.toLowerCase(), subjectId, {
+        reference: flag.reference,
+        queue,
+        category,
+      });
+      return res.status(201).json({ flag });
+    } catch (e: any) {
+      return internalError(res, e, "Could not raise the flag");
+    }
+  });
+
+  app.get("/api/admin/flags", isAdminMiddleware, requirePermission("flags.read"), async (req: any, res) => {
+    try {
+      const reviewer = canReviewFlags(req);
+      const actor = flagActor(req);
+      const status = typeof req.query.status === "string" ? req.query.status.toUpperCase() : undefined;
+      const queue = typeof req.query.queue === "string" ? req.query.queue.toUpperCase() : undefined;
+      // A non-reviewer (e.g. Support) sees only the flags they raised, with their statuses.
+      const flags = await listFlags({
+        status,
+        queue,
+        raisedByStaffId: reviewer ? undefined : actor.id,
+      });
+      return res.json({ flags, canReview: reviewer });
+    } catch (e: any) {
+      return internalError(res, e, "Could not load flags");
+    }
+  });
+
+  app.get("/api/admin/flags/:id", isAdminMiddleware, requirePermission("flags.read"), async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ message: "Invalid flag id." });
+      const flag = await getFlag(id);
+      // A non-reviewer may only see their own flag; others 404 rather than confirm it exists.
+      if (!flag || (!canReviewFlags(req) && flag.raisedByStaffId !== flagActor(req).id)) {
+        return res.status(404).json({ message: "Flag not found." });
+      }
+      return res.json({ flag });
+    } catch (e: any) {
+      return internalError(res, e, "Could not load the flag");
+    }
+  });
+
+  app.post("/api/admin/flags/:id/claim", isAdminMiddleware, requirePermission("flags.review"), async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ message: "Invalid flag id." });
+      const actor = flagActor(req);
+      const result = await claimFlag({ id, actorStaffId: actor.id, actorName: actor.name });
+      if (!result.ok) {
+        if (result.reason === "not_found") return res.status(404).json({ message: "Flag not found." });
+        return res.status(409).json({ code: "INVALID_STATE", message: `This flag is ${result.status}, so it cannot be claimed.` });
+      }
+      await auditLog(req, "ACTIVITY_FLAG_CLAIMED", "activity_flag", String(id), { reference: result.flag.reference });
+      return res.json({ flag: result.flag });
+    } catch (e: any) {
+      return internalError(res, e, "Could not claim the flag");
+    }
+  });
+
+  app.post("/api/admin/flags/:id/decide", isAdminMiddleware, requirePermission("flags.review"), async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ message: "Invalid flag id." });
+      const decision = String(req.body?.decision ?? "").toUpperCase();
+      const note = String(req.body?.note ?? "").trim();
+      if (!(FLAG_DECISIONS as readonly string[]).includes(decision)) {
+        return res.status(400).json({ code: "INVALID_DECISION", message: `decision must be one of ${FLAG_DECISIONS.join(", ")}.` });
+      }
+      if (note.length < 5) {
+        return res.status(400).json({ code: "NOTE_REQUIRED", message: "Record why (at least 5 characters)." });
+      }
+      const actor = flagActor(req);
+      const result = await decideFlag({ id, decision: decision as any, note, actorStaffId: actor.id, actorName: actor.name });
+      if (!result.ok) {
+        if (result.reason === "not_found") return res.status(404).json({ message: "Flag not found." });
+        return res.status(409).json({
+          code: "INVALID_STATE",
+          message: `This flag is ${result.status}. Claim it for review before deciding.`,
+        });
+      }
+      await auditLog(req, "ACTIVITY_FLAG_DECIDED", "activity_flag", String(id), {
+        reference: result.flag.reference,
+        decision,
+      });
+      return res.json({
+        flag: result.flag,
+        note:
+          decision === "APPROVED"
+            ? "Recorded. To restrict this customer, use the account-restriction workflow, which needs a second approver."
+            : "Recorded. No restriction applied.",
+      });
+    } catch (e: any) {
+      return internalError(res, e, "Could not record the decision");
+    }
+  });
+
+  app.get("/api/admin/security-events", isAdminMiddleware, requirePermission("security.events.read"), async (req: any, res) => {
     try {
       const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? "100")) || 100, 1), 500);
       const offset = Math.max(parseInt(String(req.query.offset ?? "0")) || 0, 0);
@@ -16345,7 +17031,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.get("/api/admin/security-events/summary", isAdminMiddleware, async (_req: any, res) => {
+  app.get("/api/admin/security-events/summary", isAdminMiddleware, requirePermission("security.events.read"), async (_req: any, res) => {
     try {
       const rows = await db
         .select({ severity: securityEvents.severity, n: sql<number>`count(*)::int` })
@@ -16364,7 +17050,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.post("/api/admin/security-events/acknowledge", isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/security-events/acknowledge", isAdminMiddleware, requirePermission("fraud.review"), async (req: any, res) => {
     try {
       const adminId = getUserId(req);
       const raw = Array.isArray(req.body?.ids) ? req.body.ids : [];
@@ -16408,7 +17094,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.get("/api/admin/audit-log", isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/audit-log", isAdminMiddleware, requirePermission("audit.read"), async (req: any, res) => {
     try {
       const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
       const offset = Math.max(Number(req.query.offset) || 0, 0);
@@ -16423,7 +17109,9 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         .limit(limit)
         .offset(offset);
 
+      const directory = await staffDirectoryFor(rows.map((r) => r.adminId)).catch(() => new Map());
       const logs = rows.map((row) => {
+        const known = directory.get(row.adminId);
         let metadata: unknown = {};
         if (row.details) {
           try {
@@ -16434,9 +17122,11 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         }
         return {
           log_id: row.logId,
-          admin_id: row.adminStaffId,
+          admin_id: row.adminStaffId ?? known?.staffId ?? null,
+          admin_staff_id: row.adminStaffId ?? known?.staffId ?? null,
+          admin_name: row.adminName ?? known?.name ?? null,
           admin_user_id: row.adminId,
-          admin_email: row.adminEmail,
+          admin_email: row.adminEmail === "unknown" ? null : row.adminEmail,
           admin_role: row.adminRole,
           action: row.action,
           category: row.category,
@@ -16572,7 +17262,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       await logAdminAction(req, { action: "ENABLE_WEBHOOK_IP_ALLOWLIST", category: "SECURITY" });
       return res.json({
         success: true,
-        message: `Webhook IP allowlist enabled for ${ips.length} IP(s). Also set WEBHOOK_IP_ALLOWLIST_ENABLED=true in Railway to persist across restarts.`,
+        message: `Webhook IP allowlist enabled for ${ips.length} IP(s). Also set WEBHOOK_IP_ALLOWLIST_ENABLED=true in the service environment to persist across restarts.`,
       });
     } catch (e: any) { return internalError(res, e); }
   });
@@ -16603,6 +17293,15 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       res.setHeader("Cache-Control", "public, max-age=300, s-maxage=300, stale-while-revalidate=600");
       res.json(tiers);
     } catch (e: any) { internalError(res, e); }
+  });
+
+  // The fee schedule the public site shows. Same controls the charging code reads; see publicPricing.ts.
+  app.get("/api/pricing/public", async (_req, res) => {
+    try {
+      const { publicFeeSchedule } = await import("../publicPricing");
+      res.setHeader("Cache-Control", "public, max-age=300, s-maxage=300, stale-while-revalidate=600");
+      res.json(await publicFeeSchedule());
+    } catch (e: any) { internalError(res, e, "Could not load pricing"); }
   });
 
   app.get("/api/admin/pricing-tiers", isAdminMiddleware, async (_req, res) => {
@@ -16748,8 +17447,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       const amount = parseFloat(String(req.query.amount || "0"));
       if (isNaN(amount) || amount <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
       /*
-       * `type=pulsepay` quotes the PulsePay-to-PulsePay rule; anything else (and no type, which is
-       * what every existing client sends) quotes the bank-transfer brackets exactly as before.
+       * `type=pulsepay` quotes the PulsePay-to-PulsePay rule; any other or missing type quotes the
+       * bank-transfer brackets.
        */
       if (String(req.query.type ?? "").toLowerCase() === "pulsepay") {
         const wallet = await getOrCreateWallet(userId);
@@ -16774,9 +17473,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
 
   /*
-   * The PulsePay-to-PulsePay rule as it stands, in words, for the admin panel's status line. Edited
-   * through the generic PATCH /api/admin/controls/:key (super admin, audit-logged) like every other
-   * control — this only reads.
+   * The PulsePay-to-PulsePay rule in words, for the admin panel's status line. Read-only; it is
+   * edited through PATCH /api/admin/controls/:key (super admin, audit-logged).
    */
   app.get("/api/admin/pricing/pulsepay", isAdminMiddleware, async (_req, res) => {
     try {
@@ -17010,7 +17708,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e, "Failed to delete notifications"); }
   });
 
-  app.post("/api/admin/notifications/audience", isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/notifications/audience", isAdminMiddleware, requirePermission("email.campaigns.read"), async (req: any, res) => {
     try {
       const { resolveAudience, validateAudience } = await import("../notifications/audience.js");
       const filter = {
@@ -17041,7 +17739,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     }
   });
 
-  app.post("/api/admin/notifications/send", isAdminMiddleware, async (req, res) => {
+  app.post("/api/admin/notifications/send", isAdminMiddleware, requirePermission("email.campaigns.send"), async (req, res) => {
     try {
       const schema = z.object({
         target: z.enum(["all", "user"]),
@@ -17203,7 +17901,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.delete("/api/admin/notifications/:id", isAdminMiddleware, async (req, res) => {
+  app.delete("/api/admin/notifications/:id", isAdminMiddleware, requirePermission("email.campaigns.send"), async (req, res) => {
     try {
       const id = parseInt(req.params.id);
       if (isNaN(id)) { res.status(400).json({ message: "Invalid id" }); return; }
@@ -17217,7 +17915,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.delete("/api/admin/notifications/:id/user/:userId", isAdminMiddleware, async (req: any, res) => {
+  app.delete("/api/admin/notifications/:id/user/:userId", isAdminMiddleware, requirePermission("email.campaigns.send"), async (req: any, res) => {
     try {
       const id = parseInt(req.params.id);
       const targetUserId = req.params.userId;
@@ -17612,7 +18310,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.patch("/api/admin/disputes/:id", isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/disputes/:id", isAdminMiddleware, requirePermission("transactions.review"), async (req: any, res) => {
     try {
       const { id } = req.params;
       const { status, adminNotes } = req.body;
@@ -17708,6 +18406,121 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
+  /**
+   * One card's statement as a PDF, from the card's own transactions. Card activity is stated
+   * here, in the card's currency, and not on the account statement.
+   */
+  app.get("/api/cards/:cardId/statement.pdf", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const now = new Date();
+      const lastMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+      const fallback = lagosMonthRange(lastMonth.getUTCFullYear(), lastMonth.getUTCMonth() + 1);
+      const hasRange = Boolean(req.query.startDate || req.query.endDate);
+      const period = hasRange
+        ? resolveStatementPeriod({ startDate: req.query.startDate, endDate: req.query.endDate }, now)
+        : ({ ok: true, ...fallback } as const);
+      if (!period.ok) {
+        res.status(400).json({ code: period.code, message: period.message });
+        return;
+      }
+      const { from, to } = period;
+      const data = await issueCardStatement({ userId, cardId: String(req.params.cardId), from, to });
+      const last4 = (data.card?.maskedNumber ?? "").replace(/\D/g, "").slice(-4) || "card";
+      const filename = statementFilename(from, to).replace(/^PulsePay[-_ ]?/i, `PulsePay-Card-${last4}-`);
+
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      res.setHeader("Cache-Control", "private, no-store");
+      const pdf = await renderStatementPdfToBuffer(data);
+      res.setHeader("Content-Length", String(pdf.length));
+      res.end(pdf);
+    } catch (e: any) {
+      if (e instanceof CardNotFoundError) {
+        res.status(404).json({ message: "Card not found" });
+        return;
+      }
+      console.error("[GET /api/cards/:cardId/statement.pdf] Error:", e?.message);
+      if (!res.headersSent) res.status(500).json({ message: "Could not generate your card statement. Please try again." });
+      else res.end();
+    }
+  });
+
+  /**
+   * One card's statement, emailed as a PDF to the account's address, like the account statement
+   * (POST /api/transactions/statement).
+   */
+  // Each request sends an email with a PDF, so a few per quarter hour is enough.
+  const cardStatementEmailLimiter = rateLimit({
+    store: sharedRateLimitStore("card-statement-email"),
+    windowMs: 15 * 60 * 1000,
+    max: 6,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: finLimitKey,
+    message: { code: "STATEMENT_RATE_LIMITED", message: "You have requested several statements. Please wait a few minutes and try again." },
+  });
+  app.post("/api/cards/:cardId/statement", isAuthenticated, checkSuspension, cardStatementEmailLimiter, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { startDate, endDate } = req.body ?? {};
+      const period = resolveStatementPeriod({ startDate, endDate });
+      if (!period.ok) {
+        res.status(400).json({ code: period.code, message: period.message });
+        return;
+      }
+      const user = await storage.getUserById(userId!);
+      const destination = user?.email;
+      if (!destination) {
+        res.status(400).json({ message: "No verified email address on your account." });
+        return;
+      }
+      if (!emailAttachmentsSupported()) {
+        console.error("[POST /api/cards/:cardId/statement] active email provider cannot carry attachments");
+        res.status(503).json({
+          code: "STATEMENT_EMAIL_UNAVAILABLE",
+          message: "Emailed statements are temporarily unavailable. Please try again later.",
+        });
+        return;
+      }
+      const { from, to } = period;
+      const periodLabel = statementPeriodLabel(from, to);
+      const data = await issueCardStatement({ userId, cardId: String(req.params.cardId), from, to });
+      const last4 = (data.card?.maskedNumber ?? "").replace(/\D/g, "").slice(-4) || "card";
+      const filename = statementFilename(from, to).replace(/^PulsePay[-_ ]?/i, `PulsePay-Card-${last4}-`);
+      const pdf = await renderStatementPdfToBuffer(data);
+      const cardLabel = `${data.card?.currency ?? "USD"} card ending ${last4}`;
+      const sent = await sendEmail({
+        to: destination,
+        subject: `PulsePay Card Statement — ${periodLabel}`,
+        html: cardStatementDeliveryEmailHtml({ customerName: data.customer.name, periodLabel, cardLabel }),
+        attachments: [{ filename, content: pdf, contentType: "application/pdf" }],
+      });
+      if (!sent?.ok) {
+        console.error(`[POST /api/cards/:cardId/statement] delivery failed: ${sent?.error ?? "unknown"}`);
+        res.status(502).json({
+          code: "STATEMENT_NOT_SENT",
+          message: "Your card statement was generated but could not be emailed. Please try again shortly.",
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        count: data.totals.count,
+        sentTo: destination,
+        filename,
+        period: { startDate: lagosYmd(from), endDate: lagosYmd(data.period.to), label: periodLabel },
+      });
+    } catch (e: any) {
+      if (e instanceof CardNotFoundError) {
+        res.status(404).json({ message: "Card not found" });
+        return;
+      }
+      console.error("[POST /api/cards/:cardId/statement] Error:", e?.message);
+      res.status(500).json({ message: "Could not send your card statement. Please try again." });
+    }
+  });
+
   app.get("/api/cards/:cardId/transactions", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -17750,7 +18563,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.get("/api/admin/gateway/inflows", isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/gateway/inflows", isAdminMiddleware, requirePermission("financials.read"), async (req: any, res) => {
     try {
       const days = parseInt(String(req.query.days ?? "30"));
       const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
@@ -17799,7 +18612,6 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   const BILL_MAP_PROVIDERS = {
     psb: { get: () => bills.getProductMap(), set: (m: any) => bills.setProductMap(m) },
     flutterwave: { get: () => bills.getFlutterwaveProductMap(), set: (m: any) => bills.setFlutterwaveProductMap(m) },
-    vtpass: { get: () => bills.getVtpassProductMap(), set: (m: any) => bills.setVtpassProductMap(m) },
   } as const;
 
   const billMapFor = (raw: unknown) => {
@@ -17826,37 +18638,6 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (err: any) {
       internalError(res, err, "Failed to save bills mapping");
     }
-  });
-
-  app.get(["/api/diag/vtpass", "/api/admin/diag/vtpass"], isAdminMiddleware, async (_req, res) => {
-    const cfg = paymentConfig.vtpass;
-    const out: Record<string, unknown> = {
-      configured: cfg.enabled,
-      baseUrl: cfg.baseUrl,
-      mode: cfg.isLive ? "live" : "sandbox",
-      keys: { apiKey: !!cfg.apiKey, publicKey: !!cfg.publicKey, secretKey: !!cfg.secretKey },
-      lowBalanceThreshold: cfg.lowBalanceThreshold,
-      callbackUrl: `${(process.env.APP_URL ?? "https://pulsepay.com.ng").replace(/\/+$/, "")}/api/webhooks/vtpass`,
-      catalogue: vtpassCatalogueStatus(),
-    };
-    if (!cfg.enabled) {
-      out.hint = "Set VTPASS_API_KEY, VTPASS_PUBLIC_KEY and VTPASS_SECRET_KEY. All three are required — VTpass authenticates GET with the public key and POST with the secret key.";
-      res.json(out);
-      return;
-    }
-    try {
-      const balance = await vtpassApi.walletBalance();
-      out.balance = balance;
-      out.balanceReadable = balance !== null;
-      out.lowBalance = balance !== null && balance < cfg.lowBalanceThreshold;
-      if (out.lowBalance) {
-        out.warning = `VTpass wallet is below ₦${cfg.lowBalanceThreshold.toLocaleString("en-NG")}. Vends will start failing with code 018 (LOW WALLET BALANCE).`;
-      }
-    } catch (err: any) {
-      out.balanceReadable = false;
-      out.error = String(err?.message ?? err);
-    }
-    res.json(out);
   });
 
   app.get("/api/admin/velocity", isAdminMiddleware, async (_req, res) => {
@@ -17913,12 +18694,13 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         return;
       }
 
-      const approver = await storage.getUserById(approverId);
+      // Roles come from the staff session; staff accounts are not rows in `users`.
+      const flags = req.staffFlags;
       const verdict = canApprove({ requestedBy: row.requestedBy, approverRole: approverRoleFor(row.actionKey) }, {
         id: approverId,
-        isSuperAdmin: approver?.isSuperAdmin,
-        isFinanceAdmin: approver?.isFinanceAdmin,
-        isComplianceAdmin: approver?.isComplianceAdmin,
+        isSuperAdmin: !!flags?.isSuperAdmin,
+        isFinanceAdmin: !!flags?.isFinanceAdmin,
+        isComplianceAdmin: !!flags?.isComplianceAdmin,
       });
       if (!verdict.ok) {
         logSecurityEvent("admin_dual_control_refused", {
@@ -17941,7 +18723,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         .set({
           state: target,
           approvedBy: approverId,
-          approvedByEmail: approver?.email ?? null,
+          approvedByEmail: req.staff?.email ?? null,
           approvedAt: new Date(),
           decidedAt: new Date(),
         })
@@ -18060,12 +18842,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       }
     }
     /*
-     * On the durable scheduler, and it was the worst case of the four-hour variety.
-     *
-     * This was a bare `setInterval(checkProviderFloat, 4h)` with NO boot run, so the first check came
-     * four hours after start-up and every deploy pushed it four hours out again. A float alarm that
-     * only fires if the process survives four uninterrupted hours is not an alarm. Now the schedule
-     * lives in the database, so a restart cannot defer it and cannot double it either.
+     * On the durable scheduler so a restart can neither defer nor double the float check.
      */
     scheduleJob(
       {
@@ -18084,10 +18861,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     /**
      * The nightly close.
      *
-     * `ctx.dueAt` is the 23:59 anchor this pass is accountable for, NOT the current time, and the
-     * difference is the whole point. Derived from `new Date()`, a pass that recovered a missed close at
-     * 00:30 would file a report dated today containing thirty minutes of data and a clean bill of
-     * health. Anchored, it reports the day that actually ended.
+     * `ctx.dueAt` is the 23:59 anchor this pass is for, not the current time, so a close recovered
+     * at 00:30 reports the day that ended.
      */
     async function runReconciliation(ctx?: Partial<JobContext>) {
       const asOf = ctx?.dueAt ?? new Date();
@@ -18099,11 +18874,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       );
       try {
         /*
-         * Bounded at BOTH ends. These filtered on `>= periodStart` alone, which was harmless only
-         * because the job could not run except at 23:59 — an unbounded "today onwards" and "today" are
-         * the same window at that moment. They stop being the same the first time a pass runs after
-         * midnight, which is exactly what recovery does, and the report would then silently absorb the
-         * following day's rows.
+         * Bounded at both ends, so a pass run after midnight does not absorb the next day's rows.
          */
         const todayWebhooks = await db.select().from(webhookLogs)
           .where(and(eq(webhookLogs.provider, "flutterwave"), eq(webhookLogs.status, "processed"), gte(webhookLogs.processedAt, periodStart), lte(webhookLogs.processedAt, periodEnd)));
@@ -18145,12 +18916,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         };
 
         /*
-         * Upsert on the business day, matching the partial unique index.
-         *
-         * Re-running a close is legitimate — that is what catch-up after an outage is — and the right
-         * answer is to restate the day, not to insert a rival report or to throw. A plain insert gave
-         * two identical rows for 2026-09-27, both claiming to be that day's close; failing loudly
-         * instead would turn a recoverable re-run into a job that alarms every minute.
+         * Upsert on the business day, matching the partial unique index. A re-run (catch-up after an
+         * outage) restates the day rather than inserting a second report or throwing.
          */
         await db
           .insert(reconciliationReports)
@@ -18183,17 +18950,14 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     }
 
     /*
-     * Same broken pattern as card maintenance, and the consequence here is a compliance record rather
-     * than a fee: a missed 23:59 meant no reconciliation report existed for that day at all, and the
-     * gap was only visible afterwards by noticing a date absent from a table. On the scheduler the
-     * close runs on recovery, correctly dated, because `dueAt` carries the day it belongs to.
+     * On the scheduler so a missed 23:59 close runs on recovery, dated by `dueAt`. A missing day is a
+     * compliance gap.
      */
     scheduleJob(
       {
         name: "daily-reconciliation-report",
         /*
-         * 23:59 WAT. Anchored at 23:59 UTC this closed the Nigerian day at 00:59 the following morning,
-         * so an hour of every day was counted against the day before it.
+         * 23:59 WAT, so the close covers the Nigerian business day.
          */
         dailyAt: { hour: 23, minute: 59, timezone: BUSINESS_TIMEZONE },
         intervalMs: 24 * 60 * 60 * 1000,
@@ -18239,13 +19003,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       }
     }
     /*
-     * The recovery path for money that arrived and was not banked — on the durable scheduler.
-     *
-     * This replayer is what stands between "a webhook was refused or dropped" and "the customer never
-     * got their money or their tier". It is the single most important job in this file to be able to
-     * PROVE has been running, which a bare `setInterval` could never do. It is also the one that must
-     * not run twice at once: two replicas re-driving the same queued delivery is duplicate provider
-     * work on a path that writes customer state.
+     * Replays webhooks that were refused or dropped, so customers get their money or tier. On the
+     * durable scheduler so its runs are recorded and two replicas never re-drive the same delivery.
      */
     scheduleJob(
       {
@@ -18283,9 +19042,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       }
     }
     /*
-     * Parked payments, where a customer is blocked until somebody or something releases the binding.
-     * Critical for the same reason as the replayer: the failure mode is a customer waiting and no
-     * symptom anywhere.
+     * Parked payments, where a customer is blocked until the binding is released. Critical because
+     * the failure has no visible symptom.
      */
     scheduleJob(
       {
@@ -18300,12 +19058,18 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     );
   })();
 
-  (function startBillReconciliation() {
-    bills.reconcilePendingBills().catch((e: any) => console.error("[BillRecon] Boot run failed:", e?.message));
-    setInterval(() => {
-      bills.reconcilePendingBills().catch((e: any) => console.error("[BillRecon] Interval run failed:", e?.message));
-    }, 1000 * 60 * 10);
-  })();
+  // Settles bills a provider left pending, refunding the ones it never delivered.
+  scheduleJob(
+    { name: "cashback-award-sweep", intervalMs: 10 * 60 * 1000, bootDelayMs: 90_000, jitterMs: 30_000, timeoutMs: 5 * 60_000 },
+    async () => {
+      const n = await cashbackEngine.sweepCashbackAwards();
+      if (n > 0) console.log(`[Cashback] sweep awarded ${n} purchase(s)`);
+    },
+  );
+  scheduleJob(
+    { name: "bill-reconcile", intervalMs: 10 * 60 * 1000, bootDelayMs: 30_000, jitterMs: 15_000, timeoutMs: 8 * 60_000, critical: true },
+    () => bills.reconcilePendingBills(),
+  );
 
   startVoucherReconciliation();
 
@@ -18322,8 +19086,10 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         })
         .catch((e: any) => console.warn(`[BillerLogos] ${label} failed:`, e?.message));
 
-    setTimeout(() => void runRefresh("Boot run"), 30_000);
-    setInterval(() => void runRefresh("Daily run"), 1000 * 60 * 60 * 24);
+    scheduleJob(
+      { name: "biller-logo-refresh", intervalMs: 24 * 60 * 60 * 1000, bootDelayMs: 30_000, jitterMs: 30_000, timeoutMs: 10 * 60_000 },
+      () => runRefresh("Scheduled run"),
+    );
   })();
 
   (function startCardMerchantResolution() {
@@ -18340,8 +19106,10 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         })
         .catch((e: any) => console.warn(`[CardMerchants] ${label} failed:`, e?.message));
 
-    setTimeout(() => void runResolve("Boot run"), 45_000);
-    setInterval(() => void runResolve("Hourly run"), 1000 * 60 * 60);
+    scheduleJob(
+      { name: "card-merchant-resolution", intervalMs: 60 * 60 * 1000, bootDelayMs: 45_000, jitterMs: 15_000, timeoutMs: 10 * 60_000 },
+      () => runResolve("Scheduled run"),
+    );
   })();
 
   (function startCardReconciliation() {
@@ -18365,16 +19133,9 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       );
 
     /*
-     * These four are on the durable scheduler because each one is about MONEY disagreeing with itself.
-     *
-     * Unlike the jobs fixed earlier, they were not starved — every one had a boot run, so a restart
-     * re-ran them rather than deferring them. Their problems were the other three: no persisted record
-     * of when a sweep last actually completed, no cross-instance lock (so two replicas duplicate every
-     * provider call and every finding), and a re-run on every single restart, which in a crash loop is a
-     * burst against the card issuer.
-     *
-     * `critical` on all four: a drift sweep that silently stops is the failure mode with no symptom —
-     * PulsePay and the issuer disagree about a balance and nothing says so.
+     * Money drift sweeps on the durable scheduler, for a persisted last-completed time, a
+     * cross-instance lock, and no burst against the card issuer during a crash loop. All `critical`,
+     * because a silently stopped drift sweep has no symptom.
      */
     scheduleJob(
       {
@@ -18443,20 +19204,19 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       () => runLedgerVerify("Scheduled run"),
     );
 
-    const VAS_PREPAID_INTERVAL_MS = 60 * 60 * 1000;
-    const runVasPrepaid = (label: string) =>
-      sweepVasPrepaid().catch((e: any) =>
-        console.error(`[VasPrepaid] ${label} failed:`, e?.message),
-      );
-    setTimeout(() => void runVasPrepaid("Boot run"), 210_000);
-    setInterval(() => void runVasPrepaid("Scheduled run"), VAS_PREPAID_INTERVAL_MS);
-
     console.log(
       "[CardRecon] funding reconciliation every 2 min; balance drift detection every 30 min; " +
         "deferred webhook replay every 20 s; wallet drift detection every 30 min; " +
-        "ledger verification every 30 min; VTpass prepaid reconciliation every 60 min.",
+        "ledger verification every 30 min.",
     );
   })();
+
+  /** True only while testing against 9PSB's sandbox host, never on live. */
+  const sandboxReturnsUnconfirmedTransfers = (): boolean => {
+    if ((process.env.PROVIDER_ENV ?? "").trim().toLowerCase() === "live") return false;
+    if ((process.env.SANDBOX_REFUND_UNRESOLVED_TRANSFERS ?? "true").trim().toLowerCase() === "false") return false;
+    return looksLikeSandboxUrl(process.env.PSB_BASE_URL || "http://102.216.128.75:9090");
+  };
 
   (function startTransferReconciliation() {
     const SETTLE_MINUTES = 10;
@@ -18464,10 +19224,16 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     const ESCALATE_MINUTES = 60;
 
     async function reconcilePendingTransfers() {
-      try {
-        const stale = await storage.getStalePendingTransfers(SETTLE_MINUTES);
-        if (stale.length === 0) return;
-        console.log(`[TransferRecon] Checking ${stale.length} stale pending transfer(s)`);
+      /*
+       * Failures are counted and rethrown at the end, so the job does not record SUCCESS while 9PSB
+       * is unreachable. Every transfer is still tried first.
+       */
+      let requeryFailures = 0;
+      let itemErrors = 0;
+      const stale = await storage.getStalePendingTransfers(SETTLE_MINUTES);
+      if (stale.length === 0) return;
+      console.log(`[TransferRecon] Checking ${stale.length} stale pending transfer(s)`);
+      {
 
         for (const t of stale) {
           const ageMin = (Date.now() - new Date(t.createdAt ?? Date.now()).getTime()) / 60000;
@@ -18489,6 +19255,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
                     ` (9PSB responseCode ${result.providerResponseCode}: ${result.providerMessage || "no message"})`;
                 }
               } catch (qErr: any) {
+                requeryFailures++;
+                console.warn(`[TransferRecon] Requery failed for transfer ${t.id}: ${qErr?.message}`);
                 if (ageMin >= ESCALATE_MINUTES) notifyAdminsOfStuckTransfer(t, Math.round(ageMin)).catch(() => {});
                 continue;
               }
@@ -18513,6 +19281,18 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
                   );
                   notifyAdminsOfStuckTransfer(t, Math.round(ageMin), true).catch(() => {});
                 }
+              } else if (ageMin >= ESCALATE_MINUTES && sandboxReturnsUnconfirmedTransfers()) {
+                /*
+                 * Sandbox testing only: a payout 9PSB has not confirmed within the hour is returned,
+                 * because sandbox money never leaves. Live keeps the human review below.
+                 * Turned off with SANDBOX_REFUND_UNRESOLVED_TRANSFERS=false.
+                 */
+                const outcome = await storage.autoReverseFailedTransfer(
+                  t.id,
+                  `9PSB sandbox did not confirm this transfer within ${ESCALATE_MINUTES} minutes. ` +
+                    `Returned automatically during sandbox testing.`,
+                );
+                console.log(`[TransferRecon] Sandbox transfer ${t.id} unconfirmed after ${Math.round(ageMin)}min → returned`, outcome);
               } else if (ageMin >= ESCALATE_MINUTES) {
                 console.warn(`[TransferRecon] Transfer ${t.id} still PENDING after ${Math.round(ageMin)}min — escalating to admins`);
                 notifyAdminsOfStuckTransfer(t, Math.round(ageMin)).catch(() => {});
@@ -18538,21 +19318,22 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
               }
             }
           } catch (innerErr: any) {
+            itemErrors++;
             console.error(`[TransferRecon] Error on transfer ${t.id}:`, innerErr.message);
           }
         }
-      } catch (err: any) {
-        console.error("[TransferRecon] Cron error:", err.message);
+      }
+      if (itemErrors > 0 || (requeryFailures > 0 && requeryFailures === stale.length)) {
+        throw new Error(
+          `[TransferRecon] pass incomplete: ${requeryFailures}/${stale.length} requeries failed, ` +
+            `${itemErrors} transfer(s) errored`,
+        );
       }
     }
 
     /*
-     * Raise a stuck transfer with the admins, once per transfer.
-     *
-     * The "once" used to be a `new Set<number>()` declared here. It was process-local, so a deploy
-     * or a crash emptied it and the next pass re-raised every still-pending transfer at severity
-     * `high` — including ones an admin was already working — and it could not deduplicate across
-     * two replicas at all. `stuck_escalated_at` on the row does both, and survives the restart.
+     * Raise a stuck transfer with the admins, once per transfer. `stuck_escalated_at` on the row
+     * deduplicates across restarts and replicas.
      */
     async function notifyAdminsOfStuckTransfer(t: any, ageMin: number, needsRefund = false) {
       if (needsRefund) return notifyAdminsTransferNeedsRefund(t);
@@ -18572,10 +19353,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         });
       } catch (err: any) {
         /*
-         * Give the claim back. Keeping it would mean this transfer is recorded as escalated while
-         * nobody was actually told — the claim would suppress every future attempt, and a customer
-         * whose money is in limbo would wait on an alert that no longer exists. A repeated alert is
-         * the acceptable failure here; a swallowed one is not.
+         * Give the claim back, otherwise the transfer is marked escalated with nobody told and
+         * future attempts are suppressed. A repeated alert is acceptable; a lost one is not.
          */
         await storage.releaseTransferStuckEscalation(t.id).catch(() => {});
         console.error(`[TransferRecon] Failed to raise stuck transfer ${t.id}, claim released:`, err?.message);
@@ -18584,13 +19363,9 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     }
 
     /*
-     * Customers who have been debited and are waiting for the provider to say what happened.
-     *
-     * This had NO boot run — a bare `setInterval`, so the first pass came five minutes after start-up
-     * and a restart inside that window pushed it out again. Five minutes is not the two weeks the Tier 2
-     * poll lost, but this is the money-out path: every pass either settles a transfer, returns money
-     * automatically on a confirmed failure, or escalates one that is stuck. It should not be the job
-     * that a deploy quietly delays.
+     * Customers who have been debited and are waiting for the provider's verdict. Each pass settles,
+     * auto-returns on a confirmed failure, or escalates a stuck transfer, so it runs on the scheduler
+     * with a boot run.
      */
     scheduleJob(
       {
@@ -18605,7 +19380,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     );
   })();
 
-  app.get("/api/admin/reconciliation", isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/reconciliation", isAdminMiddleware, requirePermission("financials.read"), async (req: any, res) => {
     try {
       const limit = Math.min(parseInt(req.query.limit as string) || 30, 90);
       const reports = await db.select().from(reconciliationReports).orderBy(desc(reconciliationReports.runDate)).limit(limit);
@@ -18625,10 +19400,12 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.get("/api/admin/export", isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/export", isExportAdminMiddleware, exportLimiter, async (req: any, res) => {
     try {
       const { type = "transactions", days = "30" } = req.query as Record<string, string>;
-      const since = new Date(Date.now() - parseInt(days) * 24 * 60 * 60 * 1000);
+      const periodDays = Math.min(Math.max(parseInt(days, 10) || 30, 1), MAX_EXPORT_DAYS);
+      const since = new Date(Date.now() - periodDays * 24 * 60 * 60 * 1000);
+      const csvCell = (v: unknown) => `"${neutraliseCsvFormula(String(v)).replace(/"/g, '""')}"`;
       let csvRows: string[] = [];
 
       if (type === "users") {
@@ -18637,7 +19414,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           kycTier: users.kycTier, isAdmin: users.isAdmin, createdAt: users.createdAt,
         }).from(users).orderBy(desc(users.createdAt)).limit(5000);
         csvRows = ["ID,Email,First Name,Last Name,KYC Tier,Is Admin,Created At",
-          ...rows.map(r => [r.id, r.email ?? "", r.firstName ?? "", r.lastName ?? "", r.kycTier, r.isAdmin ? "Yes" : "No", r.createdAt?.toISOString() ?? ""].map(v => `"${String(v).replace(/"/g, '""')}"`).join(","))];
+          ...rows.map(r => [r.id, r.email ?? "", r.firstName ?? "", r.lastName ?? "", r.kycTier, r.isAdmin ? "Yes" : "No", r.createdAt?.toISOString() ?? ""].map(csvCell).join(","))];
       } else if (type === "transactions") {
         const rows = await db.select({
           id: transactions.id, type: transactions.type, amount: transactions.amount,
@@ -18645,15 +19422,16 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           fromWalletId: transactions.fromWalletId, toWalletId: transactions.toWalletId,
         }).from(transactions).where(gte(transactions.createdAt, since)).orderBy(desc(transactions.createdAt)).limit(10000);
         csvRows = ["ID,Type,Amount (NGN),Status,Note,From Wallet,To Wallet,Created At",
-          ...rows.map(r => [r.id, r.type, parseFloat(r.amount).toFixed(2), r.status, r.note ?? "", r.fromWalletId ?? "", r.toWalletId ?? "", r.createdAt?.toISOString() ?? ""].map(v => `"${String(v).replace(/"/g, '""')}"`).join(","))];
+          ...rows.map(r => [r.id, r.type, parseFloat(r.amount).toFixed(2), r.status, r.note ?? "", r.fromWalletId ?? "", r.toWalletId ?? "", r.createdAt?.toISOString() ?? ""].map(csvCell).join(","))];
       } else if (type === "revenue") {
         const rows = await db.select().from(platformRevenue).where(gte(platformRevenue.createdAt, since)).orderBy(desc(platformRevenue.createdAt)).limit(10000);
         csvRows = ["ID,Type,Amount (NGN),Source,Description,Created At",
-          ...rows.map((r: any) => [r.id, r.type, parseFloat(r.amount).toFixed(2), r.sourceId ?? "", r.description ?? "", r.createdAt?.toISOString() ?? ""].map(v => `"${String(v).replace(/"/g, '""')}"`).join(","))];
+          ...rows.map((r: any) => [r.id, r.type, parseFloat(r.amount).toFixed(2), r.sourceId ?? "", r.description ?? "", r.createdAt?.toISOString() ?? ""].map(csvCell).join(","))];
       } else {
         { res.status(400).json({ message: "type must be users, transactions, or revenue" }); return; }
       }
 
+      await auditLog(req, "DATA_EXPORT", "export", type, { days: periodDays, rows: csvRows.length - 1 });
       const csv = csvRows.join("\n");
       const filename = `pulsepay-${type}-${new Date().toISOString().slice(0, 10)}.csv`;
       res.setHeader("Content-Type", "text/csv");
@@ -18710,6 +19488,26 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
       res.json({ valid: true, recipientName: invite.recipientName });
     } catch (e: any) { internalError(res, e); }
+  });
+
+  /**
+   * What a card top-up will cost before the customer pays: Flutterwave's own quote. The customer
+   * pays the processing fee on top (set on the Flutterwave account), so the wallet receives the
+   * full amount and the card is charged amount + fee.
+   */
+  app.get("/api/wallet/fund-card/fee", isAuthenticated, async (req: any, res) => {
+    const amount = Number(req.query.amount);
+    if (!Number.isFinite(amount) || amount < 100 || amount > 1_000_000) {
+      res.status(400).json({ message: "Enter an amount between ₦100 and ₦1,000,000." });
+      return;
+    }
+    try {
+      const q = await flutterwave.getCardCollectionFee(amount);
+      res.json({ amount, fee: q.fee, total: q.chargeAmount });
+    } catch (e: any) {
+      console.warn(`[fund-card/fee] quote unavailable: ${e?.message}`);
+      res.status(503).json({ code: "FEE_QUOTE_UNAVAILABLE", message: "Card fee is unavailable right now." });
+    }
   });
 
   app.post("/api/wallet/fund-card/initialize", isAuthenticated, checkSuspension, financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("wallet.fundCard"), async (req: any, res) => {
@@ -18831,7 +19629,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           }).catch(() => {});
           { res.status(403).json({ message: "Reference does not belong to this account." }); return; }
         }
-        creditAmount = verified.amount;
+        creditAmount = verified.creditableAmount ?? verified.amount;
         savedCard = verified.savedCard;
       }
 
@@ -18977,7 +19775,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           }); return; }
         }
 
-        const creditAmount = Number(charge.amount);
+        const creditAmount = creditableCardAmount(charge).credit;
         if (!Number.isFinite(creditAmount) || creditAmount <= 0) {
           console.error("[fund-card/charge-saved] provider returned an unusable amount for", reference);
           { res.status(503).json({ code: "CARD_FUNDING_UNAVAILABLE", message: "We couldn't complete that payment just now. Please try again." }); return; }
@@ -19241,10 +20039,13 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         }
       } catch (e: any) {
         console.error("[AccountLifecycle] Lifecycle run failed:", e?.message);
+        throw e;
       }
     };
-    setTimeout(runDeletionLifecycle, 60_000);
-    setInterval(runDeletionLifecycle, 6 * 60 * 60 * 1000);
+    scheduleJob(
+      { name: "account-deletion-lifecycle", intervalMs: 6 * 60 * 60 * 1000, bootDelayMs: 60_000, jitterMs: 30_000, timeoutMs: 10 * 60_000, critical: true },
+      runDeletionLifecycle,
+    );
   }
 
   app.get("/api/admin/retention-policy", isAdminMiddleware, (_req, res) => {
@@ -19394,6 +20195,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           u.bvn_verified, u.nin_verified,
           u.bvn_encrypted,
           u.kyc_tier, u.risk_rating, u.failed_verification_count,
+          u.pnd_restricted_at, u.pnd_reason,
           u.created_at
         FROM users u
         WHERE u.is_admin = FALSE AND u.is_super_admin = FALSE
@@ -19442,6 +20244,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         kycTier: u.kyc_tier,
         riskRating: u.risk_rating ?? "LOW",
         failedVerificationCount: u.failed_verification_count ?? 0,
+        pndRestrictedAt: u.pnd_restricted_at ?? null,
+        pndReason: u.pnd_reason ?? null,
         createdAt: u.created_at,
       }));
 
@@ -19475,24 +20279,79 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       }
 
       const adminId = getUserId(req) ?? "unknown";
-      await db.update(users).set({ riskRating, updatedAt: new Date() }).where(eq(users.id, id));
+      const actor = staffActorOf(req);
+      const [before] = await db
+        .select({ id: users.id, riskRating: users.riskRating, isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin })
+        .from(users)
+        .where(eq(users.id, id));
+      if (!before) { res.status(404).json({ message: "Customer not found." }); return; }
+      if (before.isSuperAdmin || isBootstrapSuperAdmin(id)) {
+        res.status(403).json({ code: "SUPER_ADMIN_TARGET_PROTECTED", message: "This account cannot be changed from compliance." });
+        return;
+      }
+
+      // Marked manual, so the automatic KYC recalculation no longer overwrites it.
+      const { setManualRiskRating } = await import("../compliance.js");
+      await setManualRiskRating({ userId: id, rating: riskRating, setBy: actor?.staffId ?? adminId });
+
+      /*
+       * BLOCKED stops money-out routes through enforceComplianceLimits, but the issuer authorises
+       * cards against their own balance, so the cards are frozen too. Lifting the block does not
+       * unfreeze them; a card admin does that from Cards.
+       */
+      let cardsFrozen = 0;
+      let cardsAwaitingIssuer = 0;
+      if (riskRating === "BLOCKED" && before.riskRating !== "BLOCKED") {
+        try {
+          const frozen = await cardLifecycle.freezeAllCardsForUser({
+            userId: id,
+            actorType: "ADMIN",
+            actorId: adminId,
+            reason: "ADMIN_RISK",
+            note: `Compliance block: ${String(reason).trim()}`,
+            ipAddress: getClientIp(req),
+          });
+          cardsFrozen = frozen.length;
+          cardsAwaitingIssuer = frozen.filter((f) => !f.ok).length;
+        } catch (err: any) {
+          console.error(`[Compliance] blocked ${id} but card freeze failed: ${err?.message ?? err}`);
+          cardsAwaitingIssuer = -1;
+        }
+      }
 
       await db.insert(complianceAuditLogs).values({
-        actorId: adminId,
+        actorId: actor?.staffId ?? adminId,
         actionType: "MANUAL_OVERRIDE",
         provider: "SYSTEM",
-        payload: JSON.stringify({ targetUserId: id, newRating: riskRating, reason }),
+        payload: JSON.stringify({
+          targetUserId: id,
+          previousRating: before.riskRating,
+          newRating: riskRating,
+          reason,
+          staffId: actor?.staffId ?? null,
+          staffName: actor?.name ?? null,
+          cardsFrozen,
+        }),
         severity: riskRating === "BLOCKED" ? "CRITICAL" : "WARNING",
       });
+      await auditLog(req, "COMPLIANCE_RISK_OVERRIDE", "user", id, { from: before.riskRating, to: riskRating, reason, cardsFrozen });
 
       logSecurityEvent("compliance_override", {
         userId: adminId,
         ipAddress: getClientIp(req),
         endpoint: req.path,
-        details: `Admin set risk_rating=${riskRating} for user ${id}: ${reason}`,
+        details: `${staffLabel(actor)} set risk_rating ${before.riskRating ?? "LOW"} → ${riskRating} for user ${id}: ${reason}`,
       });
 
-      res.json({ ok: true, riskRating });
+      const effect =
+        riskRating === "BLOCKED"
+          ? `Money-out is now refused on every payment route${cardsFrozen ? ` and ${cardsFrozen} card(s) were frozen` : ""}.` +
+            (cardsAwaitingIssuer > 0 ? ` ${cardsAwaitingIssuer} card(s) are not yet confirmed frozen at the issuer; retry is automatic.` : "") +
+            (cardsAwaitingIssuer === -1 ? " Card freeze FAILED — freeze the cards from Cards now." : "")
+          : before.riskRating === "BLOCKED"
+            ? "The block is lifted. Cards frozen by the block stay frozen until a card admin unfreezes them."
+            : "Recorded. The automatic KYC recalculation will no longer change this rating.";
+      res.json({ ok: true, riskRating, previousRating: before.riskRating, cardsFrozen, effect });
     } catch (e: any) {
       internalError(res, e);
     }
@@ -19732,6 +20591,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     email: String(req.staff?.email ?? "unknown"),
     role: String(req.staff?.role ?? adminRoleOf(req.staffFlags) ?? "CARD"),
     staffId: req.staff?.staffId ? String(req.staff.staffId) : null,
+    name: req.staff?.fullName ? String(req.staff.fullName) : null,
     ipAddress: getClientIp(req),
     userAgent: req.headers["user-agent"] ? String(req.headers["user-agent"]) : null,
   });
@@ -20730,6 +21590,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           return;
         }
         if (!req.file) { res.status(400).json({ message: "No document file uploaded" }); return; }
+        const fileProblem = validateDocumentBytes(req.file.buffer, req.file.originalname ?? "document");
+        if (fileProblem) { res.status(400).json({ code: fileProblem.code, message: fileProblem.message }); return; }
 
         const [application] = await db
           .select()
@@ -21269,12 +22131,55 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         note: typeof note === "string" && note.trim() ? note.trim() : null,
       });
 
+      /*
+       * RESTRICT applies Post No Debit: money-out refused everywhere, cards frozen, lifted only under
+       * dual control. A risk rating alone is read by no money route.
+       */
+      const actor = staffActorOf(req);
+      const setBy = actor?.staffId ?? adminId;
+      const { setManualRiskRating } = await import("../compliance.js");
+      let effect = "Review recorded. No change to the customer's account.";
       if (actionTaken === "BLOCK_USER") {
-        await db.update(users).set({ riskRating: "BLOCKED", updatedAt: new Date() }).where(eq(users.id, alert.userId));
+        await setManualRiskRating({ userId: alert.userId, rating: "BLOCKED", setBy });
+        const frozen = await cardLifecycle
+          .freezeAllCardsForUser({
+            userId: alert.userId,
+            actorType: "ADMIN",
+            actorId: adminId,
+            reason: "ADMIN_RISK",
+            note: `Fraud alert #${alertId}: ${outcome}`,
+            ipAddress: getClientIp(req),
+          })
+          .catch((err: any) => {
+            console.error(`[Fraud] blocked ${alert.userId} but card freeze failed: ${err?.message ?? err}`);
+            return null;
+          });
+        effect = frozen === null
+          ? "Customer BLOCKED (money-out refused). Card freeze FAILED — freeze the cards from Cards now."
+          : `Customer BLOCKED (money-out refused); ${frozen.length} card(s) frozen.`;
       } else if (actionTaken === "UNBLOCK_USER") {
-        await db.update(users).set({ riskRating: "LOW", failedVerificationCount: 0, updatedAt: new Date() }).where(eq(users.id, alert.userId));
+        await setManualRiskRating({ userId: alert.userId, rating: "LOW", setBy });
+        await db.update(users).set({ failedVerificationCount: 0 }).where(eq(users.id, alert.userId));
+        effect = "Block lifted. Cards frozen by the block stay frozen until a card admin unfreezes them.";
       } else if (actionTaken === "RESTRICT") {
-        await db.update(users).set({ riskRating: "HIGH", updatedAt: new Date() }).where(eq(users.id, alert.userId));
+        await setManualRiskRating({ userId: alert.userId, rating: "HIGH", setBy });
+        const [account] = await db
+          .select({ accountNumber: virtualAccounts.accountNumber })
+          .from(virtualAccounts)
+          .where(and(eq(virtualAccounts.userId, alert.userId), eq(virtualAccounts.isActive, true)))
+          .limit(1);
+        const { setPnd } = await import("../pnd.js");
+        const pnd = await setPnd({
+          userId: alert.userId,
+          restricted: true,
+          reason: `Fraud alert #${alertId} (${outcome})${typeof note === "string" && note.trim() ? `: ${note.trim()}` : ""}`,
+          actorId: setBy,
+          provider: "psb",
+          accountNumber: account?.accountNumber ?? null,
+        });
+        effect = pnd.alreadyInState
+          ? "Account was already under Post No Debit."
+          : `Post No Debit applied: money-out refused, ${pnd.cardsAffected} card(s) frozen. Lifting it needs a second approver.`;
       }
 
       await logComplianceAudit({
@@ -21286,7 +22191,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       });
       await auditLog(req, "FRAUD_ALERT_REVIEWED", "user", alert.userId, { alertId, outcome, actionTaken });
 
-      res.json({ ok: true, alertId, outcome, actionTaken });
+      res.json({ ok: true, alertId, outcome, actionTaken, effect });
     } catch (e: any) {
       internalError(res, e, "Could not record review");
     }
@@ -21553,6 +22458,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
 
 
+  // Per-instance liveness probe on a plain timer, because it checks the database the scheduler
+  // depends on.
   (() => {
     let failCount = 0;
     const CHECK_INTERVAL = 5 * 60 * 1000;
@@ -21567,7 +22474,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
             sendEmail({
               to: alertEmail,
               subject: "PulsePay is back online",
-              html: `<p>PulsePay recovered at ${new Date().toISOString()}. Database is responding normally.</p>`,
+              html: serviceStatusEmailHtml({ down: false }),
             }).catch(() => {});
           }
         }
@@ -21579,13 +22486,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           sendEmail({
             to: alertEmail,
             subject: "PulsePay is DOWN — database unreachable",
-            html: `
-              <h2 style="color:#dc2626">🚨 PulsePay Alert</h2>
-              <p><strong>Time:</strong> ${new Date().toISOString()}</p>
-              <p><strong>Issue:</strong> Database health check failed 3 times in a row.</p>
-              <p><strong>Error:</strong> ${err.message}</p>
-              <p>Check Railway dashboard immediately: <a href="https://railway.app">railway.app</a></p>
-            `,
+            html: serviceStatusEmailHtml({ down: true, error: err.message }),
           }).catch(() => {});
           failCount = 0;
         }

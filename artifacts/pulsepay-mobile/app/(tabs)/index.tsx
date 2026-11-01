@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   FlatList,
   Pressable,
+  TextInput,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -13,6 +14,7 @@ import { router } from 'expo-router';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { AppIcon } from '@/components/AppIcon';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
 import { api, ApiError } from '@/lib/api';
@@ -24,9 +26,10 @@ import {
   type VirtualAccountInfo,
 } from '@/hooks/useAccountNumber';
 import { BalanceCard } from '@/components/BalanceCard';
+import { ReducedLimitBanner } from '@/components/ReducedLimitBanner';
 import { DashboardSkeleton } from '@/components/DashboardSkeleton';
 import { PromoBanner } from '@/components/PromoBanner';
-import { UpdateReadyNotice } from '@/components/UpdateReadyNotice';
+import { LatestCarousel } from '@/components/LatestCarousel';
 import { DASHBOARD_QUERIES } from '@/lib/dashboardQueries';
 import {
   describeCacheAge,
@@ -42,7 +45,10 @@ import { unreadCount, type InboxNotification } from '@/lib/notificationsLogic';
 import { initials } from '@/lib/profileLogic';
 import { useClipboardAccountSuggestion } from '@/hooks/useClipboardAccountSuggestion';
 import { formatAccountForDisplay } from '@/lib/clipboardAccount';
+import { MenuGroup, MenuRow } from '@/components/MenuList';
 import {
+  filterServices,
+  HOME_SEARCH_ROWS,
   HOME_RECENT_TX_COUNT,
   hasHiddenQuickActions,
   hiddenQuickActionCount,
@@ -58,6 +64,9 @@ function HomeScreen() {
   const { user, hydratedCacheAgeMs } = useAuth();
   const [refreshing, setRefreshing] = useState(false);
   const [actionsExpanded, setActionsExpanded] = useState(false);
+  const [query, setQuery] = useState('');
+  const searching = query.trim().length > 0;
+  const results = searching ? filterServices(query, HOME_SEARCH_ROWS) : [];
 
   const [waitedPastBudget, setWaitedPastBudget] = useState(false);
   useEffect(() => {
@@ -95,10 +104,8 @@ function HomeScreen() {
   const account = useAccountNumber();
 
   /*
-   * The account number on the clipboard, offered the moment the customer lands here.
-   *
-   * `current: ''` because there is no input on this screen — eligibility is decided entirely by the
-   * parser and by excluding the customer's own number, which is the one they copy most often.
+   * Offer an account number from the clipboard. `current` is empty because this screen has no input;
+   * the parser decides eligibility and the customer's own number is excluded.
    */
   const clipboardAccount = useClipboardAccountSuggestion({
     current: '',
@@ -156,11 +163,19 @@ function HomeScreen() {
     revalidating: walletQ.isFetching,
   });
 
+  // The cashback balance shown under the main balance; failures just hide the line.
+  const cashbackQ = useQuery<{ balance: number; entries?: unknown[] }>({
+    queryKey: ['cashback'],
+    queryFn: () => api.get<{ balance: number; entries?: unknown[] }>('/api/cashback'),
+    staleTime: 60_000,
+    retry: false,
+  });
+
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await Promise.all([walletQ.refetch(), txQ.refetch()]);
+    await Promise.all([walletQ.refetch(), txQ.refetch(), cashbackQ.refetch()]);
     setRefreshing(false);
-  }, [walletQ, txQ]);
+  }, [walletQ, txQ, cashbackQ]);
 
   return (
     <ScrollView
@@ -171,65 +186,103 @@ function HomeScreen() {
       }
       showsVerticalScrollIndicator={false}
     >
-      {}
+      {/* Header row: avatar, search, notifications and help. */}
       <View style={styles.header}>
         <TouchableOpacity
           onPress={() => router.push('/account')}
           accessibilityRole="button"
-          accessibilityLabel="My account"
+          accessibilityLabel={(user?.kycTier ?? 0) >= 1 ? 'My account, verified' : 'My account'}
         >
-          <Avatar url={user?.profileImageUrl} size={40} fallback={initials(user ?? {})} radius={12} />
+          <Avatar url={user?.profileImageUrl} size={44} fallback={initials(user ?? {})} radius={22} />
+          {/* A verified tick once identity (BVN, Tier 1+) is confirmed, as banking apps show. */}
+          {(user?.kycTier ?? 0) >= 1 ? (
+            <View
+              style={[styles.verifiedTick, { backgroundColor: colors.primaryFill, borderColor: colors.background }]}
+              testID="home-verified-tick"
+              accessibilityLabel="Verified"
+            >
+              <Feather name="check" size={9} color="#FFFFFF" />
+            </View>
+          ) : null}
         </TouchableOpacity>
-        {}
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text
-            style={[styles.greeting, { color: colors.mutedForeground }]}
-            numberOfLines={1}
-            maxFontSizeMultiplier={1.2}
-          >
-            {getGreeting()}
-          </Text>
-          <Text
-            style={[styles.name, { color: colors.foreground }]}
-            numberOfLines={1}
-            maxFontSizeMultiplier={1.2}
-          >
-            {user?.firstName || 'Welcome'}
-          </Text>
+        <View style={[styles.search, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          <Feather name="search" size={17} color={colors.mutedForeground} />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search"
+            placeholderTextColor={colors.mutedForeground}
+            style={[styles.searchInput, { color: colors.foreground }]}
+            autoCorrect={false}
+            autoCapitalize="none"
+            returnKeyType="search"
+            accessibilityLabel="Search PulsePay"
+            testID="home-search"
+          />
+          {query.length > 0 ? (
+            <TouchableOpacity onPress={() => setQuery('')} hitSlop={8} accessibilityLabel="Clear search">
+              <Feather name="x" size={16} color={colors.mutedForeground} />
+            </TouchableOpacity>
+          ) : null}
         </View>
-        <View style={styles.headerBtns}>
-          {}
-          <TouchableOpacity
-            style={[styles.headerBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
-            onPress={() => router.push('/support')}
-            hitSlop={6}
-            activeOpacity={0.7}
-            accessibilityRole="button"
-            accessibilityLabel="PulsePay Support"
-          >
-            <Feather name="headphones" size={19} color={colors.foreground} />
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.headerBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
-            onPress={() => router.push('/notifications')}
-            hitSlop={6}
-            activeOpacity={0.7}
-            accessibilityRole="button"
-            accessibilityLabel={
-              unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'
-            }
-          >
-            <Feather name="bell" size={19} color={colors.foreground} />
-            {unread > 0 && (
-              <View style={[styles.badge, { backgroundColor: colors.primary, borderColor: colors.background }]}>
-                <Text style={styles.badgeText}>{unread > 9 ? '9+' : unread}</Text>
-              </View>
-            )}
-          </TouchableOpacity>
-        </View>
+        <TouchableOpacity
+          style={[styles.headerBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
+          onPress={() => router.push('/notifications')}
+          hitSlop={6}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel={
+            unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'
+          }
+        >
+          <Feather name="bell" size={19} color={colors.foreground} />
+          {unread > 0 && (
+            <View style={[styles.badge, { backgroundColor: colors.primary, borderColor: colors.card }]}>
+              <Text style={styles.badgeText}>{unread > 9 ? '9+' : unread}</Text>
+            </View>
+          )}
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.headerBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
+          onPress={() => router.push('/support')}
+          hitSlop={6}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel="PulsePay Support"
+        >
+          <Feather name="headphones" size={19} color={colors.foreground} />
+        </TouchableOpacity>
       </View>
 
-      {showSkeleton ? (
+      {/*
+        Searching replaces the dashboard with results from everywhere in the app (every Services
+        tile and every account screen), and clearing the field brings the dashboard back.
+      */}
+      {searching ? (
+        <View style={styles.results}>
+          {results.length === 0 ? (
+            <Text style={[styles.emptyText, styles.noResults, { color: colors.mutedForeground }]}>
+              Nothing matches &ldquo;{query.trim()}&rdquo;. Try a word like airtime, limit or help.
+            </Text>
+          ) : (
+            <MenuGroup testID="home-search-results">
+              {results.map((r, i) => (
+                <MenuRow
+                  key={r.route}
+                  icon={r.icon as keyof typeof Feather.glyphMap}
+                  label={r.label}
+                  description={r.section}
+                  onPress={() => {
+                    setQuery('');
+                    router.push(r.route as any);
+                  }}
+                  last={i === results.length - 1}
+                />
+              ))}
+            </MenuGroup>
+          )}
+        </View>
+      ) : showSkeleton ? (
         <DashboardSkeleton showBanner={reserveBanner} />
       ) : (
         <>
@@ -242,17 +295,19 @@ function HomeScreen() {
               resolvingAccount={resolveAccount.isPending}
               onRetryBalance={() => void walletQ.refetch()}
               lastUpdatedLabel={describeCacheAge(hydratedCacheAgeMs)}
+              updatedAt={walletQ.dataUpdatedAt}
+              onRefresh={() => void onRefresh()}
+              refreshing={refreshing}
+              cashback={cashbackQ.data?.balance ?? null}
+              onOpenCashback={() => router.push('/cashback')}
             />
 
+            <ReducedLimitBanner />
+
             {/*
-              "I copied a number, I opened the app" — answered here rather than only on the transfer
-              screen, because opening the app IS the moment somebody acts on a number they were sent.
-
-              This is a shortcut into the transfer flow, not a transfer. Tapping it opens the send
-              screen with the number filled, where the name lookup confirms who owns it before
-              anything can move — the same steps as typing it by hand, minus the typing.
-
-              Never the customer's own account number: see lib/clipboardAccount.ts.
+              Shortcut into the transfer flow with the copied number filled in; the name lookup still
+              confirms the owner before anything moves. Never the customer's own number (see
+              lib/clipboardAccount.ts).
             */}
             {clipboardAccount.suggestion ? (
               <View
@@ -273,10 +328,8 @@ function HomeScreen() {
                   testID="home-clipboard-suggestion"
                 >
                   {/*
-                    A bare glyph at full brand strength, not a tinted circle. `dashboardContrast`
-                    forbids tinting an icon surface with the icon's own colour on this screen — it
-                    washes out on one of the two themes — and a convenience row does not need the
-                    extra weight of a surface anyway.
+                    A bare glyph, not a tinted circle: `dashboardContrast` forbids tinting an icon
+                    surface with the icon's own colour on this screen.
                   */}
                   <Feather name="clipboard" size={18} color={colors.primary} />
                   <View style={{ flex: 1, minWidth: 0 }}>
@@ -301,16 +354,14 @@ function HomeScreen() {
               </View>
             ) : null}
 
-            {}
             <View>
-              {hasHiddenQuickActions() && (
-                <View style={styles.sectionHeader}>
-                  <Text style={[styles.sectionTitle, { color: colors.foreground }]}>
-                    Quick services
-                  </Text>
+              <View style={styles.sectionHeader}>
+                <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Quick Access</Text>
+                {hasHiddenQuickActions() && (
                   <TouchableOpacity
                     onPress={() => setActionsExpanded((v) => !v)}
                     activeOpacity={0.7}
+                    hitSlop={8}
                     accessibilityRole="button"
                     accessibilityState={{ expanded: actionsExpanded }}
                     accessibilityLabel={
@@ -319,92 +370,96 @@ function HomeScreen() {
                         : `Show all services, ${hiddenQuickActionCount()} more`
                     }
                   >
-                    <Text style={[styles.seeAll, { color: colors.primary }]}>
+                    <Text style={[styles.sectionAction, { color: colors.foreground }]}>
                       {actionsExpanded ? 'Show less' : 'See all'}
                     </Text>
                   </TouchableOpacity>
-                </View>
-              )}
+                )}
+              </View>
+              {/*
+                Four tiles per row. Each card is inset by 3 on each side, the 6px gutter that
+                quickActionLabels.test measures against.
+              */}
               <View style={styles.actions}>
-        {visibleQuickActions(actionsExpanded).map((a) => (
-          <TouchableOpacity
-            key={a.label}
-            style={styles.actionItem}
-            onPress={() => router.push(a.route as any)}
-            activeOpacity={0.75}
-          >
-            {}
-            <View
-              style={[
-                styles.actionIcon,
-                { backgroundColor: colors.card, borderColor: colors.border },
-              ]}
-            >
-              <Feather name={a.icon as keyof typeof Feather.glyphMap} size={23} color={colors.primary} />
-            </View>
-            {}
-            {}
-            <Text
-              style={[styles.actionLabel, { color: colors.foreground }]}
-              numberOfLines={2}
-              maxFontSizeMultiplier={1.15}
-            >
-              {a.label}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-
+                {visibleQuickActions(actionsExpanded).map((a) => (
+                  <TouchableOpacity
+                    key={a.label}
+                    style={styles.actionItem}
+                    onPress={() => router.push(a.route as any)}
+                    activeOpacity={0.75}
+                    accessibilityRole="button"
+                    accessibilityLabel={a.label}
+                  >
+                    <View
+                      style={[
+                        styles.actionTile,
+                        { backgroundColor: colors.card, borderColor: colors.border },
+                      ]}
+                    >
+                      <AppIcon name={a.icon as keyof typeof Feather.glyphMap} size={22} color={colors.foreground} />
+                      <Text
+                        style={[styles.actionLabel, { color: colors.foreground }]}
+                        numberOfLines={1}
+                        maxFontSizeMultiplier={1.15}
+                      >
+                        {a.label}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                ))}
+              </View>
             </View>
 
             {}
             <PromoBanner />
+            <LatestCarousel />
           </View>
 
           {}
-          <UpdateReadyNotice />
 
       {}
 
-      {}
       <View style={styles.section}>
         <View style={styles.sectionHeader}>
-          <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Recent activity</Text>
-          <TouchableOpacity onPress={() => router.push('/transactions')}>
-            <Text style={[styles.seeAll, { color: colors.primary }]}>See all</Text>
+          <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Transactions</Text>
+          <TouchableOpacity onPress={() => router.push('/transactions')} hitSlop={8} accessibilityRole="button">
+            <Text style={[styles.sectionAction, { color: colors.foreground }]}>View All</Text>
           </TouchableOpacity>
         </View>
 
-        {}
-        {txQ.data === undefined ? (
-          <View style={styles.empty}>
-            <Feather name="wifi-off" size={32} color={colors.mutedForeground} />
-            <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
-              We couldn&apos;t load your recent activity
-            </Text>
-            <TouchableOpacity onPress={() => void txQ.refetch()} accessibilityRole="button">
-              <Text style={[styles.seeAll, { color: colors.primary }]}>Try again</Text>
-            </TouchableOpacity>
-          </View>
-        ) : txQ.data.length === 0 ? (
-          <View style={styles.empty}>
-            <Feather name="inbox" size={36} color={colors.mutedForeground} />
-            <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
-              No transactions yet
-            </Text>
-          </View>
-        ) : (
-          (txQ.data ?? []).slice(0, HOME_RECENT_TX_COUNT).map((tx) => (
-            <TransactionItem
-              key={tx.id}
-              tx={tx}
-              myWalletId={walletQ.data?.id ?? null}
-              onPress={() =>
-                router.push({ pathname: '/transaction-detail', params: { id: String(tx.id) } })
-              }
-            />
-          ))
-        )}
+        <View style={[styles.group, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          {txQ.data === undefined ? (
+            <View style={styles.empty}>
+              <Feather name="wifi-off" size={28} color={colors.mutedForeground} />
+              <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
+                We couldn&apos;t load your recent activity
+              </Text>
+              <TouchableOpacity onPress={() => void txQ.refetch()} accessibilityRole="button">
+                <Text style={[styles.seeAll, { color: colors.primary }]}>Try again</Text>
+              </TouchableOpacity>
+            </View>
+          ) : txQ.data.length === 0 ? (
+            <View style={styles.empty}>
+              <Feather name="inbox" size={30} color={colors.mutedForeground} />
+              <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
+                No transactions yet
+              </Text>
+            </View>
+          ) : (
+            (txQ.data ?? []).slice(0, HOME_RECENT_TX_COUNT).map((tx, i, shown) => (
+              <TransactionItem
+                key={tx.id}
+                tx={tx}
+                myWalletId={walletQ.data?.id ?? null}
+                inset
+                last={i === shown.length - 1}
+                onPress={() =>
+                  router.push({ pathname: '/transaction-detail', params: { id: String(tx.id) } })
+                }
+              />
+            ))
+          )}
+        </View>
       </View>
 
         </>
@@ -415,35 +470,48 @@ function HomeScreen() {
   );
 }
 
-function getGreeting() {
-  const h = new Date().getHours();
-  if (h < 12) return 'Good morning';
-  if (h < 17) return 'Good afternoon';
-  return 'Good evening';
-}
-
 const styles = StyleSheet.create({
+  verifiedTick: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 17,
+    height: 17,
+    borderRadius: 9,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   flex: { flex: 1 },
-  content: { paddingHorizontal: 20, gap: 20 },
-  primarySections: { gap: 16 },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  avatarFallback: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  avatarInitials: { fontFamily: 'Outfit_700Bold', fontSize: 14 },
-  greeting: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 17 },
-  name: { fontFamily: 'Outfit_700Bold', fontSize: 22, lineHeight: 27, letterSpacing: -0.3 },
-  headerBtns: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  content: { paddingHorizontal: 16, gap: 24 },
+  primarySections: { gap: 20 },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  search: {
+    flex: 1,
+    minWidth: 0,
+    height: 44,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+  },
+  searchInput: { flex: 1, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, paddingVertical: 0 },
+  results: { gap: 12 },
+  noResults: { textAlign: 'center', paddingVertical: 24, lineHeight: 20 },
   headerBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 44,
+    height: 44,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
   },
   badge: {
     position: 'absolute',
-    top: 4,
-    right: 4,
+    top: 6,
+    right: 6,
     minWidth: 16,
     height: 16,
     borderRadius: 8,
@@ -453,34 +521,27 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   badgeText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 9, color: '#fff' },
-  balanceSkeleton: { height: 160 },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 16 },
-  actionItem: { alignItems: 'center', gap: 8, width: '25%' },
-  actionIcon: {
-    width: 56,
-    height: 56,
-    borderRadius: 18,
+  actions: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 6, marginHorizontal: -3 },
+  actionItem: { width: '25%' },
+  actionTile: {
+    marginHorizontal: 3,
+    aspectRatio: 1.05,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 10,
   },
   actionLabel: {
     fontFamily: 'PlusJakartaSans_500Medium',
     fontSize: 10,
-    letterSpacing: -0.1,
+    letterSpacing: 0,
     textAlign: 'center',
-    lineHeight: 14,
-    height: 28,
   },
-  section: { gap: 4 },
-  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingBottom: 8 },
-  /*
-   * The clipboard shortcut, directly under the balance.
-   *
-   * A card rather than a bare row, because on the home screen it has to read as an offer worth
-   * noticing — but no accent fill, because it is a convenience and must not compete with the balance
-   * or with anything that reports the customer's money.
-   */
+  section: { gap: 0 },
+  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingBottom: 12 },
+  group: { borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
+  // Clipboard shortcut card under the balance. No accent fill, so it does not compete with the balance.
   pasteCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -493,10 +554,10 @@ const styles = StyleSheet.create({
   pasteTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
   pasteSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, marginTop: 1 },
 
-  sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
-  seeAll: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
-  txSkeleton: { height: 56, marginBottom: 4 },
-  empty: { alignItems: 'center', gap: 8, paddingVertical: 32 },
+  sectionTitle: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 16 },
+  sectionAction: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 14 },
+  seeAll: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
+  empty: { alignItems: 'center', gap: 8, paddingVertical: 28 },
   emptyText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14 },
 });
 

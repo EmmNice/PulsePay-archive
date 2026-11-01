@@ -159,7 +159,7 @@ const styles = StyleSheet.create({
   container: { paddingHorizontal: 24, gap: 28, flexGrow: 1 },
   header: { alignItems: 'center', gap: 10 },
   icon: { width: 56, height: 56, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
-  title: { fontFamily: 'Outfit_700Bold', fontSize: 24, textAlign: 'center' },
+  title: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 24, textAlign: 'center' },
   subtitle: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', lineHeight: 20 },
   form: { gap: 18 },
   errorBox: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12, borderRadius: 10 },

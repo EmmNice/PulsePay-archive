@@ -93,7 +93,7 @@ describe("the cadence is described from the schedule columns", () => {
   it("returns nothing rather than guessing when the columns do not establish a cadence", () => {
     expect(describeCadence({ frequency: "weekly", executionDay: null, executionHour: 9 })).toBe("");
     expect(describeCadence({ frequency: "weekly", executionDay: 9, executionHour: 9 })).toBe("");
-    expect(describeCadence({ frequency: "monthly", executionDay: 31, executionHour: 9 })).toBe("");
+    expect(describeCadence({ frequency: "monthly", executionDay: 32, executionHour: 9 })).toBe("");
     expect(describeCadence({ frequency: "quarterly", executionHour: 9 })).toBe("");
     expect(describeCadence({ frequency: null })).toBe("");
   });
@@ -174,9 +174,8 @@ describe("the Auto Fund schedule answers how much and how often", () => {
 });
 
 describe("the current schedule is never inferred from the contribution history", () => {
-  // The failure this guards: a customer who moved from ₦5,000 every Friday to ₦10,000 every
-  // Monday has Friday contributions on record. Reading those would describe the arrangement
-  // they just replaced.
+  // A customer who moved from ₦5,000 on Fridays to ₦10,000 on Mondays still has Friday
+  // contributions on record, which describe the old arrangement.
   const movedFromFridayToMonday = {
     schedules: [schedule({ amountKobo: 1_000_000, executionDay: 1 })],
     occurrences: [
@@ -281,8 +280,7 @@ describe("vault progress is arithmetic on the vault's own figures", () => {
   });
 
   it("marks state so a broken or completed vault is not described as still saving", () => {
-    // The broken one carries a recent withdrawal date, because a vault withdrawn long ago is aged out
-    // of this list entirely — see the ageing suite below.
+    // The broken vault needs a recent withdrawal date; older withdrawals are aged out (see the ageing suite).
     const { vaults } = build({
       vaults: [
         vault({ id: 1, savedAmount: "300000.00", isCompleted: true }),

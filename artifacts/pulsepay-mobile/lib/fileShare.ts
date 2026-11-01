@@ -3,6 +3,7 @@ import * as Sharing from 'expo-sharing';
 
 import { apiDownload, ApiError } from './api';
 import { bytesToBase64, looksLikePdf } from './base64';
+import { withLockSuppressed } from '@/lib/lockSuppression';
 
 export type SavedFileResult =
   | { ok: true; uri: string; fileName: string }
@@ -11,10 +12,8 @@ export type SavedFileResult =
 const DIR = `${FileSystem.cacheDirectory ?? ''}downloads/`;
 
 /**
- * Download a file from the API, keep it in the app's cache, and open the share sheet — from which
- * the customer can save it to Files / Drive, open it in a viewer, or send it on.
- *
- * The bytes are the server's, untouched: a statement is never assembled on the phone.
+ * Download a file from the API into the app cache and open the share sheet.
+ * The bytes are the server's, unchanged; statements are never assembled on the phone.
  */
 export async function downloadAndShare(input: {
   path: string;
@@ -40,11 +39,11 @@ export async function downloadAndShare(input: {
     if (!(await Sharing.isAvailableAsync())) {
       return { ok: false, reason: 'UNAVAILABLE', message: 'Sharing is not available on this device.' };
     }
-    await Sharing.shareAsync(uri, {
+    await withLockSuppressed(() => Sharing.shareAsync(uri, {
       mimeType: file.contentType,
       dialogTitle: input.dialogTitle,
       ...(isPdf ? { UTI: 'com.adobe.pdf' } : {}),
-    });
+    }));
     return { ok: true, uri, fileName };
   } catch (e: unknown) {
     return {

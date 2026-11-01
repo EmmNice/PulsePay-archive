@@ -2,6 +2,12 @@ import { resolveDateOfBirth } from "./userDateOfBirth.js";
 
 export const SECRET_USER_FIELDS = [
   "passwordHash",
+  // Duress PIN / Emergency Lock (src/security/). The restriction is never sent in the user object:
+  // under duress nothing on the screen may change. The lock state comes from GET /api/security/protection.
+  "duressPinHash",
+  "duressPinSetAt",
+  "securityRestriction",
+  "securityRestrictedAt",
   "transferPinHash",
   "adminOtpCode",
   "adminOtpExpiresAt",

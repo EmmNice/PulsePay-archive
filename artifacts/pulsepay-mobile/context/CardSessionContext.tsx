@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import { AppState } from 'react-native';
 import { usePathname } from 'expo-router';
 
-const CARD_SECTION_PREFIXES = ['/cards', '/card-detail', '/create-card'] as const;
+const CARD_SECTION_PREFIXES = ['/cards', '/card-detail', '/create-card', '/card-usd-verify'] as const;
 export const CARD_SECTION_ROUTES = CARD_SECTION_PREFIXES;
 
 export function isCardSectionRoute(pathname: string | null | undefined): boolean {

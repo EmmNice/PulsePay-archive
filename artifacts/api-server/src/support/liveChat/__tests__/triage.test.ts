@@ -108,6 +108,18 @@ describe("support data minimisation", () => {
     expect(JSON.stringify(state)).not.toMatch(/1234|654321|hunter2|abc123def|4111111111111111/);
   });
 
+  it("leaves ordinary instructions about passwords and PINs readable", () => {
+    const reply = "On the sign-in screen, tap Reset password and follow the code sent to your email. Your PIN for transfers stays the same.";
+    expect(redactSupportText(reply)).toBe(reply);
+    expect(redactSupportText("my password is hunter2")).not.toContain("hunter2");
+    expect(redactSupportText("password: secret")).not.toContain("secret");
+  });
+
+  it("keeps paragraph breaks", () => {
+    expect(redactSupportText("Sure.\n\nWhat is the reference?")).toBe("Sure.\n\nWhat is the reference?");
+    expect(redactSupportText("a   b\n\n\n\nc")).toBe("a b\n\nc");
+  });
+
   it("rejects fabricated or invalid categories at escalation validation", () => {
     expect(() => escalationSnapshot({
       ...emptyTriage(),
@@ -118,5 +130,16 @@ describe("support data minimisation", () => {
       troubleshooting: ["Already retried"],
       handoverReason: "Test",
     })).toThrowError(TriageValidationError);
+  });
+});
+
+describe("what the agent can read", () => {
+  it("keeps account numbers, phone numbers and references the customer gives", () => {
+    const raw = "I sent 5000 to account 0123456789 (GTBank), my phone is 08031234567, ref PP-XFER-123456789012";
+    expect(redactSupportText(raw)).toBe(raw);
+  });
+
+  it("still hides a full card number, keeping the last four", () => {
+    expect(redactSupportText("card 4111 1111 1111 1111 was charged")).toBe("card [card ending 1111] was charged");
   });
 });

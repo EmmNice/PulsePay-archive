@@ -1,5 +1,6 @@
 import { Link, useLocation } from "wouter";
 import { useAuth } from "@/hooks/use-auth";
+import { standardAvatarUrl } from "@/lib/avatar";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { prefersDarkScheme, readLocal } from "@/lib/safeStorage";
@@ -53,7 +54,7 @@ function AvatarButton({ user, onClick }: { user: any; onClick: () => void }) {
       aria-label="Your account"
     >
       {user?.profileImageUrl ? (
-        <img src={user.profileImageUrl} alt="" className="h-full w-full object-cover" />
+        <img src={standardAvatarUrl(user.profileImageUrl)} alt="" className="h-full w-full object-cover" />
       ) : (
         <div className="flex h-full w-full items-center justify-center bg-primary-surface text-caption font-bold text-accent-foreground">
           {initials(
@@ -71,21 +72,9 @@ const THEME_KEY = "pulsepay-ui-theme";
 /**
  * The theme to render with, from storage or the OS preference.
  *
- * ## Why this reads through safeStorage
- *
- * It used to call `localStorage.getItem` and `window.matchMedia` directly, and it is called
- * from a `useState` initialiser — so it runs during the render of `Layout`, the component
- * that wraps every signed-in screen.
- *
- * Both of those calls throw in ordinary situations: Safari in a private window, Safari with
- * Lockdown Mode, any browser configured to block site data, and embedded webviews with DOM
- * storage disabled all raise `SecurityError` on the *access*, not on the read. A throw here
- * is not a lost colour preference — it is a throw during the shell's render, which means the
- * error boundary and a dead screen on every route, for every affected customer, with nothing
- * they can click to get past it.
- *
- * A display preference is worth nothing next to the app rendering at all, so an unavailable
- * store degrades to the OS preference, and an unavailable `matchMedia` degrades to light.
+ * Reads through safeStorage because `localStorage` and `matchMedia` can throw `SecurityError`
+ * (Safari private mode, Lockdown Mode, blocked site data, some webviews), and this runs during
+ * the render of the shell. Unavailable storage falls back to the OS preference, then to light.
  */
 function resolveTheme(): "dark" | "light" {
   const saved = readLocal(THEME_KEY);
@@ -111,102 +100,60 @@ export function Layout({
   children: React.ReactNode;
   title?: string;
   /**
-   * What the header's back arrow should do, when browser history is the wrong
-   * answer.
-   *
-   * Some screens navigate WITHIN themselves using component state rather than the
-   * router — the Cards page opens a card's detail view that way. On those,
-   * `window.history.back()` leaves the page entirely instead of returning to the
-   * previous view, so a second, in-page back button was added beside the header
-   * one. The result was two back affordances a step apart doing two different
-   * things, which is exactly as confusing as it sounds.
-   *
-   * Passing `onBack` lets the screen keep one back button that does the right
-   * thing at each depth.
+   * What the header's back arrow does, for screens that navigate within themselves using
+   * component state (e.g. the Cards detail view), where `window.history.back()` would leave the page.
    */
   onBack?: () => void;
   /**
-   * Render no back control at all.
-   *
-   * Distinct from omitting `onBack`, which does NOT hide the arrow — it falls back
-   * to `window.history.back()`. A few screens are deliberate dead ends until the
-   * customer finishes something: the forced PIN setup is the one this was added
-   * for, where leaving without a PIN is the outcome the screen exists to prevent.
-   * Those screens used to draw their own conditional arrow, which is how they ended
-   * up with two; now they say so here instead.
+   * Render no back control at all, for screens the customer must finish first (e.g. forced PIN setup).
+   * Omitting `onBack` does not hide the arrow; it falls back to `window.history.back()`.
    */
   hideBack?: boolean;
   /**
-   * Let the page own its own scrolling instead of scrolling with the document.
-   *
-   * The default shell is a document-height column: the header is `sticky`, the nav
-   * is `fixed`, and everything between scrolls as one page. That is right for a
-   * list of transactions and wrong for a chat, where the composer and the summary
-   * must stay put while only the message list moves. `sticky` cannot deliver that
-   * — it still travels once its container scrolls past.
-   *
-   * With `fill`, the shell is pinned to the viewport (`100dvh`, which accounts for
-   * mobile browser chrome and the keyboard where `100vh` does not) and the content
-   * area becomes a non-scrolling flex box. The page then decides which of its own
-   * regions scrolls.
+   * Let the page own its scrolling instead of scrolling with the document, e.g. a chat where only
+   * the message list moves. The shell is pinned to `100dvh` (which, unlike `100vh`, accounts for
+   * mobile browser chrome and the keyboard) and the content area does not scroll.
    */
   fill?: boolean;
   /**
-   * Let the page render the top bar itself instead of the shell's.
-   *
-   * The shell bar is back + page title + notifications, which is right for a screen
-   * whose identity IS its title. It is wrong for Fin: that screen needs an avatar, a
-   * name, a subtitle and a history action in the same bar, and stacking its own header
-   * beneath the shell's produced two bars, the word "Fin" twice, and 199px of fixed
-   * furniture above the first message — 35% of a 568px-tall phone before any
-   * conversation appeared.
-   *
-   * The page taking the bar over must therefore carry the back affordance itself; the
-   * shell no longer provides one.
+   * Let the page render the top bar itself instead of the shell's (used by Fin, which needs an
+   * avatar, subtitle and history action). The page must then provide its own back control.
    */
   ownHeader?: boolean;
 }) {
-  // Layout renders no sign-out control — that lives in Services. `logout` used
-  // to be destructured here and never used.
+  // No sign-out control here; that lives in Services.
   const { user } = useAuth();
   const { theme } = useTheme();
 
-  // activeTheme drives the class on this layout div AND keeps <html> in sync.
-  // Initialised directly from localStorage so the very first render is correct.
+  // activeTheme drives the class on this layout div and keeps <html> in sync.
+  // Initialised from storage so the first render is correct.
   const [activeTheme, setActiveTheme] = useState<"dark" | "light">(resolveTheme);
 
   const [location, navigate] = useLocation();
-  // Track previous in-app location so back button always returns within the app
+  // Track previous in-app location so the back button stays within the app.
   const prevLocation = useRef<string>("/");
   const prevPrevLocation = useRef<string>("/");
 
-  // ── Guard 0: synchronous pre-paint stamp ────────────────────────────────────
-  // useLayoutEffect fires synchronously BEFORE the browser paints anything.
-  // This eliminates the white flash that happens when useEffect fires too late.
-  // Runs whenever activeTheme changes (including the very first mount).
+  // Apply the theme before paint to avoid a white flash.
   useLayoutEffect(() => {
     applyTheme(activeTheme);
   }, [activeTheme]);
 
-  // ── Guard 1: re-sync on every route transition ──────────────────────────────
-  // Fires whenever location changes — reads localStorage directly so a route
-  // switch can never "forget" the user's saved preference.
+  // Re-read the saved theme on every route change.
   useEffect(() => {
     const next = resolveTheme();
     setActiveTheme(next);
     applyTheme(next);
   }, [location]);
 
-  // ── Guard 2: immediate response to ThemeProvider toggle ─────────────────────
-  // Fires when the user hits the toggle (theme context value changes).
+  // Respond immediately to the ThemeProvider toggle.
   useEffect(() => {
     const next = resolveTheme();
     setActiveTheme(next);
     applyTheme(next);
   }, [theme]);
 
-  // ── Guard 3: cross-tab sync ──────────────────────────────────────────────────
-  // Keeps all open tabs in sync when localStorage is written from another tab.
+  // Sync the theme when another tab writes it.
   useEffect(() => {
     const handler = (e: StorageEvent) => {
       if (e.key !== THEME_KEY) return;
@@ -232,16 +179,8 @@ export function Layout({
 
   const { toast } = useToast();
   /*
-   * The dropdown list, and the source for the new-notification toasts below.
-   *
-   * `?limit=15` — this fetched fifty full rows, including every notification BODY, and
-   * re-fetched on a 30-second interval for the entire session on EVERY authenticated page,
-   * because `Layout` wraps all of them. That made it the steadiest background drain in the
-   * product. The dropdown renders a handful and the toast listener only cares about items
-   * that have just arrived, so the other thirty-five rows were downloaded to be ignored.
-   *
-   * 60 s rather than 30 s: a notification is not time-critical, and anything genuinely
-   * urgent arrives by push.
+   * The dropdown list, and the source for new-notification toasts.
+   * `?limit=15` and a 60 s poll, because `Layout` wraps every signed-in page. Urgent items arrive by push.
    */
   const { data: notifs = [] } = useQuery<any[]>({
     queryKey: ["/api/notifications", { limit: 15 }],
@@ -250,18 +189,8 @@ export function Layout({
       return res.json();
     },
     /*
-     * Force an array, whatever the endpoint actually returned.
-     *
-     * The `= []` default only applies while `data` is undefined. Once a response arrives,
-     * `data` is whatever the body parsed to — and this code then calls `.length`, `.forEach`
-     * and `.filter` on it in four places. A body that is an object rather than an array
-     * (an error envelope served with a 200, a future response wrapped as `{ items: [...] }`,
-     * anything a proxy or captive portal injects) therefore throws `TypeError` inside
-     * `Layout` — the shell that wraps every signed-in screen — so a malformed notifications
-     * response takes down the whole app rather than emptying one dropdown.
-     *
-     * Normalising in `select` rather than at each use site means the type and the runtime
-     * value agree from here on, so no later reader has to remember this.
+     * Force an array whatever the endpoint returned. A non-array body (error envelope with 200,
+     * proxy injection) would otherwise throw inside the shell and take down every screen.
      */
     select: (data) => (Array.isArray(data) ? data : []),
     enabled: !!user,
@@ -270,11 +199,8 @@ export function Layout({
   });
 
   /*
-   * The badge number comes from the server, not from counting the list.
-   *
-   * Counting the fetched page was also WRONG once a customer had more unread items than
-   * the page held — it silently capped the badge at the page size. A `COUNT(*)` against
-   * the `(user_id, created_at DESC)` index is both cheaper and correct.
+   * The badge count comes from the server, since counting the fetched page would cap it at the
+   * page size. The `(user_id, created_at DESC)` index makes the count cheap.
    */
   const { data: unreadData } = useQuery<{ count: number }>({
     queryKey: ["/api/notifications/unread-count"],
@@ -289,15 +215,9 @@ export function Layout({
   const unreadCount = unreadData?.count ?? 0;
 
   /*
-   * Show a toast handed over from before a full page load.
-   *
-   * Sign-in replaces the document rather than navigating within it, because that is the
-   * only reliable way to guarantee the previous customer's cached data cannot be rendered
-   * to the next one (see the note in `Login.tsx`). The cost is that a toast queued just
-   * before the navigation is discarded with the old JS heap — and one of those messages
-   * carries a regulatory limit the customer needs to know about.
-   *
-   * Read once and removed, so it cannot re-appear on the next navigation.
+   * Show a toast handed over from before a full page load. Sign-in replaces the document so the
+   * previous customer's cached data cannot render (see `Login.tsx`), which discards queued toasts;
+   * one of them carries a regulatory limit. Read once and removed.
    */
   useEffect(() => {
     let pending: { title?: string; description?: string } | null = null;
@@ -308,32 +228,31 @@ export function Layout({
         sessionStorage.removeItem("pulsepay_pending_toast");
       }
     } catch (_) {
-      /* Unparseable or storage unavailable — nothing to show, and nothing to clean up. */
+      /* Unparseable or storage unavailable: nothing to show or clean up. */
     }
     if (pending?.title) toast({ title: pending.title, description: pending.description });
   }, []);
 
-  // ── Real-time in-app toast listener ─────────────────────────────────────────
-  // Maps notification type → toast variant
+  // Real-time in-app toasts. Maps notification type to toast variant.
   const notifVariantMap: Record<string, "default" | "success" | "warning" | "destructive"> = {
     info:    "default",
     success: "success",
     warning: "warning",
     alert:   "destructive",
   };
-  // Track IDs already shown to avoid re-toasting on re-renders
+  // IDs already shown, to avoid re-toasting on re-renders.
   const seenNotifIds = useRef<Set<number>>(new Set());
   const isFirstLoad   = useRef(true);
 
   useEffect(() => {
     if (!notifs || notifs.length === 0) return;
     if (isFirstLoad.current) {
-      // First paint: mark all existing notifications as seen — do not toast them
+      // First paint: mark existing notifications as seen without toasting them.
       notifs.forEach((n: any) => seenNotifIds.current.add(n.id));
       isFirstLoad.current = false;
       return;
     }
-    // Subsequent polls: find new unread notifications not yet shown
+    // Later polls: find new unread notifications not yet shown.
     const fresh = notifs.filter((n: any) => !n.isRead && !seenNotifIds.current.has(n.id));
     fresh.forEach((n: any) => {
       seenNotifIds.current.add(n.id);
@@ -346,13 +265,8 @@ export function Layout({
   }, [notifs]);
 
   /*
-   * Refresh the dropdown list AND this badge.
-   *
-   * Every mutation below invalidated only `["/api/notifications"]`. That prefix-matches the
-   * dropdown's `["/api/notifications", { limit: 15 }]`, so the LIST refreshed — but it does not
-   * match `["/api/notifications/unread-count"]`, which is what the badge three lines above
-   * actually reads. The number in the corner therefore survived every action in the app until
-   * its own 60-second poll replaced it.
+   * Refresh both the dropdown list and the badge. `["/api/notifications"]` prefix-matches the list
+   * key but not `["/api/notifications/unread-count"]`.
    */
   const refreshNotifications = () => {
     void queryClient.invalidateQueries({ queryKey: ["/api/notifications"] });
@@ -378,16 +292,8 @@ export function Layout({
     setNotifOpen(true);
     if (unreadCount > 0) {
       /*
-       * Clear the badge optimistically.
-       *
-       * This used to write `setQueryData(["/api/notifications"], …)` and claim in a comment
-       * that it made "the badge clear instantly". It did neither. `setQueryData` is an
-       * EXACT-key write, so it created a separate unused cache entry rather than updating the
-       * dropdown's `["/api/notifications", { limit: 15 }]`; and the badge does not read that
-       * key at all. So the one thing the comment promised was the one thing it could not do.
-       *
-       * Writing the count directly is what actually clears it, and `refreshNotifications` in
-       * the mutation then lets the server's figure settle it.
+       * Clear the badge optimistically by writing the count key directly. `setQueryData` matches
+       * exact keys only; `refreshNotifications` then settles the server's figure.
        */
       queryClient.setQueryData<{ count: number }>(["/api/notifications/unread-count"], { count: 0 });
       queryClient.setQueryData<any[]>(["/api/notifications", { limit: 15 }], (old = []) =>
@@ -402,18 +308,17 @@ export function Layout({
     <div
       className={`${activeTheme} bg-background flex flex-col ${
         fill
-          // Pinned to the viewport so nothing between the header and the nav can
-          // scroll the document. `min-h-0` lets the flex child shrink, which is
-          // what allows an inner region to be the scroller.
+          // Pinned to the viewport so the document cannot scroll. `min-h-0` lets
+          // the flex child shrink so an inner region can be the scroller.
           ? "h-[100dvh] overflow-hidden"
           : "min-h-screen"
       }`}
     >
-      {/* ── Top Header ── */}
+      {/* Top header */}
       {!ownHeader && (
       <header className="sticky top-0 z-40 flex h-14 items-center border-b border-border bg-background px-4">
         {isHome ? (
-          /* Home: Avatar LEFT → greeting · AI chat + Bell RIGHT */
+          /* Home: avatar left, greeting, AI chat and bell right. */
           <>
             {user && (
               <AvatarButton user={user} onClick={() => navigate(ACCOUNT_PATH)} />
@@ -451,7 +356,7 @@ export function Layout({
             </div>
           </>
         ) : (
-          /* Sub-pages: Back + title LEFT, Bell RIGHT */
+          /* Sub-pages: back and title left, bell right. */
           <>
             <div className="flex items-center gap-2 flex-1 min-w-0">
               {!hideBack && (
@@ -484,19 +389,16 @@ export function Layout({
       </header>
       )}
 
-      {/* ── Page Content ── */}
+      {/* Page content */}
       {/*
-        * `fill` pages get no padding and no bottom inset: they lay out their own
-        * regions and are responsible for clearing the fixed nav themselves, because
-        * only they know which part should sit above it.
-        */}
+        `fill` pages get no padding or bottom inset; they lay out their own regions and clear
+        the fixed nav themselves.
+      */}
       <main className={fill ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "flex-1 p-4 pb-24"}>
         {children}
       </main>
 
-      {/* ── Bottom Navigation ──
-          Five primary destinations. Every deeper page maps back to the tab that
-          owns it via activeTabFor(), so the bar always shows where you are. */}
+      {/* Bottom navigation: five primary tabs. Deeper pages map to their tab via activeTabFor(). */}
       <nav
         className="fixed bottom-0 left-0 right-0 z-40 h-16 border-t border-border bg-card px-1 safe-area-pb"
         aria-label="Primary"
@@ -521,9 +423,8 @@ export function Layout({
                     />
                   )}
                   {/*
-                    A tab may supply a distinct selected mark. Only Fin does: it is a brand
-                    logo rather than a stroke glyph, and a logo's selected state is the
-                    solid version of itself, not the same outline in a different colour.
+                    A tab may supply a distinct selected icon. Only Fin does, because its logo's
+                    selected state is a solid version rather than a recoloured outline.
                   */}
                   {(() => {
                     const Icon = isActive && tab.activeIcon ? tab.activeIcon : tab.icon;
@@ -537,7 +438,7 @@ export function Layout({
         </div>
       </nav>
 
-      {/* ── Notifications Sheet ── */}
+      {/* Notifications sheet */}
       <Sheet open={notifOpen} onOpenChange={setNotifOpen}>
         <SheetContent side="bottom" className="rounded-t-3xl pb-8 px-0 border-t border-border/50 max-h-[88vh] flex flex-col" aria-describedby={undefined}>
           <SheetTitle className="sr-only">Notifications</SheetTitle>

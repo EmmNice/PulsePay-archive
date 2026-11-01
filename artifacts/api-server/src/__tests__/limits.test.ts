@@ -35,25 +35,21 @@ const USER = "u1";
 
 beforeAll(async () => {
   await client.exec(`
-    CREATE TABLE users (
+    CREATE TABLE users (security_restriction text, duress_pin_hash text, 
       id text PRIMARY KEY,
       kyc_tier integer NOT NULL DEFAULT 0,
-      -- assertSpendWithinLimits reads this to decide whether business (unlimited)
-      -- limits apply. Defaults to INDIVIDUAL, so every case here is tier-limited.
+      -- Decides whether business (unlimited) limits apply. INDIVIDUAL by default, so
+      -- every case here is tier-limited.
       account_type text NOT NULL DEFAULT 'INDIVIDUAL',
       reactivation_limit_until timestamp,
-      -- Money-out restrictions, all read by assertSpendWithinLimits inside the
-      -- debit transaction. Present here so the fixture matches the columns the
-      -- production check actually selects.
+      -- Money-out restrictions read by assertSpendWithinLimits inside the debit transaction.
       account_locked_until timestamp,
       is_manually_locked boolean NOT NULL DEFAULT false,
-      -- Post No Debit. Mirrors migrate_pnd.ts. Present because assertSpendWithinLimits and
-      -- enforceKycLimits both name this column in their in-transaction read, so its absence
-      -- fails the query rather than the limit check — an error nowhere near the code under test.
+      -- Post No Debit, from migrate_pnd.ts. assertSpendWithinLimits and enforceKycLimits
+      -- both select it inside the transaction.
       pnd_restricted_at timestamp,
-      -- The Premium VIP per-user grant. assertSpendWithinLimits selects these INSIDE the debit
-      -- transaction, so a users table without them fails every debit, not just a VIP's.
-      -- (No backticks here: this SQL lives in a template literal, and one would end it.)
+      -- Premium VIP per-user grant. assertSpendWithinLimits selects these inside the debit
+      -- transaction, so without them every debit fails. No backticks in this SQL.
       premium_vip_daily_ngn numeric(14,2),
       premium_vip_per_txn_ngn numeric(14,2),
       premium_vip_balance_uncapped boolean NOT NULL DEFAULT false,
@@ -235,14 +231,44 @@ describe("daily spend measurement", () => {
     expect(await sumDailySpend(testDb as any, W)).toBe(750);
   });
 
-  it("ignores rows that are not completed", async () => {
+  it("counts money in flight (pending, processing) and ignores money that came back (failed, refunded, cancelled, abandoned)", async () => {
     await client.exec(`
       INSERT INTO transactions (from_wallet_id, amount, type, status)
-      VALUES (${W}, 9000.00, 'airtime', 'pending'),
+      VALUES (${W}, 9000.00, 'bank_transfer', 'pending'),
+             (${W}, 400.00,  'airtime', 'processing'),
              (${W}, 9000.00, 'airtime', 'failed'),
+             (${W}, 9000.00, 'airtime', 'refunded'),
+             (${W}, 9000.00, 'airtime', 'cancelled'),
+             (${W}, 9000.00, 'airtime', 'abandoned'),
              (${W}, 100.00,  'airtime', 'completed');
     `);
-    expect(await sumDailySpend(testDb as any, W)).toBe(100);
+    expect(await sumDailySpend(testDb as any, W)).toBe(9500);
+  });
+
+  it("the binding check refuses a transfer once unconfirmed transfers already fill the daily cap", async () => {
+    const sendPending = async (amount: number): Promise<"ok" | "limit"> => {
+      try {
+        await testDb.transaction(async (tx) => {
+          await assertSpendWithinLimits(tx, { userId: USER, walletId: W, amount });
+          await tx.execute(
+            sql`INSERT INTO transactions (from_wallet_id, amount, type, direction, status)
+                VALUES (${W}, ${amount}, 'bank_transfer', 'DEBIT', 'pending')`,
+          );
+        });
+        return "ok";
+      } catch (e) {
+        if (e instanceof LimitExceededError) return "limit";
+        throw e;
+      }
+    };
+
+    const daily = TIER_LIMITS[1].daily;
+    const results: Array<"ok" | "limit"> = [];
+    for (let i = 0; i < 8; i += 1) results.push(await sendPending(10_000));
+
+    expect(results.filter((r) => r === "ok")).toHaveLength(daily / 10_000);
+    expect(results.slice(daily / 10_000).every((r) => r === "limit")).toBe(true);
+    expect(await sumDailySpend(testDb as any, W)).toBe(daily);
   });
 
   it("ignores rows older than the rolling 24-hour window", async () => {

@@ -5,6 +5,7 @@ import { Feather } from '@expo/vector-icons';
 import { useAuth } from '@/context/AuthContext';
 import { registrationHref, registrationStop } from '@/lib/registrationGate';
 import { useColors } from '@/hooks/useColors';
+import { TopLoadingBar } from '@/components/TopLoadingBar';
 import { runProbes } from '@/lib/diagnostics';
 import {
   classify,
@@ -41,7 +42,9 @@ export default function Index() {
   return <Redirect href="/(tabs)" />;
 }
 
-const LAUNCH_WAIT_DISCLOSE_MS = 1500;
+// The progress line shows from the start, so the text waits longer. A cold launch often makes two
+// server trips (token refresh, then session check), which routinely exceeds 1.5 seconds.
+const LAUNCH_WAIT_DISCLOSE_MS = 4000;
 
 function LaunchWait() {
   const colors = useColors();
@@ -53,11 +56,16 @@ function LaunchWait() {
   }, []);
 
   if (!disclose) {
-    return <View style={{ flex: 1, backgroundColor: colors.background }} />;
+    return (
+      <View style={{ flex: 1, backgroundColor: colors.background }}>
+        <TopLoadingBar visible />
+      </View>
+    );
   }
 
   return (
     <View style={[styles.wrap, { backgroundColor: colors.background }]}>
+      <TopLoadingBar visible />
       {}
       <Text style={[styles.waitTitle, { color: colors.foreground }]}>Still connecting…</Text>
       <Text style={[styles.body, { color: colors.mutedForeground }]}>
@@ -107,6 +115,10 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
 
   const attempt = async () => {
     if (retrying || waitSeconds > 0) return;
+    await runAttempt();
+  };
+  const runAttempt = async () => {
+    if (retrying) return;
     setRetrying(true);
     try {
       await onRetry();
@@ -118,12 +130,26 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
     );
     void diagnose();
   };
+  const attemptRef = useRef(runAttempt);
+  attemptRef.current = runAttempt;
+
+  // Retry automatically, since on slow networks the next try usually succeeds. First retry after
+  // 2 seconds, backing off to 30 seconds; manual Retry still works.
+  useEffect(() => {
+    setBackoff((current) => (current.failures === 0 ? afterFailedRetry(current, Date.now()) : current));
+  }, []);
+  useEffect(() => {
+    if (retrying || backoff.failures === 0) return;
+    const timer = setTimeout(() => void attemptRef.current(), Math.max(0, backoff.readyAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [backoff, retrying]);
 
   return (
     <View style={[styles.wrap, { backgroundColor: colors.background }]}>
+      <TopLoadingBar visible={retrying} />
       {}
-      <View style={[styles.iconWrap, { backgroundColor: `${colors.warning}18` }]}>
-        <Feather name={sessionRecoveryIconFor(verdict)} size={30} color={colors.warning} />
+      <View style={[styles.iconWrap, { backgroundColor: colors.secondary }]}>
+        <Feather name={sessionRecoveryIconFor(verdict)} size={30} color={colors.primaryFill} />
       </View>
       {}
       <Text style={[styles.title, { color: colors.foreground }]}>
@@ -134,7 +160,7 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
         {verdict ? sessionRecoveryBodyFor(verdict) : 'Checking your connection…'}
       </Text>
       <TouchableOpacity
-        onPress={attempt}
+        onPress={() => void attempt()}
         disabled={retrying || waitSeconds > 0}
         testID="button-retry-session"
         accessibilityRole="button"
@@ -142,21 +168,19 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
         style={[
           styles.button,
           {
-            backgroundColor: colors.primary,
+            backgroundColor: colors.primaryFill,
             borderRadius: colors.radius,
-            opacity: retrying || waitSeconds > 0 ? 0.6 : 1,
+            opacity: retrying || waitSeconds > 0 ? 0.75 : 1,
           },
         ]}
       >
         {}
-        <Text style={[styles.buttonText, { color: colors.primaryForeground }]}>
+        <Text style={[styles.buttonText, { color: '#FFFFFF' }]}>
           {retryButtonLabel({ retrying, waitSeconds })}
         </Text>
       </TouchableOpacity>
       {/*
-        No "Contact Support" here. This screen means the app cannot reach PulsePay — almost always
-        no connection — and the in-app support centre needs that same connection, so the link opened
-        a screen of spinners. Retry is the one action that can work from here.
+        No "Contact Support" link: in-app support needs the same connection that has failed.
       */}
     </View>
   );
@@ -164,19 +188,19 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
 
 const styles = StyleSheet.create({
   wrap: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32, gap: 14 },
-  iconWrap: { width: 64, height: 64, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
-  title: { fontFamily: 'Outfit_700Bold', fontSize: 22, letterSpacing: -0.4, textAlign: 'center' },
-  waitTitle: { fontFamily: 'Outfit_700Bold', fontSize: 18, letterSpacing: -0.3, textAlign: 'center' },
+  iconWrap: { width: 72, height: 72, borderRadius: 36, alignItems: 'center', justifyContent: 'center' },
+  title: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 22, letterSpacing: 0, textAlign: 'center' },
+  waitTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 18, letterSpacing: 0, textAlign: 'center' },
   body: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, lineHeight: 21, textAlign: 'center' },
   button: {
-    marginTop: 10,
-    minWidth: 200,
+    marginTop: 18,
+    alignSelf: 'stretch',
     height: 52,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 24,
   },
-  buttonText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
+  buttonText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 16 },
   secondary: { paddingVertical: 10, paddingHorizontal: 16 },
   secondaryText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
 });

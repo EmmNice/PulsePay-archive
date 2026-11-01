@@ -37,16 +37,8 @@ interface VaultSaving {
 /**
  * A vault withdrawal in flight, as `GET /api/vault/payouts` sends it.
  *
- * A withdrawal is no longer instant: the money leaves the vault, waits thirty minutes, and is
- * then credited — and until it settles the customer can cancel and get the principal back. That
- * window is the whole anti-fraud point of the delay, so this list is not decoration. Without it
- * a withdrawn vault reads ₦0.00 with nothing in the wallet accounting for the difference, which
- * is indistinguishable from money having gone missing.
- *
- * `cancellable` and `minutesRemaining` are computed SERVER-SIDE, on purpose. Deriving them here
- * from `availableAt` against the browser clock would show a Cancel button the server refuses
- * (clock behind) or hide one that would have worked (clock ahead) — and the second costs the
- * customer their savings in the exact case this exists for.
+ * Withdrawals are held for thirty minutes before crediting, and can be cancelled until then.
+ * `cancellable` and `minutesRemaining` come from the server, because the browser clock may be wrong.
  */
 interface VaultPayout {
   id: number;
@@ -70,11 +62,8 @@ type ViewState =
   | { screen: "deposit"; vault: VaultSaving };
 
 /**
- * `withdrawing` is passed in rather than derived, because it CANNOT be derived from the row.
- *
- * A vault mid-withdrawal has `is_broken = true` and `saved_amount = 0` — byte-for-byte identical
- * to one paid out weeks ago. One is finished; the other is minutes from finishing and can still
- * be stopped. Only the payout list knows which.
+ * `withdrawing` is passed in because it cannot be derived from the row: a vault mid-withdrawal and
+ * one paid out weeks ago both have `is_broken = true` and `saved_amount = 0`.
  */
 function statusLabel(v: VaultSaving, withdrawing = false): { label: string; color: string } {
   if (withdrawing) return { label: "Withdrawing", color: "bg-warning-surface text-warning" };
@@ -90,14 +79,8 @@ function isLockActive(v: VaultSaving): boolean {
 }
 
 /**
- * Early-break rate for STATIC PRODUCT COPY only — a button label and the
- * create-vault explainer, neither of which has a vault to quote against yet.
- *
- * The server is authoritative. Every figure the customer actually confirms comes
- * from GET /api/vault/:id/withdraw-preview, which is computed by the same
- * function that performs the charge. This constant exists so the two remaining
- * pieces of prose are not two more independent copies of the number; it must
- * never be used to compute a payout.
+ * Early-break rate for static copy only (a button label and the create-vault explainer). Never use it
+ * to compute a payout; the confirmed figure comes from GET /api/vault/:id/withdraw-preview.
  *
  * Mirrors VAULT_EARLY_BREAK_PENALTY_LABEL in api-server/src/vault/policy.ts.
  */
@@ -117,20 +100,8 @@ export default function Vault() {
   const [showLockDropdown, setShowLockDropdown] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   /*
-   * ── The PIN step, which was MISSING ─────────────────────────────────────────
-   *
-   * `POST /api/vault/:id/withdraw` sits behind `requirePinForDebit`, which reads
-   * `req.body.pin`. This page sent `undefined` as the body, so every withdrawal from the web app
-   * was refused with `PIN_REQUIRED` — surfaced as a generic "Withdrawal failed" toast, which
-   * reads as a server problem rather than as a missing security step the customer could satisfy.
-   *
-   * The gate itself is right and recent: the withdraw route used to accept a session token alone,
-   * so anyone holding one could empty every vault on the account. Hardening the server without
-   * giving the client a way to pass is the same asymmetry `bills-pin-step-up.test.ts` was written
-   * about — four bill screens were hardened server-side and left unable to pay.
-   *
-   * Passkey step-up is offered on the same `transfer` scope the bill flows use, so a customer with
-   * a registered passkey never types a PIN to retrieve their own savings.
+   * PIN step for withdrawal. `POST /api/vault/:id/withdraw` is behind `requirePinForDebit`, which
+   * reads `req.body.pin`. Passkey step-up is offered on the `transfer` scope, as in the bill flows.
    */
   const [withdrawPinOpen, setWithdrawPinOpen] = useState(false);
   const [pinError, setPinError] = useState<string | null>(null);
@@ -138,13 +109,8 @@ export default function Vault() {
   const [showPinSetup, setShowPinSetup] = useState(false);
 
   /*
-   * The short periods were missing here as well as on mobile. A vault pays no interest and costs
-   * 2.5% to break, so the useful commitment is often a fortnight — "leave this alone until payday".
-   * Without them a customer saving for something three weeks out had to pick a month and plan to
-   * pay the penalty, or pick Flexible and get no commitment at all.
-   *
-   * Kept in step with `LOCK_OPTIONS` in pulsepay-mobile/lib/vaultLogic.ts. Two clients offering
-   * different lock periods is the same defect as the two offering different DISCOs.
+   * Short lock periods suit a no-interest vault with a 2.5% break penalty.
+   * Keep in step with `LOCK_OPTIONS` in pulsepay-mobile/lib/vaultLogic.ts.
    */
   const LOCK_OPTIONS = [
     { id: "flexible" as const, label: "Flexible (No Lock)" },
@@ -207,11 +173,8 @@ export default function Vault() {
   });
 
   /**
-   * Authoritative penalty quote for the vault being withdrawn.
-   *
-   * Withdrawal is irreversible, so the customer must be shown the real cost
-   * before confirming — and it must be the server's figure, not a number the
-   * client derived for itself.
+   * Authoritative penalty quote for the vault being withdrawn. Withdrawal is irreversible, so the
+   * customer must see the server's figure before confirming.
    */
   const withdrawVaultId = view.screen === "withdraw" ? view.vault.id : null;
   const { data: quote, isLoading: quoteLoading, isError: quoteError } = useQuery<{
@@ -225,12 +188,7 @@ export default function Vault() {
     staleTime: 0,
   });
 
-  /**
-   * Withdrawals in flight.
-   *
-   * Polled every 30s so the countdown moves and the panel clears itself when the money lands,
-   * without the customer reloading to find out whether their savings still exist.
-   */
+  /** Withdrawals in flight. Polled every 30s so the countdown moves and the panel clears when the money lands. */
   const { data: payouts = [] } = useQuery<VaultPayout[]>({
     queryKey: ["/api/vault/payouts"],
     refetchInterval: 30_000,
@@ -242,11 +200,8 @@ export default function Vault() {
   /**
    * Call back a withdrawal before it settles.
    *
-   * No PIN and no confirmation dialog, deliberately. Cancelling moves no money outward — it puts
-   * the customer's own principal back in their own vault — so the worst outcome of an accidental
-   * tap is a withdrawal that did not happen, and they can simply withdraw again. An extra
-   * confirmation step here would slow down the one person who most needs this button: somebody
-   * who has just been emailed about a withdrawal they did not make.
+   * No PIN or confirmation: cancelling only returns the principal to the vault, and the customer who
+   * needs this button may be reacting to a withdrawal they did not make.
    */
   const cancelMutation = useMutation({
     mutationFn: (payoutId: number) =>
@@ -263,9 +218,8 @@ export default function Vault() {
     },
     onError: (e: any) => {
       /*
-       * A closed window is a state, not a retryable error. The customer needs telling that the
-       * money is arriving whether they wanted it to or not — and the list is refetched so the
-       * button disappears rather than inviting another attempt.
+       * A closed window is a state, not a retryable error. Tell the customer the money is arriving and
+       * refetch so the button disappears.
        */
       queryClient.invalidateQueries({ queryKey: ["/api/vault/payouts"] });
       toast({
@@ -332,36 +286,25 @@ export default function Vault() {
   /**
    * Close an empty vault.
    *
-   * Reported as *"I created a vault by mistake and now I can't see where to cancel it"* — and there
-   * was nowhere: no close endpoint, no delete control, and the only exit was to withdraw ₦0.00,
-   * which is now correctly refused. Without this, that fix would leave the customer with a vault
-   * they could neither use nor remove.
-   *
-   * No PIN, unlike `withdrawMutation` above, and that is not an inconsistency: the server enforces
-   * emptiness as a compare-and-set, so nothing here can move money. Demanding a PIN to delete
-   * nothing teaches customers to type it on request.
+   * No PIN, unlike `withdrawMutation`: the server enforces emptiness as a compare-and-set, so this
+   * cannot move money.
    */
   const closeMutation = useMutation({
     mutationFn: (id: number) =>
       apiRequest("POST", `/api/vault/${id}/close`, undefined, {
-        // A double click on a slow connection must not become a second attempt whose answer is a
-        // confusing "not found" on an action that had in fact just worked.
+        // A double click on a slow connection must not send a second attempt that returns "not found".
         idempotencyKey: newIdempotencyKey(),
       }).then((r) => r.json()),
     onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/vault"] });
-      /*
-       * Closing cancels the vault's auto-fund schedule server-side, in the same transaction. Left
-       * stale, this page would show a next funding date on a vault that no longer exists.
-       */
+      /* Closing cancels the vault's auto-fund schedule server-side in the same transaction. */
       queryClient.invalidateQueries({ queryKey: ["/api/vault/auto-fund"] });
       // Back to the list: the vault this view is about has just ceased to exist.
       setView({ screen: "home" });
       toast({ title: "Vault closed", description: data?.message ?? "The vault has been removed." });
     },
     onError: (e: any) => {
-      // Refetched, because "still holds money" and "withdrawal in progress" both mean this page is
-      // out of date — and the control should disappear rather than invite another attempt.
+      // Refetch: "still holds money" and "withdrawal in progress" both mean this page is out of date.
       queryClient.invalidateQueries({ queryKey: ["/api/vault"] });
       toast({
         title: "Could not close this vault",
@@ -372,7 +315,7 @@ export default function Vault() {
   });
 
   /**
-   * Confirm, then close. Irreversible — there is no reopen — so it is not a one-tap action.
+   * Confirm, then close. Closing is irreversible, so it is not a one-tap action.
    */
   const closeVault = (v: { id: number; name: string }) => {
     if (
@@ -392,8 +335,7 @@ export default function Vault() {
         "POST",
         `/api/vault/${id}/withdraw`,
         {
-          // Sent WITH the withdrawal, never verified separately, so one attempt is spent per real
-          // attempt. See the note on `withdrawPinOpen` for why this was absent.
+          // Sent with the withdrawal, never verified separately, so each real attempt spends one PIN attempt.
           ...(auth.pin ? { pin: auth.pin } : {}),
           ...(auth.webauthnAuthorization ? { webauthnAuthorization: auth.webauthnAuthorization } : {}),
         },
@@ -407,10 +349,8 @@ export default function Vault() {
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
       /*
-       * "On its way", not "credited". Nothing has been credited — the money is held for thirty
-       * minutes and this toast used to promise a wallet balance that will not change for another
-       * half hour. The server's own `settlement.message` is preferred so the number of minutes in
-       * this toast, in the email and in the job that settles cannot be three different numbers.
+       * "On its way", not "credited": the money is held for thirty minutes. Prefer the server's
+       * `settlement.message` so the minutes match the email and the settlement job.
        */
       const payout = Number(data.payout || 0);
       const holdMinutes = Number(data?.settlement?.holdMinutes ?? 30);
@@ -424,10 +364,8 @@ export default function Vault() {
     },
     onError: (e: any) => {
       /*
-       * A PIN problem is not a failed withdrawal — nothing was claimed, nothing moved — so the
-       * customer stays on the keypad with the reason on it rather than being told the withdrawal
-       * failed. Reporting a mistyped PIN as a failure is both wrong and alarming when the subject
-       * is somebody's savings.
+       * A PIN problem is not a failed withdrawal, since nothing moved. Keep the customer on the keypad
+       * with the reason shown.
        */
       const code = e instanceof ApiError ? e.code : undefined;
       if (code === "WRONG_PIN" || code === "PIN_REQUIRED") {
@@ -443,8 +381,7 @@ export default function Vault() {
         return;
       }
       if (code === "ACCOUNT_LOCKED") {
-        // The keypad is worse than useless while locked — every entry is refused before it is
-        // compared.
+        // While locked, every entry is refused before it is compared.
         setWithdrawPinOpen(false);
         toast({ title: "Account locked", description: toUserMessage(e, "transfer"), variant: "destructive" });
         return;
@@ -458,16 +395,11 @@ export default function Vault() {
     },
   });
 
-  /* ── WITHDRAWAL SCREEN ── */
   if (view.screen === "withdraw") {
     const v = view.vault;
 
-    // The figures shown here are QUOTED BY THE SERVER, from the same function
-    // that performs the charge. They used to be recalculated in this component
-    // from its own hardcoded rate, which made the client a second, independent
-    // definition of the fee. If the two ever disagreed, the customer would
-    // confirm one number and be charged another — and the client's copy is the
-    // one they actually read before deciding.
+    // These figures are quoted by the server from the same function that performs the charge.
+    // Do not recalculate them here, or the customer may confirm one number and be charged another.
     const saved = quote ? quote.saved : parseFloat(v.savedAmount);
     const locked = quote ? quote.isEarlyBreak : isLockActive(v);
     const penalty = quote ? quote.penalty : 0;
@@ -510,9 +442,7 @@ export default function Vault() {
           )}
 
           {/*
-            The hold, stated BEFORE they confirm. Confirming a withdrawal is agreeing to both the
-            amount and when it arrives, and the second used to be "immediately" without anybody
-            having to say so.
+            State the hold before they confirm: confirming agrees to both the amount and when it arrives.
           */}
           <div className="flex gap-2.5 p-3.5 rounded-xl bg-warning-surface border border-warning/30 mb-5">
             <ShieldCheck className="w-4 h-4 text-warning shrink-0 mt-0.5" />
@@ -536,17 +466,8 @@ export default function Vault() {
           )}
 
           {/*
-            Confirmation is blocked until the server has quoted the cost. Letting
-            the customer confirm against a placeholder would be agreeing to a
-            charge they were never shown.
-
-            ── And blocked when there is nothing to withdraw ────────────────────
-            This tested `!quote` — whether a quote ARRIVED — and never its value. An empty vault is
-            quoted honestly as `payout: 0`, so both apps offered a live "Withdraw ₦0.00" button, and
-            it went through: the vault was retired, its auto-funding cancelled and a receipt emailed
-            for nothing. `storage.withdrawFromVault` now refuses it outright; this stops the option
-            being offered. The deposit control on this page has always been gated on a positive
-            amount — only withdraw was missing it.
+            Blocked until the server has quoted the cost, and when the payout is zero.
+            `storage.withdrawFromVault` also refuses an empty withdrawal.
           */}
           <Button
             variant="destructive"
@@ -571,8 +492,7 @@ export default function Vault() {
           ) : null}
 
           {/*
-            The step-up. Closing it returns to the confirmation with the quote intact — nothing has
-            been sent, so nothing is half-done and the vault is untouched.
+            The step-up. Closing it returns to the confirmation with the quote intact; nothing has been sent.
           */}
           {withdrawPinOpen && (
             <PinVerifyModal
@@ -597,7 +517,6 @@ export default function Vault() {
     );
   }
 
-  /* ── DEPOSIT SCREEN ── */
   if (view.screen === "deposit") {
     const v = view.vault;
     const depositParsed = parseFloat(depositAmt) || 0;
@@ -635,18 +554,8 @@ export default function Vault() {
             <div className="space-y-1">
               <Label>Amount (₦)</Label>
               {/*
-                The shared amount field — see components/CurrencyInput.tsx.
-
-                `min="100"` is dropped along with `type="number"`, and it was enforcing nothing:
-                `min` only participates in native form validation, and this field is not inside a
-                form that submits — the button reads the state directly.
-
-                Worth recording that the ₦100 floor it implied does not exist anywhere. The
-                button guards `depositParsed <= 0`, and `POST /api/vault/:id/deposit` guards
-                `!parsed || parsed <= 0`. So a ₦1 deposit was always accepted, and the attribute
-                was advertising a rule the product does not have. Not inventing one here — a
-                minimum is a business decision, not a formatting one — but it should be either
-                enforced on the server or dropped from the UI on purpose.
+                The shared amount field, see components/CurrencyInput.tsx. There is no ₦100 minimum: the button
+                and `POST /api/vault/:id/deposit` only reject amounts <= 0.
               */}
               <CurrencyInput
                 placeholder="0.00"
@@ -687,7 +596,6 @@ export default function Vault() {
     );
   }
 
-  /* ── VAULT CARD DETAIL SCREEN ── */
   if (view.screen === "card") {
     const v = view.vault;
     const locked = isLockActive(v);
@@ -765,18 +673,14 @@ export default function Vault() {
           </div>
 
           {/*
-            WHERE THE MONEY IS.
-
-            While a withdrawal is in flight this vault legitimately reads ₦0.00 and the wallet has
-            not moved. Without this panel that is indistinguishable from savings having vanished —
-            which is the complaint the hold was built to answer, arrived at from the other side.
+            While a withdrawal is in flight the vault reads ₦0.00 and the wallet has not moved, so show where
+            the money is.
           */}
           {pending && <div className="mb-5"><PayoutPanel payout={pending} /></div>}
 
           {/*
-            Actions are suppressed while a payout is in flight. Offering "Withdraw" on a vault
-            that is already being withdrawn produces nothing but a "already withdrawn" error, and
-            "Add Funds" would be refused too — the deposit path requires an unbroken vault.
+            Actions are hidden while a payout is in flight: withdraw would fail as already withdrawn, and
+            deposits require an unbroken vault.
           */}
           {!v.isBroken && !pending && (
             <div className="space-y-2">
@@ -791,17 +695,8 @@ export default function Vault() {
                 </Button>
               )}
               {/*
-                ── AN EMPTY VAULT GETS "CLOSE", NOT "WITHDRAW" ───────────────────
-                
-                Withdraw is hidden at a zero balance for the same reason it is hidden on a broken
-                vault two lines up: it could only ever answer "there is nothing to withdraw". It
-                used to be offered and it used to WORK — retiring the vault, cancelling its
-                auto-funding and emailing a ₦0.00 receipt.
-                
-                In its place, the exit that did not exist. A vault created by mistake could not be
-                removed by any means: no close endpoint, no delete control, and the only way out was
-                that ₦0.00 withdrawal. Offered ONLY at a zero balance, so closing can never become a
-                second way to move money out of a vault and bypass the thirty-minute hold.
+                An empty vault gets "Close", not "Withdraw". Close is offered only at a zero balance, so it cannot
+                become a way to move money out and bypass the thirty-minute hold.
               */}
               {parseFloat(v.savedAmount) <= 0 ? (
                 <Button
@@ -838,12 +733,11 @@ export default function Vault() {
     );
   }
 
-  /* ── HOME SCREEN ── */
   return (
     <Layout>
       <div className="max-w-md mx-auto space-y-5">
 
-        {/* Hero — Total Locked Balance */}
+        {/* Hero: total locked balance */}
         <div className="rounded-2xl bg-card border border-border/60 px-5 py-5 shadow-sm">
           <p className="text-xs text-muted-foreground uppercase tracking-wider font-medium mb-1">Total Saved</p>
           <p className="text-4xl font-bold text-foreground leading-tight">
@@ -860,11 +754,8 @@ export default function Vault() {
         </div>
 
         {/*
-          Withdrawals in flight, above everything else.
-
-          Deliberately at the top and not buried in the list: this is money that has left a vault
-          and not yet arrived, and for those minutes it is the only thing on this page a customer
-          might need to act on.
+          Withdrawals in flight, at the top: for those minutes they are the only thing a customer may need
+          to act on.
         */}
         {inFlight.length > 0 && (
           <div className="space-y-2">
@@ -898,9 +789,8 @@ export default function Vault() {
             <div className="space-y-1">
               <Label>Target Amount (₦)</Label>
               {/*
-                The shared amount field. The placeholder here already read "100,000" WITH the
-                separator that `type="number"` made it impossible for the field to produce — so
-                the hint showed a format the input would reject.
+                The shared amount field. Unlike `type="number"`, it accepts the "100,000" separator in the
+                placeholder.
               */}
               <CurrencyInput
                 placeholder="100,000"
@@ -947,12 +837,7 @@ export default function Vault() {
                   type="date"
                   min={new Date(Date.now() + 86400000).toISOString().split("T")[0]}
                   /*
-                   * There was no `max`, so this field would accept the year 3000 and
-                   * `getLockDays()` would return around 356,000. The server now refuses anything
-                   * over a year with a message, but being refused after choosing a date is a
-                   * worse experience than not being offered it — and until that validation existed,
-                   * such a vault was created, with the money behind a 2.5% break penalty.
-                   *
+                   * Capped at a year; the server refuses longer locks.
                    * Mirrors VAULT_MAX_LOCK_DAYS in api-server/src/vault/policy.ts.
                    */
                   max={new Date(Date.now() + 365 * 86400000).toISOString().split("T")[0]}
@@ -1007,11 +892,8 @@ export default function Vault() {
                 <button
                   key={v.id}
                   /*
-                    A vault with a payout in flight STAYS tappable, even though `is_broken` is
-                    true. That flag is what dims and disables a closed vault, and a withdrawal in
-                    progress sets it — so without this exception the one row a customer urgently
-                    needs to open, to cancel a withdrawal they did not make, was greyed out and
-                    inert.
+                    A vault with a payout in flight stays tappable even though `is_broken` is true, so the customer
+                    can open it and cancel the withdrawal.
                   */
                   onClick={() => (!v.isBroken || pending) && setView({ screen: "card", vault: v })}
                   className={`w-full rounded-2xl border border-border/60 bg-card px-4 py-4 text-left shadow-sm hover:shadow-md transition-shadow ${v.isBroken && !pending ? "opacity-50 cursor-default" : "cursor-pointer"}`}

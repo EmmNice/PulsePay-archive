@@ -189,7 +189,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     height: 58,
   },
-  input: { flex: 1, fontFamily: 'Outfit_600SemiBold', fontSize: 16, letterSpacing: 0.4, padding: 0 },
+  input: { flex: 1, fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 16, letterSpacing: 0.4, padding: 0 },
   result: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -200,7 +200,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   verifiedLabel: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 10.5, letterSpacing: 0.8, textTransform: 'uppercase', opacity: 0.9 },
-  name: { fontFamily: 'Outfit_700Bold', fontSize: 15.5 },
+  name: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 15.5 },
   detail: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, marginTop: 1 },
   warn: { flex: 1, fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5, lineHeight: 18 },
 });

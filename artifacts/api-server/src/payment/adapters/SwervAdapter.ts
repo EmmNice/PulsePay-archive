@@ -103,6 +103,14 @@ export function parseSwervTier(tier: string | null | undefined): number | undefi
 
 const CONTRACTED_CURRENCIES: readonly string[] = ["USD", "NGN"];
 
+/**
+ * Swerv KYC tiers, as their API names them.
+ *
+ * ONE takes BVN, date of birth, phone and address, is approved synchronously for a Nigerian BVN,
+ * and is enough for the naira (Verve) card. FULL also needs ID document and passport photo URLs,
+ * or Swerv returns 500 "Field validation for 'Document' failed", so it is sent only when both exist.
+ */
+const SWERV_KYC_TIER_BASIC = "ONE";
 const SWERV_KYC_TIER = "FULL";
 
 const SWERV_CARD_CREATION_MINIMUM_AMOUNT = 1;
@@ -465,8 +473,26 @@ export class SwervAdapter implements IPaymentProvider {
     bvn: string;
     dateOfBirth: string;
     phone: string;
+    address?: { street: string; city: string; state: string; postalCode: string };
   }): Promise<CustomerDTO> {
     const op = "createCustomer";
+    /*
+     * Check everything tier ONE KYC needs before creating the customer, or a failed KYC leaves them
+     * PENDING with no identity. Swerv rejects tier "1" ("Invalid kyc tier: 1") and tier "ONE" also
+     * requires address, city, state and postal_code.
+     */
+    const missing: string[] = [];
+    if (!params.firstName?.trim()) missing.push("firstName");
+    if (!params.lastName?.trim()) missing.push("lastName");
+    if (!params.email?.trim()) missing.push("email");
+    if (!/^\d{11}$/.test(params.bvn ?? "")) missing.push("bvn");
+    if (!params.address?.street?.trim()) missing.push("address.street");
+    if (!params.address?.city?.trim()) missing.push("address.city");
+    if (!params.address?.state?.trim()) missing.push("address.state");
+    if (!params.address?.postalCode?.trim()) missing.push("address.postalCode");
+    if (missing.length) {
+      throw new ValidationError(PROVIDER, `createCustomer: missing or invalid ${missing.join(", ")}`);
+    }
     let dateOfBirth: string;
     let phoneNumber: string;
     try {
@@ -478,6 +504,7 @@ export class SwervAdapter implements IPaymentProvider {
         err instanceof Error ? err.message : "Customer identity details are invalid",
       );
     }
+    const address = params.address!;
 
     try {
       const created = await swervClient.request<SwervCustomer>("POST", "/customers", {
@@ -492,37 +519,43 @@ export class SwervAdapter implements IPaymentProvider {
         throw new ValidationError(PROVIDER, "POST /customers returned no customer id");
       }
 
-      let kycOk = true;
+      let kycError: string | undefined;
       try {
         await swervClient.request<SwervSuccessResponse>(
           "POST",
           `/customers/${encodeURIComponent(customerId)}/kyc`,
           {
-            tier: "1",
+            tier: SWERV_KYC_TIER_BASIC,
             information: {
               bvn: params.bvn,
               date_of_birth: dateOfBirth,
               phone_number: phoneNumber,
+              address: address.street.trim(),
+              city: address.city.trim(),
+              state: address.state.trim(),
+              postal_code: address.postalCode.trim(),
               country: "NG",
             },
           },
         );
       } catch (kycErr) {
-        kycOk = false;
-        console.error(
-          `[Swerv] customer ${customerId} created but tier-1 KYC submission failed: ` +
-            `${kycErr instanceof Error ? kycErr.message : String(kycErr)}`,
-        );
+        kycError = kycErr instanceof Error ? kycErr.message : String(kycErr);
+        console.error(`[Swerv] customer ${customerId} created but tier ONE KYC submission failed: ${kycError}`);
       }
 
+      // The record from POST /customers predates the KYC, so it always reads PENDING with no
+      // tier. Read it back so what we store matches what Swerv now holds.
+      const after = kycError ? null : await this.getCustomer(customerId).catch(() => null);
       return {
         customerId,
         firstName: created.first_name ?? params.firstName,
         lastName: created.last_name ?? params.lastName,
         email: created.email ?? params.email,
-        status: kycOk ? this.toCustomerStatus(created) : "PENDING",
+        status: kycError ? "PENDING" : after?.status ?? this.toCustomerStatus(created),
+        // Eligibility is decided per card currency later; a fresh customer is never reported refused.
         cardEligible: undefined,
-        providerTier: created.tier,
+        providerTier: after?.providerTier ?? created.tier,
+        ...(kycError ? { kycError } : {}),
       };
     } catch (err) {
       throw this.fail(err, op);
@@ -540,7 +573,7 @@ export class SwervAdapter implements IPaymentProvider {
   }): Promise<CustomerDTO> {
     try {
       const body: Record<string, unknown> = {
-        tier: "1",
+        tier: SWERV_KYC_TIER_BASIC,
         information: {
           address: params.address,
           city: params.city,
@@ -581,9 +614,8 @@ export class SwervAdapter implements IPaymentProvider {
   }
 
   /**
-   * Searches the authenticated business's customer records only to recover from a definitive
-   * duplicate-identity collision. This intentionally exposes no candidate list: anything except
-   * one exact, non-blacklisted identity match is indistinguishable from no match.
+   * Searches this business's customer records only to recover from a definite duplicate-identity
+   * collision. Exposes no candidate list: anything but one exact, non-blacklisted match is no match.
    */
   async findCustomerByExactMatch(params: CustomerExactMatchLookup): Promise<CustomerDTO | null> {
     const expected = normaliseExactIdentity(params);
@@ -602,8 +634,7 @@ export class SwervAdapter implements IPaymentProvider {
 
       return matches.length === 1 ? this.toCustomerDTO(matches[0]!) : null;
     } catch {
-      // Provider error text can echo query/profile fields. Fail closed and intentionally do not
-      // log it from this privacy-sensitive read-only recovery path.
+      // Provider error text can echo profile fields, so fail closed and do not log it.
       return null;
     }
   }
@@ -622,7 +653,8 @@ export class SwervAdapter implements IPaymentProvider {
       if (!profile.address?.city) missing.push("address.city");
       if (!profile.address?.state) missing.push("address.state");
       if (!profile.address?.postalCode) missing.push("address.postalCode");
-      if (profile.tier >= 2) {
+      const withDocuments = !!(profile.documentImageUrl && profile.passportPhotoUrl);
+      if (withDocuments) {
         if (!profile.documentType) missing.push("documentType");
         if (!profile.documentNumber) missing.push("documentNumber");
       }
@@ -659,22 +691,20 @@ export class SwervAdapter implements IPaymentProvider {
         city: profile.address!.city,
         state: profile.address!.state,
         postal_code: profile.address!.postalCode,
-        ...(profile.documentType && profile.documentNumber
-          ? { document: { type: profile.documentType, number: profile.documentNumber } }
-          : {}),
       };
 
-      const body: Record<string, unknown> = {
-        tier: SWERV_KYC_TIER,
-        information,
-      };
-
-      if (profile.documentNumber) {
-        body.document = {
-          document_number: profile.documentNumber,
-          document_type: profile.documentType,
-        };
-      }
+      const body: Record<string, unknown> = withDocuments
+        ? {
+            tier: SWERV_KYC_TIER,
+            information,
+            document: {
+              document_type: profile.documentType,
+              document_number: profile.documentNumber,
+              document: profile.documentImageUrl,
+              passport: profile.passportPhotoUrl,
+            },
+          }
+        : { tier: SWERV_KYC_TIER_BASIC, information };
 
       await swervClient.request<SwervSuccessResponse>(
         "POST",
@@ -923,10 +953,9 @@ export class SwervAdapter implements IPaymentProvider {
       );
     }
 
-    // A customer-selected network must resolve to that network's valid retail product.
-    // The legacy global type setting belongs only to requests from older clients that did
-    // not choose a network; applying it to both Visa and Mastercard can create an invalid
-    // Mastercard/DEFAULT or Mastercard/COOPERATE pairing.
+    // A chosen network must map to that network's retail product. The legacy global type setting
+    // applies only to older clients that send no network, or it can pair Mastercard with DEFAULT
+    // or COOPERATE, which is invalid.
     const configured = asked
       ? null
       : (paymentConfig.swerv.usdCardType as SwervCardType | null);
@@ -1109,12 +1138,10 @@ export class SwervAdapter implements IPaymentProvider {
     const providerTier = parseSwervTier(raw.tier);
     if (providerTier === undefined) return undefined;
 
-    const fullKyc = providerTier >= 2;
-    // APPROVED/ONE is a transitional sandbox response after FULL KYC submission, not a
-    // rejection. Preserve the tri-state contract: only explicit failed/blacklisted states are
-    // false; a customer below FULL is unknown until Swerv advances or the bounded worker review
-    // expires. Returning false here used to poison provider_customers and stop polling forever.
-    if (!fullKyc) return undefined;
+    // An approved tier ONE customer can hold a naira card; USD additionally needs tier TWO, which
+    // `cardEligibilityFor` checks per currency from the stored provider tier. Only explicit
+    // failed/blacklisted states are false; anything unconfirmed stays unknown so polling continues.
+    if (providerTier < 1) return undefined;
     if (!activeStatuses.has(status)) return undefined;
     return true;
   }

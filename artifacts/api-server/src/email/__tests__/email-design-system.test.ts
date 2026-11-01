@@ -7,7 +7,7 @@ process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 const email = await import("../../email.js");
 const { htmlToPlainText } = await import("../plainText.js");
 const { deviceVerificationEmailHtml } = await import("../../device-auth.js");
-const { EMAIL_BRAND, FONT, LAYOUT, SURFACE, TEXT, TONE } = await import("../theme.js");
+const { BRAND_HEADER, EMAIL_BRAND, FONT, LAYOUT, SURFACE, TEXT, TONE } = await import("../theme.js");
 
 const OUT = join(import.meta.dirname, "..", "..", "..", ".email-previews");
 
@@ -189,8 +189,7 @@ describe("every email is responsive", () => {
       const withoutStyles = html.replace(/<style[\s\S]*?<\/style>/gi, "");
       expect(withoutStyles).toContain("PulsePay");
       expect(withoutStyles).toContain(`max-width:${LAYOUT.CONTENT_MAX}`);
-      expect(withoutStyles).toContain(`bgcolor="${EMAIL_BRAND.coral}"`);
-      expect(withoutStyles).toContain(`padding:26px ${LAYOUT.GUTTER} 22px`);
+      expect(withoutStyles).toContain(`src="${BRAND_HEADER.src}"`);
     },
   );
 });
@@ -245,8 +244,13 @@ describe("one visual system across every email", () => {
     );
   });
 
-  it.each(CASES.map((c) => [c.name, c.html] as const))("%s: loads no remote asset", (_name, html) => {
-    expect(html).not.toMatch(/<img[^>]*src="https?:/);
+  it.each(CASES.map((c) => [c.name, c.html] as const))("%s: loads only the PulsePay mark", (_name, html) => {
+    // One image, from our own domain, sized and with alt text so a blocked image still reads.
+    const imgs = [...html.matchAll(/<img\b[^>]*>/g)].map((m) => m[0]);
+    expect(imgs).toHaveLength(1);
+    expect(imgs[0]).toContain(`src="${BRAND_HEADER.src}"`);
+    expect(imgs[0]).toContain(`alt="${BRAND_HEADER.alt}"`);
+    expect(imgs[0]).toMatch(/width="\d+" height="\d+"/);
     expect(html).not.toMatch(/src="data:/);
     expect(html).not.toContain("@font-face");
   });

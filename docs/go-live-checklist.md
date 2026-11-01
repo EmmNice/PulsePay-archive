@@ -4,6 +4,20 @@ Things deliberately relaxed, defaulted or left pointing at a sandbox so the prod
 before launch. Each one is a real control or a real endpoint that must be put back or pointed at
 production. Nothing here is a nice-to-have.
 
+## Facial enrollment (Identity Vault) — off until proven in sandbox
+
+`FACIAL_ENROLLMENT_PROVIDER` is unset, so every facial endpoint answers 503 and nothing is sent to any
+provider. Before turning it on in production:
+
+1. Complete the Smile ID **sandbox** device checklist in `docs/identity-vault.md` §6. No real Smile ID
+   call or real face check has been made yet; every biometric test so far uses a simulated provider or
+   mocked HTTP.
+2. Get legal sign-off: an NDPA DPIA, consent wording, a Privacy Policy update naming Smile ID, and the Smile ID DPA.
+3. Set `IDENTITY_INDEX_KEY` (64 hex). Without it, duplicate-identity detection is off in production.
+4. Set `SMILE_ID_BASE_URL=https://api.smileidentity.com`, live `SMILE_ID_PARTNER_ID`/`SMILE_ID_API_KEY`,
+   and `SMILE_ID_CALLBACK_URL`, and allowlist the callback domain with Smile ID.
+5. Agree how revoked enrollments (`provider_deletion_status = PENDING`) are deleted at Smile ID.
+
 ## Controls switched off for testing — restore before launch
 
 ### Manual balance adjustment — DONE, and no longer a direct mutation
@@ -50,19 +64,13 @@ The review screen is the next admin build; the endpoints are recorded in the con
 retired now rather than after a UI exists, so there is no window in which one administrator can still
 move money alone.
 
-## Railway stops reading `railway.toml` on 2026-12-01 — migrate before then
+## Hosting — DONE
 
-Railway has deprecated Config as Code. After 2026-12-01 this service silently loses its build
-command (including `APP_TARGET=customer`), the pre-deploy migration, `NODE_ENV=production`, the
-healthcheck and `drainingSeconds`. Migrate with `railway config pull`, confirm
-`railway config plan` shows no changes, then remove `railway.toml`. Details and the rest of the
-October 2026 audit's owner items are in `production-readiness-audit-2026-10.md`.
+PulsePay moved to AWS on 2026-10-28 (`docs/aws-cutover-2026-10-28.md`). Remaining owner items are
+in `production-readiness-audit-2026-10.md`.
 
 ## Environment still pointing at sandboxes
 
-- **`VTPASS_BASE_URL` is unset**, so it defaults to the VTpass **sandbox**. Must be
-  `https://vtpass.com` before launch. Sandbox prices are fiction — a DStv bouquet quoted ₦7,900
-  there against ₦19,000 live — and the bill-price guard compares the two.
 - **`SWERV_BASE_URL` is unset**, so the card issuer defaults to
   `https://sandbox.swervpay.co/api/v1`. Must be the production host before launch. This one is
   quieter than the others and worse for it: an unset variable produces NO warning anywhere,
@@ -112,10 +120,10 @@ that our endpoint is "IP-restricted ahead of Basic auth" **unconditionally**. It
 only true when the flag is on. The text now reports the deployment's actual posture, so nobody
 chases callback IPs that a sandbox test does not need.
 
-## Credentials pasted into a chat transcript — rotate
+## Credentials shared outside a secret manager — rotate
 
-Expo (`EXPO_TOKEN`), Railway project token, and the Swerv business id and secret key were shared in
-conversation while debugging. Rotate all three; none of them can be considered private.
+Expo (`EXPO_TOKEN`), the former hosting project token, the AWS access keys used for the migration, and the Swerv business id and secret key were shared
+outside a secret manager while debugging. Rotate them all; none of them can be considered private.
 
 **Provider session response samples:** the 9PSB WAAS collection contains only redacted session-cookie
 placeholders. The former samples remain reachable in Git history, so ask 9PSB to invalidate the

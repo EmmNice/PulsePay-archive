@@ -67,7 +67,7 @@ describe("customer-facing status", () => {
     ACTION_REQUIRED: {
       label: "Waiting for You",
       step: "waiting_for_you",
-      help: /need some information from you to continue/i,
+      help: /emailed you about what we need/i,
     },
     AWAITING_PROVIDER: {
       label: "Being Checked",

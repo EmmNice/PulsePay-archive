@@ -115,10 +115,7 @@ export function VaultAutoFundForm({
         </View>
       ) : null}
 
-      {/*
-        Day and time as two compact pickers, side by side, instead of a 28-button grid and a row of
-        24 hours that scrolled the chosen time out of sight. Each opens a list on the current choice.
-      */}
+      {/* Day and time pickers side by side; each opens a list scrolled to the current choice. */}
       <View style={styles.pickerRow}>
         {draft.frequency === 'monthly' ? (
           <View style={styles.pickerCell}>
@@ -146,7 +143,7 @@ export function VaultAutoFundForm({
       </View>
       {draft.frequency === 'monthly' ? (
         <Text style={[styles.hint, { color: colors.mutedForeground, marginTop: -10 }]}>
-          Up to the {ordinal(maxMonthlyDay)}, so the date exists in every month.
+          In months without that day, it goes on the last day of the month.
         </Text>
       ) : null}
 

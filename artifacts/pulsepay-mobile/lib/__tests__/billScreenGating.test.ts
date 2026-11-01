@@ -79,12 +79,12 @@ describe('an in-sheet PIN never uses the system keyboard', () => {
     expect(pad).not.toMatch(/TextInput/);
     expect(pad).toMatch(/export function PinKeypad/);
     expect(pad).toMatch(/styles\.boxes/);
-    expect(pad).toMatch(/styles\.boxDot/);
+    expect(pad).toMatch(/styles\.box\b/);
   });
 
   it('the keypad fires only on the last digit, after the dot is drawn', () => {
     const pad = code('components/PinKeypad.tsx');
-    expect(pad).toMatch(/next\.length === PIN_LENGTH/);
+    expect(pad).toMatch(/next\.length === length/);
     expect(pad).toMatch(/setTimeout\(\(\) => onComplete\(next\), 110\)/);
   });
 

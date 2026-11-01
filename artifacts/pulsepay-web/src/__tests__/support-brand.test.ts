@@ -61,7 +61,7 @@ describe("the credit survives, on both platforms", () => {
   it("the mobile chat screen is titled PulsePay Support and credits it", () => {
     const chat = readFileSync(join(MOBILE, "app", "support", "chat.tsx"), "utf8");
     expect(chat).toContain('title="PulsePay Support"');
-    expect(chat).toContain("AI Assistant Active");
+    expect(chat).toContain("Usually replies in a few minutes");
   });
 
   it("the web support page credits it", () => {

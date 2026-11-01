@@ -200,7 +200,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   tile: { width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-  title: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
+  title: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 16 },
   body: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, lineHeight: 20 },
   error: {
     fontFamily: 'PlusJakartaSans_500Medium',

@@ -1,43 +1,18 @@
 # Build the mobile app on EAS, on demand.
 #
-# ## Why this is a workflow and not a command someone runs
+# The Expo token has full account access (OTA updates, store submission, signing credentials), so it
+# lives only in GitHub Secrets as EXPO_TOKEN. Create it under Expo account settings → Access tokens,
+# add it under Settings → Secrets and variables → Actions, then run "Mobile build (EAS)".
 #
-# An Expo access token is not a build key — it is full account access. It can publish
-# an OTA update straight to installed phones (`eas update`, no store review), submit
-# to Google Play and the App Store, and read or rotate the stored signing credentials.
-# The Android keystore lives in EAS; losing control of it means losing the ability to
-# ship updates to existing installs.
-#
-# So the token belongs in GitHub Secrets, where it is write-only from the outside: you
-# add it, Actions injects it into the runner, and it never appears in a file, a chat
-# transcript, or a log. Nobody has to hand it to anybody.
-#
-# ## First run — read this once
-#
-# EAS stores your Android keystore and iOS signing assets server-side. On a project
-# that has never been built, generating them is INTERACTIVE, and `--non-interactive`
-# below will fail rather than prompt. So do the very first build from your own machine:
+# The first build of a new project must be run locally, because generating signing credentials is
+# interactive and `--non-interactive` fails:
 #
 #     cd artifacts/pulsepay-mobile
 #     pnpm dlx eas-cli login
 #     pnpm dlx eas-cli build --profile preview --platform android
 #
-# Accept the prompt to generate a keystore. Every run after that — including this
-# workflow — reuses it. You can inspect what is stored with `eas credentials`.
-#
-# ## Setup
-#
-#   1. Expo dashboard → account settings → Access tokens → create one.
-#   2. GitHub → Settings → Secrets and variables → Actions → New repository secret
-#      Name: EXPO_TOKEN
-#   3. Actions tab → "Mobile build (EAS)" → Run workflow.
-#
-# ## Store submission is deliberately not here
-#
-# `eas.json`'s submit profiles expect ./credentials/google-play-service-account.json,
-# which is gitignored and not in the repo — correctly. Adding submission to CI would
-# mean putting a Play service-account key in secrets too, which is a bigger decision
-# than a build and should be made separately.
+# Store submission is not included: it needs a Play service-account key
+# (./credentials/google-play-service-account.json, gitignored) in secrets as well.
 name: Mobile build (EAS)
 
 on:
@@ -64,8 +39,7 @@ on:
         type: boolean
 
 concurrency:
-  # One mobile build at a time. Two concurrent builds of the same profile race for
-  # the same version code and waste EAS build minutes.
+  # One build at a time; concurrent builds race for the same version code.
   group: mobile-build-${{ github.ref }}
   cancel-in-progress: false
 
@@ -78,13 +52,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 10.34.5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: pnpm
@@ -92,20 +66,15 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      # The gate. A build takes EAS minutes and produces an artifact somebody will
-      # install and trust, so it does not start until the code that goes into it has
-      # been checked. Bills payment shipped unusable on four screens partly because
-      # nothing ran automatically before an artifact was produced.
+      # Typecheck and tests must pass before any EAS build starts.
       - name: Typecheck (all packages)
         run: pnpm run typecheck
 
       - name: Unit tests (all packages)
         run: pnpm -r --if-present run test
 
-      # Metro + Hermes over the real entry point. This is what catches a missing
-      # module, a bad require or syntax Hermes rejects — none of which a typecheck
-      # sees, and all of which would produce a build that installs and then white-
-      # screens on launch.
+      # Metro + Hermes over the real entry point catches missing modules, bad requires and
+      # syntax Hermes rejects, which a typecheck does not.
       - name: Verify the mobile bundle compiles (Metro + Hermes)
         working-directory: artifacts/pulsepay-mobile
         env:
@@ -116,10 +85,8 @@ jobs:
           echo "Hermes bundle produced:"
           ls -la .bundle-check/_expo/static/js/android/*.hbc
 
-      # Checked through env, not `if: ${{ !secrets.EXPO_TOKEN }}`. The `secrets`
-      # context is not available in step-level `if` expressions, so that condition
-      # would silently evaluate as though the token were present and the failure
-      # would surface later as an opaque EAS auth error.
+      # Checked through env because the `secrets` context is not available in step-level `if`
+      # expressions.
       - name: Confirm the token is configured
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
@@ -130,9 +97,9 @@ jobs:
           fi
           echo "EXPO_TOKEN is present."
 
-      - uses: expo/expo-github-action@v8
+      - uses: expo/expo-github-action@c7b66a9c327a43a8fa7c0158e7f30d6040d2481e # v8
         with:
-          eas-version: latest
+          eas-version: 27.2.0
           token: ${{ secrets.EXPO_TOKEN }}
 
       - name: EAS build

@@ -147,6 +147,41 @@ export const pinVerifyLimiter = rateLimit({
   },
 });
 
+/**
+ * Face-check sheet (identity/verificationRoutes.ts): 120 calls / 5 minutes per user, in its OWN
+ * bucket. The app polls `/confirm` while bytID decides, so sharing `financialLimiter` (10/min across
+ * every money route) refused the polling and then the payment the check was for. Tries are bounded
+ * elsewhere: 3 per challenge, and 3 failed challenges in 24 hours stop new checks.
+ */
+export const identityVerificationLimiter = rateLimit({
+  store: sharedRateLimitStore("identity-verification"),
+  windowMs: 5 * 60_000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    req.session?.userId ?? req.localUser?.id ?? "unauthenticated",
+  message: {
+    message: "Too many face-check requests. Please wait a few minutes and try again.",
+  },
+});
+
+/**
+ * Emergency Lock face check on the login screen (security/routes.ts /api/auth/locked/face/*):
+ * 60 calls / 10 minutes per network, in its own bucket. There is no signed-in user yet, so it is
+ * keyed by IP; the app polls the confirm call while bytID decides. Tries are limited elsewhere
+ * (3 face checks per sign-in).
+ */
+export const lockedSignInLimiter = rateLimit({
+  store: sharedRateLimitStore("locked-sign-in"),
+  windowMs: 10 * 60_000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) => ipKeyGenerator(String(req.ip ?? "unknown")),
+  message: { message: "Too many attempts. Please wait a few minutes and try again." },
+});
+
 /** Auth endpoint guard — 10 attempts per 15 minutes per IP */
 export const authLimiter = rateLimit({
   store: sharedRateLimitStore("auth"),
@@ -176,6 +211,27 @@ export const authLimiter = rateLimit({
  * across several accounts (or several NAT'd customers behind one IP) to reset
  * the window.
  */
+/** Bulk CSV exports, per staff account. */
+export const exportLimiter = rateLimit({
+  store: sharedRateLimitStore("admin-export"),
+  windowMs: 60 * 60_000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) => req.staff?.id ?? req.localUser?.id ?? "unauthenticated",
+  message: { message: "Export limit reached. Please try again later." },
+});
+
+export const MAX_EXPORT_DAYS = 366;
+
+/**
+ * Stop a spreadsheet treating a cell as a formula. Customer-controlled text (names, transfer
+ * notes) starting with = + - @ or a control character is prefixed with a quote.
+ */
+export function neutraliseCsvFormula(value: string): string {
+  return /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+}
+
 export const accountLookupLimiter = rateLimit({
   store: sharedRateLimitStore("account-lookup"),
   windowMs: 5 * 60_000,
@@ -397,6 +453,47 @@ export const registrationLimiter = rateLimit({
  * In development we allow 'unsafe-inline' and 'unsafe-eval' for Vite HMR.
  * In production these are omitted for a stricter baseline.
  */
+/**
+ * The one page that runs a third-party biometric SDK: the face-capture page.
+ *
+ * Its policy is widened ONLY on this path, and only to Smile ID's own origins: the SDK script
+ * comes from cdn.usesmileid.com and opens its capture flow in an iframe that needs the camera.
+ * Every other page keeps `camera=()` and the default-src-only frame policy.
+ */
+export const FACE_CAPTURE_PATH = "/identity/face-capture";
+const SMILE_ORIGINS = [
+  "https://cdn.usesmileid.com",
+  "https://*.usesmileid.com",
+  "https://*.smileidentity.com",
+];
+
+export function isFaceCapturePath(path: string): boolean {
+  return path === FACE_CAPTURE_PATH || path === `${FACE_CAPTURE_PATH}/`;
+}
+
+export function buildFaceCaptureCsp(): string {
+  const smile = SMILE_ORIGINS.join(" ");
+  return [
+    `default-src 'self'`,
+    `script-src 'self' ${smile}`,
+    `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com ${smile}`,
+    `font-src 'self' https://fonts.gstatic.com ${smile}`,
+    `img-src 'self' data: blob: https:`,
+    `media-src 'self' blob: mediastream:`,
+    `connect-src 'self' ${smile}`,
+    `frame-src ${smile}`,
+    `worker-src 'self' blob:`,
+    `frame-ancestors 'none'`,
+    `object-src 'none'`,
+    `base-uri 'self'`,
+    `form-action 'self'`,
+    `upgrade-insecure-requests`,
+  ].join("; ");
+}
+
+export const FACE_CAPTURE_PERMISSIONS_POLICY =
+  `geolocation=(), microphone=(), payment=(), camera=(self "https://cdn.usesmileid.com" "https://*.usesmileid.com" "https://*.smileidentity.com")`;
+
 function buildCsp(): string {
   /*
    * `isProductionEnv`, not a raw NODE_ENV comparison.
@@ -424,6 +521,8 @@ function buildCsp(): string {
     `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com`,
     `font-src 'self' https://fonts.gstatic.com`,
     `img-src 'self' data: https:`,
+    // Fin's voice: each clip is fetched from this origin and played from a blob: URL.
+    `media-src 'self' blob: data:`,
     `connect-src ${connectSrc}`,
     `frame-ancestors 'none'`,
     `object-src 'none'`,
@@ -446,10 +545,19 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
   res.setHeader("X-XSS-Protection", "1; mode=block");
   // Limit Referer header leakage
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-  // Restrict browser feature access
-  res.setHeader("Permissions-Policy", "geolocation=(), microphone=(), camera=(), payment=()");
-  // Content Security Policy
-  res.setHeader("Content-Security-Policy", buildCsp());
+  if (isFaceCapturePath(req.path)) {
+    res.setHeader("Permissions-Policy", FACE_CAPTURE_PERMISSIONS_POLICY);
+    res.setHeader("Content-Security-Policy", buildFaceCaptureCsp());
+    // The capture link carries a single-use token in its fragment; never cache the page.
+    res.setHeader("Cache-Control", "no-store");
+  } else {
+    // Restrict browser feature access
+    // The microphone is allowed for this origin only, for asking Fin by voice on the web app. No other
+    // origin (an embedded frame, a third-party script's frame) can use it.
+    res.setHeader("Permissions-Policy", "geolocation=(), microphone=(self), camera=(), payment=()");
+    // Content Security Policy
+    res.setHeader("Content-Security-Policy", buildCsp());
+  }
   // Force HTTPS for 2 years in production
   if (isProductionEnv) {
     res.setHeader("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");

@@ -36,3 +36,28 @@ export function __resetLockSuppression(): void {
   holders = 0;
   listeners.clear();
 }
+
+/** How long the lock stays off after the camera closes, while the app comes back to the front. */
+export const RETURN_GRACE_MS = 3000;
+
+/**
+ * The longest the lock stays off for one camera, picker or share sheet. Some (Android's share sheet
+ * in particular) never report back if the customer leaves from inside them, and an unreleased hold
+ * would keep the auto-lock off for the rest of the session.
+ */
+export const MAX_SUPPRESSION_MS = 2 * 60_000;
+
+/**
+ * Runs something that leaves the app on purpose (the camera, the photo picker) without the app
+ * lock treating it as the customer walking away. Released a moment after it returns.
+ */
+export async function withLockSuppressed<T>(fn: () => Promise<T>): Promise<T> {
+  const release = suppressAppLock();
+  const cap = setTimeout(release, MAX_SUPPRESSION_MS);
+  try {
+    return await fn();
+  } finally {
+    clearTimeout(cap);
+    setTimeout(release, RETURN_GRACE_MS);
+  }
+}

@@ -21,7 +21,7 @@ describe('the device id survives a reinstall', () => {
     expect(api).not.toMatch(/require\('expo-crypto'\)/);
     const contract = code('lib/nativeBinaryContract.ts');
     expect(contract).toMatch(/"expo-application"/);
-    expect(contract).toMatch(/SHIPPED_VERSION_CODE = 22/);
+    expect(contract).toMatch(/SHIPPED_VERSION_CODE = (2[2-9]|[3-9]\d)/);
   });
 
   it('still falls back to a per-install random id, and still prefers a stored one', () => {
@@ -46,7 +46,7 @@ describe('the device id survives a reinstall', () => {
     expect(api).toMatch(/Application\.getAndroidId/);
     const contract = code('lib/nativeBinaryContract.ts');
     expect(contract).toMatch(/"expo-application"/);
-    expect(contract).toMatch(/SHIPPED_VERSION_CODE = 22/);
+    expect(contract).toMatch(/SHIPPED_VERSION_CODE = (2[2-9]|[3-9]\d)/);
   });
 
   it('never lets an empty or constant id merge unrelated customers', () => {

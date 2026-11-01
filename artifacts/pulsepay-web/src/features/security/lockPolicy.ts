@@ -14,11 +14,11 @@ export const HIDDEN_AT_STORAGE_KEY = "pulsepay_lock_hidden_at";
 export const LOCK_MODE_CHANGED_EVENT = "pulsepay:lock-mode-changed";
 
 /*
- * WHEN to lock is a security rule shared with mobile through @workspace/app-lock. This file keeps only
- * what is web's own: which delays the browser offers, its default, and where it stores them.
+ * When to lock is a security rule shared with mobile through @workspace/app-lock. This file keeps only
+ * web's own choices: which delays the browser offers, its default, and where it stores them.
  */
 
-/** The delays web offers. A subset of the shared modes — web does not offer "3min". */
+/** The delays web offers: the shared modes without "3min". */
 export type LockMode = Exclude<SharedLockMode, "3min">;
 
 export const LOCK_OPTIONS: {
@@ -107,11 +107,9 @@ export function writePersistedLock(locked: boolean): void {
 }
 
 /**
- * Delegates to the shared rule, which fails CLOSED when the backgrounded-at time is missing.
- *
- * This copy used to fail open: a missing timestamp meant "do not lock". Call it only when the tab was
- * actually hidden — `CustomerApp` tracks that — so a fresh page load, which has no timestamp because
- * nothing was ever hidden, is not mistaken for a lost one.
+ * Delegates to the shared rule, which fails closed when the backgrounded-at time is missing. Call it
+ * only when the tab was actually hidden (`CustomerApp` tracks this), so a fresh page load is not
+ * mistaken for a lost timestamp.
  */
 export function shouldLockAfterBackground(args: {
   mode: LockMode;

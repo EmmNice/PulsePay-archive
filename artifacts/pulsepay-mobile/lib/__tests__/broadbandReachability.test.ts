@@ -39,17 +39,18 @@ describe('broadband is reachable from the Services tab', () => {
 
   it('the Services screen renders the rows it is given, so a new row needs no extra wiring', () => {
     const more = code('app/(tabs)/more.tsx');
-    expect(more).toMatch(/SERVICE_ROWS/);
+    // filterServices returns SERVICE_ROWS (all of it for an empty search).
+    expect(more).toMatch(/filterServices\(/);
     expect(more).toMatch(/router\.push\(/);
   });
 
-  it('does NOT touch the Home Airtime/Data/Electricity/Cable arrangement', () => {
+  it('does NOT touch the Home Transfer/Airtime/Data/Electricity arrangement', () => {
     expect(QUICK_ACTIONS.map((a) => a.route)).not.toContain('/broadband');
     expect(QUICK_ACTIONS.slice(0, 4).map((a) => a.label)).toEqual([
+      'Transfer',
       'Airtime',
       'Data',
       'Electricity',
-      'Cable TV',
     ]);
   });
 });

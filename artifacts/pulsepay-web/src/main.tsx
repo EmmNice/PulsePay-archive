@@ -44,7 +44,11 @@ function showFatalError(msg: string) {
   const root = document.getElementById("root");
   if (root) {
     root.style.cssText = "";
-    root.innerHTML = `<div style="padding:40px;font-family:sans-serif;background:#fff;min-height:100vh;color:#111"><h2 style="color:#dc2626;margin:0 0 12px">App failed to start</h2><pre style="background:#f5f5f5;padding:16px;border-radius:8px;overflow:auto;font-size:12px;white-space:pre-wrap">${msg}</pre><button onclick="location.reload()" style="margin-top:16px;padding:10px 20px;background:#2563eb;color:#fff;border:none;border-radius:8px;cursor:pointer;font-size:14px">Reload</button></div>`;
+    root.innerHTML = `<div style="padding:40px;font-family:sans-serif;background:#fff;min-height:100vh;color:#111"><h2 style="color:#dc2626;margin:0 0 12px">App failed to start</h2><pre style="background:#f5f5f5;padding:16px;border-radius:8px;overflow:auto;font-size:12px;white-space:pre-wrap"></pre><button type="button" style="margin-top:16px;padding:10px 20px;background:#2563eb;color:#fff;border:none;border-radius:8px;cursor:pointer;font-size:14px">Reload</button></div>`;
+    // The message can carry text from outside the app, so it is set as text, never as HTML.
+    root.querySelector("pre")!.textContent = msg;
+    // An inline onclick is blocked by the CSP (script-src 'self').
+    root.querySelector("button")!.addEventListener("click", () => location.reload());
   }
 }
 

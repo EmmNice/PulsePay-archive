@@ -50,12 +50,27 @@ export interface SupportTicket {
   closedAt: string | null;
   canReopen: boolean;
   reopensRemaining: number;
+  canConfirm?: boolean;
+  isClosed?: boolean;
+  reopenLimitReached?: boolean;
+  satisfactionAnswered?: boolean;
+  /** True on a new report, and later while support has asked the customer for a file. */
+  canAddAttachments?: boolean;
   transaction: AttachedTransaction | null;
+}
+
+export interface TicketAttachment {
+  id: number;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  createdAt: string;
 }
 
 export interface SupportTicketDetail extends SupportTicket {
   messages: TicketMessage[];
   timeline: TicketTimelineEntry[];
+  attachments?: TicketAttachment[];
 }
 
 export interface SupportIssue {

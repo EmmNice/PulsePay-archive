@@ -1,31 +1,14 @@
-// Fin cannot move customer money. This file is the proof, and it is deliberately paranoid.
-//
-// The rule is permanent and architectural: Fin may read, explain, and create or change
-// CONFIGURATION, and it must never have a tool, route, permission or service path that transfers,
-// withdraws, sends, funds, debits, or in any way moves a customer's funds. Not behind a
-// confirmation, not behind a PIN, not at all — the capability must be absent rather than guarded.
-//
-// A prompt cannot establish that. A prompt constrains what the model says; this constrains what the
-// system can do. So the assertions below are about the ABSENCE of code, which is the only thing that
-// can be asserted about a capability that must not exist:
-//
-//   1. The allowlist is exhaustive, frozen, and every member is a configuration writer.
-//   2. No module in Fin's action path references any money-movement primitive in this codebase.
-//   3. Fin's action path never imports the engines that DO move money.
-//   4. A proposal cannot name an endpoint, so it cannot name a money-moving one.
-//   5. An action kind outside the allowlist is refused before any payload is read.
-//   6. The one action adjacent to money — a future-dated bill — is structurally prevented from
-//      billing now, and the executor does not import the biller that would.
-//
-// If a future change gives Fin a write path to money, one of these fails.
+// Fin may read, explain and change configuration, but must have no path that moves customer
+// money, guarded or not. These tests assert that the capability is absent: a frozen allowlist of
+// configuration actions, no money-movement identifiers or engine imports in Fin's action path,
+// no endpoint in proposals, and refusal of unknown kinds before the payload is read.
 
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-// The executor imports `db`, which refuses to load without a connection string. Nothing here
-// touches a database — these are structural assertions — so a placeholder is enough, and it is set
-// before the dynamic imports below for the same reason the other suites do it.
+// The executor imports `db`, which needs a connection string to load. Nothing here touches a
+// database, so a placeholder set before the dynamic imports is enough.
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
 const {
@@ -51,11 +34,10 @@ function stripComments(text: string): string {
 }
 
 /**
- * Every module that DECIDES or PERFORMS a Fin action.
+ * Every module that decides or performs a Fin action.
  *
- * `fin/actionSafety.ts` is deliberately not in this list. It is the module that NAMES the forbidden
- * primitives — `MONEY_MOVEMENT_IDENTIFIERS` is literally a list of them — so scanning it for its own
- * contents would fail by construction. It is the declaration; these are the behaviour.
+ * `fin/actionSafety.ts` is excluded because it declares `MONEY_MOVEMENT_IDENTIFIERS` and would
+ * match itself.
  */
 const ACTION_PATH_FILES = [
   "fin/actionExecutor.ts",
@@ -78,32 +60,30 @@ describe("the allowlist is the control", () => {
   });
 
   it("holds only configuration and planning actions", () => {
-    // Read as a sentence: every one of these creates or edits a record describing intent. None of
-    // them names a movement of funds.
+    // Each of these creates or edits a record of intent; none moves funds.
     expect([...SAFE_FIN_ACTIONS]).toEqual([
       "create_budget",
       "remember_income",
-      // A Vault is created empty — `savedAmount: "0.00"` — with a name and a target and nothing
-      // else. Funding it, and scheduling money into it, are separate PIN-gated routes Fin does not
-      // call. Creating one moves nothing and needs no credential.
+      // Created empty with a name and target. Funding and scheduling are PIN-gated routes Fin does not call.
       "create_vault",
-      // The only destructive action, and the smallest write here: one planning row. It exists
-      // because Fin created goals that no screen in the app can list or delete.
+      // Deletes one planning row; no screen in the app can list or delete Fin's goals.
       "delete_goal",
+      // Money Manager: records a bill to be reminded about. Paying it stays on the PIN-gated screens.
+      "track_bill",
+      // A self-reported external debt for payoff planning. Writes fin_debts only.
+      "record_debt",
     ]);
   });
 
   it("no longer sets up automatic saving, which was the only PIN-gated thing on it", () => {
-    // A schedule is a standing instruction to take money every week. The product gates it behind the
-    // transaction PIN, which made Fin the one place in the app raising a PIN prompt inside a chat.
-    // It moved to the Vault screen, and Fin offers a link there instead — see fin/destinations.ts.
+    // A schedule needs the transaction PIN, so it lives on the Vault screen; Fin links there
+    // (fin/destinations.ts).
     expect(isSafeFinAction("create_auto_fund")).toBe(false);
     expect(isSafeFinAction("update_auto_fund")).toBe(false);
   });
 
   it("no longer creates a standalone savings goal", () => {
-    // An unlinked goal reports no progress and can never fire its completion alert, because both
-    // read the linked Vault. A goal is now created attached to one, or not at all.
+    // Goal progress and completion alerts read the linked Vault, so a goal needs one.
     expect(isSafeFinAction("create_goal")).toBe(false);
   });
 
@@ -127,8 +107,7 @@ describe("the allowlist is the control", () => {
       "buy_airtime",
       "create_transfer",
       "approve_payout",
-      // Removed from the allowlist by product decision. A recurring bill belongs on the
-      // Subscriptions screen, behind guards Fin does not reproduce.
+      // Recurring bills belong on the Subscriptions screen, behind guards Fin does not reproduce.
       "create_subscription",
       "",
       null,
@@ -195,9 +174,8 @@ describe("no module in Fin's action path references a money-movement primitive",
         "flutterwave.js",
         "bills/",
         "cards/obligations.js",
-        // The subscription BILLING engine. `subscriptions/billerTarget.js` is deliberately NOT
-        // listed: it is pure validation of a meter or smartcard number and moves nothing. This is
-        // the module that actually charges, and it is the one Fin must not reach.
+        // The subscription billing engine. `subscriptions/billerTarget.js` is not listed because
+        // it only validates meter and smartcard numbers.
         "subscriptions/engine.js",
         "subscriptions/preDebit.js",
       ]) {
@@ -211,12 +189,15 @@ describe("no module in Fin's action path references a money-movement primitive",
       "fin_budgets",
       "fin_goals",
       "fin_memory",
-      // A Vault row, created empty. Three tables are deliberately absent: `subscriptions`, because
-      // recurring bills left Fin's surface, and both `vault_auto_fund_*` tables, because setting up
-      // automatic saving needs the transaction PIN and moved to the Vault screen.
+      // A Vault row, created empty. `subscriptions` and the `vault_auto_fund_*` tables are absent
+      // because those flows need guards or a PIN that Fin does not handle.
       "vault_savings",
+      // A tracked bill in Money Manager: a reminder, never a payment.
+      "mm_bills",
+      // Self-reported debts for payoff planning. A planning record, never a balance.
+      "fin_debts",
     ]);
-    // The tables money moves through are absent, and that is the point.
+    // The tables money moves through must be absent.
     for (const table of [
       "wallets",
       "transactions",
@@ -249,8 +230,7 @@ describe("a proposal cannot name a route", () => {
       for (const a of proposeActions({ message, now: NOW })) {
         expect(a.endpoint, message).toBe(`/api/fin/actions/${a.id}/confirm`);
         expect(a.method).toBe("POST");
-        // The legacy body is empty: there is nothing a client could put in it that would redirect
-        // the action, because the server resolves the id against the allowlist.
+        // The body is empty; the server resolves the id against the allowlist.
         expect(a.body).toEqual({});
       }
     }
@@ -262,7 +242,7 @@ describe("a proposal cannot name a route", () => {
       for (const a of actions) {
         expect(SAFE_FIN_ACTIONS as readonly string[], message).toContain(a.kind);
       }
-      // Nothing proposed may be a schedule against a vault — Fin cannot create one at all.
+      // Fin cannot create a schedule against a vault.
       expect(actions.every((a) => a.kind !== ("create_auto_fund" as string))).toBe(true);
     }
   });
@@ -283,9 +263,7 @@ describe("a proposal cannot name a route", () => {
   });
 });
 
-// The rule that replaced "an Auto Fund is configuration, so Fin may create it". It could, and it
-// moved no money — but it needed the transaction PIN, and a chat is the wrong place to collect one.
-// So the invariant is now stronger and much easier to state: NOTHING Fin does needs a credential.
+// Nothing Fin does may need a credential; a chat is the wrong place to collect a PIN.
 describe("nothing Fin can do requires a PIN", () => {
   const executor = stripComments(read("fin/actionExecutor.ts"));
   const proposer = stripComments(read("fin/actions.ts"));
@@ -325,8 +303,7 @@ describe("nothing Fin can do requires a PIN", () => {
   });
 
   it("does not call an Auto Fund writer from anywhere in the action path", () => {
-    // How this would regress: not by re-adding the action kind, but by someone calling the service
-    // from an executor that already exists.
+    // Guards against an existing executor calling the service directly.
     for (const forbidden of PIN_GATED_CAPABILITIES_FIN_MUST_NOT_HOLD) {
       expect(executor, `executor must not call ${forbidden}`).not.toContain(forbidden);
       expect(proposer, `proposer must not call ${forbidden}`).not.toContain(forbidden);
@@ -347,9 +324,8 @@ describe("nothing Fin can do requires a PIN", () => {
 
 describe("a Vault Fin opens is a name and a target, and nothing else", () => {
   it("opens no Vault for a stated cadence, because a Vault Fin opens is Flexible", () => {
-    // Auto Fund is for locked vaults only, and Fin never chooses a lock (it carries the early-break
-    // penalty). A Flexible Vault cannot take the weekly saving they asked for, so opening one would
-    // promise something the server then refuses. fin/destinations.ts offers the create screen.
+    // Auto Fund needs a locked vault and Fin never chooses a lock (early-break penalty), so a
+    // Flexible Vault cannot meet the request. fin/destinations.ts offers the create screen.
     const actions = proposeActions({
       message: "I want to save ₦20,000 every week for school fees",
       now: NOW,
@@ -371,8 +347,7 @@ describe("a Vault Fin opens is a name and a target, and nothing else", () => {
   });
 
   it("does not offer a second Vault to somebody who already has one", () => {
-    // "Save ₦20,000 a week" with a Vault already open is not a request for another Vault. The useful
-    // answer is the handoff to the one they have, which fin/destinations.ts supplies.
+    // With a Vault already open, fin/destinations.ts hands off to it instead.
     const actions = proposeActions({
       message: "save 20000 every week",
       now: NOW,
@@ -411,9 +386,7 @@ describe("recurring bills are not part of Fin's surface", () => {
   });
 });
 
-// This used to be "an edit may change the amount and the date, and nothing else" — a field allowlist
-// guarding `execUpdateAutoFund`. There is no such executor now, so the guard is not a narrower
-// surface but an absent one, which is what these assert.
+// No Auto Fund executor exists, so these assert its absence.
 describe("there is no Auto Fund executor to restrict", () => {
   const executor = stripComments(read("fin/actionExecutor.ts"));
 

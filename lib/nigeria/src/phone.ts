@@ -1,50 +1,23 @@
 /**
- * Which network a Nigerian mobile number belongs to.
+ * Which network a Nigerian mobile number belongs to, from its prefix.
  *
- * ## Why this is shared, and why it is only a guess
- *
- * Two clients needed it and neither had it in a usable state. The web pages each
- * carried their own copy of a prefix table — byte-identical duplicates, and both
- * missing MTN's 0810 and 0814, Glo's 0811, and several Airtel ranges. The mobile
- * screens had no detection at all: the network chip simply defaulted to MTN, and the
- * customer had to notice and correct it.
- *
- * That default produced the reported bug. On the Buy Data screen the chip said MTN
- * while the plan list header said "GLO · live prices" for the same number, because the
- * plans came from the provider's own lookup on the typed MSISDN and the chip came from
- * nowhere. The chip is what gets posted, and the server forwards it to 9PSB — so a
- * wrong chip is not cosmetic, it buys airtime on the wrong network's product key.
- *
- * ## The authority order, which matters
- *
- * This table is deliberately NOT the last word:
- *
- *   1. The provider's `getPhoneNetwork` lookup is authoritative. It knows about
- *      ported numbers, and number portability has been live in Nigeria since 2013 —
- *      no prefix table can ever be right about a ported line.
- *   2. This function is for the instant feedback a prefix table can give while the
- *      customer is still typing, before any request has been made.
- *   3. An unrecognised prefix returns null rather than a guess. Silently choosing a
- *      network is how the original bug shipped, and "we don't know yet" is a state
- *      the UI can show honestly.
+ * This is instant feedback while the customer types, not the final answer. The provider's
+ * `getPhoneNetwork` lookup is authoritative because it knows about ported numbers (portability
+ * has been live in Nigeria since 2013). An unrecognised prefix returns null rather than a guess,
+ * because the selected network is posted and 9PSB uses it in the product key.
  */
 
 /**
- * Network ids as the BACKEND enum names them.
- *
- * These strings are posted to `/api/airtime/topup` and `/api/data/topup` and end up in
- * the provider product key, so they are a wire contract, not labels. `9mobile` is the
- * id even though the brand is now displayed as T2.
+ * Network ids as the backend enum names them.
+ * Posted to `/api/airtime/topup` and `/api/data/topup` and used in the provider product key, so
+ * they are a wire contract. `9mobile` stays the id although the brand is now shown as T2.
  */
 export const NETWORK_IDS = ["MTN", "Airtel", "Glo", "9mobile"] as const;
 export type NetworkId = (typeof NETWORK_IDS)[number];
 
 /**
  * Prefix → network, four digits in local form.
- *
- * Only well-established allocations are listed. Contested or historical ranges (0704,
- * the old CDMA blocks) are deliberately absent: returning null for them lets the
- * customer choose, which is better than being confidently wrong about their line.
+ * Contested or historical ranges (0704, old CDMA blocks) are left out so they return null.
  */
 const PREFIXES: Record<NetworkId, readonly string[]> = {
   MTN: ["0803", "0806", "0810", "0813", "0814", "0816", "0703", "0706", "0903", "0906", "0913", "0916"],
@@ -90,12 +63,7 @@ export function detectNetwork(phone: string | null | undefined): NetworkId | nul
 
 /**
  * Match a network name from any source onto our id.
- *
- * The provider answers in its own casing and naming — `MTN`, `AIRTEL`, `GLO`,
- * `9MOBILE`, sometimes `ETISALAT` for the network 9mobile used to be, and `T2` for the
- * name it is being rebranded to. Comparing those to a chip id with `===` is how the
- * screen ended up showing "MTN" selected next to "GLO · live prices": the two strings
- * described the same thing and could not be compared.
+ * The provider sends its own casing and names, including `ETISALAT` (the old 9mobile) and `T2`.
  */
 export function normaliseNetworkName(name: string | null | undefined): NetworkId | null {
   const value = String(name ?? '')
@@ -130,27 +98,14 @@ export function isCompleteNigerianMsisdn(phone: string | null | undefined): bool
 
 
 /**
- * ── BROADBAND PROVIDERS ─────────────────────────────────────────────────────
- *
- * Smile and Spectranet, kept deliberately SEPARATE from `NETWORK_IDS` above.
- *
- * They are not mobile networks and must not be modelled as ones. A customer buying a Smile bundle
- * types an ACCOUNT NUMBER, not a phone line — so none of the machinery that makes `NetworkId` work
- * applies: there is no prefix to detect, `detectNetwork` can never return one, and the provider that
- * resolves an MSISDN to a network (9PSB) does not know these exist.
- *
- * That distinction is the whole reason broadband shipped unreachable the first time. The vending path
- * was complete, but the only way to ask for a bundle was a screen that inferred the network from a
- * phone number — an inference that can never produce "Smile". Adding these to `NETWORK_IDS` would
- * have repeated the mistake in a different place: every `detectNetwork` caller would have gained a
- * value it can never return, and the customer would still have had no way to say what they wanted.
- *
- * A broadband purchase is therefore an explicit CHOICE, all the way down.
+ * Broadband providers, kept separate from `NETWORK_IDS`.
+ * A Smile or Spectranet purchase uses an account number, not a phone line, so there is no prefix
+ * to detect and 9PSB's MSISDN lookup does not know them. The customer always picks one explicitly.
  */
 export const BROADBAND_PROVIDER_IDS = ['Smile', 'Spectranet'] as const;
 export type BroadbandProviderId = (typeof BROADBAND_PROVIDER_IDS)[number];
 
-/** Match a provider name from any source — a client, a stored key — onto our id. */
+/** Match a provider name from any source (a client, a stored key) onto our id. */
 export function normaliseBroadbandProvider(
   name: string | null | undefined,
 ): BroadbandProviderId | null {
@@ -170,23 +125,17 @@ export function broadbandProviderLabel(id: BroadbandProviderId): string {
 }
 
 /**
- * What to call the number the customer has to type.
- *
- * They genuinely differ, and getting it wrong is not cosmetic: a customer told to enter an "account
- * number" when their provider calls it a "customer ID" will look for something that does not exist on
- * their bill and give up. Held here so both clients say the same thing.
+ * What to call the number the customer has to type, as each provider names it on the bill.
+ * Shared so both clients use the same label.
  */
 export function broadbandAccountLabel(id: BroadbandProviderId): string {
   return id === 'Smile' ? 'Smile account number' : 'Spectranet customer ID';
 }
 
 /**
- * Is this plausibly a broadband account identifier?
- *
- * Deliberately loose — length only, with no format rule. Smile issues numeric account numbers of
- * varying length and Spectranet customer IDs are alphanumeric, so a strict pattern would reject
- * valid customers, and the authoritative check is the provider's own. Refusing something obviously
- * incomplete is worth doing client-side; guessing their format is not.
+ * Whether a value is plausibly a broadband account identifier.
+ * Length and charset only: Smile numbers vary in length and Spectranet IDs are alphanumeric, and
+ * the provider does the real check.
  */
 export function isPlausibleBroadbandAccount(value: string | null | undefined): boolean {
   const trimmed = String(value ?? '').trim();

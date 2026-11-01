@@ -13,6 +13,7 @@ import {
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
+import { MenuIcon } from '@/components/MenuList';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { useAccountNumber } from '@/hooks/useAccountNumber';
@@ -33,10 +34,21 @@ import { enablePush, getPushState } from '@/lib/notifications';
 import { describePushState, type PushState } from '@/lib/notificationsLogic';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import { appAlert } from '@/lib/appDialog';
+import { OptionSheet } from '@/components/OptionSheet';
+import {
+  FIN_VOICE_OPTIONS,
+  readFinVoice,
+  speak,
+  stopSpeaking,
+  voiceAvailable,
+  writeFinVoice,
+  type FinVoiceChoice,
+} from '@/lib/finVoice';
 
 const APPEARANCE_OPTIONS: { value: ThemePreference; label: string; icon: keyof typeof Feather.glyphMap }[] = [
   { value: 'light', label: 'Light', icon: 'sun' },
   { value: 'dark', label: 'Dark', icon: 'moon' },
+  { value: 'violet', label: 'Violet', icon: 'droplet' },
   { value: 'system', label: 'System', icon: 'smartphone' },
 ];
 
@@ -59,7 +71,21 @@ function SettingsScreen() {
   const [pushToggling, setPushToggling] = useState(false);
   const [lockMode, setLockMode] = useState<LockMode>(DEFAULT_LOCK_MODE);
   const [lockSheetOpen, setLockSheetOpen] = useState(false);
-  const [referralCopied, setReferralCopied] = useState(false);
+  // Fin's spoken voice. Only on a build that can speak.
+  const canVoice = voiceAvailable();
+  const [finVoice, setFinVoice] = useState<FinVoiceChoice>('female');
+  const [voiceSheetOpen, setVoiceSheetOpen] = useState(false);
+  useEffect(() => {
+    void readFinVoice().then(setFinVoice);
+    return () => stopSpeaking();
+  }, []);
+  const chooseFinVoice = async (v: FinVoiceChoice) => {
+    setVoiceSheetOpen(false);
+    setFinVoice(v);
+    await writeFinVoice(v);
+    stopSpeaking();
+    void speak("Hi, I'm Fin. This is how I'll sound when we talk about your money.");
+  };
   const [quickEnrolled, setQuickEnrolled] = useState<boolean | null>(null);
   const [quickToggling, setQuickToggling] = useState(false);
   const [quickHardware, setQuickHardware] = useState(false);
@@ -84,18 +110,6 @@ function SettingsScreen() {
       cancelled = true;
     };
   }, []);
-
-  const handleCopyReferral = async (code: string) => {
-    try {
-      const Clipboard = await import('expo-clipboard');
-      await Clipboard.setStringAsync(code);
-      setReferralCopied(true);
-      setTimeout(() => setReferralCopied(false), 2000);
-      appAlert('Referral code copied!', `${code} is on your clipboard — paste it anywhere.`);
-    } catch {
-      appAlert('Could not copy', 'Please try again, or type the code manually.');
-    }
-  };
 
   const handleLockModeChange = async (mode: LockMode) => {
     setLockMode(mode);
@@ -211,24 +225,6 @@ function SettingsScreen() {
     }
   };
 
-  const handleLogout = () => {
-    appAlert(
-      'Sign out?',
-      'You will need your password, or quick sign-in, to get back in.',
-      [
-        {
-          text: 'Sign out',
-          style: 'destructive',
-          onPress: async () => {
-            await logout();
-            router.replace('/(auth)/login');
-          },
-        },
-        { text: 'Cancel', style: 'cancel' },
-      ],
-      { icon: 'log-out' },
-    );
-  };
 
   const handleSetPin = () => {
     router.push('/(auth)/pin-setup');
@@ -324,9 +320,7 @@ function SettingsScreen() {
                 accessibilityRole="button"
                 testID="settings-open-security"
               >
-                <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
-                  <Feather name="lock" size={18} color={colors.primary} />
-                </View>
+                <MenuIcon name="lock" />
                 <View style={styles.rowText}>
                   <Text style={[styles.rowLabel, { color: colors.foreground }]}>Biometric unlock</Text>
                   {}
@@ -341,9 +335,7 @@ function SettingsScreen() {
             {}
             {Platform.OS !== 'web' && quickHardware && (
               <View style={[styles.row, { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth }]}>
-                <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
-                  <Feather name="user-check" size={18} color={colors.primary} />
-                </View>
+                <MenuIcon name="user-check" />
                 <View style={styles.rowText}>
                   <Text style={[styles.rowLabel, { color: colors.foreground }]}>Quick sign-in</Text>
                   <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
@@ -369,9 +361,7 @@ function SettingsScreen() {
                 accessibilityLabel={`Auto-lock app, currently ${LOCK_MODE_LABELS[lockMode]}`}
                 testID="settings-open-lock-sheet"
               >
-                <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
-                  <Feather name="clock" size={18} color={colors.primary} />
-                </View>
+                <MenuIcon name="clock" />
                 <View style={styles.rowText}>
                   <Text style={[styles.rowLabel, { color: colors.foreground }]}>Auto-Lock App</Text>
                   <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
@@ -393,15 +383,54 @@ function SettingsScreen() {
           </View>
         </View>
 
+        {canVoice && (
+          <View style={styles.section}>
+            <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>FIN</Text>
+            <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
+              <TouchableOpacity
+                style={styles.row}
+                onPress={() => setVoiceSheetOpen(true)}
+                accessibilityRole="button"
+                accessibilityLabel={`Fin's voice, currently ${finVoice}`}
+                testID="settings-fin-voice"
+              >
+                <MenuIcon name="mic" />
+                <View style={styles.rowText}>
+                  <Text style={[styles.rowLabel, { color: colors.foreground }]}>Fin's voice</Text>
+                  <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
+                    The voice Fin uses when you talk to it
+                  </Text>
+                </View>
+                <Text style={[styles.rowValue, { color: colors.primary }]} numberOfLines={1}>
+                  {FIN_VOICE_OPTIONS.find((o) => o.value === finVoice)?.label}
+                </Text>
+                <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
+              </TouchableOpacity>
+            </View>
+            <OptionSheet
+              visible={voiceSheetOpen}
+              onDismiss={() => setVoiceSheetOpen(false)}
+              title="Fin's voice"
+              subtitle="Fin plays a short sample after you choose"
+              options={FIN_VOICE_OPTIONS.map((o) => ({
+                key: o.value,
+                icon: o.value === finVoice ? 'check-circle' : 'mic',
+                label: o.label,
+                description: o.hint,
+                onPress: () => void chooseFinVoice(o.value),
+              }))}
+              testID="settings-fin-voice-sheet"
+            />
+          </View>
+        )}
+
         {}
         {Platform.OS !== 'web' && (
           <View style={styles.section}>
             <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>NOTIFICATIONS</Text>
             <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
               <View style={styles.row}>
-                <View style={[styles.rowIcon, { backgroundColor: `${colors.success}18` }]}>
-                  <Feather name="bell" size={18} color={colors.success} />
-                </View>
+                <MenuIcon name="bell" />
                 <View style={styles.rowText}>
                   <Text style={[styles.rowLabel, { color: colors.foreground }]}>
                     Transaction alerts
@@ -422,55 +451,15 @@ function SettingsScreen() {
           </View>
         )}
 
-        {}
-        <View style={styles.section}>
-          <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>ACCOUNT</Text>
-          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
-            <InfoRow label="KYC Tier" value={`Tier ${user?.kycTier ?? 0}`} />
-            {user?.tag && <InfoRow label="Tag" value={`@${user.tag}`} />}
-            {}
-            {user?.referralCode && (
-              <InfoRow
-                label="Referral code"
-                value={user.referralCode}
-                onCopy={() => void handleCopyReferral(user.referralCode!)}
-                copied={referralCopied}
-              />
-            )}
-          </View>
-        </View>
 
-        {}
-        <View style={styles.section}>
-          <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>APP &amp; CONNECTION</Text>
-          <TouchableOpacity
-            style={[
-              styles.card,
-              styles.navRow,
-              { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius },
-            ]}
-            onPress={() => router.push('/diagnostics')}
-            accessibilityRole="button"
-            accessibilityLabel="App and connection diagnostics"
-            testID="settings-diagnostics"
-          >
-            <Feather name="activity" size={18} color={colors.mutedForeground} />
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.navRowTitle, { color: colors.foreground }]}>Diagnostics</Text>
-              <Text style={[styles.navRowSub, { color: colors.mutedForeground }]}>
-                App version, update status and what the app can reach
-              </Text>
-            </View>
-            <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
-          </TouchableOpacity>
-        </View>
-
+        {/* Sign out lives on More only; this screen is preferences. */}
         <TouchableOpacity
-          style={[styles.logoutBtn, { backgroundColor: `${colors.destructive}12`, borderRadius: colors.radius }]}
-          onPress={handleLogout}
+          style={styles.closeAccount}
+          onPress={() => router.push('/close-account')}
+          accessibilityRole="button"
+          testID="settings-close-account"
         >
-          <Feather name="log-out" size={18} color={colors.destructive} />
-          <Text style={[styles.logoutText, { color: colors.destructive }]}>Sign out</Text>
+          <Text style={[styles.closeAccountText, { color: colors.mutedForeground }]}>Close account</Text>
         </TouchableOpacity>
 
         <View style={{ height: Platform.OS === 'web' ? 34 : insets.bottom + 40 }} />
@@ -540,76 +529,32 @@ function SettingsScreen() {
   );
 }
 
-function InfoRow({
-  label,
-  value,
-  onCopy,
-  copied,
-}: {
-  label: string;
-  value: string;
-  onCopy?: () => void;
-  copied?: boolean;
-}) {
-  const colors = useColors();
-  return (
-    <View style={[infoStyles.row, { borderBottomColor: colors.border }]}>
-      <Text style={[infoStyles.label, { color: colors.mutedForeground }]}>{label}</Text>
-      <View style={infoStyles.valueGroup}>
-        <Text style={[infoStyles.value, { color: colors.foreground }]}>{value}</Text>
-        {onCopy && (
-          <TouchableOpacity
-            onPress={onCopy}
-            hitSlop={10}
-            accessibilityRole="button"
-            accessibilityLabel={`Copy ${label}`}
-            testID="settings-copy-referral"
-          >
-            <Feather
-              name={copied ? 'check' : 'copy'}
-              size={16}
-              color={copied ? colors.success : colors.primary}
-            />
-          </TouchableOpacity>
-        )}
-      </View>
-    </View>
-  );
-}
-
-const infoStyles = StyleSheet.create({
-  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 16, paddingHorizontal: 16, borderBottomWidth: StyleSheet.hairlineWidth },
-  valueGroup: { flexDirection: 'row', alignItems: 'center', gap: 10, flexShrink: 1 },
-  label: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14 },
-  value: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
-});
-
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
-  headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  headerTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17 },
   content: { padding: 20, gap: 20 },
   section: { gap: 8 },
   sectionLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11, letterSpacing: 0.8 },
   card: { borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   appearanceRow: { padding: 14 },
-  segmented: { flexDirection: 'row', gap: 4, backgroundColor: 'rgba(128,128,128,0.12)', borderRadius: 10, padding: 4 },
-  segment: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 8 },
+  segmented: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, backgroundColor: 'rgba(128,128,128,0.12)', borderRadius: 10, padding: 4 },
+  segment: { flexGrow: 1, flexBasis: '45%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 8 },
   segmentLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5 },
   rowValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5, maxWidth: 120, textAlign: 'right' },
 
   sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
   sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingTop: 10 },
   sheetGrip: { width: 40, height: 4, borderRadius: 2, alignSelf: 'center', marginBottom: 12 },
-  sheetTitle: { fontFamily: 'Outfit_700Bold', fontSize: 19 },
+  sheetTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 19 },
   sheetSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18, marginTop: 4, marginBottom: 8 },
   sheetOption: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', height: 52, borderBottomWidth: StyleSheet.hairlineWidth },
   sheetOptionText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15 },
   profileRow: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16 },
   avatar: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
-  avatarText: { fontFamily: 'Outfit_700Bold', fontSize: 18 },
-  name: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
+  avatarText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 18 },
+  name: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 16 },
   email: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, marginTop: 2 },
   acct: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: 2 },
   row: { flexDirection: 'row', alignItems: 'center', padding: 14, gap: 12 },
@@ -617,8 +562,8 @@ const styles = StyleSheet.create({
   rowLabel: { flex: 1, fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15 },
   rowText: { flex: 1 },
   rowHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: 2 },
-  logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, padding: 14 },
-  logoutText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
+  closeAccount: { alignItems: 'center', paddingVertical: 14 },
+  closeAccountText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13.5, textDecorationLine: 'underline' },
   navRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14, paddingHorizontal: 14 },
   navRowTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
   navRowSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: 2 },

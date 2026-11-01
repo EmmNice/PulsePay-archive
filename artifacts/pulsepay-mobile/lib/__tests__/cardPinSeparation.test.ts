@@ -56,9 +56,9 @@ describe('the security screen distinguishes them', () => {
     expect(security).toMatch(/Not your card PIN|Separate from your card PIN/);
   });
 
-  it('mentions the card PIN as its own, separate thing', () => {
-    expect(security).toContain('Card PIN');
-    expect(security).toMatch(/ATM, POS and online card payments/i);
+  it('leaves the card PIN to the card itself, where a naira card sets it', () => {
+    expect(security).not.toContain('title="Card PIN"');
+    expect(read('app/card-detail.tsx')).toContain("'card-pin': 'Card PIN'");
   });
 });
 

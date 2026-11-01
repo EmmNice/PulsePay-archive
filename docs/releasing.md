@@ -12,8 +12,8 @@ how to land a change.
 
 | Target | Domain | How it deploys | Automatic? |
 |---|---|---|---|
-| API + customer web | `pulsepay.com.ng` | Railway, from `main` (`railway.toml`) | **Yes** |
-| Admin console | `admin.pulsepay.com.ng` | Vercel, `APP_TARGET=admin` (`vercel.json`) | **Yes** |
+| API + customer web | `pulsepay.com.ng` | AWS ECS, `infra/scripts/deploy.sh` (`Dockerfile`) | **Yes** |
+| Admin console | `staff.pulsepay.com.ng` | AWS S3 + CloudFront, `APP_TARGET=admin` (CodeBuild `pulsepay-prod-admin-build`) | **Yes** |
 | Mobile app | Android handsets | `eas update` — a command someone must run | **No** |
 
 The trap is the third row. Merging to `main` deploys the server and both web bundles and
@@ -89,7 +89,7 @@ for CI logs.
 
 ## 4. Rolling out card-funding identity safely
 
-This migration has two deliberately separate phases. Railway runs **prepare** from the built,
+This migration has two deliberately separate phases. The deploy script runs **prepare** as a one-off task from the built,
 standalone CLI as `preDeployCommand`, before the new server starts and while the currently deployed
 instances are still available:
 
@@ -101,14 +101,14 @@ Prepare adds the typed funding columns, builds the compatibility unique index co
 installs the legacy webhook gate. New API startup performs **read-only verification only**; it never
 runs prepare or repairs this schema.
 
-After the new deployment is healthy, verify `/api/health` reports the new commit and confirm Railway
+After the new deployment is healthy, verify `/api/health` reports the new commit and confirm ECS
 has drained **every** old instance. Only then run the explicit post-drain phase:
 
 ```bash
 node --enable-source-maps artifacts/api-server/dist/migrate_card_transaction_identity.mjs finalize
 ```
 
-Do **not** add finalize to `railway.toml`, chain it after prepare, or run it merely because the new
+Do **not** add finalize to the deploy script, chain it after prepare, or run it merely because the new
 healthcheck passed. An old instance may still be serving during a rolling deployment. The legacy
 webhook gate must remain until those old writers are gone; finalize only removes that temporary gate.
 If drain status is uncertain, leave the gate installed and finalize later.
@@ -270,14 +270,12 @@ outside the repository, so they can never be staged by accident.
 Secrets are not recorded here. The names to look for:
 
 - `EXPO_TOKEN` — publishing OTAs.
-- `RAILWAY_TOKEN` — `railway run` against the **live production database**. Read-only queries are
+- AWS access — a one-off `pulsepay-prod-migrate` task against the **live production database**. Read-only queries are
   a legitimate diagnostic tool; treat any write as a migration and review it as one.
-- `git` and `gh` are pre-authenticated in the sandbox; do not modify git config or remotes.
 
-Two environment variables **default to sandbox and warn about nothing**, which has already caused
+One environment variable **defaults to sandbox and warns about nothing**, which has already caused
 a misdiagnosis:
 
-- `VTPASS_BASE_URL` unset → VTpass **sandbox** (bills: airtime, data, cable, electricity)
 - `SWERV_BASE_URL` unset → Swerv **sandbox** (cards)
 
 Confirm which environment a provider is pointed at *before* concluding that a failed vend was the
@@ -290,9 +288,8 @@ customer's fault. See `docs/go-live-checklist.md`.
 Read-only investigation is often faster than reading code, and the ledger is the source of truth:
 
 ```bash
-export RAILWAY_TOKEN=<token>
 cd artifacts/api-server
-npx --yes @railway/cli@latest run --service <service-id> -- \
+aws ecs run-task --cluster pulsepay-prod --task-definition pulsepay-prod-migrate --overrides '<command>' # then:
   ../../scripts/node_modules/.bin/tsx scripts/tmp-<name>.ts
 ```
 

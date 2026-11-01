@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { notifications, supportTicketMessages, users } from "@workspace/db";
+import { supportTicketMessages, users } from "@workspace/db";
+import { notifyUser } from "../notifications/notifyUser.js";
 import { db } from "../db";
 import { sendEmail, EMAIL_BRAND } from "../email";
 import {
@@ -68,18 +70,28 @@ async function recipient(ticket: NotifiableTicket): Promise<{ email: string | nu
   return { email: ticket.contactEmail ?? null, name: ticket.contactName || "there" };
 }
 
+/*
+ * The in-app notice, and a push to the phone. Every notice opens the case it is about, so the
+ * customer can read the whole update instead of a two-line preview.
+ */
 async function inApp(ticket: NotifiableTicket, title: string, body: string): Promise<void> {
   if (!ticket.userId) return;
   try {
-    await db.insert(notifications).values({
+    await notifyUser({
       userId: ticket.userId,
       title,
-      message: body,
+      body,
       type: "support",
-      isRead: false,
-    } as any);
+      category: "ACCOUNT",
+      iconType: "info",
+      actionType: "INTERNAL_ROUTE",
+      actionTarget: `/support/${ticket.reference}`,
+      actionLabel: "View case",
+      data: { url: `/support/${ticket.reference}`, reference: ticket.reference },
+      dedupeKey: `support:${ticket.reference}:${randomUUID()}`,
+    });
   } catch (e: any) {
-    console.error(`[SupportNotify] in-app write failed for ${ticket.reference}:`, e?.message);
+    console.error(`[SupportNotify] notice failed for ${ticket.reference}:`, e?.message);
   }
 }
 
@@ -128,13 +140,39 @@ export async function notifyTicketCreated(ticket: NotifiableTicket): Promise<voi
       ? `We're looking into "${subject}". You'll see every update here.`
       : "We're looking into your report. You'll see every update here.";
 
+  if (ticket.source === "admin") {
+    // Opened by our team on the customer's behalf, so they would not otherwise know it exists.
+    const opened = "We've opened a support case for you";
+    await inApp(ticket, opened, `${subject || "Your support case"}. Reference ${ticket.reference}.`);
+    const to = await recipient(ticket);
+    await email(
+      ticket,
+      `PulsePay — we've opened a support case for you (${ticket.reference})`,
+      shell(
+        opened,
+        paragraph(`Hi ${to.name},`) +
+          paragraph(
+            subject
+              ? `Our support team has opened a case for you about "${subject}".`
+              : "Our support team has opened a case for you.",
+          ) +
+          (ticket.description ? quoted(ticket.description, "neutral") : "") +
+          paragraph(
+            "We'll email you when there's an update, and you can follow the case under Help & Support in the PulsePay app.",
+          ),
+        ticket.reference,
+      ),
+    );
+    return;
+  }
+
   await inApp(ticket, title, `${line} Reference ${ticket.reference}.`);
 }
 
 export async function notifyAgentReply(ticket: NotifiableTicket, preview: string): Promise<void> {
   const title = "Our support team has replied";
   const trimmed = preview.length > 160 ? `${preview.slice(0, 160)}…` : preview;
-  await inApp(ticket, title, `${ticket.reference}: ${trimmed}`);
+  await inApp(ticket, title, `Case ${ticket.reference}: ${preview}`);
   await email(
     ticket,
     `PulsePay — an update on your case (${ticket.reference})`,
@@ -148,17 +186,31 @@ export async function notifyAgentReply(ticket: NotifiableTicket, preview: string
   );
 }
 
-export async function notifyInformationRequested(ticket: NotifiableTicket, ask: string): Promise<void> {
+export async function notifyInformationRequested(
+  ticket: NotifiableTicket,
+  ask: string,
+  opts: { uploadsOpen?: boolean } = {},
+): Promise<void> {
   const title = "We need a bit more information";
-  await inApp(ticket, title, `${ticket.reference}: we've asked you a question and can't continue until you reply.`);
+  const how = opts.uploadsOpen
+    ? "Reply to this email, or open the case in the PulsePay app to add photos or files."
+    : "Reply to this email with the details and we'll carry on.";
+  await inApp(
+    ticket,
+    title,
+    opts.uploadsOpen
+      ? `${ticket.reference}: we need more information. Open the case to add files, or reply to our email.`
+      : `${ticket.reference}: we've emailed you a question and can't continue until you reply to it.`,
+  );
   await email(
     ticket,
     `PulsePay — action needed on your case (${ticket.reference})`,
     shell(
       title,
       paragraph(`Hi ${(await recipient(ticket)).name},`) +
-        paragraph(`We cannot move your case forward until we hear back from you:`) +
-        quoted(ask, "caution"),
+        paragraph(`We need something from you to move case ${ticket.reference} forward:`) +
+        quoted(ask, "caution") +
+        paragraph(how),
       ticket.reference,
     ),
   );
@@ -170,7 +222,17 @@ export async function notifyResolved(
   refund?: { issued: boolean; amount?: number | null },
 ): Promise<void> {
   const title = "Your case has been resolved";
-  await inApp(ticket, title, `${ticket.reference}: ${resolution.slice(0, 160)}`);
+  const refunded =
+    refund?.issued && refund.amount
+      ? ` ₦${Number(refund.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 })} has been returned to your wallet.`
+      : refund?.issued
+        ? " A refund has been issued to your wallet."
+        : "";
+  await inApp(
+    ticket,
+    title,
+    `Case ${ticket.reference}: ${resolution}${refunded} Open the case to confirm, or tell us if it isn't fixed.`,
+  );
 
   const refundLine =
     refund?.issued && refund.amount
@@ -203,7 +265,11 @@ export async function notifyResolved(
 
 export async function notifyRejected(ticket: NotifiableTicket, reason: string): Promise<void> {
   const title = "We've completed our review of your report";
-  await inApp(ticket, title, `${ticket.reference}: ${reason.slice(0, 160)}`);
+  await inApp(
+    ticket,
+    title,
+    `Case ${ticket.reference}: ${reason} If you have more information, open the case and choose I disagree.`,
+  );
 
   await email(
     ticket,
@@ -229,7 +295,7 @@ export async function notifyRejected(ticket: NotifiableTicket, reason: string): 
 export async function notifyEscalated(ticket: NotifiableTicket): Promise<void> {
   const title = "Your case has been prioritised";
   const line = customerCaseAgeMessage({ ...ticket, status: "ESCALATED" });
-  await inApp(ticket, title, `${ticket.reference}: ${line}`);
+  await inApp(ticket, title, `Case ${ticket.reference}: ${line}`);
 }
 
 export async function alertCaseOverdue(

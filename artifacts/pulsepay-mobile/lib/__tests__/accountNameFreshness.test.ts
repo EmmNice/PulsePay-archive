@@ -1,9 +1,6 @@
-// A changed name has to reach the Add money screen, not just the profile.
-//
-// The wallet account name comes from `/api/virtual-account`, which is cached for ten minutes AND
-// restored from the on-disk query snapshot at launch. So after an approved rename the profile updated
-// while Add money kept showing the old account name — the server was right and nothing told that
-// query it was stale.
+// A changed name must reach the Add money screen. Its account name comes from
+// `/api/virtual-account`, which is cached for ten minutes and restored from the on-disk snapshot at
+// launch, so a profile name change must invalidate it.
 
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -18,8 +15,7 @@ describe("refreshing the profile invalidates the account it feeds", () => {
   });
 
   it("only invalidates on a real change, not on every refresh", () => {
-    // This runs on every foreground. Invalidating unconditionally would refetch the account each time
-    // the app is opened, for nothing.
+    // This runs on every foreground, so invalidating unconditionally would refetch needlessly.
     expect(auth).toMatch(/const nameChanged =/);
     expect(auth).toMatch(/before\.firstName !== me\.firstName/);
     expect(auth).toMatch(/before\.lastName !== me\.lastName/);
@@ -27,8 +23,7 @@ describe("refreshing the profile invalidates the account it feeds", () => {
   });
 
   it("compares against a ref, not from inside a setState updater", () => {
-    // A state updater must be pure; React may run it more than once, and an invalidation fired from
-    // inside one would be a side effect running twice.
+    // React may run a state updater more than once, so it must not fire side effects.
     expect(auth).toMatch(/const userRef = useRef<User \| null>\(null\)/);
     expect(auth).toMatch(/const before = userRef\.current/);
     expect(auth).not.toMatch(/setUser\(\(prev\) => \{[\s\S]{0,400}invalidateQueries/);
@@ -37,7 +32,7 @@ describe("refreshing the profile invalidates the account it feeds", () => {
 
 describe("the account query is still cached, just no longer stuck", () => {
   it("keeps its long staleTime, because the account rarely changes", () => {
-    // The fix is invalidation on a known change, not permanent polling.
+    // Invalidate on a known change rather than polling.
     expect(hook).toMatch(/staleTime: 10 \* 60_000/);
     expect(hook).toMatch(/refetchInterval: false/);
   });

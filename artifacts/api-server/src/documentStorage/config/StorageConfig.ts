@@ -244,19 +244,19 @@ export const storageConfig: StorageConfigShape = {
     } else if (hasBucket && !storageConfig.s3.configured) {
       hint =
         "A bucket is set but no credentials were found, so S3 cannot be used and " +
-        "documents are falling back to the container filesystem — where Railway " +
+        "documents are falling back to the container filesystem — where the platform " +
         "destroys them on the next deploy. Set AWS_ACCESS_KEY_ID and " +
         "AWS_SECRET_ACCESS_KEY (or run on a host with an instance role).";
     } else if (active === "local-disk") {
       hint =
         "No bucket configured, so documents are written to the container filesystem. " +
-        "On Railway that filesystem is ephemeral: every uploaded identity document is " +
+        "In a container that filesystem is ephemeral: every uploaded identity document is " +
         "destroyed on the next deploy or restart. Set KYC_S3_BUCKET.";
     } else if (!hasKeyId || !hasSecret) {
       hint =
         "A bucket is set and no explicit keys were found, so the AWS SDK's ambient " +
         "credential chain will be used. That is correct on a host with an instance " +
-        "role; on Railway there is none, and uploads will fail with ACCESS_DENIED.";
+        "role; without one and uploads will fail with ACCESS_DENIED.";
     }
 
     return {

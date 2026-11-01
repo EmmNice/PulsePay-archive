@@ -345,7 +345,21 @@ describe("the middleware", () => {
 describe("the policy", () => {
   it("covers every action under dual control, and nothing has been added silently", () => {
     expect(Object.keys(DUAL_CONTROL_ACTIONS).sort())
-      .toEqual(["USER_BALANCE_ADJUST", "USER_PND_LIFT", "USER_UNSUSPEND", "VELOCITY_LIMITS_UPDATE"]);
+      .toEqual(["BILL_STUCK_REFUND", "IDENTITY_ERASE", "USER_BALANCE_ADJUST", "USER_PND_LIFT", "USER_UNSUSPEND", "VELOCITY_LIMITS_UPDATE"]);
+  });
+
+  it("controls only REFUNDING an unresolved bill; marking it delivered moves no money", () => {
+    const action = DUAL_CONTROL_ACTIONS.BILL_STUCK_REFUND;
+    expect(action.appliesWhen?.({ body: { outcome: "refund" } } as any)).toBe(true);
+    expect(action.appliesWhen?.({ body: { outcome: "delivered" } } as any)).toBe(false);
+    expect(action.approverRole).toBe("finance");
+  });
+
+  it("puts identity erasure behind a second SUPER admin, unconditionally", () => {
+    const action = DUAL_CONTROL_ACTIONS.IDENTITY_ERASE;
+    expect(action.approverRole).toBe("super");
+    expect(action.risk).toBe("critical");
+    expect(action.appliesWhen).toBeUndefined();
   });
 
   it("controls only the LIFTING of Post No Debit, never the applying", () => {
@@ -383,10 +397,8 @@ describe("the wiring", () => {
   }
 
   /*
-   * Direct balance mutation is retired. It previously moved the money in the same breath as asking for
-   * it, which is what made one admin account sufficient to create money. It is now a 410 pointing at the
-   * request/approval workflow — retired rather than deleted so a caller is told where it went instead of
-   * getting a 404 it might read as a routing fault.
+   * Direct balance mutation answers 410 and points at the request/approval workflow, so one admin
+   * cannot create money. A 410 rather than 404 tells callers where it went.
    */
   it("direct balance mutation is retired, and says where the workflow went", () => {
     const at = routes.indexOf('app.patch("/api/admin/users/:userId/balance"');
@@ -444,14 +456,12 @@ describe("the wiring", () => {
 
   it("the old balance policy is kept as a legend for historical rows, not wired to a route", () => {
     /*
-     * `admin_pending_actions` rows raised under the old mechanism still carry this action key, and the
-     * pending-actions queue reads the map for their label and approver role. Keeping the entry stops
-     * those rows rendering as an unknown action; marking it historical stops the next reader assuming
-     * it is how balance adjustment works.
+     * Older `admin_pending_actions` rows still carry this key, and the queue reads the map for their
+     * label and approver role. The entry stays, marked historical.
      */
     const fourEyes = readFileSync(join(__dirname, "../fourEyes.ts"), "utf8");
     expect(fourEyes).toContain("USER_BALANCE_ADJUST");
-    expect(fourEyes).toMatch(/HISTORICAL/);
+    expect(fourEyes).toMatch(/HISTORICAL/i);
 
     const routes = readFileSync(join(__dirname, "../routes/routes.ts"), "utf8");
     expect(
@@ -479,6 +489,13 @@ describe("the wiring", () => {
     expect(body).toContain("canApprove(");
     expect(body).toContain("approverRoleFor(row.actionKey)");
     expect(body).toContain("eq(adminPendingActions.state, row.state)");
+  });
+
+  it("takes the approver's roles from the staff session, not the customer users table", () => {
+    const at = routes.indexOf('app.post("/api/admin/pending-actions/:id/approve"');
+    const body = routes.slice(at, routes.indexOf("\n  });", at));
+    expect(body).toContain("req.staffFlags");
+    expect(body).not.toContain("storage.getUserById(approverId)");
   });
 
   it("creates the table in a migration, not only in a schema push", () => {

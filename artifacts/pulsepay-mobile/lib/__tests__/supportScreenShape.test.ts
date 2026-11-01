@@ -3,176 +3,66 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
-const SCREEN = read('app/support/index.tsx');
+const HUB = read('app/support/index.tsx');
+const MESSAGES = read('app/support/messages.tsx');
 const CREATE = read('app/support/create.tsx');
+const LAYOUT = read('app/support/_layout.tsx');
 
-const codeOnly = (source: string): string =>
-  source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-
-const SCREEN_CODE = codeOnly(SCREEN);
-
-describe('the header names the centre', () => {
-  it('is titled "Support center" with the 24/7 subtitle', () => {
-    expect(SCREEN_CODE).toContain('title="Support center"');
-    expect(SCREEN_CODE).toContain('subtitle="Here for you, 24/7"');
+describe('the support hub is laid out like Kuda', () => {
+  it('greets the customer and asks how we can help', () => {
+    expect(HUB).toContain('How can we help?');
+    expect(HUB).toContain("user?.firstName || 'there'");
   });
-
-  it('carries the account avatar top-right', () => {
-    expect(SCREEN_CODE).toContain('testID="support-avatar"');
-    expect(SCREEN_CODE).toContain("router.push('/account')");
-    expect(SCREEN_CODE).toContain('<Avatar');
+  it('offers Messages, Cases, FAQs, a message to us and help links with a search', () => {
+    for (const id of ['help-messages', 'help-cases', 'help-faqs', 'help-chat', 'help-search']) expect(HUB).toContain(`testID="${id}"`);
+    expect(HUB).toContain("router.push('/support/messages')");
+    expect(HUB).toContain("router.push('/support/tickets')");
+    expect(HUB).toContain("router.push('/support/faqs')");
+    expect(HUB).toContain("router.push('/support/chat')");
   });
-});
-
-describe('the sections are in the reference order', () => {
-  it('runs notice → topics → my feedback → help panel → live chat', () => {
-    const banner = SCREEN_CODE.indexOf('<PromoBanner placement="support"');
-    const grid = SCREEN_CODE.indexOf('support-topic-');
-    const feedback = SCREEN_CODE.indexOf('My feedback');
-    const help = SCREEN_CODE.indexOf('Help you may need');
-    const chat = SCREEN_CODE.indexOf('testID="support-live-chat"');
-
-    expect(banner).toBeGreaterThan(-1);
-    expect(banner).toBeLessThan(grid);
-    expect(grid).toBeLessThan(feedback);
-    expect(feedback).toBeLessThan(help);
-    expect(help).toBeLessThan(chat);
+  it('reports a payment from the payment itself', () => {
+    expect(HUB).toContain("title: 'Report a transaction', route: '/transactions'");
   });
-});
-
-describe('the topic grid opens a classified case', () => {
-  it('renders taxonomy categories as tiles', () => {
-    expect(SCREEN_CODE).toContain('support-topic-');
-    expect(SCREEN_CODE).toContain('taxonomyQ');
+  it('puts Cases between Messages and FAQs', () => {
+    const messages = HUB.indexOf('testID="help-messages"');
+    const cases = HUB.indexOf('testID="help-cases"');
+    const faqs = HUB.indexOf('testID="help-faqs"');
+    expect(messages).toBeLessThan(cases);
+    expect(cases).toBeLessThan(faqs);
   });
-
-  it('a tile passes its category into the report form', () => {
-    expect(SCREEN_CODE).toContain('openReport(c.id)');
+  it('shows the open-case count on Cases from the shared tickets cache', () => {
+    expect(HUB).toContain("queryKey: ['support', 'tickets']");
+    expect(HUB).toContain('partitionTickets(');
   });
-
-  it('the report form honours the preset category', () => {
-    const create = codeOnly(CREATE);
-    expect(create).toContain('category: presetCategory');
+  it('only offers Call us when a support number is configured', () => {
+    expect(HUB).toMatch(/SUPPORT_PHONE \? \(/);
   });
-
-  it('ends with a "More" tile that opens the form on no preset', () => {
-    expect(SCREEN_CODE).toContain('testID="support-topic-more"');
-    expect(SCREEN_CODE).toContain('openReport()');
+  it('no longer carries the old support centre', () => {
+    for (const gone of ['support-topic-', 'My feedback', 'Help you may need', 'support-live-chat']) expect(HUB).not.toContain(gone);
   });
 });
 
-describe('My feedback is a single row into the full list', () => {
-  it('is one tappable row, not a list of cases', () => {
-    expect(SCREEN_CODE).toContain('testID="support-feedback-open-list"');
-    expect(SCREEN_CODE).toContain("router.push('/support/tickets')");
+describe('Messages lists chats only, newest first', () => {
+  it('reads chats and opens each one, leaving cases to their own list', () => {
+    expect(MESSAGES).toContain("'/api/support/chat/sessions'");
+    expect(MESSAGES).not.toContain("'/api/support/tickets'");
+    expect(MESSAGES).toContain("pathname: '/support/chat', params: { session: String(s.id) }");
+    expect(MESSAGES).not.toContain("pathname: '/support/[reference]'");
   });
-
-  it('no longer previews rows or carries a More toggle', () => {
-    expect(SCREEN_CODE).not.toContain('testID="support-feedback-more"');
-    expect(SCREEN_CODE).not.toContain('showAllFeedback');
-    expect(SCREEN_CODE).not.toContain('FEEDBACK_PREVIEW');
-  });
-
-  it('tells the customer how many cases, and how many are still open', () => {
-    expect(SCREEN_CODE).toContain('open.length');
-    expect(SCREEN_CODE).toContain('feedback.length');
-  });
-
-  it('keeps the empty and error states here, so the row is never a dead end', () => {
-    expect(SCREEN_CODE).toContain("You haven't raised anything yet");
-    expect(SCREEN_CODE).toContain("Couldn't load your cases.");
+  it('has a button to start a new chat', () => {
+    expect(MESSAGES).toContain('testID="messages-new-chat"');
   });
 });
 
-describe('the full list screen owns the case rows', () => {
-  const LIST = codeOnly(read('app/support/tickets.tsx'));
-  const ROW = codeOnly(read('components/SupportTicketRow.tsx'));
-
-  it('reads the SAME cache entry as the hub, so the count and the list cannot disagree', () => {
-    expect(LIST).toContain("queryKey: ['support', 'tickets']");
-    expect(SCREEN_CODE).toContain("queryKey: ['support', 'tickets']");
-  });
-
-  it('groups open cases above closed ones, and labels both', () => {
-    expect(LIST).toContain("group('Open', open)");
-    expect(LIST).toContain("group('Closed', past)");
-    expect(LIST.indexOf("group('Open'")).toBeLessThan(LIST.indexOf("group('Closed'"));
-  });
-
-  it('opens a case from the list', () => {
-    expect(LIST).toContain("pathname: '/support/[reference]'");
-    expect(LIST).toContain('<SupportTicketRow');
-  });
-
-  it('still shows the reference, which is what a customer quotes to an agent', () => {
-    expect(ROW).toContain('{ticket.reference}');
-  });
-
-  it('still marks status with a colour-toned badge rather than a dot in a grey line', () => {
-    expect(ROW).toContain('ticketStatusTone(ticket.status)');
-    expect(ROW).toContain('support-status-');
-    expect(ROW).toMatch(/tone === 'success'/);
-    expect(ROW).toMatch(/tone === 'warning'/);
-  });
-
-  it('is registered in the support stack, or the route does not exist', () => {
-    const layout = read('app/support/_layout.tsx');
-    expect(layout).toContain('name="tickets"');
+describe('the report form', () => {
+  it('honours a preset category and the transaction it came from', () => {
+    expect(CREATE).toContain('category: presetCategory');
+    expect(CREATE).toContain('transactionId');
   });
 });
 
-describe('the Help you may need panel is an FAQ under tabs', () => {
-  it('renders the tabs and filters the list by the active one', () => {
-    expect(SCREEN_CODE).toContain('support-help-tab-');
-    expect(SCREEN_CODE).toContain('quickHelpFor(helpTab)');
-  });
-
-  it('expands an answer in place rather than navigating away', () => {
-    expect(SCREEN_CODE).toContain('support-quick-');
-    expect(SCREEN_CODE).toContain('setExpandedHelp');
-    expect(SCREEN_CODE).toContain('item.answer');
-    expect(SCREEN_CODE).not.toContain('quickHelpDestination');
-  });
-});
-
-describe('reaching a person does not move', () => {
-  it('pins Live chat to the bottom, outside the scroll view', () => {
-    expect(SCREEN_CODE).toContain('testID="support-live-chat"');
-    expect(SCREEN_CODE).toContain("router.push('/support/chat')");
-    const scrollEnd = SCREEN_CODE.indexOf('</ScrollView>');
-    const chat = SCREEN_CODE.indexOf('testID="support-live-chat"');
-    expect(scrollEnd).toBeGreaterThan(-1);
-    expect(chat).toBeGreaterThan(scrollEnd);
-  });
-});
-
-describe('what the screen no longer does', () => {
-  it('has no search box', () => {
-    expect(SCREEN_CODE).not.toContain('testID="support-search"');
-    expect(SCREEN_CODE).not.toContain('searchTopics(');
-    expect(SCREEN_CODE).not.toContain('<TextInput');
-  });
-
-  it('is not a FlatList of tickets with a compose button on top', () => {
-    expect(SCREEN_CODE).not.toContain('<FlatList');
-  });
-});
-
-describe('the pieces that must survive a rewrite', () => {
-  it('keeps the polling that made "Under review" show up', () => {
-    expect(SCREEN_CODE).toContain('refetchInterval: 20_000');
-    expect(SCREEN_CODE).toContain('useFocusEffect');
-  });
-
-  it('keeps pull-to-refresh', () => {
-    expect(SCREEN_CODE).toContain('RefreshControl');
-    expect(SCREEN_CODE).toMatch(/onRefresh=\{manual\.onRefresh\}/);
-    expect(SCREEN_CODE).toContain('useManualRefresh(refetch, taxonomyQ.refetch, bannerQ.refetch)');
-  });
-
-  it('credits the engine once, at the foot, and names the product', () => {
-    expect(SCREEN_CODE).toContain('PulsePay Support · Powered by PulseAssist');
-    const mentions = SCREEN_CODE.match(/PulseAssist/g) ?? [];
-    expect(mentions).toHaveLength(1);
-  });
+describe('every support screen is registered', () => {
+  for (const name of ['index', 'faqs', 'messages', 'chat', 'create', 'tickets', '[reference]']) {
+    it(name, () => expect(LAYOUT).toContain(`name="${name}"`));
+  }
 });

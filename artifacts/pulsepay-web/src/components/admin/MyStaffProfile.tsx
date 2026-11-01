@@ -1,5 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
-import { IdCard } from "lucide-react";
+import { useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Camera, IdCard, Trash2 } from "lucide-react";
 
 import { apiRequest } from "@/lib/queryClient";
 
@@ -12,8 +13,136 @@ interface StaffMe {
     department: string;
     status: string;
     roles: string[];
+    photoUrl?: string | null;
   } | null;
   authority: { roles: string[]; permissions: string[] };
+}
+
+/**
+ * Read the file as a data: URL. The console's Content-Security-Policy allows data: images but not
+ * blob:, so object URLs are refused.
+ */
+function readAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("Could not read that file."));
+    reader.readAsDataURL(file);
+  });
+}
+
+/** Resize to a 256px square JPEG in the browser, so the upload is small. */
+async function toSquareJpeg(file: File, size = 256): Promise<string> {
+  if (file.type && !file.type.startsWith("image/")) throw new Error("Choose a photo (JPG or PNG).");
+  if (/heic|heif/i.test(file.type) || /\.(heic|heif)$/i.test(file.name)) {
+    throw new Error("iPhone HEIC photos can't be read by the browser. Choose a JPG or PNG instead.");
+  }
+  const url = await readAsDataUrl(file);
+  {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error("That file is not an image we can read."));
+      i.src = url;
+    });
+    const side = Math.min(img.naturalWidth, img.naturalHeight);
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Your browser cannot resize images.");
+    ctx.drawImage(
+      img,
+      (img.naturalWidth - side) / 2,
+      (img.naturalHeight - side) / 2,
+      side,
+      side,
+      0,
+      0,
+      size,
+      size,
+    );
+    return canvas.toDataURL("image/jpeg", 0.85);
+  }
+}
+
+/** The photo customers see when this staff member answers them in support chat. */
+function StaffPhoto({ name, photoUrl }: { name: string; photoUrl: string | null }) {
+  const qc = useQueryClient();
+  const input = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("");
+
+  const upload = async (file: File | undefined) => {
+    if (!file) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const dataUrl = await toSquareJpeg(file);
+      await apiRequest("PUT", "/api/staff/me/photo", { dataUrl });
+      await qc.invalidateQueries({ queryKey: ["/api/staff/me"] });
+    } catch (e: any) {
+      setError(e?.message ?? "Could not upload that photo.");
+    } finally {
+      setBusy(false);
+      if (input.current) input.current.value = "";
+    }
+  };
+
+  const remove = async () => {
+    setBusy(true);
+    try {
+      await apiRequest("DELETE", "/api/staff/me/photo");
+      await qc.invalidateQueries({ queryKey: ["/api/staff/me"] });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex items-center gap-4" data-testid="admin-staff-photo">
+      {photoUrl ? (
+        <img src={photoUrl} alt="" className="w-16 h-16 rounded-full object-cover border border-border/60" />
+      ) : (
+        <span className="w-16 h-16 rounded-full bg-primary text-primary-foreground flex items-center justify-center text-lg font-bold">
+          {initials || "?"}
+        </span>
+      )}
+      <div className="space-y-1.5">
+        <p className="text-xs text-muted-foreground">Customers see this photo when you reply in support chat.</p>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => input.current?.click()}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-primary text-primary-foreground px-3 py-1.5 text-xs font-semibold disabled:opacity-60"
+            data-testid="button-staff-photo-upload"
+          >
+            <Camera className="w-3.5 h-3.5" /> {busy ? "Saving…" : photoUrl ? "Change photo" : "Add photo"}
+          </button>
+          {photoUrl ? (
+            <button
+              type="button"
+              onClick={remove}
+              disabled={busy}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-semibold disabled:opacity-60"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Remove
+            </button>
+          ) : null}
+        </div>
+        {error ? <p className="text-xs text-destructive">{error}</p> : null}
+        <input
+          ref={input}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          className="hidden"
+          onChange={(e) => void upload(e.target.files?.[0])}
+        />
+      </div>
+    </div>
+  );
 }
 
 function titleCase(v: string): string {
@@ -52,6 +181,8 @@ export function MyStaffProfile({ active }: { active: boolean }) {
           Your staff profile could not be loaded.
         </p>
       ) : (
+        <>
+        <StaffPhoto name={staff.fullName} photoUrl={staff.photoUrl ?? null} />
         <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 text-sm">
           <div>
             <dt className="text-xs text-muted-foreground">Name</dt>
@@ -86,6 +217,7 @@ export function MyStaffProfile({ active }: { active: boolean }) {
             </dd>
           </div>
         </dl>
+        </>
       )}
     </div>
   );

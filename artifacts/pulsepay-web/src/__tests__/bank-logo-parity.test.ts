@@ -76,25 +76,28 @@ describe("the tile appears where a customer picks or confirms a bank", () => {
     expect(ADD_FUNDS).not.toMatch(/Building2/);
   });
 
-  it("mobile's two existing tile slots use the shared colours", () => {
-    expect(MOBILE_SEND_EXTERNAL).toMatch(/bankBadge\(\{ code: b\.code, name: b\.name \}/);
-    expect(MOBILE_SEND_EXTERNAL).toMatch(/backgroundColor: tile\.bg/);
+  it("mobile's bank picker draws the bank's logo over the shared tile", () => {
+    expect(MOBILE_SEND_EXTERNAL).toMatch(/<BankLogo name=\{b\.name\} code=\{b\.code\} logoUrl=\{b\.logoUrl\}/);
+    expect(MOBILE_SEND_EXTERNAL).toContain("<BankLogo name={bankName} code={bankCode}");
     expect(MOBILE_SEND_EXTERNAL).not.toMatch(/styles\.bankMark, \{ backgroundColor: `\$\{colors\.primary\}14` \}/);
   });
 });
 
 describe("the component fails safe", () => {
-  it("renders nothing rather than an empty coloured square", () => {
-    expect(bankTile({}).short).toBe("");
-    expect(BANK_LOGO).toMatch(/if \(!tile\.short\) return null/);
+  it("renders nothing when it has neither a code nor a name", () => {
+    expect(BANK_LOGO).toMatch(/if \(!code && !name\) return null/);
   });
 
-  it("takes the brand colour from data, since a bank's colour cannot be a theme token", () => {
-    expect(BANK_LOGO).toMatch(/style=\{\{ backgroundColor: tile\.bg, color: tile\.fg \}\}/);
+  it("shows the bank's own logo, and a bank building in the theme colour when there is none", () => {
+    expect(BANK_LOGO).toMatch(/<img src=\{url!\}/);
+    expect(BANK_LOGO).toMatch(/onError=\{\(\) => setFailed\(true\)\}/);
+    expect(BANK_LOGO).toMatch(/bg-primary text-primary-foreground/);
+    expect(BANK_LOGO).toMatch(/<Landmark /);
+    expect(BANK_LOGO).not.toMatch(/\{tile\.short\}/);
   });
 
   it("uses radius and type tokens, which design-lint holds at a zero baseline", () => {
-    expect(BANK_LOGO).toMatch(/rounded-lg/);
+    expect(BANK_LOGO).toMatch(/rounded-full/);
     expect(BANK_LOGO).not.toMatch(/rounded-\[/);
     expect(BANK_LOGO).not.toMatch(/text-\[/);
   });

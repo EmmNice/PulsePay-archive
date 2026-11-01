@@ -1,7 +1,8 @@
-import { and, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 
 import { db } from "../db.js";
 import { parseCustomerTransactionReference } from "./customerReference.js";
+import { uuidPrefixFromDisplayReference } from "../transactions/displayReference.js";
 import {
   bankTransfers,
   supportTicketEvents,
@@ -17,6 +18,7 @@ import { recordCustomerReportAlert } from "../fraud/engine.js";
 import {
   canTransition,
   customerFacingForTicket,
+  isSettled,
   isTicketStatus,
   MAX_REOPENS,
   OPEN_STATUSES,
@@ -24,6 +26,7 @@ import {
 } from "./status.js";
 import { defaultSubject, initialPriority, isSensitiveIssue } from "./taxonomy.js";
 import { deadlinesFor, evaluateSla, isTicketPriority } from "./sla.js";
+import { DEFAULT_DESK_DEPARTMENT } from "./departments.js";
 import {
   alertPublicEnquiryReceived,
   notifyAgentReply,
@@ -36,6 +39,18 @@ import {
 
 export type ActorType = "customer" | "agent" | "ai" | "system";
 
+type DeskScope = { all: true } | { all: false; departments: string[]; includeDefault: boolean };
+
+/** The SQL for "cases in the queues this agent works". Undefined means no limit. */
+function scopeCondition(scope?: DeskScope) {
+  if (!scope || scope.all) return undefined;
+  const parts: any[] = [];
+  if (scope.departments.length) parts.push(inArray(supportTickets.department, scope.departments));
+  if (scope.includeDefault) parts.push(isNull(supportTickets.department));
+  // An agent with no queue sees nothing, rather than everything.
+  return parts.length ? or(...parts) : sql`false`;
+}
+
 export interface Actor {
   type: ActorType;
   id?: string | null;
@@ -44,7 +59,8 @@ export interface Actor {
 
 export interface CreateTicketInput {
   userId?: string | null;
-  source: "app" | "transaction" | "public" | "email";
+  /** "admin": opened by a staff member on the customer's behalf. */
+  source: "app" | "transaction" | "public" | "email" | "admin";
   category: string;
   issueType: string;
   subject?: string;
@@ -153,6 +169,22 @@ async function findTransactionByReferenceImpl(
     `);
     const hit = (owned.rows as Array<{ id: number }>) ?? [];
     return hit.length === 1 ? hit[0]!.id : null;
+  }
+
+  // The short reference shown on case screens and receipts (transactions/displayReference.ts):
+  // a prefix of the row's own wallet UUID. Owner-scoped like every other match here.
+  const uuidPrefix = uuidPrefixFromDisplayReference(ref);
+  if (uuidPrefix !== null) {
+    const derived = await db.execute(sql`
+      WITH owned AS (SELECT id FROM wallets WHERE user_id = ${userId})
+      SELECT t.id
+        FROM transactions t
+       WHERE (t.from_wallet_id IN (SELECT id FROM owned) OR t.to_wallet_id IN (SELECT id FROM owned))
+         AND left(replace(t.wallet_transaction_reference::text, '-', ''), 15) = ${uuidPrefix}
+       LIMIT 2
+    `);
+    const hit = (derived.rows as Array<{ id: number }>) ?? [];
+    if (hit.length === 1) return hit[0]!.id;
   }
 
   const rows = await db.execute(sql`
@@ -306,9 +338,10 @@ export const TicketService = {
 
         await db.insert(supportTicketMessages).values({
           ticketId: ticket.id,
-          authorType: "customer",
-          authorId: input.userId ?? null,
-          authorName: actor.name,
+          // A case opened by staff starts with the agent's note, not words put in the customer's mouth.
+          authorType: input.source === "admin" ? "agent" : "customer",
+          authorId: input.source === "admin" ? actor.id ?? null : input.userId ?? null,
+          authorName: input.source === "admin" ? "PulsePay Support" : actor.name,
           body: input.description,
           ...(channel
             ? {
@@ -422,6 +455,8 @@ export const TicketService = {
       resolutionCode?: string;
       refundIssued?: boolean;
       refundAmount?: number | null;
+      /** False when the caller sends its own, more specific notice to the customer. */
+      notify?: boolean;
     } = {},
   ) {
     const ticket = await this.getById(ticketId);
@@ -444,6 +479,8 @@ export const TicketService = {
       }
     }
     if (to === "CLOSED") patch.closedAt = now;
+    // A finished case takes no more files from the customer.
+    if (to === "RESOLVED" || to === "REJECTED" || to === "CLOSED") patch.customerUploadsOpen = false;
     if (to === "ESCALATED") {
       patch.escalatedAt = now;
       const raised = ticket.priority === "urgent" ? "urgent" : "high";
@@ -482,7 +519,7 @@ export const TicketService = {
       detail: opts.detail ?? null,
     });
 
-    if (updated) {
+    if (updated && opts.notify !== false) {
       if (to === "RESOLVED") {
         void notifyResolved(updated as any, opts.resolution ?? "Your case has been resolved.", {
           issued: !!opts.refundIssued,
@@ -514,6 +551,8 @@ export const TicketService = {
     body: string;
     isInternalNote?: boolean;
     channel?: EmailChannelMeta;
+    /** False when the caller sends its own, more specific notice to the customer. */
+    notify?: boolean;
   }) {
     const email = params.channel;
     const [message] = await db
@@ -551,7 +590,7 @@ export const TicketService = {
 
     await db.update(supportTickets).set(patch).where(eq(supportTickets.id, params.ticketId));
 
-    if (existing && params.authorType === "agent") {
+    if (existing && params.authorType === "agent" && params.notify !== false) {
       void notifyAgentReply(existing as any, params.body).catch(() => {});
     }
 
@@ -611,24 +650,140 @@ export const TicketService = {
     return updated;
   },
 
-  async assign(ticketId: number, adminId: string, actor: Actor, adminName: string) {
+  /**
+   * Give the case to an agent. `previousName` is set when someone else held it, so the timeline
+   * says who it was taken from.
+   */
+  async assign(
+    ticketId: number,
+    adminId: string,
+    actor: Actor,
+    adminName: string,
+    opts: { previousName?: string | null } = {},
+  ) {
     const ticket = await this.getById(ticketId);
     if (!ticket) return null;
     const [updated] = await db
       .update(supportTickets)
-      .set({ assignedToAdminId: adminId, updatedAt: new Date() })
+      .set({ assignedToAdminId: adminId, assignedToName: adminName, assignedAt: new Date(), updatedAt: new Date() })
       .where(eq(supportTickets.id, ticketId))
       .returning();
     await recordEvent({
       ticketId,
       type: "assigned",
       actor,
-      detail: `Assigned to ${adminName}`,
+      detail: opts.previousName ? `Taken over from ${opts.previousName} by ${adminName}` : `Assigned to ${adminName}`,
     });
     if (updated.status === "SUBMITTED" || updated.status === "RECEIVED") {
       return this.transition(ticketId, "UNDER_REVIEW", actor);
     }
     return updated;
+  },
+
+  /**
+   * Pass a case on. With `to` it goes straight to that person; without, it returns to the
+   * department's Unassigned queue. The handover note is staff-only.
+   */
+  async transfer(
+    ticketId: number,
+    actor: Actor,
+    move: {
+      department: string | null;
+      departmentLabel: string;
+      departmentChanged: boolean;
+      to: { id: string; name: string } | null;
+      note: string | null;
+    },
+  ) {
+    const [updated] = await db
+      .update(supportTickets)
+      .set({
+        department: move.department,
+        assignedToAdminId: move.to?.id ?? null,
+        assignedToName: move.to?.name ?? null,
+        assignedAt: move.to ? new Date() : null,
+        updatedAt: new Date(),
+      })
+      .where(eq(supportTickets.id, ticketId))
+      .returning();
+    if (!updated) return null;
+    const where = move.to
+      ? `${move.to.name}${move.departmentChanged ? ` in ${move.departmentLabel}` : ""}`
+      : `the ${move.departmentLabel} queue`;
+    await recordEvent({
+      ticketId,
+      type: move.departmentChanged ? "transferred_department" : "transferred",
+      actor,
+      detail: `Passed from ${actor.name} to ${where}${move.note ? `: ${move.note}` : ""}`,
+    });
+    if (move.note) {
+      await this.addMessage({
+        ticketId,
+        authorType: "agent",
+        authorId: actor.id ?? null,
+        authorName: actor.name,
+        body: `Handover to ${where}: ${move.note}`,
+        isInternalNote: true,
+      });
+    }
+    return updated;
+  },
+
+  /** Open or close the upload button on the customer's case screen. */
+  async setCustomerUploads(ticketId: number, open: boolean, actor: Actor) {
+    const [updated] = await db
+      .update(supportTickets)
+      // Closing locks uploads, so a new report's upload window does not reopen them.
+      .set({ customerUploadsOpen: open, customerUploadsLocked: !open, updatedAt: new Date() })
+      .where(eq(supportTickets.id, ticketId))
+      .returning();
+    if (!updated) return null;
+    await recordEvent({
+      ticketId,
+      type: open ? "customer_uploads_opened" : "customer_uploads_closed",
+      actor,
+      detail: open ? "Customer can add files to this case" : "Customer file uploads closed",
+    });
+    return updated;
+  },
+
+  /** A file the customer sent because we asked. The case goes back to the agent's review. */
+  async recordCustomerUpload(ticketId: number, actor: Actor, filename: string) {
+    await recordEvent({ ticketId, type: "customer_upload", actor, detail: `Customer added ${filename}` });
+    await db
+      .update(supportTickets)
+      .set({ lastCustomerReplyAt: new Date(), updatedAt: new Date() })
+      .where(eq(supportTickets.id, ticketId));
+    const ticket = await this.getById(ticketId);
+    if (ticket?.status === "ACTION_REQUIRED") {
+      await this.transition(ticketId, "UNDER_REVIEW", { type: "system", name: "PulsePay" }, { detail: "Customer sent a file" });
+    }
+  },
+
+  /**
+   * Ask the customer for something. One email carries the agent's own words and the case number,
+   * and says whether they can add files in the app. The case moves to "Waiting for you".
+   */
+  async requestInformation(ticketId: number, actor: Actor, ask: string, allowUploads: boolean) {
+    const ticket = await this.getById(ticketId);
+    if (!ticket) return null;
+    if (isSettled(ticket.status as TicketStatus)) return null;
+    await this.addMessage({
+      ticketId,
+      authorType: "agent",
+      authorId: actor.id ?? null,
+      authorName: "PulsePay Support",
+      body: ask,
+      notify: false,
+    });
+    if (ticket.customerUploadsOpen !== allowUploads) await this.setCustomerUploads(ticketId, allowUploads, actor);
+    const moved =
+      ticket.status === "ACTION_REQUIRED"
+        ? await this.getById(ticketId)
+        : await this.transition(ticketId, "ACTION_REQUIRED", actor, { detail: "Information requested from customer", notify: false });
+    if (!moved) return null;
+    void notifyInformationRequested(moved as any, ask, { uploadsOpen: allowUploads }).catch(() => {});
+    return moved;
   },
 
   async confirmResolution(ticketId: number, actor: Actor) {
@@ -681,12 +836,25 @@ export const TicketService = {
   async adminList(params: {
     status?: TicketStatus[];
     assignedTo?: string;
+    unassigned?: boolean;
     search?: string;
     limit?: number;
+    scope?: DeskScope;
+    department?: string;
   }) {
     const conditions: any[] = [];
+    const scoped = scopeCondition(params.scope);
+    if (scoped) conditions.push(scoped);
+    if (params.department) {
+      conditions.push(
+        params.department === DEFAULT_DESK_DEPARTMENT
+          ? or(isNull(supportTickets.department), eq(supportTickets.department, DEFAULT_DESK_DEPARTMENT))
+          : eq(supportTickets.department, params.department),
+      );
+    }
     if (params.status?.length) conditions.push(inArray(supportTickets.status, params.status));
     if (params.assignedTo) conditions.push(eq(supportTickets.assignedToAdminId, params.assignedTo));
+    if (params.unassigned) conditions.push(isNull(supportTickets.assignedToAdminId));
 
     if (params.search?.trim()) {
       const term = `%${params.search.trim()}%`;
@@ -716,31 +884,44 @@ export const TicketService = {
       .orderBy(desc(supportTickets.updatedAt))
       .limit(params.limit ?? 100);
 
-    return rows.map((r) => ({
-      ...r.ticket,
-      customerFacingStatus: customerFacingForTicket(r.ticket),
-      customer: r.ticket.userId
+    // The queue is for choosing a case. What the customer wrote is read after taking it.
+    return rows.map(({ ticket: { description: _description, ...ticket }, ...r }) => ({
+      ...ticket,
+      customerFacingStatus: customerFacingForTicket(ticket as any),
+      customer: ticket.userId
         ? {
             name: [r.customerFirstName, r.customerLastName].filter(Boolean).join(" ").trim() || null,
             email: r.customerEmail,
             phone: r.customerPhone,
           }
         : {
-            name: r.ticket.contactName,
-            email: r.ticket.contactEmail,
-            phone: r.ticket.contactPhone,
+            name: ticket.contactName,
+            email: ticket.contactEmail,
+            phone: ticket.contactPhone,
           },
     }));
   },
 
-  async adminCounts() {
+  async adminCounts(agentId?: string, scope?: DeskScope) {
+    const scoped = scopeCondition(scope);
     const rows = await db
       .select({ status: supportTickets.status, count: sql<number>`count(*)::int` })
       .from(supportTickets)
+      .where(scoped)
       .groupBy(supportTickets.status);
     const byStatus = Object.fromEntries(rows.map((r) => [r.status, r.count]));
     const open = OPEN_STATUSES.reduce((sum, s) => sum + (byStatus[s] ?? 0), 0);
-    return { byStatus, open };
+    // The two views an agent starts their day with: what nobody has picked up, and what is theirs.
+    const [held] = await db
+      .select({
+        unassigned: sql<number>`count(*) filter (where ${supportTickets.assignedToAdminId} is null)::int`,
+        mine: agentId
+          ? sql<number>`count(*) filter (where ${supportTickets.assignedToAdminId} = ${agentId})::int`
+          : sql<number>`0`,
+      })
+      .from(supportTickets)
+      .where(scoped ? and(scoped, inArray(supportTickets.status, [...OPEN_STATUSES])) : inArray(supportTickets.status, [...OPEN_STATUSES]));
+    return { byStatus, open, unassigned: held?.unassigned ?? 0, mine: held?.mine ?? 0 };
   },
 
   isSensitive(ticket: { category: string; issueType: string }) {

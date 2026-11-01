@@ -1,4 +1,5 @@
 import { useWallet, useTransactions } from "@/hooks/use-wallet";
+import { LatestStrip } from "@/components/LatestStrip";
 import { API_BASE } from "@/lib/queryClient";
 import { Layout } from "@/components/Layout";
 import { TransactionReceipt } from "@/components/TransactionReceipt";
@@ -219,8 +220,12 @@ export default function Dashboard() {
   const prevBalance = prevBalanceRef.current;
   useEffect(() => { prevBalanceRef.current = balance; }, [balance]);
 
+  // Virtual-card movements are listed on the card. A wallet top-up paid with a debit card is also
+  // typed card_funding but credits the wallet (no fromWalletId), so it stays in the wallet's list.
   const CARD_TX_TYPES = ["card_funding", "card_withdrawal", "card_maintenance_fee"];
-  const recentTxs = (transactions as any[])?.filter((t: any) => !CARD_TX_TYPES.includes(t.type)).slice(0, 6) ?? [];
+  const isVirtualCardRow = (t: any) =>
+    CARD_TX_TYPES.includes(t.type) && !(t.type === "card_funding" && t.fromWalletId == null);
+  const recentTxs = (transactions as any[])?.filter((t: any) => !isVirtualCardRow(t)).slice(0, 6) ?? [];
 
   const balanceStr = showBalance
     ? `₦${balance.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -277,6 +282,26 @@ export default function Dashboard() {
           </Link>
         )}
 
+        {/* The ₦20,000 / 24-hour limit after a phone-number change or a new device (limits.ts). */}
+        {(() => {
+          const reduced = (user as any)?.effectiveLimits?.reducedLimit as
+            | { until: string; reason: string; message: string }
+            | null
+            | undefined;
+          if (!reduced || new Date(reduced.until).getTime() <= Date.now()) return null;
+          return (
+            <div className="flex items-start gap-3 rounded-2xl border border-primary/20 bg-primary/5 p-4" data-testid="banner-reduced-limit" role="status">
+              <ShieldCheck className="w-5 h-5 text-primary shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-bold text-foreground">
+                  {reduced.reason === "PHONE_CHANGE" ? "New phone number: lower limit for 24 hours" : "New device: lower limit for 24 hours"}
+                </p>
+                <p className="text-xs text-muted-foreground mt-0.5">{reduced.message}</p>
+              </div>
+            </div>
+          );
+        })()}
+
         {}
         <motion.div
           initial={{ opacity: 0, y: 20 }}
@@ -316,7 +341,7 @@ export default function Dashboard() {
                 <Skeleton className="h-12 w-44 bg-foreground/20 mb-1" />
               ) : (
                 <div
-                  className={`${balanceFontClass} font-extrabold tracking-tight leading-none mb-3 transition-all tabular-nums`}
+                  className={`${balanceFontClass} font-extrabold leading-none mb-3 transition-all tabular-nums`}
                   data-testid="text-balance"
                   aria-label={showBalance ? `${balance.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Naira` : "Balance hidden"}
                   aria-live="polite"
@@ -363,6 +388,8 @@ export default function Dashboard() {
             <BannerCarousel banners={activeBanners} />
           </motion.div>
         )}
+
+        <LatestStrip />
 
         {}
         <motion.div
@@ -492,7 +519,7 @@ export default function Dashboard() {
                         </p>
                       </div>
                       <div className="text-right shrink-0">
-                        <p className={`font-bold text-sm tabular-nums ${incoming ? "text-money-in" : "text-foreground"}`}>
+                        <p className={`font-bold text-sm tabular-nums ${["pending","processing"].includes(String(t.status ?? "").toLowerCase()) ? "text-pending" : incoming ? "text-money-in" : "text-foreground"}`}>
                           {incoming ? "+" : "-"}₦{Number(t.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 })}
                         </p>
                         <p className={`text-xs font-medium mt-0.5 ${incoming ? "text-money-in/70" : "text-muted-foreground"}`}>

@@ -100,7 +100,7 @@ describe("Flutterwave card funding — attacker-chosen beneficiary", () => {
 });
 
 describe("9PSB corporate-account webhook", () => {
-  const routes = read("routes/routes.ts");
+  const routes = (read("routes/routes.ts") + "\n" + read("transfers/externalCore.ts"));
 
   it("authenticates before touching the database", () => {
     const branchIdx = routes.indexOf('String(req.query?.event ?? "") === "corporate-account"');
@@ -250,12 +250,12 @@ describe("wallet mutation surface", () => {
 });
 
 describe("external transfer ledger row", () => {
-  const routes = read("routes/routes.ts");
+  const routes = (read("routes/routes.ts") + "\n" + read("transfers/externalCore.ts"));
 
   it("is written inside the same transaction as the debit", () => {
     const txStart = routes.indexOf("const transfer = await db.transaction(async (tx) => {");
     const ledgerInsert = routes.indexOf("const [ledgerRow] = await tx.insert(transactions).values({", txStart);
-    const txEnd = routes.indexOf("return t;\n      });", txStart);
+    const txEnd = routes.indexOf("return t;\n  });", txStart);
     expect(ledgerInsert).toBeGreaterThan(txStart);
     expect(ledgerInsert).toBeLessThan(txEnd);
   });
@@ -267,7 +267,11 @@ describe("external transfer ledger row", () => {
 
   it("enforces limits at every wallet-debit call site", () => {
     const sites = routes.match(/enforceLimitsForUserId: userId/g) ?? [];
-    expect(sites.length).toBe(5);
+    expect(sites.length).toBe(3);
+    // Airtime and data debit through the cashback engine, which passes the buyer's id through.
+    const engine = read("cashback/engine.ts");
+    expect(routes.match(/cashbackEngine\.chargeBillPurchase\(storage, \{\s*userId,/g) ?? []).toHaveLength(2);
+    expect(engine).toContain("enforceLimitsForUserId: input.userId");
   });
 
   it("maps a limit breach to 400, not an opaque 500", () => {
@@ -278,7 +282,7 @@ describe("external transfer ledger row", () => {
 
 describe("session lifecycle", () => {
   it("revokes other sessions when the transaction PIN changes", () => {
-    const routes = read("routes/routes.ts");
+    const routes = (read("routes/routes.ts") + "\n" + read("transfers/externalCore.ts"));
     const pinSetIdx = routes.indexOf('app.post("/api/user/pin/set"');
     const window = routes.slice(pinSetIdx, routes.indexOf("\n  app.", pinSetIdx + 10));
     expect(window).toContain("applyTransferHold(");
@@ -287,7 +291,7 @@ describe("session lifecycle", () => {
   });
 
   it("actually mounts the idle-session check", () => {
-    const routes = read("routes/routes.ts");
+    const routes = (read("routes/routes.ts") + "\n" + read("transfers/externalCore.ts"));
     expect(routes).toContain("app.use(inactivityCheck);");
     expect(read("app.ts")).not.toContain("inactivityCheck");
   });

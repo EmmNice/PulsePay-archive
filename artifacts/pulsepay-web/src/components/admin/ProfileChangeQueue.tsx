@@ -40,7 +40,7 @@ export interface AdminChangeRequest {
 
 export const STALE_AFTER_DAYS = 3;
 
-/** Mirrors `ProviderStepView` on the server — see nameChangeProviderSteps.ts. */
+/** Mirrors `ProviderStepView` on the server (nameChangeProviderSteps.ts). */
 export interface ProviderStepView {
   provider: "BANK" | "CARD";
   label: string;
@@ -78,9 +78,8 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
       detail: string;
     } | null;
     /*
-     * What each partner still owes us before this can be approved. See nameChangeProviderSteps.ts on
-     * the server: the recorded confirmation is the authority, and a live name enquiry is only
-     * corroboration — so an unreachable API no longer stops a customer's request completing.
+     * What each partner still owes before this can be approved (see nameChangeProviderSteps.ts). The
+     * recorded confirmation is the authority; a live name enquiry only corroborates it.
      */
     providerSteps?: ProviderStepView[];
     approval?: {
@@ -162,12 +161,9 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
   });
 
   /*
-   * Advancing a partner step.
-   *
-   * The order the product enforces: the customer asks, we send each partner what they need, each
-   * partner confirms, and only then may this request be approved. These two mutations record the middle
-   * two — and the confirmation is the artifact the approval reads, which is why it asks for the
-   * partner's reference rather than just a click.
+   * Advancing a partner step. Order: the customer asks, we send each partner what they need, each
+   * partner confirms, then the request may be approved. These mutations record the middle two; the
+   * confirmation asks for the partner's reference because the approval reads it.
    */
   const markSent = useMutation({
     mutationFn: async (input: { requestId: number; provider: "BANK" | "CARD"; reference: string; note: string }) => {
@@ -224,12 +220,8 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
   });
 
   /*
-   * Approving is the final internal action, and it carries no authority of its own.
-   *
-   * There is no override here any more. The server's gate is the RECORDED partner confirmation, so an
-   * "approve anyway" flag would be a button that silently did nothing — worse than absent, because an
-   * admin would believe they had overridden something. If a partner has not confirmed, the answer is to
-   * record their confirmation when it arrives, which is what the step panel above is for.
+   * Approving carries no authority of its own and has no override. The server requires the recorded
+   * partner confirmation, which is entered in the step panel above.
    */
   const review = useMutation({
     mutationFn: async (input: { id: number; action: "APPROVE" | "REJECT"; note: string }) => {

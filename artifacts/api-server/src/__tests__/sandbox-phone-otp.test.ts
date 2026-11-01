@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it, expect, afterEach } from "vitest";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
@@ -19,12 +21,38 @@ afterEach(() => {
   process.env = { ...ORIGINAL_ENV };
 });
 
-describe("phone verification is unconditional", () => {
-  it("is required whether or not an SMS provider exists", () => {
+describe("phone verification is required only when a code can reach the customer", () => {
+  it("is skipped in production with no SMS provider (no Termii yet)", () => {
+    const saved = { ...process.env };
     delete process.env.TERMII_API_KEY;
+    process.env.NODE_ENV = "production";
+    delete process.env.ALLOW_TEST_MODE;
+    expect(phoneVerificationEnforced()).toBe(false);
+    Object.assign(process.env, saved);
+  });
+
+  it("is required when the sandbox code is active outside production", () => {
+    const saved = { ...process.env };
+    delete process.env.TERMII_API_KEY;
+    process.env.NODE_ENV = "test";
+    process.env.ALLOW_TEST_MODE = "true";
+    process.env.SANDBOX_PHONE_OTP = "123456";
     expect(phoneVerificationEnforced()).toBe(true);
-    process.env.TERMII_API_KEY = "live-key";
-    expect(phoneVerificationEnforced()).toBe(true);
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  });
+
+  it("returns by itself once SMS is deliverable", () => {
+    const src = readFileSync(join(import.meta.dirname, "..", "contactVerification.ts"), "utf8");
+    expect(src).toContain("return smsDeliverable() || sandboxPhoneCode() !== null;");
+  });
+
+  it("moves customers stuck at the phone step on, at sign-in and on every profile read", () => {
+    const auth = readFileSync(join(import.meta.dirname, "..", "localAuth.ts"), "utf8");
+    expect(auth.match(/releaseSkippedPhoneStep\(/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+    const src = readFileSync(join(import.meta.dirname, "..", "contactVerification.ts"), "utf8");
+    const fn = src.slice(src.indexOf("export async function releaseSkippedPhoneStep"));
+    expect(fn).toMatch(/if \(phoneVerificationEnforced\(\) \|\| user\.onboardingStep !== "VERIFY" \|\| !user\.isVerified\) return user;/);
   });
 });
 
@@ -50,7 +78,7 @@ describe("sandbox phone code — activation", () => {
     expect(sandboxPhoneCode()).toBeNull();
 
     delete process.env.NODE_ENV;
-    process.env.RAILWAY_SERVICE_ID = "service-id";
+    process.env.ECS_CONTAINER_METADATA_URI_V4 = "http://169.254.170.2/v4/task";
     expect(sandboxPhoneCode()).toBeNull();
 
     for (const nodeEnv of ["test", "development"]) {

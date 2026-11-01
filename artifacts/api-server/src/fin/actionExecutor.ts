@@ -1,43 +1,16 @@
 // The only code that turns a confirmed Fin action into a real change.
 //
-// ## What this replaces
-//
-// Fin used to return `{ endpoint, method, body }` and the client called it. The model was told
-// "never say you did it", which was right, but it was also the end of the story: nothing ever came
-// back, so Fin could never say an action HAD succeeded either. And because the action was whatever
-// the client sent, the server had no record of having offered it.
-//
-// Now the client confirms an ID. This module decides what that id means, executes it through the
+// The client confirms an action id; this module decides what it means, runs it through the
 // product's own service for that record type, and returns a structured result that the caller
-// writes back into the conversation. Fin states success because the backend reported success, or
-// states the failure because the backend reported that.
+// writes back into the conversation.
 //
-// ## This module cannot move money, structurally
+// This module cannot move money. `assertSafeFinAction` runs before any payload is read, and every
+// executor writes only configuration or a planning record. `finActionMoneyMovement.test.ts` checks
+// this file's source against every money-movement identifier.
 //
-// `assertSafeFinAction` runs before any payload is read, so an unknown kind never reaches
-// validation, a database call, or an audit line that would imply it was attempted. Every executor
-// below writes configuration or a planning record. None reads a wallet balance, writes a ledger
-// row, or calls a transfer, payout, funding, billing or settlement path.
-//
-// `finActionMoneyMovement.test.ts` asserts that by reading this file's source and matching every
-// money-movement identifier in the codebase against it. The test is what keeps the property true as
-// the code changes, because a comment cannot.
-//
-// ## Nothing here needs a credential
-//
-// On the Vault side Fin OPENS a vault — a name and a target — and that is the whole of it. Setting
-// how much goes in automatically, on which day and at what time is not here: it is a standing
-// instruction to take money, the product gates it behind the transaction PIN, and it belongs on the
-// Vault screen that already collects all four. `PIN_REQUIRED_ACTIONS` below is empty as a result, and
-// a test asserts it stays empty.
-//
-// The customer is not left at a wall by that. `fin/destinations.ts` offers them the screen, and the
-// confirm route attaches it to the Vault this module just created — see `execCreateVault`.
-//
-// Recurring BILLS are not here either, for the same reason plus its own: a future-dated subscription
-// technically moved no money, but it is a standing instruction to pay a third party whose safety
-// rested on one date comparison, and it stays on the Subscriptions screen with the full stack of KYC,
-// compliance and fraud guards that Fin does not reproduce. See fin/actionSafety.ts.
+// Nothing here needs a credential, so `PIN_REQUIRED_ACTIONS` is empty. Vault auto-funding and
+// recurring bill payments stay on their own screens, behind the PIN and the KYC, compliance and
+// fraud guards. See fin/actionSafety.ts.
 
 import { db } from "../db.js";
 import { storage } from "../storage.js";
@@ -45,14 +18,15 @@ import { readLockDays } from "../vault/policy.js";
 import { setBudget } from "./budgets.js";
 import { createGoal, deleteGoal, listGoals, updateGoal } from "./goals.js";
 import { setMemory } from "./memory.js";
+import { billCategoryLabel, validateBill, type BillFrequency } from "../moneyManager/bills.js";
+import { createBill, listBills } from "../moneyManager/store.js";
 import { assertSafeFinAction, type SafeFinAction } from "./actionSafety.js";
+import { listDebts, upsertDebt, validateDebt } from "./debts.js";
 
 /**
- * The outcome, in the only two shapes a caller may see.
+ * The outcome of an action: it either changed something or it did not.
  *
- * `ok: false` carries a message written for the customer. There is deliberately no third "unknown"
- * state: an executor either changed something or it did not, and an ambiguous result would be
- * reported to a customer as ambiguous progress on their money.
+ * `ok: false` carries a message written for the customer. There is no "unknown" state.
  */
 export type ActionOutcome =
   | { ok: true; message: string; record?: Record<string, unknown> }
@@ -82,8 +56,6 @@ export interface ExecuteContext {
   pinVerified?: boolean;
 }
 
-/* ── Individual executors ───────────────────────────────────────────────────────────────────── */
-
 async function execCreateBudget(
   ctx: ExecuteContext,
   payload: Record<string, unknown>,
@@ -92,8 +64,7 @@ async function execCreateBudget(
   const limit = num(payload.limit);
   if (!category) return fail("That budget has no category.");
 
-  // setBudget owns the validation and the ownership predicate. Duplicating either here would let
-  // Fin's path and the Budgets screen disagree about what is valid.
+  // setBudget owns validation and ownership, so Fin and the Budgets screen agree.
   const budget = await setBudget(ctx.userId, category, limit);
   return {
     ok: true,
@@ -103,13 +74,10 @@ async function execCreateBudget(
 }
 
 /**
- * Remove one savings goal.
+ * Remove one savings goal that is not linked to a Vault.
  *
- * The only destructive action Fin has, and deliberately the smallest possible one: a planning row,
- * scoped to its owner by `deleteGoal`'s own WHERE clause. No money, no schedule, no Vault.
- *
- * It exists because Fin created goals that nothing in the app can display or delete, so customers
- * have inert rows they cannot clear. Fin is the only part of the product that knows they are there.
+ * Fin's only destructive action: a planning row, scoped to its owner by `deleteGoal`. It lets
+ * customers clear goals that nothing else in the app can display or delete.
  */
 async function execDeleteGoal(
   ctx: ExecuteContext,
@@ -119,16 +87,9 @@ async function execDeleteGoal(
   if (!Number.isInteger(goalId) || goalId <= 0) return fail("That goal could not be identified.");
 
   /*
-   * Fin may only remove a goal that is NOT tied to a Vault.
-   *
-   * A goal with a Vault behind it is the label on a pot of real money: it drives the progress figure
-   * and the "fully funded" notification. Deleting it does not touch the money, but it silently stops
-   * the tracking and the alert on savings the customer is actively building — a consequence they
-   * would not expect from a button that says "remove goal".
-   *
-   * An unlinked goal tracks nothing, so removing it loses nothing. That is the only case Fin gets.
-   * Checked here as well as in the proposer, because a stale app build and a retried request both
-   * reach this function.
+   * A goal linked to a Vault drives that Vault's progress and "fully funded" alert, so Fin may
+   * only remove unlinked goals. Checked here as well as in the proposer, because stale clients
+   * and retried requests reach this function.
    */
   const goals = await listGoals(ctx.userId);
   const goal = goals.find((g) => g.id === goalId);
@@ -140,8 +101,7 @@ async function execDeleteGoal(
     );
   }
 
-  // Returns false for a goal that does not exist OR is not theirs — the same answer either way, so
-  // this cannot be used to probe which ids exist.
+  // False for a missing goal and for someone else's, so ids cannot be probed.
   const removed = await deleteGoal(ctx.userId, goalId);
   if (!removed) return fail("That goal is no longer there.", 404);
 
@@ -165,28 +125,11 @@ async function execRememberIncome(
 }
 
 /**
- * Create a Vault: a name and a target, and nothing else.
+ * Create an empty Vault with a name and a target.
  *
- * ## Why this moves no money
- *
- * `createVaultSaving` writes `savedAmount: "0.00"`. Funding a vault is a different route entirely
- * (`POST /api/vault/:id/deposit`), which this module does not call and does not import. So the vault
- * arrives empty and the customer's balance is untouched. That is also why it needs no PIN — it
- * matches the product's own create route, which has none.
- *
- * ## Why the Auto Fund is no longer part of it
- *
- * It used to be: "I want to save ₦5,000 every week" is one request, so the vault and its schedule
- * were created together and the whole action was PIN-gated because of the schedule.
- *
- * That made this the one action Fin held that needed a credential, and it put a PIN prompt inside a
- * chat for a standing instruction to take money every week. The schedule now belongs to the Vault
- * screen, which already collects the amount, the day, the time and the PIN.
- *
- * The customer is not left to find it. `record.id` below is the new Vault's id, and the confirm route
- * turns that into an offered destination — one thing to tap that opens this Vault at its automatic
- * saving setup. Splitting the request in two was the cost; the handoff is what stops it being a
- * dead end.
+ * `createVaultSaving` writes `savedAmount: "0.00"` and deposits are a separate route this module
+ * does not call, so no PIN is needed, matching the product's own create route. Auto-funding is set
+ * up on the Vault screen; the confirm route uses `record.id` to offer that screen.
  */
 async function execCreateVault(
   ctx: ExecuteContext,
@@ -218,15 +161,8 @@ async function execCreateVault(
   });
 
   /*
-   * Link an existing goal to the new Vault, where the customer has one for the same target.
-   *
-   * A goal with no Vault is a written-down intention: it records a target and measures nothing. A
-   * customer had four ₦500,000 goals recorded, none linked, and nothing showing in their Vault
-   * screen — because a goal is a planning row and a Vault is the product.
-   *
-   * Attaching the goal here is what makes it start tracking: `saved` is read from the linked Vault,
-   * so the target they already wrote down finally has progress against it. Best-effort — the Vault is
-   * the thing they asked for, and a failure to tidy up a planning row must not fail the request.
+   * Link an existing goal to the new Vault if one was named, so the goal starts tracking progress
+   * from the Vault's balance. Best-effort: a failure here must not fail the Vault creation.
    */
   let linkedGoal = false;
   const goalId = Number(payload.linkGoalId);
@@ -239,18 +175,8 @@ async function execCreateVault(
   }
 
   /*
-   * Create the goal ATTACHED to this Vault, when a deadline was given.
-   *
-   * This is the only way a goal gets created now, and the link is the whole point. A goal's two
-   * functions both read the linked Vault: `goalProgress` takes `saved` from its balance, and
-   * `alertRules` skips any goal whose `saved` is null — so an unlinked goal can never report progress
-   * and can never fire the "fully funded" notification.
-   *
-   * What it adds over the Vault alone is a target DATE, which a Vault has no field for, and the
-   * completion alert. Without a date there is nothing to add, so no goal is created.
-   *
-   * Best-effort, and after the Vault: the Vault is what the customer asked for, and a duplicate goal
-   * being refused must not fail the request.
+   * Create a goal attached to this Vault when a target date was given. A goal adds the date and
+   * the "fully funded" alert, both of which need the Vault link. Best-effort, after the Vault.
    */
   const goalSpec =
     payload.goal && typeof payload.goal === "object" && !Array.isArray(payload.goal)
@@ -277,12 +203,7 @@ async function execCreateVault(
       ? `, and your existing goal now tracks against it`
       : "";
 
-  /*
-   * `id` is what makes the handoff possible.
-   *
-   * The confirm route reads it and offers the customer this Vault's automatic-saving screen, so the
-   * one thing Fin no longer does is one tap away rather than somewhere they have to go and find.
-   */
+  // The confirm route uses `id` to offer this Vault's automatic-saving screen.
   return {
     ok: true,
     message:
@@ -292,13 +213,10 @@ async function execCreateVault(
   };
 }
 
-/* ── The registry ───────────────────────────────────────────────────────────────────────────── */
-
 /**
  * Kind to executor. The single place an action id becomes behaviour.
  *
- * Typed as a total map over `SafeFinAction`, so adding a kind to the allowlist without writing its
- * executor fails to compile rather than failing at runtime in front of a customer.
+ * A total map over `SafeFinAction`, so a kind without an executor fails to compile.
  */
 const EXECUTORS: Record<
   SafeFinAction,
@@ -308,20 +226,44 @@ const EXECUTORS: Record<
   remember_income: execRememberIncome,
   delete_goal: execDeleteGoal,
   create_vault: execCreateVault,
+  track_bill: execTrackBill,
+  record_debt: execRecordDebt,
 };
 
 /**
- * Which kinds may not proceed without the product's PIN/biometric gate.
+ * Remember debts the customer told Fin about.
  *
- * EMPTY, and that is the invariant rather than an accident of the current list: nothing Fin can do
- * requires a credential. The Auto Fund was the only member and it is off Fin's surface now, because a
- * standing instruction to take money every week belongs on the Vault screen the product built for it —
- * with its own PIN prompt, not one raised inside a chat.
+ * All debts are validated before any write. Success is reported only for debts found again when
+ * the list is re-read.
+ */
+async function execRecordDebt(ctx: ExecuteContext, payload: Record<string, unknown>): Promise<ActionOutcome> {
+  const raw = Array.isArray(payload.debts) ? (payload.debts as Record<string, unknown>[]) : [];
+  if (!raw.length || raw.length > 5) return fail("There were no debts to remember.");
+  const checked = raw.map((d) =>
+    validateDebt({ name: d.name, balance: d.balance, monthlyRatePct: d.monthlyRatePct, minimumPayment: d.minimumPayment }),
+  );
+  for (const d of checked) await upsertDebt(ctx.userId, d);
+
+  const stored = await listDebts(ctx.userId);
+  const confirmed = checked.filter((d) =>
+    stored.some((s) => s.name.toLowerCase() === d.name.toLowerCase() && Math.abs(s.balance - d.balance) < 0.01),
+  );
+  if (confirmed.length !== checked.length) {
+    return fail("Those debts could not be saved. Nothing has changed, so please try again.", 500);
+  }
+  const list = confirmed.map((d) => `${d.name} (${money(d.balance)})`).join(", ");
+  return {
+    ok: true,
+    message: `Saved ${list} to your debts. It is your own record: nothing was paid and no lender was contacted.`,
+    record: { debts: confirmed.map((d) => d.name) },
+  };
+}
+
+/**
+ * Kinds that may not proceed without the product's PIN/biometric gate.
  *
- * Kept as a real, checked set rather than deleted. The confirm route consults it before claiming the
- * action, so a future PIN-gated kind is gated the moment it is added here instead of needing the
- * gate rebuilt. `finActionMoneyMovement.test.ts` asserts it is empty, so adding one is a deliberate
- * act with a failing test attached rather than a quiet change.
+ * Empty, because no Fin action needs a credential. The confirm route still checks it, and
+ * `finActionMoneyMovement.test.ts` asserts it stays empty.
  */
 export const PIN_REQUIRED_ACTIONS: ReadonlySet<SafeFinAction> = new Set<SafeFinAction>([]);
 
@@ -330,10 +272,38 @@ export function requiresPin(kind: SafeFinAction): boolean {
 }
 
 /**
+ * Start tracking a bill in Money Manager. A tracked bill sends reminders and counts towards
+ * safe-to-spend; it never pays anything by itself.
+ */
+async function execTrackBill(ctx: ExecuteContext, payload: Record<string, unknown>): Promise<ActionOutcome> {
+  const problem = validateBill(payload);
+  if (problem) return fail(problem);
+  const name = String(payload.name).trim();
+  const existing = await listBills(ctx.userId);
+  if (existing.some((b) => b.isActive && b.name.toLowerCase() === name.toLowerCase())) {
+    return fail(`You are already tracking a bill called ${name}.`, 409);
+  }
+  const bill = await createBill(ctx.userId, {
+    name,
+    category: String(payload.category),
+    amount: Math.round(Number(payload.amount) * 100) / 100,
+    frequency: payload.frequency as BillFrequency,
+    nextDueDate: String(payload.nextDueDate),
+    remindDays: 2,
+  });
+  return {
+    ok: true,
+    message:
+      `Now tracking ${bill.name} (${billCategoryLabel(bill.category)}), ${money(bill.amount)} ` +
+      `${bill.frequency}, next due ${bill.nextDueDate}. You will get a reminder two days before.`,
+    record: { billId: bill.id },
+  };
+}
+
+/**
  * Execute one confirmed action.
  *
- * The allowlist gate is first, before the payload is touched. A rejected kind therefore leaves no
- * trace of an attempt beyond the refusal itself.
+ * The allowlist gate runs before the payload is touched, so a rejected kind leaves no trace beyond the refusal.
  */
 export async function executeFinAction(params: {
   kind: unknown;
@@ -346,12 +316,16 @@ export async function executeFinAction(params: {
   try {
     return await executor(params.ctx, params.payload);
   } catch (e: any) {
-    // A validation error from a service is the customer's to see. Anything else is ours, and the
-    // customer gets a plain refusal rather than an internal message — but it is still a FAILURE,
-    // never a success, because reporting a success that did not happen is the one unacceptable
-    // outcome here.
+    // Service validation errors are shown to the customer. Anything else gets a plain refusal,
+    // and is always reported as a failure, never a success.
     const name = String(e?.name ?? "");
-    if (name === "BudgetInputError" || name === "GoalInputError" || name === "MemoryInputError") {
+    if (
+      name === "BudgetInputError" ||
+      name === "GoalInputError" ||
+      name === "MemoryInputError" ||
+      name === "MoneyManagerInputError" ||
+      name === "DebtInputError"
+    ) {
       return fail(String(e?.message ?? "That input was not valid."));
     }
     console.error(`[Fin] action ${kind} failed:`, e?.message ?? e);
@@ -360,19 +334,15 @@ export async function executeFinAction(params: {
 }
 
 /**
- * Every table a Fin action may write, named for the test that asserts the list is complete.
+ * Every table a Fin action may write, checked for completeness by a test.
  *
- * Note what is absent: `wallets`, `transactions`, `bank_transfers`, `vault_payouts`,
- * `vault_auto_fund_occurrences`, `platform_revenue`. Those are the tables money moves through, and
- * no executor above writes one.
- *
- * `vault_auto_fund_schedules` and `vault_auto_fund_config_versions` used to be on this list and are
- * not any more. Fin no longer writes a schedule at all — the customer sets that up on the Vault
- * screen, which is the only place with the PIN prompt it requires.
+ * No money-movement table appears here, including the Vault auto-fund schedule tables.
  */
 export const FIN_WRITABLE_TABLES = Object.freeze([
   "fin_budgets",
   "fin_goals",
   "fin_memory",
   "vault_savings",
+  "mm_bills",
+  "fin_debts",
 ] as const);

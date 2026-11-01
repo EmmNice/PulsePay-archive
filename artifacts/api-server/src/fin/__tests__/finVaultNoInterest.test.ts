@@ -1,22 +1,8 @@
 // A Vault pays nothing, and Fin must never suggest otherwise.
 //
-// ## What went wrong
-//
-// `vault_savings.interest_rate` was written as "7.00" on every Vault created. Nothing in the product
-// ever accrued or credited it — there is no accrual job, no settlement path, no ledger entry for
-// vault interest anywhere. But the rate was sent to Fin in each Vault's record and the prompt told it
-// to "quote that rate", so customers were told their Vault carried 7% a year and would never have
-// received a naira of it.
-//
-// The app's own Vault screen has always said the opposite, in as many words: "No interest, no returns
-// — the lock is the point." Fin was the only surface making the promise, and it was making it
-// confidently, with a number, about money.
-//
-// ## Why the rate is removed rather than forbidden
-//
-// An instruction not to mention a figure is weaker than not having the figure. The rate is no longer
-// selected, no longer sent, and is written as zero — so there is nothing for the model to quote even
-// if a future prompt edit invites it.
+// No accrual job, settlement path or ledger entry for vault interest exists, and the Vault screen
+// says "No interest, no returns". `interest_rate` is no longer selected or sent to Fin and is
+// written as zero, so there is no figure for the model to quote.
 
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -40,15 +26,14 @@ describe("the prompt does not promise a return", () => {
   });
 
   it("keeps saying what a Vault is not", () => {
-    // The paragraph that already forbade calling it an investment. The old INTEREST paragraph
-    // contradicted this one, in the same prompt, a few lines apart.
+    // The paragraph that forbids calling it an investment must not be contradicted elsewhere in the prompt.
     expect(prompt).toMatch(/not an investment account/i);
     expect(prompt).toMatch(/do not promise a return/i);
   });
 
   it("still tells the truth about the things that ARE real", () => {
-    // The early-break fee and the hold window are genuine product terms, interpolated from the
-    // constants. Removing the interest lie must not take the true facts with it.
+    // The early-break fee and the hold window are real product terms, interpolated from the constants,
+    // and must stay.
     expect(prompt).toMatch(/broken BEFORE its lock date costs/i);
     expect(prompt).toMatch(/WITHDRAWING IS NOT INSTANT/);
   });
@@ -64,9 +49,8 @@ describe("no rate reaches the model", () => {
   });
 
   it("is absent from a built Vault record, not merely zero in it", () => {
-    // Zero would still be a rate, and a model shown `interestRatePercent: 0` may still reach for the
-    // topic. The field should not exist at all. The fixture deliberately carries the old "7.00" to
-    // prove the value is dropped rather than passed through.
+    // Zero would still be a rate, so the field must not exist at all. The fixture carries "7.00" to show
+    // the value is dropped rather than passed through.
     const ctx = buildVaultsContext({
       vaults: [
         {
@@ -99,8 +83,7 @@ describe("a new Vault is not given a rate it will never be paid", () => {
 
 describe("the app screen and Fin agree", () => {
   it("the Vault screen still says there is no interest", () => {
-    // If this copy is ever softened, the prompt above becomes the stricter of the two and the pair
-    // should be revisited together rather than drifting apart.
+    // If this copy is ever softened, revisit it together with the prompt above.
     const vaultScreen = readFileSync(
       join(__dirname, "..", "..", "..", "..", "pulsepay-mobile", "app", "vault.tsx"),
       "utf8",

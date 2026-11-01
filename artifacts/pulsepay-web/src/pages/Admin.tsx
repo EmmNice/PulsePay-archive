@@ -5,9 +5,9 @@ import React, { useState, useEffect, useRef, Component } from "react";
 import type { ReactNode } from "react";
 import { Link } from "wouter";
 import { formatDate } from "@/lib/formatDate";
-import { SupportCenter } from "@/components/admin/SupportCenter";
+import { SupportDesk } from "@/components/admin/SupportDesk";
+import { KnowledgeBase } from "@/components/admin/KnowledgeBase";
 import { CustomerProfile } from "@/components/admin/CustomerProfile";
-import { SupportAiCentre } from "@/components/admin/SupportAiCentre";
 import { SecurityEventLog, type SecurityEventSummary } from "@/components/admin/SecurityEventLog";
 import { ProfileChangeQueue } from "@/components/admin/ProfileChangeQueue";
 import { BillReconciliationQueue } from "@/components/admin/BillReconciliationQueue";
@@ -19,10 +19,12 @@ import { LimitUpgradeQueue } from "@/components/admin/LimitUpgradeQueue";
 import { AdminStaffRoll } from "@/components/admin/AdminStaffRoll";
 import { MyStaffProfile } from "@/components/admin/MyStaffProfile";
 import { FraudQueue } from "@/components/admin/FraudQueue";
+import { SecurityIncidentsPanel } from "@/components/admin/SecurityIncidentsPanel";
 import { RiskPanel } from "@/components/admin/RiskPanel";
 import { BrandsPanel } from "@/components/admin/BrandsPanel";
 import { BillerPricingPanel } from "@/components/admin/BillerPricingPanel";
 import KillSwitchPanel from "@/components/admin/KillSwitchPanel";
+import MoneyManagerPanel from "@/components/admin/MoneyManagerPanel";
 import PulsePayPricingPanel from "@/components/admin/PulsePayPricingPanel";
 import { EmailBroadcastPanel } from "@/components/admin/EmailBroadcastPanel";
 import { EmailCompose } from "@/components/admin/email/EmailCompose";
@@ -32,6 +34,7 @@ import { EmailSubscribers } from "@/components/admin/email/EmailSubscribers";
 import { EmailInboundLog } from "@/components/admin/email/EmailInboundLog";
 import { BillCatalogue } from "@/components/admin/billCatalogue/BillCatalogue";
 import TransactionTrace from "@/components/admin/TransactionTrace";
+import { IdentityVaultPanel } from "@/components/admin/IdentityVaultPanel";
 import {
   Activity,
   AlertCircle,
@@ -42,7 +45,7 @@ import {
   Ban,
   BarChart3,
   Bell,
-  Bot,
+  BookOpen,
   CalendarDays,
   CheckCircle2,
   CheckSquare,
@@ -114,6 +117,8 @@ import {
   Zap,
 } from "lucide-react";
 import { ComplianceTab, TxMonitorTab, DocVaultTab, StrReportTab } from "@/components/admin/ComplianceTabs";
+import { AutomationStatus } from "@/components/admin/AutomationStatus";
+import { LatestContentTab } from "@/components/admin/LatestContentTab";
 import {
   AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell,
 } from "recharts";
@@ -142,7 +147,7 @@ import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 import { copyText } from "@/lib/clipboard";
 import { CBN_REACTIVATION_DAILY_LIMIT_LABEL, CBN_REACTIVATION_HOURS } from "@workspace/nigeria";
-type AdminTab = "overview" | "profile" | "users" | "customer-360" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards-support" | "cards-ops" | "cards-settings" | "banners" | "notifications" | "email-broadcast" | "email-compose" | "email-campaigns" | "email-audiences" | "email-subscribers" | "email-inbound" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation" | "bill-catalogue";
+type AdminTab = "overview" | "profile" | "users" | "customer-360" | "customer-controls" | "transactions" | "support" | "support-ai" | "knowledge-base" | "admin-members" | "controls" | "cards-support" | "cards-ops" | "cards-settings" | "banners" | "notifications" | "email-broadcast" | "email-compose" | "email-campaigns" | "email-audiences" | "email-subscribers" | "email-inbound" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "security-incidents" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "identity" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation" | "bill-catalogue" | "money-manager";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -193,7 +198,7 @@ function StatCard({ icon: Icon, label, value, color, sub, trend }: { icon: any; 
         )}
       </div>
       <p className="text-xs font-medium text-muted-foreground mb-1">{label}</p>
-      <p className="text-2xl font-bold text-foreground tracking-tight leading-none">{value}</p>
+      <p className="text-2xl font-bold text-foreground leading-none">{value}</p>
       {sub && <p className="text-caption text-muted-foreground mt-2">{sub}</p>}
     </div>
   );
@@ -1459,7 +1464,10 @@ function AuditLogPanel({ apiBase }: { apiBase: string }) {
             <tbody className="divide-y divide-border/40">
               {filtered.map((log: any) => {
                 const when = log.timestamp ? new Date(log.timestamp) : null;
-                const admin = log.admin_email?.split("@")[0] || log.admin_id || "—";
+                // "Emmy Nice (PP2058)": the person and their staff ID, never an email fragment.
+                const admin = log.admin_name
+                  ? `${log.admin_name}${log.admin_staff_id ? ` (${log.admin_staff_id})` : ""}`
+                  : log.admin_staff_id || log.admin_email || "Unknown staff";
                 const role = String(log.admin_role || "").replace(/_/g, " ") || "—";
                 return (
                   <tr key={log.log_id ?? `${log.timestamp}-${log.action}`} className="hover:bg-muted/30 transition-colors">
@@ -2497,7 +2505,6 @@ export default function Admin() {
     accountNumber: string | null;
   } | null>(null);
   const [showRevealDialog, setShowRevealDialog] = useState(false);
-  const [revealPassword, setRevealPassword] = useState("");
   const [revealReason, setRevealReason] = useState("");
 
   const [referralRewardDraft, setReferralRewardDraft] = useState<string | null>(null);
@@ -3095,8 +3102,7 @@ export default function Admin() {
   const revealContactMutation = useMutation({
     mutationFn: async () => {
       const r = await apiRequest("POST", `/api/admin/users/${selectedUserId}/reveal-contact`, {
-        password: revealPassword,
-        reason: revealReason,
+        reason: revealReason.trim(),
       });
       const body = await r.json();
       if (!r.ok) throw new Error(body.message || "Could not reveal contact details");
@@ -3105,7 +3111,6 @@ export default function Admin() {
     onSuccess: (data) => {
       setRevealedContact(data);
       setShowRevealDialog(false);
-      setRevealPassword("");
       setRevealReason("");
       toast({
         title: "Contact details revealed",
@@ -3299,16 +3304,6 @@ export default function Admin() {
   });
   const supportOpenCount = supportQueueSummary?.counts?.open;
 
-  const { data: handoffSummary } = useQuery<{ counts?: Record<string, number> }>({
-    queryKey: ["/api/admin/support/handoffs", "counts"],
-    queryFn: async () => {
-      const res = await apiRequest("GET", "/api/admin/support/handoffs?status=WAITING");
-      return res.json();
-    },
-    refetchInterval: 30000,
-  });
-  const handoffWaitingCount = handoffSummary?.counts?.WAITING || undefined;
-
   const tabs: { key: AdminTab; label: string; icon: any; count?: number }[] = [
     { key: "overview", label: "Overview", icon: LayoutDashboard },
     { key: "users", label: "Users", icon: Users, count: stats?.totalUsers },
@@ -3324,8 +3319,8 @@ export default function Admin() {
       ? [{ key: "profile-changes" as const, label: "Personal Detail Requests", icon: UserCog, count: profileChangeCount || undefined }]
       : []),
     { key: "limit-upgrades", label: "Limit Upgrade Requests", icon: TrendingUp, count: pendingLimitUpgrades.length || undefined },
-    { key: "support", label: "Support Center", icon: HeadphonesIcon, count: supportOpenCount },
-    { key: "support-ai", label: "AI Support Centre", icon: Bot, count: handoffWaitingCount },
+    { key: "support", label: "Support", icon: HeadphonesIcon, count: supportOpenCount },
+    { key: "knowledge-base", label: "Knowledge Base", icon: BookOpen },
     ...(isSuperAdmin ? [{ key: "controls" as const, label: "Kill Switches", icon: SlidersHorizontal }] : []),
     ...(isSuperAdmin || isCardAdmin
       ? [
@@ -3334,7 +3329,7 @@ export default function Admin() {
         ]
       : []),
     ...(isSuperAdmin ? [{ key: "cards-settings" as const, label: "Card Settings", icon: SlidersHorizontal }] : []),
-    { key: "banners", label: "Banners", icon: Megaphone },
+    { key: "banners", label: "Home content", icon: Megaphone },
     { key: "brands", label: "Brand Logos", icon: ImageIcon },
     { key: "notifications", label: "Notifications", icon: Bell },
     ...(isSuperAdmin ? [{ key: "email-broadcast" as const, label: "Email Broadcast", icon: Mail }] : []),
@@ -3352,6 +3347,7 @@ export default function Admin() {
       : []),
     { key: "audit", label: "Audit Log", icon: ClipboardList },
     { key: "revenue", label: "Revenue", icon: BarChart3 },
+    ...(isSuperAdmin || isFinanceAdmin ? [{ key: "money-manager" as const, label: "Money Manager", icon: BarChart3 }] : []),
     { key: "biller-pricing", label: "Biller Pricing", icon: Percent },
     ...(isSuperAdmin
       ? [{
@@ -3367,8 +3363,12 @@ export default function Admin() {
     ...(isSuperAdmin ? [{ key: "pricing" as const, label: "Pricing & Referrals", icon: DollarSign }] : []),
     { key: "referrals", label: "Referrals", icon: Gift, count: referralSummary?.counts?.earned || undefined },
     ...(isSuperAdmin || isComplianceAdmin ? [{ key: "compliance" as const, label: "Compliance", icon: ShieldAlert }] : []),
+    ...(isSuperAdmin || isComplianceAdmin ? [{ key: "identity" as const, label: "Identity", icon: ShieldCheck }] : []),
     ...(isSuperAdmin || isComplianceAdmin
       ? [{ key: "fraud" as const, label: "Fraud", icon: ShieldAlert, count: fraudSummary?.totals?.awaitingReview }]
+      : []),
+    ...(isSuperAdmin || isComplianceAdmin
+      ? [{ key: "security-incidents" as const, label: "Duress & Locks", icon: ShieldAlert }]
       : []),
     ...(isSuperAdmin || isComplianceAdmin
       ? [{ key: "risk" as const, label: "Risk", icon: TrendingUp, count: riskSummary?.openUnusual || undefined }]
@@ -3436,7 +3436,7 @@ export default function Admin() {
                           ) : (
                             <button
                               type="button"
-                              onClick={() => { setRevealPassword(""); setShowRevealDialog(true); }}
+                              onClick={() => { setRevealReason(""); setShowRevealDialog(true); }}
                               className="text-micro text-primary mt-1 underline"
                               data-testid="button-reveal-contact"
                             >
@@ -3446,27 +3446,19 @@ export default function Admin() {
                         </div>
 
                         {}
-                        <AlertDialog open={showRevealDialog} onOpenChange={(open) => { if (!open) { setShowRevealDialog(false); setRevealPassword(""); } }}>
+                        <AlertDialog open={showRevealDialog} onOpenChange={(open) => { if (!open) { setShowRevealDialog(false); setRevealReason(""); } }}>
                           <AlertDialogContent>
                             <AlertDialogHeader>
                               <AlertDialogTitle>Reveal full contact details?</AlertDialogTitle>
                               <AlertDialogDescription>
                                 This customer's phone number and account number are masked by default.
-                                Revealing them is recorded against your admin account, with the time and
-                                your IP address. Enter your own password to continue.
+                                Revealing them is recorded against your name and Staff ID, with the time,
+                                your IP address and the reason you give. Next you will confirm your Staff ID.
                               </AlertDialogDescription>
                             </AlertDialogHeader>
                             <div className="space-y-3">
                               <Input
-                                type="password"
-                                autoComplete="current-password"
-                                placeholder="Your admin password"
-                                value={revealPassword}
-                                onChange={(e) => setRevealPassword(e.target.value)}
-                                data-testid="input-reveal-password"
-                              />
-                              <Input
-                                placeholder="Reason (optional, e.g. case #1234)"
+                                placeholder="Reason (required, e.g. case number)"
                                 value={revealReason}
                                 onChange={(e) => setRevealReason(e.target.value)}
                                 data-testid="input-reveal-reason"
@@ -3478,7 +3470,7 @@ export default function Admin() {
                               </AlertDialogCancel>
                               <Button
                                 size="sm"
-                                disabled={!revealPassword || revealContactMutation.isPending}
+                                disabled={revealReason.trim().length < 5 || revealContactMutation.isPending}
                                 onClick={() => revealContactMutation.mutate()}
                                 data-testid="button-confirm-reveal"
                               >
@@ -4146,12 +4138,13 @@ export default function Admin() {
     { label: "Dashboard", items: tabs.filter(t => t.key === "overview") },
     { label: "Customers", items: tabs.filter(t => ["customer-360", "customer-controls", "users", "kyc", "profile-changes", "limit-upgrades"].includes(t.key)) },
     { label: "Transactions", items: tabs.filter(t => ["transactions"].includes(t.key)) },
-    { label: "Cases & Disputes", items: tabs.filter(t => ["support", "support-ai"].includes(t.key)) },
-    { label: "Fraud & Security", items: tabs.filter(t => ["fraud", "risk", "security", "compliance", "tx-monitor", "doc-vault", "str-report"].includes(t.key)) },
+    { label: "Support", items: tabs.filter(t => t.key === "support") },
+    { label: "Knowledge", items: tabs.filter(t => t.key === "knowledge-base") },
+    { label: "Fraud & Security", items: tabs.filter(t => ["fraud", "security-incidents", "risk", "security", "compliance", "identity", "tx-monitor", "doc-vault", "str-report"].includes(t.key)) },
     { label: "Cards", items: tabs.filter(t => ["cards-support", "cards-ops", "cards-settings"].includes(t.key)) },
     { label: "Refunds & Approvals", items: tabs.filter(t => ["approvals"].includes(t.key)) },
     { label: "Providers & Reconciliation", items: tabs.filter(t => ["bill-reconciliation", "psb-integration", "biller-pricing"].includes(t.key)) },
-    { label: "Finance", items: tabs.filter(t => ["revenue", "pricing", "referrals"].includes(t.key)) },
+    { label: "Finance", items: tabs.filter(t => ["revenue", "money-manager", "pricing", "referrals"].includes(t.key)) },
     { label: "Email", items: tabs.filter(t => ["email-compose", "email-campaigns", "email-audiences", "email-subscribers", "email-inbound", "email-broadcast"].includes(t.key)) },
     { label: "Audit", items: tabs.filter(t => ["audit", "audit-log"].includes(t.key)) },
     { label: "Staff & System", items: tabs.filter(t => ["admin-members", "controls", "banners", "brands", "notifications", "bill-catalogue"].includes(t.key)) },
@@ -4653,6 +4646,10 @@ export default function Admin() {
           <FraudQueue active={tab === "fraud"} />
         )}
 
+        {tab === "security-incidents" && (isSuperAdmin || isComplianceAdmin) && (
+          <SecurityIncidentsPanel active={tab === "security-incidents"} canOverride={!!isSuperAdmin} />
+        )}
+
         {tab === "risk" && (isSuperAdmin || isComplianceAdmin) && (
           <RiskPanel active={tab === "risk"} />
         )}
@@ -4788,8 +4785,16 @@ export default function Admin() {
         {tab === "customer-360" && (
           <CustomerProfile onOpenCase={() => navigateToTab("support")} onOpenTrace={navigateToTrace} />
         )}
-        {tab === "support" && <SupportCenter adminUserId={adminUserId} onOpenTrace={navigateToTrace} />}
-        {tab === "support-ai" && <SupportAiCentre adminUserId={adminUserId} />}
+        {/* Legacy "support-ai" links open the support desk on live chat. */}
+        {(tab === "support" || tab === "support-ai") && (
+          <SupportDesk
+            key={tab}
+            adminUserId={adminUserId}
+            onOpenTrace={navigateToTrace}
+            initialTab={tab === "support-ai" ? "live" : "cases"}
+          />
+        )}
+        {tab === "knowledge-base" && <KnowledgeBase />}
         {tab === "admin-members" && (
           isSuperAdmin ? (
             <div className="space-y-4">
@@ -4938,6 +4943,7 @@ export default function Admin() {
         {tab === "biller-pricing" && <BillerPricingPanel />}
         {}
         {tab === "controls" && <KillSwitchPanel />}
+        {tab === "money-manager" && <MoneyManagerPanel />}
         {tab === "email-broadcast" && <EmailBroadcastPanel />}
         {}
         {}
@@ -4956,6 +4962,7 @@ export default function Admin() {
 
         {}
         {tab === "banners" && (
+          <div className="space-y-6">
           <BannersTab
             banners={banners}
             bannersLoading={bannersLoading}
@@ -4966,6 +4973,8 @@ export default function Admin() {
             deactivateBannersMutation={deactivateBannersMutation}
             deleteBannerMutation={deleteBannerMutation}
           />
+          <LatestContentTab />
+          </div>
         )}
 
         {}
@@ -5217,6 +5226,8 @@ export default function Admin() {
               <h2 className="text-lg font-bold text-foreground">Security Monitoring</h2>
               <p className="text-sm text-muted-foreground">Security events, verification suite, and threat intelligence.</p>
             </div>
+
+            <AutomationStatus active={tab === "security"} />
 
             {}
             {isSuperAdmin && (
@@ -5913,7 +5924,14 @@ export default function Admin() {
         {}
         {tab === "psb-integration" && (
           <TabErrorBoundary label="9PSB Integration">
-            <PsbIntegrationPanel />
+            <div className="space-y-6">
+              <PsbIntegrationPanel />
+              {/*
+                Wallet funding that reached 9PSB with no matching ledger row. It lives here because
+                9PSB is the wallet bank; Swerv issues the cards.
+              */}
+              <InboundFundingReconciliation active={tab === "psb-integration"} />
+            </div>
           </TabErrorBoundary>
         )}
 
@@ -6118,8 +6136,6 @@ export default function Admin() {
             {}
             <CardWithdrawalReviewQueue active={tab === "cards-ops"} />
 
-            {}
-            <InboundFundingReconciliation active={tab === "cards-ops"} />
 
             {}
             <CardReconciliationPanel active={tab === "cards-ops"} />
@@ -7214,28 +7230,34 @@ export default function Admin() {
         )}
 
         {}
-        {tab === "compliance" && isSuperAdmin && (
+        {tab === "compliance" && (isSuperAdmin || isComplianceAdmin) && (
           <TabErrorBoundary label="Compliance">
-            <ComplianceTab isSuperAdmin={isSuperAdmin} />
+            <ComplianceTab canAct={isSuperAdmin || isComplianceAdmin} />
           </TabErrorBoundary>
         )}
 
         {}
-        {tab === "tx-monitor" && isSuperAdmin && (
+        {tab === "tx-monitor" && (isSuperAdmin || isComplianceAdmin) && (
           <TabErrorBoundary label="Transaction Monitoring">
             <TxMonitorTab />
           </TabErrorBoundary>
         )}
 
         {}
-        {tab === "doc-vault" && isSuperAdmin && (
+        {tab === "identity" && (isSuperAdmin || isComplianceAdmin) && (
+          <TabErrorBoundary label="Identity">
+            <IdentityVaultPanel isSuperAdmin={isSuperAdmin} />
+          </TabErrorBoundary>
+        )}
+
+        {tab === "doc-vault" && (isSuperAdmin || isComplianceAdmin) && (
           <TabErrorBoundary label="Document Vault">
             <DocVaultTab isSuperAdmin={isSuperAdmin} />
           </TabErrorBoundary>
         )}
 
         {}
-        {tab === "str-report" && isSuperAdmin && (
+        {tab === "str-report" && (isSuperAdmin || isComplianceAdmin) && (
           <TabErrorBoundary label="STR Reports">
             <StrReportTab />
           </TabErrorBoundary>
@@ -7314,9 +7336,10 @@ export default function Admin() {
                 {(auditTrails ?? []).map((trail: any) => {
                   let parsedDetails: Record<string, any> | null = null;
                   try { parsedDetails = trail.details ? JSON.parse(trail.details) : null; } catch {}
+                  // Staff name and staff ID. "System" only when no person was involved.
                   const actorDisplay = trail.actorName
-                    ? `${trail.actorName}${trail.actorEmail ? ` (${trail.actorEmail})` : ""}`
-                    : "System Administrator";
+                    ? `${trail.actorName}${trail.actorStaffId ? ` (${trail.actorStaffId})` : ""}`
+                    : trail.actorStaffId || trail.actorEmail || "System";
                   const STRIP_KEYS = ["userId", "adminId", "targetId", "reviewedBy", "updatedBy"];
                   return (
                     <div key={trail.id} className="bg-card border border-border/50 rounded-xl px-4 py-3 flex items-start gap-3 select-none" data-testid={`audit-row-${trail.id}`}>

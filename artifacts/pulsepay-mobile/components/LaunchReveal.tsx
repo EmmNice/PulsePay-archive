@@ -410,7 +410,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
   },
   wordmark: {
-    fontFamily: 'Outfit_700Bold',
+    fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 30,
     letterSpacing: WORDMARK_TRACKING_TO,
   },

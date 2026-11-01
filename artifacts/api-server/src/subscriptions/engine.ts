@@ -33,6 +33,7 @@ import { notifyUser } from "../notifications/notifyUser.js";
 import { queueEmail } from "../email/outbox.js";
 import { formatNaira, subscriptionPausedEmailHtml } from "../email.js";
 import { priceRecurringCharge } from "./pricing.js";
+import { securityRestrictionTx } from "../security/restriction.js";
 
 const DEFAULT_BATCH_SIZE = 50;
 
@@ -238,6 +239,22 @@ export async function billSubscription(
     }
 
     const chargeTotal = charge.total;
+
+    /*
+     * Security restriction (Duress PIN / Emergency Lock, src/security/): no recurring charge while it
+     * is set. Skipped quietly: no attempt row, no failure notice (a "payment failed" message could
+     * alert someone coercing the customer), no state change, so billing resumes after recovery.
+     */
+    if (await securityRestrictionTx(tx, { walletId: sub.walletId })) {
+      return {
+        subscriptionId: sub.id,
+        outcome: BILLING_OUTCOME.ERROR,
+        amount,
+        cycleKey,
+        attemptNumber,
+        detail: "Account restricted",
+      };
+    }
 
     await tx.execute(sql`SELECT id FROM wallets WHERE id = ${sub.walletId} FOR UPDATE`);
     const [wallet] = await tx.select().from(wallets).where(eq(wallets.id, sub.walletId)).limit(1);

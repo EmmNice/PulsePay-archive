@@ -11,6 +11,7 @@ import { FormInput } from '@/components/FormInput';
 import { DatePickerField } from '@/components/DatePickerField';
 import { AppDialog } from '@/components/AppDialog';
 import { useAuth } from '@/context/AuthContext';
+import { isValidNigerianPostcode } from '@workspace/kyc-tier2';
 import { registrationHref } from '@/lib/registrationGate';
 import {
   clearProfileDraft,
@@ -60,9 +61,8 @@ export default function OnboardingProfileScreen() {
   const editing = statusQ.data?.complete === true;
 
   /*
-   * Not past the contact codes yet? Then this is the wrong screen. The server would refuse the
-   * form ("Verify your email address and phone number before continuing") after the customer had
-   * filled it all in — send them to the code they still owe instead.
+   * Customers who have not finished the contact codes go to the code they still owe; the server
+   * would refuse this form until then.
    */
   const step = statusQ.data?.step;
   const contactsPending = !editing && (step === 'ACCOUNT' || step === 'VERIFY');
@@ -162,9 +162,8 @@ export default function OnboardingProfileScreen() {
         return;
       }
       /*
-       * Registration ends here. BVN is not part of creating an account: it is the tier upgrade a
-       * customer does after signing in, from the Verify screen. So this goes to the app — whose
-       * first stop is still the PIN setup if there is no PIN yet — never into a BVN step.
+       * Registration ends here. BVN is a later tier upgrade from the Verify screen, so this goes to
+       * the app (PIN setup first if needed), never a BVN step.
        */
       void data;
       router.replace('/(tabs)');
@@ -189,6 +188,10 @@ export default function OnboardingProfileScreen() {
     }
     if (!state || !lga) {
       setFieldError('Select your state and local government area.');
+      return;
+    }
+    if (postalCode.trim() && !isValidNigerianPostcode(postalCode.trim())) {
+      setFieldError('A Nigerian postcode is 6 digits, like 100001.');
       return;
     }
     submit.mutate();
@@ -293,7 +296,8 @@ export default function OnboardingProfileScreen() {
 
         <FormInput
           label="Postcode (needed for a card)"
-          placeholder="Required to create a card"
+          placeholder="6 digits, like 100001"
+          help="Our card partner needs it to set up any PulsePay card."
           value={postalCode}
           onChangeText={setPostalCode}
           keyboardType="number-pad"

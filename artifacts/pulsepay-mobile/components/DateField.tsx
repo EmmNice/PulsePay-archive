@@ -40,12 +40,14 @@ export function DateField({
   const minYmd = min ? parseYmd(min) : null;
   const maxYmd = max ? parseYmd(max) : null;
 
+  // With no value yet, open on the earliest allowed month rather than a fixed one.
+  const anchor = selected ?? minYmd;
   const [cursor, setCursor] = useState<{ year: number; month: number }>(() =>
-    selected ? { year: selected.year, month: selected.month } : { year: 2026, month: 1 },
+    anchor ? { year: anchor.year, month: anchor.month } : { year: 2026, month: 1 },
   );
 
   useEffect(() => {
-    if (open && selected) setCursor({ year: selected.year, month: selected.month });
+    if (open && anchor) setCursor({ year: anchor.year, month: anchor.month });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, value]);
 
@@ -212,7 +214,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 12,
   },
-  sheetTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
+  sheetTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 16 },
   monthNav: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -221,7 +223,7 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
   },
   navBtn: { padding: 8 },
-  monthTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  monthTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   weekRow: { flexDirection: 'row' },
   weekday: {
     flex: 1,

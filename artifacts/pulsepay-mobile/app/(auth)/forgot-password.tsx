@@ -134,7 +134,7 @@ const styles = StyleSheet.create({
   back: { alignSelf: 'flex-start' },
   header: { alignItems: 'center', gap: 10 },
   icon: { width: 56, height: 56, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
-  title: { fontFamily: 'Outfit_700Bold', fontSize: 24, textAlign: 'center' },
+  title: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 24, textAlign: 'center' },
   subtitle: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', lineHeight: 20 },
   form: { gap: 18 },
   sentBlock: { alignItems: 'center', gap: 12 },

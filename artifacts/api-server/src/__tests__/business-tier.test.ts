@@ -36,24 +36,20 @@ const WALLET = 1;
 
 beforeAll(async () => {
   await client.exec(`
-    CREATE TABLE users (
+    CREATE TABLE users (security_restriction text, duress_pin_hash text, 
       id text PRIMARY KEY,
       kyc_tier integer NOT NULL DEFAULT 0,
       account_type text NOT NULL DEFAULT 'INDIVIDUAL',
       risk_rating text NOT NULL DEFAULT 'LOW',
       reactivation_limit_until timestamp,
-      -- Money-out restrictions, all read by assertSpendWithinLimits inside the
-      -- debit transaction. Present here so the fixture matches the columns the
-      -- production check actually selects.
+      -- Money-out restrictions read by assertSpendWithinLimits inside the debit transaction.
       account_locked_until timestamp,
       is_manually_locked boolean NOT NULL DEFAULT false,
-      -- Post No Debit. Mirrors migrate_pnd.ts. Present because assertSpendWithinLimits and
-      -- enforceKycLimits both name this column in their in-transaction read, so its absence
-      -- fails the query rather than the limit check — an error nowhere near the code under test.
+      -- Post No Debit, from migrate_pnd.ts. assertSpendWithinLimits and enforceKycLimits
+      -- both select it inside the transaction.
       pnd_restricted_at timestamp,
-      -- The Premium VIP per-user grant. assertSpendWithinLimits selects these INSIDE the debit
-      -- transaction, so a users table without them fails every debit, not just a VIP's.
-      -- (No backticks here: this SQL lives in a template literal, and one would end it.)
+      -- Premium VIP per-user grant. assertSpendWithinLimits selects these inside the debit
+      -- transaction, so without them every debit fails. No backticks in this SQL.
       premium_vip_daily_ngn numeric(14,2),
       premium_vip_per_txn_ngn numeric(14,2),
       premium_vip_balance_uncapped boolean NOT NULL DEFAULT false,

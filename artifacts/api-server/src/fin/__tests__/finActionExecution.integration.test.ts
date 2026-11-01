@@ -1,13 +1,7 @@
-// The whole flow, against a real database.
-//
-// The point of this suite is that nothing here is asserted about intentions. A confirmed action has
-// to change a row, a failed one has to change nothing and report failure, a repeated confirmation has
-// to be a no-op, and an Auto Fund edit has to leave the configuration it replaced intact and
-// readable. Each of those is checked by looking at the database afterwards.
-//
-// It also covers the one thing a unit test cannot: that a success message is only ever produced when
-// the write really happened. `executeFinAction` returns `ok: true` and a message together, so a bug
-// that returned the message without the write would pass a mocked test and fail here.
+// Fin action execution against a real database. Each outcome is checked in the database afterwards:
+// a confirmed action changes a row, a failed one changes nothing, a repeat is a no-op, and an Auto
+// Fund edit keeps the replaced configuration readable. This also proves a success message is only
+// returned when the write happened, which a mocked test cannot.
 
 import { PGlite } from "@electric-sql/pglite";
 import { sql } from "drizzle-orm";
@@ -91,8 +85,7 @@ beforeAll(async () => {
       authorised_at TIMESTAMP, authorisation_method TEXT,
       authorised_max_amount NUMERIC(14,2),
       current_cycle_key TEXT,
-      -- The dunning columns. Present because drizzle's insert names every column in the model, so
-      -- omitting them here would fail the insert for a reason unrelated to what is being tested.
+      -- Dunning columns. Drizzle's insert names every model column.
       last_warned_cycle_key TEXT,
       retry_count INTEGER NOT NULL DEFAULT 0,
       next_retry_at TIMESTAMP,
@@ -190,8 +183,7 @@ describe("a confirmed budget really is written", () => {
 
 describe("a confirmed goal and income really are written", () => {
   it("cannot create a goal on its own any more", async () => {
-    // Removed because an unlinked goal measures nothing and no screen can delete it. A goal is now
-    // created as part of opening a Vault, attached to it.
+    // An unlinked goal measures nothing, so goals are only created with a Vault.
     await expect(
       executor.executeFinAction({
         kind: "create_goal",
@@ -225,8 +217,7 @@ describe("a confirmed goal and income really are written", () => {
   });
 
   it("removes an UNLINKED goal, and only the caller's own", async () => {
-    // Inserted directly: Fin can no longer create an unlinked goal, but legacy ones exist and are
-    // exactly what it is allowed to clear.
+    // Inserted directly: Fin cannot create an unlinked goal, but legacy ones exist and Fin may clear them.
     await testDb.execute(sql`
       INSERT INTO fin_goals (user_id, name, target_amount, target_date, vault_id)
       VALUES (${ALICE}, 'Savings goal', '500000.00', NULL, NULL)
@@ -257,9 +248,8 @@ describe("a confirmed goal and income really are written", () => {
   });
 
   it("refuses to remove a goal that is tied to a Vault", async () => {
-    // A linked goal is the label on real savings: it drives the progress figure and the "fully
-    // funded" alert. Deleting it touches no money but silently stops both, which is not what a
-    // button saying "remove goal" implies.
+    // A linked goal drives the progress figure and the "fully funded" alert, so removing it would
+    // silently stop both.
     await executor.executeFinAction({
       kind: "create_vault",
       payload: { name: "Linked", targetAmount: 50_000, goal: { targetDate: "2027-06-01" } },
@@ -313,9 +303,8 @@ describe("a confirmed goal and income really are written", () => {
 });
 
 describe("recurring bills are refused outright", () => {
-  // Removed from the allowlist by product decision: a standing instruction to pay a third party
-  // belongs on the Subscriptions screen, behind KYC, compliance and fraud guards Fin does not
-  // reproduce. The refusal is the allowlist doing its job, not a validation error.
+  // Not on the allowlist: paying a third party on a schedule belongs on the Subscriptions screen,
+  // behind KYC, compliance and fraud checks that Fin does not reproduce.
   it("cannot be executed at all", async () => {
     await expect(
       executor.executeFinAction({
@@ -367,8 +356,7 @@ describe("creating a plan writes a real Vault and moves nothing", () => {
   });
 
   it("schedules nothing at all", async () => {
-    // The Vault used to be created WITH an Auto Fund, which is why the whole action needed a PIN.
-    // Setting up automatic saving is the Vault screen's job now, so this writes one row and stops.
+    // Auto Fund is set up on the Vault screen, so creating a Vault writes one row and nothing else.
     await executor.executeFinAction({ kind: "create_vault", payload, ctx: ctx() });
 
     for (const table of ["vault_auto_fund_schedules", "vault_auto_fund_config_versions"]) {
@@ -380,12 +368,8 @@ describe("creating a plan writes a real Vault and moves nothing", () => {
   });
 
   /*
-   * A proposal recorded BEFORE the Auto Fund left Fin's surface can still be sitting in a customer's
-   * open chat, with `autoFund` in its stored payload and `requiresPin` on the row.
-   *
-   * Tapping it must open the Vault and schedule nothing. The executor no longer reads that key at all,
-   * so this is a test that the absence holds rather than that a filter works — and it matters because
-   * the alternative is a schedule created by a code path nobody thinks exists any more.
+   * Older proposals may still carry `autoFund` in their payload and `requiresPin` on the row.
+   * Confirming one must open the Vault and schedule nothing.
    */
   it("ignores a schedule left in an older proposal's payload", async () => {
     const outcome = await executor.executeFinAction({
@@ -408,7 +392,7 @@ describe("creating a plan writes a real Vault and moves nothing", () => {
       sql`SELECT COUNT(*)::int AS count FROM vault_auto_fund_schedules WHERE user_id = ${ALICE}`,
     );
     expect(Number(count)).toBe(0);
-    // And it must not claim to have arranged what it did not.
+    // The message must not claim a schedule was set.
     if (outcome.ok) expect(outcome.message).not.toMatch(/automatic|schedule/i);
   });
 
@@ -439,9 +423,7 @@ describe("creating a plan writes a real Vault and moves nothing", () => {
   });
 
   it("returns the Vault's id, which is what the handoff needs", async () => {
-    // The confirm route turns this into an offered destination — one tap to the Vault screen where
-    // the automatic saving is set. Without the id there is no handoff and the customer is back to
-    // being told to go and find it.
+    // The confirm route uses the id to offer a link to the Vault screen, where Auto Fund is set.
     const outcome = await executor.executeFinAction({
       kind: "create_vault",
       payload: { name: "Handoff", targetAmount: 20_000 },
@@ -489,9 +471,8 @@ describe("confirmation is required, and happens once", () => {
       userId: ALICE,
       conversationId: null,
       actions: [{ id, kind: kind as any, label: "l", summary: "s", payload, requiresPin }],
-      // Deliberately the real clock, not the fixed NOW above: `claimForExecution` evaluates
-      // expiry in SQL against now(), so an offer stamped with a past instant is already dead and
-      // the test would be asserting expiry rather than claiming.
+      // The real clock, not NOW: `claimForExecution` checks expiry in SQL against now(), so a past
+      // timestamp would already be expired.
     });
     return id;
   }
@@ -503,7 +484,7 @@ describe("confirmation is required, and happens once", () => {
     const { count } = await scalar<{ count: string }>(
       sql`SELECT COUNT(*)::int AS count FROM fin_budgets`,
     );
-    // Offering is not doing. Nothing exists until it is claimed and executed.
+    // Nothing is written until the offer is claimed and executed.
     expect(Number(count)).toBe(0);
   });
 

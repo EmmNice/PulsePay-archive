@@ -24,20 +24,16 @@ const count = (actorId: string, role?: ApproverRole | null) =>
 
 beforeAll(async () => {
   await client.exec(`
-    CREATE TABLE users (
+    CREATE TABLE staff_accounts (
       id text PRIMARY KEY,
-      is_admin boolean NOT NULL DEFAULT false,
-      is_suspended boolean NOT NULL DEFAULT false,
-      is_super_admin boolean NOT NULL DEFAULT false,
-      is_finance_admin boolean NOT NULL DEFAULT false,
-      is_compliance_admin boolean NOT NULL DEFAULT false,
-      postal_code                   varchar
+      status text NOT NULL DEFAULT 'ACTIVE',
+      roles jsonb NOT NULL DEFAULT '[]'::jsonb
     );
   `);
 });
 
 beforeEach(async () => {
-  await client.exec(`DELETE FROM users;`);
+  await client.exec(`DELETE FROM staff_accounts;`);
 });
 
 afterAll(async () => {
@@ -46,7 +42,7 @@ afterAll(async () => {
 
 describe("it returns a NUMBER, not a bigint string", () => {
   it("is strictly equal to 0 when there is nobody else", async () => {
-    await client.exec(`INSERT INTO users (id, is_admin) VALUES ('solo', true)`);
+    await client.exec(`INSERT INTO staff_accounts (id, status, roles) VALUES ('solo', 'ACTIVE', '["support"]')`);
     const n = await count("solo");
     expect(n).toBe(0);
     expect(typeof n).toBe("number");
@@ -54,8 +50,8 @@ describe("it returns a NUMBER, not a bigint string", () => {
 
   it("is a number when non-zero too", async () => {
     await client.exec(`
-      INSERT INTO users (id, is_admin) VALUES ('solo', true);
-      INSERT INTO users (id, is_admin) VALUES ('other', true);
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('solo', 'ACTIVE', '["support"]');
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('other', 'ACTIVE', '["support"]');
     `);
     const n = await count("solo");
     expect(n).toBe(1);
@@ -66,14 +62,14 @@ describe("it returns a NUMBER, not a bigint string", () => {
 
 describe("the actor never counts as their own approver", () => {
   it("returns 0 for the only administrator", async () => {
-    await client.exec(`INSERT INTO users (id, is_admin) VALUES ('solo', true)`);
+    await client.exec(`INSERT INTO staff_accounts (id, status, roles) VALUES ('solo', 'ACTIVE', '["support"]')`);
     expect(await count("solo")).toBe(0);
   });
 
   it("NEGATIVE CONTROL: without the actor exclusion, a sole admin looks accompanied", async () => {
-    await client.exec(`INSERT INTO users (id, is_admin) VALUES ('solo', true)`);
+    await client.exec(`INSERT INTO staff_accounts (id, status, roles) VALUES ('solo', 'ACTIVE', '["support"]')`);
     const naive: any = await client.query(
-      `SELECT cast(count(*) as int) AS count FROM users WHERE is_admin = true AND is_suspended = false`,
+      `SELECT cast(count(*) as int) AS count FROM staff_accounts WHERE status = 'ACTIVE'`,
     );
     expect(naive.rows[0].count).toBe(1);
   });
@@ -82,10 +78,10 @@ describe("the actor never counts as their own approver", () => {
 describe("only administrators who could actually approve are counted", () => {
   beforeEach(async () => {
     await client.exec(`
-      INSERT INTO users (id, is_admin, is_suspended) VALUES ('actor',     true,  false);
-      INSERT INTO users (id, is_admin, is_suspended) VALUES ('active',    true,  false);
-      INSERT INTO users (id, is_admin, is_suspended) VALUES ('suspended', true,  true);
-      INSERT INTO users (id, is_admin, is_suspended) VALUES ('customer',  false, false);
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('actor', 'ACTIVE', '["support"]');
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('active', 'ACTIVE', '["support"]');
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('suspended', 'SUSPENDED', '["support"]');
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('no-role', 'ACTIVE', '[]');
     `);
   });
 
@@ -93,23 +89,28 @@ describe("only administrators who could actually approve are counted", () => {
     expect(await count("actor")).toBe(1);
   });
 
-  it("does not count a suspended admin, who cannot sign in to approve", async () => {
-    await client.query(`UPDATE users SET is_suspended = true WHERE id = 'active'`);
+  it("does not count an invited account that has not set a password yet", async () => {
+    await client.query(`UPDATE staff_accounts SET status = 'INVITED' WHERE id = 'active'`);
     expect(await count("actor")).toBe(0);
   });
 
-  it("does not count ordinary customers", async () => {
+  it("does not count a suspended admin, who cannot sign in to approve", async () => {
+    await client.query(`UPDATE staff_accounts SET status = 'SUSPENDED' WHERE id = 'active'`);
+    expect(await count("actor")).toBe(0);
+  });
+
+  it("does not count staff accounts with no role", async () => {
     await client.exec(`
-      INSERT INTO users (id, is_admin) VALUES ('c2', false);
-      INSERT INTO users (id, is_admin) VALUES ('c3', false);
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('no-role-2', 'ACTIVE', '[]');
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('no-role-3', 'ACTIVE', '[]');
     `);
     expect(await count("actor")).toBe(1);
   });
 
   it("counts every active peer when there are several", async () => {
     await client.exec(`
-      INSERT INTO users (id, is_admin) VALUES ('a2', true);
-      INSERT INTO users (id, is_admin) VALUES ('a3', true);
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('a2', 'ACTIVE', '["support"]');
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('a3', 'ACTIVE', '["support"]');
     `);
     expect(await count("actor")).toBe(3);
   });
@@ -118,24 +119,24 @@ describe("only administrators who could actually approve are counted", () => {
 describe("the direction of failure is the safe one", () => {
   it("an unknown actor id still sees the real administrators", async () => {
     await client.exec(`
-      INSERT INTO users (id, is_admin) VALUES ('a1', true);
-      INSERT INTO users (id, is_admin) VALUES ('a2', true);
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('a1', 'ACTIVE', '["support"]');
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('a2', 'ACTIVE', '["support"]');
     `);
     expect(await count("does-not-exist")).toBe(2);
   });
 
-  it("an empty users table returns 0 rather than throwing", async () => {
+  it("an empty staff table returns 0 rather than throwing", async () => {
     expect(await count("anyone")).toBe(0);
   });
 
   it("reports 0 only when the table genuinely holds no other active admin", async () => {
     await client.exec(`
-      INSERT INTO users (id, is_admin, is_suspended) VALUES ('actor', true, false);
-      INSERT INTO users (id, is_admin, is_suspended) VALUES ('susp',  true, true);
-      INSERT INTO users (id, is_admin, is_suspended) VALUES ('cust',  false, false);
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('actor', 'ACTIVE', '["support"]');
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('susp', 'SUSPENDED', '["support"]');
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('no-role', 'ACTIVE', '[]');
     `);
     expect(await count("actor")).toBe(0);
-    await client.exec(`INSERT INTO users (id, is_admin) VALUES ('peer', true)`);
+    await client.exec(`INSERT INTO staff_accounts (id, status, roles) VALUES ('peer', 'ACTIVE', '["support"]')`);
     expect(await count("actor")).toBe(1);
   });
 });
@@ -143,8 +144,8 @@ describe("the direction of failure is the safe one", () => {
 describe("an approver who cannot approve is not an approver", () => {
   beforeEach(async () => {
     await client.exec(`
-      INSERT INTO users (id, is_admin, is_super_admin) VALUES ('super', true, true);
-      INSERT INTO users (id, is_admin) VALUES ('roleless', true);
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('super', 'ACTIVE', '["super_admin"]');
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('roleless', 'ACTIVE', '["support"]');
     `);
   });
 
@@ -158,26 +159,26 @@ describe("an approver who cannot approve is not an approver", () => {
   });
 
   it("granting Finance Admin to the existing peer restores dual control, with no config", async () => {
-    await client.query(`UPDATE users SET is_finance_admin = true WHERE id = 'roleless'`);
+    await client.query(`UPDATE staff_accounts SET roles = '["support","finance"]' WHERE id = 'roleless'`);
     expect(await count("super", "finance")).toBe(1);
   });
 
   it("a second super admin can approve anything, so the control applies again", async () => {
-    await client.query(`UPDATE users SET is_super_admin = true WHERE id = 'roleless'`);
+    await client.query(`UPDATE staff_accounts SET roles = '["super_admin"]' WHERE id = 'roleless'`);
     expect(await count("super", "finance")).toBe(1);
     expect(await count("super", "compliance")).toBe(1);
     expect(await count("super", "super")).toBe(1);
   });
 
   it("a finance admin cannot stand in for a compliance or super approver", async () => {
-    await client.query(`UPDATE users SET is_finance_admin = true WHERE id = 'roleless'`);
+    await client.query(`UPDATE staff_accounts SET roles = '["support","finance"]' WHERE id = 'roleless'`);
     expect(await count("super", "compliance")).toBe(0);
     expect(await count("super", "super")).toBe(0);
   });
 
   it("a suspended eligible approver still does not count", async () => {
     await client.query(
-      `UPDATE users SET is_finance_admin = true, is_suspended = true WHERE id = 'roleless'`,
+      `UPDATE staff_accounts SET roles = '["support","finance"]', status = 'SUSPENDED' WHERE id = 'roleless'`,
     );
     expect(await count("super", "finance")).toBe(0);
   });
@@ -199,9 +200,8 @@ describe("this query and canApprove agree on every case", () => {
       const label = `role=${role ?? "none"} peer=${JSON.stringify(flags)}`;
       it(`agrees for ${label}`, async () => {
         await client.exec(`
-          INSERT INTO users (id, is_admin, is_super_admin) VALUES ('actor', true, true);
-          INSERT INTO users (id, is_admin, is_super_admin, is_finance_admin, is_compliance_admin)
-          VALUES ('peer', true, ${flags.isSuperAdmin}, ${flags.isFinanceAdmin}, ${flags.isComplianceAdmin});
+          INSERT INTO staff_accounts (id, status, roles) VALUES ('actor', 'ACTIVE', '["super_admin"]');
+          INSERT INTO staff_accounts (id, status, roles) VALUES ('peer', 'ACTIVE', '${JSON.stringify([...(flags.isSuperAdmin ? ["super_admin"] : []), ...(flags.isFinanceAdmin ? ["finance"] : []), ...(flags.isComplianceAdmin ? ["compliance"] : []), "support"])}');
         `);
 
         const sqlSaysEligible = (await count("actor", role)) === 1;
@@ -219,8 +219,8 @@ describe("this query and canApprove agree on every case", () => {
 describe("an unrecognised role fails towards the jam, not the bypass", () => {
   it("counts every peer rather than none", async () => {
     await client.exec(`
-      INSERT INTO users (id, is_admin, is_super_admin) VALUES ('actor', true, true);
-      INSERT INTO users (id, is_admin) VALUES ('peer', true);
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('actor', 'ACTIVE', '["super_admin"]');
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('peer', 'ACTIVE', '["support"]');
     `);
     expect(await count("actor", "treasury" as any)).toBe(1);
   });
@@ -230,7 +230,7 @@ describe("the middleware and this query agree on what 0 means", () => {
   it("bypasses only on a strict numeric 0", async () => {
     const { requireDualControl, DUAL_CONTROL_ACTIONS } = await import("../fourEyes");
 
-    await client.exec(`INSERT INTO users (id, is_admin) VALUES ('solo', true)`);
+    await client.exec(`INSERT INTO staff_accounts (id, status, roles) VALUES ('solo', 'ACTIVE', '["support"]')`);
 
     const created: any[] = [];
     let bypassed = false;
@@ -298,8 +298,8 @@ describe("the middleware and this query agree on what 0 means", () => {
 
   it("REGRESSION: production's shape — a role-less peer — no longer deadlocks", async () => {
     const r = await runBalanceAdjust(`
-      INSERT INTO users (id, is_admin, is_super_admin) VALUES ('solo', true, true);
-      INSERT INTO users (id, is_admin) VALUES ('peer', true);
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('solo', 'ACTIVE', '["super_admin"]');
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('peer', 'ACTIVE', '["support"]');
     `);
     expect(r.bypassed).toBe(true);
     expect(r.nexted).toBe(false);
@@ -314,8 +314,8 @@ describe("the middleware and this query agree on what 0 means", () => {
 
   it("enforces once a peer who can actually approve exists, through the same real query", async () => {
     const r = await runBalanceAdjust(`
-      INSERT INTO users (id, is_admin, is_super_admin) VALUES ('solo', true, true);
-      INSERT INTO users (id, is_admin, is_finance_admin) VALUES ('peer', true, true);
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('solo', 'ACTIVE', '["super_admin"]');
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('peer', 'ACTIVE', '["finance"]');
     `);
     expect(r.bypassed).toBe(false);
     expect(r.nexted).toBe(false);
@@ -325,8 +325,8 @@ describe("the middleware and this query agree on what 0 means", () => {
 
   it("a super admin is NOT exempt: a finance peer binds them exactly as before", async () => {
     const r = await runBalanceAdjust(`
-      INSERT INTO users (id, is_admin, is_super_admin) VALUES ('solo', true, true);
-      INSERT INTO users (id, is_admin, is_finance_admin) VALUES ('peer', true, true);
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('solo', 'ACTIVE', '["super_admin"]');
+      INSERT INTO staff_accounts (id, status, roles) VALUES ('peer', 'ACTIVE', '["finance"]');
     `);
     expect(r.res.statusCode).toBe(202);
     expect(r.created[0].actionKey).toBe("USER_BALANCE_ADJUST");

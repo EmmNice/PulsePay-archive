@@ -22,6 +22,7 @@ import { api, ApiError, formatNaira } from '@/lib/api';
 import { Button } from '@/components/Button';
 import { FormInput } from '@/components/FormInput';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
+import { withLockSuppressed } from '@/lib/lockSuppression';
 
 interface Option {
   id: string;
@@ -133,8 +134,8 @@ function LimitUpgradeScreen() {
       }
       const result =
         from === 'camera'
-          ? await ImagePicker.launchCameraAsync({ quality: 0.8 })
-          : await ImagePicker.launchImageLibraryAsync({ quality: 0.8 });
+          ? await withLockSuppressed(() => ImagePicker.launchCameraAsync({ quality: 0.8 }))
+          : await withLockSuppressed(() => ImagePicker.launchImageLibraryAsync({ quality: 0.8 }));
       if (result.canceled || !result.assets?.length) return;
       const asset = result.assets[0]!;
       setDoc({
@@ -563,12 +564,12 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   back: { padding: 4 },
-  headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  headerTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17 },
   progressRow: { flexDirection: 'row', gap: 4, paddingHorizontal: 20, paddingTop: 14 },
   progressBar: { flex: 1, height: 3, borderRadius: 2 },
   body: { padding: 20, gap: 14, flexGrow: 1 },
   centre: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  stepTitle: { fontFamily: 'Outfit_700Bold', fontSize: 20, letterSpacing: -0.3 },
+  stepTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 20, letterSpacing: 0 },
   stepHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, lineHeight: 20 },
   pickRow: { flexDirection: 'row', gap: 10 },
   pickBtn: { flex: 1 },
@@ -598,7 +599,7 @@ const styles = StyleSheet.create({
   rowLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
   rowValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
   notice: { padding: 16, borderWidth: 1, gap: 6 },
-  noticeTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  noticeTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   noticeBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, lineHeight: 20 },
   error: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
 });

@@ -5,7 +5,12 @@ import {
   ArrowUpRight,
   Banknote,
   CreditCard,
+  Gift,
+  Globe,
   Landmark,
+  Percent,
+  ShoppingBag,
+  SlidersHorizontal,
   PiggyBank,
   Receipt,
   RefreshCw,
@@ -27,9 +32,8 @@ import {
 } from "@workspace/money-rules";
 
 /*
- * What a transaction IS — label, category, direction, and whether it is a move between the customer's
- * own balances — is decided once, in @workspace/money-rules, and shared with mobile. This file adds only
- * web's icons.
+ * Label, category, direction and whether a transaction moves money between the customer's own
+ * balances come from @workspace/money-rules, shared with mobile. This file adds only web's icons.
  */
 export {
   CARD_TX_TYPES,
@@ -73,6 +77,30 @@ const TYPE_ICONS: Readonly<Record<string, ComponentType<{ className?: string }>>
   p2p_transfer_fee: Receipt,
   fee: Receipt,
   reversal: RefreshCw,
+  chargeback: Undo2,
+  voucher_refund: Undo2,
+  card_issuance_refund: Undo2,
+  cashback: Gift,
+  cashback_redemption: Gift,
+  cashback_restore: Gift,
+  referral_reward: Gift,
+  referral_bonus: Gift,
+  voucher_purchase: Gift,
+  gift_card: Gift,
+  card_spend: ShoppingBag,
+  card_issuance_fee: CreditCard,
+  card_creation_fee: CreditCard,
+  card_failed_txn_fee: CreditCard,
+  card_decline_fee: CreditCard,
+  card_fee_recovery: CreditCard,
+  broadband: Globe,
+  interest: Percent,
+  vault_interest: Percent,
+  stamp_duty: Receipt,
+  inbound_fee: Receipt,
+  admin_credit: Banknote,
+  test_certification_funding: Banknote,
+  balance_adjustment: SlidersHorizontal,
   debit: ArrowUpRight,
 };
 

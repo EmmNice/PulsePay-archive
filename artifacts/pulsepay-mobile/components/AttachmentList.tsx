@@ -63,7 +63,7 @@ export function AttachmentList({
       {canAdd && onAdd ? (
         <TouchableOpacity
           onPress={onAdd}
-          style={[styles.add, { borderColor: colors.border }]}
+          style={[styles.add, { backgroundColor: colors.secondary }]}
           accessibilityRole="button"
           testID="button-add-attachment"
         >
@@ -94,10 +94,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    borderWidth: 1.5,
-    borderStyle: 'dashed',
     borderRadius: 12,
-    paddingVertical: 11,
+    height: 46,
   },
   addText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13.5 },
 });

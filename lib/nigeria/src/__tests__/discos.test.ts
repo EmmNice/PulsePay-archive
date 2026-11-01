@@ -1,25 +1,9 @@
 /**
  * The DISCO list, and the four places that must agree with it.
  *
- * ─────────────────────────────────────────────────────────────────────────────
- * THE BUG THIS PINS
- * ─────────────────────────────────────────────────────────────────────────────
- * Web and mobile each declared their own DISCO array, and they had drifted until
- * **not one id was shared**:
- *
- *   mobile / server / biller_brands :  IKEJA, EKO, AEDC, PHED, KANO, ENUGU, IBEDC, BEDC
- *   web                             :  "IKEDC (Ikeja)", "EKEDC (Eko)", "AEDC (Abuja)",
- *                                      "KEDCO (Kano)", "PHED (Port Harcourt)", "JED (Jos)",
- *                                      "EEDC (Enugu)", "IBEDC (Ibadan)", "KAEDCO (Kaduna)"
- *
- * `POST /api/electricity/pay` builds `${disco}:${type}` and resolves it against
- * `bills_product_map_9psb`, keyed on the first set. So a web payment asked for
- * `"IKEDC (Ikeja):prepaid"`, which cannot exist — and the route's schema was
- * `z.string()`, so the wallet was debited before anything noticed.
- *
- * These assertions read the other files as text. That is crude, and it is the only
- * way to state "these four lists are the same list" without a bundler — which is
- * precisely the invariant that failed silently for however long it was broken.
+ * `POST /api/electricity/pay` resolves `${disco}:${type}` against `bills_product_map_9psb`, so every
+ * client must send the shared ids. These assertions read the other files as text, which is the only
+ * way to compare the lists without a bundler.
  */
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
@@ -31,16 +15,12 @@ const read = (rel: string) => fs.readFileSync(path.join(REPO, rel), "utf8");
 
 describe("the shared list itself", () => {
   it("holds exactly the eight DISCOs the payment API accepts", () => {
-    /*
-     * Eight, not the eleven that exist nationally. A tile for a DISCO the API refuses
-     * is worse than an absent one: the customer picks it, types a meter number and an
-     * amount, and only then finds out. Jos, Kaduna and Yola are deliberately absent.
-     */
+    /* Jos, Kaduna and Yola are omitted because the payment API cannot vend to them. */
     expect(DISCO_IDS).toEqual(["IKEJA", "EKO", "AEDC", "PHED", "KANO", "ENUGU", "IBEDC", "BEDC"]);
   });
 
   it("gives every DISCO a label and a coverage hint", () => {
-    // The hint is how somebody tells Eko from Ikeja, which are both "Lagos".
+    // The hint distinguishes Eko from Ikeja, which are both in Lagos.
     for (const d of DISCOS) {
       expect(d.label.trim().length).toBeGreaterThan(0);
       expect(d.hint.trim().length).toBeGreaterThan(0);
@@ -52,11 +32,7 @@ describe("the shared list itself", () => {
   });
 
   it("uses ids that are safe to send to a provider", () => {
-    /*
-     * No spaces, no parentheses, no lowercase. This is the specific shape web got
-     * wrong — "IKEDC (Ikeja)" is a display string, and sending one as an id is what
-     * produced an unresolvable product key.
-     */
+    /* A display string such as "IKEDC (Ikeja)" sent as an id gives an unresolvable product key. */
     for (const id of DISCO_IDS) {
       expect(id).toMatch(/^[A-Z]+$/);
     }
@@ -84,11 +60,7 @@ describe("the server validates against it before taking money", () => {
   const schema = read("artifacts/api-server/src/shared-routes.ts");
 
   it("types disco as an enum built from the shared list, not a free string", () => {
-    /*
-     * The whole point. As `z.string()` the debit happened first and the impossibility
-     * was discovered afterwards; as an enum an unknown DISCO is a 400 before any money
-     * moves.
-     */
+    /* As an enum, an unknown DISCO is a 400 before any money moves. */
     const block = schema.slice(schema.indexOf("electricity: {"));
     const body = block.slice(0, block.indexOf("cable: {"));
     expect(body).toMatch(/disco:\s*z\.enum\(DISCO_ID_TUPLE\)/);
@@ -117,12 +89,8 @@ describe("both apps derive their tiles from it", () => {
 
   it("web no longer contains any of the old mismatched ids", () => {
     /*
-     * Named individually because these exact strings were being sent to the provider.
-     * If one comes back, electricity is silently broken on web again.
-     *
-     * Comments are stripped first. The file now DOCUMENTS the old ids so the next
-     * person understands what went wrong, and a test that could not tell an
-     * explanation from a live value would make writing that explanation impossible.
+     * These exact strings would break electricity payments on web. Comments are stripped
+     * first, because the file may mention the old ids in explanation.
      */
     const web = read("artifacts/pulsepay-web/src/pages/Electricity.tsx")
       .replace(/\/\*[\s\S]*?\*\//g, "")
@@ -145,10 +113,7 @@ describe("both apps derive their tiles from it", () => {
 
 describe("the seeded brand catalogue agrees", () => {
   it("seeds a biller_brands row for every DISCO and no others", () => {
-    /*
-     * `biller_brands.biller_id` is what the logo resolver keys on, so a DISCO present
-     * in one list and absent from the other renders a blank tile or an orphan row.
-     */
+    /* The logo resolver keys on `biller_brands.biller_id`, so a mismatch gives a blank tile. */
     const seed = read("artifacts/api-server/src/migrate_biller_brands.ts");
     const seeded = [...seed.matchAll(/billerId:\s*"([A-Z]+)",\s*kind:\s*"disco"/g)].map((m) => m[1]);
     expect(seeded.sort()).toEqual([...DISCO_IDS].sort());

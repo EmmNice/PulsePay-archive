@@ -6,10 +6,11 @@ const SRC = readFileSync(
   join(__dirname, "..", "components", "admin", "SupportLiveChat.tsx"),
   "utf8",
 );
-const CENTRE = readFileSync(
-  join(__dirname, "..", "components", "admin", "SupportAiCentre.tsx"),
+const DESK = readFileSync(
+  join(__dirname, "..", "components", "admin", "SupportDesk.tsx"),
   "utf8",
 );
+const ADMIN = readFileSync(join(__dirname, "..", "pages", "Admin.tsx"), "utf8");
 const code = SRC.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/^\s*\/\/.*$/gm, " ");
 
 describe("the detail socket is not torn down by parent renders", () => {
@@ -61,10 +62,14 @@ describe("the current queue is primary and cannot fail as false-empty", () => {
     expect(SRC).toContain('data-testid="live-chat-detail-error"');
   });
 
-  it("opens the current live queue by default and badges pending sessions", () => {
-    expect(CENTRE).toContain('useState<Panel>("live")');
-    expect(CENTRE).toContain("counts?.ESCALATION_PENDING");
-    expect(CENTRE).toContain('label: "Current live queue"');
+  it("badges waiting live chats on the desk, and calls them out from any other tab", () => {
+    expect(DESK).toContain("counts?.ESCALATION_PENDING");
+    expect(DESK).toContain('label: "Live chat"');
+    expect(DESK).toContain('data-testid="desk-live-waiting"');
+  });
+
+  it("old links to the AI support tab open the desk on live chat", () => {
+    expect(ADMIN).toContain('initialTab={tab === "support-ai" ? "live" : "cases"}');
   });
 });
 
@@ -74,7 +79,7 @@ describe("takeover and owner-only controls follow the backend", () => {
     expect(code).not.toContain("/claim");
     expect(SRC).toContain("Take Over Chat");
     const mutation = code.slice(code.indexOf("const takeover = useMutation"), code.indexOf("const send = useMutation"));
-    expect(mutation).toMatch(/onSuccess:[\s\S]*Chat taken over/);
+    expect(mutation).toMatch(/onSuccess:[\s\S]*You're in the chat/);
     expect(mutation).toMatch(/onError:[\s\S]*setActionError/);
     expect(mutation).toContain("TAKEOVER_CONFLICT");
   });
@@ -102,33 +107,41 @@ describe("takeover and owner-only controls follow the backend", () => {
   });
 });
 
-describe("operators see the persisted dossier before acceptance", () => {
-  it("renders masked identity and all handover context", () => {
+describe("operators see the customer's details, the AI summary and the chat", () => {
+  it("shows what the customer gave in full, without masking", () => {
     expect(SRC).toContain('data-testid="live-chat-dossier"');
-    for (const label of [
-      "Masked customer ID",
-      "Masked account email",
-      "Reference disposition",
-      "Reference details",
-      "Deterministic summary",
-      "Issue description",
-      "Troubleshooting already attempted",
-      "Missing fields / information",
-      "Escalation reason",
-      "Recent transcript",
-    ]) {
-      expect(SRC).toContain(label);
-    }
-    expect(code).toContain("••••${id.slice(-4)}");
+    expect(SRC).toContain('data-testid="live-chat-customer-details"');
+    expect(SRC).toContain('label="Email" value={customer?.email}');
+    expect(SRC).toContain('label="Phone" value={customer?.phone}');
+    expect(SRC).not.toMatch(/maskedAccount|maskedEmail|Masked customer ID/);
   });
 
-  it("uses only backend agent names and never accepts a local identity", () => {
-    expect(code).toContain("session?.agentName");
-    expect(code).toContain("message.authorName");
-    expect(code).not.toContain("agentRealName");
-    expect(code).not.toMatch(/setAgentName|agentNameInput/);
+  it("leads with the assistant's summary of the problem", () => {
+    expect(SRC).toContain('data-testid="live-chat-ai-summary"');
+    expect(SRC).toContain("escalation.summary || escalation.issueDescription");
+  });
+
+  it("drops the internal write-up the agent does not need", () => {
+    for (const gone of [
+      "Persisted escalation dossier",
+      "Deterministic summary",
+      "Reference disposition",
+      "Recent transcript",
+      "REST recovery",
+      "The backend confirmed",
+    ]) {
+      expect(SRC).not.toContain(gone);
+    }
+  });
+
+  it("lets the agent in the chat pass it to a person or a department", () => {
+    expect(code).toContain("/transfer`");
+    expect(SRC).toContain('data-testid="select-live-chat-department"');
+    expect(SRC).toContain('data-testid="select-live-chat-person"');
+    expect(code).toMatch(/\{canControl && \(\s*<Button[\s\S]*btn-live-chat-pass/);
   });
 });
+
 
 describe("detail responses cannot cross conversation boundaries", () => {
   it("guards every detail response by session and request generation", () => {

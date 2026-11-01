@@ -51,6 +51,8 @@ describe("the dead confirmation middleware is gone and stays gone", () => {
   it("keeps the dual-control machinery, which IS mounted", () => {
     expect(FOUR_EYES_CODE).toContain("export function requireDualControl");
     expect(FOUR_EYES_CODE).toContain("DUAL_CONTROL_ACTIONS");
-    expect([...ROUTES_CODE.matchAll(/dualControl\(DUAL_CONTROL_ACTIONS\./g)].length).toBe(3);
+    // Stuck-bill refund, PND lift, unsuspend, velocity limits — and identity erasure (passed to the identity console).
+    const mounts = [...ROUTES_CODE.matchAll(/dualControl\(DUAL_CONTROL_ACTIONS\.([A-Z_]+)\)/g)].map((m) => m[1]).sort();
+    expect(mounts).toEqual(["BILL_STUCK_REFUND", "IDENTITY_ERASE", "USER_PND_LIFT", "USER_UNSUSPEND", "VELOCITY_LIMITS_UPDATE"]);
   });
 });

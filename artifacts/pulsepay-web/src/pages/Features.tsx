@@ -1,51 +1,15 @@
-import { Link } from "wouter";
-import { ArrowRight, ArrowLeftRight, CreditCard, PiggyBank, Smartphone, Zap, ShieldCheck } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { MarketingPage, MarketingHeader } from "@/components/MarketingChrome";
-
-const FEATURES = [
-  { icon: ArrowLeftRight, light: "bg-primary-surface", accent: "text-primary", title: "Instant Transfers", desc: "Send and receive money to any bank account in Nigeria within seconds — no hidden charges." },
-  { icon: CreditCard, light: "bg-destructive-surface", accent: "text-destructive", title: "Virtual Dollar Card", desc: "Create a USD virtual card and pay on any international website — Netflix, Shopify, Amazon and more." },
-  { icon: PiggyBank, light: "bg-success-surface", accent: "text-success", title: "Discipline Vault", desc: "Lock money away in your Vault to avoid impulse spending. Funds stay hidden until you choose to release them — your willpower, backed by tech." },
-  { icon: Smartphone, light: "bg-warning-surface", accent: "text-warning", title: "Airtime & Data", desc: "Buy airtime and data bundles for MTN, Glo, Airtel and T2 in seconds." },
-  { icon: Zap, light: "bg-warning-surface", accent: "text-warning", title: "Electricity & Bills", desc: "Pay EKEDC, IKEDC, AEDC tokens and cable TV subscriptions like DSTV and GOTV instantly." },
-  { icon: ShieldCheck, light: "bg-success-surface", accent: "text-success", title: "Bank-Grade Security", desc: "PIN protection, biometric login, OTP verification and real-time fraud monitoring — always on." },
-];
+import { MarketingHeader, MarketingPage } from "@/components/MarketingChrome";
+import { PAGES } from "@/features/marketing/content";
+import { FinalCta, ProductRows, ServicesGrid } from "@/features/marketing/Sections";
 
 export default function Features() {
+  const p = PAGES.features;
   return (
     <MarketingPage>
-      <MarketingHeader
-        eyebrow="Features"
-        title={<>Everything you need,<br /><span className="text-primary">in one wallet.</span></>}
-        subtitle="From instant transfers to dollar cards and bill payments — PulsePay puts your whole financial life in a single, secure app."
-      />
-      <section className="py-8 lg:py-12">
-        <div className="max-w-7xl mx-auto px-5">
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
-            {FEATURES.map((f) => (
-              <div key={f.title} className="group rounded-3xl border border-border bg-card p-8 hover:shadow-e2 hover:-translate-y-1 transition-all" data-testid={`feature-${f.title}`}>
-                <div className={`w-14 h-14 rounded-2xl ${f.light} flex items-center justify-center mb-6`}>
-                  <f.icon className={`w-7 h-7 ${f.accent}`} />
-                </div>
-                <h3 className="text-lg font-bold text-foreground mb-2">{f.title}</h3>
-                <p className="text-sm text-muted-foreground leading-relaxed">{f.desc}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-      <section className="py-16 lg:py-24">
-        <div className="max-w-3xl mx-auto px-5 text-center">
-          <h2 className="text-3xl font-display font-extrabold text-foreground mb-4">Ready to try it?</h2>
-          <p className="text-muted-foreground mb-8">Open your free account in under 60 seconds.</p>
-          <Link href="/signup">
-            <Button size="lg" className="rounded-full h-14 px-9 font-bold shadow-e2 " data-testid="button-features-cta">
-              Open Account <ArrowRight className="ml-2 w-5 h-5" />
-            </Button>
-          </Link>
-        </div>
-      </section>
+      <MarketingHeader eyebrow={p.eyebrow} title={p.title} subtitle={p.lede} />
+      <ProductRows />
+      <ServicesGrid />
+      <FinalCta />
     </MarketingPage>
   );
 }

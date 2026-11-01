@@ -1,22 +1,7 @@
-// Pushing the name PulsePay holds onto the wallet.
-//
-// ## Why this endpoint exists
-//
-// `wallet-name/refresh` PULLS the name from 9PSB. That is the right tool once 9PSB have processed a
-// rename, and useless before then: it faithfully copies "PP / Base Fan" back over itself.
-//
-// Two situations needed the opposite direction:
-//
-//   1. REPAIR. A name change approved before the approval path derived the wallet name left the
-//      account on the old name, with nothing in the product that would ever bring it forward. The
-//      customer's profile read the new name while Add money read the old one.
-//
-//   2. TESTING BEFORE LAUNCH. In the sandbox 9PSB never actually rename, so the live check can never
-//      pass and the end-to-end result can never be observed. This performs the same write an approval
-//      performs, so the whole chain can be verified now.
-//
-// It reads the profile name and writes the wallet name. Never the reverse — so it cannot rename
-// anybody, only make the wallet agree with a name that was already approved.
+// Pushing the name PulsePay holds onto the wallet. `wallet-name/refresh` pulls the name from 9PSB,
+// which only helps once 9PSB have processed a rename. This endpoint goes the other way, to repair a
+// wallet left on an old name and to test the chain in the sandbox, where 9PSB never rename.
+// It reads the profile name and writes the wallet name, never the reverse, so it cannot rename anyone.
 
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -74,8 +59,7 @@ describe("what it writes", () => {
 
 describe("what it tells the caller", () => {
   it("says plainly that 9PSB still hold their own name", () => {
-    // The one thing this cannot change. Without saying so, an admin would read "success" as meaning
-    // other banks now return the new name on a name enquiry, which is not true until 9PSB act.
+    // Other banks still see the old name on a name enquiry until 9PSB act, so the response must say so.
     expect(handler).toMatch(/9PSB still return whatever they hold/);
   });
 
@@ -87,7 +71,7 @@ describe("what it tells the caller", () => {
 
 describe("it is distinct from the refresh that pulls from the provider", () => {
   it("does not call the provider at all", () => {
-    // The whole point: it must work while 9PSB still hold the old name.
+    // It must work while 9PSB still hold the old name.
     expect(handler).not.toContain("PaymentService.getVirtualAccount(");
     expect(handler).not.toContain("PROVIDER_UNREACHABLE");
   });

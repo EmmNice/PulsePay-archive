@@ -25,10 +25,6 @@ export default function Services() {
           Sign out
         </Button>
 
-        {}
-        <p className="pb-2 text-center text-caption text-muted-foreground">
-          PulsePay · Powered by a licensed financial institution
-        </p>
       </div>
     </Layout>
   );

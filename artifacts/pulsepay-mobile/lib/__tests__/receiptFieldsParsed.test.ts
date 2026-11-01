@@ -104,7 +104,7 @@ describe('the transaction detail screen prints no generated note', () => {
   });
 
   it("still shows the customer's OWN note, which we did not generate", () => {
-    expect(code).toMatch(/label="Transfer note"/);
+    expect(code).toMatch(/label="Description"/);
     expect(code).toContain('tx.transferNote');
   });
 });

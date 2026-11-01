@@ -95,7 +95,7 @@ export function customerFacing(status: TicketStatus): CustomerFacingStatus {
       return {
         label: "Waiting for You",
         step: "waiting_for_you",
-        help: "We need some information from you to continue.",
+        help: "We've emailed you about what we need. Reply to that email and we'll carry on.",
       };
     case "AWAITING_PROVIDER":
       return {

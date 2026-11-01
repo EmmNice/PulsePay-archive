@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { AppState, type AppStateStatus, InteractionManager, View } from 'react-native';
+import { AppState, type AppStateStatus, InteractionManager, StatusBar, View } from 'react-native';
 import { focusManager, QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from '@/lib/queryClient';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import colorTokens from '@/constants/colors';
 import { useSystemChrome } from '@/hooks/useSystemChrome';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { reportBoundaryError } from '@/lib/reportBoundaryError';
@@ -29,6 +30,7 @@ import { CardSessionProvider } from '@/context/CardSessionContext';
 import { ThemeProvider, useThemePreference } from '@/context/ThemeContext';
 import { useColors } from '@/hooks/useColors';
 import { AppLockGate } from '@/components/AppLockGate';
+import { useAppScreenshotBlocking } from '@/lib/secureScreen';
 import { AppDialogHost } from '@/components/AppDialogHost';
 import { LaunchReveal } from '@/components/LaunchReveal';
 import { DeviceIntegrityGate } from '@/components/DeviceIntegrityGate';
@@ -70,9 +72,11 @@ function RootLayoutNav() {
       <Stack.Screen name="cable" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="card-detail" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="create-card" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="card-usd-verify" options={{ headerShown: false }} />
       <Stack.Screen name="vault-detail" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="vault-create" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="referrals" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="cashback" options={{ headerShown: false, presentation: 'modal' }} />
       {}
       <Stack.Screen name="gift-cards" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="gift-card-buy" options={{ headerShown: false, presentation: 'modal' }} />
@@ -88,7 +92,17 @@ function RootLayoutNav() {
       <Stack.Screen name="profile" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="name-change" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="account" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="account-details" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="scheduled-transfers" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="schedule-transfer" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="security" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="pin-change" options={{ headerShown: false }} />
+      <Stack.Screen name="duress-pin" options={{ headerShown: false }} />
+      <Stack.Screen name="emergency-lock" options={{ headerShown: false }} />
+      <Stack.Screen name="account-recovery" options={{ headerShown: false }} />
+      <Stack.Screen name="phone-change" options={{ headerShown: false }} />
+      <Stack.Screen name="app-passcode" options={{ headerShown: false }} />
+      <Stack.Screen name="close-account" options={{ headerShown: false }} />
       {}
       <Stack.Screen name="diagnostics" options={{ headerShown: false, presentation: 'modal' }} />
       {}
@@ -131,6 +145,8 @@ export default function RootLayout() {
     return () => handle.cancel();
   }, []);
   useOtaUpdates({ enabled: otaAllowed });
+  // Screenshots and screen recording blocked on every screen (Settings → Security → Block screenshots).
+  useAppScreenshotBlocking();
 
   useEffect(() => {
     const handle = InteractionManager.runAfterInteractions(() => {
@@ -199,9 +215,19 @@ function LaunchDiagnosticsComplete() {
   return null;
 }
 
+/**
+ * System bars follow the app theme. The native default (app.json `light-content`) draws white icons,
+ * which are invisible on the light canvas. Screens with a dark header (Cards) push their own style.
+ */
 function SystemChrome() {
   const { effective } = useThemePreference();
   const isDark = effective === 'dark';
-  useSystemChrome(isDark ? '#000000' : '#FFF6F5', isDark);
-  return null;
+  useSystemChrome(isDark ? colorTokens.dark.background : colorTokens.light.background, isDark);
+  return (
+    <StatusBar
+      barStyle={isDark ? 'light-content' : 'dark-content'}
+      backgroundColor="transparent"
+      translucent
+    />
+  );
 }

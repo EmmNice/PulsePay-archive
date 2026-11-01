@@ -1,9 +1,6 @@
 /*
- * Registration must be finished before the product opens; BVN verification must be proven.
- *
- * Reported: (1) a customer who stopped mid-registration could sign in and use the app;
- * (2) a customer skipped the selfie on "Verify your BVN" and reached the dashboard without
- * entering a code either.
+ * Registration must be finished before the product opens, and BVN verification must be proven by
+ * a selfie or a code before the dashboard.
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";

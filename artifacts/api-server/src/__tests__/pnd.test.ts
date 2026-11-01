@@ -64,7 +64,7 @@ const WALLET = 1;
 
 beforeAll(async () => {
   await client.exec(`
-    CREATE TABLE users (
+    CREATE TABLE users (security_restriction text, duress_pin_hash text, 
       id varchar PRIMARY KEY,
       kyc_tier integer NOT NULL DEFAULT 1,
       account_type text DEFAULT 'INDIVIDUAL',
@@ -73,8 +73,7 @@ beforeAll(async () => {
       is_manually_locked boolean NOT NULL DEFAULT false,
       transfer_hold_until timestamp,
       transfer_hold_reason text,
-      -- The Premium VIP per-user grant. assertSpendWithinLimits reads these inside the debit
-      -- transaction, so their absence fails the query rather than the PND check under test.
+      -- Premium VIP per-user grant, read by assertSpendWithinLimits inside the debit transaction.
       premium_vip_daily_ngn numeric(14,2),
       premium_vip_per_txn_ngn numeric(14,2),
       premium_vip_balance_uncapped boolean NOT NULL DEFAULT false,

@@ -1,7 +1,7 @@
 import crypto from "crypto";
 
 import bcrypt from "bcryptjs";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import type { Express, Request, Response } from "express";
 import rateLimit from "express-rate-limit";
 
@@ -10,7 +10,10 @@ import { staffAccounts as staffAccountsTable, staffInvites } from "@workspace/db
 import { db } from "../db";
 import { isProduction } from "../env";
 import { emailDeliverable, sendEmail } from "../email/send";
-import { getClientIp } from "../securityTelemetry";
+import { staffInviteEmailHtml } from "../email";
+import { getClientIp, logSecurityEvent } from "../securityTelemetry";
+import { sharedRateLimitStore } from "../rateLimitStore";
+import { adminIpAllowlist } from "../adminIpAllowlist";
 import {
   ASSIGNABLE_DEPARTMENTS,
   readDepartment,
@@ -113,9 +116,35 @@ const otpLimiter = rateLimit({
   message: { message: "Too many attempts. Please wait and try again." },
 });
 
-export function registerStaffRoutes(app: Express): void {
+// Failed sign-ins per staff email. The IP limiter alone allows unlimited guessing from many addresses.
+const accountLoginLimiter = rateLimit({
+  store: sharedRateLimitStore("staff-login-account"),
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  skipSuccessfulRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => normaliseEmail(req.body?.email) || "no-email",
+  message: { message: "Too many attempts for this account. Please wait 15 minutes and try again." },
+});
 
-  app.post("/api/staff/auth/login", authLimiter, async (req: Request, res: Response) => {
+export function registerStaffRoutes(app: Express): void {
+  // Same allowlist as /api/admin, so sign-in, invites and role changes are covered too.
+  app.use(
+    "/api/staff",
+    adminIpAllowlist({
+      onRefused: ({ ip, path }) => {
+        logSecurityEvent("admin_ip_refused", {
+          ipAddress: ip,
+          endpoint: path,
+          details: `Staff request refused: ${ip} is not in ADMIN_ALLOWED_IPS`,
+        }).catch(() => {});
+      },
+    }),
+  );
+
+
+  app.post("/api/staff/auth/login", authLimiter, accountLoginLimiter, async (req: Request, res: Response) => {
     try {
       const email = normaliseEmail(req.body?.email);
       const password = typeof req.body?.password === "string" ? req.body.password : "";
@@ -395,8 +424,62 @@ export function registerStaffRoutes(app: Express): void {
     res.json({ staff: req.staff, authority: describeStaffAuthority(normaliseRoles(req.staff?.roles)) });
   });
 
-  app.get("/api/staff/me", staffGate, (req: Request, res: Response) => {
-    res.json({ staff: req.staff, authority: describeStaffAuthority(normaliseRoles(req.staff?.roles)) });
+  app.get("/api/staff/me", staffGate, async (req: Request, res: Response) => {
+    let photoUrl: string | null = null;
+    try {
+      const r: any = await db.execute(sql`SELECT photo_url FROM staff_accounts WHERE id = ${req.staff!.id}`);
+      photoUrl = (r?.rows ?? r)?.[0]?.photo_url ?? null;
+    } catch {
+      photoUrl = null;
+    }
+    res.json({
+      staff: req.staff ? { ...req.staff, photoUrl } : null,
+      authority: describeStaffAuthority(normaliseRoles(req.staff?.roles)),
+    });
+  });
+
+  /*
+   * The staff member's own profile photo, shown to customers when they answer a support chat.
+   * A small JPEG/PNG/WebP data URL (the console resizes it before upload). Copied onto any chat
+   * they are on right now, so the customer sees it without waiting for a new chat.
+   */
+  const STAFF_PHOTO_MAX_CHARS = 350_000;
+  app.put("/api/staff/me/photo", staffGate, async (req: Request, res: Response) => {
+    try {
+      const dataUrl = String(req.body?.dataUrl ?? "");
+      if (!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUrl)) {
+        res.status(400).json({ message: "Choose a PNG, JPEG or WebP image." });
+        return;
+      }
+      if (dataUrl.length > STAFF_PHOTO_MAX_CHARS) {
+        res.status(413).json({ message: "That image is too large. Please choose a smaller one." });
+        return;
+      }
+      await db.execute(sql`UPDATE staff_accounts SET photo_url = ${dataUrl}, updated_at = now() WHERE id = ${req.staff!.id}`);
+      await db.execute(sql`UPDATE support_chat_sessions SET agent_photo_url = ${dataUrl}
+        WHERE agent_staff_id = ${req.staff!.id} AND status = 'HUMAN_ACTIVE'`).catch(() => {});
+      await recordStaffAudit({
+        actorStaffId: req.staff!.staffId,
+        action: "STAFF_PHOTO_UPDATE",
+        targetType: "staff_account",
+        targetId: req.staff!.id,
+        ipAddress: getClientIp(req),
+      });
+      res.json({ ok: true, photoUrl: dataUrl });
+    } catch (e) {
+      internalError(res, e);
+    }
+  });
+
+  app.delete("/api/staff/me/photo", staffGate, async (req: Request, res: Response) => {
+    try {
+      await db.execute(sql`UPDATE staff_accounts SET photo_url = NULL, updated_at = now() WHERE id = ${req.staff!.id}`);
+      await db.execute(sql`UPDATE support_chat_sessions SET agent_photo_url = NULL
+        WHERE agent_staff_id = ${req.staff!.id} AND status = 'HUMAN_ACTIVE'`).catch(() => {});
+      res.json({ ok: true, photoUrl: null });
+    } catch (e) {
+      internalError(res, e);
+    }
   });
 
   app.post("/api/staff/webauthn/register/options", staffGate, async (req: Request, res: Response) => {
@@ -534,13 +617,12 @@ export function registerStaffRoutes(app: Express): void {
           await sendEmail({
             to: email,
             subject: "You've been invited to the PulsePay staff console",
-            html: `
-              <div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:32px">
-                <h1 style="font-size:20px">PulsePay Staff invitation</h1>
-                <p>${name.fullName}, you've been invited as <b>${roleResult.roles.join(", ")}</b> (${dept.department}).</p>
-                <p><a href="${link}">Accept your invitation and set a password</a></p>
-                <p style="color:#888;font-size:12px">This link expires in 48 hours.</p>
-              </div>`,
+            html: staffInviteEmailHtml({
+              fullName: name.fullName,
+              roles: roleResult.roles,
+              department: dept.department,
+              inviteLink: link,
+            }),
           });
         }
 

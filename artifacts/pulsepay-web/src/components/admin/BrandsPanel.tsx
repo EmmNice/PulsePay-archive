@@ -476,43 +476,61 @@ interface DiscountRules {
   electricity?: Record<string, number>;
 }
 
-const AIRTIME_NETWORKS = ["MTN", "AIRTEL", "GLO", "9mobile"] as const;
+const NETWORKS = ["MTN", "AIRTEL", "GLO", "9mobile"] as const;
+const NETWORK_LABEL: Record<(typeof NETWORKS)[number], string> = {
+  MTN: "MTN",
+  AIRTEL: "Airtel",
+  GLO: "Glo",
+  "9mobile": "9mobile",
+};
+const CASHBACK_KINDS = ["airtime", "data"] as const;
+const MAX_CASHBACK_PERCENT = 20;
 
+/** One row per network, one percentage input per kind. Declared at module scope so inputs keep focus. */
 const DiscountGroup = memo(function DiscountGroup({
-  kind,
   keys,
-  unit,
   valueFor,
   setValue,
 }: {
-  kind: keyof DiscountRules;
   keys: readonly string[];
-  unit: "%" | "₦";
   valueFor: (kind: keyof DiscountRules, key: string) => string;
   setValue: (kind: keyof DiscountRules, key: string, value: string) => void;
 }) {
   return (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-      {keys.map((key) => (
-        <label key={key} className="space-y-1">
-          <span className="block text-micro font-semibold uppercase tracking-wide text-muted-foreground">
-            {key}
-          </span>
-          <div className="relative">
-            <Input
-              inputMode="decimal"
-              placeholder="0"
-              value={valueFor(kind, key)}
-              onChange={(e) => setValue(kind, key, e.target.value)}
-              className="pr-7"
-              data-testid={`input-discount-${kind}-${key}`}
-            />
-            <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-caption text-muted-foreground">
-              {unit}
+    <div className="overflow-hidden rounded-xl border border-border">
+      <div className="grid grid-cols-[1fr_7rem_7rem] items-center gap-3 border-b border-border bg-muted/50 px-4 py-2.5 sm:grid-cols-[1fr_9rem_9rem]">
+        <span className="text-micro font-semibold uppercase tracking-wide text-muted-foreground">Network</span>
+        <span className="text-micro font-semibold uppercase tracking-wide text-muted-foreground">Airtime</span>
+        <span className="text-micro font-semibold uppercase tracking-wide text-muted-foreground">Data</span>
+      </div>
+      <div className="divide-y divide-border">
+        {keys.map((key) => (
+          <div
+            key={key}
+            className="grid grid-cols-[1fr_7rem_7rem] items-center gap-3 px-4 py-3 sm:grid-cols-[1fr_9rem_9rem]"
+          >
+            <span className="text-body-strong text-foreground">
+              {NETWORK_LABEL[key as (typeof NETWORKS)[number]] ?? key}
             </span>
+            {CASHBACK_KINDS.map((kind) => (
+              <div key={kind} className="relative">
+                <Input
+                  inputMode="decimal"
+                  placeholder="0"
+                  aria-label={`${key} ${kind} cashback percent`}
+                  value={valueFor(kind, key)}
+                  onChange={(e) => setValue(kind, key, e.target.value)}
+                  className="pr-8 text-right tabular-nums"
+                  data-testid={`input-discount-${kind}-${key}`}
+                />
+                <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-caption text-muted-foreground">
+                  %
+                </span>
+              </div>
+            ))}
           </div>
-        </label>
-      ))}
+        ))}
+      </div>
     </div>
   );
 });
@@ -536,15 +554,15 @@ export function DiscountSettings() {
     },
     onSuccess: () => {
       toast({
-        title: "Discounts saved",
-        description: "Applied at checkout immediately — customers see the new total on their next purchase.",
+        title: "Cashback rates saved",
+        description: "New purchases earn the new rates. Purchases already made keep the rate they were shown.",
       });
       void queryClient.invalidateQueries({ queryKey: ["/api/admin/billers/discounts"] });
       setDraft(null);
     },
     onError: (e) =>
       toast({
-        title: "Could not save discounts",
+        title: "Could not save cashback rates",
         description: e instanceof Error ? e.message : "Please try again.",
         variant: "destructive",
       }),
@@ -556,8 +574,9 @@ export function DiscountSettings() {
     (kind: keyof DiscountRules, key: string): string => {
       const id = `${kind}.${key}`;
       if (draft && id in draft) return draft[id];
-      const stored = rules[kind]?.[key];
-      return stored === undefined ? "" : String(stored);
+      const table = rules[kind] ?? {};
+      const hit = Object.entries(table).find(([k]) => k.toLowerCase() === key.toLowerCase());
+      return hit ? String(hit[1]) : "";
     },
     [draft, rules],
   );
@@ -566,6 +585,15 @@ export function DiscountSettings() {
     (kind: keyof DiscountRules, key: string, value: string) =>
       setDraft((prev) => ({ ...(prev ?? {}), [`${kind}.${key}`]: value })),
     [],
+  );
+
+  const invalid = CASHBACK_KINDS.flatMap((kind) =>
+    NETWORKS.filter((key) => {
+      const raw = valueFor(kind, key).trim();
+      if (!raw) return false;
+      const n = Number(raw);
+      return !Number.isFinite(n) || n < 0 || n > MAX_CASHBACK_PERCENT;
+    }).map((key) => `${NETWORK_LABEL[key]} ${kind}`),
   );
 
   const submit = () => {
@@ -578,197 +606,63 @@ export function DiscountSettings() {
       }
       if (Object.keys(table).length) next[kind] = table;
     };
-    add("airtime", AIRTIME_NETWORKS);
-    add("data", [
-      ...new Set([
-        ...Object.keys(rules.data ?? {}),
-        ...Object.keys(draft ?? {})
-          .filter((id) => id.startsWith("data."))
-          .map((id) => id.slice("data.".length)),
-      ]),
-    ]);
+    add("airtime", NETWORKS);
+    add("data", NETWORKS);
     save.mutate(next);
   };
 
   const dirty = draft !== null && Object.keys(draft).length > 0;
 
   return (
-    <div>
-      <div className="mb-1 flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-bold text-foreground">Biller Settings — instant discounts</h2>
+    <section className="space-y-4" data-testid="cashback-settings">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="max-w-xl">
+          <h2 className="text-lg font-semibold text-foreground">Cashback</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Set the percentage customers earn back on each network. They pay the full price, and the
+            cashback is added to their cashback balance once the provider confirms delivery. It can only
+            be spent on airtime and data. Leave a field empty for no cashback on that network.
+          </p>
+        </div>
         <Button
-          size="sm"
           onClick={submit}
-          disabled={!dirty || save.isPending}
+          disabled={!dirty || save.isPending || invalid.length > 0}
           variant={dirty ? "default" : "outline"}
           data-testid="button-save-discounts"
         >
-          {save.isPending ? "Saving…" : "Save discounts"}
+          {save.isPending ? "Saving…" : "Save changes"}
         </Button>
       </div>
-      <p className="mb-4 text-sm text-muted-foreground">
-        An <span className="font-medium text-foreground">instant discount</span> at checkout, not a
-        cashback credit. Airtime and data only — ₦1,000 of airtime at 2% debits the customer ₦980 and still delivers ₦1,000 —
-        the difference is our commission. Leave a field empty for no discount.
-      </p>
 
       {rulesQ.isLoading ? (
-        <Skeleton className="h-40 w-full" />
+        <Skeleton className="h-56 w-full rounded-xl" />
       ) : rulesQ.isError ? (
-        <p className="text-sm text-destructive">Could not load discount rules.</p>
+        <p className="text-sm text-destructive">Could not load cashback rates.</p>
       ) : (
-        <Card className="space-y-6 p-card">
-          <section>
-            <h3 className="mb-2 text-body-strong text-foreground">Airtime — percentage per network</h3>
-            <DiscountGroup kind="airtime" keys={AIRTIME_NETWORKS} unit="%" valueFor={valueFor} setValue={setValue} />
-          </section>
-
-          {}
-          <section className="rounded-md border border-border bg-muted/40 p-3">
-            <h3 className="mb-1 text-body-strong text-foreground">
-              Cable TV & electricity — use the convenience fee instead
-            </h3>
-            <p className="text-sm text-muted-foreground">
-              These are not discountable: the cable and electricity checkout routes charge the
-              package price <span className="font-medium text-foreground">plus</span> a fee, and never
-              subtract. Set the amounts in{" "}
-              <span className="font-medium text-foreground">Utility fees — per biller</span> below —
-              each biller can carry its own fee, or none, so DSTV can charge ₦200 while electricity
-              charges nothing. The master on/off switch is{" "}
-              <span className="font-medium text-foreground">Charge a utility convenience fee</span> on
-              the <span className="font-medium text-foreground">Kill Switches</span> tab.
+        <>
+          <DiscountGroup keys={NETWORKS} valueFor={valueFor} setValue={setValue} />
+          {invalid.length > 0 ? (
+            <p className="text-sm text-destructive" data-testid="text-cashback-invalid">
+              Use a number from 0 to {MAX_CASHBACK_PERCENT}: {invalid.join(", ")}.
             </p>
-          </section>
-
-          <section>
-            <h3 className="mb-2 text-body-strong text-foreground">Data — flat naira per plan</h3>
-            <DataPlanDiscountPicker
-              rules={rules.data ?? {}}
-              onChange={(planId, value) => setValue('data', planId, value)}
-              draftValue={(planId) => valueFor('data', planId)}
-            />
-          </section>
-        </Card>
+          ) : (
+            <p className="text-caption text-muted-foreground">
+              Example: 5% on MTN airtime means a ₦1,000 top-up costs ₦1,000 and earns ₦50 cashback.
+              Maximum {MAX_CASHBACK_PERCENT}%.
+            </p>
+          )}
+        </>
       )}
-    </div>
-  );
-}
 
-function DataPlanDiscountPicker({
-  rules,
-  onChange,
-  draftValue,
-}: {
-  rules: Record<string, number>;
-  onChange: (planId: string, value: string) => void;
-  draftValue: (planId: string) => string;
-}) {
-  const [phone, setPhone] = useState("");
-  const digits = phone.replace(/\D/g, "");
-  const ready = digits.length >= 10;
-
-  const plansQ = useQuery<{
-    available: boolean;
-    reason?: string;
-    network?: string | null;
-    plans: { planId: string; size: string; validity: string; price: number }[];
-  }>({
-    queryKey: ["/api/admin/billers/data-plans", digits],
-    enabled: ready,
-    queryFn: async () => {
-      const r = await apiRequest("GET", `/api/admin/billers/data-plans?phone=${digits}`);
-      return r.json();
-    },
-  });
-
-  const plans = plansQ.data?.available ? plansQ.data.plans : [];
-  const listed = new Set(plans.map((p) => p.planId));
-  const orphans = Object.keys(rules).filter((id) => !listed.has(id));
-
-  return (
-    <div className="space-y-3">
-      <div className="space-y-1">
-        <Input
-          inputMode="numeric"
-          placeholder="Phone number on the network you're pricing, e.g. 0803…"
-          value={phone}
-          onChange={(e) => setPhone(e.target.value)}
-          data-testid="input-discount-plan-phone"
-        />
-        <p className="text-micro text-muted-foreground">
-          The provider derives the network from the number, so this returns exactly the plans that
-          line can buy. Nothing is charged.
-        </p>
-      </div>
-
-      {!ready ? null : plansQ.isLoading ? (
-        <Skeleton className="h-24 w-full" />
-      ) : plansQ.isError ? (
-        <p className="text-sm text-destructive">Could not reach the plan catalogue.</p>
-      ) : !plansQ.data?.available ? (
+      <Card className="p-card">
+        <h3 className="mb-1 text-body-strong text-foreground">Cable TV and electricity</h3>
         <p className="text-sm text-muted-foreground">
-          {plansQ.data?.reason ?? "No plans returned for that number."}
+          These do not earn cashback. They are charged at the package price plus any fee set in{" "}
+          <span className="font-medium text-foreground">Utility fees — per biller</span> below. The master
+          switch is <span className="font-medium text-foreground">Charge a utility convenience fee</span> on
+          the <span className="font-medium text-foreground">Kill Switches</span> tab.
         </p>
-      ) : (
-        <div className="rounded-lg border border-border">
-          <div className="flex items-center justify-between border-b border-border px-3 py-2">
-            <span className="text-caption font-semibold text-foreground">
-              {plansQ.data.network ?? "Network"} · {plans.length} plan{plans.length === 1 ? "" : "s"}
-            </span>
-            <span className="text-micro text-muted-foreground">₦ off</span>
-          </div>
-          <div className="max-h-72 divide-y divide-border overflow-y-auto">
-            {plans.map((p) => (
-              <div key={p.planId} className="flex items-center gap-3 px-3 py-2">
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-foreground">
-                    {p.size} · {p.validity}
-                  </p>
-                  <p className="truncate font-mono text-micro text-muted-foreground">
-                    {p.planId} · ₦{p.price.toLocaleString()}
-                  </p>
-                </div>
-                <Input
-                  inputMode="decimal"
-                  placeholder="0"
-                  value={draftValue(p.planId)}
-                  onChange={(e) => onChange(p.planId, e.target.value)}
-                  className="w-24"
-                  data-testid={`input-discount-data-${p.planId}`}
-                />
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {orphans.length > 0 && (
-        <div className="rounded-lg border border-border p-3">
-          <p className="mb-2 text-caption font-semibold text-foreground">
-            Set on other plans
-          </p>
-          <div className="space-y-2">
-            {orphans.map((planId) => (
-              <div key={planId} className="flex items-center gap-3">
-                <span className="min-w-0 flex-1 truncate font-mono text-micro text-muted-foreground">
-                  {planId}
-                </span>
-                <Input
-                  inputMode="decimal"
-                  value={draftValue(planId)}
-                  onChange={(e) => onChange(planId, e.target.value)}
-                  className="w-24"
-                  data-testid={`input-discount-data-${planId}`}
-                />
-              </div>
-            ))}
-          </div>
-          <p className="mt-2 text-micro text-muted-foreground">
-            These belong to another network, or to a plan the provider no longer lists. Clear a field
-            to remove its rule.
-          </p>
-        </div>
-      )}
-    </div>
+      </Card>
+    </section>
   );
 }

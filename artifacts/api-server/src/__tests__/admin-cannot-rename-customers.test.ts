@@ -47,13 +47,9 @@ describe("the route surface", () => {
 
   it("the wallet-name push writes the wallet from the profile, and never the profile itself", () => {
     /*
-     * The counterpart to the refresh below: refresh PULLS 9PSB's name in, push writes the name
-     * PulsePay already holds OUT to the wallet. It exists because 9PSB do not rename in the sandbox,
-     * so the end-to-end result could never be observed before launch, and because a rename approved
-     * before the approval path derived the wallet name had no way to reach the wallet at all.
-     *
-     * The safety property is the same as everywhere else in this file: an admin cannot choose a name.
-     * The profile is the INPUT here — read, never written — so this cannot rename anybody.
+     * Refresh (below) pulls 9PSB's name in; push writes the name PulsePay already holds out to the
+     * wallet, since 9PSB does not rename in the sandbox. The profile is only read here, so an admin
+     * still cannot choose a name.
      */
     const route = routeBlocks.find(
       (r) => r.path === "/api/admin/users/:userId/wallet-name/push",

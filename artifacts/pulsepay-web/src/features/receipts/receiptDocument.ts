@@ -1,39 +1,13 @@
 /**
- * ─────────────────────────────────────────────────────────────────────────────
- * The web receipt document.
- * ─────────────────────────────────────────────────────────────────────────────
+ * The web receipt document, printed to PDF through the browser's print dialog.
  *
- * ## What was wrong
- *
- * `UnifiedReceipt`'s Download button produced `PulsePay-<ref>.txt` — a plain text file with
- * box-drawing characters for a border. That is not a receipt anybody can use: it cannot be
- * attached to an expense claim, it looks broken in any viewer that is not monospaced, and a
- * `.txt` file is not what somebody disputing a payment is asked for.
- *
- * The mobile app had the same defect (`Share.share({ message })`) and it is what the customer
- * reported. This is the same bug on the other client.
- *
- * ## Why print-to-PDF rather than a PDF library
- *
- * Every browser can already turn HTML into a proper PDF, and it is the mechanism users
- * recognise — the print dialog offers "Save as PDF" and also lets them actually print, which
- * is what a bank receipt is sometimes for. A PDF library would add roughly a quarter of a
- * megabyte to the bundle to reimplement something already installed on the device, and the
- * admin/customer bundles are already large.
- *
- * The document is deliberately the same shape as the mobile receipt so a customer who saves
- * one on their phone and one on their laptop gets the same artifact.
- *
- * ## Escaping
- *
- * Everything interpolated goes through `escapeHtml`. A narration is customer-controlled text
- * landing in a markup document, and receipts get forwarded — so from the recipient's point of
- * view the payer's narration is attacker-controlled.
+ * Print-to-PDF avoids adding a PDF library to the bundle and also lets customers print. The layout
+ * matches the mobile receipt. Every interpolated value goes through `escapeHtml`, because narrations
+ * are customer-controlled and receipts are forwarded to third parties.
  */
 
 import { pulsePayMarkSvg } from "@/components/brand/markPaths";
-// Named constants rather than literals in the template, so this footer and the mobile app's cannot
-// drift — the same transaction can be shared from either client and must produce one document.
+// Shared with mobile so receipts from either client have the same footer.
 import { RECEIPT_PLATFORM_LINE, RECEIPT_PLATFORM_NOTE } from "@/lib/brand";
 
 const BRAND = {
@@ -43,14 +17,8 @@ const BRAND = {
   hairline: "#E7CAC5",
   surface: "#FFF6F5",
   /*
-   * "Completed" — brand coral, not green, matching mobile's `lib/receipt.ts`.
-   *
-   * One transaction can be shared from either client and the recipient gets one
-   * document, so these two palettes have to agree. 5.51:1 on white against the old
-   * #187A4E's 4.52:1 on this surface.
-   *
-   * NOTE: web's `--success` CSS token is still green, so web's own SCREENS still
-   * show green confirmation ticks. Only the exported document is retinted here.
+   * "Completed" uses brand coral, not green, to match mobile's `lib/receipt.ts` (5.51:1 on white).
+   * Web's `--success` token is still green, so only this document uses coral.
    */
   success: "#B44430",
   danger: "#C0271F",
@@ -103,22 +71,14 @@ export function formatReceiptTimestamp(value?: string | number | Date | null): s
   if (Number.isNaN(d.getTime())) return "—";
   const date = d.toLocaleDateString("en-NG", { day: "numeric", month: "long", year: "numeric" });
   /*
-   * `hour12: true` EXPLICITLY, and this was a live defect until a rendered receipt was looked at.
-   *
-   * Without it ICU decides, and for `en-NG` it picks the 24-hour clock — so this document printed
-   * "10 September 2026 at 16:32" while the mobile receipt for the SAME payment printed "4:32 pm"
-   * and every screen in both products says "4:32 PM".
-   *
-   * `lib/receipt.ts` on mobile fixed this and recorded why: "a receipt is the artifact people
-   * compare against a bank alert, and two clock conventions for the same payment is exactly the kind
-   * of detail that makes somebody doubt the document". A customer can share the same transaction
-   * from a phone and from a laptop, so the two documents have to agree.
+   * ICU uses the 24-hour clock for `en-NG`, so force 12-hour to match mobile's `lib/receipt.ts`
+   * and the app screens.
    */
   const time = d.toLocaleTimeString("en-NG", { hour: "numeric", minute: "2-digit", hour12: true });
   return `${date} at ${time}`;
 }
 
-/** A filename somebody can find again among forty other receipts. */
+/** A descriptive filename built from the title, date and reference. */
 export function receiptFileName(data: Pick<ReceiptDocumentData, "title" | "reference" | "timestamp">): string {
   const slug = (value: string) =>
     value
@@ -175,19 +135,9 @@ export function buildReceiptHtml(data: ReceiptDocumentData): string {
   .sheet { max-width: 520px; margin: 0 auto; position: relative; overflow: hidden; }
 
   /*
-    ── The watermark ──────────────────────────────────────────────────────
-    
-    The logo, faint, behind the content. Requested on ALL transaction receipts; this document had
-    none at all, which made the web download the odd one out against both mobile surfaces.
-    
-    Inline SVG from 'markPaths.ts', so it needs nothing fetched — this document is written into a
-    print iframe with 'document.write' and has no origin to resolve a relative URL against, so an
-    image reference here would be a broken-image icon on a document somebody is filing as proof of
-    payment.
-    
-    'print-color-adjust: exact' (both spellings) is load-bearing rather than decorative: print
-    pipelines drop faint colour to save ink by default, and this document exists to be printed. The
-    watermark would show on screen and vanish from the PDF — the only copy that matters.
+    The watermark: the logo as inline SVG from 'markPaths.ts'. The document is written into a print
+    iframe with no origin, so a relative image URL would not resolve.
+    'print-color-adjust: exact' (both spellings) stops print pipelines dropping the faint mark from the PDF.
   */
   .watermark {
     position: absolute; top: 50%; left: 50%;
@@ -203,11 +153,7 @@ export function buildReceiptHtml(data: ReceiptDocumentData): string {
 
   .head { display: flex; align-items: center; justify-content: space-between; }
   .brand { display: flex; align-items: center; gap: 10px; }
-  /*
-    The letterhead mark: the real logo in a 30px box. This was a coral rounded tile with the letter
-    "P" set in it — a stand-in that read as a placeholder the moment the watermark became the actual
-    mark, because the header then showed an imitation directly above a faint copy of the real thing.
-  */
+  /* The letterhead mark: the real logo in a 30px box. */
   .mark { width: 30px; height: 30px; line-height: 0; }
   .mark svg { width: 100%; height: 100%; display: block; }
   .wordmark { font-size: 19px; font-weight: 700; letter-spacing: -0.4px; }
@@ -217,12 +163,9 @@ export function buildReceiptHtml(data: ReceiptDocumentData): string {
   .caption { font-size: 11.5px; text-transform: uppercase; letter-spacing: 1px; color: ${BRAND.muted}; }
   .amount { font-size: 38px; font-weight: 700; letter-spacing: -1.2px; margin: 8px 0 12px; color: ${amountColour}; }
   /*
-    The sign opts OUT of the figure's negative tracking and takes a deliberate gap.
-    
-    The tightening is what pulled the minus into the naira sign's crossbars and made the amount look
-    struck through; it belongs on the digits, where it is doing something useful and where there is
-    nothing to collide with. 'letter-spacing: normal' rather than 0 so it cannot inherit a change to
-    the rule above.
+    The sign opts out of the figure's negative tracking, which otherwise pulls the minus into the
+    naira sign's crossbars so the amount looks struck through. 'normal' rather than 0 so it does not
+    follow changes to the rule above.
   */
   .amount .sign { letter-spacing: normal; margin-right: 9px; }
   .pill { display: inline-block; padding: 5px 13px; border-radius: 999px; font-size: 12px; font-weight: 600;
@@ -241,17 +184,8 @@ export function buildReceiptHtml(data: ReceiptDocumentData): string {
   .foot { margin-top: 28px; text-align: center; font-size: 10.5px; line-height: 1.65; color: ${BRAND.muted}; }
 
   /*
-    ── The platform statement ──────────────────────────────────────────
-    12px semi-bold over 11px at 1.4, with a top divider and 12px above it, as specified.
-
-    Centred, unlike mobile's, because THIS document's footer is centred and a left-aligned block
-    under a centred one would read as a mistake rather than as a distinction.
-
-    Colours come from this file's BRAND, not from the #374151 / #6B7280 named in the request — those
-    are Tailwind's gray-700 and gray-500, and every tone in this template is drawn from one named
-    palette so that a receipt shared from the browser and one shared from the phone are recognisably
-    the same document. BRAND.muted (#5F6872) carries the paragraph and BRAND.ink the name line, which
-    preserves the two-step hierarchy the request asked for.
+    The platform statement. Centred, unlike mobile, to match this document's centred footer.
+    Colours come from BRAND rather than Tailwind's gray-700/gray-500, so web and mobile receipts match.
   */
   .platform { margin-top: 16px; padding-top: 12px; border-top: 1px solid ${BRAND.hairline}; text-align: center; }
   .platform-name { font-size: 12px; font-weight: 600; color: ${BRAND.ink}; }
@@ -279,23 +213,9 @@ export function buildReceiptHtml(data: ReceiptDocumentData): string {
     <div class="amount-block">
       <div class="caption">${data.incoming ? "Amount received" : "Amount sent"}</div>
       <!--
-        THE SIGN IS ITS OWN ELEMENT, and that is a bug fix rather than tidying.
-
-        This was one string, and it rendered looking STRUCK THROUGH — the minus sign welding onto the
-        naira sign's crossbars to form a single continuous stroke across "-₦". On a receipt for a
-        completed payment, an amount that looks cancelled is about the worst available misreading.
-
-        ReceiptCard.tsx on mobile carries the measurement, having had this reported three times:
-        the hyphen's bar sits inside the naira glyph's vertical range, the painted gap between them
-        is under 4px, and the negative tracking on the figure closes it. Same typography, same
-        collision, and this document's letter-spacing of -1.2px is tighter than mobile's -0.6px.
-
-        Found by rendering the document and looking at it. No assertion on this file would have
-        caught it, because the markup was correct and the STRING was correct — only the drawn result
-        was wrong.
-
-        (No backticks in this comment: it lives inside a template literal, and a backtick here
-        terminates the string rather than quoting a filename.)
+        The sign is its own element so it can drop the negative tracking. In one string the minus
+        joins the naira crossbars and the amount looks struck through (see ReceiptCard.tsx on mobile).
+        No backticks in these comments: they are inside a template literal.
       -->
       <div class="amount"><span class="sign">${escapeHtml(sign)}</span>${escapeHtml(data.amount)}</div>
       <div class="pill">${escapeHtml(data.statusLabel)}</div>
@@ -317,9 +237,7 @@ export function buildReceiptHtml(data: ReceiptDocumentData): string {
     <div class="foot">
       ${
         /*
-         * A pending transaction's receipt is evidence it was ATTEMPTED. Printing
-         * confirmation wording under a pending status is how a receipt becomes a document
-         * somebody relies on wrongly — and it gets handed to a landlord or an employer.
+         * Only a completed transaction gets confirmation wording; a pending receipt only shows it was attempted.
          */
         data.statusTone === "success"
           ? "This receipt confirms the transaction above was completed."
@@ -331,30 +249,13 @@ export function buildReceiptHtml(data: ReceiptDocumentData): string {
       }
       <br />
       ${/*
-         * ── THE "GENERATED BY PULSEPAY ON <date>" LINE IS REMOVED ──────────────────────
-         *
-         * It was the web half of the "Computer-generated receipt. No signature is required."
-         * footer the owner asked to be taken off the receipts. It came off mobile's on-screen card
-         * first, then mobile's shared HTML, and this document was the third copy — same sentence,
-         * three renderers, and the instruction was given once.
-         *
-         * Its content was also actively unhelpful: it stamped TODAY'S date onto a receipt for a
-         * transaction that may have happened months ago, two lines under that transaction's own
-         * timestamp. Two dates on one receipt is a discrepancy somebody has to explain.
-         *
-         * The watermark is the answer to "is this document genuine" now.
+         * No "generated on <date>" line: it would put today's date beside the transaction's own timestamp.
          */ ""}Keep the reference above if you need to contact support about this transaction.
     </div>
 
     ${/*
-      The platform statement, ruled off from everything above it.
-
-      Outside `.foot` on purpose: the sentences above are about THIS transaction — whether it
-      completed, what to quote to support — and this one says what PulsePay is. The divider is what
-      keeps that from reading as a fourth sentence in the same grey paragraph.
-
-      This document previously had no platform line at all while mobile's did, so the same
-      transaction shared from a phone and from a browser produced two differently-footed receipts.
+      The platform statement sits outside `.foot`, under a divider, because it describes PulsePay
+      rather than this transaction.
     */ ""}
     <div class="platform">
       <div class="platform-name">${escapeHtml(RECEIPT_PLATFORM_LINE)}</div>
@@ -366,20 +267,16 @@ export function buildReceiptHtml(data: ReceiptDocumentData): string {
 }
 
 /**
- * Hand the receipt to the browser's print engine, which is how a real PDF is produced.
+ * Print the receipt through a hidden iframe, which is how the PDF is produced.
  *
- * A hidden iframe rather than `window.open`, because a popup is blocked by default in every
- * browser unless it is inside a user gesture and often even then — and a Download button that
- * silently does nothing is the bug this replaces, not an improvement on it.
- *
- * Returns whether printing was started, so the caller can tell the customer if it was not.
+ * An iframe rather than `window.open`, which popup blockers often stop.
+ * Returns whether printing started, so the caller can tell the customer if it did not.
  */
 export function printReceipt(data: ReceiptDocumentData): boolean {
   if (typeof document === "undefined") return false;
 
   const frame = document.createElement("iframe");
-  // Off-screen rather than display:none — a display:none iframe does not lay out in some
-  // browsers, and printing it produces a blank page.
+  // Off-screen, not display:none: some browsers do not lay out a display:none iframe and print a blank page.
   frame.setAttribute("aria-hidden", "true");
   frame.style.position = "fixed";
   frame.style.right = "0";
@@ -410,8 +307,7 @@ export function printReceipt(data: ReceiptDocumentData): boolean {
     doc.close();
 
     /*
-     * The document title becomes the suggested PDF filename in Chrome and Safari, which is
-     * why it is set to the receipt name rather than left as the host page's title.
+     * Chrome and Safari use the document title as the suggested PDF filename.
      */
     doc.title = receiptFileName(data);
 

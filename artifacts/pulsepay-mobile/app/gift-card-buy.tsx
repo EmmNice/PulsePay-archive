@@ -329,7 +329,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1 },
   content: { padding: 20, gap: 20, flexGrow: 1 },
   section: { gap: 10 },
-  sectionLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  sectionLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   chip: { paddingHorizontal: 16, paddingVertical: 11, borderRadius: 12, borderWidth: 1 },
   chipText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
@@ -337,7 +337,7 @@ const styles = StyleSheet.create({
   error: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, lineHeight: 19 },
   centre: { paddingVertical: 40, alignItems: 'center' },
   notice: { padding: 16, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, gap: 6 },
-  noticeTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  noticeTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   noticeText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19 },
   resultCard: {
     padding: 22,
@@ -347,7 +347,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   resultIcon: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center' },
-  resultTitle: { fontFamily: 'Outfit_700Bold', fontSize: 20, letterSpacing: -0.3 },
+  resultTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 20, letterSpacing: 0 },
   resultBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, lineHeight: 21, textAlign: 'center' },
-  resultAmount: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 24, letterSpacing: -0.5, marginTop: 4 },
+  resultAmount: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 24, letterSpacing: 0, marginTop: 4 },
 });

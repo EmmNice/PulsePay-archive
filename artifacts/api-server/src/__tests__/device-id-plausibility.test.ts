@@ -10,20 +10,20 @@ const { isPlausibleDeviceId } = await import("../device-auth.js");
 const SRC = resolve(import.meta.dirname, "..");
 
 describe("the id that caused the incident is refused", () => {
-  it("refuses 'kiro-diagnostic-1'", () => {
-    expect(isPlausibleDeviceId("kiro-diagnostic-1")).toBe(false);
+  it("refuses 'manual-diagnostic-1'", () => {
+    expect(isPlausibleDeviceId("manual-diagnostic-1")).toBe(false);
   });
 
   it("refuses the family it belongs to — hand-written, hyphenated, word-shaped", () => {
     for (const id of [
-      "kiro-diagnostic-2",
+      "manual-diagnostic-2",
       "test-device",
       "my-phone",
       "device-1",
       "curl-test-1",
       "postman",
       "staging-device-01",
-      "KiroDiagnostic/1.0",
+      "ManualDiagnostic/1.0",
     ]) {
       expect(isPlausibleDeviceId(id), id).toBe(false);
     }

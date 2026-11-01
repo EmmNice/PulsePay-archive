@@ -77,11 +77,11 @@ describe("reading the stored preference", () => {
 describe("elapsed background time decides the lock", () => {
   const now = 1_800_000_000_000;
 
-  it("locks immediately when that is the chosen mode, past a two-second glance", () => {
+  it("locks immediately when that is the chosen mode, past a ten-second glance", () => {
     // On web "Immediately" also locks the moment the tab is hidden (CustomerApp's onHidden); this is
     // the check made on return, which shares mobile's grace for a system dialog.
     expect(
-      shouldLockAfterBackground({ mode: "immediately", backgroundedAt: now - 2_000, now }),
+      shouldLockAfterBackground({ mode: "immediately", backgroundedAt: now - 10_000, now }),
     ).toBe(true);
     expect(
       shouldLockAfterBackground({ mode: "immediately", backgroundedAt: now - 500, now }),
@@ -110,8 +110,8 @@ describe("elapsed background time decides the lock", () => {
   });
 
   it("LOCKS when the tab was hidden but the hidden-at time was lost", () => {
-    // This copy used to fail open. Not knowing how long the customer was away is a reason to ask
-    // again. A page that was never hidden is kept unlocked by CustomerApp, which does not ask.
+    // Fail closed: not knowing how long the customer was away is a reason to ask again. A page
+    // that was never hidden is kept unlocked by CustomerApp, which does not ask.
     expect(
       shouldLockAfterBackground({ mode: "1min", backgroundedAt: null, now }),
     ).toBe(true);

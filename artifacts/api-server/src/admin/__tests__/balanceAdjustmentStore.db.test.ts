@@ -1,20 +1,8 @@
-// The manual balance adjustment workflow, against a real table.
-//
-// ## What this is defending
-//
-// The rules live in `balanceAdjustment.ts` and are tested there. This file tests the part the rules
-// cannot: that the DATABASE refuses to hold a record that would misstate what happened. A workflow whose
-// integrity depends only on the handler getting it right is one bug away from an unexplainable ledger.
-//
-// The properties:
-//   · a request can be executed or rejected exactly ONCE, even if the handler is retried or two
-//     approvers race — the conditional UPDATE is the lock;
-//   · an EXECUTED row must name its decider and the ledger entry it produced, or it cannot answer the
-//     question the table exists to answer;
-//   · the amount is a magnitude and the direction carries the sign, so a debit cannot masquerade as a
-//     credit;
-//   · one ledger entry belongs to at most one approval, so "the money moved twice for one approval" is
-//     unrepresentable.
+// The manual balance adjustment workflow against a real table. The rules are tested in
+// `balanceAdjustment.ts`; this file checks the database refuses rows that misstate what happened:
+// a request is executed or rejected once (the conditional UPDATE is the lock), an EXECUTED row names
+// its decider and ledger entry, the amount is a magnitude with the sign in the direction, and one
+// ledger entry belongs to at most one approval.
 
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
@@ -121,7 +109,7 @@ describe("the migration installs a table that refuses bad records", () => {
   });
 
   it("marks both identities: the test CUSTOMER and the test STAFF actor", async () => {
-    // Two different tables on purpose — the actor and the customer are unrelated identities.
+    // Two different tables: the actor and the customer are unrelated identities.
     const u = await raw(`SELECT is_test_actor FROM users WHERE id = $1`, [TEST_CUSTOMER]);
     expect(u[0].is_test_actor).toBe(true);
     const cols = await raw(
@@ -163,7 +151,7 @@ describe("the migration installs a table that refuses bad records", () => {
   });
 
   it("refuses an EXECUTED row that cannot say what it produced", async () => {
-    // The table exists to answer "show me the ledger entry this approval caused".
+    // The table must answer "show me the ledger entry this approval caused".
     const req = await pending();
     await expect(
       client.query(
@@ -356,7 +344,7 @@ describe("an override is recorded as an override", () => {
 
 describe("one ledger entry belongs to at most one approval", () => {
   it("refuses to attach the same transaction to two adjustments", async () => {
-    // Makes "the money moved twice for one approval" unrepresentable rather than merely unlikely.
+    // One ledger entry per approval, enforced by the database.
     const a = await pending();
     const b = await pending();
     await store.recordExecution({
@@ -366,9 +354,8 @@ describe("one ledger entry belongs to at most one approval", () => {
       simulated: false,
       overrides: [],
     });
-    // Drizzle wraps the driver error, so the constraint name is on the cause rather than the message.
-    // Asserted on the cause deliberately: "it threw something" would also pass if the query were
-    // merely malformed, which would prove nothing about the uniqueness rule.
+    // Drizzle wraps the driver error, so the constraint name is on the cause. Checking it proves the
+    // uniqueness rule fired, not just that the query failed.
     const clash = await store
       .recordExecution({
         id: b.id,

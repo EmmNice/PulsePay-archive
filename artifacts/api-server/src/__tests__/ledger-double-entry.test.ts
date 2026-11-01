@@ -73,8 +73,8 @@ beforeEach(async () => {
     DROP TRIGGER IF EXISTS ledger_entries_append_only ON ledger_entries;
     DROP TRIGGER IF EXISTS ledger_transactions_append_only ON ledger_transactions;
     TRUNCATE ledger_entries, ledger_transactions, ledger_account_balances RESTART IDENTITY;
-    -- The poster's skip worklist. Counts against verifyLedger().balanced, so it has to be
-    -- reset between cases or a skip recorded by one test fails reconciliation in the next.
+    -- The poster's skip worklist. verifyLedger().balanced counts it, so reset it between
+    -- cases or one test's skip fails the next test's reconciliation.
     TRUNCATE ledger_skipped_transactions;
     DELETE FROM ledger_accounts;
     DELETE FROM transactions;

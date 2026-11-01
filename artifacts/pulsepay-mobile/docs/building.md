@@ -121,7 +121,7 @@ The **Play service account key** is referenced by `eas.json` at
 require a file served from the domain, and **neither file exists**. The Android
 claim has therefore never verified, which predates the iOS side being added.
 
-It currently fails in the worst available way. `pulsepay.com.ng` is the Railway
+It currently fails in the worst available way. `pulsepay.com.ng` is the hosted
 deployment of `artifacts/api-server`, and `serveStatic(app)` installs a catch-all
 that answers any unmatched path with `index.html`. So both well-known URLs return
 **HTTP 200 with HTML**, not 404. Android's verifier and Apple's CDN receive a

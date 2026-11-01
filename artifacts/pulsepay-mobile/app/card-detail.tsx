@@ -13,9 +13,13 @@ import {
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Feather } from '@expo/vector-icons';
+import { Feather, FontAwesome5 } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as Clipboard from 'expo-clipboard';
+import { MenuIcon } from '@/components/MenuList';
+import { OptionSheet } from '@/components/OptionSheet';
+import { appAlert } from '@/lib/appDialog';
+import { STATEMENT_PRESETS, lagosToday, presetRange, type StatementPresetId } from '@workspace/statement-period';
 import { useColors } from '@/hooks/useColors';
 import { api, ApiError, newIdempotencyKey } from '@/lib/api';
 import { describePinWeakness } from '@/lib/pinPolicy';
@@ -25,6 +29,7 @@ import { AppDialog, type DialogAction, type DialogTone } from '@/components/AppD
 import { PinStepUp } from '@/components/PinStepUp';
 import { CurrencyInput } from '@/components/CurrencyInput';
 import { Button } from '@/components/Button';
+import { CardFundResult, type CardFundOutcome } from '@/components/CardFundResult';
 import {
   computeFundPreview,
   formatCardAmount,
@@ -36,6 +41,7 @@ import { describeControlChange } from '@/lib/cardControlsSummary';
 import { formatReadableDate, formatReadableTime } from '@/lib/displayFormatters';
 import { PinPad } from '@/components/PinPad';
 import { MerchantMark } from '@/components/MerchantMark';
+import { CardOperationIcon } from '@/components/CardOperationIcon';
 import {
   merchantLocation,
   transactionTitle,
@@ -45,6 +51,7 @@ import {
 import type { Card, CardReveal, MerchantToken } from '@/lib/types';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import { CARD_SECTION_ROUTES } from '@/context/CardSessionContext';
+import { useSecureScreen } from '@/lib/secureScreen';
 
 interface WithdrawResult {
   card: Card;
@@ -86,12 +93,47 @@ function groupPan(pan?: string | null): string {
 }
 
 function CardDetailScreen() {
+  useSecureScreen('card-detail');
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
   const { cardId, intent } = useLocalSearchParams<{ cardId: string; intent?: string }>();
+  // Card activity is stated on the card's own statement, never on the account statement.
+  const [statementOpen, setStatementOpen] = useState(false);
+  const [statementBusy, setStatementBusy] = useState(false);
+  /*
+   * Emailed, like the account statement: the PDF goes to the address on the account and the app
+   * confirms it was sent. Nothing is downloaded to the phone.
+   */
+  const emailCardStatement = async (preset: StatementPresetId) => {
+    setStatementOpen(false);
+    const range = presetRange(preset, lagosToday());
+    if (!range || !cardId) return;
+    setStatementBusy(true);
+    try {
+      const sent = await api.post<{ sentTo?: string; period?: { label?: string } }>(
+        `/api/cards/${encodeURIComponent(String(cardId))}/statement`,
+        { startDate: range.startDate, endDate: range.endDate },
+      );
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setDialog({
+        tone: 'success',
+        title: 'Statement sent',
+        message: `Your card statement${sent?.period?.label ? ` for ${sent.period.label}` : ''} is on its way to ${sent?.sentTo ?? 'your email'}. It arrives as a PDF attachment.`,
+      });
+    } catch (err) {
+      setDialog({
+        tone: 'error',
+        title: 'Statement not sent',
+        message: err instanceof ApiError ? err.message : 'We could not send your card statement. Please try again.',
+      });
+    } finally {
+      setStatementBusy(false);
+    }
+  };
 
   const [mode, setMode] = useState<Mode>('detail');
+  const [fundOutcome, setFundOutcome] = useState<CardFundOutcome | null>(null);
   const [selectedTxId, setSelectedTxId] = useState<number | null>(null);
   const [fundAmount, setFundAmount] = useState('');
   const [withdrawAmount, setWithdrawAmount] = useState('');
@@ -256,6 +298,19 @@ function CardDetailScreen() {
         });
         return;
       }
+
+      // The success tick, the way a bank transfer confirms, instead of only a vibration.
+      const scheme = String(card?.cardType ?? '').trim().toUpperCase();
+      setFundOutcome({
+        status: 'success',
+        amountNgn: fundNgn,
+        amountUsd: isUsd ? fundPreview?.amountUsd ?? null : null,
+        rate: isUsd ? fxQ.data?.effectiveRate ?? null : null,
+        currency: isUsd ? 'USD' : 'NGN',
+        last4: (card?.maskedNumber ?? '').replace(/\D/g, '').slice(-4) || '••••',
+        network: scheme === 'VISA' || scheme === 'MASTERCARD' || scheme === 'VERVE' ? scheme : null,
+        at: new Date(),
+      });
     } catch (err: any) {
       if (handlePinFailure(err)) return;
       if (err instanceof ApiError && err.code === 'FX_RATE_CHANGED') {
@@ -723,6 +778,10 @@ function CardDetailScreen() {
     return () => sub.remove();
   }, [mode, cardPinStep, newCardPin]);
 
+
+  if (fundOutcome) {
+    return <CardFundResult outcome={fundOutcome} onDone={() => setFundOutcome(null)} />;
+  }
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
       <View style={[styles.header, { paddingTop: insets.top + 12, borderBottomColor: colors.border }]}>
@@ -822,8 +881,13 @@ function CardDetailScreen() {
                 {walletProvisioningOn && (
                   <View style={[styles.revealCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 }]}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                      <View style={{ width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: `${colors.primary}1F` }}>
-                        <Feather name="smartphone" size={17} color={colors.primary} />
+                      <View
+                        style={[styles.payMark, { borderColor: colors.border }]}
+                        accessibilityLabel={payName}
+                        testID="wallet-pay-mark"
+                      >
+                        {/* The brand's own mark, black on white, as wallet buttons are drawn. */}
+                        <FontAwesome5 brand name={Platform.OS === 'ios' ? 'apple-pay' : 'google-pay'} size={30} color="#000000" />
                       </View>
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text style={{ color: colors.foreground, fontSize: 15, fontWeight: '600' }}>Add to {payName}</Text>
@@ -1338,6 +1402,26 @@ function CardDetailScreen() {
                     />
                   )}
                   <SettingsRow
+                    icon="file-text"
+                    label="Card Statement"
+                    hint={statementBusy ? 'Sending your statement…' : 'Get this card\'s transactions by email as a PDF'}
+                    onPress={() => setStatementOpen(true)}
+                    disabled={statementBusy}
+                  />
+                  <OptionSheet
+                    visible={statementOpen}
+                    onDismiss={() => setStatementOpen(false)}
+                    title="Card statement"
+                    subtitle="We'll email it to you as a PDF"
+                    options={STATEMENT_PRESETS.filter((p) => p.id !== 'custom').map((p) => ({
+                      key: p.id,
+                      icon: 'calendar',
+                      label: p.label,
+                      onPress: () => void emailCardStatement(p.id),
+                    }))}
+                    testID="card-statement-sheet"
+                  />
+                  <SettingsRow
                     icon="help-circle"
                     label="Card Support"
                     hint="Get help with disputes, limits, and more"
@@ -1594,9 +1678,7 @@ function CardDetailScreen() {
                           },
                         ]}
                       >
-                        <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
-                          <Feather name="repeat" size={17} color={colors.primary} />
-                        </View>
+                        <MenuIcon name="repeat" />
                         <View style={{ flex: 1 }}>
                           <Text style={[styles.rowLabel, { color: colors.foreground }]}>
                             {token.merchantName}
@@ -1681,12 +1763,6 @@ function CardDetailScreen() {
                     {(txQ.data ?? []).map((tx, i, arr) => {
                       const title = transactionTitle(tx);
                       const ownOp = ownOperationLabel(tx);
-                      const ownOperationColor =
-                        ownOp?.icon === 'arrow-down-left'
-                          ? colors.credit
-                          : ownOp?.icon === 'arrow-up-right'
-                            ? colors.destructive
-                            : colors.mutedForeground;
                       const location = merchantLocation(tx);
                       const amount = Number(tx.amount);
                       const incoming = tx.type === 'CREDIT' || tx.status === 'REVERSED';
@@ -1727,20 +1803,9 @@ function CardDetailScreen() {
                         >
                           {}
                           {ownOp ? (
-                            <View
-                              style={{
-                                width: 40,
-                                height: 40,
-                                borderRadius: 12,
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                backgroundColor: `${ownOperationColor}1A`,
-                              }}
-                            >
-                              <Feather name={ownOp.icon} size={17} color={ownOperationColor} />
-                            </View>
+                            <CardOperationIcon icon={ownOp.icon} size={40} network={card?.cardType} />
                           ) : (
-                            <MerchantMark merchant={tx.merchant} title={title} size={40} />
+                            <MerchantMark merchant={tx.merchant} title={title} size={40} network={card?.cardType} />
                           )}
                           {}
                           <View style={{ flex: 1, minWidth: 0, marginLeft: 12, marginRight: 8 }}>
@@ -1796,6 +1861,7 @@ function CardDetailScreen() {
             {mode === 'transaction-detail' && (
               <CardTransactionDetail
                 tx={(txQ.data ?? []).find((t) => t.id === selectedTxId) ?? null}
+                network={card?.cardType}
                 onBack={goBack}
               />
             )}
@@ -1870,9 +1936,7 @@ function ToggleRow({
         disabled && { opacity: 0.6 },
       ]}
     >
-      <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
-        <Feather name={icon} size={17} color={colors.primary} />
-      </View>
+      <MenuIcon name={icon} />
       {}
       <View style={{ flex: 1, minWidth: 0, marginRight: 10 }}>
         <View style={styles.rowLabelLine}>
@@ -1947,9 +2011,7 @@ function SettingsRow({
       activeOpacity={0.7}
       accessibilityRole="button"
     >
-      <View style={[styles.rowIcon, { backgroundColor: `${tint}18` }]}>
-        <Feather name={icon} size={17} color={tint} />
-      </View>
+      <MenuIcon name={icon} tone={destructive ? 'destructive' : 'default'} />
       <View style={{ flex: 1 }}>
         <View style={styles.rowLabelLine}>
           <Text style={[styles.rowLabel, { color: destructive ? colors.destructive : colors.foreground }]}>
@@ -1982,9 +2044,12 @@ function SettingsRow({
 
 function CardTransactionDetail({
   tx,
+  network,
   onBack,
 }: {
   tx: CardTransaction | null;
+  /** The paying card's network, shown when the merchant has no logo. */
+  network?: string | null;
   onBack: () => void;
 }) {
   const colors = useColors();
@@ -2027,36 +2092,9 @@ function CardTransactionDetail({
       {}
       <View style={{ alignItems: 'center', gap: 6, paddingVertical: 18 }}>
         {ownOp ? (
-          <View
-            style={{
-              width: 52,
-              height: 52,
-              borderRadius: 16,
-              alignItems: 'center',
-              justifyContent: 'center',
-              backgroundColor: `${
-                ownOp.icon === 'arrow-down-left'
-                  ? colors.credit
-                  : ownOp.icon === 'arrow-up-right'
-                    ? colors.destructive
-                    : colors.mutedForeground
-              }1A`,
-            }}
-          >
-            <Feather
-              name={ownOp.icon}
-              size={22}
-              color={
-                ownOp.icon === 'arrow-down-left'
-                  ? colors.credit
-                  : ownOp.icon === 'arrow-up-right'
-                    ? colors.destructive
-                    : colors.mutedForeground
-              }
-            />
-          </View>
+          <CardOperationIcon icon={ownOp.icon} size={52} network={network} />
         ) : (
-          <MerchantMark merchant={tx.merchant} title={title} size={52} />
+          <MerchantMark merchant={tx.merchant} title={title} size={52} network={network} />
         )}
         <Text
           style={[
@@ -2205,7 +2243,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   back: { padding: 4 },
-  headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  headerTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17 },
   transactionHeaderTitle: {
     flex: 1,
     paddingHorizontal: 8,
@@ -2215,7 +2253,7 @@ const styles = StyleSheet.create({
   },
   content: { padding: 20, gap: 14 },
   pinStepContent: { flexGrow: 1, padding: 0, paddingBottom: 0, gap: 0 },
-  h2: { fontFamily: 'Outfit_700Bold', fontSize: 21, letterSpacing: -0.3 },
+  h2: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 21, letterSpacing: 0 },
   field: { gap: 6 },
   fieldLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, letterSpacing: 0.2 },
   subtle: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, marginTop: -8 },
@@ -2250,7 +2288,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   revealValue: {
-    fontFamily: 'Outfit_600SemiBold',
+    fontFamily: 'PlusJakartaSans_600SemiBold',
     fontSize: 15,
     flexShrink: 1,
     textAlign: 'right',
@@ -2300,9 +2338,10 @@ const styles = StyleSheet.create({
   transactionDetailAmount: {
     fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 30,
-    letterSpacing: -0.6,
+    letterSpacing: 0,
     marginTop: 4,
   },
+  payMark: { width: 52, height: 36, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
   rowIcon: { width: 36, height: 36, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
   rowLabelLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   rowLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
@@ -2320,11 +2359,11 @@ const styles = StyleSheet.create({
   explain: { padding: 14, borderWidth: StyleSheet.hairlineWidth },
   explainText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 18 },
 
-  pinExplainTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 14.5 },
+  pinExplainTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
   pinExplainBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18, marginTop: 3 },
 
   limitCard: { padding: 16, borderWidth: StyleSheet.hairlineWidth, gap: 6 },
-  limitLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  limitLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   limitHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 16, marginBottom: 4 },
 
   emptyCard: {
@@ -2333,7 +2372,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  emptyTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15, marginTop: 4 },
+  emptyTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15, marginTop: 4 },
   emptyBody: {
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 12.5,

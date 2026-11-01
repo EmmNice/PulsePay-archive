@@ -51,7 +51,7 @@ describe('the assistant no longer wears a stock chat glyph', () => {
   );
 
   it('renders the mark wherever the assistant speaks, and nowhere else', () => {
-    expect([...chat.matchAll(/<AssistMark/g)]).toHaveLength(3);
+    expect([...chat.matchAll(/<AssistMark/g)]).toHaveLength(4);
     expect(chat).toMatch(/name="user"/);
   });
 

@@ -1,6 +1,6 @@
 /*
- * A bank-rail credit from another PulsePay customer is recognised as a PulsePay transfer — only
- * when the server can prove it — and nothing about the money changes.
+ * A bank-rail credit from another PulsePay customer is labelled a PulsePay transfer only when the
+ * server can prove it, and the money is unaffected.
  *
  * Drives the real inbound pipeline (`processInboundEvent`: attribution, dedupe, fee, credit, then
  * origin) on in-process Postgres built from the full schema, with only the provider's confirmation

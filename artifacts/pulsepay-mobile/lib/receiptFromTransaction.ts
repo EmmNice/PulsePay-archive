@@ -10,6 +10,7 @@ import {
   txTitle,
 } from './transactionsLogic';
 import type { ReceiptData } from './receipt';
+import { markForTransaction, type CounterpartyMarkSpec } from './counterpartyMark';
 
 export interface ReceiptOwner {
   accountName?: string | null;
@@ -30,7 +31,10 @@ export interface ReceiptSource {
   availableBalanceAfter?: string | number | null;
   counterpartyName?: string | null;
   counterpartyBank?: string | null;
+  counterpartyBankLogoUrl?: string | null;
+  counterpartyIsPulsePay?: boolean | null;
   counterpartyAccountNumber?: string | null;
+  displayTitle?: string | null;
   meterToken?: string | null;
 }
 
@@ -52,6 +56,7 @@ export function buildTransactionReceipt(
     statusTone: status.tone,
     reference: mainReference,
     createdAt: tx.createdAt ?? null,
+    mark: markForTransaction(tx),
     accountName: receiptShowsSender(tx.type, meta.direction === 'out')
       ? owner.accountName ?? null
       : null,
@@ -100,6 +105,8 @@ export function buildTransferReceipt(
   payload: TransferReceiptPayload,
   owner: ReceiptOwner = {},
   note?: string | null,
+  /** The recipient's bank logo, or PulsePay's mark, which the send screen knows. */
+  mark?: CounterpartyMarkSpec | null,
 ): ReceiptData {
   const recipient = String(payload.recipient ?? '').trim();
   const fee = payload.fee == null ? 0 : parseAmount(payload.fee);
@@ -114,6 +121,7 @@ export function buildTransferReceipt(
     statusTone: status.tone,
     reference: payload.reference ?? null,
     createdAt: payload.timestamp ?? null,
+    mark: mark ?? null,
     accountName: receiptShowsSender(payload.type ?? 'transfer', true)
       ? owner.accountName ?? null
       : null,

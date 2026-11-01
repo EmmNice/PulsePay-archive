@@ -238,7 +238,10 @@ describe("POST /api/transfers/external", () => {
     expect(start, "the external transfer route was not found").toBeGreaterThan(-1);
     const end = ROUTES.indexOf('app.get("/api/transfers/history"', start);
     expect(end, "could not find the end of the external transfer handler").toBeGreaterThan(start);
-    return codeOnly(ROUTES.slice(start, end));
+    // The debit, dispatch and reversal now live in transfers/externalCore.ts, shared with
+    // scheduled transfers; the route calls it. Read both as one handler.
+    const core = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "transfers", "externalCore.ts"), "utf8");
+    return codeOnly(ROUTES.slice(start, end)) + codeOnly(core);
   })();
 
   it("passes the resolved account name to the disbursement", () => {
@@ -377,7 +380,9 @@ describe("the reconciler hands the approver the provider's own words", () => {
     const notifier = code.match(/async function notifyAdminsTransferNeedsRefund\(/g) ?? [];
     expect(notifier, "one notifier, or the copy can drift again").toHaveLength(1);
 
-    const calls = code.match(/notifyAdminsTransferNeedsRefund\(/g) ?? [];
+    // One call site moved into transfers/externalCore.ts with the dispatch; the route injects it.
+    const core = codeOnly(require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "transfers", "externalCore.ts"), "utf8"));
+    const calls = (code + core).match(/notifyAdminsTransferNeedsRefund\(/g) ?? [];
     expect(calls.length, "declaration plus both call sites").toBe(3);
 
     const fn = code.slice(

@@ -245,7 +245,7 @@ const styles = StyleSheet.create({
   linkCard: { flexDirection: 'row', alignItems: 'center' },
   tile: { width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
   smallTile: { width: 30, height: 30, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  cardTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
+  cardTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 16 },
   cardBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, lineHeight: 20 },
   sectionLabel: {
     fontFamily: 'PlusJakartaSans_600SemiBold',

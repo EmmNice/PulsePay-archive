@@ -70,7 +70,8 @@ describe("shared support triage workflow", () => {
     expect(assistantReply).not.toHaveBeenCalled();
     expect(result).toMatchObject({ escalationCreated: false, session: { status: "AI_ACTIVE" } });
     expect(result.triage.humanRequested).toBe(true);
-    expect(result.reply).toContain("Briefly tell me what you need help with");
+    expect(result.reply).toContain("pass you to someone on our support team");
+    expect(result.reply).toContain("what do you need help with?");
   });
 
   it("suppresses a model sentinel until the persisted minimum record is ready", async () => {
@@ -84,8 +85,9 @@ describe("shared support triage workflow", () => {
     const first = await turn(session.id, "My transfer is pending and I need help");
     expect(first.escalationCreated).toBe(false);
     expect(first.reply).not.toContain("HANDOVER");
-    expect(first.reply).toContain("verified knowledge-base answer");
-    expect(first.reply).toContain("transaction or case reference");
+    expect(first.reply).not.toMatch(/knowledge.base/i);
+    expect(first.reply).toContain("Let me get the details");
+    expect(first.reply).toContain("transaction reference");
 
     await turn(session.id, "reference unavailable");
     const done = await turn(session.id, "I want the transfer completed or the delay explained");
@@ -171,7 +173,7 @@ describe("shared support triage workflow", () => {
     ]);
     expect(results.filter((result) => result.escalationCreated)).toHaveLength(1);
     const finalReplies = (await store.messagesSince(session.id)).filter((message) =>
-      message.author === "assistant" && message.text.includes("professional support queue"));
+      message.author === "assistant" && message.text.includes("passed this to our support team"));
     expect(finalReplies).toHaveLength(1);
   });
 

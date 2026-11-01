@@ -1,4 +1,3 @@
-import { redactForModel } from "../../ai/redact.js";
 import { findCategory, findIssue, SUPPORT_CATEGORIES } from "../taxonomy.js";
 import type { EscalationPriority } from "./store.js";
 
@@ -42,6 +41,7 @@ const CATEGORY_PATTERNS: Array<{ category: string; issueType: string; pattern: R
   { category: "transfer", issueType: "transaction_failed", pattern: /\btransfer\b.{0,35}\b(?:failed|declined|debited)\b/i },
   { category: "transfer", issueType: "transaction_reversed", pattern: /\btransfer\b.{0,35}\b(?:reversed|reversal)\b/i },
   { category: "transfer", issueType: "delayed", pattern: /\btransfer\b.{0,35}\b(?:pending|delayed|taking too long)\b/i },
+  { category: "payment", issueType: "pending", pattern: /\b(?:airtime|data|electricity|cable|dstv|gotv|recharge|top[- ]?up|purchase|bill)\b.{0,45}\b(?:pending|processing|stuck|delayed|taking too long)\b|\b(?:pending|stuck)\b.{0,30}\b(?:airtime|data|electricity|cable|purchase|recharge)\b/i },
   { category: "payment", issueType: "not_delivered", pattern: /\b(?:airtime|data|electricity|payment)\b.{0,45}\b(?:not delivered|not received|missing)\b/i },
   { category: "payment", issueType: "transaction_failed", pattern: /\bpayment\b.{0,35}\b(?:failed|debited)\b/i },
   { category: "payment", issueType: "token_missing", pattern: /\b(?:electricity|meter)\b.{0,25}\btoken\b.{0,25}\b(?:missing|not received)\b/i },
@@ -60,7 +60,7 @@ const CATEGORY_PATTERNS: Array<{ category: string; issueType: string; pattern: R
 const CATEGORY_FALLBACKS: Array<{ category: string; pattern: RegExp }> = [
   { category: "security", pattern: /\b(?:security|fraud|hack|compromis|unauthori[sz]ed)\b/i },
   { category: "transfer", pattern: /\b(?:transfer|recipient|beneficiary)\b/i },
-  { category: "payment", pattern: /\b(?:airtime|data bundle|electricity|payment)\b/i },
+  { category: "payment", pattern: /\b(?:airtime|data(?: bundle| purchase| plan)?|electricity|cable|recharge|top[- ]?up|payment)\b/i },
   { category: "card", pattern: /\bcard\b/i },
   { category: "wallet", pattern: /\b(?:wallet|balance|funding|account number)\b/i },
   { category: "bills", pattern: /\b(?:bill|subscription)\b/i },
@@ -71,14 +71,41 @@ const CATEGORY_FALLBACKS: Array<{ category: string; pattern: RegExp }> = [
 
 const HUMAN_REQUEST = /\b(?:speak|talk|chat|connect|transfer|hand(?:\s+)?over|escalate)\s+(?:me\s+)?(?:to|with)?\s*(?:a\s+|an\s+)?(?:human|person|agent|representative|support specialist|customer service)|\b(?:human|live agent|real person|support agent|customer service representative)\b/i;
 const URGENT = /\b(?:fraud|scam(?:med)?|hack(?:ed)?|compromis(?:e|ed)|account takeover|unauthori[sz]ed|not mine|stolen account)\b|\bi did(?:\s+not|n't)\s+(?:make|authori[sz]e)\s+(?:(?:this|that|the)\s+)?(?:transaction|transfer|payment|charge|debit)\b/i;
-const UNAVAILABLE_REFERENCE = /\b(?:do not|don't|dont|cannot|can't|cant)\s+(?:have|find|see|access)\s+(?:the\s+)?(?:transaction\s+)?(?:reference|ref)|\b(?:reference|ref)\s+(?:is\s+)?(?:unavailable|missing|unknown|not available)|\bno\s+(?:transaction\s+)?(?:reference|ref)\b/i;
+const UNAVAILABLE_REFERENCE = /\b(?:i\s+)?(?:do not|don't|don’t|dont)\s+(?:have|know)\s+(?:it|one|that)\b|\b(?:do not|don't|dont|cannot|can't|cant)\s+(?:have|find|see|access)\s+(?:the\s+)?(?:transaction\s+)?(?:reference|ref)|\b(?:reference|ref)\s+(?:is\s+)?(?:unavailable|missing|unknown|not available)|\bno\s+(?:transaction\s+)?(?:reference|ref)\b/i;
 const NOT_APPLICABLE_REFERENCE = /\b(?:reference|ref)\s+(?:is\s+)?(?:not applicable|n\/?a)|\b(?:not applicable|n\/?a)\s+(?:for\s+)?(?:the\s+)?(?:reference|ref)\b/i;
 const TROUBLESHOOTING = /\b(?:i\s+)?(?:already\s+)?(?:tried|checked|restarted|updated|waited|retried|contacted|followed|confirmed|cleared|reinstalled)|\b(?:not tried anything|tried nothing|no troubleshooting)\b/i;
 const ISSUE_LANGUAGE = /\b(?:failed|failing|pending|missing|wrong|declined|blocked|locked|charged|debited|refund|reversal|problem|issue|error|cannot|can't|cant|didn't|did not|not received|not working|stolen|fraud|hack|compromis|unauthori[sz]ed)\b/i;
 const EXPECTATION = /\b(?:i (?:want|would like)\s+(?!(?:a\s+)?(?:human|agent|person|help|support)\b)|i need (?:the|my|this)\s+(?!help\b)|please (?!help\b)|(?:can|could) you (?!help\b))[^.!?\n]{2,160}/i;
 
+/** A Luhn-valid 13–19 digit run: a payment card number. */
+function looksLikeCardNumber(digits: string): boolean {
+  if (digits.length < 13 || digits.length > 19) return false;
+  let sum = 0;
+  for (let i = 0; i < digits.length; i++) {
+    let d = Number(digits[digits.length - 1 - i]);
+    if (i % 2 === 1) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    sum += d;
+  }
+  return sum % 10 === 0;
+}
+
+/*
+ * What a support chat keeps of what the customer typed.
+ *
+ * Everything the customer supplies to get help stays readable to the agent: account numbers, phone
+ * numbers, amounts, transaction references, names. Only secrets go: PINs, OTPs, passwords, tokens,
+ * CVVs, and full card numbers (which we may not store, and never need to see; the last four stay).
+ */
 export function redactSupportText(value: string, max = 5000): string {
-  let text = redactForModel(String(value ?? "")).text;
+  let text = String(value ?? "")
+    .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "[redacted]")
+    .replace(/\d(?:[\d\s-]{11,})\d/g, (match) => {
+      const digits = match.replace(/\D/g, "");
+      return looksLikeCardNumber(digits) ? `[card ending ${digits.slice(-4)}]` : match;
+    });
   text = text.replace(
     /\b(pin|otp|one[- ]time (?:password|code)|password|passcode|access token|auth token|token|cvv|cvc)\b\s*(?:(is|was|of|:|=)\s*)?([A-Za-z0-9._~+/=-]{3,})/gi,
     (match, label: string, separator: string | undefined, candidate: string) => {
@@ -87,10 +114,23 @@ export function redactSupportText(value: string, max = 5000): string {
       if (/^(?:locked|blocked|missing|unknown|unavailable|reset|forgot|failed|failing|received|expired|not)$/i.test(candidate)) {
         return match;
       }
+      // Without an explicit ":" or "=", only redact something that looks like a secret (it has a
+      // digit or symbol). "tap Reset password and follow the code" and "your PIN for transfers"
+      // are instructions, not credentials.
+      const explicit = separator === ":" || separator === "=";
+      if (!explicit && /^[A-Za-z]+$/.test(candidate)) {
+        return match;
+      }
       return `${label}${separator ? ` ${separator}` : ""} [redacted]`;
     },
   );
-  text = text.replace(/\s+/g, " ").trim();
+  // Keep paragraph breaks so a question asked after an explanation reads as its own line.
+  text = text
+    .replace(/\r\n?/g, "\n")
+    .replace(/[^\S\n]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
   return text.slice(0, max);
 }
 
@@ -301,17 +341,17 @@ export function nextCollectionPrompt(state: TriageState): string {
   const next = requiredMissing(state)[0] ?? null;
   switch (next) {
     case "category":
-      return "Briefly tell me what you need help with, such as a transfer, payment, card, wallet, account, KYC, or security issue.";
+      return "What do you need help with? For example a transfer, airtime or data, your card, your wallet, or your account.";
     case "reference":
-      return "Share the relevant transaction or case reference. If you cannot access one or it does not apply, say “reference unavailable” or “not applicable”.";
+      return "Do you have the transaction reference? It's on the receipt. If you don't have it, that's fine, just let me know.";
     case "description":
-      return "In one or two sentences, tell me what happened and what you expected to happen.";
+      return "Can you tell me briefly what happened, and what you expected to happen?";
     case "troubleshooting":
-      return "What have you already tried? If you have not tried anything yet, say that.";
+      return "Have you tried anything so far to fix it?";
     case "expected_resolution":
-      return "What outcome would you like from the support team?";
+      return "What would you like us to do to put this right?";
     default:
-      return "Thank you — I have the details needed for professional review.";
+      return "Thanks, I have everything I need.";
   }
 }
 

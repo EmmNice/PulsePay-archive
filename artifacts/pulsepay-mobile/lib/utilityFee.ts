@@ -3,8 +3,8 @@ import type { UtilityCharge } from '@workspace/money-rules';
 /**
  * The itemised rows a checkout sheet shows for a utility payment.
  *
- * Presentation only. The arithmetic — bill plus fee, in kobo, and whether a total can be quoted at all
- * — is `utilityCharge` / `canQuoteTotal` in `@workspace/money-rules`, shared with web.
+ * Presentation only. The arithmetic (bill plus fee, in kobo, and whether a total can be quoted) is
+ * `utilityCharge` / `canQuoteTotal` in `@workspace/money-rules`, shared with web.
  */
 export function utilityFeeRows(
   charge: UtilityCharge,

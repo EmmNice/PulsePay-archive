@@ -1,6 +1,5 @@
 import { FIN_IDENTITY, buildFinVoiceStandard } from "./finVoice.js";
-// The Vault rules Fin states are rendered from the constants the product enforces, so a change to
-// the penalty rate or the hold window cannot leave Fin quoting last quarter's terms to a customer.
+// Vault terms in the prompt come from the enforced constants, so a rate or hold change updates Fin too.
 import {
   VAULT_EARLY_BREAK_PENALTY_LABEL,
   VAULT_EARLY_BREAK_PENALTY_RATE,
@@ -11,14 +10,14 @@ import {
   SUBSCRIPTION_BILLER_KINDS,
   SUBSCRIPTION_CREATABLE_KINDS,
 } from "../../subscriptions/billerTarget.js";
+// Money Manager terms in the guide come from the enforced constants too.
+import { MAX_SALARY_RULES, MIN_SALARY_AMOUNT, SALARY_DAY_TOLERANCE } from "../../moneyManager/salary.js";
+import { BILL_CATEGORIES, BILL_FREQUENCIES } from "../../moneyManager/bills.js";
+import { MAX_BILLS, MAX_CUSTOM_CATEGORIES } from "../../moneyManager/limits.js";
 
 /**
- * What PulsePay sells, in the customer's words, derived from the product's own lists.
- *
- * Fin had no idea what the catalogue was, so it filled the gap with what a fintech usually offers and
- * told a customer about Netflix. There is no Netflix. Generating this from
- * `SUBSCRIPTION_BILLER_KINDS` means the prompt cannot describe a product that does not exist, and
- * cannot miss one that gets added.
+ * What PulsePay sells, in the customer's words, derived from `SUBSCRIPTION_BILLER_KINDS` so the
+ * prompt never lists a product that does not exist (there is no Netflix) or misses a new one.
  */
 const PRODUCT_WORDS: Readonly<Record<string, string>> = {
   airtime: "airtime",
@@ -39,6 +38,7 @@ import type { VaultsContext } from "../../fin/vaultContext.js";
 import type { SubscriptionsContext } from "../../fin/subscriptionContext.js";
 import type { BalanceReconciliation, DailyBalanceChange } from "../../fin/balanceChange.js";
 import type { MonthlyHistory } from "../../fin/monthlyHistory.js";
+import type { MoneyManagerContext } from "../../moneyManager/finContext.js";
 
 export interface PeriodTotals {
   label: string;
@@ -191,21 +191,12 @@ export interface FinancialContext {
   /** Per-day balance movement across the end-of-day snapshots. */
   dailyChanges?: DailyBalanceChange[];
 
-  /**
-   * Actions the customer confirmed recently, with what the backend reported.
-   *
-   * Without this Fin has no idea what it just helped them do. A customer deleted three goals, watched
-   * three buttons turn to Done, then asked "is my goal deleted?" and was told "neither is deleted" —
-   * true of the two that remained, and no answer at all to what they asked.
-   */
+  /** Actions the customer confirmed recently, with what the backend reported, so Fin knows what it just did. */
   completedActions?: Array<{ kind: string; message: string; at: string }>;
 
   /**
-   * Earlier conversations, so opening a new chat does not wipe Fin's memory.
-   *
-   * History is stored per conversation, so a customer who worked something out on Monday found Fin
-   * knew nothing about it on Tuesday. Each entry carries the subject and the last exchange — the
-   * question being resolved and the answer it reached.
+   * Earlier conversations, since history is stored per conversation.
+   * Each entry carries the subject and the last question and answer.
    */
   priorConversations?: Array<{
     title: string;
@@ -215,14 +206,12 @@ export interface FinancialContext {
   }>;
 
   /**
-   * Month-by-month totals going back further than the transaction window.
-   *
-   * Fin's ledger read starts at the beginning of last month, so its whole view was about eight weeks
-   * and every answer was anchored to "this month" or "last month". Anything an adviser would actually
-   * say — what a normal month costs, whether it is rising, whether one month was unusual — needs more
-   * than two data points.
+   * Month-by-month totals going back further than the transaction window, which starts at the
+   * beginning of last month. Needed for typical-month, trend and outlier answers.
    */
   monthlyHistory?: MonthlyHistory;
+  /** Safe-to-spend, salary plan, tracked bills and insights from Money Manager. */
+  moneyManager?: MoneyManagerContext;
 
   turnInstructions?: string[];
 
@@ -456,12 +445,8 @@ function formatPlanning(ctx: FinancialContext): string {
               ` most recent ones and that there are others.\n`
             : "") +
           /*
-           * The three facts a customer is actually asking for.
-           *
-           * "Find the receipt where I wrote food" is never a request for a row. It is "who did that
-           * money go to, at which bank, and when" — so the answer has to lead with those, and the
-           * model has to be told which of them it is holding. Listing a name and a time and then
-           * saying "check your transaction history for the details" is the failure this prevents.
+           * A customer searching for a payment wants who received it, at which bank, and when, so
+           * the answer leads with those instead of pointing to the transaction history.
            */
           `Each line above carries the date, the time of day in Lagos time, the amount, the` +
           ` status, and — where PulsePay recorded one — who was on the other side and their bank.\n` +
@@ -618,12 +603,10 @@ function formatPlanning(ctx: FinancialContext): string {
       ` If a button or a link is offered this turn you will be told so below; say what it does and` +
       ` stop. If none is offered, ask the one thing missing rather than describing the whole remedy —` +
       ` and the missing thing is never how often, which is not yours to collect.` +
-      `\nTHERE IS NO GOALS SCREEN IN THE APP. Goals are not listed, shown or edited anywhere outside` +
-      ` this conversation, so never tell a customer to "check your goals screen", to open a goals` +
-      ` section, or to look at them somewhere else — there is nowhere to look, and sending them to` +
-      ` hunt for it is worse than saying nothing. You are the only place these exist. If they want one` +
-      ` removed, that is something you can offer.` +
-      (ctx.goals?.some((g) => g.saved === null && !g.achieved)
+      `\nGOALS ARE ALSO ON THE MONEY MANAGER SAVINGS GOALS SCREEN, where the customer can see them,` +
+      ` create one and remove one. A goal shows progress only when it is linked to a Vault. If they` +
+      ` want one removed, that is something you can offer.` +
+(ctx.goals?.some((g) => g.saved === null && !g.achieved)
         ? `\nSOME OF THESE GOALS TRACK NOTHING. A goal with no Vault linked is a written-down` +
           ` intention: it records the target and measures no progress. If the customer asks for help` +
           ` reaching one, do NOT suggest recording the goal again — it is already recorded, and a` +
@@ -676,12 +659,9 @@ function formatPlanning(ctx: FinancialContext): string {
 }
 
 /**
- * Itemised fees.
- *
- * The total here is the same arithmetic as the Fees and charges category, so the two cannot
- * disagree. The block's real work is the `typeEstablished` distinction: a charge whose type the
- * ledger does not record must be given as an amount and a date with the type named as missing,
- * because a plausible-sounding reason for taking someone's money is worse than no reason.
+ * Itemised fees. The total uses the same arithmetic as the Fees and charges category.
+ * When `typeEstablished` is false, the charge is given as amount and date with the type stated as
+ * unknown, never a guessed reason.
  */
 function formatFees(ctx: FinancialContext): string {
   if (!ctx.fees) return "";
@@ -772,14 +752,8 @@ function formatFees(ctx: FinancialContext): string {
 }
 
 /**
- * Vaults the customer withdrew from a while ago, shown only because they asked.
- *
- * These are absent from every other turn. A vault emptied months ago holds nothing and its plan is
- * over, so listing it beside the live ones made every savings answer noisier and occasionally led Fin
- * to report a ₦0 balance on something the customer had finished with.
- *
- * The block is emphatic about what it is for, because the risk of showing it at all is that the model
- * folds it back into the general picture on the next question.
+ * Vaults withdrawn from a while ago, included only on turns where the customer asks about them.
+ * The text keeps them separate so they are not mixed into general savings answers.
  */
 function formatArchivedVaults(
   v: NonNullable<FinancialContext["vaults"]>,
@@ -811,11 +785,8 @@ function formatArchivedVaults(
 }
 
 /**
- * Vaults and Auto Fund.
- *
- * Split deliberately into what is CONFIGURED and what has HAPPENED, because the failure this
- * block exists to prevent is reading three Friday contributions as "your Auto Fund is every
- * Friday" after the customer moved it to Monday.
+ * Vaults and Auto Fund, split into current configuration and past contributions so past Friday
+ * contributions are not read as the schedule after it moved to Monday.
  */
 function formatVaults(ctx: FinancialContext): string {
   if (!ctx.vaults) return "";
@@ -966,10 +937,8 @@ function formatVaults(ctx: FinancialContext): string {
 }
 
 /**
- * Recurring payments, with the lifecycle state carried through.
- *
- * SCHEDULED PAYMENTS above is the 45-day collection horizon and feeds the cash-flow arithmetic.
- * This block is the register: everything, in whatever state, including the ones that have stopped.
+ * Every recurring payment in any lifecycle state, including stopped ones.
+ * SCHEDULED PAYMENTS is the separate 45-day horizon used for cash flow.
  */
 function formatRecurringPayments(ctx: FinancialContext): string {
   if (!ctx.recurringPayments) return "";
@@ -1036,12 +1005,7 @@ function formatRecurringPayments(ctx: FinancialContext): string {
   );
 }
 
-/**
- * Balance movement, reconciled.
- *
- * The residual is the point. An explanation that covers part of the change and says so is worth
- * more than a complete-sounding one that quietly absorbs the gap.
- */
+/** Balance movement, reconciled, with any unexplained residual stated rather than absorbed. */
 function formatBalanceChange(ctx: FinancialContext): string {
   const money = (n: number) => formatMoney(n, ctx.currency);
   const blocks: string[] = [];
@@ -1114,10 +1078,105 @@ function formatBalanceChange(ctx: FinancialContext): string {
 }
 
 /**
- * Month by month, so Fin can answer over a horizon longer than four weeks.
- *
- * Averages and extremes are computed from COMPLETE months only — including the month still running
- * would report a falling trend to anyone who asks on the 3rd.
+ * Money Manager: safe-to-spend, the salary plan, tracked bills and insights, all calculated by
+ * moneyManager/ from the customer's records.
+ */
+function formatMoneyManager(ctx: FinancialContext): string {
+  const m = ctx.moneyManager;
+  if (!m) return "";
+  const money = (n: number) => formatMoney(n, ctx.currency);
+  const s = m.safeToSpend;
+  const lines: string[] = [];
+
+  lines.push(
+    `Safe to spend: ${money(s.amount)} until ${s.windowEnds}` +
+      `${s.endsAtPayday ? " (the day before next payday)" : " (the next 30 days; there is no salary plan)"},` +
+      ` about ${money(s.perDay)} a day for ${s.daysLeft} day${s.daysLeft === 1 ? "" : "s"}.` +
+      ` Already promised in that time: bills ${money(s.reserved.bills)}, recurring payments ${money(s.reserved.subscriptions)},` +
+      ` automatic savings ${money(s.reserved.savings)}, kept aside from salary ${money(s.reserved.setAside)}.` +
+      (s.shortfall > 0 ? ` The balance is ${money(s.shortfall)} SHORT of what is promised.` : ""),
+  );
+
+  const sal = m.salary;
+  if (sal.hasPlan) {
+    const splits = sal.splits.length
+      ? sal.splits.map((x) => `${x.label} ${money(x.amount)} (${x.destination === "vault" ? "into a Vault" : "kept aside in the wallet"})`).join(", ")
+      : "no splits set";
+    lines.push(
+      `Salary plan: about ${money(sal.expectedAmount ?? 0)} on day ${sal.expectedDay} of the month` +
+        `${sal.employerName ? ` from ${sal.employerName}` : ""}. Next payday ${sal.nextPayday}.` +
+        ` Split: ${splits}; ${money(sal.leftToSpend ?? 0)} left to spend.` +
+        ` Automatic splitting is ${sal.automatic ? "ON" : "OFF (the customer confirms each salary)"}.` +
+        ` These split figures are the PLAN, worked out on the usual amount.`,
+    );
+    if (sal.lastSalary) {
+      const done = sal.lastSalary.splits.length
+        ? sal.lastSalary.splits
+            .map((x) => `${x.label} ${money(x.amount)} ${x.status === "moved" ? "moved into a Vault" : x.status === "set_aside" ? "kept aside in the wallet" : `NOT done (${x.status.replace("_", " ")})`}`)
+            .join(", ")
+        : "nothing split yet";
+      lines.push(
+        `Last salary, ACTUAL: ${money(sal.lastSalary.amount)} received ${sal.lastSalary.receivedAt}. What happened to it: ${done}.` +
+          ` Left to spend from it: ${money(sal.lastSalary.leftToSpend)}.` +
+          ` When asked how a salary was split, quote these ACTUAL figures, not the plan.`,
+      );
+    }
+  } else {
+    lines.push(
+      `Salary plan: none set up.` +
+        (sal.suggestion
+          ? ` The records show regular payments from ${sal.suggestion.payerName} of about ${money(sal.suggestion.typicalAmount)} around day ${sal.suggestion.typicalDay}, which looks like a salary.`
+          : ""),
+    );
+  }
+
+  lines.push(
+    m.bills.length
+      ? `Tracked bills:\n` +
+          m.bills.map((b) => `- ${b.name}: ${money(b.amount)} ${b.frequency}, next due ${b.dueDate} (${b.state.replace("_", " ")})`).join("\n")
+      : `Tracked bills: none.`,
+  );
+
+  if (m.customBudgets.length) {
+    lines.push(
+      `Their own categories this month:\n` +
+        m.customBudgets
+          .map((c) => `- ${c.name}: spent ${money(c.spent)}${c.limit ? ` of a ${money(c.limit)} budget` : ""}`)
+          .join("\n"),
+    );
+  }
+
+  if (m.categoryHistory.rows.length) {
+    const months = m.categoryHistory.months;
+    const current = months.at(-1);
+    lines.push(
+      `Spending by category, month by month (${current} is THIS month and still running):\n` +
+        m.categoryHistory.rows
+          .map(
+            (r) =>
+              `- ${r.label}: ` +
+              r.byMonth.map((v, i) => `${months[i]}${i === months.length - 1 ? " (this month so far)" : ""} ${money(v)}`).join(", ") +
+              `; total for the three months ${money(r.total)}`,
+          )
+          .join("\n") +
+        `\nAnswer "this month" from the (this month so far) figure and "the last three months" from the total. Never add the months up yourself, and never present the total as one month.`,
+    );
+  }
+
+  if (m.insights.length) {
+    lines.push(`Observations, already calculated:\n` + m.insights.map((i) => `- ${i.title}: ${i.body}`).join("\n"));
+  }
+
+  return (
+    `## MONEY MANAGER — already calculated, read these figures directly\n${lines.join("\n")}\n` +
+    `When they ask how much they can spend, what is left till payday, or whether they can afford something this month, answer from Safe to spend and name what is already promised.\n` +
+    `Setting up or changing the salary split, and turning automatic splitting on, are done on the Money Manager salary screen with their PIN. Never say you have changed it.`
+  );
+}
+
+/**
+ * Month-by-month history. Averages and extremes use complete months only, since the running month
+ * would look like a fall early in the month.
  */
 function formatMonthlyHistory(ctx: FinancialContext): string {
   const h = ctx.monthlyHistory;
@@ -1176,6 +1235,7 @@ function formatMonthlyHistory(ctx: FinancialContext): string {
 function planningSection(ctx: FinancialContext): string {
   const body = [
     formatMonthlyHistory(ctx),
+    formatMoneyManager(ctx),
     formatPlanning(ctx),
     formatBalanceChange(ctx),
     formatFees(ctx),
@@ -1188,21 +1248,8 @@ function planningSection(ctx: FinancialContext): string {
 }
 
 /**
- * How Pulse Vault actually works.
- *
- * ## Why this is in the prompt at all
- *
- * Fin could read a customer's Vault balances and schedules but knew nothing about the product's
- * TERMS, so questions like "what happens if I take it out early" or "how much do I lose" were either
- * refused or answered from whatever the model assumed a savings product charges. Both are bad: the
- * first is unhelpful about money the customer holds, and the second invents a fee.
- *
- * ## Why it is generated from the constants
- *
- * Every figure below is interpolated from the values the product enforces — `policy.ts` and
- * `payoutPolicy.ts` — rather than typed out. A hardcoded "2.5%" would keep being stated confidently
- * after somebody changed the rate, which is the worst failure available here: a specific, wrong
- * number about a penalty. If the rate changes, this text changes with it.
+ * Pulse Vault terms (early break, penalty, hold), so Fin can answer product questions without
+ * inventing fees. Every figure comes from `policy.ts` and `payoutPolicy.ts`, never hardcoded.
  */
 function vaultRules(): string {
   return `## HOW PULSE VAULT WORKS — the product's actual terms
@@ -1218,7 +1265,7 @@ WITHDRAWING IS NOT INSTANT, AND THAT IS DELIBERATE. A withdrawal is held for ${V
 
 NO INTEREST. A Vault pays nothing. No interest, no yield, no return — the lock is the entire product. It holds money still so it does not get spent; it does not make it grow. Never quote a rate, never state or imply a return, and never work out what a Vault will be "worth" later — the answer is the same amount that went in, less any early-break fee. If a customer asks what they will earn, tell them plainly: nothing, and that is what a Vault is for.
 
-AUTO FUND. A Vault can have a schedule that moves a fixed amount in automatically — daily, weekly on a chosen weekday, or monthly on a chosen day from 1 to 28. Monthly stops at 28 because 29, 30 and 31 do not exist in every month. A schedule can be paused, resumed or cancelled, and pausing it keeps it intact. Setting one up, changing it or stopping it happens on the Vault screen and takes the customer's transaction PIN — it is not something you do, and not something you ask them for the details of. You may explain how it works, because that is what this paragraph is for; you may not collect a frequency or a day.
+AUTO FUND. A Vault can have a schedule that moves a fixed amount in automatically — daily, weekly on a chosen weekday, or monthly on any chosen day from 1 to 31. In a month without that day (for example the 31st in April or February), it goes on the last day of the month. A schedule can be paused, resumed or cancelled, and pausing it keeps it intact. Setting one up, changing it or stopping it happens on the Vault screen and takes the customer's transaction PIN — it is not something you do, and not something you ask them for the details of. You may explain how it works, because that is what this paragraph is for; you may not collect a frequency or a day.
 
 WHAT A VAULT IS NOT. It is not an investment account, not a savings account that pays out, and not a fixed-term deposit with a guaranteed return. Do not describe it as any of those, do not promise a return, and do not compare it to products PulsePay does not offer. The Vault screen tells customers "no interest, no returns — the lock is the point", and you must never say anything a customer could read as contradicting that.
 
@@ -1236,6 +1283,48 @@ Two things that are easy to confuse, and must not be:
 If a customer's own subscription happens to be NAMED after something else, read the name back as they wrote it — that is their label on a TV or electricity bill. Do not conclude from the name that PulsePay sells that service.
 
 ONE THING TO BE CAREFUL WITH. ${VAULT_EARLY_BREAK_PENALTY_LABEL} and ${VAULT_PAYOUT_HOLD_MINUTES} minutes are the current terms as this conversation runs. State them as the terms, not as a promise about the future, and never invent a fee, a minimum, a maximum or a notice period that is not written here.`;
+}
+
+/**
+ * How Money Manager works and how to help someone plan it. Fin is the customer's financial adviser,
+ * so explaining this planning tool, and walking a confused customer through setting it up, is
+ * squarely its job (finVoice.ts carves it out of "unrelated parts of the app").
+ */
+function moneyManagerGuide(): string {
+  const billCats = BILL_CATEGORIES.map((c) => c.label).join(", ");
+  const example = 200_000;
+  const ex = (pct: number) => formatMoney((example * pct) / 100, "NGN");
+  return `## MONEY MANAGER — what it is, how to set it up, and how to help someone plan it
+Money Manager is PulsePay's planning tool. On the app it is opened from the Services tab, in the Money section, under "Money Manager" (on the web, Money Manager in the menu). Its home screen shows, from the top: Safe to spend, Smart salary, the month's money in and out (with Analytics), My budget, Bills, Savings goals and Insights.
+
+You are this customer's financial adviser, so explaining Money Manager and helping them plan it is part of your job, not a support question. Many customers open it, see a lot of sections and do not know where to start. Help them like a patient friend who is good with money: plain words, their own naira figures, one step at a time.
+
+WHAT EACH PART DOES, AND HOW IT IS SET UP (exact names on the screen):
+- SAFE TO SPEND. Worked out for them: what is in the wallet minus what is already promised (bills due, subscriptions, savings and money kept aside). Nothing to set up; it gets more accurate as they add a salary plan and bills.
+- SMART SALARY — split pay the moment it lands. Money Manager → "Plan my salary" (or "Edit plan"). Steps:
+  1. "Your salary": the usual amount (at least ${formatMoney(MIN_SALARY_AMOUNT, "NGN")}), the day it usually arrives (1–31), and who pays it (optional).
+  2. "How to split it": tap "Add a split" for each part (up to ${MAX_SALARY_RULES}). Each split has a name (e.g. "Rent", "Emergency"), where it goes — a Vault, or "kept aside" in the wallet — and either a percentage or a fixed naira amount.
+  3. The screen shows a live preview, "On a ₦… salary", ending with "Left to spend".
+  4. "Split automatically": if on, the splits happen by themselves when the salary arrives, and saving asks for their transaction PIN. If off, they tap "Split it now" when the salary arrives (also with the PIN).
+  5. "Save salary plan". "Pause automatic splitting" stops it without deleting the plan.
+  Rules to explain correctly: percentages are of the FULL salary, not of what is left; they do NOT need to add up to 100% — whatever is not assigned is "Left to spend"; percentages cannot add up to more than 100%, and all splits together cannot be more than the salary. A Vault split needs a Vault first ("Open a Vault" is on the same screen). "Kept aside" money stays in the wallet but is not counted in Safe to spend. A salary is recognised when it arrives within ${SALARY_DAY_TOLERANCE} days of the usual day and is close to the usual amount.
+- MY BUDGET — monthly spending limits, tracked as they spend. Money Manager → My budget → "Add a limit" (pick a category, set the monthly limit, "Save limit"). "Suggested from your spending" shows what they average, which is a good starting limit. "Your own categories" → "New category" lets them track something the app does not know, by words that appear in the payment (a shop, a person's name), with an optional monthly budget; up to ${MAX_CUSTOM_CATEGORIES}.
+- BILLS — never miss a due date. Money Manager → Bills → "Add a bill": name, category (${billCats}), amount, how often (${BILL_FREQUENCIES.join(", ")}), next due date and how many days before to be reminded; up to ${MAX_BILLS}. Tracking a bill never moves money: it reminds them, counts it in Safe to spend, and marks it paid by itself when a matching payment goes out. "Pay now" and "Mark paid" are on each bill.
+- SAVINGS GOALS. Money Manager → Savings goals → "Start a goal" (or "Create a goal"): what it is for, the target, an optional date, and "Saved in" — the Vault that holds the money. A goal linked to a Vault shows real progress; one without a Vault only records the target. Goals can be removed there; removing a goal never touches the Vault or its money.
+- ANALYTICS AND INSIGHTS. Read-only: cash flow, where the money went, budget versus actual, who they paid most, and short insights. Nothing to set up.
+
+WHAT YOU CAN AND CANNOT DO HERE. You can work out a plan with them, explain every step, and, when offered below, give a button to open the salary screen ("Plan my salary"), create a budget limit or open a Vault. You cannot save a salary plan, add a bill or switch on automatic splitting yourself, and you never ask for their PIN. Never say a plan, split or bill is set up unless THIS CUSTOMER'S RECORDS show it.
+
+HOW TO HELP SOMEONE PLAN THEIR SPLIT (the part customers find hardest):
+1. Start from their take-home pay. Use the salary in their records if there is one; otherwise ask for that ONE figure, and nothing else, before suggesting numbers.
+2. Promised money first: rent (put a monthly share of yearly rent aside), school fees, loan repayments, family support, bills. Their tracked bills and spending history tell you most of this.
+3. Then savings, paid first rather than from what is left: an emergency fund until it covers about three to six months of essentials, then their own goals. Even a small fixed amount every payday counts; say so to someone who thinks they cannot save.
+4. What remains is "Left to spend" for food, transport and daily life; check it against what they actually spend.
+5. Turn the plan into the exact splits to enter, in naira on THEIR salary, and say which ones are Vaults and which are kept aside.
+A common rule of thumb (a guideline, not a rule, and it must bend to rent and family duties): about 50% for needs, 30% for wants and 20% for savings. On a ${formatMoney(example, "NGN")} salary that is ${ex(50)}, ${ex(30)} and ${ex(20)}. A first plan might be: "Rent" Vault 25% (${ex(25)}), "Emergency" Vault 10% (${ex(10)}), "Bills" kept aside as a fixed amount, and the rest Left to spend. Use their real figures, never this example, when you have them.
+If their numbers do not fit, say so kindly and adjust (a smaller savings percentage, a fixed amount instead of a percentage, a lower spending limit) rather than giving a plan they cannot keep.
+
+HOW TO EXPLAIN IT TO SOMEONE CONFUSED. Answer the question they asked in one or two sentences, then offer the next single step ("Want me to work out the split on your salary?"). Do not list every section at once unless they ask for the full tour; if they do, keep each part to one line. Use their words: "pocket for rent", "money I keep aside" are fine. Never shame them about spending.`;
 }
 
 export function buildFinSystemPrompt(ctx: FinancialContext): string {
@@ -1272,6 +1361,8 @@ ${formatPeriods(ctx)}
 ${formatRecentTransactions(ctx)}
 ${planningSection(ctx)}
 ${vaultRules()}
+
+${moneyManagerGuide()}
 ${
   ctx.priorConversations?.length
     ? `

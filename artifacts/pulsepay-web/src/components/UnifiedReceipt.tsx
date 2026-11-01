@@ -255,7 +255,7 @@ export function UnifiedReceipt({
         </div>
         <div className="text-center space-y-1">
           <p className={`text-sm font-semibold ${config.text}`}>{config.label}</p>
-          <p className="text-3xl font-black text-foreground tracking-tight">
+          <p className="text-3xl font-black text-foreground">
             {formatCurrency(amount)}
           </p>
           <p className="text-xs text-muted-foreground">

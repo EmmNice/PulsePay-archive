@@ -12,13 +12,17 @@ const COMPLIANCE_LABELS: Record<ProviderName, ComplianceProvider> = {
   psb: "PSB",
   flutterwave: "FLUTTERWAVE",
   swerv: "CARD_PROVIDER",
-  vtpass: "VTPASS",
   mock: "SYSTEM",
+};
+
+/** Retired providers. Their labels stay so audit rows written while they were live still render. */
+const RETIRED_COMPLIANCE_LABELS: Readonly<Record<string, ComplianceProvider>> = {
+  vtpass: "VTPASS",
 };
 
 export function complianceLabelFor(provider: string | undefined | null): ComplianceProvider {
   if (!provider) return "SYSTEM";
-  return COMPLIANCE_LABELS[provider as ProviderName] ?? "SYSTEM";
+  return COMPLIANCE_LABELS[provider as ProviderName] ?? RETIRED_COMPLIANCE_LABELS[provider] ?? "SYSTEM";
 }
 export type RiskRating = "LOW" | "MEDIUM" | "HIGH" | "BLOCKED";
 
@@ -128,6 +132,37 @@ export async function handleVerificationFailure(
   }
 }
 
+function rowsOf(r: any): any[] {
+  return (r?.rows ?? r ?? []) as any[];
+}
+
+async function ratingIsManual(userId: string): Promise<boolean> {
+  try {
+    const r = rowsOf(await db.execute(sql`SELECT risk_rating_source FROM users WHERE id = ${userId}`));
+    return r[0]?.risk_rating_source === "manual";
+  } catch {
+    // Column not migrated yet: behave as before (automatic ratings only).
+    return false;
+  }
+}
+
+/**
+ * A rating set by a person (compliance override, fraud review). Marked `manual` so the automatic
+ * recalculation leaves it alone, and stamped with who set it and when.
+ */
+export async function setManualRiskRating(args: {
+  userId: string;
+  rating: RiskRating;
+  setBy: string;
+}): Promise<boolean> {
+  const r = rowsOf(
+    await db.execute(sql`UPDATE users SET risk_rating = ${args.rating}, risk_rating_source = 'manual',
+      risk_rating_set_by = ${args.setBy}, risk_rating_set_at = now(), updated_at = now()
+      WHERE id = ${args.userId} RETURNING id`),
+  );
+  return r.length === 1;
+}
+
 export async function applyComplianceRisk(userId: string): Promise<void> {
   try {
     const [user] = await db
@@ -142,6 +177,9 @@ export async function applyComplianceRisk(userId: string): Promise<void> {
 
     if (!user) return;
     if (user.riskRating === "BLOCKED") return;
+    // The automatic recalculation never replaces a rating a compliance officer set by hand. Only
+    // another manual rating changes it.
+    if (await ratingIsManual(userId)) return;
 
     let risk: RiskRating = "LOW";
     if (!user.bvnVerified) {
@@ -185,7 +223,12 @@ export const enforceComplianceLimits = async (
 
     next();
   } catch (e) {
-    console.error("[Compliance] enforceComplianceLimits error (fail-open):", e);
-    next();
+    // Fail closed: this guard is on money-out routes, so if the block status cannot be read the
+    // money does not go.
+    console.error("[Compliance] enforceComplianceLimits error (fail-closed):", e);
+    res.status(503).json({
+      code: "COMPLIANCE_CHECK_UNAVAILABLE",
+      message: "We couldn't verify your account status right now. Please try again in a moment.",
+    });
   }
 };

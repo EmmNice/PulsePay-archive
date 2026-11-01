@@ -6,6 +6,17 @@ import { effectiveLimitsPayload } from "../limits.js";
 import { maskAdminUser } from "../piiMask.js";
 import { scoreEntry, type KbEntry } from "./knowledgeBase.js";
 import { TicketService } from "./TicketService.js";
+import multer from "multer";
+import {
+  chunkText,
+  documentKind,
+  extractDocumentText,
+  KB_DOCUMENT_MAX_BYTES,
+  keywordsFor,
+  questionFor,
+} from "./kbDocuments.js";
+
+const kbUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: KB_DOCUMENT_MAX_BYTES, files: 1 } });
 
 interface Deps {
   isAuthenticated: any;
@@ -309,7 +320,8 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
   app.get("/api/admin/support/kb", isAdminMiddleware, async (_req: any, res) => {
     try {
       const { rows } = await pool.query(
-        `SELECT * FROM support_kb_entries ORDER BY is_active DESC, priority DESC, id ASC LIMIT 500`,
+        `SELECT * FROM support_kb_entries WHERE document_id IS NULL
+          ORDER BY is_active DESC, priority DESC, id ASC LIMIT 500`,
       );
       res.json({ entries: rows });
     } catch (err) {
@@ -419,6 +431,109 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
       }
     },
   );
+
+  /* ── Training documents ─────────────────────────────────────────────────── */
+
+  app.get("/api/admin/support/kb/documents", isAdminMiddleware, async (_req: any, res) => {
+    try {
+      const { rows } = await pool.query(
+        `SELECT id, title, filename, kind, bytes, chars, sections, category, is_active, created_at
+           FROM support_kb_documents ORDER BY created_at DESC LIMIT 200`,
+      );
+      res.json({ documents: rows });
+    } catch (err) {
+      console.error("[SupportAI] kb documents list failed:", err);
+      res.status(500).json({ message: "Could not load the training documents." });
+    }
+  });
+
+  app.post("/api/admin/support/kb/documents", isAdminMiddleware, (req: any, res: any) => {
+    kbUpload.single("file")(req, res, async (uploadErr: any) => {
+      if (uploadErr) {
+        res.status(400).json({
+          message: uploadErr?.code === "LIMIT_FILE_SIZE" ? "That file is larger than 10 MB." : "Could not read that upload.",
+        });
+        return;
+      }
+      try {
+        const file = req.file as { originalname: string; mimetype: string; buffer: Buffer; size: number } | undefined;
+        if (!file) {
+          res.status(400).json({ message: "Choose a PDF, Word (.docx), Markdown or text file." });
+          return;
+        }
+        const kind = documentKind(file.originalname, file.mimetype);
+        if (!kind) {
+          res.status(400).json({ message: "Only PDF, Word (.docx), Markdown and text files can be used." });
+          return;
+        }
+        const title = cap(req.body?.title, 120) || file.originalname.replace(/\.[a-z0-9]+$/i, "");
+        const category = cap(req.body?.category, 60) || null;
+
+        let text: string;
+        try {
+          text = await extractDocumentText(file.buffer, kind);
+        } catch (err: any) {
+          console.warn("[SupportAI] could not extract document text:", err?.message);
+          res.status(422).json({ message: "We couldn't read the text in that file. If it is a scanned PDF, upload a text version." });
+          return;
+        }
+        const chunks = chunkText(text);
+        if (chunks.length === 0) {
+          res.status(422).json({ message: "That file has no readable text. If it is a scanned PDF, upload a text version." });
+          return;
+        }
+
+        const client = await pool.connect();
+        try {
+          await client.query("BEGIN");
+          const doc = await client.query(
+            `INSERT INTO support_kb_documents (title, filename, kind, bytes, chars, sections, category, created_by)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+            [title, cap(file.originalname, 200), kind, file.size, text.length, chunks.length, category, getUserId(req)],
+          );
+          const documentId = doc.rows[0].id;
+          for (let i = 0; i < chunks.length; i++) {
+            const chunk = chunks[i]!;
+            await client.query(
+              `INSERT INTO support_kb_entries (question, answer, keywords, category, priority, created_by, updated_by, document_id)
+               VALUES ($1,$2,$3,$4,0,$5,$5,$6)`,
+              [questionFor(chunk, title, i), chunk.text.slice(0, 4000), keywordsFor(chunk, title), category, getUserId(req), documentId],
+            );
+          }
+          await client.query("COMMIT");
+          res.status(201).json({ document: doc.rows[0] });
+        } catch (err) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw err;
+        } finally {
+          client.release();
+        }
+      } catch (err) {
+        console.error("[SupportAI] kb document upload failed:", err);
+        res.status(500).json({ message: "Could not add that document." });
+      }
+    });
+  });
+
+  app.delete("/api/admin/support/kb/documents/:id", isAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id)) {
+        res.status(400).json({ message: "Invalid id" });
+        return;
+      }
+      const removed = await pool.query(`DELETE FROM support_kb_entries WHERE document_id = $1`, [id]);
+      const doc = await pool.query(`DELETE FROM support_kb_documents WHERE id = $1 RETURNING id`, [id]);
+      if (!doc.rows[0]) {
+        res.status(404).json({ message: "Not found" });
+        return;
+      }
+      res.json({ deleted: true, sectionsRemoved: removed.rowCount ?? 0 });
+    } catch (err) {
+      console.error("[SupportAI] kb document delete failed:", err);
+      res.status(500).json({ message: "Could not remove that document." });
+    }
+  });
 
   app.post(
     "/api/admin/support/kb/preview",

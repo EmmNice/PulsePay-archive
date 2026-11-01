@@ -140,7 +140,8 @@ describe("charging a saved card is guarded like every other way money moves", ()
   });
 
   it("credits the PROVIDER's amount, never the client's", () => {
-    expect(chargeRoute).toMatch(/const creditAmount = Number\(charge\.amount\)/);
+    // The provider's figure, capped at what it settles to us (payment/cardSettlement.ts).
+    expect(chargeRoute).toMatch(/const creditAmount = creditableCardAmount\(charge\)\.credit/);
     expect(chargeRoute).not.toMatch(/creditAmount = numAmount/);
   });
 

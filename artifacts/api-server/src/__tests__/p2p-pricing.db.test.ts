@@ -185,20 +185,27 @@ describe("the transfer route charges it once, correctly", () => {
   const routes = readFileSync(join(import.meta.dirname, "..", "routes", "routes.ts"), "utf8");
   const start = routes.indexOf('app.post("/api/transfers/internal"');
   const route = routes.slice(start, routes.indexOf('app.get("/api/transfers/banks"', start));
+  // The money movement lives in transfers/internalCore.ts, shared with scheduled transfers.
+  const core = readFileSync(join(import.meta.dirname, "..", "transfers", "internalCore.ts"), "utf8");
+
+  it("the route moves money only through the shared core", () => {
+    expect(route).toContain("performInternalTransferTx(tx, {");
+    expect(route).not.toMatch(/\.update\(wallets\)/);
+  });
 
   it("decides the fee after the per-customer spend lock and before the debit", () => {
-    const lock = route.indexOf("await assertSpendWithinLimits(tx");
-    const fee = route.indexOf("p2pQuote = await applyP2PTransferFee(senderWallet.id, tx)");
-    const debit = route.indexOf("${wallets.balance} - ${p2pTotal.toFixed(2)}::numeric");
+    const lock = core.indexOf("await assertSpendWithinLimits(tx");
+    const fee = core.indexOf("const quote = await applyP2PTransferFee(senderWalletId, tx)");
+    const debit = core.indexOf("${wallets.balance} - ${total.toFixed(2)}::numeric");
     expect(lock).toBeGreaterThan(-1);
     expect(fee).toBeGreaterThan(lock);
     expect(debit).toBeGreaterThan(fee);
   });
 
   it("the recipient receives the full amount; the fee is a separate sender row and revenue", () => {
-    expect(route).toContain("${wallets.balance} + ${parsed.toFixed(2)}::numeric");
-    expect(route).toContain("type: P2P_FEE_TRANSACTION_TYPE");
-    expect(route).toContain("await tx.insert(platformRevenue).values({\n            type: P2P_FEE_TRANSACTION_TYPE,");
+    expect(core).toContain("${wallets.balance} + ${parsed.toFixed(2)}::numeric");
+    expect(core).toContain("type: P2P_FEE_TRANSACTION_TYPE");
+    expect(core).toContain("await tx.insert(platformRevenue).values({\n      type: P2P_FEE_TRANSACTION_TYPE,");
     expect(route).toContain("fee: p2pFee,");
     expect(route).toContain("total: p2pTotal,");
   });

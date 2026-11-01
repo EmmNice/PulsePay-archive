@@ -1,13 +1,9 @@
 /**
  * When the app locks itself and asks for the PIN again.
  *
- * A security rule, so it is written once. The two clients' copies had diverged on the case that
- * matters most: when the app returns from the background and the "backgrounded at" timestamp is
- * missing — storage failed, or was cleared — mobile LOCKED and web did NOT. Not knowing how long the
- * customer was away is a reason to ask again, never a reason not to, so the shared rule fails closed.
- *
- * Which delays a platform OFFERS, and which it defaults to, are product choices and stay with each
- * client: a phone in a pocket and a browser tab on a shared computer are different risks.
+ * Shared by both clients. When the "backgrounded at" timestamp is missing (storage failed or was
+ * cleared) the app locks: not knowing how long the customer was away is a reason to ask again.
+ * Which delays a platform offers, and its default, stay with each client.
  */
 
 export const LOCK_MODES = ["immediately", "1min", "3min", "5min", "15min", "30min", "never"] as const;
@@ -40,19 +36,18 @@ export function isLockMode(value: unknown): value is LockMode {
 /**
  * Milliseconds away before locking, or null for "never".
  *
- * An unrecognised mode — a corrupted setting, or a value from a newer build — locks immediately. Lookup
- * alone would return `undefined`, and every comparison against `undefined` is false, so the app would
- * silently never lock.
+ * An unrecognised mode (a corrupted setting, or a value from a newer build) locks immediately.
+ * A plain lookup would return `undefined`, every comparison with it is false, and the app would never lock.
  */
 export function lockDelayFor(mode: LockMode): number | null {
   return isLockMode(mode) ? MODE_DELAY_MS[mode] : 0;
 }
 
 /**
- * Leaving the app for under two seconds — a notification shade, a permission dialog, the OS share
- * sheet — is not treated as leaving it, even under "Immediately".
+ * A short absence (a notification shade, a permission dialog, the OS share sheet) is not treated as
+ * leaving the app, even under "Immediately".
  */
-export const TRANSIENT_ABSENCE_GRACE_MS = 2_000;
+export const TRANSIENT_ABSENCE_GRACE_MS = 10_000;
 
 export function effectiveBackgroundDelayFor(mode: LockMode): number | null {
   const delay = lockDelayFor(mode);
@@ -61,10 +56,10 @@ export function effectiveBackgroundDelayFor(mode: LockMode): number | null {
 }
 
 /**
- * Whether to lock on returning from the background. Call it only when the app WAS backgrounded.
+ * Whether to lock on returning from the background. Call it only when the app was backgrounded.
  *
- * Fails closed in both uncertain cases: no recorded timestamp, and a timestamp in the future (the clock
- * moved backwards). Either way we cannot tell how long the customer was gone.
+ * Fails closed when there is no recorded timestamp or the timestamp is in the future (the clock moved
+ * backwards), since we cannot tell how long the customer was gone.
  */
 export function shouldLockAfterBackground(input: {
   mode: LockMode;

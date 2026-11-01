@@ -186,8 +186,9 @@ describe('the Security screen layout', () => {
     }
   });
 
-  it('tints the icon tiles with the brand colour rather than a neutral', () => {
-    expect(src).toContain('backgroundColor: `${colors.primary}18`');
+  it('draws its row icons with the shared filled tile used on More and Services', () => {
+    expect(src).toContain('<MenuIcon');
+    expect(src).not.toContain('backgroundColor: `${colors.primary}18`');
     expect(src).not.toContain('backgroundColor: colors.muted');
   });
 
@@ -203,14 +204,14 @@ describe('the Security screen layout', () => {
     expect(src).toContain('borderRadius: CARD_RADIUS, overflow: \'hidden\'');
   });
 
-  it('marks Transaction PIN as the first row, which is the one that was clipping', () => {
-    expect(src).toMatch(/<Row\s+first\s+icon="key"\s+title="Transaction PIN"/);
+  it('is one flat list like Kuda, Biometrics first and the Transaction PIN on its own page', () => {
+    expect(src).toMatch(/<Row\s+first\s+icon="unlock"\s+title="Biometrics"/);
+    expect(src).toContain("router.push(hasPin ? '/pin-change' : '/(auth)/pin-setup')");
+    expect(src).toContain('title="Private Mode"');
   });
 
-  it('renders the biometric explanation as a titled banner with a 3pt accent', () => {
-    expect(src).toContain('Security Tip');
-    expect(src).toContain('borderLeftWidth: 3');
-    expect(src).toContain('borderLeftColor: colors.primary');
+  it('shows no Security Tip banner (removed on request)', () => {
+    expect(src).not.toContain('Security Tip');
     expect(src).not.toContain('inlineNoteText');
   });
 

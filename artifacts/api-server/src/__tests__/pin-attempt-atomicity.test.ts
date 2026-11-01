@@ -31,18 +31,17 @@ const REAL_PIN = "1234";
 
 beforeAll(async () => {
   await client.exec(`
-    CREATE TABLE users (
+    CREATE TABLE users (security_restriction text, duress_pin_hash text, 
       id text PRIMARY KEY,
       transfer_pin_hash varchar,
       pin_attempts integer NOT NULL DEFAULT 0,
-      -- When the last WRONG PIN was entered. What turns the four attempts into a rolling 24-hour
-      -- budget instead of a lifetime total. See PIN_ATTEMPT_WINDOW_MS.
+      -- Time of the last wrong PIN. Makes the four attempts a rolling 24-hour budget rather
+      -- than a lifetime total. See PIN_ATTEMPT_WINDOW_MS.
       pin_last_failed_at timestamp,
       account_locked_until timestamp,
       is_manually_locked boolean NOT NULL DEFAULT false,
-      -- Post No Debit. Mirrors migrate_pnd.ts. Present because assertSpendWithinLimits and
-      -- enforceKycLimits both name this column in their in-transaction read, so its absence
-      -- fails the query rather than the limit check — an error nowhere near the code under test.
+      -- Post No Debit, from migrate_pnd.ts. assertSpendWithinLimits and enforceKycLimits
+      -- both select it inside the transaction.
       pnd_restricted_at timestamp,
       forces_pin_reset boolean NOT NULL DEFAULT false,
       postal_code                   varchar

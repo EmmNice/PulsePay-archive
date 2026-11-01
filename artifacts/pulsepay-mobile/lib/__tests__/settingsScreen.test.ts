@@ -76,40 +76,11 @@ describe('the two biometric controls stay separate', () => {
   });
 });
 
-describe('the account rows', () => {
-  it('pads to 16 vertically and horizontally', () => {
-    const at = code.indexOf('row: { flexDirection');
-    expect(at).toBeGreaterThan(-1);
-    const rule = code.slice(at, code.indexOf('}', at) + 1);
-    expect(rule).toContain('paddingVertical: 16');
-    expect(rule).toContain('paddingHorizontal: 16');
-  });
-
-  it('gives the referral code a copy button', () => {
-    expect(code).toContain('settings-copy-referral');
-    expect(code).toContain('handleCopyReferral');
-    expect(code).toContain('Clipboard.setStringAsync');
-
-    const call = code.slice(code.indexOf('label="Referral code"'));
-    const referralRow = call.slice(0, call.indexOf('/>') + 2);
-    expect(referralRow.length).toBeGreaterThan(20);
-    expect(referralRow, 'the referral row must pass onCopy').toContain('onCopy=');
-    expect(referralRow).toContain('handleCopyReferral');
-    expect(referralRow).toContain('copied=');
-  });
-
-  it('confirms the copy, and says so when it fails', () => {
-    expect(raw).toContain('Referral code copied!');
-    expect(raw).toMatch(/Could not copy/);
-  });
-
-  it('shows the confirmation on the row that was tapped', () => {
-    expect(code).toContain('setReferralCopied(true)');
-    expect(code).toMatch(/copied \? 'check' : 'copy'/);
-  });
-
-  it('offers no copy button on values that are not for sharing', () => {
-    expect(code).toMatch(/InfoRow label="KYC Tier" value=\{`Tier \$\{user\?\.kycTier \?\? 0\}`\} \/>/);
+describe('settings holds settings, not account details', () => {
+  it('does not repeat the KYC tier or referral code, which have their own screens', () => {
+    expect(code).not.toContain('KYC Tier');
+    expect(code).not.toContain('Referral code');
+    expect(code).not.toContain('>ACCOUNT<');
   });
 });
 

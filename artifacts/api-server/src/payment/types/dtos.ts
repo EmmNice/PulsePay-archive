@@ -156,6 +156,13 @@ export interface CardPaymentVerifyDTO {
   reference: string;
   status: "success" | "failed" | "pending";
   amount: number;
+  /**
+   * The most that may be credited: never more than the provider settled to us. Equal to
+   * `amount` when the customer paid the processing fee on top.
+   */
+  creditableAmount?: number;
+  /** The provider's processing fee on this charge, when it reports one. */
+  providerFee?: number;
   currency: string;
   email: string;
   metadata?: Record<string, unknown>;
@@ -240,6 +247,11 @@ export interface CustomerDTO {
   status: CustomerStatus;
   cardEligible?: boolean;
   providerTier?: string;
+  /**
+   * Set when the customer record was created but the identity (KYC) submission that follows was
+   * rejected. The caller must treat registration as unfinished and submit KYC again.
+   */
+  kycError?: string;
 }
 
 /** Verified fields used only for an optional, exact provider-customer reconciliation lookup. */
@@ -264,6 +276,9 @@ export interface VerifiedKycProfile {
   bvn?: string;
   documentType?: string;
   documentNumber?: string;
+  /** Short-lived URLs to the ID document image and passport photograph, when PulsePay holds them. */
+  documentImageUrl?: string;
+  passportPhotoUrl?: string;
   address?: {
     street: string;
     city: string;

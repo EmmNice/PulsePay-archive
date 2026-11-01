@@ -21,20 +21,12 @@ export function normaliseOnboardingStep(value: unknown): OnboardingStep {
 /**
  * Where a signed-in customer stopped registering, or null when they may use the app.
  *
- * Reported: "I stopped during registration, left, and could still open the app." The app
- * routed every signed-in customer to the home tabs and never looked at `onboardingStep`, so a
- * customer who verified their email and quit at the phone code landed on the dashboard after
- * their next sign-in. The server now refuses everything but the registration endpoints for
- * such an account (onboardingGateBlocks in the api-server); this sends the customer back to
- * the exact step they left instead of to screens that would only be refused.
- *
- * Read from the server's own record, so progress survives the app being closed, a lost
- * connection, a reinstall or a different phone — nothing is guessed from local state.
- *
- * Order matters: email, then phone, then the "About you" details. A transaction PIN is created
- * only when the customer first attempts a transaction; it is not part of registration.
- * A user object from an older server without `onboardingStep` is not trapped; the server
- * gate still applies to it.
+ * The server refuses everything but the registration endpoints for such an account
+ * (onboardingGateBlocks in the api-server), so this sends the customer back to the step they left.
+ * Read from the server's record, so progress survives a closed app, a reinstall or a new phone.
+ * Order: email, then phone, then "About you". The transaction PIN is created at the first
+ * transaction, not during registration. A user from an older server without `onboardingStep` is
+ * not trapped here; the server gate still applies.
  */
 export type RegistrationStop = 'email' | 'phone' | 'profile';
 
@@ -43,7 +35,7 @@ export function registrationStop(
     | {
         isVerified?: boolean | null;
         onboardingStep?: string | null;
-        /** Accepted for compatibility but deliberately ignored by registration routing. */
+        /** Accepted for compatibility but ignored by registration routing. */
         pinReady?: boolean | null;
         hasPin?: boolean | null;
       }
@@ -79,11 +71,9 @@ export function registrationHref(stop: RegistrationStop, email: string): Href {
 }
 
 /**
- * Route groups a customer who has not finished registering may be on.
- *
- * `(auth)` holds the code and PIN screens, `onboarding` the details step, `support` help.
- * Anything else — the tabs, a deep link to a payment screen, a notification tap — is sent
- * back to the step they stopped at.
+ * Route groups a customer who has not finished registering may be on: `(auth)` holds the code and
+ * PIN screens, `onboarding` the details step, `support` help. Anything else is sent back to the
+ * step they stopped at.
  */
 export const OPEN_DURING_REGISTRATION = ['(auth)', 'onboarding', 'support'] as const;
 
@@ -94,8 +84,7 @@ export function mustLeaveForRegistration(
   if (!stop) return false;
   const segment = firstSegment ?? '';
   /*
-   * BVN verification (`kyc`) is NOT open here. It is a tier upgrade done after registration and
-   * sign-in, never a step of creating the account.
+   * BVN verification (`kyc`) is not open here. It is a tier upgrade after registration, not a step of it.
    */
   return !(OPEN_DURING_REGISTRATION as readonly string[]).includes(segment);
 }

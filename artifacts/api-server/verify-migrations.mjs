@@ -1,32 +1,13 @@
 /**
- * Boot the production bundle against a REAL database and assert the schema it created.
- *
- * ## Why this exists alongside verify-bundle.mjs
- *
- * `verify:bundle` points the bundle at a deliberately unreachable DATABASE_URL. That is
- * the right design for what it checks — that every module imports and the HTTP server
- * binds — and it means the check needs no database. But it also means the boot-time
- * migration chain never runs, so nothing in CI or on a developer's machine ever executes
- * it before a deploy does.
- *
- * Four of those migrations are FATAL: `app.ts` lets them throw and stop the boot, on the
- * grounds that serving money routes without idempotency, fraud monitoring, card
- * encryption or the subscription biller's uniqueness index is worse than an outage.
- * Being fatal is correct, and it is exactly why a bad one is a production outage rather
- * than a degraded feature: the container will not start, Railway will hold the previous
- * deploy, and the symptom is "nothing deployed" rather than "something broke".
- *
- * So this runs the same artefact against a real Postgres, waits for it to listen, and
- * then asserts the objects the migrations were supposed to create. Migrations that
- * silently do nothing are a real failure mode — `ADD COLUMN IF NOT EXISTS` succeeds
- * whether or not the column was needed — so the assertions check the schema, not the
- * exit code.
- *
- * ## Usage
+ * Boots the production bundle against a real database and asserts the schema the
+ * boot migrations created. verify-bundle.mjs uses an unreachable DATABASE_URL, so the
+ * migration chain never runs there. Some migrations are fatal in app.ts, so a bad one
+ * stops the container from starting. The checks query the catalogue rather than the
+ * exit code, because `ADD COLUMN IF NOT EXISTS` succeeds even when it does nothing.
  *
  *     DATABASE_URL=postgres://user:pass@host:5432/db node verify-migrations.mjs
  *
- * The database is written to. Point it at a scratch database, never at production.
+ * This writes to the database. Use a scratch database, never production.
  */
 
 import { spawn } from "node:child_process";
@@ -71,11 +52,8 @@ function exactCriticalIndexes(rows) {
 }
 
 /**
- * What the migrations must have produced.
- *
- * Written as queries against the catalogue rather than as "did the function throw",
- * because an idempotent migration returns success in both the case where it created
- * something and the case where it quietly matched nothing.
+ * Objects the migrations must have produced, checked in the catalogue because an
+ * idempotent migration succeeds whether or not it created anything.
  */
 const EXPECTATIONS = [
   {
@@ -158,10 +136,8 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * The single most important object in this list. It is what makes a duplicate
-     * charge for one billing cycle impossible, and the engine's comments say so.
-     * Partial, on outcome = 'CHARGED', so failed attempts and dunning retries are
-     * unaffected.
+     * Prevents a duplicate charge for one billing cycle. Partial on outcome = 'CHARGED',
+     * so failed attempts and dunning retries are unaffected.
      */
     what: "the CHARGED-per-cycle unique index",
     sql: `SELECT indexdef FROM pg_indexes
@@ -205,9 +181,8 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * The five 9PSB-mandatory fields collected from the customer. Without them the
-     * submit route fails on a missing column, and the corporate submission falls
-     * back to sending empty strings for fields 9PSB reject without naming.
+     * The five fields 9PSB require from the customer. 9PSB reject empty values without
+     * saying which field is wrong.
      */
     what: "business_verifications customer-supplied corporate columns",
     sql: `SELECT count(*)::int AS n FROM information_schema.columns
@@ -226,13 +201,8 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * The attribution key for QR money.
-     *
-     * A scanned or settled code is resolved to its owner by `sub_merchant_no`. If two
-     * rows could share one, the lookup would resolve to two different users and the
-     * only safe answer would be to refuse — the same dead end as an ambiguous account
-     * number on an inbound credit. The uniqueness has to be in the database rather
-     * than in whichever code path happens to insert, so it is asserted here.
+     * QR payments are attributed to their owner by `sub_merchant_no`, so it must be
+     * unique in the database, not just in the insert paths.
      */
     what: "the qr_codes sub_merchant_no unique index",
     sql: `SELECT indexdef FROM pg_indexes WHERE indexname = 'qr_codes_sub_merchant_no_idx'`,
@@ -240,8 +210,7 @@ const EXPECTATIONS = [
     detail: (r) => `indexdef = ${r?.indexdef ?? "missing"}`,
   },
   {
-    // One 9PSB merchant identity per user. A second would split their codes across
-    // two identities with nothing to say which is authoritative.
+    // One 9PSB merchant identity per user, so a user's codes are never split across two.
     what: "the qr_merchants one-per-user unique index",
     sql: `SELECT indexdef FROM pg_indexes WHERE indexname = 'qr_merchants_user_idx'`,
     expect: (r) => Boolean(r?.indexdef?.includes("UNIQUE")),
@@ -255,9 +224,8 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * Vault withdrawals in flight. Without this table every vault withdrawal is refused —
-     * the insert throws and the claim rolls back — so nobody loses money, but the feature
-     * is dead and the only evidence is one `error` line in the boot log.
+     * Vault withdrawals in flight. Without it every vault withdrawal fails and rolls back,
+     * with only one `error` line in the boot log.
      */
     what: "vault_payouts table",
     sql: `SELECT count(*)::int AS n FROM information_schema.tables WHERE table_name = 'vault_payouts'`,
@@ -266,14 +234,9 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * At most ONE payout in flight per vault, enforced by the database rather than by the
-     * application claim that also enforces it. Two pending payouts for one vault would each
-     * believe they held the principal, and cancelling one would restore money the other was
-     * still going to pay out — a duplicate of the customer's savings.
-     *
-     * Both `UNIQUE` and the `pending` predicate are checked: a non-unique index of this name
-     * would pass a presence test while enforcing nothing, and a TOTAL unique index would be the
-     * wrong constraint, blocking a customer from ever withdrawing from the same vault twice.
+     * At most one pending payout per vault. Two would each hold the principal, and
+     * cancelling one would duplicate the customer's savings. Checks both UNIQUE and the
+     * `pending` predicate: a full unique index would block a second withdrawal for ever.
      */
     what: "the one-pending-payout-per-vault unique index",
     sql: `SELECT indexdef FROM pg_indexes
@@ -283,15 +246,9 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * The two objects that make "one account number, one customer" a database property.
-     *
-     * Asserted here rather than trusted, because the first version of this constraint
-     * shipped inside a migration that warned and continued when duplicates blocked it —
-     * so on a database that had the defect the index simply never appeared, and the only
-     * evidence was one line in a boot log. `UNIQUE` and the `is_active` predicate are
-     * both checked: a non-unique index of the same name would pass a presence test while
-     * enforcing nothing, and a TOTAL unique index would be the wrong constraint, blocking
-     * reissue of a number whose retired row is kept as evidence.
+     * One active row per account number. The migration only warns if duplicates block
+     * the index, so its presence is asserted. Checks both UNIQUE and the `is_active`
+     * predicate: a full unique index would block reissuing a retired number.
      */
     what: "the one-active-account-number unique index",
     sql: `SELECT indexdef FROM pg_indexes
@@ -310,11 +267,8 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * The suspense account. It is written to from inside the webhook's async block —
-     * after the provider has already been acked — so if the table is absent the first
-     * unattributable credit is lost exactly as it was before this change, only with a
-     * stack trace attached. That makes its existence a boot-time guarantee, not an
-     * on-demand one.
+     * The suspense table. It is written after the webhook has been acked, so if it is
+     * missing an unattributable credit is lost.
      */
     what: "inbound_credit_quarantine table",
     sql: `SELECT count(*)::int AS n FROM information_schema.tables
@@ -331,14 +285,8 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * Fin's four planning tables.
-     *
-     * These were created ONLY by runtime DDL on first use until `migrate_fin.ts` was
-     * added — `ensureFinPlanningSchema()` from 13 call sites — which meant nothing on the
-     * deploy path knew whether they existed. They are also absent from the Drizzle schema
-     * on purpose (see the docblock in src/fin/schema.ts), so `push` would not have caught
-     * it either. On a fresh database the first customer to open the Fin tab was the
-     * migration, and a failure there showed up as a broken screen rather than a red deploy.
+     * Fin's four planning tables. They are not in the Drizzle schema (see
+     * src/fin/schema.ts), so only migrate_fin.ts creates them on the deploy path.
      */
     what: "fin planning tables (budgets, goals, memory, alerts)",
     sql: `SELECT count(*)::int AS n FROM information_schema.tables
@@ -348,16 +296,9 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * That the MIGRATION created them, not the lazy path.
-     *
-     * This distinction is the whole point of asserting anything here. `runFinWatch()` is
-     * scheduled during boot and calls `ensureFinPlanningSchema()`, so the four tables can
-     * appear during this very run even if `runFinMigration()` threw on its first statement
-     * — and a bare existence check above would pass while the migration was broken.
-     *
-     * `migrate_fin.ts` annotates each table with FIN_MIGRATION_MARKER and the lazy path in
-     * `fin/schema.ts` never sets a comment, so the annotation is the one piece of evidence
-     * only the migration can produce. If the marker text changes there, change it here.
+     * Checks that the migration created them. `runFinWatch()` runs at boot and creates
+     * the tables lazily, so existence alone proves nothing. Only migrate_fin.ts sets
+     * FIN_MIGRATION_MARKER as the table comment; keep this prefix in sync with it.
      */
     what: "fin tables annotated by migrate_fin (not created lazily)",
     sql: `SELECT count(*)::int AS n
@@ -371,9 +312,8 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * `budgets.ts` upserts with ON CONFLICT (user_id, category), which is a syntax error
-     * without this index — and without UNIQUE, "set my food budget to X" said twice becomes
-     * two budgets and the customer is measured against whichever one is read first.
+     * `budgets.ts` upserts with ON CONFLICT (user_id, category), which fails without
+     * this unique index.
      */
     what: "one budget per category per customer",
     sql: `SELECT indexdef FROM pg_indexes WHERE indexname = 'fin_budgets_user_category'`,
@@ -388,9 +328,8 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * Fin's alert dedupe. The INSERT is the claim, so without UNIQUE two overlapping
-     * sweeps both see no previous send and the customer is notified twice about the same
-     * overspend — the exact failure `fin_alerts_sent` exists to prevent.
+     * Fin's alert dedupe. The INSERT is the claim, so without UNIQUE overlapping sweeps
+     * notify the customer twice.
      */
     what: "one Fin alert per situation",
     sql: `SELECT indexdef FROM pg_indexes WHERE indexname = 'fin_alerts_sent_dedupe'`,
@@ -399,16 +338,8 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * ── The Tier 2 pending clock ────────────────────────────────────────────
-     *
-     * Without `identity_pending_since` the reconciler falls back to `updated_at`, and that
-     * fallback is exactly the bug that let a customer sit on "Under review" for a week:
-     * `updated_at` is written by dozens of unrelated updates, each of which pushed the row
-     * back inside the 30-minute poll cutoff AND reset the 72-hour stale alert. The customer
-     * was therefore neither polled nor reported, and nothing looked broken.
-     *
-     * Asserted here because a missing column produces no error anywhere — the fallback is
-     * silent by design, so the only symptom is a customer nobody hears about.
+     * Without `identity_pending_since` the reconciler silently falls back to `updated_at`,
+     * which unrelated updates keep refreshing, so the upgrade is never polled or alerted on.
      */
     what: "the Tier 2 pending clock (users.identity_pending_since)",
     sql: `SELECT count(*)::int AS n FROM information_schema.columns
@@ -419,14 +350,8 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * ── The delayed name change ─────────────────────────────────────────────
-     *
-     * A name change is armed into these four columns and applied an hour later by the
-     * `name-change-promote` sweep. Without them the sweep's SELECT throws on every pass and
-     * — worse — both write paths fail when a customer tries to change their name at all.
-     *
-     * Asserted because the columns exist in schema.ts, and a column that exists only in
-     * schema.ts does not exist: deploys do not run drizzle-kit push.
+     * A name change is stored here and applied an hour later by `name-change-promote`.
+     * Deploys do not run drizzle-kit push, so schema.ts alone does not create them.
      */
     what: "the delayed name change columns on users",
     sql: `SELECT count(*)::int AS n FROM information_schema.columns
@@ -438,8 +363,7 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * Partial index on the due lookup. The sweep runs 720 times a day and asks only for the
-     * handful of rows with a schedule armed; without this it is 720 full scans of `users`.
+     * The sweep runs 720 times a day and reads only rows with a change scheduled.
      */
     what: "the partial index the name-change sweep reads",
     sql: `SELECT indexdef FROM pg_indexes WHERE indexname = 'users_pending_name_due_idx'`,
@@ -448,8 +372,7 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * Partial index on the candidate read. PENDING is a handful of rows out of the whole
-     * user table, and this is polled on a schedule with nobody watching the query plan.
+     * Partial index for the scheduled poll of the few PENDING users.
      */
     what: "the pending-upgrade candidate index",
     sql: `SELECT indexdef FROM pg_indexes WHERE indexname = 'users_identity_pending_idx'`,
@@ -458,12 +381,8 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * Every open upgrade must have a clock. A PENDING row with no
-     * `identity_pending_since` is the precise state that made the original bug
-     * undiagnosable — so rather than trusting the backfill ran, this counts.
-     *
-     * The reconciler now treats a missing clock as "very old" rather than excluding it, so
-     * this is no longer fatal to the customer. It is still a sign the backfill missed rows.
+     * Every PENDING upgrade must have `identity_pending_since`. The reconciler treats a
+     * missing value as very old, but a gap means the backfill missed rows.
      */
     what: "no open Tier 2 upgrade is missing its clock",
     sql: `SELECT count(*)::int AS n FROM users
@@ -473,21 +392,8 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * ── Support AI centre ───────────────────────────────────────────────────
-     *
-     * `support_kb_entries` is the assistant's trainable corpus and `support_handoffs` is
-     * the queue of customers waiting for a person.
-     *
-     * Both fail quietly if absent, which is why they are asserted here. `findCuratedAnswers`
-     * is deliberately written never to throw — an unreadable corpus degrades to the built-in
-     * knowledge, because a support question answered from slightly stale documentation is
-     * better than a support chat that returns a 500. That is the right behaviour at runtime
-     * and it means a missing table produces no error anywhere: the assistant simply answers
-     * as though nobody had ever trained it, and the admin console's saved entries appear to
-     * have no effect.
-     *
-     * The handoff table failing is worse and just as quiet. A customer taps "Talk to a
-     * human", and the only signal that nobody was told is the absence of a reply.
+     * Support centre tables. They fail silently if missing: `findCuratedAnswers` never
+     * throws and falls back to built-in knowledge, and a lost handoff just gets no reply.
      */
     what: "support AI and live-chat tables",
     sql: `SELECT count(*)::int AS n FROM information_schema.tables
@@ -500,9 +406,8 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * That migrate_support_ai created them. Same reasoning as the Fin marker above: the
-     * marker is evidence only the migration can produce. If SUPPORT_AI_MIGRATION_MARKER
-     * changes in src/migrate_support_ai.ts, change the prefix here.
+     * Checks migrate_support_ai created them, as with the Fin marker. Keep this prefix in
+     * sync with SUPPORT_AI_MIGRATION_MARKER in src/migrate_support_ai.ts.
      */
     what: "support tables annotated by migrate_support_ai",
     sql: `SELECT count(*)::int AS n
@@ -557,9 +462,7 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * The reference is what the customer quotes and what an agent searches for. Without
-     * UNIQUE this does not fail on insert; it fails the day two handoffs collide and an
-     * agent opens somebody else's request believing it is the one they were sent.
+     * Customers quote this reference and agents search by it, so it must be unique.
      */
     what: "a handoff reference identifies exactly one request",
     sql: `SELECT indexdef FROM pg_indexes WHERE indexname = 'support_handoffs_reference_idx'`,
@@ -568,9 +471,7 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * The queue read is "who is still waiting, oldest first", polled by the admin panel.
-     * Not a correctness risk — a sequential scan returns the same rows — but it is the
-     * hottest read in the support console and the one that grows without bound.
+     * Performance only: the admin panel polls the waiting queue, oldest first.
      */
     what: "the handoff queue can be read without a full scan",
     sql: `SELECT count(*)::int AS n FROM pg_indexes
@@ -580,9 +481,8 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * Mobile bearer authentication. Not fatal at boot — the app falls back to the
-     * session cookie — but a missing table means `POST /api/auth/token` answers 503
-     * forever, and the only evidence is one `error` line in the boot log.
+     * Mobile bearer auth. Not fatal at boot, but without it `POST /api/auth/token`
+     * returns 503.
      */
     what: "refresh_tokens table",
     sql: `SELECT count(*)::int AS n FROM information_schema.tables
@@ -592,27 +492,16 @@ const EXPECTATIONS = [
   },
   {
     /*
-     * UNIQUE on the token digest, and it has to be checked rather than assumed.
-     *
-     * Rotation finds a token BY ITS HASH and takes the first row. A non-unique index of
-     * this name would pass a presence test while enforcing nothing, and two rows sharing
-     * a digest would refresh into whichever account Postgres returned first. This is the
-     * one object in the bearer-auth migration whose absence is a wrong-account bug rather
-     * than a dead feature.
+     * Rotation looks a token up by hash and takes the first row, so a duplicate digest
+     * would refresh into the wrong account.
      */
     /*
-     * The session device label. Not fatal at boot, but its absence is invisible in a
-     * nastier way than most: the inserts that use it live inside `try {} catch (_) {}`
-     * blocks in the login handlers, so a missing column does not break sign-in — it
-     * silently stops recording sessions, and "Where you're signed in" empties out.
+     * Session inserts that use device_model are wrapped in try/catch, so a missing
+     * column silently stops recording sessions.
      */
     /*
-     * The inert cable/electricity discount purge. Asserted as an ABSENCE, which is unusual
-     * here but is the whole point: those keys were never applied at checkout, and while they
-     * linger they read like configured discounts to anyone opening the admin editor.
-     *
-     * Written so it passes on a database that never had them, since "clean" and "never
-     * configured" should both be acceptable.
+     * The cable and electricity discount keys were never applied at checkout, so they
+     * must be absent. Passes if the setting was never configured.
      */
     what: "no inert cable/electricity discount rules remain",
     sql: `SELECT COALESCE(value, '{}') AS value FROM bank_controls
@@ -623,7 +512,7 @@ const EXPECTATIONS = [
         const parsed = JSON.parse(r.value);
         return !parsed?.cable && !parsed?.electricity;
       } catch {
-        // Unparseable is left untouched on purpose — it is inert on every read path.
+        // Unparseable values are inert on every read path, so they are left alone.
         return true;
       }
     },
@@ -651,9 +540,8 @@ const child = spawn(process.execPath, [entry], {
   env: {
     ...process.env,
     /*
-     * Development, deliberately. Production would demand real provider base URLs and a
-     * 32-character session secret, and this check is about the migrations, not about
-     * configuration. The migration chain is identical in both modes.
+     * Production mode requires real provider URLs and a session secret. The migration
+     * chain is the same in both modes.
      */
     NODE_ENV: "development",
     DATABASE_URL,
@@ -729,7 +617,7 @@ child.stdout.on("data", (d) => inspect(String(d)));
 child.stderr.on("data", (d) => inspect(String(d)));
 
 child.on("exit", (code) => {
-  // A fatal migration throwing is exactly this: exit before listening.
+  // A fatal migration that throws exits the process before it listens.
   if (!settled) finish(1, `process exited (code ${code}) before listening — a boot migration may have thrown`);
 });
 

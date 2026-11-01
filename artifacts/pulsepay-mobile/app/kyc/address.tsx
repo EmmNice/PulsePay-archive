@@ -21,6 +21,7 @@ import {
   PROOF_OF_ADDRESS_TYPES,
 } from '@/lib/kyc';
 import { appAlert } from '@/lib/appDialog';
+import { withLockSuppressed } from '@/lib/lockSuppression';
 
 interface PickedDoc {
   uri: string;
@@ -56,11 +57,11 @@ export default function AddressScreen() {
       return;
     }
 
-    const result = await ImagePicker.launchImageLibraryAsync({
+    const result = await withLockSuppressed(() => ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
       quality: 0.8,
       allowsMultipleSelection: false,
-    });
+    }));
     if (result.canceled || !result.assets?.length) return;
 
     const asset = result.assets[0];
@@ -95,7 +96,7 @@ export default function AddressScreen() {
       return;
     }
 
-    const result = await ImagePicker.launchCameraAsync({ quality: 0.8 });
+    const result = await withLockSuppressed(() => ImagePicker.launchCameraAsync({ quality: 0.8 }));
     if (result.canceled || !result.assets?.length) return;
 
     const asset = result.assets[0];

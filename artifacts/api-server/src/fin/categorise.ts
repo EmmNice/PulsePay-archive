@@ -28,6 +28,9 @@ export const INTERNAL_TRANSFER_TYPES: ReadonlySet<string> = new Set([
   "vault_deposit",
   "vault_withdrawal",
   "vault_maturity",
+  // The wallet legs of spending or restoring cashback: money moving between the customer's own balances.
+  "cashback_redemption",
+  "cashback_restore",
 ]);
 
 export const CREDIT_TYPES: ReadonlySet<string> = new Set(["topup", "credit", "transfer_in"]);

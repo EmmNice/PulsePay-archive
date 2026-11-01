@@ -265,8 +265,8 @@ function CableScreen() {
   }
 
   const packages = catalogue.packagesFor(provider);
-  // Everything the storefront knows about, including what cannot be bought today. `packages` stays the
-  // buyable set, so selection, pricing and the confirm step are unchanged.
+  // Every listed package, including unbuyable ones. `packages` is the buyable set used for selection,
+  // pricing and confirmation.
   const listings = catalogue.listingsFor(provider);
 
   const selectedPackage = packages.find((p) => p.planName === planName) ?? null;
@@ -383,7 +383,7 @@ function CableScreen() {
                   accessibilityState={{ selected: active }}
                 >
                   <ProviderMark id={p.id} kind="cable" size={30} />
-                  <Text style={[styles.providerText, { color: active ? p.bg : colors.foreground, fontFamily: active ? 'Outfit_700Bold' : 'PlusJakartaSans_600SemiBold' }]}>{p.label}</Text>
+                  <Text style={[styles.providerText, { color: active ? p.bg : colors.foreground, fontFamily: active ? 'PlusJakartaSans_700Bold' : 'PlusJakartaSans_600SemiBold' }]}>{p.label}</Text>
                 </TouchableOpacity>
               );
             })}
@@ -409,9 +409,8 @@ function CableScreen() {
           <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Package</Text>
           {}
           {/*
-            * Both states key off `listings`, not `packages`. A biller whose every bouquet is unpriced
-            * has no buyable packages but plenty to show, and telling that customer "no packages
-            * available" while withholding the list — and the reason — is the behaviour being fixed.
+            * Both states key off `listings`, not `packages`: a biller with only unpriced bouquets
+            * still has a list to show.
             */}
           {catalogue.loading && listings.length === 0 ? (
             <View style={[styles.catalogueState, { borderColor: colors.border, backgroundColor: colors.card }]}>
@@ -437,14 +436,11 @@ function CableScreen() {
           ) : null}
           {listings.map((p) => {
             /*
-             * Unavailable packages are shown, disabled, with the reason. They used to be filtered out
-             * of the list entirely, so a bouquet a customer bought last month simply vanished with
-             * nothing to explain it — which is a support ticket rather than an answer.
+             * Unavailable packages are shown disabled, with the reason.
              */
             const buyable = isPackagePurchasable(p);
             const active = buyable && planName === p.planName;
-            // `?? 0` is unreachable for a rendered price: the branch below requires a non-null amount.
-            // It exists only so the fee quote is a plain number for the rows that do show one.
+            // `?? 0` only keeps the type a number; rows that show a price always have an amount.
             const charge = utilityCharge(p.amount ?? 0, utilityFee.fee);
             return (
             <TouchableOpacity
@@ -478,7 +474,7 @@ function CableScreen() {
                     styles.packageLabel,
                     {
                       color: active ? colors.primary : buyable ? colors.foreground : colors.mutedForeground,
-                      fontFamily: active ? 'Outfit_700Bold' : 'PlusJakartaSans_600SemiBold',
+                      fontFamily: active ? 'PlusJakartaSans_700Bold' : 'PlusJakartaSans_600SemiBold',
                     },
                   ]}
                   numberOfLines={1}
@@ -609,7 +605,7 @@ const styles = StyleSheet.create({
     padding: 14,
     borderWidth: 1.5,
   },
-  automateTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 14 },
+  automateTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
   automateBody: {
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 12,
@@ -635,9 +631,9 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
-  headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  headerTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17 },
   content: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16, gap: 14, flexGrow: 1 },
-  sectionLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  sectionLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   providerRow: { flexDirection: 'row', gap: 10 },
   providerBtn: {
     flex: 1,
@@ -684,7 +680,7 @@ const styles = StyleSheet.create({
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   successContainer: { flex: 1, alignItems: 'center', gap: 12, paddingHorizontal: 24 },
   successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
-  successTitle: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
+  successTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 26, letterSpacing: 0 },
   successSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, textAlign: 'center' },
 });
 

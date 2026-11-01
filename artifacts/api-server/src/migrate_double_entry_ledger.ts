@@ -79,6 +79,16 @@ export const CORE_ACCOUNTS: Array<{
     note: "Airtime, data, cable and electricity purchases. Drawn down as customers buy.",
   },
   {
+    code: "cash:flutterwave:settlement",
+    name: "Card collections due from Flutterwave",
+    type: "ASSET",
+    currency: "NGN",
+    allowNegative: true,
+    note:
+      "Wallet top-ups paid by card through Flutterwave, before Flutterwave pays them out to us. " +
+      "The customer pays the processing fee on top, so each top-up is due in full.",
+  },
+  {
     code: "asset:card_at_issuer",
     name: "Card balances held at the issuer",
     type: "ASSET",
@@ -97,6 +107,22 @@ export const CORE_ACCOUNTS: Array<{
     note:
       "The counterparty for both legs of a PulsePay-to-PulsePay transfer. Must net to zero " +
       "across a matched pair; a non-zero balance means a transfer has one leg.",
+  },
+  {
+    code: "liability:cashback",
+    name: "Customer cashback balances",
+    type: "LIABILITY",
+    currency: "NGN",
+    allowNegative: true,
+    note: "Cashback owed to customers. Spendable only on airtime and data, never withdrawable.",
+  },
+  {
+    code: "expense:cashback",
+    name: "Cashback rewards",
+    type: "EXPENSE",
+    currency: "NGN",
+    allowNegative: true,
+    note: "The cost of cashback awarded on airtime and data, net of reversals.",
   },
   {
     code: "liability:vault",
@@ -175,6 +201,12 @@ export const CORE_ACCOUNTS: Array<{
 export const POSTING_RULES: Array<{
   txnType: string;
   walletSide: "DEBIT" | "CREDIT";
+  /**
+   * Counter account when the wallet was CREDITED under this type, if different. `card_funding`
+   * names two movements: wallet money loaded onto a virtual card (debit, against the card) and a
+   * wallet top-up paid by card (credit, against what Flutterwave owes us).
+   */
+  creditCounterCode?: string;
   counterCode: string;
   note: string;
 }> = [
@@ -194,6 +226,7 @@ export const POSTING_RULES: Array<{
   { txnType: "vault_withdrawal", walletSide: "CREDIT", counterCode: "liability:vault", note: "Vault unlocked to the wallet." },
   { txnType: "vault_maturity", walletSide: "CREDIT", counterCode: "liability:vault", note: "Vault matured to the wallet." },
   { txnType: "transfer_in", walletSide: "CREDIT", counterCode: "liability:internal_clearing", note: "Receiving leg of an internal transfer." },
+  { txnType: "cashback_redemption", walletSide: "CREDIT", counterCode: "liability:cashback", note: "Cashback balance spent on airtime or data, moved into the wallet for the purchase." },
 
   { txnType: "airtime", walletSide: "DEBIT", counterCode: "asset:vas_prepaid", note: "Airtime purchase." },
   { txnType: "data", walletSide: "DEBIT", counterCode: "asset:vas_prepaid", note: "Data purchase." },
@@ -202,13 +235,14 @@ export const POSTING_RULES: Array<{
   { txnType: "subscription", walletSide: "DEBIT", counterCode: "asset:vas_prepaid", note: "Recurring subscription charge." },
   { txnType: "bank_transfer", walletSide: "DEBIT", counterCode: "asset:payouts_in_flight", note: "External payout." },
   { txnType: "transfer_out", walletSide: "DEBIT", counterCode: "liability:internal_clearing", note: "Sending leg of an internal transfer." },
-  { txnType: "card_funding", walletSide: "DEBIT", counterCode: "asset:card_at_issuer", note: "Wallet money loaded onto a card." },
+  { txnType: "card_funding", walletSide: "DEBIT", counterCode: "asset:card_at_issuer", creditCounterCode: "cash:flutterwave:settlement", note: "Wallet money loaded onto a card; a credit is a wallet top-up paid by card." },
   { txnType: "card_issuance_fee", walletSide: "DEBIT", counterCode: "income:fees", note: "Card issuance fee." },
   { txnType: "card_maintenance_fee", walletSide: "DEBIT", counterCode: "income:fees", note: "Monthly card maintenance fee." },
   { txnType: "card_failed_txn_fee", walletSide: "DEBIT", counterCode: "income:fees", note: "Declined-transaction fee." },
   { txnType: "card_fee_recovery", walletSide: "DEBIT", counterCode: "income:fees", note: "Arrears collection for a card fee." },
   { txnType: "card_reversal_recovery", walletSide: "DEBIT", counterCode: "asset:card_at_issuer", note: "Recovering a reversed card withdrawal." },
   { txnType: "vault_deposit", walletSide: "DEBIT", counterCode: "liability:vault", note: "Wallet money locked into a vault." },
+  { txnType: "cashback_restore", walletSide: "DEBIT", counterCode: "liability:cashback", note: "Cashback a refunded purchase had spent, returned to the cashback balance." },
   { txnType: "vault_break_penalty", walletSide: "DEBIT", counterCode: "income:fees", note: "Early vault break penalty." },
   { txnType: "kyc_lookup_fee", walletSide: "DEBIT", counterCode: "income:fees", note: "BVN/NIN lookup fee." },
   { txnType: "p2p_transfer_fee", walletSide: "DEBIT", counterCode: "income:fees", note: "PulsePay-to-PulsePay transfer fee (after the free allowance)." },
@@ -279,6 +313,9 @@ export function doubleEntryLedgerCommands(): string[] {
       counter_code text NOT NULL,
       note         text
     )`,
+
+    // Counter account for a CREDIT under a type whose DEBIT means something else (card_funding).
+    `ALTER TABLE ledger_posting_rules ADD COLUMN IF NOT EXISTS credit_counter_code text`,
 
     `
     CREATE TABLE IF NOT EXISTS ledger_skipped_transactions (
@@ -620,7 +657,10 @@ export function doubleEntryLedgerCommands(): string[] {
         v_counter_code := 'suspense:unmapped';
         v_counter_type := 'EQUITY';
       ELSE
-        v_counter_code := v_rule.counter_code;
+        v_counter_code := CASE
+          WHEN v_side = 'CREDIT' AND v_rule.credit_counter_code IS NOT NULL THEN v_rule.credit_counter_code
+          ELSE v_rule.counter_code
+        END;
         SELECT type INTO v_counter_type FROM ledger_accounts WHERE code = v_counter_code;
         IF v_counter_type IS NULL THEN
           v_counter_code := 'suspense:unmapped';
@@ -700,11 +740,12 @@ export function ledgerSeedCommands(): string[] {
   const rules = POSTING_RULES.map((r) => {
     const esc = (s: string) => s.replace(/'/g, "''");
     return `
-      INSERT INTO ledger_posting_rules (txn_type, wallet_side, counter_code, note)
-      VALUES ('${esc(r.txnType)}', '${r.walletSide}', '${esc(r.counterCode)}', '${esc(r.note)}')
+      INSERT INTO ledger_posting_rules (txn_type, wallet_side, counter_code, credit_counter_code, note)
+      VALUES ('${esc(r.txnType)}', '${r.walletSide}', '${esc(r.counterCode)}',
+              ${r.creditCounterCode ? `'${esc(r.creditCounterCode)}'` : "NULL"}, '${esc(r.note)}')
       ON CONFLICT (txn_type) DO UPDATE
         SET wallet_side = EXCLUDED.wallet_side, counter_code = EXCLUDED.counter_code,
-            note = EXCLUDED.note`;
+            credit_counter_code = EXCLUDED.credit_counter_code, note = EXCLUDED.note`;
   });
 
   const seedBalances = `

@@ -146,3 +146,10 @@ artifacts/api-server/statement-preview.pdf
 **/.exportcheck/
 .email-gallery/
 **/.email-gallery/
+
+# Local tooling and assets kept out of the repository
+.kiro/
+.railway/
+attached_assets/
+infra/cdk.out*/
+infra/shared-outputs.json

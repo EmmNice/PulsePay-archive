@@ -73,7 +73,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  title: { fontFamily: 'Outfit_700Bold', fontSize: 22, marginTop: 4 },
+  title: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 22, marginTop: 4 },
   message: {
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 14,

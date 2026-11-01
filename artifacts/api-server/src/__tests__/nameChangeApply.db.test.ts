@@ -258,8 +258,8 @@ describe("applyNameChangeNow", () => {
   });
 
   it("reports the card face only for a customer who actually holds a card", async () => {
-    // The card surface is read from the table, not assumed. Listing a reissue for somebody with no
-    // card would put fictional work in front of an admin.
+    // The card surface is read from the table. Listing a reissue for someone with no card would give
+    // an admin work that does not exist.
     const without: string[] = [];
     await applyNameChangeNow(
       { userId: "u1", name: GODSON, kycTier: 3, providerHeldName: "PULSEPAY/CHUKWUEMEKA GODSON", accountNumber: "1100090640" },
@@ -281,8 +281,7 @@ describe("applyNameChangeNow", () => {
   });
 
   it("leaves the embossed name on the card untouched", async () => {
-    // There is no rename at the issuer, so writing our own value here would make the app disagree
-    // with the plastic in the customer's hand.
+    // The issuer has no rename, so writing our own value would disagree with the physical card.
     await client.exec(`
       INSERT INTO virtual_cards (user_id, card_id, name_on_card)
       VALUES ('u1', 'card-1', 'BASE FAN')
@@ -297,8 +296,8 @@ describe("applyNameChangeNow", () => {
 });
 
 describe("the customers who pay this one stop seeing the old name", () => {
-  // The surface the complaint was really about. Another customer's saved list is a cached name
-  // enquiry, and once 9PSB hold the new name the stored copy is a name the bank no longer returns.
+  // Another customer's saved beneficiary is a cached name enquiry, and goes stale once 9PSB hold the
+  // new name.
   const saveBeneficiary = (
     owner: string,
     accountNumber = "1100090640",
@@ -340,8 +339,7 @@ describe("the customers who pay this one stop seeing the old name", () => {
   });
 
   it("fixes a surname-only change, which the old self-healing path could never do", async () => {
-    // The internal-transfer write stores `firstName` alone, so re-saving produced the same value and
-    // a changed surname never propagated at all.
+    // The internal-transfer write stores `firstName` alone, so a changed surname must be written explicitly.
     await saveBeneficiary("u2", "1100090640", "Fan");
     await mirrorBeneficiaryName({
       accountNumber: "1100090640",
@@ -353,8 +351,8 @@ describe("the customers who pay this one stop seeing the old name", () => {
   });
 
   it("leaves a different person who happens to share the account number at another bank", async () => {
-    // A ten-digit NUBAN is not unique across banks. Renaming a stranger's beneficiary would be far
-    // worse than leaving one stale.
+    // A ten-digit NUBAN is not unique across banks; renaming a stranger's beneficiary is worse than
+    // leaving one stale.
     await saveBeneficiary("u2", "1100090640", "SOMEBODY ELSE", {
       bankCode: "044",
       transferType: "external",
@@ -433,7 +431,7 @@ describe("the customers who pay this one stop seeing the old name", () => {
 
 describe("a customer with no wallet is not told their wallet is stale", () => {
   it("reports no wallet surface at all", async () => {
-    // An outstanding item pointing at nothing is how a report stops being read.
+    // Every outstanding item must point at something.
     await client.exec(`DELETE FROM virtual_accounts`);
     const stale: string[] = [];
     const result = await applyNameChangeNow(
@@ -470,8 +468,7 @@ describe("the QR settlement name follows the wallet", () => {
   };
 
   it("mirrors the wallet's new name onto the settlement record", async () => {
-    // This was drifting: a customer who renamed kept the old name on their QR settlement record
-    // forever, because nothing updated it.
+    // A rename must also update the customer's QR settlement record.
     await addMerchant();
     const out = await mirrorQrSettlementName({
       userId: "u1",
@@ -484,8 +481,7 @@ describe("the QR settlement name follows the wallet", () => {
   });
 
   it("keeps the registration name that 9PSB recorded", async () => {
-    // `qr_merchants.name` is the snapshot of what was registered. A mismatch with the current name is
-    // a fact worth seeing, not something to overwrite.
+    // `qr_merchants.name` is a snapshot of what was registered; a mismatch is reported, not overwritten.
     await addMerchant();
     await mirrorQrSettlementName({
       userId: "u1",

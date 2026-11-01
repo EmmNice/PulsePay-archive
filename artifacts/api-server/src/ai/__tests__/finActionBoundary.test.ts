@@ -1,17 +1,6 @@
-// Reading is not acting.
-//
-// The change this suite guards is asymmetric on purpose: Fin's READ access grew a lot, and its
-// authority to change anything grew not at all. That asymmetry is enforced in two places and both
-// are asserted here.
-//
-//   1. In code — fin/dataAccess.ts has no write path, so there is nothing to authorise. That is
-//      covered by finDataAccessSurface.test.ts.
-//   2. In the prompt — Fin must not claim to have made a change, must not ask for a credential,
-//      and must not treat a confirmation step as a formality. That is this file.
-//
-// The second matters even though the first makes a write impossible: an assistant that says "done,
-// I've raised your Auto Fund to ₦20,000" has misled the customer about their money even though
-// nothing moved, and the customer will act on it.
+// Fin can read settings but cannot change them. Code has no write path (finDataAccessSurface.test.ts);
+// this file checks the prompt: Fin must not claim a change, ask for a credential, or treat a
+// confirmation step as a formality. A false "done" misleads the customer even when nothing moved.
 
 import { describe, it, expect } from "vitest";
 
@@ -34,8 +23,8 @@ describe("the boundary between reading and acting is stated", () => {
 });
 
 describe("the actions Fin cannot take are enumerated", () => {
-  // Listed one by one because "cannot alter any record" was already there and was not specific
-  // enough to cover the settings Fin can now READ. Each of these is a thing it can now see.
+  // Listed one by one because "cannot alter any record" is not specific enough for the settings Fin
+  // can read.
   it.each([
     ["move money", /cannot move money/i],
     ["send or withdraw", /cannot send or withdraw money/i],
@@ -94,8 +83,7 @@ describe("confirmation controls belong to the customer", () => {
 });
 
 describe("refusing to act is not refusing to help", () => {
-  // The failure mode on the other side: a Fin that answers every settings question with "go to
-  // the app" is useless, and it is exactly what the read-access work was meant to end.
+  // The opposite failure: answering every settings question with "go to the app".
   it("requires the relevant figures before pointing at the app", () => {
     expect(FIN_SCOPE).toMatch(/give them the figures that bear on the decision first/i);
   });

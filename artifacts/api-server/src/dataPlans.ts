@@ -1,10 +1,6 @@
 import * as psbVas from "./psb-vas.js";
 import { recordProviderFailure } from "./providerDiag.js";
-import {
-  isVtpassOnlyNetwork,
-  vtpassDataPlans,
-  vtpassMnoDataPlans,
-} from "./billers/vtpassDataPlans.js";
+import { flutterwaveDataPlans } from "./billers/flutterwaveDataPlans.js";
 import { detectNetwork } from "@workspace/nigeria";
 import { providersFor } from "./payment/config/ProviderCapabilities.js";
 
@@ -191,25 +187,23 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
 
   const chain = providersFor("bills");
   const psbEligible = chain.includes("psb") && psbVas.psbVasEnabled;
-  const vtpassEligible = chain.includes("vtpass");
 
   if (!psbEligible) {
-    const routed = vtpassEligible
-      ? networkForFallback(await networkNameFor(phone), phone)
-      : null;
-    const plans = routed
-      ? await vtpassMnoDataPlans(routed).catch((e: any) => {
-          console.warn(`[DataPlans] VTpass catalogue failed for ${routed}: ${e?.message}`);
-          return [] as NormalisedDataPlan[];
-        })
-      : [];
-    if (plans.length) {
+    const fallback = await fallbackMnoPlans(chain, await networkNameFor(phone), phone);
+    const routed = fallback?.network ?? networkForFallback(null, phone);
+    if (fallback) {
       console.log(
         `[DataPlans] bills chain is [${chain.join(" → ")}] — 9PSB is absent or not eligible, ` +
-          `so ${routed} bundles come from VTpass (${plans.length}).`,
+          `so ${fallback.network} bundles come from ${fallback.provider} (${fallback.plans.length}).`,
       );
-      cache.set(routed ?? `phone:${phone}`, { plans, fetchedAt: Date.now() });
-      return { ...base, available: true, network: routed, plans, buckets: bucketsFor(plans) };
+      cache.set(fallback.network, { plans: fallback.plans, fetchedAt: Date.now() });
+      return {
+        ...base,
+        available: true,
+        network: fallback.network,
+        plans: fallback.plans,
+        buckets: bucketsFor(fallback.plans),
+      };
     }
     return {
       ...base,
@@ -258,14 +252,21 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
       const named = typeof network === "string" ? network.trim() : "";
       const unsupportedNetwork = named !== "" && !supported.includes(named.toUpperCase());
 
-      if (vtpassEligible && isVtpassOnlyNetwork(named)) {
-        const vtplans = await vtpassDataPlans(named).catch((e: any) => {
-          console.warn(`[DataPlans] VTpass fallback failed for ${named}: ${e?.message}`);
-          return [] as NormalisedDataPlan[];
-        });
-        if (vtplans.length) {
-          cache.set(cacheKey, { plans: vtplans, fetchedAt: Date.now() });
-          return { ...base, available: true, network, plans: vtplans, buckets: bucketsFor(vtplans) };
+      if (!unsupportedNetwork) {
+        const fallback = await fallbackMnoPlans(chain.filter((p) => p !== "psb"), network, phone);
+        if (fallback) {
+          console.warn(
+            `[DataPlans] 9PSB returned no bundles for ${fallback.network} — serving ` +
+              `${fallback.plans.length} from ${fallback.provider} instead.`,
+          );
+          cache.set(cacheKey, { plans: fallback.plans, fetchedAt: Date.now() });
+          return {
+            ...base,
+            available: true,
+            network: network ?? fallback.network,
+            plans: fallback.plans,
+            buckets: bucketsFor(fallback.plans),
+          };
         }
       }
 
@@ -286,26 +287,20 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
   } catch (err: any) {
     recordProviderFailure("psb-vas", "getDataPlans", err);
 
-    const fallbackNetwork = vtpassEligible ? networkForFallback(network, phone) : null;
-    if (fallbackNetwork) {
-      const vtplans = await vtpassMnoDataPlans(fallbackNetwork).catch((e: any) => {
-        console.warn(`[DataPlans] VTpass MNO fallback failed for ${fallbackNetwork}: ${e?.message}`);
-        return [] as NormalisedDataPlan[];
-      });
-      if (vtplans.length) {
-        console.warn(
-          `[DataPlans] 9PSB could not supply a catalogue for ${fallbackNetwork} ` +
-            `(${err?.message ?? "unknown error"}) — serving ${vtplans.length} VTpass bundle(s) instead.`,
-        );
-        cache.set(cacheKey, { plans: vtplans, fetchedAt: Date.now() });
-        return {
-          ...base,
-          available: true,
-          network: network ?? fallbackNetwork,
-          plans: vtplans,
-          buckets: bucketsFor(vtplans),
-        };
-      }
+    const fallback = await fallbackMnoPlans(chain.filter((p) => p !== "psb"), network, phone);
+    if (fallback) {
+      console.warn(
+        `[DataPlans] 9PSB could not supply a catalogue for ${fallback.network} ` +
+          `(${err?.message ?? "unknown error"}) — serving ${fallback.plans.length} ${fallback.provider} bundle(s) instead.`,
+      );
+      cache.set(cacheKey, { plans: fallback.plans, fetchedAt: Date.now() });
+      return {
+        ...base,
+        available: true,
+        network: network ?? fallback.network,
+        plans: fallback.plans,
+        buckets: bucketsFor(fallback.plans),
+      };
     }
 
     return {
@@ -319,24 +314,58 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
   }
 }
 
+/**
+ * Bundles from the bills fallback providers, in chain order, for a mobile network.
+ *
+ * Used whenever 9PSB cannot supply a catalogue: absent from the chain, an empty list (its sandbox
+ * returns `data` missing entirely), or an error. Flutterwave bundles come back tagged `flw:` so
+ * 9PSB skips them and the chain reaches Flutterwave.
+ */
+async function fallbackMnoPlans(
+  chain: readonly string[],
+  network: string | null,
+  phone: string,
+): Promise<{ network: string; plans: NormalisedDataPlan[]; provider: string } | null> {
+  const routed = networkForFallback(network, phone);
+  if (!routed) return null;
+  for (const provider of chain) {
+    if (provider === "flutterwave") {
+      const plans = await flutterwaveDataPlans(routed).catch((e: any) => {
+        recordProviderFailure("flutterwave", "dataBundles", e);
+        console.warn(`[DataPlans] Flutterwave catalogue failed for ${routed}: ${e?.message}`);
+        return [] as NormalisedDataPlan[];
+      });
+      if (plans.length) return { network: routed, plans, provider };
+    }
+  }
+  return null;
+}
+
+/** 9PSB's sandbox answers `"NOT FOUND"` rather than an error for a number it cannot place. */
+const UNKNOWN_NETWORK = /^(not\s*found|unknown|n\/?a|none)$/i;
+
 async function networkNameFor(phone: string): Promise<string | null> {
   if (!psbVas.psbVasEnabled) return null;
   try {
-    return await psbVas.getPhoneNetwork(phone);
+    const name = (await psbVas.getPhoneNetwork(phone)).trim();
+    return name && !UNKNOWN_NETWORK.test(name) ? name : null;
   } catch {
     return null;
   }
 }
 
+/** Broadband ISPs, not mobile networks. The mobile-data fallback has no bundles for them. */
+const NON_MNO_NETWORKS = new Set(["SMILE", "SPECTRANET"]);
+
 function networkForFallback(network: string | null, phone: string): string | null {
   const named = typeof network === "string" ? network.trim() : "";
-  if (named) return isVtpassOnlyNetwork(named) ? null : named;
+  if (named) return NON_MNO_NETWORKS.has(named.toUpperCase()) ? null : named;
 
   const detected = detectNetwork(phone);
   if (!detected) return null;
   console.warn(
     `[DataPlans] 9PSB could not name the network for this line either — falling back to the ` +
-      `dialling prefix, which reads ${detected}. A ported number will be refused by VTpass and ` +
+      `dialling prefix, which reads ${detected}. A ported number will be refused by the provider and ` +
       `refunded rather than mis-vended.`,
   );
   return detected;
@@ -345,7 +374,7 @@ function networkForFallback(network: string | null, phone: string): string | nul
 export async function resolveDataPlan(
   phone: string,
   planId: string,
-): Promise<{ plan: NormalisedDataPlan } | { error: string }> {
+): Promise<{ plan: NormalisedDataPlan; network?: string | null } | { error: string }> {
   const catalogue = await getDataPlanCatalogue(phone);
   if (!catalogue.available) {
     return { error: catalogue.reason ?? "Data bundles are unavailable right now." };
@@ -357,5 +386,5 @@ export async function resolveDataPlan(
         "That data plan is no longer available for this number. Please choose a plan from the current list.",
     };
   }
-  return { plan };
+  return { plan, network: catalogue.network };
 }

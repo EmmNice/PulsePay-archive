@@ -18,16 +18,16 @@ describe('quick-action icons sit on a neutral ground, not a tint of themselves',
     expect(HOME).not.toMatch(/backgroundColor:\s*`\$\{colors\.primary\}[0-9A-Fa-f]{2}`/);
   });
 
-  it('uses a surface token for the icon card', () => {
-    expect(HOME).toMatch(/styles\.actionIcon,[\s\S]{0,120}backgroundColor:\s*colors\.card/);
+  it('uses a surface token for the tile', () => {
+    expect(HOME).toMatch(/styles\.actionTile,[\s\S]{0,120}backgroundColor:\s*colors\.card/);
   });
 
-  it('gives the icon card an edge, so it reads as a card on either theme', () => {
-    expect(HOME).toMatch(/actionIcon:\s*\{[\s\S]*?borderWidth:/);
+  it('gives the tile an edge, so it reads as a card on either theme', () => {
+    expect(HOME).toMatch(/actionTile:\s*\{[\s\S]*?borderWidth:/);
   });
 
-  it('keeps the glyph at full brand strength', () => {
-    expect(HOME).toMatch(/color=\{colors\.primary\}/);
+  it('draws a solid, filled glyph in the text colour, as the reference app does', () => {
+    expect(HOME).toMatch(/<AppIcon name=\{a\.icon[^>]*color=\{colors\.foreground\}/);
   });
 });
 
@@ -41,8 +41,12 @@ describe('the label metrics the measured guard depends on are untouched', () => 
     expect(tile).not.toMatch(/paddingHorizontal|paddingLeft|paddingRight/);
   });
 
-  it('the icon card is still 56 wide, so it cannot widen the tile', () => {
-    expect(HOME).toMatch(/actionIcon:\s*\{[\s\S]*?width:\s*56/);
+  it('the tile card is inset by the 3px the label measurement assumes', () => {
+    expect(HOME).toMatch(/actionTile:\s*\{[^}]*marginHorizontal:\s*3\b/);
+  });
+
+  it('the home screen uses the 16px side padding the label measurement assumes', () => {
+    expect(HOME).toMatch(/content:\s*\{\s*paddingHorizontal:\s*16\b/);
   });
 
   it('the font-scale cap is still set', () => {
@@ -50,37 +54,17 @@ describe('the label metrics the measured guard depends on are untouched', () => 
   });
 });
 
-describe('the balance card CTAs are pills with legible labels', () => {
-  it('both CTAs are pill-shaped, not rounded rectangles', () => {
-    expect(BALANCE).toMatch(/actionBtn:\s*\{[\s\S]*?borderRadius:\s*999/);
+describe('the balance card', () => {
+  it('has no buttons under the balance, as on Kuda', () => {
+    expect(BALANCE).not.toMatch(/Send Money/);
+    expect(BALANCE).not.toContain('styles.actions');
   });
 
-  it('both CTAs share a fixed height, so they cannot drift apart as the font scales', () => {
-    expect(BALANCE).toMatch(/actionBtn:\s*\{[\s\S]*?height:\s*48/);
-  });
-
-  it('the secondary CTA has a ground and a border strong enough to carry white text', () => {
-    const secondary = BALANCE.match(/actionSecondary:\s*\{[\s\S]*?\}/)?.[0] ?? '';
-    const fill = Number(secondary.match(/rgba\(255,255,255,([\d.]+)\)/)?.[1] ?? 0);
-    expect(fill).toBeGreaterThanOrEqual(0.2);
-    expect(secondary).toMatch(/borderWidth:/);
-  });
-
-  it('the primary CTA label and its icon are the same colour', () => {
-    const label = BALANCE.match(/actionTextPrimary:\s*\{[^}]*color:\s*'(#[0-9A-Fa-f]{6})'/)?.[1];
-    expect(label, 'actionTextPrimary colour not found').toBeTruthy();
-    const arrow = BALANCE.match(/name="arrow-up-right"[^>]*color="(#[0-9A-Fa-f]{6})"/)?.[1];
-    expect(arrow, 'Send Money arrow colour not found').toBeTruthy();
-    expect(arrow!.toLowerCase()).toBe(label!.toLowerCase());
-  });
-
-  it('the copy pill is distinguishable from the block it sits inside', () => {
-    const pill = BALANCE.match(/copyPill:\s*\{[\s\S]*?\n  \}/)?.[0] ?? '';
-    const block = BALANCE.match(/acctBlock:\s*\{[\s\S]*?\n  \}/)?.[0] ?? '';
-    const alpha = (s: string) => Number(s.match(/backgroundColor:\s*'rgba\(255,255,255,([\d.]+)\)'/)?.[1] ?? 0);
-    expect(alpha(pill), 'copyPill fill not found').toBeGreaterThan(0);
-    expect(alpha(block), 'acctBlock fill not found').toBeGreaterThan(0);
-    expect(alpha(pill) - alpha(block)).toBeGreaterThanOrEqual(0.1);
+  it('takes every colour from the theme, so it is right in light and dark mode', () => {
+    expect(BALANCE).toMatch(/useColors\(\)/);
+    expect(BALANCE).not.toMatch(/#[0-9A-Fa-f]{6}/);
+    expect(BALANCE).not.toMatch(/rgba\(/);
+    expect(BALANCE).not.toMatch(/LinearGradient/);
   });
 });
 

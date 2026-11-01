@@ -3,31 +3,12 @@ import type { NextFunction, Request, Response } from "express";
 /**
  * Cross-site request forgery guard for cookie-authenticated API calls.
  *
- * ## Why this is needed
- *
- * Production session cookies are `SameSite=None; Secure` (the admin console calls the API from
- * another origin), so a browser attaches them to requests that a third-party page starts. CORS
- * only stops that page from READING the response. A plain HTML form, which needs no preflight,
- * still delivers a state-changing POST with the victim's session, and `express.urlencoded` is
- * mounted globally, so its body is parsed. The PIN and step-up gates protect debits, but
- * routes without them, such as freezing a card, editing the profile, or removing a saved
- * funding card, could be triggered from any site the customer visited.
- *
- * ## The rule
- *
- * A POST, PUT, PATCH or DELETE under `/api/` is refused when the browser says it came from an
- * origin we do not trust. The origin is taken from the `Origin` header, or from `Referer` when
- * `Origin` is missing. It is trusted when it passes the CORS allowlist (the same function, so
- * the two can never disagree) or when it is this server's own host.
- *
- * When there is no `Origin` and no `Referer`, the request is let through. Native mobile
- * clients, provider callbacks and mail providers' one-click unsubscribe POSTs send neither, and
- * every browser in use sends `Origin` on a cross-site POST. `Origin: null` (sandboxed frames,
- * some cross-origin redirects) counts as untrusted.
- *
- * Exempt: `/api/webhooks/` (server-to-server, authenticated by signature or Basic auth) and
- * requests carrying an `Authorization` header (a cross-site page cannot set one without a
- * preflight, which CORS already refuses).
+ * Production session cookies are `SameSite=None; Secure`, so a third-party page's plain HTML form
+ * can still deliver a state-changing POST with the customer's session; CORS only blocks reading the
+ * response. A POST, PUT, PATCH or DELETE under `/api/` is refused when its `Origin` (or `Referer`
+ * when `Origin` is missing) fails the CORS allowlist and is not this server's own host.
+ * Requests with neither header pass (native clients, provider callbacks, one-click unsubscribe).
+ * `Origin: null` is untrusted. Exempt: `/api/webhooks/` and requests with an `Authorization` header.
  */
 
 const STATE_CHANGING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);

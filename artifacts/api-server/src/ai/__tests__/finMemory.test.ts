@@ -1,27 +1,11 @@
 // Fin remembering the conversation, and remembering earlier ones.
 //
-// ## The reports
-//
-// "Make Fin remember conversations — he should remember what they discussed and how they settled
-// whatever they talk about, he should remember all chat."
-//
-// Two separate gaps caused this.
-//
-// WITHIN a conversation, the model saw the last 12 turns. That is about five exchanges, so a customer
-// who explained their situation near the top found Fin had forgotten it by the bottom and asked them
-// to explain again.
-//
-// ACROSS conversations there was nothing at all. History is stored per conversation, so opening a new
-// chat wiped Fin's memory completely — which is exactly what happened when a customer reported "I
-// opened a new chat, still same language".
-//
-// The honesty half matters as much as the memory half. A digest of earlier threads holds the subject
-// and the last exchange, not the whole transcript, so Fin has to be told not to claim a detail it
-// cannot see. Inventing something a customer said last week is worse than admitting the gap.
+// Within a conversation the model sees a longer, character-budgeted history. Across conversations it
+// gets a digest of earlier threads: the subject and the last exchange, not the transcript, so Fin
+// must not claim a detail it cannot see.
 
 // finConversation imports `db`, which refuses to load without a connection string. Nothing here
-// touches a database — `historyForModel` is pure and the prompt assertions are structural — so a
-// placeholder is enough, set before the dynamic imports below.
+// touches a database, so a placeholder is set before the dynamic imports below.
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
 import { describe, it, expect } from "vitest";
@@ -79,7 +63,7 @@ describe("a conversation is remembered well past five exchanges", () => {
     const turns = Array.from({ length: MODEL_HISTORY_TURNS + 10 }, (_, i) => turn(i));
     const history = historyForModel(turns as any);
     expect(history).toHaveLength(MODEL_HISTORY_TURNS);
-    // The final turn is what the customer just said; losing it would be the worst possible trim.
+    // The final turn is what the customer just said, so it must never be trimmed.
     expect(history[history.length - 1]!.text).toBe(`message ${MODEL_HISTORY_TURNS + 9}`);
   });
 });

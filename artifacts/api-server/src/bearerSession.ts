@@ -56,31 +56,16 @@ export function bearerSessionShim(req: Request, _res: Response, next: NextFuncti
 }
 
 /**
- * The token family a sign-in request carried that belongs to a DIFFERENT account.
+ * The token family a sign-in request carried that belongs to a different account.
  *
- * ## Why a sign-in has to look at this
+ * Older app builds can still send account A's bearer pair when signing in to account B, and
+ * `bearerSessionShim` prefers the bearer token, so the customer would end up authenticated as A.
+ * Revoking A's family here stops its refresh token rebuilding A's session.
+ * Expiry is ignored because the token is only used to identify the family, never to authenticate;
+ * the signature is still checked in full, so nobody can name a family they never held.
  *
- * A customer signed out of account A by any path that left the app's bearer pair behind,
- * then created account B and signed in. The login set B's cookie. The next request still
- * carried A's access token, and `bearerSessionShim` above prefers the bearer token, so it
- * replaced B's cookie with A's session — and when that had gone, the client refreshed with
- * A's refresh token and `/api/auth/refresh` rebuilt a session for A. The customer was
- * looking at account A while believing they had signed in to B. That is a real
- * authentication as the wrong account, not a display glitch.
- *
- * The current app discards the old pair before every sign-in, but installs that have not
- * updated still send it. Revoking the family here is what makes the server safe against
- * those: A's refresh token stops working the moment B signs in, so it can never rebuild A.
- *
- * ## Why expiry is ignored, and the signature is not
- *
- * The stale token is usually expired — that is how it got left behind. Expiry is about
- * whether a token may AUTHENTICATE a request, and this does not let it; it only identifies
- * which family to shut down. The signature is still checked in full, so nobody can name a
- * family they never held. Retiring someone's credential is the safe direction to be wrong in.
- *
- * Returns null when there is no bearer token, when it is not ours, or when it belongs to
- * the account that just signed in (a re-login keeps its own family).
+ * Returns null when there is no bearer token, when it is not ours, or when it belongs to the account
+ * that just signed in (a re-login keeps its own family).
  */
 export function foreignBearerFamily(
   authorization: unknown,

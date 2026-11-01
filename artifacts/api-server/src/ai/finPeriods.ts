@@ -38,9 +38,8 @@ export function startOfPreviousLagosMonth(instant: Date): Date {
 /**
  * The exclusive end of the current Lagos month.
  *
- * `namedPeriods().thisMonth.to` is `now`, because that window measures the month SO FAR. Deciding
- * whether a scheduled payment still falls inside the month needs the month's actual end, which is
- * a different instant, and conflating the two would drop every payment due later this month.
+ * `namedPeriods().thisMonth.to` is `now` (month so far). Use this for scheduled payments, or every
+ * payment due later this month would be dropped.
  */
 export function startOfNextLagosMonth(instant: Date): Date {
   const l = toLagos(instant);
@@ -71,14 +70,8 @@ export function lagosHumanTimestamp(instant: Date): string {
 }
 
 /**
- * Just the time of day, in Lagos wall-clock: "14:35 (WAT)".
- *
- * `lagosHumanTimestamp` already renders a full sentence, which is right for "you set this up on
- * Tuesday, 4 March at 14:35" but wrong beside a column of dates — it repeats the date the line has
- * already given. This is the other half, for lists where the date is its own field.
- *
- * The zone is spelled out because a customer reading "14:35" wants to know it is their own clock and
- * not the server's.
+ * Just the time of day, in Lagos wall-clock: "14:35 (WAT)". For lists where the date is its own
+ * field; `lagosHumanTimestamp` gives the full sentence. The zone is shown so it is clearly local time.
  */
 export function lagosTimeOfDay(instant: Date): string {
   const l = toLagos(instant);

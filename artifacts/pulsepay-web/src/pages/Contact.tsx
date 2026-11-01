@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Loader2, Mail } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { MarketingPage, MarketingHeader } from "@/components/MarketingChrome";
+import { COMPANY, PAGES } from "@/features/marketing/content";
 import { useToast } from "@/hooks/use-toast";
 import {
   enquiryReceivedMessage,
@@ -54,14 +54,10 @@ export default function Contact() {
 
   return (
     <MarketingPage>
-      <MarketingHeader
-        eyebrow="Contact"
-        title={<>Let's talk.</>}
-        subtitle="Have a question, some feedback, or need a hand? Send us a message and we'll get back to you by email."
-      />
-      <section className="py-8 lg:py-12">
-        <div className="max-w-2xl mx-auto px-5">
-          <form onSubmit={handleSubmit} className="bg-muted border border-border rounded-3xl p-8 space-y-5">
+      <MarketingHeader eyebrow={PAGES.contact.eyebrow} title={PAGES.contact.title} subtitle={PAGES.contact.lede} />
+      <section className="mk-section bg-mk-page">
+        <div className="mk-container max-w-3xl">
+          <form onSubmit={handleSubmit} className="mk-panel space-y-5 bg-mk-subtle p-6 sm:p-8">
             <div>
               <label className="block text-sm font-semibold text-foreground mb-2">What's this about?</label>
               <div className="grid grid-cols-2 gap-2">
@@ -72,7 +68,7 @@ export default function Contact() {
                       key={t.value}
                       type="button"
                       onClick={() => setForm((f) => ({ ...f, type: t.value }))}
-                      className={`rounded-xl border px-4 py-3 text-sm font-medium transition-all ${form.type === t.value ? `${style.bg} ${style.border} ${style.color}` : "bg-card border-border text-muted-foreground"}`}
+                      className={`min-h-tap rounded-full border-2 px-4 text-label font-semibold transition-colors ${form.type === t.value ? `${style.bg} ${style.border} ${style.color}` : "border-mk-line bg-mk-page text-muted-foreground hover:border-foreground"}`}
                       data-testid={`contact-type-${t.value}`}
                     >
                       {t.label}
@@ -89,7 +85,7 @@ export default function Contact() {
                 required
                 value={form.name}
                 onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-                className="w-full rounded-xl border border-border bg-card px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+                className="w-full rounded-xl border-2 border-mk-line bg-mk-page px-4 py-3 text-body text-foreground placeholder:text-muted-foreground focus:border-foreground focus:outline-none"
                 placeholder="Your full name"
                 data-testid="input-contact-name"
               />
@@ -101,7 +97,7 @@ export default function Contact() {
                 required
                 value={form.email}
                 onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
-                className="w-full rounded-xl border border-border bg-card px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+                className="w-full rounded-xl border-2 border-mk-line bg-mk-page px-4 py-3 text-body text-foreground placeholder:text-muted-foreground focus:border-foreground focus:outline-none"
                 placeholder="you@example.com"
                 data-testid="input-contact-email"
               />
@@ -113,7 +109,7 @@ export default function Contact() {
                 required
                 value={form.title}
                 onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
-                className="w-full rounded-xl border border-border bg-card px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+                className="w-full rounded-xl border-2 border-mk-line bg-mk-page px-4 py-3 text-body text-foreground placeholder:text-muted-foreground focus:border-foreground focus:outline-none"
                 placeholder="How can we help?"
                 data-testid="input-contact-title"
               />
@@ -125,23 +121,23 @@ export default function Contact() {
                 rows={5}
                 value={form.message}
                 onChange={(e) => setForm((f) => ({ ...f, message: e.target.value }))}
-                className="w-full rounded-xl border border-border bg-card px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 resize-none"
+                className="w-full rounded-xl border-2 border-mk-line bg-mk-page px-4 py-3 text-body text-foreground placeholder:text-muted-foreground focus:border-foreground focus:outline-none resize-none"
                 placeholder="Tell us more..."
                 data-testid="input-contact-message"
               />
             </div>
-            <Button type="submit" disabled={submitting} className="w-full rounded-full h-12 font-semibold" data-testid="button-contact-submit">
-              {submitting ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Sending...</> : "Send message"}
-            </Button>
+            <button type="submit" disabled={submitting} className="mk-pill mk-pill-lg w-full bg-mk-ink text-mk-on-ink hover:bg-foreground/90 disabled:opacity-50" data-testid="button-contact-submit">
+              {submitting ? <><Loader2 className="h-4 w-4 animate-spin" /> Sending…</> : "Send message"}
+            </button>
             {}
             <p className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-sm text-muted-foreground pt-2">
               <Mail className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span className="whitespace-nowrap">or email us at</span>
               <a
-                href="mailto:support@pulsepay.com.ng"
-                className="break-all text-primary font-medium hover:underline"
+                href={`mailto:${COMPANY.supportEmail}`}
+                className="break-all font-semibold text-foreground underline underline-offset-4"
               >
-                support@pulsepay.com.ng
+                {COMPANY.supportEmail}
               </a>
             </p>
             {reference && (

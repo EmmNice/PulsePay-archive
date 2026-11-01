@@ -1,8 +1,7 @@
 import { storage } from "./storage.js";
+import { PROVIDER_FLOAT_EVIDENCE } from "./vas/providerFloatEvidence.js";
 
 export const BILL_PROVIDER_COST_TYPE = "bill_provider_cost";
-
-export const PROVIDER_REPORTED_COST_PROVIDER = "vtpass";
 
 export interface ProviderCostFacts {
   provider: string;
@@ -49,7 +48,9 @@ export async function recordProviderCost(facts: ProviderCostFacts): Promise<void
 }
 
 async function journalVasMargin(facts: ProviderCostFacts, margin: number): Promise<void> {
-  if (facts.provider !== PROVIDER_REPORTED_COST_PROVIDER) return;
+  // Only a prepaid provider that reports our balance draws margin out of asset:vas_prepaid.
+  // None is in the chain today, so this posts nothing until one is.
+  if (PROVIDER_FLOAT_EVIDENCE[facts.provider]?.verdict !== "AUTHORITATIVE_BALANCE") return;
   if (!Number.isFinite(margin) || margin === 0) return;
 
   const { postPlatformPair } = await import("./ledgerPost.js");

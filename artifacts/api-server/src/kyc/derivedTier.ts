@@ -1,41 +1,11 @@
 /**
- * The tier a row's own verification flags justify — and, more importantly, when they justify
- * nothing.
- *
- * ## What this replaced
- *
- * Two endpoints — `GET /api/auth/user` and `GET /api/kyc/status` — carried an identical
- * "auto-correct tier mismatch" block:
- *
- *     if (user.bvnVerified && correctedTier < 1) correctedTier = 1;
- *     if (user.ninVerified && correctedTier < 2) correctedTier = 2;
- *
- * The intent was a safety net for a tier write that got missed. The effect was a promotion path
- * with no verification behind it, on the two routes a customer hits most often.
- *
- * Neither block looked at `identity_status`. So a row marked `SIMULATED` — meaning *nothing ever
- * checked this identity* — was promoted exactly as eagerly as a row the provider had verified.
- * And because these run on ordinary reads, they were also an undo button on any correction: set a
- * wrongly-granted tier back to 1, and the customer's next screen load put it back.
- *
- * ## The rule now
- *
- * A flag may only raise a tier when something actually verified the identity behind it. That is
- * what `identity_status = 'VERIFIED'` means; every other value is either an unfinished process
- * (`PENDING`, `RECOVERING`), a failure (`FAILED`), or an explicit record that no verification
- * happened (`SIMULATED`).
- *
- * This is still only a net for a missed write, and it still cannot lower a tier — a demotion is a
- * compliance decision, not something a GET should do on the way past.
+ * The KYC tier a row's verification flags justify. A flag may only raise a tier when
+ * `identity_status = 'VERIFIED'`; `SIMULATED`, `PENDING`, `RECOVERING` and `FAILED` justify nothing.
+ * This is a net for a missed tier write on read paths and never lowers a tier, because a demotion
+ * is a compliance decision.
  */
 
-/**
- * The only identity state that may justify raising a tier.
- *
- * A single value rather than a blocklist of the others: a status nobody has taught this function
- * about must fail closed. A new provider state added later would otherwise be silently treated as
- * a verification.
- */
+/** The only identity state that may raise a tier. An allowlist, so unknown states fail closed. */
 export const IDENTITY_VERIFIED = "VERIFIED";
 
 export interface DerivableTierRow {
@@ -46,21 +16,13 @@ export interface DerivableTierRow {
 }
 
 /**
- * The tier this row should hold, given what has genuinely been verified.
- *
- * Returns the tier unchanged unless a flag justifies raising it. Never returns less than the
- * current tier: a tier-3 customer is not demoted because tier 3 has no boolean flag of its own,
- * and a wrongly-granted tier is corrected by a person with the evidence in front of them, not by
- * a read path.
+ * The tier this row should hold. Never returns less than the current tier: tier 3 has no flag of
+ * its own, and a wrongly granted tier is corrected by a person, not by a read path.
  */
 export function derivedKycTier(row: DerivableTierRow): number {
   const current = Number(row.kycTier ?? 0);
 
-  /*
-   * The gate. Without it, `SIMULATED` — a row that records that no verification took place — is
-   * promoted just as readily as a verified one, and any correction of such a row is reverted by
-   * the customer's next request.
-   */
+  // Without this, a SIMULATED row is promoted and any manual correction is undone on the next read.
   if (row.identityStatus !== IDENTITY_VERIFIED) return current;
 
   let tier = current;
@@ -69,7 +31,7 @@ export function derivedKycTier(row: DerivableTierRow): number {
   return tier;
 }
 
-/** Does this row need correcting? Separate so a caller can skip a pointless UPDATE. */
+/** Whether this row needs correcting, so a caller can skip a no-op UPDATE. */
 export function tierNeedsCorrection(row: DerivableTierRow): boolean {
   return derivedKycTier(row) !== Number(row.kycTier ?? 0);
 }

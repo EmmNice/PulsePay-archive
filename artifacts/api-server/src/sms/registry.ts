@@ -20,9 +20,7 @@ export function activeSmsProviderProblem(): string | null {
   if (smsConfig.providerAnnounced) {
     return (
       `SMS_PROVIDER="${name}" is announced but not implemented in this build. ` +
-      `VTpass Messaging is a separate product from their bills API — its own dashboard and its own ` +
-      `X-Token/X-Secret key pair — and its send endpoint is not published, so it has deliberately ` +
-      `not been guessed. Set SMS_PROVIDER=termii until it is available.`
+      `Set SMS_PROVIDER=termii until it is available.`
     );
   }
   return (

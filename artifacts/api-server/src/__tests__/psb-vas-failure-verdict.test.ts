@@ -74,7 +74,7 @@ describe("deliverBill refunds a stated failure instead of parking it", () => {
     const src = fs.readFileSync(path.resolve(__dirname, "../psb-bills.ts"), "utf8");
 
     const fn = src.slice(src.indexOf("export async function deliverBill"));
-    const body = fn.slice(0, fn.indexOf("\n// ── Reconciliation worker"));
+    const body = fn.slice(0, fn.indexOf("\nconst BILL_TYPES"));
 
     const retryPolls = [...body.matchAll(/poll(?:Topup|Bills)Status\(reference, 2, 1500\)/g)].map(
       (m) => m.index as number,
@@ -88,7 +88,9 @@ describe("deliverBill refunds a stated failure instead of parking it", () => {
       const preceding = verdicts.filter((v) => v < pollAt);
       expect(preceding.length, "a retry poll runs before any verdict check").toBeGreaterThan(0);
       const nearest = Math.max(...preceding);
-      expect(pollAt - nearest).toBeLessThan(900);
+      // The verdict branch now also holds the never-recorded handover check (topupNeverRecorded),
+      // so the poll sits a little further below it; it must still be the very next block.
+      expect(pollAt - nearest).toBeLessThan(1400);
     }
   });
 

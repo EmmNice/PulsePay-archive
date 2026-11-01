@@ -36,8 +36,17 @@ export interface User {
     perTransaction: number;
     daily: number;
     balanceCap: number | null;
+    /** The ₦20,000 / 24-hour limit after a new device or a phone-number change, while it applies. */
+    reducedLimit?: ReducedLimit | null;
   };
   createdAt?: string;
+}
+
+export interface ReducedLimit {
+  amount: number;
+  until: string;
+  reason: 'NEW_DEVICE' | 'PHONE_CHANGE';
+  message: string;
 }
 
 export interface Wallet {
@@ -69,6 +78,8 @@ export interface Transaction {
   createdAt: string;
   counterpartyName?: string | null;
   counterpartyBank?: string | null;
+  /** The bank's logo, from the server's logo service. Absent when we do not know the bank. */
+  counterpartyBankLogoUrl?: string | null;
   counterpartyAccountNumber?: string | null;
   counterpartyIsPulsePay?: boolean | null;
   displayTitle?: string | null;
@@ -185,6 +196,7 @@ export interface Vault {
 export interface Bank {
   code: string;
   name: string;
+  logoUrl?: string | null;
 }
 
 export interface AccountVerification {

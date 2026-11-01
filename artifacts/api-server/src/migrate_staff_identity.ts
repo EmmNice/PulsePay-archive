@@ -23,9 +23,9 @@ export function staffIdentityCommands(): string[] {
       last_login_at timestamp,
       password_set_at timestamp,
       name_locked_at timestamp,
-      -- A developer/tester/demo staff account. Rehearses money workflows, never executes a real one.
-      -- See admin/balanceAdjustment.ts for why this is a property of the ACTOR and not of the
-      -- environment: NODE_ENV cannot tell a tester on staging apart from the owner on staging.
+      -- Developer/tester/demo staff account: rehearses money workflows, never executes one.
+      -- Set on the actor, not the environment, because NODE_ENV cannot tell a tester on staging
+      -- from the owner on staging. See admin/balanceAdjustment.ts.
       is_test_actor boolean NOT NULL DEFAULT false,
       created_by_staff_id text,
       suspended_at timestamp,
@@ -38,6 +38,10 @@ export function staffIdentityCommands(): string[] {
     `CREATE UNIQUE INDEX IF NOT EXISTS staff_accounts_staff_id_idx ON staff_accounts (staff_id);`,
     `CREATE UNIQUE INDEX IF NOT EXISTS staff_accounts_email_idx ON staff_accounts (email);`,
     `CREATE INDEX IF NOT EXISTS staff_accounts_status_idx ON staff_accounts (status);`,
+    // A profile photo customers see when this person answers them in support chat.
+    `ALTER TABLE staff_accounts ADD COLUMN IF NOT EXISTS photo_url text;`,
+    // The agent's photo, copied onto the chat when they take it over (customers never see staff ids).
+    `ALTER TABLE IF EXISTS support_chat_sessions ADD COLUMN IF NOT EXISTS agent_photo_url text;`,
 
     `
     CREATE TABLE IF NOT EXISTS staff_webauthn_credentials (

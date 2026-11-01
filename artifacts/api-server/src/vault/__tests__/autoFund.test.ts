@@ -24,9 +24,8 @@ const codeOnly = (text: string) =>
 const ENGINE = codeOnly(read("vault/autoFund.ts"));
 const MIGRATION = read("migrate_vault_autofund.ts");
 const ROUTES = codeOnly(read("routes/routes.ts"));
-// The create/edit/status logic moved out of the route handlers into this service, so that the
-// Vault screen and Fin take one path with one set of rules — and so that every change records the
-// configuration it replaced. The assertions below follow it there.
+// Create/edit/status logic lives in this service so the Vault screen and Fin share one set of rules
+// and every change records the configuration it replaced.
 const CONFIG = codeOnly(read("vault/autoFundConfig.ts"));
 const STORAGE = codeOnly(read("storage.ts"));
 
@@ -260,12 +259,16 @@ describe("the cadence validator refuses what the database would refuse", () => {
     expect(validateCadence({ frequency: "", executionHour: 9 }).ok).toBe(false);
   });
 
-  it("caps the day of the month at 28, and says why", () => {
-    expect(validateCadence({ frequency: "monthly", executionDay: 28, executionHour: 9 }).ok).toBe(true);
-    const rejected = validateCadence({ frequency: "monthly", executionDay: 31, executionHour: 9 });
-    expect(rejected.ok).toBe(false);
-    if (!rejected.ok) expect(rejected.message).toMatch(/exists in every month/);
-    expect(MAX_MONTHLY_DAY).toBe(28);
+  it("accepts any day of the month, and a short month runs on its last day", () => {
+    expect(validateCadence({ frequency: "monthly", executionDay: 31, executionHour: 9 }).ok).toBe(true);
+    expect(validateCadence({ frequency: "monthly", executionDay: 32, executionHour: 9 }).ok).toBe(false);
+    expect(MAX_MONTHLY_DAY).toBe(31);
+    // The 31st after 31 January 2027 is 28 February 2027 (09:00 Lagos = 08:00 UTC).
+    const feb = nextOccurrenceAfter(
+      { frequency: "monthly", executionDay: 31, executionHour: 9 },
+      new Date("2027-01-31T08:00:00.000Z"),
+    );
+    expect(feb.toISOString()).toBe("2027-02-28T08:00:00.000Z");
   });
 
   it("rejects a weekly day outside 1–7", () => {
@@ -436,7 +439,7 @@ describe("the database enforces what the code intends", () => {
   });
 
   it("pins the day range, the amount and the statuses in CHECK constraints", () => {
-    expect(MIGRATION).toContain("BETWEEN 1 AND 28");
+    expect(MIGRATION).toContain("BETWEEN 1 AND 31");
     expect(MIGRATION).toContain("BETWEEN 1 AND 7");
     expect(MIGRATION).toContain("amount_kobo > 0");
     expect(MIGRATION).toContain("status IN ('active', 'paused', 'cancelled')");
@@ -541,8 +544,8 @@ describe("the customer can see and change it, without rewriting history", () => 
   it("scopes every read and write to the owner in the WHERE clause", () => {
     const get = ROUTES.slice(ROUTES.indexOf('app.get("/api/vault/:id/auto-fund"'));
     expect(get.slice(0, 1400)).toContain("eq(vaultAutoFundSchedules.userId, userId)");
-    // Every service entry point filters on the owner as well as the id, so no caller — route or
-    // Fin — can reach a schedule belonging to somebody else.
+    // Every service entry point filters on the owner as well as the id, so no caller (route or Fin)
+    // can reach a schedule belonging to somebody else.
     for (const fn of [
       "updateAutoFundSchedule",
       "setAutoFundStatus",
@@ -567,8 +570,7 @@ describe("the customer can see and change it, without rewriting history", () => 
   });
 
   it("records a configuration version on every change, so an edit cannot erase the old one", () => {
-    // The defect this closes: the edit path was an UPDATE in place, so the configuration a customer
-    // replaced stopped existing and "what was it before" could only be guessed from occurrences.
+    // An in-place UPDATE would lose the configuration the customer replaced, so each change writes a version.
     for (const fn of ["createAutoFundSchedule", "updateAutoFundSchedule", "setAutoFundStatus"]) {
       const block = CONFIG.slice(CONFIG.indexOf(`export async function ${fn}`));
       expect(block.slice(0, 3000), fn).toContain("writeConfigVersion");

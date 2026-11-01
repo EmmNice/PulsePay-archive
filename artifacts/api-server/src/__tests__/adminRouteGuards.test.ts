@@ -30,6 +30,7 @@ const ADMIN_GUARDS = [
   "isSuperAdminMiddleware",
   "isFinanceAdminMiddleware",
   "isSupportAdminMiddleware",
+  "isExportAdminMiddleware",
 ];
 
 function adminRouteRegistrations(): Array<{ path: string; middleware: string }> {
@@ -95,6 +96,36 @@ describe("every admin route is guarded, individually", () => {
   });
 });
 
+describe("identity console routes live outside routes.ts and are guarded the same way", () => {
+  const identityAdmin = readFileSync(join(SRC, "identity", "identityAdminRoutes.ts"), "utf8");
+  const re = /app\.(get|post|put|patch|delete)\(\s*["'`](\/api\/admin\/[^"'`]*)["'`]/g;
+  const regs = [...identityAdmin.matchAll(re)].map((m) => {
+    const from = m.index! + m[0].length;
+    const rest = identityAdmin.slice(from, from + 400);
+    const handlerAt = rest.search(/async\s*\(|\(\s*req\b|\(\s*_req\b/);
+    return { path: m[2], middleware: handlerAt > 0 ? rest.slice(0, handlerAt) : rest };
+  });
+
+  it("finds the identity admin routes", () => {
+    expect(regs.length).toBeGreaterThanOrEqual(7);
+  });
+
+  it("puts isAdminMiddleware AND an identity permission on every one", () => {
+    const bad = regs
+      .filter((r) => !r.middleware.includes("isAdminMiddleware") || !/requirePermission\("identity\./.test(r.middleware))
+      .map((r) => r.path);
+    expect(bad).toEqual([]);
+  });
+
+  it("never mounts the customer gate", () => {
+    expect(regs.filter((r) => r.middleware.includes("isAuthenticated")).map((r) => r.path)).toEqual([]);
+  });
+
+  it("is registered from routes.ts with the staff admin gate", () => {
+    expect(routes).toMatch(/registerIdentityAdminRoutes\(app,\s*\{\s*isAdminMiddleware,/);
+  });
+});
+
 describe("a password reset ends every existing session", () => {
   const transferHold = readFileSync(join(SRC, "transferHold.ts"), "utf8");
   const code = (s: string) =>
@@ -120,7 +151,7 @@ describe("a password reset ends every existing session", () => {
 
   it("and that path really does delete every session when no sid is exempted", () => {
     const holdCode = code(transferHold);
-    expect(holdCode).toMatch(/destroySessions\(userId, opts\.currentSid \?\? null\)/);
+    expect(holdCode).toMatch(/destroySessions\(userId, opts\.currentSid \?\? null, /);
     expect(holdCode).toMatch(/if \(keepSid\)/);
     expect(holdCode).toMatch(/DELETE FROM sessions WHERE sess->>'userId' = \$\{userId\}`\)/);
     expect(holdCode).toMatch(/db\.delete\(activeSessions\)\.where\(eq\(activeSessions\.userId, userId\)\)/);

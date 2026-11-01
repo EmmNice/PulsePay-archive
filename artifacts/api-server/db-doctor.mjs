@@ -1,29 +1,14 @@
 #!/usr/bin/env node
 /**
- * Diagnose a database connection, stage by stage, and say what to fix.
+ * Diagnose a database connection stage by stage and say what to fix.
  *
- * Written after a provider migration (Neon → AWS RDS) turned every deployment into a
- * failure with no readable explanation. The startup sequence is fail-closed on purpose:
- * if the schema migrations cannot run, the process exits before `/api/health` is
- * registered, the platform's healthcheck fails, and the previous container keeps
- * serving. Nothing is down, nothing alerts, and merged work silently stops shipping.
- *
- * The trouble is that a connection problem and a schema problem produce the SAME
- * symptom — a cascade of migration errors — and the fix for each is completely
- * different. One is a security group, the other is a migration run. This walks the
- * stages in order and stops at the first one that fails, so the answer is unambiguous:
- *
- *     config → DNS → TCP → TLS → auth → schema → capacity
- *
- * Run it from anywhere that has the connection string:
+ * Startup exits before /api/health if migrations fail, and a connection problem looks
+ * the same as a schema problem from the deploy log. This checks
+ * config → DNS → TCP → TLS → auth → schema → capacity and stops at the first failure.
  *
  *     pnpm --filter @workspace/api-server db:doctor
  *
- * Run it INSIDE the deployment (Railway one-off command, `fly ssh`, an ECS exec) when
- * you need to know whether the network path from the app itself works. Reachability from
- * a laptop proves nothing about reachability from the container, and with a managed
- * database that is usually the whole question.
- *
+ * Run it inside the deployment (a one-off ECS task) to test the app's own network path.
  * It never prints the password.
  */
 import net from "node:net";
@@ -36,13 +21,9 @@ import pg from "pg";
 const { Client } = pg;
 
 /**
- * The same trust anchors the server uses, read out of the vendored module.
- *
- * This tool has to reach the same verdict as the application — a doctor that disagrees
- * with the patient is worse than no doctor. It cannot import the TypeScript module
- * directly, so it reads the generated file, whose shape is fixed by
- * `scripts/update-rds-ca-bundle.mjs`. Returns null if that ever stops being true, which
- * degrades this to the unverified probe rather than crashing the diagnostic.
+ * Reads the server's vendored RDS CA bundle from src/rds-ca-bundle.ts, whose shape is
+ * fixed by scripts/update-rds-ca-bundle.mjs. Returns null if it cannot be parsed, which
+ * falls back to the unverified probe.
  */
 function bundledRdsCa() {
   try {
@@ -58,7 +39,7 @@ function bundledRdsCa() {
   }
 }
 
-/** Mirrors `normaliseCaPem` in src/dbConfig.ts — see that function for why each case. */
+/** Mirrors `normaliseCaPem` in src/dbConfig.ts; see that function for the reasons. */
 function normaliseCaPem(raw) {
   let value = (raw ?? "").trim();
   if (!value) return null;
@@ -101,7 +82,6 @@ function fatal(text, remedy) {
   console.log(`\n  What to do:\n${remedy.split("\n").map((l) => `    ${l}`).join("\n")}\n`);
 }
 
-// ── Stage 1: configuration ───────────────────────────────────────────────────
 const primary = process.env.PRIMARY_DATABASE_URL?.trim();
 const fallback = process.env.DATABASE_URL?.trim();
 const raw = primary || fallback;
@@ -118,24 +98,13 @@ if (!raw) {
   process.exit(1);
 }
 
-/*
- * Parse exactly the way pg does.
- *
- * `pg-connection-string` calls `new URL(str, 'postgres://base')`. The base is not
- * cosmetic: a string can parse WITH it and throw without, so checking any other way
- * risks this tool disagreeing with the library that actually opens the connection —
- * which would be worse than having no tool.
- */
+// Parse the way pg-connection-string does. Some strings parse only with the base URL.
 let parsed;
 try {
   parsed = new URL(raw, "postgres://base");
 } catch {
-  /*
-   * Only three characters in a password actually cause this, established by running
-   * pg-connection-string against each candidate rather than reasoning from the URL spec:
-   * / ? and #. Everything else — @ : [ ] % + = & \ | ^ and a space — parses and yields
-   * the correct host.
-   */
+  // Only / ? and # in a password break parsing in pg-connection-string. Other characters,
+  // including @ : [ ] % + = & \ | ^ and space, still yield the correct host.
   const offenders = [
     ["/", "%2F", "slash"],
     ["?", "%3F", "question mark"],
@@ -185,7 +154,6 @@ if (sslmode === "disable") {
   );
 }
 
-// ── Stage 2: DNS ─────────────────────────────────────────────────────────────
 let addresses = [];
 try {
   addresses = await dns.lookup(host, { all: true });
@@ -200,10 +168,8 @@ try {
   process.exit(1);
 }
 
-// ── Stage 3: TCP ─────────────────────────────────────────────────────────────
-// Separated from the pg connection on purpose: a TCP timeout means a firewall, while a
-// pg error after a successful TCP connect means the database is reachable and the
-// problem is credentials or schema. Conflating them is what makes this hard to diagnose.
+// Probe TCP separately from pg: a timeout here means a firewall, while a pg error after
+// a successful connect means credentials or schema.
 const tcp = await new Promise((resolve) => {
   const socket = new net.Socket();
   const done = (result) => {
@@ -224,7 +190,7 @@ if (!tcp.ok) {
       ? "A timeout with working DNS is almost always a firewall, not the database.\n" +
         "For AWS RDS, check in this order:\n" +
         "  1. Security group: does its INBOUND rule allow TCP 5432 from wherever this\n" +
-        "     is running? A Railway/Fly container has no fixed IP on most plans, so a\n" +
+        "     is running? A container without a fixed egress IP cannot be allowlisted, so a\n" +
         "     rule scoped to one address will not match it.\n" +
         "  2. Public accessibility: an instance in a private subnet with\n" +
         "     'Publicly accessible = No' is unreachable from outside the VPC, whatever\n" +
@@ -238,7 +204,6 @@ if (!tcp.ok) {
 }
 line(OK, `TCP connect to ${host}:${port} succeeded`);
 
-// ── Stage 4 + 5: TLS and authentication ──────────────────────────────────────
 async function tryConnect(ssl, label) {
   const client = new Client({
     host,
@@ -263,10 +228,7 @@ async function tryConnect(ssl, label) {
   }
 }
 
-/*
- * Resolve the trust anchor exactly as src/dbConfig.ts does: an explicitly supplied
- * certificate if it contains one, otherwise the authorities bundled with the server.
- */
+// Resolve the trust anchor as src/dbConfig.ts does: DATABASE_CA_CERT if usable, else the bundle.
 const supplied = process.env.DATABASE_CA_CERT?.trim();
 const isRds = /\.rds\.amazonaws\.com$/i.test(host);
 const bundled = isRds ? bundledRdsCa() : null;
@@ -276,11 +238,7 @@ let caSource = null;
 if (supplied) {
   ca = normaliseCaPem(supplied);
   if (ca) {
-    /*
-     * For an RDS host the bundled authorities are trusted IN ADDITION, exactly as the
-     * server does it — otherwise a supplied certificate that is valid but wrong for this
-     * server would fail here while the application succeeds.
-     */
+    // For RDS hosts the server also trusts the bundled authorities, so do the same here.
     if (bundled) {
       ca = `${ca}\n${bundled}`;
       caSource = "DATABASE_CA_CERT + bundled";
@@ -288,12 +246,8 @@ if (supplied) {
       caSource = "DATABASE_CA_CERT";
     }
   } else {
-    /*
-     * The failure that caused the outage this tool was written for. A value whose newlines
-     * arrived as the two characters \n yields no trust anchors, and OpenSSL reports it as
-     * "self-signed certificate in certificate chain" — indistinguishable from a genuinely
-     * untrusted certificate, which is why it went unrecognised for two rounds of guessing.
-     */
+    // A PEM whose newlines arrived as literal \n yields no trust anchors, and OpenSSL
+    // reports that as "self-signed certificate in certificate chain".
     line(
       WARN,
       "DATABASE_CA_CERT is set but contains no usable certificate — IGNORING it.",
@@ -372,11 +326,8 @@ line(
   conn.row.ssl ? "Connection is encrypted" : "Connection is NOT encrypted",
 );
 
-// ── Stage 6: schema ──────────────────────────────────────────────────────────
-// The startup migrations are the reason a deployment fails. Some use
-// CREATE TABLE IF NOT EXISTS and tolerate an empty database; others ALTER an existing
-// table to add columns, and those throw if the table is not there. So "can I connect" is
-// not enough — an empty but reachable database fails to boot just as hard.
+// Some startup migrations ALTER existing tables and throw if they are missing, so an
+// empty but reachable database still fails to boot.
 const client = new Client({
   host,
   port,
@@ -416,9 +367,7 @@ if (present.length === 0) {
 } else {
   line(OK, `Schema present (${present.length} tables, all expected ones found)`);
 
-  // Sequences are the classic partial-restore casualty: data lands, sequences do not,
-  // and the failure surfaces much later as a duplicate-key error on the next insert
-  // rather than at migration time.
+  // A partial restore often skips sequences, which later shows up as duplicate-key errors.
   const seq = await client.query(`
     select c.relname as seq, s.last_value
     from pg_class c
@@ -440,10 +389,8 @@ if (present.length === 0) {
   }
 }
 
-// ── Stage 7: capacity ────────────────────────────────────────────────────────
-// Neon's pooler absorbed excess connections; RDS enforces a hard ceiling shared by every
-// client, and exceeding it fails new connections outright as "too many clients already",
-// which presents as the entire API failing at once.
+// RDS has a hard max_connections shared by all clients; going over fails new connections
+// with "too many clients already".
 const caps = await client.query(
   "select current_setting('max_connections')::int mx, " +
     "(select count(*) from pg_stat_activity) used",

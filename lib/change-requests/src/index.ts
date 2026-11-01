@@ -1,15 +1,10 @@
 /**
- * Profile change requests — name and date-of-birth changes that need a reviewed decision.
+ * Shared rules for profile change requests (name and date of birth): requestable fields, request
+ * validation, server status meanings and document requirements. Each app keeps only its own upload
+ * code, since React Native files and browser `File`s differ.
  *
- * The rules, written once: which fields can be requested, what a valid request looks like, what each
- * server status means, and what a supporting document must be. Each app keeps only how it UPLOADS the
- * document, because a React Native file and a browser `File` are different objects.
- *
- * The two apps' copies had already drifted on something that matters. The server defines `PROCESSING`
- * as an in-flight status (`profileChangeRequests.ts` — IN_FLIGHT_STATUSES = PENDING, PROCESSING), and
- * only mobile knew it: web treated a PROCESSING request as not pending, so a customer could be shown
- * the form to raise a second request while the first was already being acted on. This copy is mobile's,
- * which matches the server.
+ * `PROCESSING` is in flight, like `PENDING` (IN_FLIGHT_STATUSES in profileChangeRequests.ts), so a
+ * customer cannot raise a second request while one is being processed.
  */
 export const REQUESTABLE_FIELDS = ["firstName", "middleName", "lastName", "dateOfBirth"] as const;
 export type RequestableField = (typeof REQUESTABLE_FIELDS)[number];

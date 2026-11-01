@@ -1,7 +1,7 @@
 /*
- * The remaining mobile gaps: PDF statement download, report attachments, vault payout parity,
- * PulsePay transfers over the bank rail, and no SSO. Each is pinned to the SERVER being the source
- * of every figure — the phone carries dates and files, never a calculation.
+ * PDF statement download, report attachments, vault payout parity, PulsePay transfers over the
+ * bank rail, and no SSO. The server is the source of every figure; the phone sends dates and
+ * files, never a calculation.
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -79,11 +79,13 @@ describe('report attachments', () => {
     expect(create).toContain('uploadFailed');
   });
 
-  it('the case screen lists, opens and adds files', () => {
+  it('the case screen lists and opens files, and adds them only when the server allows', () => {
     const detail = code(read('app', 'support', '[reference].tsx'));
     expect(detail).toContain('ticket.attachments');
     expect(detail).toContain('downloadAndShare({');
     expect(detail).toContain('attachmentPath(reference!)');
+    expect(detail).toContain('!!ticket.canAddAttachments');
+    expect(detail).toContain('canAdd={canAddFiles && !addAttachment.isPending}');
   });
 });
 

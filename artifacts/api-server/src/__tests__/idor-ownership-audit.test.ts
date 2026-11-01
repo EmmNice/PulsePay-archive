@@ -186,7 +186,6 @@ describe("support tickets — a whole route module this audit was not reading", 
 
   const TICKET_ROUTES = [
     'app.get("/api/support/tickets/:reference"',
-    'app.post("/api/support/tickets/:reference/messages"',
     'app.post("/api/support/tickets/:reference/escalate"',
     'app.post("/api/support/tickets/:reference/confirm"',
     'app.post("/api/support/tickets/:reference/reopen"',
@@ -214,8 +213,10 @@ describe("support tickets — a whole route module this audit was not reading", 
     expect(win).not.toMatch(/eq\(supportTickets\.reference,\s*reference\)\s*\)\s*;/);
   });
 
-  it("the assist route is a hard 410 and never loads a ticket at all", () => {
-    const anchor = 'app.post("/api/support/tickets/:reference/assist"';
+  it.each([
+    'app.post("/api/support/tickets/:reference/assist"',
+    'app.post("/api/support/tickets/:reference/messages"',
+  ])("%s is a hard 410 and never loads a ticket at all", (anchor) => {
     const at = support.indexOf(anchor);
     expect(at).toBeGreaterThan(-1);
     const next = support.indexOf("\n  app.", at + anchor.length);

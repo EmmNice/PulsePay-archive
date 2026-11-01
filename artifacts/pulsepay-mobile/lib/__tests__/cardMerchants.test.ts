@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   LOGO_REQUEST_HEADERS,
+  cardNetworkOf,
+  merchantFromSummary,
   initialsFor,
   merchantLocation,
   merchantLogoUrl,
@@ -246,5 +250,27 @@ describe('the fields the receipt view reads', () => {
       'Refund to card',
     );
     expect(ownOperationLabel(tx({ displayLabel: '(FUNDING)' }))?.title).toBe('Card Top-Up');
+  });
+});
+
+describe('the card network stands in for a missing merchant logo', () => {
+  it('recognises the three networks PulsePay issues, in any case', () => {
+    expect(cardNetworkOf('visa')).toBe('VISA');
+    expect(cardNetworkOf(' Mastercard ')).toBe('MASTERCARD');
+    expect(cardNetworkOf('VERVE')).toBe('VERVE');
+    expect(cardNetworkOf('amex')).toBeNull();
+    expect(cardNetworkOf(null)).toBeNull();
+  });
+
+  it('draws the network mark when there is no logo, before falling back to initials', () => {
+    const src = readFileSync(join(__dirname, '..', '..', 'components', 'MerchantMark.tsx'), 'utf8');
+    expect(src).toContain('if (!showLogo && scheme)');
+    for (const mark of ['VisaMark', 'MastercardMark', 'VerveMark']) expect(src).toContain(`<${mark}`);
+  });
+
+  it('gives subscriptions the same logo shape as card transactions', () => {
+    expect(merchantFromSummary({ merchantKey: 'netflix', label: 'Netflix', logoUrl: 'https://x/n.png' })).toEqual({
+      key: 'netflix', label: 'Netflix', logoUrl: 'https://x/n.png', logoUrlDark: null, mark: null, bg: null, fg: null,
+    });
   });
 });

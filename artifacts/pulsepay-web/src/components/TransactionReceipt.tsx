@@ -1,4 +1,5 @@
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { displayReferenceFromUuid } from "@/lib/displayReference";
 import { Button } from "@/components/ui/button";
 import { format } from "date-fns";
 import {
@@ -70,7 +71,8 @@ export function TransactionReceipt({ tx, open, onOpenChange }: TxReceiptProps) {
   const isCredit = ["topup", "credit", "funding", "transfer_in", "vault_withdrawal", "card_withdrawal"].includes(tx.type);
   const Icon = getTxIcon(tx.type);
   const label = getTxLabel(tx.note, tx.type);
-  const ref = tx.referenceId || tx.reference || `TXN-${tx.id}`;
+  // Never the sequential row id: a guessable reference is a forgery aid. See lib/displayReference.ts.
+  const ref = tx.referenceId || tx.reference || displayReferenceFromUuid(tx.walletTransactionReference) || "—";
   const dateObj = new Date(tx.createdAt);
 
   const copy = (text: string, what: string) => {
@@ -126,7 +128,7 @@ export function TransactionReceipt({ tx, open, onOpenChange }: TxReceiptProps) {
             <Icon className={`w-8 h-8 ${isCredit ? "text-money-in" : "text-muted-foreground"}`} />
           </div>
           {}
-          <p className={`text-3xl font-bold font-mono tracking-tight ${isCredit ? "text-money-in" : "text-foreground"}`}>
+          <p className={`text-3xl font-bold font-mono ${isCredit ? "text-money-in" : "text-foreground"}`}>
             <span className="tracking-normal mr-1">{isCredit ? "+" : "−"}</span>
             ₦{Number(tx.amount).toLocaleString("en-NG")}
           </p>

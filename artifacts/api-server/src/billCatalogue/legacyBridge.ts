@@ -3,9 +3,8 @@ import { bankControls } from "@workspace/db";
 import { db } from "../db.js";
 import type { BillCategoryKey } from "./types.js";
 
-const LEGACY_MAP_KEYS: ReadonlyArray<{ provider: "psb" | "vtpass"; key: string }> = [
+const LEGACY_MAP_KEYS: ReadonlyArray<{ provider: "psb"; key: string }> = [
   { provider: "psb", key: "bills_product_map_9psb" },
-  { provider: "vtpass", key: "bills_product_map_vtpass" },
 ];
 
 interface LegacyMap {
@@ -45,14 +44,6 @@ export async function legacyVendMapping(input: {
       const value = String(rawValue ?? "").trim();
       if (!value) continue;
 
-      const colon = value.indexOf(":");
-      if (provider === "vtpass" && colon > 0) {
-        return {
-          provider,
-          providerBillerId: value.slice(0, colon),
-          providerProductCode: value.slice(colon + 1) || null,
-        };
-      }
       return { provider, providerBillerId: value, providerProductCode: null };
     }
   }

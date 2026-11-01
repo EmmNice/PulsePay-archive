@@ -55,7 +55,7 @@ beforeAll(async () => {
       status text NOT NULL DEFAULT 'ACTIVE',
       role_id text NOT NULL,
       created_by_staff_id text,
-      /* The name lock. Nullable, and set at first admin-console sign-in — see the schema note. */
+      /* The name lock. Nullable, set at first admin-console sign-in (see the schema note). */
       name_locked_at timestamp,
       previous_staff_ids jsonb NOT NULL DEFAULT '[]'::jsonb,
       created_at timestamp NOT NULL DEFAULT now(),
@@ -64,8 +64,8 @@ beforeAll(async () => {
     CREATE UNIQUE INDEX admin_profiles_staff_id_idx ON admin_profiles (staff_id);
     CREATE UNIQUE INDEX admin_profiles_user_id_idx ON admin_profiles (user_id);
     /*
-     * Allocation reads the audit trail as well as the profiles, because the trail is the one place an
-     * issued id cannot be deleted from. See issuedStaffIds in adminProfile.ts.
+     * Allocation also reads the audit trail, because an issued id cannot be deleted from it.
+     * See issuedStaffIds in adminProfile.ts.
      */
     CREATE TABLE admin_audit_logs (
       id serial PRIMARY KEY,

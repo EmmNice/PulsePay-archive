@@ -1,23 +1,10 @@
 // Provider confirmation first, PulsePay approval second.
 //
-// ## The order this enforces
-//
-// A customer asks for a name change. We send the bank what it needs, and the card issuer what it needs.
-// Each partner confirms they have done their part. ONLY THEN may staff approve, and approving applies
-// the change to everything PulsePay owns.
-//
-// ## Why the confirmation is recorded rather than looked up
-//
-// The previous design asked the bank, live, at the instant somebody pressed approve, and refused if
-// that one call did not come back with the new name. Two things were wrong with it:
-//
-//   - an unrelated outage, or a bank that confirms by email rather than over an API, became a reason
-//     the customer's request could not complete;
-//   - the only way through was a free-text "override" note, so "the bank has confirmed and our call
-//     failed" and "nobody has confirmed anything" were told apart by how carefully somebody typed.
-//
-// The live enquiry still runs. It can SATISFY the bank step on its own — the bank demonstrably holds the
-// new name, so there is nothing to wait for — but its absence proves nothing and must never block.
+// For a name change the bank and the card issuer each confirm their part, and only then may staff
+// approve. Approving applies the change to everything PulsePay owns.
+// Each confirmation is recorded rather than looked up at approval time, so an outage or a bank that
+// confirms by email does not block the request. The live bank enquiry can satisfy the bank step on
+// its own, but a failed enquiry proves nothing and must never block.
 
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -40,8 +27,7 @@ const step = (over: Partial<ProviderStep> & Pick<ProviderStep, "provider" | "sta
 
 describe("which partners a request actually needs", () => {
   it("needs nobody when the name is not changing", () => {
-    // A date-of-birth correction: no partner holds a name that changes, so asking for a confirmation
-    // would be asking for something that cannot exist.
+    // A date-of-birth correction changes no name a partner holds, so no confirmation is required.
     expect(requiredStepsFor({ nameIsChanging: false, hasWallet: true, hasCard: true })).toEqual([]);
   });
 
@@ -68,8 +54,8 @@ describe("what counts as an answer", () => {
   });
 
   it("names the partners by what they are, never by who they are", () => {
-    // The customer never learns which institution issues the account number or the plastic, and an
-    // audit row naming a vendor becomes wrong the day the vendor changes.
+    // The customer never learns which institution is behind each step, and an audit row naming a vendor
+    // goes stale when the vendor changes.
     expect(providerStepLabel("BANK")).toBe("Bank account name");
     expect(providerStepLabel("CARD")).toBe("Card name");
     for (const kind of ["BANK", "CARD"] as const) {
@@ -90,7 +76,7 @@ describe("approval waits for every partner", () => {
   });
 
   it("refuses when nothing has been recorded at all", () => {
-    // No row yet is the same as REQUIRED — approving would be approving on the customer's word.
+    // No row yet counts as REQUIRED, otherwise approval would rest on the customer's word.
     const r = approvalReadiness({ required: ["BANK"], steps: [] });
     expect(r.ready).toBe(false);
   });
@@ -133,8 +119,7 @@ describe("the live enquiry corroborates, it does not decide", () => {
   });
 
   it("does NOT block when it is unavailable but a confirmation is on record", () => {
-    // The case the old design got wrong: an outage at the moment of approving stopped a request that
-    // the bank had already completed.
+    // An outage at approval time must not stop a request the bank has already completed.
     const r = approvalReadiness({
       required: ["BANK"],
       steps: [step({ provider: "BANK", state: "CONFIRMED" })],
@@ -157,8 +142,8 @@ describe("the live enquiry corroborates, it does not decide", () => {
 describe("a card that cannot be renamed is an answer, not a blocker", () => {
   it("lets approval proceed and flags that a replacement is needed", () => {
     /*
-     * The issuer has no rename operation — the name is embossed when the card is made. That is a
-     * RESULT, and the customer is told it plainly, so it must not hold the rest of the change hostage.
+     * The issuer has no rename operation; the name is embossed when the card is made. That is a result
+     * the customer is told plainly, so it must not hold up the rest of the change.
      */
     const r = approvalReadiness({
       required: ["BANK", "CARD"],
@@ -214,7 +199,7 @@ describe("the review route enforces it", () => {
   });
 
   it("no longer has a free-text override for the provider check", () => {
-    // The mechanism that made "confirmed" and "asserted" indistinguishable.
+    // A free-text override made "confirmed" and "asserted" indistinguishable.
     expect(handler).not.toMatch(/overrideProviderCheck/);
     expect(handler).not.toMatch(/OVERRIDE_NEEDS_NOTE/);
     expect(handler).not.toMatch(/PROVIDER_NAME_NOT_UPDATED/);
@@ -230,8 +215,8 @@ describe("the review route enforces it", () => {
   });
 
   it("records WHICH evidence the approval rested on", () => {
-    // "A live enquiry saw the new name" and "a named person recorded their written confirmation" are
-    // different evidence, and afterwards that is the only question worth asking.
+    // "A live enquiry saw the new name" and "a named person recorded written confirmation" are
+    // different evidence and must be recorded as such.
     expect(handler).toMatch(/confirmationBasis/);
     expect(handler).toMatch(/LIVE_ENQUIRY/);
     expect(handler).toMatch(/RECORDED_CONFIRMATION/);

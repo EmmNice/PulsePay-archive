@@ -1,20 +1,9 @@
 // Fin must not offer what it cannot do, and "done" must mean done.
 //
-// ## The report this file comes from
-//
-// "That part where he will bring out action and you will tap it will say done has never executed."
-//
-// A button appeared, the customer tapped it, the button said done, and nothing had happened. Whatever
-// the immediate cause, the shape of the bug is a trust gap: three places where the system could claim
-// something was arranged without having arranged it. All three are closed here.
-//
-//   1. An action is only OFFERED if it was recorded. A button whose id the confirm route cannot find
-//      answers 404 — a customer told they can confirm something, who then cannot.
-//   2. Fin is only TOLD about buttons that were actually offered, so it cannot describe one that was
-//      withdrawn.
-//   3. A client marks done only on an explicit `success: true`, never on a merely resolved request.
-//
-// And the prompt now states Fin's five capabilities exhaustively, so it stops offering the rest.
+//   1. An action is offered only once it is recorded, so the confirm route can always find it.
+//   2. Fin is told only about buttons that were actually offered.
+//   3. A client marks done only on an explicit `success: true`, not on a resolved request.
+// The prompt lists Fin's five capabilities exhaustively, so it does not offer anything else.
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
@@ -54,12 +43,12 @@ describe("an action is only offered if it can actually be confirmed", () => {
 
   it("withdraws the buttons when the write fails, rather than offering a dead id", () => {
     const block = moneyChat.slice(moneyChat.indexOf("recordProposedActions"));
-    // Assigned INSIDE the try, after the await — so a throw leaves it empty.
+    // Assigned inside the try, after the await, so a throw leaves it empty.
     expect(block).toMatch(/offeredActions = proposedActions;[\s\S]{0,400}catch/);
   });
 
   it("tells Fin about the offered actions, not the proposed ones", () => {
-    // Built after persistence. Before it, Fin could say "you can confirm this" beside nothing.
+    // Built after persistence, so Fin never says "you can confirm this" beside nothing.
     expect(moneyChat).toContain("buildActionInstruction(offeredActions)");
     expect(moneyChat).not.toContain("buildActionInstruction(proposedActions)");
   });
@@ -94,8 +83,7 @@ describe("Fin is told exactly what it can do", () => {
   });
 
   it("says plainly that setting up automatic saving is not Fin's", () => {
-    // The screenshot failure: Fin collected an amount and a frequency, asked "how often should the
-    // ₦2,000 run", and nothing was ever scheduled because nothing it can do schedules anything.
+    // Fin must not collect an amount and frequency for a schedule it cannot create.
     expect(FIN_CAPABILITIES).toMatch(/YOU OPEN THE VAULT\. YOU DO NOT SET IT UP/i);
     expect(FIN_CAPABILITIES).toMatch(/THE HALF YOU DO NOT HAVE/i);
     expect(FIN_CAPABILITIES).toMatch(/cannot create it, you cannot change it/i);
@@ -128,14 +116,16 @@ describe("Fin is told exactly what it can do", () => {
   });
 
   it("covers every allowlisted action, so the prompt cannot fall behind the code", () => {
-    // If a capability is added to SAFE_FIN_ACTIONS, its words have to appear here too — otherwise
-    // Fin holds a power it has not been told about.
+    // A capability added to SAFE_FIN_ACTIONS must be described here too, or Fin holds a power it has
+    // not been told about.
     const text = FIN_CAPABILITIES.toLowerCase();
     const words: Record<string, string> = {
       create_budget: "budget",
       remember_income: "remember",
       create_vault: "vault",
       delete_goal: "remove a savings goal",
+      track_bill: "track a recurring bill",
+      record_debt: "remember a debt",
     };
     for (const kind of SAFE_FIN_ACTIONS) {
       expect(text, `${kind} must be described in FIN_CAPABILITIES`).toContain(words[kind]!);
@@ -154,7 +144,7 @@ describe("Fin never offers or narrates what it cannot do", () => {
   });
 
   it("forbids assuming a button exists", () => {
-    // It cannot create one, so promising one describes something that is not there.
+    // It cannot create one, so it must not promise one.
     expect(FIN_CAPABILITIES).toMatch(/tap the button below/i);
     expect(FIN_CAPABILITIES).toMatch(/you do not create them and you cannot promise one/i);
   });
@@ -183,9 +173,8 @@ describe("a client marks done only when the server confirmed it", () => {
     ["mobile", mobile],
     ["web", web],
   ])("%s requires an explicit success before showing done", (_name, source) => {
-    // A resolved request is not a confirmation. Anything that answers without throwing — a changed
-    // response shape, a proxy page, an endpoint that accepts and queues — would otherwise read as
-    // success, and the customer would be told their money is arranged when it is not.
+    // A resolved request is not a confirmation. A changed response shape, a proxy page or an endpoint
+    // that accepts and queues would otherwise read as success.
     expect(source).toMatch(/success === true/);
     expect(source).toMatch(/alreadyExecuted === true/);
     expect(source).toMatch(/const confirmed =/);

@@ -97,7 +97,7 @@ const codeOnly = (s: string) =>
 
 describe("the internal join and provider correlation stay distinct", () => {
   const storage = codeOnly(read("storage.ts"));
-  const routes = codeOnly(read("routes/routes.ts"));
+  const routes = codeOnly((read("routes/routes.ts") + "\n" + read("transfers/externalCore.ts")));
   const providerAdapter = codeOnly(read("psb-transfers.ts"));
   const webhookHandler = codeOnly(read("webhooks/handleInboundWebhook.ts"));
 
@@ -185,7 +185,7 @@ describe("the migration", () => {
 });
 
 describe("the receipt shows the customer-facing reference, not the join key", () => {
-  const routes = read("routes/routes.ts");
+  const routes = (read("routes/routes.ts") + "\n" + read("transfers/externalCore.ts"));
   const code = routes.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[^:])\/\/.*$/gm, "$1");
 
   it("no longer puts the provider/join reference on the receipt", () => {
@@ -238,7 +238,7 @@ describe("the detail screen names the same reference the receipt does", () => {
   it('gives the customer-facing reference the name "Reference"', () => {
     const at = code.indexOf("displayReference &&");
     expect(at).toBeGreaterThan(-1);
-    expect(code.slice(at, at + 240)).toContain('label="Reference"');
+    expect(code.slice(at, at + 240)).toContain('label="Transaction Reference"');
   });
 
   it("prefers the server's reference over deriving one on the client", () => {
@@ -253,7 +253,7 @@ describe("the detail screen names the same reference the receipt does", () => {
 
   it("keeps the ledger UUID, but only claims the name when nothing else can", () => {
     expect(code).toMatch(
-      /label=\{displayReference \? 'Transaction ID' : 'Reference'\}/,
+      /label=\{displayReference \? 'Transaction ID' : 'Transaction Reference'\}/,
     );
   });
 });

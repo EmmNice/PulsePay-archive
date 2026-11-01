@@ -17,6 +17,10 @@ export interface LiveChatSession {
   title: string | null;
   preview: string | null;
   agentName: string | null;
+  /** The agent's own photo, when they have added one in the admin panel. */
+  agentPhotoUrl?: string | null;
+  /** What the server has collected; `humanRequested` brings up the support form. */
+  triage?: { humanRequested?: boolean } | null;
   waitingSince: string | null;
   claimedAt: string | null;
   closedAt: string | null;
@@ -229,7 +233,7 @@ export function useLiveChat(): UseLiveChat {
             if (frame.t === 'hello') {
               ++syncVersion.current;
               setSession((s) =>
-                s ? { ...s, status: parseState(frame.state, frame.status), agentName: frame.agentName } : s,
+                s ? { ...s, status: parseState(frame.state, frame.status), agentName: frame.agentName, agentPhotoUrl: frame.agentPhotoUrl ?? s.agentPhotoUrl ?? null } : s,
               );
               setLive(true);
             }
@@ -240,7 +244,7 @@ export function useLiveChat(): UseLiveChat {
             if (frame.t === 'status') {
               ++syncVersion.current;
               setSession((s) =>
-                s ? { ...s, status: parseState(frame.state, frame.status), agentName: frame.agentName } : s,
+                s ? { ...s, status: parseState(frame.state, frame.status), agentName: frame.agentName, agentPhotoUrl: frame.agentPhotoUrl ?? s.agentPhotoUrl ?? null } : s,
               );
             }
           } catch {

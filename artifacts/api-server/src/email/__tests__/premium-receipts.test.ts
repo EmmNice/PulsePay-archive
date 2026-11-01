@@ -53,17 +53,19 @@ function assortedEmails(): Array<[string, string]> {
 }
 
 describe("the logo header", () => {
-  it("uses no remote image, so nothing can fail to load", () => {
+  it("shows the real PulsePay mark, from our own domain, and nothing else remote", () => {
     for (const [name, html] of assortedEmails()) {
-      expect(html, `${name} loads a remote image`).not.toMatch(/<img[^>]*src="https?:/);
+      const srcs = [...html.matchAll(/<img[^>]*src="([^"]+)"/g)].map((m) => m[1]);
+      expect(srcs, `${name} images`).toEqual(["https://pulsepay.com.ng/brand/email-wordmark.png"]);
       expect(html, `${name} embeds a data URI`).not.toMatch(/src="data:/);
     }
   });
 
-  it("sets the wordmark in the brand coral, as type", () => {
+  it("draws the band and mark as one image, with alt text for clients that block images", () => {
     const html = email.welcomeEmailHtml("Godson");
-    expect(html).toContain(`bgcolor="${email.EMAIL_BRAND.coral}"`);
-    expect(html).toMatch(/color:#ffffff;">PulsePay</);
+    expect(html).toContain('alt="PulsePay"');
+    expect(html).not.toContain(`bgcolor="${email.EMAIL_BRAND.coral}"`);
+    expect(html).not.toMatch(/color:#ffffff;">P</);
   });
 
   it("has no gradient slab anywhere", () => {
@@ -91,22 +93,42 @@ describe("onboarding emails describe only capabilities that exist", () => {
   });
 });
 
+describe("the receipt number is readable", () => {
+  it("shortens a ledger UUID to two groups of four, and keeps the full reference in the details", () => {
+    const html = email.transferReceivedEmailHtml({ ...RECEIPT_ARGS.received, reference: "63fef2f6-9a63-4ff4-8aeb-494699ee207f" });
+    expect(html).toContain("Receipt #63FE-F2F6<");
+    expect(html).toContain("63fef2f6-9a63-4ff4-8aeb-494699ee207f");
+  });
+
+  it("leaves a readable reference as it is", () => {
+    expect(email.transferReceivedEmailHtml(RECEIPT_ARGS.received)).toContain("Receipt #PP-XFER-90218<");
+  });
+});
+
 describe("one accent colour, used for one thing", () => {
-  it("puts the amount in ink on a hairline panel, not white on a coloured slab", () => {
+  it("lays every receipt out like a receipt: title, number, facts, summary and total", () => {
     for (const [name, html] of allReceipts()) {
-      expect(html, `${name} amount panel lost its border`).toMatch(
-        new RegExp(`border:1px solid ${email.EMAIL_BRAND.line};border-radius:12px;background:#FFFBFA`),
-      );
+      expect(html, name).toContain("Receipt from PulsePay");
+      expect(html, name).toMatch(/Receipt #[A-Z0-9-]+</);
+      expect(html, name).toContain(">Summary<");
+      expect(html, name).toMatch(/Date (sent|received)/);
+    }
+  });
+
+  it("puts the amount in ink straight on the page, with no box around it", () => {
+    for (const [name, html] of allReceipts()) {
+      const card = html.slice(html.indexOf('class="pp-card"'), html.indexOf("pp-footer"));
+      expect(card, `${name} still draws a filled box`).not.toMatch(/background:#F9FAFB|bgcolor="#F9FAFB"|border-radius:10px;background/);
       expect(html, `${name} still prints the amount in white`).not.toMatch(
         /font-size:3[0-9]px;font-weight:800;color:#ffffff/,
       );
     }
   });
 
-  it("uses the brand colour as a fill ONLY on the action button", () => {
+  it("paints no coral fill in a receipt; the band is part of the header image", () => {
     for (const [name, html] of allReceipts()) {
       const fills = html.match(new RegExp(`bgcolor="${email.EMAIL_BRAND.coral}"`, "g")) ?? [];
-      expect(fills.length, `${name} should have exactly one coral fill`).toBe(1);
+      expect(fills.length, `${name} should have no coral fill`).toBe(0);
     }
   });
 
@@ -274,17 +296,21 @@ describe("the footer says what a phishing copy will not", () => {
       expect(legal, "legal must come last").toBeGreaterThan(support);
     });
 
-    it("is a bordered neutral band, so it reads as a footer and not as content", () => {
+    it("closes the card like Kuda: sign-off, hairlines, then the legal line", () => {
       const html = email.welcomeEmailHtml("Godson");
-      expect(html).toContain('bgcolor="#F9FAFB"');
-      expect(html).toMatch(/border-top:1px solid #E5E7EB;border-bottom:1px solid #E5E7EB/);
+      const card = html.indexOf('class="pp-card"');
+      expect(card).toBeGreaterThan(-1);
+      expect(html.indexOf("pp-footer")).toBeGreaterThan(card);
+      expect(html).toContain("The PulsePay Team");
+      expect(html.indexOf("The PulsePay Team")).toBeLessThan(html.indexOf("&copy;"));
+      expect(html).toContain(`background:${email.EMAIL_BRAND.line};margin:`);
     });
 
     it("sets the footer at a contrast that can actually be read", () => {
       const html = email.welcomeEmailHtml("Godson");
-      const footer = html.slice(html.indexOf('bgcolor="#F9FAFB"'));
-      expect(footer).not.toContain("#9ca3af");
-      expect(footer.match(/color:#6b7280/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+      const footer = html.slice(html.indexOf("pp-footer"));
+      expect(footer).not.toContain("#98A2B3");
+      expect(footer.match(/color:#667085/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
     });
   });
 });
@@ -299,5 +325,15 @@ describe("customer-supplied text cannot become markup", () => {
     expect(html).not.toContain("<script>bad()");
     expect(html).not.toContain('onerror="alert(1)"');
     expect(html).toContain("&lt;script&gt;");
+  });
+});
+
+describe("emails read straight down, like Kuda's, with no boxes", () => {
+  it("draws no filled or bordered box in any template's content", async () => {
+    const mod = await import("../../email.js");
+    for (const html of [mod.loginAlertEmailHtml("Godson", "Samsung SM-S911U1 · PulsePay app (Android)", "105.1.1.1", "29/10/2026, 07:07"), mod.welcomeEmailHtml("Godson")]) {
+      const card = html.slice(html.indexOf('class="pp-card"'), html.indexOf("pp-footer"));
+      expect(card).not.toMatch(/<(div|span)[^>]*style="[^"]*(background|border(?!-collapse)[a-z-]*)\s*:/i);
+    }
   });
 });

@@ -5,6 +5,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -12,20 +13,41 @@ import {
   View,
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
+import { Image } from 'expo-image';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColors } from '@/hooks/useColors';
-import { ScreenHeader } from '@/components/ScreenHeader';
 import { AssistMark } from '@/components/brand/AssistMark';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useLiveChat, type LiveChatMessage, type LiveChatSession } from '@/lib/liveChat';
+import { HandoverForm } from '@/components/HandoverForm';
+import { useAuth } from '@/context/AuthContext';
+import { useAccountNumber } from '@/hooks/useAccountNumber';
 
 const GREETING =
   "Hi! You're chatting with PulsePay Support. Ask me anything and I'll do my best to help. " +
   "If it's something the team needs to handle, I'll bring one of them in.";
 
+
+/**
+ * The conversation itself is always on white paper, in every theme, like Kuda's chat: dark text,
+ * grey bubbles for us, outlined white bubbles for the customer. Only the screen chrome follows the theme.
+ */
+const CHAT = {
+  paper: '#FFFFFF',
+  ink: '#1C1A1F',
+  muted: '#6B6870',
+  ours: '#F1F0F3',
+  theirs: '#FFFFFF',
+  line: '#E3E1E6',
+} as const;
+
 export default function SupportChatScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const flatListRef = useRef<FlatList>(null);
+  const { user } = useAuth();
+  const { accountNumber } = useAccountNumber();
 
   const {
     session,
@@ -40,10 +62,31 @@ export default function SupportChatScreen() {
     loadError,
     send,
     startNew,
+    reload,
     refreshSessions,
     openSession,
     noteDraftChanged,
   } = useLiveChat();
+
+  // Opened from Messages: a past chat by id, or a fresh one from the new-chat button.
+  const params = useLocalSearchParams<{ session?: string; new?: string }>();
+  const openedFromParams = useRef(false);
+  useEffect(() => {
+    if (openedFromParams.current || loading) return;
+    openedFromParams.current = true;
+    const id = Number(params.session);
+    if (Number.isInteger(id) && id > 0 && session?.id !== id) void openSession(id).catch(() => undefined);
+    else if (params.new === '1' && session && session.status !== 'HUMAN_ACTIVE') void startNew().catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading]);
+
+  // The chat is white in every theme, so the status bar icons are dark here.
+  useFocusEffect(
+    useCallback(() => {
+      const entry = StatusBar.pushStackEntry({ barStyle: 'dark-content', animated: true });
+      return () => StatusBar.popStackEntry(entry);
+    }, []),
+  );
 
   const [input, setInput] = useState('');
   const [showHistory, setShowHistory] = useState(false);
@@ -56,7 +99,7 @@ export default function SupportChatScreen() {
       ? 'Waiting for a support agent'
       : session?.status === 'RESOLVED'
         ? 'This chat has been resolved'
-        : 'AI Assistant Active';
+        : 'Usually replies in a few minutes';
 
   const onSend = useCallback(async () => {
     const text = input.trim();
@@ -64,8 +107,8 @@ export default function SupportChatScreen() {
     const submittedVersion = draftVersion.current;
     setSendError(null);
     try {
-      // Send it, and nothing else. Whether a person is needed is the assistant's call, made from the
-      // reply it returns — the customer never escalates themselves. See the [HANDOVER] path server-side.
+      // Only send. The assistant's reply decides whether a person is needed; the customer never
+      // escalates directly. See the [HANDOVER] path server-side.
       await send(text);
       if (draftVersion.current === submittedVersion) setInput('');
     } catch (error) {
@@ -93,6 +136,7 @@ export default function SupportChatScreen() {
     }
   }, [refreshSessions]);
 
+  const agentPhoto = session?.agentPhotoUrl ?? null;
   const renderMessage = useCallback(
     ({ item }: { item: LiveChatMessage }) => {
       const isCustomer = item.author === 'customer';
@@ -100,7 +144,7 @@ export default function SupportChatScreen() {
       if (item.author === 'system') {
         return (
           <View style={styles.systemRow}>
-            <Text style={[styles.systemText, { color: colors.mutedForeground }]}>{item.text}</Text>
+            <Text style={[styles.systemText, { color: CHAT.muted }]}>{item.text}</Text>
           </View>
         );
       }
@@ -120,7 +164,9 @@ export default function SupportChatScreen() {
                 { backgroundColor: isAgent ? `${colors.success}1F` : `${colors.primary}18` },
               ]}
             >
-              {isAgent ? (
+              {isAgent && agentPhoto ? (
+                <Image source={{ uri: agentPhoto }} style={styles.avatarPhoto} contentFit="cover" />
+              ) : isAgent ? (
                 <Feather name="user" size={13} color={colors.success} />
               ) : (
                 <AssistMark size={13} color={colors.primary} strokeWidth={2} />
@@ -130,7 +176,7 @@ export default function SupportChatScreen() {
           <View style={styles.bubbleColumn}>
             {}
             {isAgent && (
-              <Text style={[styles.authorName, { color: colors.mutedForeground }]}>
+              <Text style={[styles.authorName, { color: CHAT.muted }]}>
                 {item.authorName ?? 'PulsePay Support'}
               </Text>
             )}
@@ -138,20 +184,11 @@ export default function SupportChatScreen() {
               style={[
                 styles.bubble,
                 isCustomer
-                  ? { backgroundColor: colors.primary }
-                  : {
-                      backgroundColor: colors.card,
-                      borderWidth: StyleSheet.hairlineWidth,
-                      borderColor: colors.border,
-                    },
+                  ? { backgroundColor: CHAT.theirs, borderWidth: 1, borderColor: CHAT.line, borderBottomRightRadius: 6 }
+                  : { backgroundColor: CHAT.ours, borderBottomLeftRadius: 6 },
               ]}
             >
-              <Text
-                style={[
-                  styles.bubbleText,
-                  { color: isCustomer ? colors.primaryForeground : colors.foreground },
-                ]}
-              >
+              <Text style={[styles.bubbleText, { color: CHAT.ink }]}>
                 {item.text}
               </Text>
             </View>
@@ -159,7 +196,7 @@ export default function SupportChatScreen() {
         </View>
       );
     },
-    [colors],
+    [colors, agentPhoto],
   );
 
   const renderHistoryRow = useCallback(
@@ -170,15 +207,15 @@ export default function SupportChatScreen() {
           setShowHistory(false);
           void openSession(s.id).catch(() => undefined);
         }}
-        style={[styles.historyRow, { borderColor: colors.border, backgroundColor: colors.card }]}
+        style={[styles.historyRow, { borderColor: CHAT.line, backgroundColor: CHAT.ours }]}
         testID={`chat-history-${s.id}`}
       >
         <View style={styles.flex}>
-          <Text style={[styles.historyTitle, { color: colors.foreground }]} numberOfLines={1}>
+          <Text style={[styles.historyTitle, { color: CHAT.ink }]} numberOfLines={1}>
             {s.title || 'Support chat'}
           </Text>
           {!!s.preview && (
-            <Text style={[styles.historyPreview, { color: colors.mutedForeground }]} numberOfLines={1}>
+            <Text style={[styles.historyPreview, { color: CHAT.muted }]} numberOfLines={1}>
               {s.preview}
             </Text>
           )}
@@ -194,9 +231,10 @@ export default function SupportChatScreen() {
   );
 
   return (
-    <View style={[styles.flex, { backgroundColor: colors.background }]}>
-      {}
-      <ScreenHeader
+    <View style={[styles.flex, { backgroundColor: CHAT.paper }]}>
+      <ChatHeader
+        agent={session?.agentName ?? null}
+        agentPhoto={agentPhoto}
         title="PulsePay Support"
         subtitle={subtitle}
         right={
@@ -210,7 +248,7 @@ export default function SupportChatScreen() {
                 testID="button-header-new-chat"
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               >
-                <Feather name="edit" size={18} color={colors.mutedForeground} />
+                <Feather name="edit" size={18} color={CHAT.muted} />
               </TouchableOpacity>
             )}
             <TouchableOpacity
@@ -220,14 +258,14 @@ export default function SupportChatScreen() {
               testID="button-chat-history"
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
-              <Feather name="clock" size={18} color={colors.mutedForeground} />
+              <Feather name="clock" size={18} color={CHAT.muted} />
             </TouchableOpacity>
           </View>
         }
       />
 
       {}
-      {!!session && !closed && (
+      {!!session && !closed && (waiting || !live) && (
         <View style={styles.statusStrip}>
           <View
             style={[
@@ -235,14 +273,12 @@ export default function SupportChatScreen() {
               { backgroundColor: live ? colors.success : colors.warning },
             ]}
           />
-          <Text style={[styles.statusText, { color: colors.mutedForeground }]} testID="chat-status">
+          <Text style={[styles.statusText, { color: CHAT.muted }]} testID="chat-status">
             {waiting
               ? 'Waiting for a support agent'
               : connected
                 ? `${session.agentName || 'A support agent'} is connected`
-                : live
-                  ? 'Live'
-                  : 'Reconnecting…'}
+                : 'Reconnecting…'}
           </Text>
           {}
           {}
@@ -251,10 +287,10 @@ export default function SupportChatScreen() {
 
       {}
       {showHistory && (
-        <View style={[styles.historyPanel, { borderColor: colors.border }]} testID="chat-history-panel">
-          <Text style={[styles.historyHeading, { color: colors.mutedForeground }]}>Previous chats</Text>
+        <View style={[styles.historyPanel, { borderColor: CHAT.line, backgroundColor: CHAT.paper }]} testID="chat-history-panel">
+          <Text style={[styles.historyHeading, { color: CHAT.muted }]}>Previous chats</Text>
           {sessions.length === 0 ? (
-            <Text style={[styles.historyEmpty, { color: colors.mutedForeground }]}>
+            <Text style={[styles.historyEmpty, { color: CHAT.muted }]}>
               Nothing here yet.
             </Text>
           ) : (
@@ -278,7 +314,7 @@ export default function SupportChatScreen() {
       )}
 
       <KeyboardAvoidingView
-        style={styles.flex}
+        style={[styles.flex, { backgroundColor: CHAT.paper }]}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}
       >
@@ -292,29 +328,34 @@ export default function SupportChatScreen() {
             data={messages}
             keyExtractor={(m) => String(m.seq)}
             renderItem={renderMessage}
+            style={{ backgroundColor: CHAT.paper }}
             contentContainerStyle={[styles.messagesList, { paddingBottom: 12 }]}
             onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
+            ListHeaderComponent={
+              <Text style={[styles.intro, { color: CHAT.muted }]}>Ask us anything, or share your feedback.</Text>
+            }
             ListEmptyComponent={
               <View style={[styles.messageBubbleWrap, styles.assistantBubbleWrap]}>
                 <View style={[styles.avatar, { backgroundColor: `${colors.primary}18` }]}>
                   <AssistMark size={13} color={colors.primary} strokeWidth={2} />
                 </View>
-                <View
-                  style={[
-                    styles.bubble,
-                    {
-                      backgroundColor: colors.card,
-                      borderWidth: StyleSheet.hairlineWidth,
-                      borderColor: colors.border,
-                    },
-                  ]}
-                >
-                  <Text style={[styles.bubbleText, { color: colors.foreground }]}>{GREETING}</Text>
+                <View style={styles.bubbleColumn}>
+                  <View style={[styles.bubble, { backgroundColor: CHAT.ours, borderBottomLeftRadius: 6 }]}>
+                    <Text style={[styles.bubbleText, { color: CHAT.ink }]}>{GREETING}</Text>
+                  </View>
                 </View>
               </View>
             }
             ListFooterComponent={
-              sending ? (
+              session && session.status === 'AI_ACTIVE' && session.triage?.humanRequested && !sending ? (
+                <HandoverForm
+                  sessionId={session.id}
+                  email={user?.email ?? null}
+                  accountNumber={accountNumber ?? null}
+                  accent={colors.primaryFill}
+                  onSubmitted={() => void reload().catch(() => undefined)}
+                />
+              ) : sending ? (
                 <View style={[styles.messageBubbleWrap, styles.assistantBubbleWrap]}>
                   <View style={[styles.avatar, { backgroundColor: `${colors.primary}18` }]}>
                     <AssistMark size={13} color={colors.primary} strokeWidth={2} />
@@ -331,11 +372,11 @@ export default function SupportChatScreen() {
           <View
             style={[
               styles.closedBar,
-              { borderTopColor: colors.border, paddingBottom: bottomPad + 12 },
+              { backgroundColor: CHAT.paper, borderTopColor: CHAT.line, paddingBottom: bottomPad + 12 },
             ]}
             testID="chat-closed-bar"
           >
-            <Text style={[styles.closedText, { color: colors.mutedForeground }]}>
+            <Text style={[styles.closedText, { color: CHAT.muted }]}>
               This chat has been resolved. Start a new chat if you need anything else.
             </Text>
             <TouchableOpacity
@@ -355,8 +396,8 @@ export default function SupportChatScreen() {
             style={[
               styles.inputRow,
               {
-                backgroundColor: colors.background,
-                borderTopColor: colors.border,
+                backgroundColor: CHAT.paper,
+                borderTopColor: CHAT.line,
                 paddingBottom: bottomPad + 12,
               },
             ]}
@@ -370,13 +411,13 @@ export default function SupportChatScreen() {
                 setInput(value);
               }}
               placeholder={connected || waiting ? 'Message our support team…' : 'Ask PulsePay Support…'}
-              placeholderTextColor={colors.mutedForeground}
+              placeholderTextColor={CHAT.muted}
               style={[
                 styles.input,
                 {
-                  backgroundColor: colors.card,
-                  borderColor: colors.border,
-                  color: colors.foreground,
+                  backgroundColor: CHAT.ours,
+                  borderColor: CHAT.line,
+                  color: CHAT.ink,
                 },
               ]}
               onSubmitEditing={onSend}
@@ -407,14 +448,79 @@ export default function SupportChatScreen() {
   );
 }
 
+/** A white header, like Kuda's chat: back, the support mark, the title and who is on the chat. */
+/** The team, as on Kuda: the PulsePay mark, then the agent on this chat, or the team's initials. */
+const TEAM = ['S', 'T'];
+
+function ChatHeader({
+  title,
+  subtitle,
+  right,
+  agent,
+  agentPhoto,
+}: {
+  title: string;
+  subtitle: string;
+  right?: React.ReactNode;
+  agent: string | null;
+  agentPhoto: string | null;
+}) {
+  const faces = agent ? [agent.charAt(0).toUpperCase()] : TEAM;
+  const insets = useSafeAreaInsets();
+  return (
+    <View style={[styles.chatHeader, { paddingTop: insets.top + 8, borderBottomColor: CHAT.line }]}>
+      <TouchableOpacity onPress={() => router.back()} hitSlop={12} accessibilityRole="button" accessibilityLabel="Back">
+        <Feather name="arrow-left" size={24} color={CHAT.ink} />
+      </TouchableOpacity>
+      <View style={styles.faces} accessibilityLabel="PulsePay support team">
+        <View style={[styles.face, { backgroundColor: CHAT.ours, zIndex: 3 }]}>
+          <AssistMark size={16} color={CHAT.ink} strokeWidth={2} />
+        </View>
+        {agent && agentPhoto ? (
+          <View style={[styles.face, styles.faceOverlap, { zIndex: 2, overflow: 'hidden' }]}>
+            <Image source={{ uri: agentPhoto }} style={styles.facePhoto} contentFit="cover" />
+          </View>
+        ) : (
+          faces.map((f, i) => (
+            <View key={`${f}-${i}`} style={[styles.face, styles.faceOverlap, { backgroundColor: '#D0472F', zIndex: 2 - i }]}>
+              <Text style={styles.faceText}>{f}</Text>
+            </View>
+          ))
+        )}
+      </View>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={[styles.chatHeaderTitle, { color: CHAT.ink }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>
+          {title}
+        </Text>
+        {/* Two lines allowed, so "Usually replies in a few minutes" is never cut off. */}
+        <View style={styles.chatHeaderSubRow}>
+          <Feather name="clock" size={12} color={CHAT.muted} style={{ marginTop: 2 }} />
+          <Text style={[styles.chatHeaderSub, { color: CHAT.muted }]} numberOfLines={2}>{subtitle}</Text>
+        </View>
+      </View>
+      {right}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  chatHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingBottom: 12, backgroundColor: '#FFFFFF', borderBottomWidth: StyleSheet.hairlineWidth },
+  faces: { flexDirection: 'row', alignItems: 'center' },
+  face: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#FFFFFF' },
+  faceOverlap: { marginLeft: -10 },
+  facePhoto: { width: '100%', height: '100%' },
+  avatarPhoto: { width: '100%', height: '100%', borderRadius: 999 },
+  faceText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 13, color: '#FFFFFF' },
+  chatHeaderTitle: { fontFamily: 'PlusJakartaSans_800ExtraBold', fontSize: 17 },
+  chatHeaderSubRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 5, marginTop: 1 },
+  chatHeaderSub: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5, flexShrink: 1, lineHeight: 16 },
   flex: { flex: 1 },
   loadingWrap: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   messagesList: { paddingHorizontal: 16, paddingTop: 12 },
-  messageBubbleWrap: { flexDirection: 'row', marginBottom: 12 },
+  messageBubbleWrap: { flexDirection: 'row', marginBottom: 12, paddingRight: 4 },
   userBubbleWrap: { justifyContent: 'flex-end' },
   assistantBubbleWrap: { justifyContent: 'flex-start', alignItems: 'flex-start' },
-  bubbleColumn: { maxWidth: '78%' },
+  bubbleColumn: { maxWidth: '78%', flexShrink: 1 },
   authorName: {
     fontFamily: 'PlusJakartaSans_600SemiBold',
     fontSize: 11,
@@ -422,6 +528,7 @@ const styles = StyleSheet.create({
     marginLeft: 2,
   },
   avatar: {
+    overflow: 'hidden',
     width: 26,
     height: 26,
     borderRadius: 13,
@@ -439,6 +546,7 @@ const styles = StyleSheet.create({
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 14,
     lineHeight: 20,
+    flexShrink: 1,
   },
   systemRow: { alignItems: 'center', marginBottom: 12, paddingHorizontal: 24 },
   systemText: {
@@ -460,7 +568,7 @@ const styles = StyleSheet.create({
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 12,
   },
-  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 18 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   historyPanel: {
     marginHorizontal: 16,
     marginTop: 10,
@@ -528,19 +636,20 @@ const styles = StyleSheet.create({
     paddingTop: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
+  intro: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14, textAlign: 'center', marginBottom: 16, marginTop: 4 },
   input: {
     flex: 1,
-    height: 44,
-    borderRadius: 12,
+    height: 50,
+    borderRadius: 25,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 14,
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 14,
   },
   sendButton: {
-    width: 42,
-    height: 42,
-    borderRadius: 12,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
   },

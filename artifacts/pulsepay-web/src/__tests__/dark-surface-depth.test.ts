@@ -22,22 +22,23 @@ function toHex([h, s, l]: [number, number, number]): string {
 }
 
 describe("the three surfaces the brief names", () => {
-  it("background is true black", () => {
-    expect(toHex(hsl(DARK, "background"))).toBe("#000000");
+  it("background is graphite, never black", () => {
+    expect(toHex(hsl(DARK, "background"))).not.toBe("#000000");
+    expect(hsl(DARK, "background")[2]).toBeGreaterThanOrEqual(10);
   });
 
-  it("cards are #1E1E2E, within rounding", () => {
+  it("cards are graphite #28252B, within rounding", () => {
     const got = toHex(hsl(DARK, "card"));
     const near = (a: string, b: string) =>
       [1, 3, 5].every((i) => Math.abs(parseInt(a.slice(i, i + 2), 16) - parseInt(b.slice(i, i + 2), 16)) <= 2);
-    expect(near(got, "#1E1E2E"), `card resolved to ${got}`).toBe(true);
+    expect(near(got, "#28252B"), `card resolved to ${got}`).toBe(true);
   });
 
-  it("borders are #2A2A3C, within rounding", () => {
+  it("borders are #3A363D, within rounding", () => {
     const got = toHex(hsl(DARK, "border"));
     const near = (a: string, b: string) =>
       [1, 3, 5].every((i) => Math.abs(parseInt(a.slice(i, i + 2), 16) - parseInt(b.slice(i, i + 2), 16)) <= 2);
-    expect(near(got, "#2A2A3C"), `border resolved to ${got}`).toBe(true);
+    expect(near(got, "#3A363D"), `border resolved to ${got}`).toBe(true);
   });
 });
 
@@ -51,7 +52,8 @@ describe("the ramp actually has depth", () => {
   });
 
   it("a card is clearly separated from the page, not a whisker above it", () => {
-    expect(hsl(DARK, "card")[2] - hsl(DARK, "background")[2]).toBeGreaterThanOrEqual(10);
+    // Graphite steps gently (11% to 16%), like the reference app, but never by a whisker.
+    expect(hsl(DARK, "card")[2] - hsl(DARK, "background")[2]).toBeGreaterThanOrEqual(5);
   });
 
   it("a border is visible against the card it encloses", () => {

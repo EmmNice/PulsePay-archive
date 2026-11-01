@@ -33,7 +33,7 @@ async function reset() {
   await client.exec(`
     DROP TABLE IF EXISTS admin_audit_logs; DROP TABLE IF EXISTS card_transactions; DROP TABLE IF EXISTS card_issuance_attempts;
     DROP TABLE IF EXISTS virtual_cards; DROP TABLE IF EXISTS transactions; DROP TABLE IF EXISTS wallets; DROP TABLE IF EXISTS users;
-    CREATE TABLE users(id varchar PRIMARY KEY);
+    CREATE TABLE users(id varchar PRIMARY KEY, security_restriction text);
     CREATE TABLE wallets(id serial PRIMARY KEY,user_id varchar NOT NULL,balance numeric(10,2) NOT NULL);
     CREATE TABLE transactions(
       id serial PRIMARY KEY,wallet_transaction_reference uuid NOT NULL DEFAULT gen_random_uuid(),
@@ -65,7 +65,7 @@ async function reset() {
     );
     CREATE UNIQUE INDEX issuance_ledger_once ON card_transactions(provider_reference) WHERE provider_event_type='ISSUANCE';
     CREATE TABLE admin_audit_logs(
-      id serial PRIMARY KEY,admin_id text NOT NULL,admin_staff_id text,admin_email text NOT NULL,admin_role text NOT NULL,
+      id serial PRIMARY KEY,admin_id text NOT NULL,admin_staff_id text,admin_name text,admin_email text NOT NULL,admin_role text NOT NULL,
       action text NOT NULL,category text NOT NULL,target_id text,target_type text,details text,ip_address text,user_agent text,created_at timestamp DEFAULT now()
     );
     INSERT INTO users VALUES ('${USER}'); INSERT INTO wallets(user_id,balance) VALUES ('${USER}',10000);

@@ -56,6 +56,8 @@ export const CONTROL_GROUPS: ControlGroup[] = [
         effect: "On: eligible USD cards show step-by-step guidance for adding the card to a phone wallet (manual entry — there is no one-tap button), and the verification code is sent by SMS and email. Off: the guidance is hidden. Verve cards never show it." },
       { key: "vault_enabled", label: "Pulse Vault", type: "boolean", fallback: true, destructive: true,
         effect: "Off: no new vaults. Existing vaults still mature and can still be withdrawn — never trap a customer's savings." },
+      { key: "money_manager_enabled", label: "Money Manager", type: "boolean", fallback: true, destructive: true,
+        effect: "Off: Money Manager screens and Fin's Money Manager figures are unavailable, and automatic salary splits stop. Vaults, budgets and money already moved are untouched." },
       { key: "vouchers_enabled", label: "PulseGifts gift cards", type: "boolean", fallback: false, destructive: true,
         effect: "OFF until the gift-card provider is live: keys set, our egress IP on their allowed-IP list, and the voucher table migrated — check Readiness first. Off: no new gift-card purchases are accepted, before any debit. Gift cards already bought stay visible and their codes stay revealable — never strand something a customer has paid for." },
     ],
@@ -111,17 +113,6 @@ export const CONTROL_GROUPS: ControlGroup[] = [
         effect: "On (default): PulsePay pays for BVN/NIN lookups. Off: the customer is charged the fee below." },
       { key: "kyc_lookup_fee", label: "KYC lookup fee", type: "number", fallback: 50, naira: true,
         effect: "Only charged when 'Absorb KYC lookup costs' is off." },
-    ],
-  },
-  {
-    title: "Airtime & data margin",
-    blurb:
-      "Expressed as a discount off face value: the customer is debited (amount − margin) and the full face value is delivered. This is the instant checkout discount, not a wallet credit.",
-    items: [
-      { key: "airtime_commission_percent", label: "Airtime margin %", type: "number", fallback: 5,
-        effect: "5 means a ₦1,000 top-up debits ₦950 and delivers ₦1,000. Clearing this field does NOT mean zero — the default is 5." },
-      { key: "data_commission_percent", label: "Data margin %", type: "number", fallback: 0,
-        effect: "0 means the customer pays face value. Per-plan flat discounts are set under Biller Pricing." },
     ],
   },
   {

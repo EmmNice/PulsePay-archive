@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { emailCampaigns, emailSends, emailEvents, users } from "@workspace/db";
 import { db } from "../db.js";
+import { usersRowIdOrNull } from "./authorRef.js";
 import { broadcastEmailHtml } from "../email.js";
 import { queueEmail } from "./outbox.js";
 import { resolveEmailAudience, type ResolvedEmailAudience } from "./audience.js";
@@ -228,7 +229,7 @@ export async function createCampaign(
       body: draft.body,
       status: "queued",
       idempotencyKey,
-      createdBy: actor.id,
+      createdBy: await usersRowIdOrNull(actor.id),
       createdByEmail: actor.email,
     })
     .onConflictDoNothing({ target: emailCampaigns.idempotencyKey })

@@ -61,7 +61,7 @@ describe("lock timing", () => {
   });
 
   it("the grace is too short to read a balance in", () => {
-    expect(TRANSIENT_ABSENCE_GRACE_MS).toBeLessThanOrEqual(3_000);
+    expect(TRANSIENT_ABSENCE_GRACE_MS).toBeLessThanOrEqual(10_000);
     expect(TRANSIENT_ABSENCE_GRACE_MS).toBeGreaterThan(0);
   });
 

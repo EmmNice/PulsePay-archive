@@ -1,27 +1,7 @@
-// A Vault the customer emptied months ago is not part of their savings.
-//
-// ## The behaviour this pins
-//
-// Fin listed every Vault it could read, including ones that had been withdrawn and closed. So a
-// customer who had finished with a plan kept seeing it brought up beside the ones they still had, with
-// a ₦0 balance, as though it were part of the picture. It is not: the money left, the plan is over.
-//
-// Withdrawn Vaults now drop out of Fin's context after seven days — and the reason seven and not zero
-// is that "did my withdrawal land?" is a real question the day after and a plausible one a week later.
-//
-// ## Why aggressive filtering is safe here
-//
-// Because the gate reads the customer's own message. Closed Vaults are absent from every other turn,
-// and the moment a message is about one, THAT SAME TURN carries it. There is no round trip where Fin
-// would have to say "let me look that up" — it has no way to look anything up, so a design that needed
-// a second turn would be a design that never answered.
-//
-// ## Where the date comes from
-//
-// `vault_savings` has no `broken_at` column. The payout row is the only record of when, which is why
-// `resolveVaultClosures` exists and why its handling of cancelled payouts matters: a cancellation puts
-// the principal back and un-breaks the Vault, so reading one as a closure would age out a Vault the
-// customer still has.
+// Withdrawn Vaults drop out of Fin's context seven days after closure, long enough for "did my
+// withdrawal land?". A message about a closed Vault brings it back in the same turn, since Fin cannot
+// look things up later. `vault_savings` has no `broken_at`, so the date comes from the payout row
+// (`resolveVaultClosures`); a cancelled payout restores the Vault and is not a closure.
 
 import { describe, it, expect } from "vitest";
 
@@ -87,7 +67,7 @@ describe("an older one drops out", () => {
       vaults: [closed(VAULT_STALE_AFTER_DAYS + 1, { name: "Car" })],
     });
     expect(vaults).toEqual([]);
-    // Not merely empty — absent, so there is nothing for a prompt to count or mention.
+    // Absent, not just empty, so the prompt cannot count or mention it.
     expect(archived).toBeUndefined();
   });
 
@@ -103,8 +83,7 @@ describe("an older one drops out", () => {
   });
 
   it("is excluded from the Vault total", () => {
-    // Withdrawn Vaults hold nothing anyway, so this is belt and braces — but a closed row that kept a
-    // balance must not inflate "total across all Vaults".
+    // A closed row that kept a balance must not inflate "total across all Vaults".
     const { totalSaved } = build({
       vaults: [
         vault({ id: 1, savedAmount: "100000.00" }),
@@ -123,8 +102,7 @@ describe("an older one drops out", () => {
 
 describe("only a WITHDRAWN Vault ages out", () => {
   it("keeps a completed one forever, because it still holds the money", () => {
-    // `isCompleted` means the target was reached, not that anything was taken out — and `claimVault`
-    // sets it false when it pays out, so the two never overlap.
+    // `isCompleted` means the target was reached, not withdrawn; `claimVault` clears it on payout.
     const { vaults } = build({
       vaults: [vault({ name: "Done", isCompleted: true, savedAmount: "500000.00" })],
     });
@@ -141,9 +119,7 @@ describe("only a WITHDRAWN Vault ages out", () => {
   });
 
   it("treats an undated withdrawal as old", () => {
-    // Every Vault broken through `claimVault` gets a payout row in the same transaction, so a missing
-    // date means the closure predates that record keeping — old by definition. Treating unknown as
-    // recent would keep exactly the rows this exists to remove.
+    // `claimVault` always writes a payout row, so a missing date means an old closure, not a recent one.
     const { vaults } = build({ vaults: [vault({ isBroken: true, closedAt: null })] });
     expect(vaults).toEqual([]);
   });
@@ -187,8 +163,7 @@ describe("what counts as asking about a closed Vault", () => {
   const asks = (message: string) => closedVaultQuestion({ message, closedVaultNames: names });
 
   it("recognises the Vault by name, however the question is phrased", () => {
-    // The most important case. "What happened to my Holiday one" should work without the customer
-    // having to use the word "withdrew".
+    // "What happened to my Holiday one" must work without the word "withdrew".
     for (const message of [
       "what happened to my Holiday vault",
       "how much was in Holiday",
@@ -238,15 +213,14 @@ describe("what counts as asking about a closed Vault", () => {
   });
 
   it("needs the subject to be a Vault, not just a word about closing", () => {
-    // "Close my account", "I withdrew from an ATM" — neither is about a Vault.
+    // Neither "Close my account" nor "I withdrew from an ATM" is about a Vault.
     for (const message of ["close my account", "I withdrew cash yesterday", "cancel my card"]) {
       expect(asks(message), message).toBe(false);
     }
   });
 
   it("ignores a name too short to match safely", () => {
-    // A one or two letter name appears inside ordinary words, and matching it would open the archive
-    // on almost every message.
+    // One- or two-letter names appear inside ordinary words, so they must not match.
     expect(closedVaultQuestion({ message: "how much have I saved", closedVaultNames: ["a"] })).toBe(
       false,
     );

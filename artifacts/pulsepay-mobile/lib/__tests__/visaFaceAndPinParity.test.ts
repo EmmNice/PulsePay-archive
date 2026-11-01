@@ -33,10 +33,10 @@ describe('a Visa card has its own face', () => {
       expect(line, `MASTERCARD_STOPS lost the dashboard's ${stop}`).toContain(stop);
     }
 
-    const balanceCard = code('components', 'BalanceCard.tsx');
-    for (const stop of ['#D86552', '#C34430', '#9F3724']) {
-      expect(balanceCard, `the dashboard no longer uses ${stop}`).toContain(stop);
-    }
+    // The balance now sits on the plain background, so the card's coral is anchored to the brand
+    // primary token rather than to a dashboard gradient.
+    const tokens = code('constants', 'colors.ts');
+    expect(tokens).toContain("primary: '#D86552'");
   });
 
   it('gives Verve a dark face, not the grey one that was rejected', () => {
@@ -46,7 +46,7 @@ describe('a Visa card has its own face', () => {
     expect(line, 'the rejected steel is back').not.toContain('#7C8A99');
   });
 
-  it('keeps every Verve stop neutral, so the face reads black rather than navy', () => {
+  it('keeps every Verve stop neutral, so the face reads graphite rather than navy', () => {
     const line = CARD.split('\n').find((l) => l.includes('const VERVE_STOPS'))!;
     const stops = [...line.matchAll(/#([0-9A-Fa-f]{6})/g)].map((m) => m[1]!.toUpperCase());
     expect(stops.length, 'VERVE_STOPS should still be a five-stop ramp').toBe(5);

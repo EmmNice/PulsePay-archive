@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -9,7 +9,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
@@ -51,6 +51,10 @@ const MONTHS = [
 
 type CategoryFilter = TxCategory | 'all';
 
+function dayLabel(iso: string): string {
+  return new Date(iso).toLocaleDateString('en-NG', { month: 'short', day: '2-digit', year: 'numeric' });
+}
+
 function TransactionsScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
@@ -59,7 +63,16 @@ function TransactionsScreen() {
   const now = useMemo(() => new Date(), []);
   const [viewYear, setViewYear] = useState(now.getFullYear());
   const [viewMonth, setViewMonth] = useState(now.getMonth());
-  const [search, setSearch] = useState('');
+  // Home's search bar opens this screen with ?focus=search; Send Money can pass ?q=.
+  const params = useLocalSearchParams<{ focus?: string; q?: string }>();
+  const [search, setSearch] = useState(params.q ?? '');
+  const searchRef = useRef<TextInput>(null);
+  const searching = params.focus === 'search' || search.trim().length > 0;
+  useEffect(() => {
+    if (params.focus !== 'search') return;
+    const t = setTimeout(() => searchRef.current?.focus(), 350);
+    return () => clearTimeout(t);
+  }, [params.focus]);
   const [category, setCategory] = useState<CategoryFilter>('all');
   const [showStatement, setShowStatement] = useState(false);
 
@@ -84,36 +97,26 @@ function TransactionsScreen() {
   const filtered = useMemo(
     () =>
       filterTransactions(all, {
-        month: viewMonth,
-        year: viewYear,
+        // A search looks across every month; browsing shows one month at a time.
+        month: searching ? undefined : viewMonth,
+        year: searching ? undefined : viewYear,
         category,
         search,
         myWalletId,
       }),
-    [all, viewMonth, viewYear, category, search, myWalletId],
+    [all, viewMonth, viewYear, category, search, myWalletId, searching],
   );
 
   const summary = useMemo(() => monthlySummary(filtered, myWalletId), [filtered, myWalletId]);
 
-  const isCurrentMonth = viewYear === now.getFullYear() && viewMonth === now.getMonth();
-
-  const prevMonth = () => {
-    if (viewMonth === 0) {
-      setViewMonth(11);
-      setViewYear((y) => y - 1);
-    } else {
-      setViewMonth((m) => m - 1);
+  const recentMonths = useMemo(() => {
+    const out: { year: number; month: number }[] = [];
+    for (let i = 0; i < 12; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      out.push({ year: d.getFullYear(), month: d.getMonth() });
     }
-  };
-  const nextMonth = () => {
-    if (isCurrentMonth) return;
-    if (viewMonth === 11) {
-      setViewMonth(0);
-      setViewYear((y) => y + 1);
-    } else {
-      setViewMonth((m) => m + 1);
-    }
-  };
+    return out;
+  }, [now]);
 
   const openDetail = (tx: Transaction) =>
     router.push({ pathname: '/transaction-detail', params: { id: String(tx.id) } });
@@ -123,8 +126,7 @@ function TransactionsScreen() {
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
       <ScreenHeader
-        title="Transactions"
-        subtitle={`${MONTHS[viewMonth]} ${viewYear}`}
+        title="Transaction History"
         right={
           <TouchableOpacity
             onPress={() => setShowStatement(true)}
@@ -147,29 +149,38 @@ function TransactionsScreen() {
         refreshing={manual.refreshing}
         ListHeaderComponent={
           <View style={styles.headerBlock}>
-            {}
-            <View style={[styles.monthNav, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              <TouchableOpacity onPress={prevMonth} hitSlop={8} accessibilityLabel="Previous month">
-                <Feather name="chevron-left" size={22} color={colors.foreground} />
-              </TouchableOpacity>
-              <View style={styles.monthCenter}>
-                <Text style={[styles.monthLabel, { color: colors.foreground }]}>
-                  {MONTHS[viewMonth]} {viewYear}
-                </Text>
-                <Text style={[styles.monthCount, { color: colors.mutedForeground }]}>
-                  {summary.count} transaction{summary.count !== 1 ? 's' : ''}
-                </Text>
-              </View>
-              <TouchableOpacity
-                onPress={nextMonth}
-                hitSlop={8}
-                disabled={isCurrentMonth}
-                accessibilityLabel="Next month"
-                style={{ opacity: isCurrentMonth ? 0.3 : 1 }}
-              >
-                <Feather name="chevron-right" size={22} color={colors.foreground} />
-              </TouchableOpacity>
-            </View>
+            {/* The last twelve months as tabs, newest first. */}
+            <FlatList
+              horizontal
+              data={recentMonths}
+              keyExtractor={(m) => `${m.year}-${m.month}`}
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.monthTabs}
+              renderItem={({ item: m }) => {
+                const active = m.year === viewYear && m.month === viewMonth;
+                return (
+                  <TouchableOpacity
+                    onPress={() => {
+                      setViewYear(m.year);
+                      setViewMonth(m.month);
+                    }}
+                    style={[styles.monthTab, active && { borderBottomColor: colors.primary }]}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: active }}
+                    accessibilityLabel={`${MONTHS[m.month]} ${m.year}, ${active ? `${summary.count} transactions` : 'show'}`}
+                  >
+                    <Text
+                      style={[
+                        styles.monthTabText,
+                        { color: active ? colors.foreground : colors.mutedForeground },
+                      ]}
+                    >
+                      {MONTHS[m.month]} {m.year}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              }}
+            />
 
             {}
             <View style={styles.summaryRow}>
@@ -188,9 +199,11 @@ function TransactionsScreen() {
             <View style={[styles.searchWrap, { backgroundColor: colors.card, borderColor: colors.border }]}>
               <Feather name="search" size={16} color={colors.mutedForeground} />
               <TextInput
+                ref={searchRef}
                 value={search}
                 onChangeText={setSearch}
-                placeholder="Search transactions"
+                returnKeyType="search"
+                placeholder="Search by name, amount or type"
                 placeholderTextColor={colors.mutedForeground}
                 style={[styles.searchInput, { color: colors.foreground }]}
                 autoCapitalize="none"
@@ -238,9 +251,21 @@ function TransactionsScreen() {
             />
           </View>
         }
-        renderItem={({ item }) => (
-          <TransactionItem tx={item} myWalletId={myWalletId} onPress={() => openDetail(item)} />
-        )}
+        renderItem={({ item, index }) => {
+          // A full-width date band above the first payment of each day.
+          const day = dayLabel(item.createdAt);
+          const startsDay = index === 0 || dayLabel(filtered[index - 1].createdAt) !== day;
+          return (
+            <View>
+              {startsDay ? (
+                <View style={[styles.dayBand, { backgroundColor: colors.card }]}>
+                  <Text style={[styles.dayBandText, { color: colors.mutedForeground }]}>{day}</Text>
+                </View>
+              ) : null}
+              <TransactionItem tx={item} myWalletId={myWalletId} onPress={() => openDetail(item)} inset />
+            </View>
+          );
+        }}
         ListEmptyComponent={
           txQ.isLoading ? (
             <ActivityIndicator style={styles.loader} color={colors.primary} />
@@ -259,7 +284,9 @@ function TransactionsScreen() {
               <Feather name="calendar" size={40} color={colors.mutedForeground} />
               <Text style={[styles.emptyTitle, { color: colors.foreground }]}>No transactions</Text>
               <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
-                {MONTHS[viewMonth]} {viewYear} has no matching records.
+                {search.trim()
+                  ? `Nothing matches “${search.trim()}”.`
+                  : `${MONTHS[viewMonth]} ${viewYear} has no matching records.`}
               </Text>
             </View>
           )
@@ -359,10 +386,8 @@ function StatementModal({
   });
 
   /*
-   * Download, on the phone. The PDF is the server's own — the same document the email carries and
-   * the web downloads, from GET /api/transactions/statement.pdf, with its opening and closing
-   * balances read from the ledger and its verification reference and QR. The app sends only the
-   * dates; it computes nothing.
+   * Download on the phone. The PDF is the server's own, from GET /api/transactions/statement.pdf,
+   * the same document the email and the web use. The app sends only the dates and computes nothing.
    */
   const [downloading, setDownloading] = useState(false);
   const download = async () => {
@@ -532,20 +557,13 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   stmtBtnText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
-  list: { paddingHorizontal: 20, paddingTop: 4 },
-  headerBlock: { gap: 14, paddingBottom: 8 },
-  monthNav: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 16,
-    paddingHorizontal: 12,
-    paddingVertical: 12,
-  },
-  monthCenter: { alignItems: 'center', gap: 2 },
-  monthLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
-  monthCount: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
+  list: { paddingTop: 4 },
+  headerBlock: { gap: 14, paddingBottom: 12, paddingHorizontal: 16 },
+  monthTabs: { gap: 22 },
+  monthTab: { paddingVertical: 8, borderBottomWidth: 2, borderBottomColor: 'transparent' },
+  monthTabText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 14 },
+  dayBand: { paddingHorizontal: 16, paddingVertical: 8 },
+  dayBandText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
   summaryRow: { flexDirection: 'row', gap: 10 },
   summaryCard: {
     flex: 1,
@@ -574,13 +592,13 @@ const styles = StyleSheet.create({
   chipText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
   loader: { marginTop: 60 },
   empty: { alignItems: 'center', gap: 10, paddingTop: 60, paddingHorizontal: 40 },
-  emptyTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  emptyTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17 },
   emptyText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', lineHeight: 20 },
   retry: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15, marginTop: 4 },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
   modalSheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 18, gap: 14 },
   modalHeader: { flexDirection: 'row', alignItems: 'flex-start' },
-  modalTitle: { fontFamily: 'Outfit_700Bold', fontSize: 19 },
+  modalTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 19 },
   modalSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, marginTop: 2 },
   periodRow: { flexDirection: 'row', gap: 12 },
   periodLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, letterSpacing: 0.2 },
@@ -600,7 +618,7 @@ const styles = StyleSheet.create({
   errorText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
   doneBlock: { alignItems: 'center', gap: 12, paddingVertical: 16 },
   doneIcon: { width: 60, height: 60, borderRadius: 30, alignItems: 'center', justifyContent: 'center' },
-  doneTitle: { fontFamily: 'Outfit_700Bold', fontSize: 19 },
+  doneTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 19 },
   doneText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', lineHeight: 20, marginBottom: 8 },
 });
 

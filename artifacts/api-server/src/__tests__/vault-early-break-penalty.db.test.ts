@@ -1,13 +1,7 @@
 /*
- * Reported: "I cancelled my vault before the date and the 2.5% wasn't taken."
- *
- * Proves the whole path on full-schema Postgres — quote → withdraw → settle — for every case the
- * rule distinguishes, so the answer to "is the penalty charged?" comes from the money, not the copy:
- *
- *   locked, before its unlock date  → 2.5% charged: payout row, wallet net, penalty row, revenue
- *   locked, after its unlock date   → no penalty (the lock has matured)
- *   flexible (no lock — the default)→ no penalty, as the create screen promises
- *   withdrawal cancelled in the hold → nothing charged, full principal back in the vault
+ * The early-break penalty through quote → withdraw → settle on full-schema Postgres. A locked vault
+ * broken before its unlock date pays 2.5%; after the date, or with no lock (the default), there is no
+ * penalty; a withdrawal cancelled in the hold charges nothing and returns the full principal.
  */
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
@@ -58,7 +52,6 @@ const walletBalance = async () => Number((await testDb.select().from(wallets).wh
 async function withdrawAndSettle(vaultId: number) {
   const before = await walletBalance();
   const { penalty, payout, payoutRecord } = await storage.withdrawFromVault(vaultId, "saver");
-  // As if the 30-minute hold had passed.
   await settleOnePayout(payoutRecord.id, { now: new Date(Date.now() + 31 * 60_000) });
   const [settled] = await testDb.select().from(vaultPayouts).where(eq(vaultPayouts.id, payoutRecord.id));
   const penaltyRows = await testDb.select().from(transactions).where(eq(transactions.type, "vault_break_penalty"));

@@ -3,9 +3,10 @@ import { StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { SvgUri } from 'react-native-svg';
 import { useColors } from '@/hooks/useColors';
+import { standardAvatarUrl } from '@/lib/profileLogic';
 
 export function Avatar({
-  url,
+  url: storedUrl,
   size,
   fallback,
   radius,
@@ -16,6 +17,7 @@ export function Avatar({
   radius?: number;
 }) {
   const colors = useColors();
+  const url = standardAvatarUrl(storedUrl);
   const borderRadius = radius ?? Math.round(size * 0.28);
   const isSvg = !!url && url.startsWith('http') && url.includes('dicebear');
 
@@ -53,5 +55,5 @@ export function Avatar({
 
 const styles = StyleSheet.create({
   fallback: { alignItems: 'center', justifyContent: 'center' },
-  initials: { fontFamily: 'Outfit_700Bold' },
+  initials: { fontFamily: 'PlusJakartaSans_700Bold' },
 });

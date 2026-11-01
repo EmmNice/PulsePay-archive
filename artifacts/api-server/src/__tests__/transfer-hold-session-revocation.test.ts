@@ -52,14 +52,52 @@ beforeAll(async () => {
       last_active timestamp DEFAULT now(),
       created_at timestamp DEFAULT now()
     );
+    CREATE TABLE refresh_tokens (
+      id serial PRIMARY KEY,
+      family_id text NOT NULL,
+      token_hash text NOT NULL UNIQUE,
+      user_id varchar NOT NULL,
+      device_id text,
+      session_id text,
+      client_kind text,
+      device_info text,
+      ip_address text,
+      issued_at timestamp DEFAULT now(),
+      expires_at timestamp NOT NULL,
+      rotated_at timestamp,
+      replaced_by_hash text,
+      revoked_at timestamp,
+      revoked_reason text,
+      last_used_at timestamp
+    );
   `);
 });
+
+async function seedRefreshFamilies() {
+  await client.query(
+    `INSERT INTO refresh_tokens (family_id, token_hash, user_id, session_id, expires_at) VALUES
+       ('fam-current', 'h1', $1, 'current', now() + interval '30 days'),
+       ('fam-other',   'h2', $1, 'other-1', now() + interval '30 days'),
+       ('fam-orphan',  'h3', $1, NULL,      now() + interval '30 days'),
+       ('fam-bob',     'h4', $2, 'unrelated', now() + interval '30 days')`,
+    [USER, OTHER_USER],
+  );
+}
+
+async function liveFamilies(): Promise<string[]> {
+  const r = await client.query<{ family_id: string }>(
+    `SELECT family_id FROM refresh_tokens WHERE revoked_at IS NULL ORDER BY family_id`,
+  );
+  return r.rows.map((row) => row.family_id);
+}
 
 const USER = "user-1";
 const OTHER_USER = "user-2";
 
 beforeEach(async () => {
-  await client.exec(`DELETE FROM sessions; DELETE FROM active_sessions; DELETE FROM users;`);
+  await client.exec(
+    `DELETE FROM sessions; DELETE FROM active_sessions; DELETE FROM refresh_tokens; DELETE FROM users;`,
+  );
   await client.query(`INSERT INTO users (id) VALUES ($1), ($2)`, [USER, OTHER_USER]);
 });
 
@@ -124,6 +162,32 @@ describe("applyTransferHold with NO currentSid — a recovery flow trusts no ses
 
     const unrelated = await client.query(`SELECT sid FROM sessions WHERE sid = 'unrelated'`);
     expect(unrelated.rows).toHaveLength(1);
+  });
+});
+
+describe("refresh-token families are revoked with the sessions", () => {
+  it("a password reset (no currentSid) revokes every refresh family for the account, and no one else's", async () => {
+    await seedSessions();
+    await seedRefreshFamilies();
+    await applyTransferHold(USER, TRANSFER_HOLD_REASON.PASSWORD_CHANGED);
+
+    expect(await liveFamilies()).toEqual(["fam-bob"]);
+  });
+
+  it("an authenticated change keeps only the current session's family", async () => {
+    await seedSessions();
+    await seedRefreshFamilies();
+    await applyTransferHold(USER, TRANSFER_HOLD_REASON.PIN_CHANGED, { currentSid: "current" });
+
+    expect(await liveFamilies()).toEqual(["fam-bob", "fam-current"]);
+  });
+
+  it("an administrative suspension revokes every refresh family for the account", async () => {
+    await seedSessions();
+    await seedRefreshFamilies();
+    await revokeSessionsForSecurityAction(USER, { details: "suspended" });
+
+    expect(await liveFamilies()).toEqual(["fam-bob"]);
   });
 });
 

@@ -25,7 +25,7 @@ beforeEach(async () => {
       VALUES ('transfer_margin', '1001', 26.88, now() - interval '5 days');
     INSERT INTO platform_revenue (type, reference_id, amount, created_at)
       VALUES ('transfer_margin', '1002', 53.75, now() - interval '4 days');
-    -- Three other customers, same period. The old query loaded all of these.
+    -- Three other customers in the same period, which must not be loaded.
     INSERT INTO platform_revenue (type, reference_id, amount, created_at)
       VALUES ('transfer_margin', '2001', 10.00, now() - interval '5 days');
     INSERT INTO platform_revenue (type, reference_id, amount, created_at)

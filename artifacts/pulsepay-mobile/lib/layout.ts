@@ -1,6 +1,16 @@
-export const TAB_BAR_ROW_IOS = 49;
+/**
+ * The tab bar is a floating pill. These are the heights of the pill itself on each platform; the
+ * pill then sits above the system inset, or above TAB_BAR_FLOAT_GAP when the device reserves less.
+ */
+export const TAB_BAR_ROW_IOS = 62;
 
-export const TAB_BAR_ROW_ANDROID = 56;
+export const TAB_BAR_ROW_ANDROID = 64;
+
+/** Smallest gap between the pill and the bottom edge, so it never sits flush on the screen edge. */
+export const TAB_BAR_FLOAT_GAP = 10;
+
+/** Horizontal inset of the pill from the screen edges. */
+export const TAB_BAR_SIDE_INSET = 16;
 
 export const WEB_TAB_BAR_HEIGHT = 56;
 export const WEB_HEADER_HEIGHT = 67;
@@ -29,6 +39,8 @@ export interface ScreenLayout {
   bottomPad: number;
   tabBarHeight: number;
   tabBarRow: number;
+  /** Distance from the bottom edge of the screen to the bottom of the floating pill. */
+  tabBarFloat: number;
   tabBarClearance: number;
 }
 
@@ -44,13 +56,15 @@ export function computeScreenLayout(
       bottomPad: WEB_BOTTOM_PAD,
       tabBarHeight: WEB_TAB_BAR_HEIGHT,
       tabBarRow: WEB_TAB_BAR_HEIGHT,
+      tabBarFloat: 0,
       tabBarClearance: WEB_BOTTOM_PAD,
     };
   }
 
   const tabBarRow =
     platform === 'ios' ? TAB_BAR_ROW_IOS : TAB_BAR_ROW_ANDROID;
-  const tabBarHeight = tabBarRow + insets.bottom;
+  const tabBarFloat = Math.max(insets.bottom, TAB_BAR_FLOAT_GAP);
+  const tabBarHeight = tabBarRow + tabBarFloat;
 
   return {
     topPad: insets.top,
@@ -59,6 +73,7 @@ export function computeScreenLayout(
     bottomPad: insets.bottom,
     tabBarHeight,
     tabBarRow,
+    tabBarFloat,
     tabBarClearance: tabBarHeight + TAB_CONTENT_BREATHING_ROOM,
   };
 }

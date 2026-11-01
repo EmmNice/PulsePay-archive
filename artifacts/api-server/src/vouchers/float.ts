@@ -2,6 +2,7 @@ import { paymentConfig } from "../payment/config/PaymentConfig";
 import { logSecurityEvent } from "../securityTelemetry";
 import { wallets } from "../suregifts";
 import { PULSEGIFTS_NAME } from "./brand";
+import { scheduleJob } from "../cron-utils";
 
 const FLOAT_CURRENCY = "NGN";
 
@@ -66,9 +67,8 @@ export function resetVoucherFloatAlarm(): void {
 }
 
 export function startVoucherFloatMonitor(): void {
-  const pass = () =>
-    checkVoucherFloat().catch((e: any) => console.error("[VoucherFloat] pass failed:", e?.message ?? e));
-  setTimeout(() => void pass(), 60_000);
-  setInterval(pass, 60 * 60_000);
-  console.log("[VoucherFloat] scheduled hourly");
+  scheduleJob(
+    { name: "voucher-float-monitor", intervalMs: 60 * 60_000, bootDelayMs: 60_000, jitterMs: 15_000 },
+    () => checkVoucherFloat(),
+  );
 }

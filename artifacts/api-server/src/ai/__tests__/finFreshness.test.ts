@@ -1,27 +1,8 @@
-// Fin's records are current, and Fin must stop claiming otherwise.
+// Fin's records are current, and Fin must not claim otherwise.
 //
-// ## The reports
-//
-// A customer deleted three savings goals. Three buttons turned to Done. The deletes had really
-// happened — the count dropped from five to two. Then:
-//
-//   "What about now, is it deleted?"
-//   → "I can still see two goals in your records. I'm NOT UPDATED IN REAL TIME, so if you just
-//      confirmed a deletion, give the app a moment and check your goals screen."
-//
-//   "Is my goal deleted?"
-//   → "You have two savings goals on record. NEITHER IS DELETED."
-//
-// Three separate falsehoods in two replies:
-//
-//   1. "Not updated in real time" — untrue. The whole context is read from the database when the
-//      customer presses send, so it already contained the deletions.
-//   2. "Check your goals screen" — there is no goals screen. Nothing in the app lists goals.
-//   3. "Neither is deleted" — true of the two that remained, and the opposite of an answer to what
-//      was asked. Fin had no record of the three it had just helped remove, because
-//      `recentlyExecuted` was written and never wired into the context.
-//
-// A wrong answer teaches a customer to distrust a right one, so each of these is asserted here.
+// The context is read from the database when the customer presses send, so Fin must not say it
+// is "not updated in real time". Goals are also on the Money Manager Savings goals screen, and Fin says so.
+// Recently executed actions are in the context, so Fin can confirm a deletion it just made.
 
 import { describe, it, expect } from "vitest";
 
@@ -71,14 +52,12 @@ describe("Fin may not claim to be out of date", () => {
   });
 
   it("says why it matters, not just that it is banned", () => {
-    // A hedge on a correct answer is worse than silence: it trains the customer to disbelieve the
-    // next correct answer too.
+    // A hedge on a correct answer trains the customer to disbelieve the next one.
     expect(prompt()).toMatch(/teaches a customer to distrust a correct answer/i);
   });
 
   it("keeps the honest case available", () => {
-    // If something genuinely is missing, that is a real defect and must be said plainly rather than
-    // explained away as a delay.
+    // Something genuinely missing is a defect and must be said plainly, not explained away as a delay.
     expect(prompt()).toMatch(/say plainly that it is not showing, because that is a real problem and not a delay/i);
   });
 });
@@ -116,8 +95,7 @@ describe("the ban lives in the voice standard, so it covers every reply", () => 
   });
 
   it("forbids naming a screen on its own initiative", () => {
-    // The wording changed when Fin gained real destinations to offer. It may now say what an offered
-    // link opens — and only that. Inventing a section of the app is still the failure.
+    // Fin may say what an offered link opens, and only that. Inventing a section of the app is the failure.
     const standard = buildFinVoiceStandard();
     expect(standard).toMatch(/never send them hunting for a screen on your own initiative/i);
     expect(standard).toMatch(/naming a section of the app that you were not told about/i);
@@ -178,14 +156,12 @@ describe("Fin stops sending customers to a screen that does not exist", () => {
     },
   ];
 
-  it("states that there is no goals screen", () => {
+  it("knows goals are also on the Money Manager Savings goals screen", () => {
+    // There is a goals screen (Money Manager → Savings goals). Fin used to deny it.
     const p = prompt({ goals });
-    expect(p).toContain("THERE IS NO GOALS SCREEN IN THE APP");
-    expect(p).toMatch(/never tell a customer to "check your goals screen"/i);
-  });
-
-  it("says Fin is the only place goals exist", () => {
-    expect(prompt({ goals })).toMatch(/You are the only place these exist/i);
+    expect(p).not.toContain("THERE IS NO GOALS SCREEN IN THE APP");
+    expect(p).toContain("GOALS ARE ALSO ON THE MONEY MANAGER SAVINGS GOALS SCREEN");
+    expect(p).toMatch(/A goal shows progress only when it is linked to a Vault/);
   });
 
   it("offers removal as the thing it can actually do instead", () => {

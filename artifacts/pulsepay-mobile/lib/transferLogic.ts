@@ -1,6 +1,7 @@
 import { bankShortLabel, bankTile } from '@workspace/nigeria';
 
 export interface BankOption {
+  logoUrl?: string | null;
   code: string;
   name: string;
 }
@@ -19,6 +20,34 @@ export function filterBanks(banks: BankOption[], query: string): BankOption[] {
   const q = query.trim().toLowerCase();
   if (!q) return banks;
   return banks.filter((b) => b.name.toLowerCase().includes(q));
+}
+
+// Banks most Nigerians send to, in the order a picker shows them. Each pattern picks the first
+// list entry whose name matches, so near-duplicates in the provider list ("Kuda", "Kuda MFB") collapse.
+const POPULAR_BANK_PATTERNS: Array<[string, RegExp]> = [
+  ['OPay', /^opay\b/i],
+  ['Moniepoint', /^moniepoint/i],
+  ['PalmPay', /^palm\s?pay/i],
+  ['Kuda', /^kuda/i],
+  ['GTBank', /^(guaranty trust|gtbank|gt bank)/i],
+  ['Access', /^access bank(?! diamond)/i],
+  ['Zenith', /^zenith bank/i],
+  ['UBA', /^(united bank for africa|uba\b)/i],
+  ['First Bank', /^first bank/i],
+];
+
+export interface PopularBank {
+  label: string;
+  bank: BankOption;
+}
+
+export function popularBanks(banks: BankOption[]): PopularBank[] {
+  const out: PopularBank[] = [];
+  for (const [label, pattern] of POPULAR_BANK_PATTERNS) {
+    const bank = banks.find((b) => pattern.test(b.name.trim()));
+    if (bank) out.push({ label, bank });
+  }
+  return out;
 }
 
 export function isInternalBeneficiary(b: Beneficiary): boolean {
@@ -175,4 +204,28 @@ export function recipientShortName(accountName: string | null | undefined): stri
     .filter(Boolean)[0];
   if (!first) return "Recipient";
   return first.charAt(0).toUpperCase() + first.slice(1).toLowerCase();
+}
+
+/**
+ * The Send Money search field.
+ *
+ * Narrows the recent recipients by name, account number or bank, so typing "dan" or "0123" finds
+ * the person. Digits are compared without spaces or dashes.
+ */
+export function searchRecipients(beneficiaries: Beneficiary[], query: string): Beneficiary[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return beneficiaries;
+  const digits = q.replace(/[\s-]/g, "");
+  return beneficiaries.filter((b) => {
+    const name = String(b.recipientAccountName ?? "").toLowerCase();
+    const bank = String(b.recipientBankName ?? "").toLowerCase();
+    const account = String(b.recipientAccountNumber ?? "").replace(/\D/g, "");
+    return name.includes(q) || bank.includes(q) || (/^\d+$/.test(digits) && account.includes(digits));
+  });
+}
+
+/** A complete 10-digit account number typed into the search, ready to send to; otherwise null. */
+export function accountFromQuery(query: string): string | null {
+  const digits = query.replace(/[\s-]/g, "");
+  return /^\d{10}$/.test(digits) ? digits : null;
 }

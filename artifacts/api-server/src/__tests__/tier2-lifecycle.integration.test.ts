@@ -151,13 +151,20 @@ describe.skipIf(!ENABLED)("Tier 2 upgrade lifecycle (real database)", () => {
   }
 
   const TERMINAL = ["processed", "skipped", "failed"];
+  const RECEIPT_PREFIX = "receipt_";
 
   async function settled(timeoutMs = 5000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
     let snapshot: string[] = [];
     while (Date.now() < deadline) {
-      const rows = await db.select({ status: webhookLogs.status }).from(webhookLogs);
-      snapshot = rows.map((r: any) => String(r.status));
+      // Processing rows only. The pre-auth receipt row (`receipt_<ref>`, auth_ok / rejected_bad_auth)
+      // records authentication, not processing, and stays auth_ok.
+      const rows = await db
+        .select({ status: webhookLogs.status, ref: webhookLogs.eventRef })
+        .from(webhookLogs);
+      snapshot = rows
+        .filter((r: any) => !String(r.ref).startsWith(RECEIPT_PREFIX))
+        .map((r: any) => String(r.status));
       if (snapshot.length > 0 && snapshot.every((s) => TERMINAL.includes(s))) return;
       await new Promise((r) => setTimeout(r, 25));
     }
@@ -276,9 +283,15 @@ describe.skipIf(!ENABLED)("Tier 2 upgrade lifecycle (real database)", () => {
     expect(events[0].details).toContain(ACCOUNT);
     expect(events[0].userId).toBe(USER_ID);
 
-    const [log] = await db
+    // The processing row, not the pre-auth receipt written alongside it. Both are asserted: the
+    // receipt says the delivery authenticated, the processing row that it was released.
+    const logs = await db
       .select({ status: webhookLogs.status, eventRef: webhookLogs.eventRef })
       .from(webhookLogs);
+    const receipt = logs.find((l: any) => String(l.eventRef).startsWith(RECEIPT_PREFIX));
+    const log = logs.find((l: any) => !String(l.eventRef).startsWith(RECEIPT_PREFIX));
+    expect(logs).toHaveLength(2);
+    expect(receipt?.status).toBe("auth_ok");
     expect(log.status).toBe("failed");
     expect(log.eventRef).toContain("released:");
   });

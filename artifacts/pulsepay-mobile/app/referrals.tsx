@@ -180,13 +180,13 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   back: { padding: 4 },
-  headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  headerTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17 },
   content: { padding: 20, gap: 14 },
 
   card: { borderWidth: 1, borderRadius: 18, padding: 16, gap: 14 },
   cardHead: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   giftIcon: { width: 40, height: 40, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-  cardTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
+  cardTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 16 },
   cardSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: 2 },
 
   codeBox: {
@@ -198,7 +198,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  code: { fontFamily: 'Outfit_700Bold', fontSize: 24, letterSpacing: 3 },
+  code: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 24, letterSpacing: 3 },
 
   paidRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   paidText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5 },
@@ -209,15 +209,15 @@ const styles = StyleSheet.create({
 
   explainer: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 19, paddingHorizontal: 2 },
 
-  sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  sectionTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   step: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
   stepNum: { width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginTop: 1 },
-  stepNumText: { fontFamily: 'Outfit_700Bold', fontSize: 12, color: '#FFFFFF' },
+  stepNumText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 12, color: '#FFFFFF' },
   stepText: { flex: 1, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, lineHeight: 20 },
 
   noCode: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', marginTop: 24 },
   errorBlock: { alignItems: 'center', gap: 8, marginTop: 24 },
-  errorText: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  errorText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   retry: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14 },
 });
 

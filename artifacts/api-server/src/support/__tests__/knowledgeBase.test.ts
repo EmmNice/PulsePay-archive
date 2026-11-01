@@ -147,11 +147,16 @@ describe("the prompt no longer sends a customer where they already are", () => {
     expect(prompt).toMatch(/Naming a screen INSIDE the app is fine/);
   });
 
-  it("does not hand a customer over just for asking for a human — it asks what they need first", () => {
-    // A customer asking for a person is not itself a reason to escalate; the MATTER decides.
+  it("agrees when asked for a person and points to the in-chat form", () => {
     expect(prompt).toMatch(/IF THE CUSTOMER ASKS FOR A HUMAN/);
-    expect(prompt).toMatch(/do not hand them over automatically/i);
-    expect(prompt).toMatch(/Ask, in one sentence, what\s*\n?\s*they need/i);
+    expect(prompt).toMatch(/agree plainly/i);
+    expect(prompt).toMatch(/form appears in the chat/i);
+  });
+
+  it("carries the team's own training document, written as plain text outside the code", () => {
+    expect(prompt).toMatch(/SUPPORT TEAM TRAINING/);
+    expect(prompt).toMatch(/Airtime or data is pending/);
+    expect(prompt).toMatch(/I understand your frustration/);
   });
 
   it("makes escalation the assistant's decision, tied to the matter not the customer's insistence", () => {

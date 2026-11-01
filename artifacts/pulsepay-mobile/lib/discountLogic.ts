@@ -3,9 +3,8 @@ import type { DiscountQuote } from '@workspace/money-rules';
 /**
  * How mobile advertises a discount on a plan.
  *
- * Only the WORDING lives here. The discount itself — what the customer actually pays — is
- * `quoteDiscount` in `@workspace/money-rules`, shared with every other client so the amount can never
- * differ. The badge is product copy and is allowed to: mobile says "Save 2%".
+ * Only the wording lives here. The amount the customer pays is `quoteDiscount` in
+ * `@workspace/money-rules`, shared with every client. The badge copy may differ: mobile says "Save 2%".
  */
 export function discountBadge(quote: DiscountQuote): string | null {
   if (quote.discount <= 0) return null;

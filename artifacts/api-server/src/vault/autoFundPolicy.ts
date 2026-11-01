@@ -24,18 +24,15 @@ export type SkipReason =
   | "schedule_inactive"
   | "past_end_date";
 
-export const MAX_MONTHLY_DAY = 28;
+/** Any day of the month. In a shorter month the payment goes on its last day (the 31st → 30 April, 28 February). */
+export const MAX_MONTHLY_DAY = 31;
 
 /**
- * Auto Fund is offered on LOCKED vaults only.
+ * Auto Fund is offered on Locked vaults only.
  *
- * A Flexible vault can be emptied at any time with no penalty, so a standing instruction to keep
- * moving money into it is a product the owner chose not to offer. Enforced at the one place a
- * schedule is created (`createAutoFundSchedule`), so the Vault screen, Fin and any old app build all
- * meet the same rule.
- *
- * Schedules that were already set up on a Flexible vault before this rule are left running and stay
- * manageable — pause, resume, edit and cancel all still work. Only starting a NEW one is refused.
+ * Enforced in `createAutoFundSchedule`, so every client gets the same rule. Existing schedules on
+ * Flexible vaults keep running and can still be paused, resumed, edited or cancelled; only new
+ * ones are refused.
  */
 export function vaultAcceptsNewAutoFund(vault: { isLocked: boolean | null | undefined }): boolean {
   return vault.isLocked === true;
@@ -123,9 +120,7 @@ export function firstOccurrenceAtOrAfter(cadence: Cadence, from: Date): Date {
   const target = clampMonthlyDay(executionDay ?? 1);
   for (let i = 0; i <= 2; i++) {
     const month = addUtcMonths(fromL, i);
-    const day = new Date(
-      Date.UTC(month.getUTCFullYear(), month.getUTCMonth(), target, 0, 0, 0, 0),
-    );
+    const day = monthlyDayIn(month, target);
     const candidate = slotOn(day, executionHour, executionMinute);
     if (candidate > from) return candidate;
   }
@@ -149,8 +144,7 @@ export function nextOccurrenceAfter(cadence: Cadence, current: Date): Date {
   }
   const target = clampMonthlyDay(executionDay ?? 1);
   const month = addUtcMonths(currentL, 1);
-  const day = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth(), target, 0, 0, 0, 0));
-  return slotOn(day, executionHour, executionMinute);
+  return slotOn(monthlyDayIn(month, target), executionHour, executionMinute);
 }
 
 function addUtcDays(d: Date, days: number): Date {
@@ -161,9 +155,20 @@ function addUtcMonths(d: Date, months: number): Date {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + months, 1, 0, 0, 0, 0));
 }
 
+/**
+ * Day 1 to 31. A day the month does not have is moved to its last day by `monthlyDayIn`.
+ */
 function clampMonthlyDay(day: number): number {
   if (!Number.isInteger(day) || day < 1) return 1;
-  return Math.min(day, MAX_MONTHLY_DAY);
+  return Math.min(day, 31);
+}
+
+/** Day `target` of `month`, or the month's last day when it is shorter (the 31st in February is the 28th or 29th). */
+function monthlyDayIn(month: Date, target: number): Date {
+  const y = month.getUTCFullYear();
+  const m = month.getUTCMonth();
+  const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m, Math.min(target, lastDay), 0, 0, 0, 0));
 }
 
 export function occurrenceKeyFor(scheduledFor: Date): string {
@@ -245,7 +250,7 @@ export function validateCadence(input: CadenceInput): CadenceValidation {
   if (frequency === "monthly" && (day < 1 || day > MAX_MONTHLY_DAY)) {
     return {
       ok: false,
-      message: `Day of the month must be 1 to ${MAX_MONTHLY_DAY}, so the date exists in every month.`,
+      message: `Day of the month must be 1 to ${MAX_MONTHLY_DAY}.`,
     };
   }
 

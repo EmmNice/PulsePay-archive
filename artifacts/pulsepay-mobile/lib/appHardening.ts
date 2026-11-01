@@ -1,12 +1,23 @@
 import { Platform } from "react-native";
 
+/*
+ * CA-level pins: the Amazon Trust Services roots that sign every ACM certificate CloudFront serves
+ * for pulsepay.com.ng (live chain checked 2026-11-01: leaf <- Amazon RSA 2048 M01 <- Amazon Root
+ * CA 1 <- Starfield Services Root G2). Pinning the roots, not the leaf or the intermediate, means
+ * ACM's automatic renewals and its intermediate rotation (M01..M04) cannot lock anyone out.
+ *
+ * The five hashes that were here before matched NO certificate in the live chain: turning pinning
+ * on with them would have refused every request from every phone.
+ */
 const PULSEPAY_PUBLIC_KEY_HASHES = [
-  "kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=",
-  "mEflZT5enoR1FuXLgYYGqnVEoZvmf9c2bVBpiOjYQ0c=",
-
-  "nWN7PSep5XDQdge5zK24CnCRXHr3KvzhKEGxsdqCX9E=",
-  "fk6IOKit1ild5647BH06ujSIq5XbCgqlbYl6ANhhi88=",
-  "C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=",
+  "++MBgDH5WGvL9Bcn5Be30cRcL0f5O+NyoXuWtQdX1aI=", // Amazon Root CA 1 (RSA 2048) — live chain
+  "f0KW/FtqTjs108NpYj42SrGvOB2PpxIVM8nWxjPqJGE=", // Amazon Root CA 2 (RSA 4096)
+  "NqvDJlas/GRcYbcWE8S/IceH9cq77kg0jVhZeAPXq8k=", // Amazon Root CA 3 (ECC P-256)
+  "9+ze1cZgR9KO1kZrVDxA4HQ6voHRCSVNz4RdTCx4U8U=", // Amazon Root CA 4 (ECC P-384)
+  "KwccWaCgrnaw6tsrrSO61FgLacNgG2MMLq8GE6+oP5I=", // Starfield Services Root CA G2 — live chain
+  // Older Android trust stores lack the Amazon roots and anchor the same chain at the Starfield
+  // Class 2 root that cross-signs Starfield Services G2.
+  "FfFKxFycfaIz00eRZOgTf+Ne4POK6FgYPwhBDqgqxLQ=", // Starfield Class 2 Certification Authority
 ] as const;
 
 const SSL_PINNING_ENABLED = ["1", "true", "on"].includes(
@@ -17,7 +28,7 @@ export function isPinningEnabled(): boolean {
   return SSL_PINNING_ENABLED;
 }
 
-const PIN_EXPIRATION_DATE = "2027-06-01";
+const PIN_EXPIRATION_DATE = "2028-06-01";
 
 const PULSEPAY_HOST = "pulsepay.com.ng";
 

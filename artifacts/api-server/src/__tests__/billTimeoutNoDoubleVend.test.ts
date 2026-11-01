@@ -19,22 +19,16 @@ const psbDeliver = vi.fn(
   }),
 );
 
-const vtpassDeliver = vi.fn(
+const flwDeliver = vi.fn(
   async (_opts: Attempt): Promise<ProviderResult> => ({
     status: "delivered",
-    providerRef: "202609070642air01",
+    providerRef: "PP-FLW-air01",
   }),
 );
-
-const flwDeliver = vi.fn(
-  async (_opts: Attempt): Promise<ProviderResult> => ({ status: "unconfigured" }),
-);
 const psbReconcile = vi.fn(async () => {});
-const vtpassReconcile = vi.fn(async () => {});
 const flwReconcile = vi.fn(async () => {});
 let psbEnabled = true;
-let vtpassEnabled = true;
-let flwEnabled = false;
+let flwEnabled = true;
 
 vi.mock("../psb-bills", () => ({
   deliverBill: (o: Attempt) => psbDeliver(o),
@@ -42,13 +36,6 @@ vi.mock("../psb-bills", () => ({
   setProductMap: vi.fn(),
   verifyBillerCustomer: vi.fn(),
   reconcilePendingBills: () => psbReconcile(),
-}));
-vi.mock("../vtpass-bills", () => ({
-  deliverBill: (o: Attempt) => vtpassDeliver(o),
-  billProviderEnabled: () => vtpassEnabled,
-  getProductMap: vi.fn(),
-  setProductMap: vi.fn(),
-  reconcilePendingBills: () => vtpassReconcile(),
 }));
 vi.mock("../flutterwave-bills", () => ({
   deliverBill: (o: Attempt) => flwDeliver(o),
@@ -67,8 +54,6 @@ vi.mock("../psb-vas", () => ({
 vi.mock("../flutterwave", () => ({
   get flutterwaveEnabled() { return flwEnabled; },
 }));
-vi.mock("../vtpass", () => ({ serviceVariations: vi.fn() }));
-vi.mock("../billers/vtpassCatalogue", () => ({ verifyVtpassCustomer: vi.fn() }));
 vi.mock("../refundGuard", () => ({ isDuplicateRefund: () => false }));
 
 vi.mock("../db", () => ({
@@ -100,16 +85,13 @@ function opts(transactionId: number) {
 
 beforeEach(() => {
   psbEnabled = true;
-  vtpassEnabled = true;
-  flwEnabled = false;
+  flwEnabled = true;
   resetBillProviderHealth();
   psbDeliver.mockClear();
-  vtpassDeliver.mockClear();
   flwDeliver.mockClear();
   psbReconcile.mockClear();
-  vtpassReconcile.mockClear();
   flwReconcile.mockClear();
-  process.env.PROVIDER_BILLS = "psb,vtpass";
+  process.env.PROVIDER_BILLS = "psb,flutterwave";
 });
 
 describe("a 9PSB timeout on the transaction in flight", () => {
@@ -118,24 +100,23 @@ describe("a 9PSB timeout on the transaction in flight", () => {
     expect(result.status).toBe("pending");
   });
 
-  it("does NOT vend the same transaction through VTpass", async () => {
+  it("does NOT vend the same transaction through Flutterwave", async () => {
     await bills.deliverBill(opts(4242));
     expect(psbDeliver).toHaveBeenCalledTimes(1);
-    expect(vtpassDeliver).not.toHaveBeenCalled();
     expect(flwDeliver).not.toHaveBeenCalled();
   });
 
   it("does not reroute even though the breaker has just opened", async () => {
     await bills.deliverBill(opts(4242));
     expect(isBillProviderShunnedForAnyKind("psb")).toBe(true);
-    expect(vtpassDeliver).not.toHaveBeenCalled();
+    expect(flwDeliver).not.toHaveBeenCalled();
   });
 
   it("still refuses to reroute when the breaker was ALREADY open", async () => {
     await bills.deliverBill(opts(4242));
-    vtpassDeliver.mockClear();
+    flwDeliver.mockClear();
 
-    vtpassDeliver.mockImplementationOnce(async () => ({
+    flwDeliver.mockImplementationOnce(async () => ({
       status: "pending",
       providerRef: "9PA000000000004242",
     }));
@@ -146,25 +127,25 @@ describe("a 9PSB timeout on the transaction in flight", () => {
 });
 
 describe("a NEW transaction after the timeout", () => {
-  it("routes to VTpass and is delivered", async () => {
+  it("routes to Flutterwave and is delivered", async () => {
     await bills.deliverBill(opts(4242));
     psbDeliver.mockClear();
-    vtpassDeliver.mockClear();
+    flwDeliver.mockClear();
 
     const fresh = await bills.deliverBill(opts(5555));
 
     expect(fresh.status).toBe("delivered");
-    expect(vtpassDeliver).toHaveBeenCalledTimes(1);
+    expect(flwDeliver).toHaveBeenCalledTimes(1);
     expect(psbDeliver).not.toHaveBeenCalled();
   });
 
-  it("sends the new transaction's OWN id to VTpass, not the timed-out one", async () => {
+  it("sends the new transaction's OWN id to Flutterwave, not the timed-out one", async () => {
     await bills.deliverBill(opts(4242));
-    vtpassDeliver.mockClear();
+    flwDeliver.mockClear();
     await bills.deliverBill(opts(5555));
 
-    expect(vtpassDeliver).toHaveBeenCalledTimes(1);
-    expect(vtpassDeliver.mock.calls[0]![0].transactionId).toBe(5555);
+    expect(flwDeliver).toHaveBeenCalledTimes(1);
+    expect(flwDeliver.mock.calls[0]![0].transactionId).toBe(5555);
   });
 });
 
@@ -173,7 +154,7 @@ describe("the distinction the safety rule rests on", () => {
     psbDeliver.mockImplementationOnce(async () => ({ status: "unconfigured" }));
     const result = await bills.deliverBill(opts(6001));
     expect(result.status).toBe("delivered");
-    expect(vtpassDeliver).toHaveBeenCalledTimes(1);
+    expect(flwDeliver).toHaveBeenCalledTimes(1);
   });
 
   it("does NOT route on `refunded`, because the wallet was already reversed", async () => {
@@ -183,7 +164,7 @@ describe("the distinction the safety rule rests on", () => {
     }));
     const result = await bills.deliverBill(opts(6002));
     expect(result.status).toBe("refunded");
-    expect(vtpassDeliver).not.toHaveBeenCalled();
+    expect(flwDeliver).not.toHaveBeenCalled();
   });
 
   it("does NOT route on an ACCEPTED pending either", async () => {
@@ -194,16 +175,16 @@ describe("the distinction the safety rule rests on", () => {
     }));
     const result = await bills.deliverBill(opts(6003));
     expect(result.status).toBe("pending");
-    expect(vtpassDeliver).not.toHaveBeenCalled();
+    expect(flwDeliver).not.toHaveBeenCalled();
   });
 });
 
-describe("the same rule applies to VTpass", () => {
-  it("does not fall through to a third provider when VTpass is indeterminate", async () => {
-    process.env.PROVIDER_BILLS = "vtpass,psb";
-    vtpassDeliver.mockImplementationOnce(async () => ({
+describe("the same rule applies when Flutterwave leads the chain", () => {
+  it("does not fall through to the next provider when Flutterwave is indeterminate", async () => {
+    process.env.PROVIDER_BILLS = "flutterwave,psb";
+    flwDeliver.mockImplementationOnce(async () => ({
       status: "pending",
-      providerRef: "202609070642air01",
+      providerRef: "PP-FLW-air01",
       indeterminate: true,
     }));
 
@@ -212,34 +193,36 @@ describe("the same rule applies to VTpass", () => {
     expect(psbDeliver).not.toHaveBeenCalled();
   });
 
-  it("marks VTpass unhealthy on its own timeout, so the next transaction avoids it", async () => {
-    process.env.PROVIDER_BILLS = "vtpass,psb";
-    vtpassDeliver.mockImplementationOnce(async () => ({
+  it("marks Flutterwave unhealthy on its own timeout, so the next transaction avoids it", async () => {
+    process.env.PROVIDER_BILLS = "flutterwave,psb";
+    flwDeliver.mockImplementationOnce(async () => ({
       status: "pending",
-      providerRef: "202609070642air01",
+      providerRef: "PP-FLW-air01",
       indeterminate: true,
     }));
     await bills.deliverBill(opts(7001));
-    expect(isBillProviderShunnedForAnyKind("vtpass")).toBe(true);
+    expect(isBillProviderShunnedForAnyKind("flutterwave")).toBe(true);
 
     psbDeliver.mockClear();
-    vtpassDeliver.mockClear();
+    flwDeliver.mockClear();
+    psbDeliver.mockImplementationOnce(async () => ({
+      status: "delivered",
+      providerRef: "9PA000000000007002",
+    }));
     await bills.deliverBill(opts(7002));
     expect(psbDeliver).toHaveBeenCalledTimes(1);
-    expect(vtpassDeliver).not.toHaveBeenCalled();
+    expect(flwDeliver).not.toHaveBeenCalled();
   });
 });
 
 describe("bill reconciliation scheduler policy", () => {
   it("runs maintenance that opts in while all new vending is disabled", async () => {
     psbEnabled = false;
-    vtpassEnabled = false;
     flwEnabled = false;
 
     await bills.reconcilePendingBills();
 
     expect(psbReconcile).toHaveBeenCalledOnce();
-    expect(vtpassReconcile).not.toHaveBeenCalled();
     expect(flwReconcile).not.toHaveBeenCalled();
   });
 });

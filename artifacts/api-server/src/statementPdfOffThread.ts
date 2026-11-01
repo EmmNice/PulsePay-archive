@@ -1,27 +1,9 @@
 /**
  * Render a statement PDF without blocking the event loop.
  *
- * ## The measurement this exists for
- *
- * `renderStatementPdf` is synchronous. At the row cap it blocks for 2.4 seconds:
- *
- *   rows=  50 → 251ms · rows=250 → 452ms · rows=1000 → 1,275ms · rows=2000 → 2,442ms
- *
- * Node has one thread, so that is 2.4 seconds in which this process serves nobody:
- * not a transfer awaiting a PIN check, not a balance read, and not an inbound 9PSB
- * credit webhook. 9PSB retry five times and then stop, so a freeze long enough to
- * exhaust that is a customer's money delayed by somebody else's report.
- *
- * ## The fallback is the important design decision
- *
- * If the worker cannot be started for any reason — the bundle is missing it, the
- * platform forbids threads, memory is tight — this renders INLINE instead of failing.
- *
- * That is deliberate, and it is the conservative direction. A customer being handed
- * their statement while the server stalls for two seconds is the behaviour that has
- * shipped all along; a customer being told "could not generate your statement" because
- * an optimisation could not initialise would be a regression caused by a performance
- * fix. The fallback is logged loudly so it cannot become the silent normal.
+ * `renderStatementPdf` is synchronous and blocks for about 2.4s at the 2,000-row cap,
+ * which can delay 9PSB credit webhooks (9PSB retries five times, then stops).
+ * If the worker cannot start, this renders inline instead of failing, and logs once.
  */
 
 import { Writable } from "node:stream";
@@ -44,7 +26,7 @@ function reportFallback(reason: string): void {
   );
 }
 
-/** Render on this thread. The original behaviour, kept as the safety net. */
+/** Render on the main thread. Used when the worker path fails. */
 function renderInline(data: StatementData): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -67,17 +49,13 @@ function renderInline(data: StatementData): Promise<Buffer> {
 /**
  * Where the bundled worker lives, or null when it cannot be located.
  *
- * The server runs from `dist/index.mjs` in production and from `src/*.ts` under tsx in
- * development and tests. Only the bundled build has a sibling `statementPdfWorker.mjs`,
- * so this resolves it relative to THIS module rather than to `process.cwd()` — the
- * process is started from the artifact directory in some environments and the repo root
- * in others, and a cwd-relative path silently picks the wrong one.
+ * Only the dist build has a sibling statementPdfWorker.mjs. Resolve it relative to this
+ * module, not process.cwd(), because the working directory differs between environments.
  */
 function workerUrl(): URL | null {
   try {
     const here = new URL(import.meta.url);
-    // Only the compiled bundle has a worker to point at. Under tsx this is a .ts file,
-    // and spawning a Worker on TypeScript source would fail at import time.
+    // Under tsx this module is a .ts file, and a Worker cannot load TypeScript source.
     if (!here.pathname.endsWith(".mjs")) return null;
     return new URL("./statementPdfWorker.mjs", here);
   } catch {
@@ -93,26 +71,10 @@ function workerUrl(): URL | null {
  */
 export async function renderStatementPdfToBuffer(data: StatementData): Promise<Buffer> {
   /*
-   * ── EVERY worker failure falls back to inline. ────────────────────────────────
-   *
-   * This is the fix for a regression I shipped and the owner caught: statements
-   * started failing with "Could not generate your statement" within an hour of
-   * deploying the worker.
-   *
-   * The first version only caught a SYNCHRONOUS throw from `new Worker(...)`. But a
-   * worker that fails to load its module does not throw synchronously — it emits an
-   * `error` event asynchronously, and that path called `reject()`. So any problem
-   * inside the worker turned into a 500 and denied the customer a document that the
-   * main thread could have produced perfectly well.
-   *
-   * The rule is now absolute and stated once: THE WORKER IS AN OPTIMISATION, AND AN
-   * OPTIMISATION FAILING MUST NEVER BE VISIBLE TO A CUSTOMER. Only a failure of the
-   * inline renderer — which means the data itself is unusable — is allowed to surface.
-   *
-   * Falling back on a genuine render error costs one wasted retry and returns the same
-   * error, which is a much better trade than the alternative of trying to classify
-   * which worker failures are "real". Getting that classification wrong is what caused
-   * this.
+   * The worker is an optimisation, and an optimisation failing must never be visible to a customer.
+   * Every worker failure, including an async `error` event from a module that fails to
+   * load, falls back to inline. Only an inline render error reaches the customer.
+   * A genuine render error is simply retried inline and fails the same way.
    */
   try {
     return await renderViaWorker(data);
@@ -134,10 +96,8 @@ async function renderViaWorker(data: StatementData): Promise<Buffer> {
   try {
     return await new Promise<Buffer>((resolve, reject) => {
       /*
-       * A timeout, because a wedged worker would otherwise hold the request open until
-       * the client or the platform gave up — and the customer would be told nothing.
-       * 30s is far beyond the 2.4s worst case measured, so hitting it means something
-       * is genuinely wrong rather than merely slow.
+       * Stops a wedged worker holding the request open. 30s is far above the 2.4s
+       * worst case, so hitting it means the worker is stuck.
        */
       const timer = setTimeout(() => {
         reject(new Error("Statement rendering timed out in the worker thread."));
@@ -156,8 +116,7 @@ async function renderViaWorker(data: StatementData): Promise<Buffer> {
 
       worker.once("exit", (code) => {
         clearTimeout(timer);
-        // Only meaningful if neither `message` nor `error` fired first; once the promise
-        // has settled these are no-ops.
+        // A no-op if `message` or `error` already settled the promise.
         if (code !== 0) reject(new Error(`Statement worker exited with code ${code}.`));
       });
 
@@ -165,12 +124,8 @@ async function renderViaWorker(data: StatementData): Promise<Buffer> {
     });
   } finally {
     /*
-     * One worker per statement, terminated afterwards.
-     *
-     * A pool would avoid ~30ms of startup per request, which is not worth the
-     * complexity against a 2,442ms saving — and statements are an occasional action,
-     * not a hot path. Terminating unconditionally means a failed render cannot leak a
-     * thread, which over weeks is how a process runs out of them.
+     * One worker per statement. A pool would save only ~30ms of startup, and
+     * terminating unconditionally means a failed render cannot leak a thread.
      */
     void worker.terminate();
   }

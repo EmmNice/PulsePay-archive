@@ -71,9 +71,8 @@ async function resetDb() {
     DROP TABLE IF EXISTS wallets;
     DROP TABLE IF EXISTS users;
 
-    -- email and first_name are here because the freeze and decline-fee emails look the
-    -- customer up. Without them the lookup throws, cards/emails.ts swallows it as designed,
-    -- and every email assertion below would pass by never being reached.
+    -- The freeze and decline-fee emails look up email and first_name. cards/emails.ts
+    -- swallows lookup errors, so without them the email assertions would never run.
     CREATE TABLE users (id varchar PRIMARY KEY, email varchar, first_name varchar,
 postal_code                   varchar
 );
@@ -87,8 +86,8 @@ postal_code                   varchar
       id serial PRIMARY KEY,
       user_id varchar NOT NULL,
       card_id text NOT NULL UNIQUE,
-      -- The consecutive-decline streak and its review escalation. Mirrors migrate_swerv.ts;
-      -- NOT NULL DEFAULT 0 so the increment cannot evaluate to NULL and stall the streak.
+      -- Decline streak and review escalation, as in migrate_swerv.ts. NOT NULL DEFAULT 0
+      -- so the increment never yields NULL.
       consecutive_declines integer NOT NULL DEFAULT 0,
       decline_review_required_at timestamp,
       masked_number text,
@@ -96,8 +95,8 @@ postal_code                   varchar
       balance numeric(10,2) NOT NULL DEFAULT '0.00',
       status text NOT NULL DEFAULT 'active',
       freeze_reason text,
-      -- Mirrors migrate_fraud.ts. Read by feeRecovery's unfreeze notice, which keys the
-      -- email on the freeze episode it is ending rather than on the card alone.
+      -- From migrate_fraud.ts. The unfreeze notice in feeRecovery keys its email on the
+      -- freeze episode, not just the card.
       frozen_at timestamp,
       nsf_day integer NOT NULL DEFAULT 0,
       provider text,
@@ -157,8 +156,7 @@ postal_code                   varchar
     CREATE UNIQUE INDEX card_failures_provider_event_idx
       ON card_failures (provider, provider_event_key);
 
-    -- The email queue. Present so the notices are asserted against real rows rather than
-    -- against a mock of the thing under test.
+    -- Email queue, so notices are asserted against real rows rather than a mock.
     CREATE TABLE email_outbox (
       id serial PRIMARY KEY,
       dedupe_key text NOT NULL UNIQUE,
@@ -177,10 +175,8 @@ postal_code                   varchar
       provider_message_id text,
       sent_at timestamp,
       claimed_at timestamp,
-      -- Nullable, exactly as the model declares it. Campaign rows carry the email_sends row they
-      -- deliver here; a card notification carries NULL. Omitting it made every queueEmail call in this
-      -- suite fail its INSERT -- and because queueEmail logs and swallows by design, the symptom was
-      -- seven assertions finding zero emails rather than an error naming the missing column.
+      -- Nullable, as in the model. Campaign rows carry their email_sends row, card notifications NULL.
+      -- queueEmail swallows insert errors, so a missing column shows up only as zero emails queued.
       campaign_send_id integer,
       created_at timestamp NOT NULL DEFAULT now()
     );

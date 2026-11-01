@@ -1,13 +1,7 @@
-// Inside PulsePay, the account is a PulsePay account.
+// Inside PulsePay the account is shown as a PulsePay account, not the partner bank's.
 //
-// The customer's account number is issued by a licensed partner bank, and the partner's name was
-// being shown as the account's bank on the home screen and the Add money screen. To the customer that
-// reads as "my money is somewhere else" — it is our plumbing, not their bank.
-//
-// The one exception is load-bearing and must not be tidied away: somebody sending money in from
-// another bank's app has to pick a bank from a list, and "PulsePay" is not in that list, because the
-// number belongs to the bank that issued it. Removing the partner name from THAT screen would make
-// people's incoming transfers fail silently, which is much worse than a bit of plumbing showing.
+// Exception: the bank-transfer details screen must show the partner bank, because senders at other
+// banks pick it from a list and "PulsePay" is not there. Removing it would make incoming transfers fail.
 
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -19,7 +13,7 @@ describe("the home screen calls the account PulsePay", () => {
   const card = read("components", "BalanceCard.tsx");
 
   it("does not take a bank name at all", () => {
-    // Not "defaults to PulsePay" — a prop that can only hold one value invites the old behaviour back.
+    // Fixed, not a default: a configurable prop would let the partner name come back.
     expect(card).not.toContain("bankName");
   });
 
@@ -33,10 +27,8 @@ describe("the home screen calls the account PulsePay", () => {
 });
 
 describe("Add money shows the account exactly as 9PSB return it", () => {
-  // Deliberately NOT PulsePay-branded, and deliberately not reformatted. This is the account a sender
-  // at another bank looks up: the bank they must choose, and the name their bank will return on a name
-  // enquiry. Substituting the customer's PulsePay name here made the screen disagree with what the
-  // sender sees, which reads as the wrong account.
+  // Not PulsePay-branded or reformatted: a sender at another bank needs the issuing bank and the exact
+  // name their name enquiry returns.
   const addMoney = read("app", "add-money.tsx");
 
   it("shows the provider's bank name, not our brand", () => {

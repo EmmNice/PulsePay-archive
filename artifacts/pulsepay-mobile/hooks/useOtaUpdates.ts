@@ -3,12 +3,15 @@ import { AppState, type AppStateStatus } from 'react-native';
 import * as Updates from 'expo-updates';
 
 import { isUpdateReady, notifyUpdateReady } from '@/lib/updateReady';
-import { readLockMode } from '@/lib/appLock';
-import { shouldLockAfterBackground } from '@/lib/lockPolicy';
 
 const FOREGROUND_CHECK_COOLDOWN_MS = 60_000;
 
-const LONG_ABSENCE_MS = 15 * 60_000;
+/** When this copy of the app started. */
+const LAUNCHED_AT = Date.now();
+/** An update downloaded this soon after opening is applied straight away. */
+const APPLY_AT_LAUNCH_WINDOW_MS = 15_000;
+
+const AWAY_BEFORE_APPLY_MS = 30_000;
 
 export interface OtaUpdateState {
   updateReady: boolean;
@@ -38,6 +41,11 @@ export function useOtaUpdates({ enabled = true }: { enabled?: boolean } = {}): O
           if (fetched.isNew) {
             setUpdateReady(true);
             notifyUpdateReady();
+            // Found while the app is still opening: apply it now, before the customer starts
+            // anything, so nobody has to restart the app by hand.
+            if (Date.now() - LAUNCHED_AT < APPLY_AT_LAUNCH_WINDOW_MS) {
+              await applyPendingUpdate();
+            }
           }
         }
       } catch {
@@ -56,10 +64,9 @@ export function useOtaUpdates({ enabled = true }: { enabled?: boolean } = {}): O
       if (!isUpdateReady()) return;
 
       try {
-        const mode = await readLockMode();
-        const lockIsDue = shouldLockAfterBackground({ mode, backgroundedAt: away, now: Date.now() });
-        const lockIsOff = mode === 'never';
-        if (!lockIsDue && !(lockIsOff && Date.now() - away >= LONG_ABSENCE_MS)) return;
+        // Applied whenever the customer comes back to the app after more than a glance away,
+        // so there is never a "restart to update" step.
+        if (Date.now() - away < AWAY_BEFORE_APPLY_MS) return;
         await applyPendingUpdate();
       } catch {
       }

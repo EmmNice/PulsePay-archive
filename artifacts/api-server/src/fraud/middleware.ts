@@ -79,6 +79,26 @@ export function enforceFraudControls(
         console.warn(
           `[Fraud] REVIEW score=${assessment.score} user=${userId} action=${action} rules=${assessment.fired.map((r) => r.code).join(",")}`,
         );
+        /*
+         * A payment the engine is unsure about: instead of letting it through unchecked, ask the
+         * account holder for a quick face check (identity/verification.ts), bound to this exact
+         * payment (action, amount, counterparty), so the pass can't be reused for another one.
+         * Customers without a verified BVN/NIN to check against continue as before.
+         */
+        const verify = await import("../identity/verification.js");
+        // Already face-checked in this request (risky-sign-in gate): one check covers the payment.
+        if ((req as any).identityVerified) return next();
+        if (await verify.livenessAvailable(userId)) {
+          const purpose = `txn:${action}:${amount.toFixed(2)}:${readCounterparty(req.body) ?? "-"}`;
+          const presented = String(req.headers?.[verify.CHALLENGE_HEADER] ?? "").trim();
+          if (presented && (await verify.consumeChallenge(userId, presented, purpose))) return next();
+          const c = await verify.requireVerification(userId, "HIGH_RISK_TRANSACTION", purpose, {
+            context: { action, amount, score: assessment.score, rules: assessment.fired.map((r) => r.code), alertId },
+            sessionId: req.session?.id ?? null,
+          });
+          res.status(428).json(verify.verificationRequiredBody(c));
+          return;
+        }
         return next();
       }
 

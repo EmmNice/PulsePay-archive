@@ -27,6 +27,7 @@ const issuer = vi.hoisted(() => ({
   submits: [] as Array<Record<string, unknown>>,
   nextCustomerId: "cus_first",
   submitThrows: null as string | null,
+  createKycError: null as string | null,
 }));
 
 vi.mock("../cards/issuer", () => ({
@@ -35,7 +36,12 @@ vi.mock("../cards/issuer", () => ({
   cardIssuerFor: () => ({
     createCustomer: async (input: Record<string, unknown>) => {
       issuer.creates.push(input);
-      return { customerId: issuer.nextCustomerId, status: "PENDING", cardEligible: null };
+      return {
+        customerId: issuer.nextCustomerId,
+        status: "PENDING",
+        cardEligible: null,
+        ...(issuer.createKycError ? { kycError: issuer.createKycError } : {}),
+      };
     },
     submitCustomerKyc: async (input: Record<string, unknown>) => {
       issuer.submits.push(input);
@@ -50,7 +56,7 @@ vi.mock("../kyc", async (importOriginal) => ({
   decryptPii: (value: string) => String(value).replace(/^plain:/, ""),
 }));
 
-const { drainCardKycSync } = await import("../cards/kycSync");
+const { drainCardKycSync, requeueRejectedBasicKyc } = await import("../cards/kycSync");
 
 const USER = "user-no-issuer-customer";
 
@@ -148,6 +154,7 @@ beforeEach(async () => {
   issuer.submits.length = 0;
   issuer.nextCustomerId = "cus_first";
   issuer.submitThrows = null;
+  issuer.createKycError = null;
   await client.exec(
     "DELETE FROM card_kyc_sync; DELETE FROM provider_customers; DELETE FROM users;",
   );
@@ -171,7 +178,8 @@ describe("a tier-2 row that has to create the customer first", () => {
     expect(issuer.creates).toHaveLength(1);
     expect(issuer.submits).toHaveLength(0);
     expect(Object.keys(issuer.creates[0]!).sort()).toEqual(
-      ["bvn", "dateOfBirth", "email", "firstName", "lastName", "phone"].sort(),
+      // Swerv's tier ONE needs the address, so registration carries it.
+      ["address", "bvn", "dateOfBirth", "email", "firstName", "lastName", "phone"].sort(),
     );
 
     expect((await mapping())?.synced_kyc_tier).toBe(1);
@@ -264,5 +272,87 @@ describe("what must not change", () => {
     expect(row?.status).toBe("failed");
     expect(row?.due).toBe(false);
     expect((await mapping())?.synced_kyc_tier).toBe(1);
+  });
+});
+
+describe("registration that Swerv only half accepted", () => {
+  it("does not count a rejected KYC as delivered, and retries KYC on the same customer", async () => {
+    await seedUser({ kyc_tier: 1 });
+    await queueTier(1);
+    issuer.createKycError = "Invalid kyc tier: 1.";
+
+    await drainCardKycSync();
+    expect(issuer.creates).toHaveLength(1);
+    expect((await mapping())?.synced_kyc_tier).toBe(0);
+    const failed = await queueRow(1);
+    expect(failed?.status).toBe("failed");
+
+    await client.query(`UPDATE card_kyc_sync SET next_attempt_at = now() WHERE user_id = $1`, [USER]);
+    await drainCardKycSync();
+    expect(issuer.creates).toHaveLength(1);
+    expect(issuer.submits).toHaveLength(1);
+    expect((await mapping())?.synced_kyc_tier).toBe(1);
+    expect((await queueRow(1))?.status).toBe("synced");
+  });
+
+  it("waits for an operator when Swerv says another customer already holds the BVN", async () => {
+    await seedUser({ kyc_tier: 1 });
+    await queueTier(1);
+    issuer.createKycError = "BVN has been used by another customer";
+    await drainCardKycSync();
+    const row = (await client.query<{ status: string; last_error: string }>(
+      `SELECT status, last_error FROM card_kyc_sync WHERE user_id = $1`, [USER],
+    )).rows[0];
+    expect(row?.status).toBe("skipped");
+    expect(row?.last_error).toContain("identity_collision");
+    expect((await mapping())?.provider_customer_id).toBe("cus_first");
+    expect((await mapping())?.synced_kyc_tier).toBe(0);
+  });
+
+  it.each([
+    ["no postcode", { postal_code: null }, "missing_address"],
+    ["no readable BVN", { bvn_encrypted: null }, "identity_not_verified"],
+  ])("sends nothing to Swerv with %s, and says why", async (_label, patch, reason) => {
+    await seedUser({ kyc_tier: 1, ...patch });
+    await queueTier(1);
+    await drainCardKycSync();
+    expect(issuer.creates).toHaveLength(0);
+    const row = (await client.query<{ status: string; last_error: string }>(
+      `SELECT status, last_error FROM card_kyc_sync WHERE user_id = $1`, [USER],
+    )).rows[0];
+    expect(row?.status).toBe("skipped");
+    expect(row?.last_error).toContain(reason);
+  });
+
+  it("uses the local government area when the city was left blank", async () => {
+    await seedUser({ kyc_tier: 1, city: null, lga: "Eti-Osa" });
+    await queueTier(1);
+    await drainCardKycSync();
+    expect((issuer.creates[0] as any)?.address).toMatchObject({ city: "Eti-Osa", postalCode: "101241" });
+  });
+
+  it("puts customers registered before the fix back in the queue, once", async () => {
+    await seedUser({ kyc_tier: 1 });
+    await client.query(
+      `INSERT INTO provider_customers (user_id, provider, provider_customer_id, status, tier, synced_kyc_tier)
+       VALUES ($1, 'swerv', 'cus_old', 'PENDING', '', 1)`,
+      [USER],
+    );
+    await client.query(
+      `INSERT INTO card_kyc_sync (user_id, provider, tier, status, operation, synced_at)
+       VALUES ($1, 'swerv', 1, 'synced', 'create_customer', now())`,
+      [USER],
+    );
+
+    expect(await requeueRejectedBasicKyc()).toBe(1);
+    expect(await requeueRejectedBasicKyc()).toBe(0);
+    expect((await mapping())?.synced_kyc_tier).toBe(0);
+    expect((await queueRow(1))?.status).toBe("pending");
+
+    await drainCardKycSync();
+    expect(issuer.creates).toHaveLength(0);
+    expect(issuer.submits).toHaveLength(1);
+    expect((issuer.submits[0] as any).customerId).toBe("cus_old");
+    expect((await queueRow(1))?.status).toBe("synced");
   });
 });

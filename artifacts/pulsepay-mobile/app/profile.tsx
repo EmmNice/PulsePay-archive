@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { Image } from 'expo-image';
+import { router } from 'expo-router';
 import { SvgUri } from 'react-native-svg';
 import * as ImagePicker from 'expo-image-picker';
 import { useMutation } from '@tanstack/react-query';
@@ -24,12 +25,14 @@ import { TIER_DISPLAY, accountStanding } from '@/lib/kyc';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
   AVATAR_SEEDS,
+  standardAvatarUrl,
   dicebearAvatarUrl,
   fullName,
   initials,
   memberSinceLabel,
 } from '@/lib/profileLogic';
 import { appAlert } from '@/lib/appDialog';
+import { withLockSuppressed } from '@/lib/lockSuppression';
 
 function Avatar({
   url,
@@ -42,6 +45,7 @@ function Avatar({
   fallback: string;
   colors: ReturnType<typeof useColors>;
 }) {
+  url = standardAvatarUrl(url);
   const isSvg = !!url && url.startsWith('http') && url.includes('dicebear');
   if (url && isSvg) {
     return <SvgUri width={size} height={size} uri={url} />;
@@ -128,12 +132,12 @@ function ProfileScreen() {
       );
       return;
     }
-    const result = await ImagePicker.launchImageLibraryAsync({
+    const result = await withLockSuppressed(() => ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
       quality: 0.7,
       allowsEditing: true,
       aspect: [1, 1],
-    });
+    }));
     if (result.canceled || !result.assets?.length) return;
     const asset = result.assets[0];
     uploadPhoto.mutate({
@@ -177,7 +181,13 @@ function ProfileScreen() {
           <Text style={[styles.cardLabel, { color: colors.mutedForeground }]}>Personal information</Text>
           <InfoRow label="Full name" value={name} colors={colors} />
           <InfoRow label="Email" value={user?.email ?? '—'} verified colors={colors} />
-          <InfoRow label="Phone" value={user?.phone ?? '—'} verified={user?.phoneVerified} colors={colors} />
+          <InfoRow
+            label="Phone"
+            value={user?.phone ?? '—'}
+            verified={user?.phoneVerified}
+            colors={colors}
+            action={{ label: 'Change', onPress: () => router.push('/phone-change'), testID: 'profile-change-phone' }}
+          />
           <InfoRow label="Date of birth" value={user?.dateOfBirth ?? 'Not provided'} colors={colors} />
           {}
           <InfoRow label="Account no." value={accountNumber ?? 'Not yet issued'} colors={colors} />
@@ -255,12 +265,14 @@ function InfoRow({
   verified,
   colors,
   last,
+  action,
 }: {
   label: string;
   value: string;
   verified?: boolean;
   colors: ReturnType<typeof useColors>;
   last?: boolean;
+  action?: { label: string; onPress: () => void; testID?: string };
 }) {
   return (
     <View
@@ -275,6 +287,11 @@ function InfoRow({
           {value}
         </Text>
         {verified && <Feather name="check-circle" size={13} color={colors.success} />}
+        {action ? (
+          <TouchableOpacity onPress={action.onPress} hitSlop={8} accessibilityRole="button" testID={action.testID}>
+            <Text style={{ color: colors.primary, fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13.5 }}>{action.label}</Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
     </View>
   );
@@ -287,7 +304,7 @@ const styles = StyleSheet.create({
   avatarRing: { width: 104, height: 104, borderRadius: 26, borderWidth: 3, alignItems: 'center', justifyContent: 'center' },
   avatarClip: { width: 92, height: 92, borderRadius: 20, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
   avatarFallback: { alignItems: 'center', justifyContent: 'center' },
-  avatarInitials: { fontFamily: 'Outfit_700Bold' },
+  avatarInitials: { fontFamily: 'PlusJakartaSans_700Bold' },
   avatarEdit: {
     position: 'absolute',
     bottom: -2,
@@ -299,7 +316,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  name: { fontFamily: 'Outfit_700Bold', fontSize: 19, marginTop: 4 },
+  name: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 19, marginTop: 4 },
   tierChip: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 20 },
   tierText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12 },
   card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 16 },
@@ -338,7 +355,7 @@ const styles = StyleSheet.create({
   sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
   sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 16, gap: 14 },
   sheetHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  sheetTitle: { fontFamily: 'Outfit_700Bold', fontSize: 17 },
+  sheetTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 17 },
   uploadRow: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -29,16 +29,17 @@ const codeOnly = (s: string) =>
 describe('Send Money offers the choice, not just the bank', () => {
   const card = codeOnly(read('artifacts/pulsepay-mobile/components/BalanceCard.tsx'));
 
-  it('opens the transfer chooser', () => {
-    expect(card).toContain("router.push('/(tabs)/transfer')");
+  it('has no Send or Add Money buttons under the balance, as on Kuda', () => {
+    expect(card).not.toContain("router.push('/(tabs)/transfer')");
+    expect(card).not.toContain('Send Money');
   });
 
   it('no longer jumps straight into the bank form', () => {
     expect(card).not.toContain("router.push('/send-external')");
   });
 
-  it('leaves Add Money alone, which has only one destination', () => {
-    expect(card).toContain("router.push('/add-money')");
+  it('keeps Add Money one tap away on the Send screen', () => {
+    expect(codeOnly(read('artifacts/pulsepay-mobile/app/(tabs)/transfer.tsx'))).toContain("route: '/add-money'");
   });
 
   it('the chooser it opens really does offer both routes, PulsePay first', () => {
@@ -141,7 +142,7 @@ describe('the account-load screen tells the truth per verdict', () => {
       expect(sessionRecoveryBodyFor(verdict)).toBe(SESSION_RECOVERY_BODY);
     }
     expect(SESSION_RECOVERY_BODY).toBe(
-      "We couldn't refresh your account data. Please check your connection and try again.",
+      "We couldn't reach your account just now. Check that you're connected to the internet, then tap Retry.",
     );
   });
 

@@ -5,6 +5,7 @@ interface MarkProps {
   strokeWidth?: number;
 }
 
+/** The assistant's mark: the sparkles symbol customers recognise as AI across apps. */
 export function PulseAssistMark({
   size = 24,
   className,
@@ -28,10 +29,10 @@ export function PulseAssistMark({
     >
       {title ? <title>{title}</title> : null}
       {}
-      <path d="M9.5 5.5H6.25A2.25 2.25 0 0 0 4 7.75v5.5a2.25 2.25 0 0 0 2.25 2.25H7.5v3l3.25-3" />
-      <path d="M14.5 18.5h3.25A2.25 2.25 0 0 0 20 16.25v-5.5a2.25 2.25 0 0 0-2.25-2.25H16.5v-3l-3.25 3" />
+      <path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.13-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.13a.5.5 0 0 1 .96 0l1.58 6.13a2 2 0 0 0 1.44 1.44l6.13 1.58a.5.5 0 0 1 0 .96l-6.13 1.58a2 2 0 0 0-1.44 1.44l-1.58 6.13a.5.5 0 0 1-.96 0z" />
+      <path d="M20 3v4M18 5h4" />
       {}
-      <path d="M8.75 12h1.75l1.25-2.25L13.75 14l1-2h1.75" opacity="0.9" />
+      <path d="M4 17v2M3 18h2" opacity="0.9" />
     </svg>
   );
 }

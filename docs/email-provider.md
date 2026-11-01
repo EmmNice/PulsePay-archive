@@ -1,7 +1,7 @@
 # Email provider configuration
 
 PulsePay's support case system is not tied to an email vendor. Changing provider is
-a Railway variable change and a redeploy — no code edit, no schema migration, no
+a configuration change and a redeploy — no code edit, no schema migration, no
 ticket migration.
 
 ## Architecture
@@ -115,7 +115,7 @@ value is ignored rather than trusted, and an unrecognised `NODE_ENV` resolves to
 `sandbox`, so the failure direction is always "did not send" rather than "mailed a
 customer from a laptop".
 
-**Staging must set `EMAIL_DELIVERY_MODE=sandbox` explicitly.** Railway sets
+**Staging must set `EMAIL_DELIVERY_MODE=sandbox` explicitly.** the platform sets
 `NODE_ENV=production` on every deployment including staging, so inference alone would
 classify a staging rehearsal as live and let it mail real customers.
 
@@ -157,7 +157,7 @@ When PulseAssist's email API is published:
 1. Add `email/providers/PulseAssistProvider.ts` implementing `EmailProvider`.
 2. Add it to `PROVIDERS` in `email/registry.ts` and to `SUPPORTED_EMAIL_PROVIDERS`
    in `email/config.ts`.
-3. Set the Railway variables and redeploy.
+3. Set the variables (task environment or `pulsepay/<env>/app`) and redeploy.
 
 Expected variables — **these names are reserved, not verified.** No PulseAssist
 endpoint, payload shape or signature scheme is implemented or guessed at anywhere in
@@ -220,7 +220,7 @@ generically:
 > `This file was received via "resend", which is no longer the active email provider.
 > It cannot be retrieved.`
 
-This is a consequence of having no object store configured. Railway's disk is
+This is a consequence of having no object store configured. A container's disk is
 ephemeral — KYC uploads already vanish on redeploy — so copying attachment bytes to
 local disk would manufacture a second silent data-loss bug. Once S3/R2 credentials
 exist, attachments can be copied at receipt and this exception disappears.

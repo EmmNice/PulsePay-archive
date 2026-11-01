@@ -301,15 +301,9 @@ export default function TransactionTrace({
   });
 
   /*
-   * Raises an adjustment for approval; it never applies one.
-   *
-   * This used to PATCH the balance endpoint, which applied the change immediately. That endpoint is
-   * retired — it answers 410 — because one administrator should not be able to move money alone. The
-   * screen now does what its button has always said: sends it for approval.
-   *
-   * `evidence` is derived from the transaction being traced rather than typed. That is the strongest
-   * evidence available here and the hardest to fabricate: the adjustment is pinned to a specific
-   * ledger row, which is also what drives the duplicate-refund guard at approval time.
+   * Raises an adjustment for approval; it never applies one, so no single admin moves money alone.
+   * `evidence` comes from the traced transaction, not typed input, pinning the adjustment to a ledger
+   * row. That row also drives the duplicate-refund guard at approval time.
    */
   const reconcileMut = useMutation({
     mutationFn: async ({ endpoint, amount, note }: { endpoint: string; amount: number; note: string }) => {
@@ -884,9 +878,8 @@ export default function TransactionTrace({
             </Button>
             {}
             {/*
-              * Ten, matching the server. Enforcing it here as well means the operator is told before
-              * submitting rather than after — and the floor exists because "adjustment" is not a reason
-              * a reviewer can act on.
+              * Ten characters, matching the server, so the operator is told before submitting. A bare
+              * "adjustment" is not a reason a reviewer can act on.
               */}
             <p className="text-caption text-warning/80">
               A reason of at least ten characters is required — it becomes the narration the customer

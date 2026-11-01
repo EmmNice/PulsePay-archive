@@ -2,6 +2,7 @@ import React from 'react';
 import { Modal, Pressable, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 
+import { MenuIcon } from './MenuList';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 
@@ -82,9 +83,7 @@ export function OptionSheet({
                     { backgroundColor: colors.card, borderColor: colors.border },
                   ]}
                 >
-                  <View style={[styles.optionIcon, { backgroundColor: `${tint}18` }]}>
-                    <Feather name={option.icon} size={18} color={tint} />
-                  </View>
+                  <MenuIcon name={option.icon} tone={option.destructive ? 'destructive' : 'default'} />
                   <View style={styles.optionText}>
                     <Text
                       style={[
@@ -134,7 +133,7 @@ const styles = StyleSheet.create({
   title: {
     fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 19,
-    letterSpacing: -0.3,
+    letterSpacing: 0,
   },
   subtitle: {
     fontFamily: 'PlusJakartaSans_400Regular',

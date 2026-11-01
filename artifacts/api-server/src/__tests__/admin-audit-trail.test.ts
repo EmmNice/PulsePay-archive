@@ -399,6 +399,7 @@ describe("every audit row names the acting officer by staff ID", () => {
   it("includes the staff ID in the integrity fingerprint", () => {
     const base = {
       adminId: "admin-uuid",
+      adminName: "Ada Obi",
       adminEmail: "a@b.c",
       adminRole: "ADMIN",
       action: "POST /users/:userId/suspend",

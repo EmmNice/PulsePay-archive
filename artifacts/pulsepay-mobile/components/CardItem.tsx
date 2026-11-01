@@ -18,7 +18,7 @@ function PulsePayMarkWhite({ size = 22, opacity = 1 }: { size?: number; opacity?
   return <PulsePayMark size={size} color="#FFFFFF" opacity={opacity} />;
 }
 
-export function MastercardMark({ size = 26 }: { size?: number }) {
+export function MastercardMark({ size = 26, wordmark = true }: { size?: number; wordmark?: boolean }) {
   const r = size / 2;
   const cx1 = r;
   const cx2 = cx1 + size * 0.55;
@@ -38,7 +38,7 @@ export function MastercardMark({ size = 26 }: { size?: number }) {
         {}
         <Circle cx={cx1} cy={r} r={r} fill="#FF5F00" clipPath="url(#mc-lens)" />
       </Svg>
-      <Text
+      {wordmark ? <Text
         style={{
           fontFamily: 'PlusJakartaSans_600SemiBold',
           fontSize: Math.max(6, size * 0.24),
@@ -49,7 +49,7 @@ export function MastercardMark({ size = 26 }: { size?: number }) {
         }}
       >
         mastercard
-      </Text>
+      </Text> : null}
     </View>
   );
 }
@@ -173,7 +173,7 @@ function EmvChip({ variant }: { variant: 'gold' | 'silver' }) {
   );
 }
 
-const GRAPHITE_STOPS = ['#26262B', '#131316', '#08080A', '#101013', '#1C1C21'] as const;
+const GRAPHITE_STOPS = ['#3A363D', '#322E35', '#28252B', '#2E2A31', '#38343B'] as const;
 const GRAPHITE_LOCATIONS = [0, 0.28, 0.56, 0.8, 1] as const;
 const BURGUNDY_STOPS = ['#7E1F2A', '#5E1520', '#3D0C15', '#4A1019', '#651822'] as const;
 const BURGUNDY_LOCATIONS = [0, 0.28, 0.56, 0.8, 1] as const;
@@ -184,7 +184,7 @@ const MASTERCARD_LOCATIONS = [0, 0.28, 0.56, 0.8, 1] as const;
 const VISA_STOPS = ['#8E2836', '#6B1A26', '#4A1019', '#A83218', '#FF5F00'] as const;
 const VISA_LOCATIONS = [0, 0.34, 0.62, 0.88, 1] as const;
 
-const VERVE_STOPS = ['#1A1C1F', '#121417', '#0A0B0D', '#15171A', '#2A2E34'] as const;
+const VERVE_STOPS = ['#3D393F', '#363239', '#2E2A31', '#28252B', '#3A363D'] as const;
 const VERVE_LOCATIONS = [0, 0.28, 0.56, 0.8, 1] as const;
 
 const TERMINATED_STOPS = ['#2E2A29', '#262322', '#1F1D1C'] as const;
@@ -478,7 +478,7 @@ const styles = StyleSheet.create({
 
   panRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   pan: {
-    fontFamily: 'Outfit_600SemiBold',
+    fontFamily: 'PlusJakartaSans_600SemiBold',
     fontSize: 17,
     letterSpacing: 1.1,
     color: '#FFFFFF',
@@ -505,7 +505,7 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   fieldValueMono: {
-    fontFamily: 'Outfit_600SemiBold',
+    fontFamily: 'PlusJakartaSans_600SemiBold',
     fontSize: 11.5,
     color: '#FFFFFF',
     letterSpacing: 0.4,

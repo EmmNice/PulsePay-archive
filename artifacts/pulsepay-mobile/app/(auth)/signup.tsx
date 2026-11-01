@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Linking,
@@ -6,6 +6,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  type TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -18,25 +19,57 @@ import { Logo } from '@/components/Logo';
 import { LaunchEmergence } from '@/components/LaunchEmergence';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
+import { ApiError } from '@/lib/api';
 import { toUserMessage } from '@/lib/errors';
+import {
+  fieldError,
+  normaliseSignupPhone,
+  passwordChecks,
+  placeServerError,
+  SIGNUP_STEPS,
+  stepErrors,
+  type SignupDraft,
+  type SignupErrors,
+  type SignupField,
+} from '@/lib/signupValidation';
 
+const EMPTY: SignupDraft = {
+  firstName: '',
+  middleName: '',
+  lastName: '',
+  email: '',
+  phone: '',
+  password: '',
+  confirmPassword: '',
+  termsAccepted: false,
+};
+
+/*
+ * Sign-up in three short steps: name, contact, password. Each step checks its own fields and shows
+ * the problem under the field. Nothing is sent until the last step; a refusal from the server goes
+ * back to the step and field it is about.
+ */
 export default function SignupScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { signup } = useAuth();
   const { ref } = useLocalSearchParams<{ ref?: string }>();
 
-  const [firstName, setFirstName] = useState('');
-  const [lastName, setLastName] = useState('');
-  const [middleName, setMiddleName] = useState('');
-  const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
+  const [step, setStep] = useState(0);
+  const [draft, setDraft] = useState<SignupDraft>(EMPTY);
+  const [errors, setErrors] = useState<SignupErrors>({});
+  const [touched, setTouched] = useState<Partial<Record<SignupField, boolean>>>({});
   const [referralCode, setReferralCode] = useState('');
-  const [termsAccepted, setTermsAccepted] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [formError, setFormError] = useState('');
+  const [emailTaken, setEmailTaken] = useState(false);
+  const scrollRef = useRef<ScrollView>(null);
+
+  const middleRef = useRef<TextInput>(null);
+  const lastRef = useRef<TextInput>(null);
+  const phoneRef = useRef<TextInput>(null);
+  const confirmRef = useRef<TextInput>(null);
+  const referralRef = useRef<TextInput>(null);
 
   useEffect(() => {
     if (!ref) return;
@@ -44,43 +77,57 @@ export default function SignupScreen() {
     if (normalised) setReferralCode(normalised);
   }, [ref]);
 
-  const handleSignup = async () => {
-    if (!firstName.trim() || !lastName.trim() || !email.trim() || !phone.trim() || !password.trim()) {
-      setError('Please fill in all required fields.');
+  const set = <K extends SignupField>(field: K, value: SignupDraft[K]) => {
+    const next = { ...draft, [field]: value };
+    setDraft(next);
+    if (field === 'email') setEmailTaken(false);
+    // Once a field has been checked, keep its message in step with what is typed.
+    if (touched[field] || errors[field]) {
+      setErrors((e) => ({ ...e, [field]: fieldError(field, next) }));
+    }
+    if (field === 'password' && (touched.confirmPassword || errors.confirmPassword)) {
+      setErrors((e) => ({ ...e, confirmPassword: fieldError('confirmPassword', next) }));
+    }
+  };
+
+  const blur = (field: SignupField) => {
+    setTouched((t) => ({ ...t, [field]: true }));
+    setErrors((e) => ({ ...e, [field]: fieldError(field, draft) }));
+  };
+
+  const goBack = () => {
+    setFormError('');
+    if (step === 0) router.back();
+    else setStep((s) => s - 1);
+  };
+
+  const next = () => {
+    const found = stepErrors(step, draft);
+    const fields = SIGNUP_STEPS[step].fields;
+    setTouched((t) => ({ ...t, ...Object.fromEntries(fields.map((f) => [f, true])) }));
+    setErrors((e) => ({ ...e, ...Object.fromEntries(fields.map((f) => [f, found[f]])) }));
+    if (Object.keys(found).length > 0) return;
+    setFormError('');
+    if (step < SIGNUP_STEPS.length - 1) {
+      setStep((s) => s + 1);
+      scrollRef.current?.scrollTo({ y: 0, animated: false });
       return;
     }
-    if (!/^(0[789]\d{9}|234[789]\d{9}|[789]\d{9})$/.test(phone.replace(/\D/g, ''))) {
-      setError('Enter a valid Nigerian phone number.');
-      return;
-    }
-    if (password.length < 8) {
-      setError('Password must be at least 8 characters.');
-      return;
-    }
-    if (!/[a-zA-Z]/.test(password) || !/[0-9]/.test(password)) {
-      setError('Password must include at least one letter and one number.');
-      return;
-    }
-    if (confirmPassword !== password) {
-      setError('Those passwords do not match.');
-      return;
-    }
-    if (!termsAccepted) {
-      setError('You must accept the Terms of Service and Privacy Policy to continue.');
-      return;
-    }
-    setError('');
+    void submit();
+  };
+
+  const submit = async () => {
     setLoading(true);
-    const normalisedEmail = email.trim().toLowerCase();
+    const normalisedEmail = draft.email.trim().toLowerCase();
     try {
       const result = await signup({
-        firstName: firstName.trim(),
-        middleName: middleName.trim() || undefined,
-        lastName: lastName.trim(),
+        firstName: draft.firstName.trim(),
+        middleName: draft.middleName.trim() || undefined,
+        lastName: draft.lastName.trim(),
         email: normalisedEmail,
-        phone: phone.trim(),
-        password,
-        termsAccepted,
+        phone: normaliseSignupPhone(draft.phone) ?? draft.phone.trim(),
+        password: draft.password,
+        termsAccepted: draft.termsAccepted,
         ...(referralCode.trim() ? { referralCode: referralCode.trim() } : {}),
       });
 
@@ -93,11 +140,31 @@ export default function SignupScreen() {
         },
       });
     } catch (err) {
-      setError(toUserMessage(err, 'auth'));
+      const message = toUserMessage(err, 'auth');
+      if (err instanceof ApiError) {
+        const placed = placeServerError(err.code, err.status, err.message || message);
+        setStep(placed.step);
+        if (placed.field) {
+          setErrors((e) => ({ ...e, [placed.field!]: placed.message }));
+          setEmailTaken(!!placed.emailTaken);
+          setFormError('');
+        } else {
+          setFormError(message);
+        }
+      } else {
+        setFormError(message);
+      }
     } finally {
       setLoading(false);
     }
   };
+
+  const current = SIGNUP_STEPS[step];
+  const last = step === SIGNUP_STEPS.length - 1;
+  const checks = passwordChecks(draft.password);
+  const icon = (name: React.ComponentProps<typeof Feather>['name']) => (
+    <Feather name={name} size={16} color={colors.mutedForeground} />
+  );
 
   return (
     <KeyboardAvoidingView
@@ -105,155 +172,295 @@ export default function SignupScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <ScrollView
+        ref={scrollRef}
         contentContainerStyle={[
           styles.container,
-          { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 32 },
+          { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 32 },
         ]}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        <TouchableOpacity onPress={() => router.back()} style={styles.back}>
-          <Feather name="arrow-left" size={22} color={colors.foreground} />
-        </TouchableOpacity>
-
-        {}
-        <LaunchEmergence style={styles.header}>
-          <Logo size="sm" />
-          <Text style={[styles.title, { color: colors.foreground }]}>Create account</Text>
-          <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>
-            Join Nigeria's modern digital wallet
+        <View style={styles.topBar}>
+          <TouchableOpacity
+            onPress={goBack}
+            style={styles.back}
+            hitSlop={12}
+            accessibilityRole="button"
+            accessibilityLabel={step === 0 ? 'Go back' : 'Previous step'}
+            testID="signup-back"
+          >
+            <Feather name="arrow-left" size={22} color={colors.foreground} />
+          </TouchableOpacity>
+          <Text style={[styles.stepCount, { color: colors.mutedForeground }]} testID="signup-step-count">
+            Step {step + 1} of {SIGNUP_STEPS.length}
           </Text>
+        </View>
+
+        <View
+          style={styles.progress}
+          accessibilityRole="progressbar"
+          accessibilityValue={{ min: 1, max: SIGNUP_STEPS.length, now: step + 1 }}
+        >
+          {SIGNUP_STEPS.map((s, i) => (
+            <View
+              key={s.title}
+              style={[styles.progressBar, { backgroundColor: i <= step ? colors.primary : colors.border }]}
+            />
+          ))}
+        </View>
+
+        <LaunchEmergence style={styles.header}>
+          {step === 0 && <Logo size="sm" />}
+          <Text style={[styles.title, { color: colors.foreground }]} accessibilityRole="header">
+            {step === 0 ? 'Create your account' : current.title}
+          </Text>
+          <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>{current.subtitle}</Text>
         </LaunchEmergence>
 
         <View style={styles.form}>
-          <View style={styles.row}>
-            <View style={styles.half}>
+          {step === 0 && (
+            <>
               <FormInput
                 label="First name"
-                placeholder=""
-                value={firstName}
-                onChangeText={setFirstName}
+                value={draft.firstName}
+                onChangeText={(t) => set('firstName', t)}
+                onBlur={() => blur('firstName')}
+                error={errors.firstName}
                 autoCapitalize="words"
+                autoComplete="given-name"
+                textContentType="givenName"
+                returnKeyType="next"
+                onSubmitEditing={() => middleRef.current?.focus()}
+                submitBehavior="submit"
+                autoFocus
+                testID="input-first-name"
               />
-            </View>
-            <View style={styles.half}>
               <FormInput
-                label="Last name"
-                placeholder=""
-                value={lastName}
-                onChangeText={setLastName}
+                ref={middleRef}
+                label="Middle name (optional)"
+                value={draft.middleName}
+                onChangeText={(t) => set('middleName', t)}
+                onBlur={() => blur('middleName')}
+                error={errors.middleName}
                 autoCapitalize="words"
+                autoComplete="name-middle"
+                textContentType="middleName"
+                returnKeyType="next"
+                onSubmitEditing={() => lastRef.current?.focus()}
+                submitBehavior="submit"
+                testID="input-middle-name"
               />
-            </View>
-          </View>
-          <FormInput
-            label="Middle name (optional)"
-            placeholder=""
-            value={middleName}
-            onChangeText={setMiddleName}
-            autoCapitalize="words"
-          />
-          <FormInput
-            label="Email address"
-            placeholder=""
-            value={email}
-            onChangeText={setEmail}
-            keyboardType="email-address"
-            autoComplete="email"
-            leftIcon={<Feather name="mail" size={16} color={colors.mutedForeground} />}
-          />
-          <FormInput
-            label="Phone number"
-            placeholder=""
-            value={phone}
-            onChangeText={setPhone}
-            keyboardType="phone-pad"
-            autoComplete="tel"
-            leftIcon={<Feather name="phone" size={16} color={colors.mutedForeground} />}
-          />
-          <FormInput
-            label="Password"
-            placeholder="8+ characters, with a letter and a number"
-            value={password}
-            onChangeText={setPassword}
-            secureTextEntry
-            leftIcon={<Feather name="lock" size={16} color={colors.mutedForeground} />}
-          />
-          <FormInput
-            label="Confirm password"
-            placeholder="Re-enter your password"
-            value={confirmPassword}
-            onChangeText={setConfirmPassword}
-            secureTextEntry
-            leftIcon={<Feather name="lock" size={16} color={colors.mutedForeground} />}
-          />
-          <FormInput
-            label="Referral code (optional)"
-            placeholder="Who invited you?"
-            value={referralCode}
-            onChangeText={(t) => setReferralCode(t.toUpperCase())}
-            autoCapitalize="characters"
-            leftIcon={<Feather name="gift" size={16} color={colors.mutedForeground} />}
-          />
+              <FormInput
+                ref={lastRef}
+                label="Last name"
+                value={draft.lastName}
+                onChangeText={(t) => set('lastName', t)}
+                onBlur={() => blur('lastName')}
+                error={errors.lastName}
+                autoCapitalize="words"
+                autoComplete="family-name"
+                textContentType="familyName"
+                returnKeyType="next"
+                onSubmitEditing={next}
+                testID="input-last-name"
+              />
+            </>
+          )}
 
-          {}
-          <TouchableOpacity
-            style={styles.termsRow}
-            onPress={() => setTermsAccepted((v) => !v)}
-            activeOpacity={0.7}
-          >
+          {step === 1 && (
+            <>
+              <FormInput
+                label="Email address"
+                value={draft.email}
+                onChangeText={(t) => set('email', t)}
+                onBlur={() => blur('email')}
+                error={errors.email}
+                keyboardType="email-address"
+                autoComplete="email"
+                textContentType="emailAddress"
+                autoCorrect={false}
+                returnKeyType="next"
+                onSubmitEditing={() => phoneRef.current?.focus()}
+                submitBehavior="submit"
+                autoFocus
+                leftIcon={icon('mail')}
+                testID="input-email"
+              />
+              {emailTaken && (
+                <TouchableOpacity
+                  onPress={() => router.replace('/(auth)/login')}
+                  accessibilityRole="link"
+                  testID="signup-email-taken-signin"
+                >
+                  <Text style={[styles.inlineLink, { color: colors.primary }]}>Sign in with this email</Text>
+                </TouchableOpacity>
+              )}
+              <FormInput
+                ref={phoneRef}
+                label="Phone number"
+                value={draft.phone}
+                onChangeText={(t) => set('phone', t)}
+                onBlur={() => blur('phone')}
+                error={errors.phone}
+                help="Your Nigerian mobile number. We'll use it for account alerts."
+                keyboardType="phone-pad"
+                autoComplete="tel"
+                textContentType="telephoneNumber"
+                returnKeyType="done"
+                onSubmitEditing={next}
+                leftIcon={icon('phone')}
+                testID="input-phone"
+              />
+            </>
+          )}
+
+          {step === 2 && (
+            <>
+              <FormInput
+                label="Password"
+                value={draft.password}
+                onChangeText={(t) => set('password', t)}
+                onBlur={() => blur('password')}
+                error={errors.password}
+                secureTextEntry
+                autoComplete="new-password"
+                textContentType="newPassword"
+                passwordRules="minlength: 8; required: lower, upper; required: digit;"
+                returnKeyType="next"
+                onSubmitEditing={() => confirmRef.current?.focus()}
+                submitBehavior="submit"
+                autoFocus
+                leftIcon={icon('lock')}
+                testID="input-password"
+              />
+              <View style={styles.checklist} testID="password-checklist">
+                {checks.map((c) => (
+                  <View
+                    key={c.key}
+                    style={styles.checkRow}
+                    accessibilityLabel={`${c.label}, ${c.met ? 'done' : 'not yet'}`}
+                  >
+                    <Feather
+                      name={c.met ? 'check-circle' : 'circle'}
+                      size={14}
+                      color={c.met ? colors.success : colors.mutedForeground}
+                    />
+                    <Text style={[styles.checkText, { color: c.met ? colors.foreground : colors.mutedForeground }]}>
+                      {c.label}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+              <FormInput
+                ref={confirmRef}
+                label="Confirm password"
+                value={draft.confirmPassword}
+                onChangeText={(t) => set('confirmPassword', t)}
+                onBlur={() => blur('confirmPassword')}
+                error={errors.confirmPassword}
+                secureTextEntry
+                autoComplete="new-password"
+                textContentType="newPassword"
+                returnKeyType="next"
+                onSubmitEditing={() => referralRef.current?.focus()}
+                submitBehavior="submit"
+                leftIcon={icon('lock')}
+                testID="input-confirm-password"
+              />
+              <FormInput
+                ref={referralRef}
+                label="Referral code (optional)"
+                placeholder="Who invited you?"
+                value={referralCode}
+                onChangeText={(t) => setReferralCode(t.toUpperCase())}
+                autoCapitalize="characters"
+                autoCorrect={false}
+                returnKeyType="done"
+                leftIcon={icon('gift')}
+                testID="input-referral-code"
+              />
+
+              <TouchableOpacity
+                style={styles.termsRow}
+                onPress={() => set('termsAccepted', !draft.termsAccepted)}
+                activeOpacity={0.7}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: draft.termsAccepted }}
+                accessibilityLabel="I agree to the Terms of Service and Privacy Policy"
+                testID="signup-terms"
+              >
+                <View
+                  style={[
+                    styles.checkbox,
+                    {
+                      borderColor: errors.termsAccepted
+                        ? colors.destructive
+                        : draft.termsAccepted
+                          ? colors.primary
+                          : colors.border,
+                      backgroundColor: draft.termsAccepted ? colors.primary : 'transparent',
+                    },
+                  ]}
+                >
+                  {draft.termsAccepted && <Feather name="check" size={12} color={colors.primaryForeground} />}
+                </View>
+                <Text style={[styles.termsText, { color: colors.mutedForeground }]}>
+                  I agree to the{' '}
+                  <Text
+                    style={[styles.termsLink, { color: colors.primary }]}
+                    onPress={() => Linking.openURL('https://pulsepay.com.ng/terms')}
+                    accessibilityRole="link"
+                  >
+                    Terms of Service
+                  </Text>
+                  {' '}and{' '}
+                  <Text
+                    style={[styles.termsLink, { color: colors.primary }]}
+                    onPress={() => Linking.openURL('https://pulsepay.com.ng/privacy')}
+                    accessibilityRole="link"
+                  >
+                    Privacy Policy
+                  </Text>
+                </Text>
+              </TouchableOpacity>
+              {errors.termsAccepted ? (
+                <Text style={[styles.fieldError, { color: colors.destructive }]}>{errors.termsAccepted}</Text>
+              ) : null}
+            </>
+          )}
+
+          {formError ? (
             <View
-              style={[
-                styles.checkbox,
-                {
-                  borderColor: termsAccepted ? colors.primary : colors.border,
-                  backgroundColor: termsAccepted ? colors.primary : 'transparent',
-                },
-              ]}
+              style={[styles.errorBox, { backgroundColor: `${colors.destructive}15`, borderRadius: colors.radius }]}
+              accessibilityLiveRegion="polite"
             >
-              {termsAccepted && <Feather name="check" size={12} color="#fff" />}
-            </View>
-            <Text style={[styles.termsText, { color: colors.mutedForeground }]}>
-              I agree to the{' '}
-              <Text
-                style={[styles.termsLink, { color: colors.primary }]}
-                onPress={() => Linking.openURL('https://pulsepay.com.ng/terms')}
-              >
-                Terms of Service
-              </Text>
-              {' '}and{' '}
-              <Text
-                style={[styles.termsLink, { color: colors.primary }]}
-                onPress={() => Linking.openURL('https://pulsepay.com.ng/privacy')}
-              >
-                Privacy Policy
-              </Text>
-            </Text>
-          </TouchableOpacity>
-
-          {error ? (
-            <View style={[styles.errorBox, { backgroundColor: `${colors.destructive}15`, borderRadius: colors.radius }]}>
               <Feather name="alert-circle" size={14} color={colors.destructive} />
-              <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text>
+              <Text style={[styles.errorText, { color: colors.destructive }]}>{formError}</Text>
             </View>
           ) : null}
 
           <Button
-            title="Create Account"
-            onPress={handleSignup}
+            title={last ? 'Create account' : 'Continue'}
+            onPress={next}
             loading={loading}
             size="lg"
             style={styles.btn}
+            testID={last ? 'btn-create-account' : 'btn-signup-continue'}
           />
         </View>
 
         <View style={styles.footer}>
-          <Text style={[styles.footerText, { color: colors.mutedForeground }]}>
-            Already have an account?{' '}
-          </Text>
-          <TouchableOpacity onPress={() => router.push('/(auth)/login')}>
+          <Text style={[styles.footerText, { color: colors.mutedForeground }]}>Already have an account? </Text>
+          <TouchableOpacity onPress={() => router.push('/(auth)/login')} accessibilityRole="link">
             <Text style={[styles.link, { color: colors.primary }]}>Sign in</Text>
           </TouchableOpacity>
+        </View>
+
+        <View style={styles.trust}>
+          <Feather name="shield" size={12} color={colors.mutedForeground} />
+          <Text style={[styles.trustText, { color: colors.mutedForeground }]}>
+            Your details are encrypted. We never share them without your consent.
+          </Text>
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -262,14 +469,20 @@ export default function SignupScreen() {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  container: { paddingHorizontal: 24, gap: 24, flexGrow: 1 },
-  back: { marginBottom: 4, alignSelf: 'flex-start', padding: 4 },
+  container: { paddingHorizontal: 24, gap: 20, flexGrow: 1 },
+  topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  back: { alignSelf: 'flex-start', padding: 4 },
+  stepCount: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
+  progress: { flexDirection: 'row', gap: 6 },
+  progressBar: { flex: 1, height: 4, borderRadius: 2 },
   header: { gap: 8 },
-  title: { fontFamily: 'Outfit_700Bold', fontSize: 28, letterSpacing: -0.5 },
-  subtitle: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15 },
+  title: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 26, letterSpacing: 0 },
+  subtitle: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14.5, lineHeight: 21 },
   form: { gap: 14 },
-  row: { flexDirection: 'row', gap: 12 },
-  half: { flex: 1 },
+  inlineLink: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13, marginTop: -6 },
+  checklist: { gap: 6, marginTop: -4 },
+  checkRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  checkText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5 },
   termsRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginTop: 2 },
   checkbox: {
     width: 20,
@@ -281,17 +494,15 @@ const styles = StyleSheet.create({
     marginTop: 1,
     flexShrink: 0,
   },
-  termsText: {
-    fontFamily: 'PlusJakartaSans_400Regular',
-    fontSize: 13,
-    lineHeight: 20,
-    flex: 1,
-  },
+  termsText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 20, flex: 1 },
   termsLink: { fontFamily: 'PlusJakartaSans_600SemiBold' },
+  fieldError: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: -6 },
   errorBox: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12 },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, flex: 1 },
   btn: { marginTop: 4 },
   footer: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center' },
   footerText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14 },
   link: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
+  trust: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  trustText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, textAlign: 'center', flexShrink: 1 },
 });

@@ -261,70 +261,32 @@ describe("the table fits on the page", () => {
     expect(total).toBeLessThanOrEqual(CONTENT_WIDTH);
   });
 
-  it("leaves the numeric columns wide enough for a seven-figure amount", async () => {
-    const PDFDocument = (await import("pdfkit")).default;
-    const path = await import("node:path");
-    const { COLS } = await import("../statements.js");
-    const { fontDir } = await import("../statement-format.js");
-
-    const doc = new PDFDocument({ size: "A4" });
-    doc.registerFont("bold", path.join(fontDir(), "Inter-SemiBold.ttf"));
-    doc.font("bold").fontSize(7.5);
-    const widest = doc.widthOfString(`${NAIRA}9,999,999.99`);
-
-    for (const key of ["debit", "credit", "balance"]) {
-      const col = COLS.find((c) => c.key === key)!;
-      expect(col.w - 10, `${key} column is too narrow for ${widest.toFixed(1)}pt`).toBeGreaterThanOrEqual(widest);
-    }
-  });
-
-  it("leaves the Fees column wide enough for a four-figure fee", async () => {
+  it("leaves the money columns wide enough for a seven-figure amount at body size", async () => {
     const PDFDocument = (await import("pdfkit")).default;
     const path = await import("node:path");
     const { COLS } = await import("../statements.js");
     const { fontDir } = await import("../statement-format.js");
     const doc = new PDFDocument({ size: "A4" });
     doc.registerFont("body", path.join(fontDir(), "Inter-Regular.ttf"));
-    doc.font("body").fontSize(7);
-    const fee = doc.widthOfString(`${NAIRA}1,234.56`);
-    const col = COLS.find((c) => c.key === "fee")!;
-    expect(col.w - 10).toBeGreaterThanOrEqual(fee);
+    const widest = doc.font("body").fontSize(8).widthOfString("9,999,999.99");
+    for (const key of ["debit", "credit", "balance"]) {
+      const col = COLS.find((c) => c.key === key)!;
+      expect(col.w - 12, `${key} column is too narrow for ${widest.toFixed(1)}pt`).toBeGreaterThanOrEqual(widest);
+    }
   });
 
-  it("fits the date on two lines in its own column, at body size", async () => {
+  it("fits the date on two lines in its own column: \"30-Sep-\" over \"2026\"", async () => {
     const PDFDocument = (await import("pdfkit")).default;
     const path = await import("node:path");
     const { COLS } = await import("../statements.js");
     const { fontDir } = await import("../statement-format.js");
     const doc = new PDFDocument({ size: "A4" });
     doc.registerFont("body", path.join(fontDir(), "Inter-Regular.ttf"));
-    doc.font("body").fontSize(10);
-
-    const col = COLS.find((c) => c.key === "date")!;
-    const box = col.w - 10;
-    for (const piece of ["13 Aug 26,", "14:32"]) {
-      const needs = doc.widthOfString(piece);
-      expect(box, `"${piece}" needs ${needs.toFixed(1)}pt`).toBeGreaterThanOrEqual(needs);
+    doc.font("body").fontSize(8);
+    const box = COLS.find((c) => c.key === "date")!.w - 16;
+    for (const m of ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]) {
+      expect(box, `30-${m}- does not fit`).toBeGreaterThanOrEqual(doc.widthOfString(`30-${m}-`));
     }
-  });
-
-  it("fits the widest amount in every money column at body size", async () => {
-    const PDFDocument = (await import("pdfkit")).default;
-    const path = await import("node:path");
-    const { COLS } = await import("../statements.js");
-    const { fontDir } = await import("../statement-format.js");
-    const doc = new PDFDocument({ size: "A4" });
-    doc.registerFont("bold", path.join(fontDir(), "Inter-SemiBold.ttf"));
-    doc.font("bold").fontSize(10);
-
-    const widest = doc.widthOfString("9,999,999.99");
-    for (const key of ["debit", "credit", "balance"]) {
-      const col = COLS.find((c) => c.key === key)!;
-      expect(col.w - 10, `${key} needs ${widest.toFixed(1)}pt`).toBeGreaterThanOrEqual(widest);
-    }
-    const fee = doc.widthOfString("1,234.56");
-    const feeCol = COLS.find((c) => c.key === "fee")!;
-    expect(feeCol.w - 10, `fee needs ${fee.toFixed(1)}pt`).toBeGreaterThanOrEqual(fee);
   });
 });
 

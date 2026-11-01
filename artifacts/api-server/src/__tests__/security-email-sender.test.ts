@@ -64,7 +64,7 @@ describe("every security-class email uses it", () => {
   });
 });
 
-describe("the masthead needs nothing to load", () => {
+describe("the masthead shows the real mark, and still reads if images are blocked", () => {
   const components = code("email/components.ts");
   const lockup = (() => {
     const at = components.indexOf("function lockup");
@@ -72,19 +72,19 @@ describe("the masthead needs nothing to load", () => {
     return components.slice(at, components.indexOf("\n}", at));
   })();
 
-  it("renders no remote image", () => {
-    expect(lockup).not.toContain("<img");
-    expect(lockup).not.toContain("BRAND_MARK_URL");
-    expect(code("email.ts")).not.toContain('const BRAND_MARK_URL =');
+  it("loads exactly one image, the hosted PulsePay mark, with alt text and a fixed size", () => {
+    expect([...lockup.matchAll(/<img\b/g)]).toHaveLength(1);
+    expect(lockup).toContain('src="${BRAND_HEADER.src}"');
+    expect(lockup).toContain('alt="${BRAND_HEADER.alt}"');
+    expect(lockup).toContain('width="${BRAND_HEADER.width}" height="${BRAND_HEADER.height}"');
+    expect(code("email/theme.ts")).toContain('src: "https://pulsepay.com.ng/brand/email-wordmark.png"');
+    expect(code("email.ts")).not.toContain("const BRAND_MARK_URL =");
   });
 
-  it("is the brand coral, set in type", () => {
-    expect(lockup).toContain("EMAIL_BRAND.coral");
-    expect(lockup).toContain("PulsePay");
-  });
-
-  it("sets the colour as a bgcolor ATTRIBUTE as well as a style", () => {
-    expect(lockup).toMatch(/bgcolor="\$\{EMAIL_BRAND\.coral\}"/);
+  it("keeps the band in the image, so no client can repaint it", () => {
+    const at = components.indexOf("export function shell");
+    const shell = components.slice(at, components.indexOf("\n}\n", at));
+    expect(shell).not.toMatch(/bgcolor="\$\{EMAIL_BRAND\.coral\}"/);
   });
 });
 

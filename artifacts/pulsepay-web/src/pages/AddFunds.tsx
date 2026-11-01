@@ -36,22 +36,12 @@ interface VirtualAccount {
   accountNumber: string;
   bankName: string;
   bankCode?: string | null;
-  /**
-   * Monnify-era column, no longer rendered — see the note in the component.
-   *
-   * Kept on the type because the server still returns it, so declaring it is honest
-   * about the response shape. Nothing reads it.
-   */
+  /** Monnify-era column. The server still returns it, but nothing here reads it. */
   allAccounts?: string;
   createdAt?: string;
 }
 
-/**
- * Copy-and-tell, for the account numbers on this screen.
- *
- * Named `copyAndToast` rather than `copyText` because the shared clipboard helper owns that
- * name now — this is the toast wrapper around it, not the copy itself.
- */
+/** Copies an account number with the shared `copyText` helper and shows a toast. */
 function copyAndToast(text: string, toast: any) {
   copyText(text).then(() => {
     toast({ title: "Copied!", description: text });
@@ -74,13 +64,7 @@ function AccountCard({ acct, isFirst }: { acct: BankAccount; isFirst: boolean })
     <div className={`rounded-2xl border p-4 ${isFirst ? "border-primary/40 bg-primary/5" : "border-border/60 bg-card"}`}>
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2 min-w-0">
-          {/*
-            The bank's own tile, replacing a generic building icon that was identical for every
-            account. A customer with two funding accounts had no way to tell them apart at a
-            glance except by reading — and this card exists to be glanced at and copied from.
-            `bankCode` is nullable on `virtual_accounts`, which is fine: `BankLogo` resolves on
-            the name and falls back to a neutral tile.
-          */}
+          {/* `bankCode` is nullable; `BankLogo` resolves on the name and falls back to a neutral tile. */}
           <BankLogo code={acct.bankCode} name={acct.bankName} size="sm" decorative />
           <span className="font-semibold text-sm truncate">{acct.bankName}</span>
         </div>
@@ -144,28 +128,14 @@ function PayWithCard({ walletId }: { walletId?: number }) {
         </div>
         <div>
           <p className="font-semibold text-sm">Pay with Debit / Credit Card</p>
-          {/* No processor named: which gateway clears the card is our arrangement,
-              not something the customer chose or can act on. */}
+          {/* The card processor is not named; the customer cannot choose or act on it. */}
           <p className="text-xs text-muted-foreground">Instant funding — all Nigerian cards accepted</p>
         </div>
       </div>
 
       <div className="space-y-3">
-        {/*
-          The shared amount field — see components/CurrencyInput.tsx.
-
-          What was here: `type="number"` with a hand-positioned `₦` glyph absolutely placed over
-          a `pl-8` input. `type="number"` cannot render thousand separators at all — a browser
-          rejects "20,000" as an invalid value and silently blanks the field — so this deposit
-          amount was the one figure on the screen shown without them, directly above quick-amount
-          buttons that print "₦5k". It also carried a spinner and a scroll-wheel gesture that can
-          change an amount by accident on a trackpad.
-        */}
-        {/*
-          No height or weight classes passed: `text-base font-semibold` is already the
-          component's default for the input, and the field row's height is owned by the
-          component so every amount field on the site is the same size.
-        */}
+        {/* Shared amount field (components/CurrencyInput.tsx). Not `type="number"`, which cannot show thousand separators. */}
+        {/* Size and weight come from the component's defaults, so every amount field matches. */}
         <CurrencyInput
           value={amount}
           onChangeValue={setAmount}
@@ -240,10 +210,7 @@ export default function AddFunds() {
         missing_reference: "We couldn't confirm that payment automatically. If you were charged, your wallet will update shortly — check your balance in a moment.",
         server_error: "Something went wrong. Contact support if your card was charged.",
         not_configured: "Card payment is currently unavailable.",
-        /*
-         * The customer's card WAS charged but the credit was refused by their balance cap. This must
-         * never read as a plain failure — it says the money is safe and how to unlock it.
-         */
+        /* The card was charged but the balance cap refused the credit, so say the money is safe. */
         kyc_balance_cap: "Your payment went through, but it would take your balance past your current limit. Complete the next KYC level to raise it — your funds are safe and support can help.",
       };
       toast({
@@ -286,21 +253,9 @@ export default function AddFunds() {
   });
 
   /*
-   * ONE account, from the canonical record. `allAccounts` is no longer parsed here.
-   *
-   * NOTE: this page is currently UNROUTED — `/add-funds` renders `FundWallet` — so this
-   * is defence in depth rather than a live fix. It is corrected anyway because the bug
-   * would come back the moment anyone routed it.
-   *
-   * It used to `JSON.parse(va.allAccounts)` with no validation and render each element as
-   * its own fundable account, badging the FIRST element "Primary". `all_accounts` is a
-   * Monnify-era column: it held the several *collection* banks that provider returned for
-   * one reference. 9PSB returns exactly one wallet. So on a legacy record this rendered
-   * the retired provider's Wema account as a real, copyable, fundable account number —
-   * and called it Primary.
-   *
-   * `bankCode: "primary"` was also client-invented: a fabricated routing identifier
-   * attached to a real account number. The server's own bank code is used instead.
+   * One account, from the canonical record. `allAccounts` is a Monnify-era list of collection
+   * banks and must not be shown as fundable accounts; 9PSB returns exactly one wallet. The bank
+   * code is the server's. This page is currently unrouted (`/add-funds` renders `FundWallet`).
    */
   const bankAccounts: BankAccount[] = va
     ? [{
