@@ -367,101 +367,114 @@ export const PAGES = {
   },
 } as const;
 
-/* Landing page. Every figure is either live (fees) or a statement about how the product works;
-   there are no customer counts, ratings or testimonials. */
+/* Landing page. Every fee shown is read live from /api/pricing/public; everything else is a
+   statement about how the product works. No customer counts, ratings or testimonials.
+   Photos are from Wikimedia Commons under the licence in each entry, credited in the footer. */
 
-/**
- * Rendered 3D artwork for the landing page (public/brand/3d). Width and height are the files'
- * real pixel sizes, so the browser reserves the right space before the image loads.
- */
-export const ART = {
-  /** Not an image: "card" draws the real PulsePay card face (CardStack.tsx). */
-  card: { src: "", alt: "A PulsePay card", width: 0, height: 0 },
-  vault: { src: "/brand/3d/vault.webp", alt: "A coral PulsePay vault with naira coins", width: 1100, height: 989 },
-  phone: { src: "/brand/3d/phone.webp", alt: "The PulsePay app on a phone", width: 794, height: 1100 },
-  shield: { src: "/brand/3d/shield.webp", alt: "A shield with a tick", width: 1100, height: 1051 },
-  coins: { src: "/brand/3d/coins.webp", alt: "Stacks of naira coins", width: 1100, height: 582 },
-} as const;
+export interface Photo {
+  src: string;
+  small: string;
+  width: number;
+  height: number;
+  alt: string;
+  credit: { title: string; author: string; license: string; source: string };
+}
 
-export type ArtKey = keyof typeof ART;
+export const PHOTOS = {
+  friendsAtHome: { src: "/brand/photos/friends-at-home.webp", small: "/brand/photos/friends-at-home-sm.webp", width: 1600, height: 1200, alt: "Three friends laughing together at a table at home", credit: { title: "A trio eating fruits and beaming with smiles", author: "Dolphyb", license: "CC BY-SA 4.0", source: "https://commons.wikimedia.org/wiki/File:A_trio_eating_fruits_and_beaming_with_smiles.jpg" } },
+  engineerSmiling: { src: "/brand/photos/engineer-smiling.webp", small: "/brand/photos/engineer-smiling-sm.webp", width: 1400, height: 1750, alt: "A young woman in a headscarf and work vest, smiling", credit: { title: "Female Engineer at Bristow Helicopters Hangar", author: "Khadijah Habib", license: "CC BY-SA 4.0", source: "https://commons.wikimedia.org/wiki/File:Female_Engineer_at_Bristow_Helicopters_Hangar.jpg" } },
+  marketTrader: { src: "/brand/photos/market-trader.webp", small: "/brand/photos/market-trader-sm.webp", width: 1600, height: 1200, alt: "A smiling woman at a busy market stall", credit: { title: "A smiling market woman at the Monday Market in Kakuri, Kaduna 02", author: "Kambai Akau", license: "CC BY-SA 4.0", source: "https://commons.wikimedia.org/wiki/File:A_smiling_market_woman_at_the_Monday_Market_in_Kakuri,_Kaduna_02.jpg" } },
+  marketStall: { src: "/brand/photos/market-stall.webp", small: "/brand/photos/market-stall-sm.webp", width: 1400, height: 1750, alt: "A trader at her stall, waiting for customers", credit: { title: "Nigerian Market woman at work waiting for customer", author: "DanteOlolo", license: "CC BY-SA 4.0", source: "https://commons.wikimedia.org/wiki/File:Nigerian_Market_woman_at_work_waiting_for_customer.jpg" } },
+  lagosNight: { src: "/brand/photos/lagos-night.webp", small: "/brand/photos/lagos-night-sm.webp", width: 1920, height: 1080, alt: "Light trails at night around a monument in Lagos", credit: { title: "Status at maryland", author: "Olusegun Aderogba", license: "CC BY-SA 3.0", source: "https://commons.wikimedia.org/wiki/File:Status_at_maryland.jpg" } },
+  familyTogether: { src: "/brand/photos/family-together.webp", small: "/brand/photos/family-together-sm.webp", width: 1600, height: 1280, alt: "A family lying on the floor together, smiling up at the camera", credit: { title: "Family Portraits 59", author: "MediaMOF", license: "CC BY-SA 4.0", source: "https://commons.wikimedia.org/wiki/File:Family_Portraits_59.jpg" } },
+  graduates: { src: "/brand/photos/graduates.webp", small: "/brand/photos/graduates-sm.webp", width: 1400, height: 1750, alt: "Three graduates holding their certificates, smiling", credit: { title: "Nigerian students after a successful Bsc project defense", author: "Iambeliever", license: "CC BY-SA 4.0", source: "https://commons.wikimedia.org/wiki/File:Nigerian_students_after_a_successful_Bsc_project_defense.jpg" } },
+} satisfies Record<string, Photo>;
 
 export const LANDING = {
   hero: {
-    headline: ["The money app", "built for Nigeria"],
-    lede: "Send to any bank, pay bills and spend online, with every fee shown before you pay.",
-    primary: { label: "Open an account in minutes", href: "/signup" },
-    secondary: { label: "Send money now", href: "#send" },
-  },
-  heroCards: {
-    cards: {
-      title: "Virtual cards",
-      body: "Naira and dollar cards for subscriptions and shopping online. Freeze one in a tap.",
-      link: { label: "Find out more", href: "/features" },
-    },
-    vault: {
-      title: "Lock it in the Vault",
-      body: "Put money out of reach until the date you choose, so it is there when you need it.",
-      link: { label: "Find out more", href: "/features" },
-      chart: [
-        { label: "Jan", value: 0.34 },
-        { label: "Feb", value: 0.48 },
-        { label: "Mar", value: 0.42 },
-        { label: "Apr", value: 0.66 },
-        { label: "May", value: 0.88 },
-      ],
-    },
-    footnote: "The Vault does not pay interest.",
-  },
-
-  trust: {
-    title: "Built to be trusted with your money",
-    items: [
-      { icon: KeyRound, text: "Every payment needs your PIN" },
-      { icon: ShieldCheck, text: "Every transaction screened for fraud" },
-      { icon: MessageCircle, text: "Help in the app and by email" },
-    ] as Array<{ icon: LucideIcon; text: string }>,
-  },
-  useCases: {
-    title: ["The account that", "keeps up with you"],
-    lede: "Your own account number, bills, cards and a vault, in one place.",
-    items: [
-      { id: "everyday", title: "For everyday spending", body: "Pay friends, settle bills and top up airtime from one balance.", tone: "hero", icon: Wallet, art: "phone" },
-      { id: "bills", title: "For bills that never wait", body: "Electricity tokens, cable and data in a few taps, with a receipt every time.", tone: "ink", icon: Zap, art: "coins" },
-      { id: "online", title: "For shopping online", body: "A virtual card for subscriptions and checkouts, frozen whenever you want.", tone: "soft", icon: CreditCard, art: "card" },
-      { id: "saving", title: "For money you want to keep", body: "Lock it in the Vault until a date you set, out of reach of impulse.", tone: "panel", icon: Lock, art: "vault" },
-    ] as Array<{ id: string; title: string; body: string; tone: "hero" | "ink" | "soft" | "panel"; icon: LucideIcon; art: ArtKey }>,
-    cta: { label: "Explore the app", href: "/features" },
-  },
-  safety: {
-    title: ["Safe at", "every step"],
-    items: [
-      { id: "control", title: "You stay in control", body: "Freeze a card in a tap, and see every payment the moment it happens.", tone: "ink", icon: Lock, art: "phone" },
-      { id: "secure", title: "Built-in security", body: "PIN for every payment, biometric sign-in and encryption for your identity and card details.", tone: "soft", icon: ShieldCheck, art: "vault" },
-      { id: "fraud", title: "Fraud screening", body: "Every transaction is checked as it happens, and unusual activity is held for review.", tone: "hero", icon: BadgeCheck, art: "shield" },
-    ] as Array<{ id: string; title: string; body: string; tone: "hero" | "ink" | "soft"; icon: LucideIcon; art: ArtKey }>,
-    link: { label: "How we keep you safe", href: "/security" },
-  },
-  app: {
-    title: ["One app.", "Every payment."],
-    lede: "Send money, pay bills, spend with a card and save, all from one app.",
-    screens: [
-      { id: "home", caption: "Your balance, account and quick actions" },
-      { id: "pay", caption: "Every fee shown before you confirm" },
-      { id: "fin", caption: "Ask Fin about your money, by voice or text" },
-      { id: "cards", caption: "Naira and dollar virtual cards" },
-    ] as Array<{ id: ScreenId; caption: string }>,
-  },
-  mission: {
-    title: ["Your money,", "on your terms"],
-    lede: "PulsePay makes moving money in Nigeria simple, with clear prices and quick help.",
-    cta: { label: "Read about our security", href: "/security" },
-  },
-  everywhere: {
-    title: ["Take PulsePay", "everywhere you go"],
-    lede: "Open an account on your phone in minutes. All you need is your phone number and BVN.",
+    tag: "The money app built for Nigerians",
+    headline: ["Money that moves", "the way you do."],
+    lede:
+      "Send to any Nigerian bank, pay your bills and spend online with a PulsePay card. Every fee is on screen before you confirm.",
     primary: { label: "Open an account", href: "/signup" },
     secondary: { label: "Log in", href: "/login" },
+    toasts: {
+      received: { title: "You just received money", body: "Halima Bello sent you \u20A6120,000" },
+      bill: { title: "Electricity token ready", body: "Prepaid \u00B7 \u20A615,000 \u00B7 Receipt saved" },
+    },
   },
+  trust: [
+    { icon: KeyRound, text: "Every payment needs your PIN" },
+    { icon: Wallet, text: "Your own account number in minutes" },
+    { icon: ReceiptText, text: "Fees shown before you pay" },
+    { icon: MessageCircle, text: "Help inside the app" },
+  ] as Array<{ icon: LucideIcon; text: string }>,
+  everyday: {
+    title: ["Send. Spend. Save.", "Without the stress."],
+    lede: "The three things you do with money every week, done properly in one app.",
+    send: {
+      title: "Send",
+      body: (p2p: string) =>
+        `Send to any Nigerian bank and we confirm the name before the money moves. Transfers to other PulsePay accounts: ${p2p.toLowerCase()}.`,
+      cta: { label: "Send money", href: "/signup" },
+      toast: { title: "Transfer sent", body: "\u20A625,000 to Chinedu Okafor" },
+    },
+    spend: {
+      title: "Spend",
+      body: "Get a naira or dollar virtual card in the app and pay online wherever cards are accepted. Freeze it in one tap.",
+      cta: { label: "Get a card", href: "/signup" },
+    },
+    save: {
+      title: "Save",
+      body: "Lock money in the Vault until the date you choose, so it is there when you need it. The Vault does not pay interest.",
+      cta: { label: "Start a Vault", href: "/signup" },
+      vault: { name: "Rent", amount: 250_000, unlocks: "Unlocks 1 March" },
+    },
+  },
+  cards: {
+    title: "A card for every checkout",
+    lede: "Naira and dollar virtual cards for subscriptions, shopping and travel bookings online. Freeze one the moment something looks wrong.",
+    cta: { label: "Get your card", href: "/signup" },
+    hint: "hover the cards",
+    hintTouch: "tap the cards",
+    fees: (naira: string, dollar: string) => `Naira card: ${naira}. Dollar card: ${dollar}.`,
+  },
+  bills: {
+    title: ["Pay bills", "without the queue"],
+    lede: "Airtime, data, electricity tokens and cable TV in a few taps, with a receipt for every payment.",
+    networks: ["MTN", "Airtel", "Glo", "T2"],
+    cta: { label: "Pay a bill", href: "/signup" },
+    toast: { title: "Payment successful", body: "\u20A62,000 airtime \u00B7 MTN 0803 *** 4567" },
+  },
+  receive: {
+    title: "Get paid from any bank",
+    lede: "Verify your BVN and get your own account number. Anyone can pay you from any Nigerian bank, and the money lands in your balance.",
+    cta: { label: "Get your account number", href: "/signup" },
+    actions: ["Send", "Add money", "Pay bills", "More"],
+  },
+  security: {
+    title: ["Secure and", "protected"],
+    lede: "Security is not a setting you have to find. These protections are on for every account, every time.",
+    cta: { label: "How we keep you safe", href: "/security" },
+    hint: "hover the vault",
+  },
+  fees: {
+    tag: "Fees",
+    title: "Clear fees. Shown before you pay.",
+    lede: "Today's prices, read live from the same settings the app charges by.",
+  },
+  promise: {
+    tag: "Our promise",
+    title: "Money made simple, for everyone",
+    lede: "Whether you run a stall, study, work shifts or support a family, PulsePay is built so moving money takes seconds and never comes with a surprise.",
+  },
+  faq: { tag: "FAQs", title: ["You have questions.", "We have answers."], lede: "What people ask before they open a PulsePay account.", more: { label: "View all", href: "/faq" } },
+  final: {
+    title: "Open your PulsePay account in minutes",
+    lede: "All you need is your phone number and BVN.",
+    cta: { label: "Open an account", href: "/signup" },
+  },
+  credits: "Photo credits",
 } as const;
 
 /* ---------------------------------------------------------------------------

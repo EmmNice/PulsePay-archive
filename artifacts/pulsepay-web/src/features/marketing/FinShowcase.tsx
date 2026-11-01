@@ -165,7 +165,7 @@ function DemoPhone({
   const trendLabel = `${diff >= 0 ? "\u2191" : "\u2193"} ${pct}%`;
   return (
     <div className="mx-auto w-full max-w-[16.5rem]">
-      <div className="relative overflow-hidden rounded-[2rem] border-[6px] border-mk-ink bg-background shadow-e3 ring-1 ring-mk-on-ink/10">
+      <div className="relative overflow-hidden lp-demo-phone border-[6px] border-mk-ink bg-background shadow-e3 ring-1 ring-mk-on-ink/10">
         <span className="absolute left-1/2 top-2 z-10 h-1.5 w-14 -translate-x-1/2 rounded-full bg-mk-ink/80" aria-hidden />
         <div className="flex flex-col pb-3 pt-7">
           {/* Chrome is decorative; the conversation below is the accessible part. */}
@@ -269,22 +269,22 @@ export function LandingFin() {
   }, [activeId]);
 
   return (
-    <section id="fin" aria-labelledby="fin-title" className="mk-section scroll-mt-16 bg-mk-ink text-mk-on-ink">
-      <div className="mk-container">
+    <section id="fin" aria-labelledby="fin-title" className="lp-night lp-band scroll-mt-16">
+      <div className="lp-wide">
         {/* Header */}
         <div className="mx-auto max-w-3xl text-center">
-          <p className="mk-eyebrow text-primary">{f.eyebrow}</p>
+          <span className="lp-tag lp-tag--light lp-reveal">{f.eyebrow}</span>
           <div className="mt-6">
             <VoiceOrb />
           </div>
-          <h2 id="fin-title" className="mk-display-xl mt-8">
+          <h2 id="fin-title" className="lp-h2 lp-reveal mt-8">
             {f.headline.map((line) => (
               <span key={line} className="block">
                 {line}
               </span>
             ))}
           </h2>
-          <p className="mk-lede mx-auto mt-5 max-w-2xl text-mk-on-ink-muted">{f.lede}</p>
+          <p className="lp-lede lp-reveal mx-auto mt-5 max-w-2xl">{f.lede}</p>
         </div>
 
         {/* What Fin can do */}
@@ -303,9 +303,9 @@ export function LandingFin() {
         {/* Voice + interactive demo */}
         <div className="mt-16 grid gap-10 lg:grid-cols-2 lg:items-center">
           <div>
-            <p className="mk-eyebrow text-primary">{f.voice.eyebrow}</p>
-            <h3 className="mk-display-md mt-3 text-mk-on-ink">{f.voice.title}</h3>
-            <p className="mk-lede mt-4 max-w-md text-mk-on-ink-muted">{f.voice.body}</p>
+            <span className="lp-tag lp-tag--light">{f.voice.eyebrow}</span>
+            <h3 className="lp-h2 mt-5 text-white">{f.voice.title}</h3>
+            <p className="lp-lede mt-4 max-w-md">{f.voice.body}</p>
             <ul className="mt-6 space-y-3">
               {f.voice.points.map(({ icon: Icon, text }) => (
                 <li key={text} className="flex items-center gap-3 text-body-strong text-mk-on-ink">
@@ -319,7 +319,7 @@ export function LandingFin() {
 
             {/* The interactive demo controls */}
             <div className="mt-8">
-              <h3 className="text-title text-mk-on-ink">{f.demo.title}</h3>
+              <h3 className="lp-h3 text-white">{f.demo.title}</h3>
               <p className="mt-2 max-w-md text-body text-mk-on-ink-muted">{f.demo.body}</p>
               <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Sample questions for Fin">
                 {prompts.map((p) => {
@@ -367,20 +367,20 @@ export function LandingFin() {
         </div>
 
         {/* Closing CTA */}
-        <div className="mk-panel mt-16 bg-mk-on-ink/[0.05] px-6 py-12 text-center sm:py-14">
-          <h3 className="mk-display-md mx-auto max-w-2xl text-mk-on-ink">{f.cta.title}</h3>
-          <p className="mk-lede mx-auto mt-4 max-w-xl text-mk-on-ink-muted">{f.cta.body}</p>
+        <div className="lp-glass mt-16 px-6 py-12 text-center sm:py-14">
+          <h3 className="lp-h2 mx-auto max-w-2xl text-white">{f.cta.title}</h3>
+          <p className="lp-lede mx-auto mt-4 max-w-xl">{f.cta.body}</p>
           <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
             <Link
               href={f.cta.primary.href}
-              className="mk-pill mk-pill-lg w-full bg-primary-fill text-primary-foreground hover:bg-primary-hover sm:w-auto"
+              className="lp-btn lp-btn--brand w-full sm:w-auto"
               data-testid="button-fin-signup"
             >
               {f.cta.primary.label} <ArrowRight className="h-5 w-5" />
             </Link>
             <Link
               href={f.cta.secondary.href}
-              className="mk-pill mk-pill-lg w-full border-2 border-mk-on-ink/20 text-mk-on-ink hover:bg-mk-on-ink/10 sm:w-auto"
+              className="lp-btn w-full border border-white/25 text-white hover:bg-white/10 sm:w-auto"
             >
               {f.cta.secondary.label}
             </Link>
