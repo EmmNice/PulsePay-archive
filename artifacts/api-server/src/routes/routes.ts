@@ -3516,7 +3516,7 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/admin/users/:userId/suspend", isAdminMiddleware, requireNonSuperAdminTarget("userId"), dualControl(DUAL_CONTROL_ACTIONS.USER_UNSUSPEND), async (req: any, res) => {
+  app.patch("/api/admin/users/:userId/suspend", isAdminMiddleware, requirePermission("accounts.restrict"), requireNonSuperAdminTarget("userId"), dualControl(DUAL_CONTROL_ACTIONS.USER_UNSUSPEND), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const { suspend, reason } = req.body;
@@ -3662,7 +3662,7 @@ export async function registerRoutes(
       }
   });
 
-  app.get("/api/admin/users/:userId/details", isAdminMiddleware, async (req, res) => {
+  app.get("/api/admin/users/:userId/details", isAdminMiddleware, requirePermission("customers.read"), async (req, res) => {
     try {
       const { userId } = req.params;
       const [userRow] = await db.select().from(users).where(eq(users.id, userId));
@@ -4443,7 +4443,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/admin/cards/reconciliation", isAdminMiddleware, async (_req: any, res) => {
+  app.get("/api/admin/cards/reconciliation", isAdminMiddleware, requirePermission("cards.read"), async (_req: any, res) => {
     try {
       const drift = await executeRows(sql`
         SELECT d.*, vc.masked_number
@@ -6963,7 +6963,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/admin/kyc/docs/generate/:userId", isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/kyc/docs/generate/:userId", isAdminMiddleware, requirePermission("kyc.read"), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const [user] = await db.select({ kycDocPath: users.kycDocPath }).from(users).where(eq(users.id, userId));
@@ -10825,7 +10825,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/admin/cards/pci-status", isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/cards/pci-status", isAdminMiddleware, requirePermission("cards.read"), async (_req, res) => {
     try {
       const result: any = await db.execute(sql`
         SELECT
@@ -10851,7 +10851,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/admin/card-settings", isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/card-settings", isAdminMiddleware, requirePermission("cards.read"), async (_req, res) => {
     const settings = await db.select().from(cardSettings);
     res.json(settings);
   });
@@ -10914,7 +10914,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/admin/cards/fx-conversions", isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/cards/fx-conversions", isAdminMiddleware, requirePermission("cards.read"), async (req: any, res) => {
     try {
       const limit = Math.min(parseInt(String(req.query.limit ?? "100"), 10) || 100, 500);
       const rows = await db
@@ -10964,7 +10964,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/admin/card-transactions", isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/card-transactions", isAdminMiddleware, requirePermission("cards.read"), async (_req, res) => {
     const txs = await db.select().from(cardTransactions).orderBy(desc(cardTransactions.createdAt)).limit(200);
     res.json(txs);
   });
@@ -18620,7 +18620,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.get("/api/admin/gateway/inflows", isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/gateway/inflows", isAdminMiddleware, requirePermission("transactions.read"), async (req: any, res) => {
     try {
       const days = parseInt(String(req.query.days ?? "30"));
       const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
