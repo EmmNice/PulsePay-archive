@@ -177,6 +177,35 @@ export class EnvironmentStack extends Stack {
         })
       : undefined;
 
+    /*
+     * Headers that name or fingerprint the software behind each site. They are stripped at the edge
+     * for every public hostname (pulsepay.com.ng, www, staff), including on error pages.
+     *
+     * - Server: the origin's own value (`awselb/2.0` from the load balancer, `AmazonS3` from the
+     *   admin bucket). CloudFront then substitutes `Server: CloudFront`, which carries no version
+     *   and cannot be removed by a policy.
+     * - X-Powered-By: Express already disables it (app.ts), this also covers anything else.
+     * - X-Amz-Server-Side-Encryption / X-Amz-Request-Id / X-Amz-Id-2 / X-Amz-Version-Id: S3 response
+     *   headers on the admin site that identify the origin as S3.
+     *
+     * Via, X-Cache and X-Amz-Cf-* are added by CloudFront itself and AWS does not allow removing them.
+     */
+    const fingerprintHeaders = [
+      "Server",
+      "X-Powered-By",
+      "X-Amz-Server-Side-Encryption",
+      "X-Amz-Request-Id",
+      "X-Amz-Id-2",
+      "X-Amz-Version-Id",
+    ];
+
+    // The app sets its own security headers (app.ts), so this policy only removes headers.
+    const apiHeaders = new cloudfront.ResponseHeadersPolicy(this, "ApiHeaders", {
+      responseHeadersPolicyName: `${prefix}-api-headers`,
+      comment: "Strip server identification headers",
+      removeHeaders: fingerprintHeaders,
+    });
+
     const apiDistribution = new cloudfront.Distribution(this, "ApiDistribution", {
       comment: `${prefix} customer app and API`,
       ...(apiCertificate
@@ -197,6 +226,7 @@ export class EnvironmentStack extends Stack {
         allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
         cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
         originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER_AND_CLOUDFRONT_2022,
+        responseHeadersPolicy: apiHeaders,
         compress: false,
       },
       httpVersion: cloudfront.HttpVersion.HTTP2_AND_3,
@@ -222,6 +252,7 @@ export class EnvironmentStack extends Stack {
 
     const adminHeaders = new cloudfront.ResponseHeadersPolicy(this, "AdminHeaders", {
       responseHeadersPolicyName: `${prefix}-admin-headers`,
+      removeHeaders: fingerprintHeaders,
       securityHeadersBehavior: {
         contentSecurityPolicy: {
           override: true,
