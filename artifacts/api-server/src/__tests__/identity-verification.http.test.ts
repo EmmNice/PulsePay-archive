@@ -135,6 +135,23 @@ describe("automatic triggering", () => {
     expect((await call("POST", "/api/transfers/internal", { amount: 10 })).status).toBe(200);
   });
 
+  it("after a risky sign-in, a phone change needs ONE face check, not two in a row", async () => {
+    sessions.set(`s-${USER}`, { id: `s-${USER}`, userId: USER });
+    flagSessionForVerification({ session: sessions.get(`s-${USER}`) }, "NEW_DEVICE");
+    const first = await call("PATCH", "/api/auth/profile", { phone: "08031110022" });
+    expect(first.status).toBe(428);
+    expect(first.body.reason).toBe("NEW_DEVICE");
+    await passCheck(first.body.challengeId);
+    // The app re-sends once with that pass: it covers the sign-in AND the phone change.
+    const retry = await call("PATCH", "/api/auth/profile", { phone: "08031110022" }, { "x-identity-challenge": first.body.challengeId });
+    expect(retry.status).toBe(200);
+    expect(retry.body.verified).toBe(true);
+    // Spent: a later phone change asks again, for that change only.
+    const later = await call("PATCH", "/api/auth/profile", { phone: "08031110033" });
+    expect(later.status).toBe(428);
+    expect(later.body.reason).toBe("PHONE_CHANGE");
+  });
+
   it("customers PulsePay can't face-check (no verified BVN/NIN, or the service is off) are never stuck", async () => {
     process.env.TEST_BYTID_OFF = "1";
     expect((await call("PATCH", "/api/auth/profile", { phone: "08031110000" })).body).toMatchObject({ verified: false });

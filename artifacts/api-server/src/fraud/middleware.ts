@@ -86,6 +86,8 @@ export function enforceFraudControls(
          * Customers without a verified BVN/NIN to check against continue as before.
          */
         const verify = await import("../identity/verification.js");
+        // Already face-checked in this request (risky-sign-in gate): one check covers the payment.
+        if ((req as any).identityVerified) return next();
         if (await verify.livenessAvailable(userId)) {
           const purpose = `txn:${action}:${amount.toFixed(2)}:${readCounterparty(req.body) ?? "-"}`;
           const presented = String(req.headers?.[verify.CHALLENGE_HEADER] ?? "").trim();

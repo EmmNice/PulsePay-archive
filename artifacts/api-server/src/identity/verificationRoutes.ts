@@ -44,6 +44,9 @@ export function identityCheck(
     try {
       const userId = userOf(req);
       if (!userId) return next();
+      // A face check already passed and spent in THIS request (the risky-sign-in gate ahead of this
+      // route): the same live face covers this action too, so the customer is never asked twice.
+      if (req.identityVerified) return next();
       if (opts.when && !(await opts.when(req))) return next();
       const purpose = purposeOf(req);
       if (!purpose) return next();
