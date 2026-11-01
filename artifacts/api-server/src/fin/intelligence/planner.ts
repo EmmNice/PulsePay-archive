@@ -306,6 +306,19 @@ function monthlyEssentials(b: BriefBuilder, profile: FinancialProfile, amounts: 
   // A cost word just before the amount ("cost ₦42,000") is stronger evidence than one after it.
   const said = candidates.find((a) => ESSENTIAL_WORDS.test(a.before.slice(-28))) ?? amountNear(candidates, ESSENTIAL_WORDS);
   if (said) {
+    // Rent on its own is one essential, not all of them: food, transport and family support still
+    // need asking. "Rent is 600k a year" is yearly, so a month's share is a twelfth of it.
+    const near = `${said.before.slice(-28)} ${said.after.slice(0, 20)}`;
+    const rentOnly = /\brent\b/.test(near) && !/(?:bills|essentials|expenses|feeding|food|transport|upkeep|costs?|needs|necessities|basics|outgoings)/.test(near);
+    const monthly = isYearlyAmount(said) ? Math.round(said.value / 12) : said.value;
+    if (rentOnly) {
+      b.fact(`Rent you mentioned: ${naira(monthly)} a month${isYearlyAmount(said) ? ` (${naira(said.value)} a year ÷ 12)` : ""}`, "message", monthly, said.value);
+      return { value: null, known: false };
+    }
+    if (isYearlyAmount(said)) {
+      b.fact(`Monthly essential costs you mentioned: ${naira(monthly)} (${naira(said.value)} a year ÷ 12)`, "message", monthly, said.value);
+      return { value: monthly, known: true };
+    }
     b.fact(`Monthly essential costs you mentioned: ${naira(said.value)}`, "message", said.value);
     return { value: said.value, known: true };
   }
@@ -451,7 +464,11 @@ export function planForMessage(message: string, profile: FinancialProfile, opts:
           const emergencyMonthly = needsEmergency ? Math.round(income * 0.1) : 0;
           if (needsEmergency) b.assume("10% of pay goes to an emergency fund until it covers three months of essentials.");
           b.assume("10% of pay goes to longer-term savings.");
-          const alloc = salaryAllocation({ net: income, commitments, debtPayments: debtMin, emergencyMonthly, savingsPct: 10 });
+          // Rent the customer named ("600k a year") goes out first, as a monthly share in a Vault.
+          const rentSaid = amountNear(amounts.filter((a) => a !== incomeAmountUsed), /\brent\b/);
+          const rentMonthly = rentSaid ? (isYearlyAmount(rentSaid) ? Math.round(rentSaid.value / 12) : rentSaid.value) : 0;
+          if (rentSaid && isYearlyAmount(rentSaid)) b.fig(rentSaid.value, rentMonthly);
+          const alloc = salaryAllocation({ net: income, commitments, debtPayments: debtMin, emergencyMonthly, savingsPct: 10, rentMonthly });
           b.calc("Salary split, in the order money should go out on payday", [
             ...alloc.lines.map((l) => `${l.label}: ${naira(l.amount)}`),
             `Left to spend: ${naira(alloc.leftToSpend)}`,
@@ -726,7 +743,10 @@ export function planForMessage(message: string, profile: FinancialProfile, opts:
   }
 
   const topics = [...new Set(intents.flatMap((i) => TOPICS[i]))];
-  b.brief.knowledge = retrieveKnowledge(message, { topics, now });
+  // Tax rules only when the question is about tax: "my rent is 600k a year, how should I split my
+  // salary?" pulled the rent-relief tax entry (and its source) into a salary plan.
+  const aboutTax = intents.includes("tax") || /\b(?:tax|paye|relief|deduct\w*)\b/i.test(message);
+  b.brief.knowledge = retrieveKnowledge(message, { topics, now }).filter((k) => aboutTax || !k.entry.topics.includes("tax"));
   for (const k of b.brief.knowledge) b.fig(...(k.entry.figures ?? []));
   return b.brief;
 }

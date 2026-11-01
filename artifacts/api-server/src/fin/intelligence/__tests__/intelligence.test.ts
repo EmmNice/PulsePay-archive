@@ -63,6 +63,17 @@ describe("detectIntents", () => {
     expect(detectIntents("I earn 300k. How much should I save monthly to buy a car of 3m in 12 months?")).toContain("savings_target");
   });
 
+  it("plans the salary split with yearly rent as a twelfth, and leaves tax rules out of it", () => {
+    const q = "I earn 180,000 naira every month. My rent is 600k a year. How much should I save and how much should I spend? I don't know what percentage to put";
+    const brief = plan(q);
+    const text = JSON.stringify(brief);
+    expect(text).toContain("Rent (monthly share): ₦50,000");
+    expect(text).not.toMatch(/Time to reach the target/);
+    expect(brief.knowledge.map((k) => k.entry.id)).not.toContain("tax-rent-relief");
+    // A real tax question still gets it.
+    expect(plan("How much tax will I pay on 6m a year? My rent is 900k").knowledge.map((k) => k.entry.id)).toContain("tax-rent-relief");
+  });
+
   it("understands Pidgin", () => {
     expect(detectIntents("how i go manage my salary")).toContain("budget");
     expect(detectIntents("I dey owe my cousin 50k")).toContain("debt_payoff");

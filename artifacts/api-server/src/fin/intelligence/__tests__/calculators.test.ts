@@ -128,6 +128,16 @@ describe("budgets and salary", () => {
     expect(p.alternatives[0].savings).toBe(0);
   });
 
+  it("puts rent's monthly share first when it is given", () => {
+    const a = salaryAllocation({ net: 180_000, commitments: 0, debtPayments: 0, emergencyMonthly: 18_000, savingsPct: 10, rentMonthly: 50_000 });
+    expect(a.lines.map((l) => [l.label, l.amount])).toEqual([
+      ["Rent (monthly share)", 50_000],
+      ["Emergency fund", 18_000],
+      ["Savings", 18_000],
+    ]);
+    expect(a.leftToSpend).toBe(94_000);
+  });
+
   it("allocates salary in order and reports a shortfall", () => {
     const a = salaryAllocation({ net: 200_000, commitments: 120_000, debtPayments: 60_000, emergencyMonthly: 20_000, savingsPct: 10 });
     expect(a.lines.map((l) => l.amount)).toEqual([120_000, 60_000, 20_000, 0]);

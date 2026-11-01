@@ -361,6 +361,8 @@ export function salaryAllocation(input: {
   debtPayments: number;
   emergencyMonthly: number;
   savingsPct: number;
+  /** Rent's monthly share (yearly rent ÷ 12), set aside first. */
+  rentMonthly?: number;
 }): SalaryAllocation {
   let left = toKobo(input.net);
   const lines: SalaryAllocation["lines"] = [];
@@ -371,6 +373,7 @@ export function salaryAllocation(input: {
     left -= got;
     if (wanted > 0) lines.push({ label, amount: fromKobo(got) });
   };
+  take("Rent (monthly share)", toKobo(input.rentMonthly ?? 0));
   take("Bills and commitments", toKobo(input.commitments));
   take("Debt repayments", toKobo(input.debtPayments));
   take("Emergency fund", toKobo(input.emergencyMonthly));
