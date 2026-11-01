@@ -1,7 +1,6 @@
 import bcrypt from "bcryptjs";
 import { sql } from "drizzle-orm";
 import type { Express } from "express";
-import { describePinWeakness } from "@workspace/pin-policy";
 
 import { db } from "../db.js";
 import { FacialVerificationService } from "../biometrics/index.js";
@@ -207,11 +206,7 @@ export function registerSecurityRoutes(app: Express, deps: SecurityRouteDeps): v
         res.status(400).json({ code: "PIN_NOT_ALLOWED", message: PIN_COLLISION_MESSAGE });
         return;
       }
-      const weak = describePinWeakness(pin);
-      if (weak) {
-        res.status(400).json({ code: "WEAK_PIN", message: weak.replace("Consider a different one.", "Choose a different one.") });
-        return;
-      }
+      // Any 4 digits the customer chooses, as for the transaction PIN: no "weak pattern" refusal.
       const hash = await bcrypt.hash(pin, 12);
       await db.execute(sql`UPDATE users SET duress_pin_hash = ${hash}, duress_pin_set_at = now() WHERE id = ${userId}`);
       await recordIncidentEvent(db, {
