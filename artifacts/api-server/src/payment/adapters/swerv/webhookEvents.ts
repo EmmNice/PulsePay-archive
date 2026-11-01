@@ -229,8 +229,10 @@ export function verifySwervWebhook(args: {
   sharedSecret: string;
   signingKey: string;
 }): SwervWebhookAuthResult {
-  const declared = header(args.headers, "x-swerv-event") ?? args.eventName;
-  if (declared === "card.contactless.activation") {
+  // The handler dispatches on the body's event, so check both: a header naming a different event
+  // must not let a contactless body through on the shared secret alone.
+  const contactless = "card.contactless.activation";
+  if (header(args.headers, "x-swerv-event") === contactless || args.eventName === contactless) {
     return verifyContactlessSignature(args.rawBody, args.headers, args.signingKey);
   }
   return verifySharedSecret(args.headers, args.sharedSecret);

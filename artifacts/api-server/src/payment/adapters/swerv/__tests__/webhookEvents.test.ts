@@ -215,6 +215,20 @@ describe("scheme selection", () => {
     expect(result).toEqual({ ok: true, scheme: "shared_secret" });
   });
 
+  it("still requires the signature when the header names an ordinary event but the body is contactless", () => {
+    const result = verifySwervWebhook({
+      headers: {
+        "x-swerv-event": "card.updated",
+        "x-swerv-secret": SECRET,
+      },
+      rawBody: "{}",
+      eventName: "card.contactless.activation",
+      sharedSecret: SECRET,
+      signingKey: SIGNING_KEY,
+    });
+    expect(result.ok).toBe(false);
+  });
+
   it("prefers the X-SWERV-Event header over the body's claim", () => {
     const result = verifySwervWebhook({
       headers: {
