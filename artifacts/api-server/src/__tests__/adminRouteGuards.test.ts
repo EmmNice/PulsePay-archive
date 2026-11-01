@@ -30,6 +30,7 @@ const ADMIN_GUARDS = [
   "isSuperAdminMiddleware",
   "isFinanceAdminMiddleware",
   "isSupportAdminMiddleware",
+  "isExportAdminMiddleware",
 ];
 
 function adminRouteRegistrations(): Array<{ path: string; middleware: string }> {
@@ -150,7 +151,7 @@ describe("a password reset ends every existing session", () => {
 
   it("and that path really does delete every session when no sid is exempted", () => {
     const holdCode = code(transferHold);
-    expect(holdCode).toMatch(/destroySessions\(userId, opts\.currentSid \?\? null\)/);
+    expect(holdCode).toMatch(/destroySessions\(userId, opts\.currentSid \?\? null, /);
     expect(holdCode).toMatch(/if \(keepSid\)/);
     expect(holdCode).toMatch(/DELETE FROM sessions WHERE sess->>'userId' = \$\{userId\}`\)/);
     expect(holdCode).toMatch(/db\.delete\(activeSessions\)\.where\(eq\(activeSessions\.userId, userId\)\)/);

@@ -148,7 +148,8 @@ export async function rotateRefreshToken(
     return { ok: false, reason: "expired", familyId: row.familyId };
   }
 
-  if (input.deviceId && row.deviceId && input.deviceId !== row.deviceId) {
+  // A device-bound family needs the same X-Device-Id. Omitting the header must not skip the check.
+  if (row.deviceId && input.deviceId !== row.deviceId) {
     await revokeFamily(row.familyId, "refresh_token_device_mismatch", now);
     return { ok: false, reason: "device_mismatch", familyId: row.familyId };
   }
@@ -232,6 +233,43 @@ export async function revokeAllFamiliesForUser(
 
   const sessionIds = new Set(
     revoked.map((r) => r.sessionId).filter((s): s is string => typeof s === "string" && !!s),
+  );
+  for (const sessionId of sessionIds) {
+    await destroySessionRow(sessionId);
+  }
+  return new Set(revoked.map((r) => r.familyId)).size;
+}
+
+/**
+ * Revoke all of a user's refresh families except the one bound to `keepSessionId`
+ * (null keeps none). /api/auth/refresh can rebuild a session from a refresh token
+ * alone, so deleting session rows is not enough to sign a mobile client out.
+ */
+export async function revokeFamiliesForUserExceptSession(
+  userId: string,
+  keepSessionId: string | null,
+  reason: string,
+  now: Date = new Date(),
+): Promise<number> {
+  if (!userId) return 0;
+  if (!keepSessionId) return revokeAllFamiliesForUser(userId, reason, now);
+
+  const revoked = await db
+    .update(refreshTokens)
+    .set({ revokedAt: now, revokedReason: reason })
+    .where(
+      and(
+        eq(refreshTokens.userId, userId),
+        isNull(refreshTokens.revokedAt),
+        sql`(${refreshTokens.sessionId} IS NULL OR ${refreshTokens.sessionId} <> ${keepSessionId})`,
+      ),
+    )
+    .returning({ familyId: refreshTokens.familyId, sessionId: refreshTokens.sessionId });
+
+  const sessionIds = new Set(
+    revoked
+      .map((r) => r.sessionId)
+      .filter((s): s is string => typeof s === "string" && !!s && s !== keepSessionId),
   );
   for (const sessionId of sessionIds) {
     await destroySessionRow(sessionId);

@@ -1,6 +1,6 @@
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, lt, sql } from "drizzle-orm";
 import { contactVerifications, users } from "@workspace/db";
 import { db } from "./db.js";
 import { sendEmail, codeEmailHtml, otpEmailHtml } from "./email.js";
@@ -190,22 +190,20 @@ export async function verifyCode(opts: {
   if (new Date() > record.expiresAt) {
     return { ok: false, code: "EXPIRED", message: "That code has expired. Request a new one." };
   }
-  if (record.attempts >= MAX_ATTEMPTS) {
-    return {
-      ok: false,
-      code: "TOO_MANY_ATTEMPTS",
-      message: "Too many incorrect attempts. Request a new code.",
-    };
-  }
+  const tooMany: VerifyOutcome = {
+    ok: false,
+    code: "TOO_MANY_ATTEMPTS",
+    message: "Too many incorrect attempts. Request a new code.",
+  };
+  if (record.attempts >= MAX_ATTEMPTS) return tooMany;
 
   const submitted = String(opts.code).trim();
 
   const sandboxCode = opts.channel === "PHONE" ? sandboxPhoneCode() : null;
   if (sandboxCode && submitted === sandboxCode) {
-    await db
-      .update(contactVerifications)
-      .set({ consumedAt: new Date() })
-      .where(eq(contactVerifications.id, record.id));
+    if (!(await consume(record.id))) {
+      return { ok: false, code: "NO_CODE", message: "No verification code is pending. Request a new one." };
+    }
     logSecurityEvent("phone_verified_via_sandbox_code", {
       userId: opts.userId,
       severity: "high",
@@ -216,14 +214,24 @@ export async function verifyCode(opts: {
     return { ok: true };
   }
 
+  // Take the attempt before comparing. Checking first and counting after let parallel guesses
+  // all pass the check, so far more than MAX_ATTEMPTS could be tried against one code.
+  const [claimed] = await db
+    .update(contactVerifications)
+    .set({ attempts: sql`${contactVerifications.attempts} + 1` })
+    .where(
+      and(
+        eq(contactVerifications.id, record.id),
+        isNull(contactVerifications.consumedAt),
+        lt(contactVerifications.attempts, MAX_ATTEMPTS),
+      ),
+    )
+    .returning({ attempts: contactVerifications.attempts });
+  if (!claimed) return tooMany;
+
   const matches = await bcrypt.compare(submitted, record.codeHash);
   if (!matches) {
-    const [updated] = await db
-      .update(contactVerifications)
-      .set({ attempts: sql`${contactVerifications.attempts} + 1` })
-      .where(eq(contactVerifications.id, record.id))
-      .returning({ attempts: contactVerifications.attempts });
-    const attemptsLeft = Math.max(0, MAX_ATTEMPTS - (updated?.attempts ?? record.attempts + 1));
+    const attemptsLeft = Math.max(0, MAX_ATTEMPTS - claimed.attempts);
     return {
       ok: false,
       code: "INCORRECT",
@@ -232,11 +240,20 @@ export async function verifyCode(opts: {
     };
   }
 
-  await db
+  if (!(await consume(record.id))) {
+    return { ok: false, code: "NO_CODE", message: "No verification code is pending. Request a new one." };
+  }
+  return { ok: true };
+}
+
+/** Mark a code used. False if another request already used it. */
+async function consume(id: number): Promise<boolean> {
+  const rows = await db
     .update(contactVerifications)
     .set({ consumedAt: new Date() })
-    .where(eq(contactVerifications.id, record.id));
-  return { ok: true };
+    .where(and(eq(contactVerifications.id, id), isNull(contactVerifications.consumedAt)))
+    .returning({ id: contactVerifications.id });
+  return rows.length > 0;
 }
 
 export async function hasLiveCode(userId: string, channel: Channel): Promise<boolean> {
