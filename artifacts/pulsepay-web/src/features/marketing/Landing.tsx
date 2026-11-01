@@ -1,6 +1,6 @@
 import { Link } from "wouter";
 import { ArrowRight, Check } from "lucide-react";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, type CSSProperties } from "react";
 import { ART, LANDING, type ArtKey } from "./content";
 import { SmartLink } from "./Sections";
 import { ProductScreen } from "./PhoneScreens";
@@ -220,12 +220,30 @@ export function LandingApp() {
           <p className="mk-lede mt-6 max-w-md text-muted-foreground">{a.lede}</p>
         </div>
         <div className="mk-scroll-x -mr-[var(--mk-gutter)] pr-[var(--mk-gutter)] pb-2">
-          {a.screens.map((s, i) => (
-            <figure key={s.id} className={`mk-panel flex flex-col items-center gap-6 px-8 pb-7 pt-10 ${i % 2 === 0 ? "bg-mk-hero" : "bg-mk-ink"}`}>
-              <ProductScreen id={s.id} label={`${s.caption} \u2014 the PulsePay app`} />
-              <figcaption className={`max-w-[15rem] text-center text-body-strong ${i % 2 === 0 ? "text-mk-hero-ink" : "text-mk-on-ink"}`}>{s.caption}</figcaption>
-            </figure>
-          ))}
+          {a.screens.map((s, i) => {
+            const onHero = i % 2 === 0;
+            const fade = onHero ? "hsl(var(--mk-hero))" : "hsl(var(--mk-ink))";
+            return (
+              <figure key={s.id} className={`mk-panel flex w-[15rem] flex-col gap-4 pb-6 pt-8 ${onHero ? "bg-mk-hero" : "bg-mk-ink"}`}>
+                {/* A compact "peek" of the screen: the real UI, cropped and faded into the panel so
+                    it stays contained instead of stretching the page as a full upright phone. */}
+                <div
+                  className="relative mx-auto h-[15rem] w-[12rem] overflow-hidden"
+                  style={{ "--mk-device-width": "12rem" } as CSSProperties}
+                >
+                  <div className="absolute inset-x-0 top-0">
+                    <ProductScreen id={s.id} label={`${s.caption} \u2014 the PulsePay app`} />
+                  </div>
+                  <div
+                    className="pointer-events-none absolute inset-x-0 bottom-0 h-16"
+                    style={{ background: `linear-gradient(to top, ${fade} 14%, transparent)` }}
+                    aria-hidden
+                  />
+                </div>
+                <figcaption className={`mx-auto max-w-[13rem] px-5 text-center text-body-strong ${onHero ? "text-mk-hero-ink" : "text-mk-on-ink"}`}>{s.caption}</figcaption>
+              </figure>
+            );
+          })}
         </div>
       </div>
     </section>
