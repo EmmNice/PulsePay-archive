@@ -69,6 +69,7 @@ import { runSupportTicketMigration } from "./migrate_support_tickets";
 import { runSupportEmailMigration } from "./migrate_support_email";
 import { runIdempotencyMigration } from "./migrate_idempotency";
 import { runFraudMigration } from "./migrate_fraud";
+import { runActivityFlagsMigration } from "./migrate_activity_flags";
 import { runWalletIntegrityMigration } from "./migrate_wallet_integrity";
 import { runStatementVerificationMigration } from "./migrate_statement_verification";
 import { diagnoseBootFailure } from "./dbConfig";
@@ -1159,6 +1160,8 @@ app.use("/api/", generalApiLimiter);
     // Fail-closed: serving money routes with no fraud monitoring and a mutable
     // compliance trail is not an acceptable degraded mode for a regulated wallet.
     const fraud = await runFraudMigration();
+    // Staff-raised suspicious-activity flags and their append-only review timeline.
+    await runActivityFlagsMigration();
     /*
      * Admin staff records, AFTER the fraud migration.
      *
